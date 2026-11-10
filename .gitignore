@@ -1,0 +1,26 @@
+# macOS
+.DS_Store
+
+# Xcode — build products, results and per-user state
+build/
+.build/
+DerivedData/
+*.xcodeproj/**/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcshareddata/IDEWorkspaceChecks.plist
+*.moved-aside
+*.hmap
+*.xcresult
+.swiftpm/
+
+# Private: notes, specification and tooling of the author's work with Claude Code
+.claude/
+/*.md
+!README.md
+!STATUS.md
+
+# Private: working files, references, backups
+t/
+
+# Reference sources and the reference binary: read-only, fetched separately
+vendor/
+tools/
