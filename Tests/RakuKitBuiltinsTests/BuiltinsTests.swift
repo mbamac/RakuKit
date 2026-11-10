@@ -1,4 +1,4 @@
-// Tests of RakuKitBuiltins. Nothing to test yet; the import checks that the
-// dependency graph resolves.
+// The import checks that the dependency graph of RakuKitBuiltins resolves.
+// The tests of the module are in the other files of this directory.
 
 import RakuKitBuiltins

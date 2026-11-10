@@ -1,2 +1,25 @@
 // Built-in library written in Swift outside the hot path: IO, processes, time,
 // sprintf, encodings and randomness.
+
+import RakuKitCore
+
+/// Installs the built-in routines and methods of this module into a runtime.
+///
+/// Call it once, right after `Runtime.init`, before compiling code for the
+/// runtime: the compiler resolves routine names with `findRoutine`. The
+/// function keeps no state of its own; everything it registers lives in the
+/// runtime.
+///
+/// Calling it twice on one runtime stops the process, because a routine name
+/// can be registered only once.
+///
+/// - Parameter runtime: The runtime to extend.
+public func installBuiltins(into runtime: inout Runtime) {
+	TextForms.install(into: &runtime)
+	Numification.install(into: &runtime)
+	NumericOperators.install(into: &runtime)
+	StringOperators.install(into: &runtime)
+	Succession.install(into: &runtime)
+	Truth.install(into: &runtime)
+	Output.install(into: &runtime)
+}

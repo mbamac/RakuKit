@@ -1,0 +1,117 @@
+// The text form of a code object, for tests and for people.
+
+extension Runtime {
+	/// The instructions of a code object as text, one line per instruction
+	/// word.
+	///
+	/// The format is stable, so tests can compare it:
+	///
+	/// - registers are `r0`, `r1`, …; immediates are plain numbers;
+	/// - a constant is `k3` followed by its value in parentheses: an
+	///   integer or a number as digits, a string in double quotes, a type
+	///   object as `(Int)`, anything else as the name of its type in angle
+	///   brackets;
+	/// - a jump target is `@` and the index of the target instruction;
+	/// - a native function is shown by its registered name, a method by a
+	///   dot and its name.
+	///
+	/// Examples: `add r2, r0, r1`, `addImm r3, r0, -1`, `loadInt r1, 2`,
+	/// `loadConst r0, k0 ("ok 1")`, `loadConst r2, k1 ((Int))` (the inner
+	/// parentheses belong to the type object), `jumpIfNotLt r0, r1, @3`,
+	/// `call r2, 1`, `callNative r4, 2, infix:<+>`, `callMethod r1, 1, .Str`.
+	///
+	/// - Parameter code: A code object.
+	/// - Returns: The lines, in instruction order.
+	public func disassemble(_ code: ObjRef) -> [String] {
+		let info = heap.codePayload(code)
+		let count = Int(info.pointee.instructionCount)
+		let words = info.pointee.instructions
+		var lines: [String] = []
+		lines.reserveCapacity(count)
+		var index = 0
+		while index < count {
+			let word = words[index]
+			let raw = UInt8(truncatingIfNeeded: word)
+			guard let opcode = Opcode(rawValue: raw) else {
+				lines.append("<invalid opcode \(raw)>")
+				index += 1
+				continue
+			}
+			let a = Instruction.a(word)
+			let b = Instruction.b(word)
+			let c = Instruction.c(word)
+			let name = opcode.mnemonic
+			let line: String
+			switch opcode.shape {
+			case .register:
+				line = "\(name) r\(a)"
+			case .registerPair:
+				line = "\(name) r\(a), r\(b)"
+			case .registerTriple:
+				line = "\(name) r\(a), r\(b), r\(c)"
+			case .registerPairImmediate:
+				line = "\(name) r\(a), r\(b), \(Instruction.signedC(word))"
+			case .registerImmediate:
+				line = "\(name) r\(a), \(Instruction.signedWide(word))"
+			case .registerFlag:
+				line = "\(name) r\(a), \(b != 0 ? "true" : "false")"
+			case .registerConstant:
+				let constant = Instruction.wide(word)
+				line = "\(name) r\(a), k\(constant) (\(describeConstant(constant, of: code)))"
+			case .jump:
+				line = "\(name) @\(index + 1 + Instruction.signedWide(word))"
+			case .registerJump:
+				line = "\(name) r\(a), @\(index + 1 + Instruction.signedWide(word))"
+			case .registerPairJump:
+				line = "\(name) r\(a), r\(b), @\(index + 1 + Instruction.signedC(word))"
+			case .call:
+				line = "\(name) r\(a), \(b)"
+			case .nativeCall:
+				let native = c < natives.count ? natives.name(of: NativeID(raw: UInt32(c))) : "<native \(c)>"
+				line = "\(name) r\(a), \(b), \(native)"
+			case .methodCall:
+				var method = "<constant \(c)>"
+				if c < heap.constantCount(of: code) {
+					let constant = heap.constant(c, of: code)
+					if constant.isInt, let id = UInt32(exactly: constant.intValue), Int(id) <= symbols.count {
+						method = "." + symbols.name(of: Symbol(id: id))
+					}
+				}
+				line = "\(name) r\(a), \(b), \(method)"
+			}
+			lines.append(line)
+			index += 1
+		}
+		return lines
+	}
+
+	// One constant of a code object, as it appears in disassembled code.
+	func describeConstant(_ index: Int, of code: ObjRef) -> String {
+		guard index >= 0 && index < heap.constantCount(of: code) else {
+			return "out of range"
+		}
+		let value = heap.constant(index, of: code)
+		if value.isInt {
+			return String(value.intValue)
+		}
+		if value.isNum {
+			return String(value.numValue)
+		}
+		if value.isBool {
+			return value.boolValue ? "True" : "False"
+		}
+		if value.isAbsent {
+			return "absent"
+		}
+		if heap.isStr(value) {
+			return "\"" + heap.string(of: value) + "\""
+		}
+		if value.isObject && heap.header(of: value.ref).isTypeObject {
+			return "(" + typeName(of: value) + ")"
+		}
+		if value.isContainer {
+			return "<container>"
+		}
+		return "<" + typeName(of: value) + ">"
+	}
+}

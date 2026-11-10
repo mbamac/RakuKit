@@ -1,0 +1,474 @@
+// The expression parser: operator precedence over the operator table.
+//
+// Operands go on one stack, operators that still wait for their right side on
+// another. An incoming infix operator first folds every waiting operator that
+// binds tighter; what happens at equal precedence is decided by the
+// associativity of the incoming operator. Prefix and postfix operators wait
+// on the same stack as infix operators, so that `-2 ** 2` folds the power
+// before the negation.
+
+extension Parser {
+	/// An operand on the stack.
+	struct Operand {
+		var expression: Expr
+		/// The operand is a scalar variable or a declaration of one, which
+		/// makes an `=` after it an item assignment.
+		var isItemTarget: Bool
+		/// Set when the expression is a comparison chain that an operator of
+		/// this precedence may still extend. A chain in parentheses is a
+		/// different node and is never extended.
+		var openChain: Precedence?
+	}
+
+	/// An infix operator that waits for its right operand.
+	struct PendingInfix {
+		var entry: OperatorEntry
+		var range: SourceRange
+		/// The precedence an incoming operator is compared with. It differs
+		/// from the operator's own for list assignment, which takes
+		/// everything down to the next loose operator as its right side.
+		var comparisonPrecedence: Precedence
+		/// The middle part of a conditional operator.
+		var conditionalMiddle: Expr?
+		var assignmentKind: AssignmentKind?
+		/// A comma at the end of a list has no right operand.
+		var lacksRightOperand = false
+	}
+
+	/// A method call after its invocant: the name and the arguments.
+	struct MethodCallSuffix {
+		var name: String
+		var nameRange: SourceRange
+		var arguments: ArgumentList
+		/// From the dot to the end of the arguments.
+		var range: SourceRange
+	}
+
+	/// Something applied to the term in front of it.
+	enum PostfixOperation {
+		case symbol(OperatorEntry, SourceRange)
+		case methodCall(MethodCallSuffix)
+
+		var precedence: Precedence {
+			switch self {
+			case .symbol(let entry, _): return entry.precedence
+			case .methodCall: return .methodCall
+			}
+		}
+
+		var symbol: String {
+			switch self {
+			case .symbol(let entry, _): return entry.symbol
+			case .methodCall(let suffix): return "." + suffix.name
+			}
+		}
+	}
+
+	/// An operator on the stack.
+	enum PendingOperator {
+		case prefix(OperatorEntry, SourceRange)
+		case postfix(PostfixOperation)
+		case infix(PendingInfix)
+
+		var comparisonPrecedence: Precedence {
+			switch self {
+			case .prefix(let entry, _): return entry.precedence
+			case .postfix(let operation): return operation.precedence
+			case .infix(let infix): return infix.comparisonPrecedence
+			}
+		}
+
+		var symbol: String {
+			switch self {
+			case .prefix(let entry, _): return entry.symbol
+			case .postfix(let operation): return operation.symbol
+			case .infix(let infix): return infix.entry.symbol
+			}
+		}
+	}
+
+	/// Parses an expression.
+	/// - Parameters:
+	///   - limit: When given, only infix operators that bind tighter than it belong to the expression.
+	///   - afterInfix: The expression is the right side of an operator; this only selects the error for a missing term.
+	mutating func parseExpression(tighterThan limit: Precedence? = nil, afterInfix: Bool = false) throws -> Expr {
+		var operands: [Operand] = []
+		var pending: [PendingOperator] = []
+		var expectsRightOperand = afterInfix
+
+		parsing: while true {
+			try lexer.skipWhitespace()
+			if let last = pending.last, case .infix(var comma) = last, comma.entry.role == .comma, isAtListEnd() {
+				comma.lacksRightOperand = true
+				pending[pending.count - 1] = .infix(comma)
+				break parsing
+			}
+			try parseOperand(into: &operands, pending: &pending, afterInfix: expectsRightOperand)
+
+			while true {
+				if lexer.position == statementEndMark {
+					break parsing
+				}
+				let beforeInfix = lexer.position
+				try lexer.skipWhitespace()
+				guard let match = try matchInfix() else {
+					lexer.position = beforeInfix
+					break parsing
+				}
+				let entry = match.entry
+				if let limit, !(entry.precedence > limit) {
+					lexer.position = beforeInfix
+					break parsing
+				}
+				let infixStart = lexer.position
+				let range = SourceRange(infixStart, infixStart + match.length)
+
+				while let top = pending.last, top.comparisonPrecedence > entry.precedence {
+					Parser.reduce(&operands, &pending)
+				}
+				if let top = pending.last, top.comparisonPrecedence == entry.precedence {
+					switch entry.associativity {
+					case .non:
+						throw makeError(.nonAssociative(left: top.symbol, right: entry.symbol), at: infixStart)
+					case .left, .chain:
+						Parser.reduce(&operands, &pending)
+					case .list:
+						if top.symbol != entry.symbol {
+							throw makeError(.nonListAssociative(left: top.symbol, right: entry.symbol), at: infixStart)
+						}
+					case .right, .unary:
+						break
+					}
+				}
+				lexer.advance(match.length)
+				expectsRightOperand = true
+
+				switch entry.role {
+				case .methodCall:
+					// Applies to the operand on the left like a postfix; no right operand follows.
+					try lexer.skipWhitespace()
+					if lexer.peekIdentifier() == nil {
+						throw makeError(
+							.malformed(what: "postfix call (only basic method calls that exclusively use a dot can be detached)"),
+							at: lexer.position)
+					}
+					let suffix = try parseMethodCallSuffix(dotStart: infixStart)
+					if let target = operands.popLast() {
+						let expression = Parser.apply(.methodCall(suffix), to: target.expression)
+						operands.append(Operand(expression: expression, isItemTarget: target.isItemTarget, openChain: nil))
+					}
+				case .methodCallAssignment:
+					throw notYetImplemented("The .= operator", at: infixStart)
+				case .conditional:
+					let middle = try parseExpression(tighterThan: .itemAssignment, afterInfix: true)
+					try expectConditionalSeparator(openedAt: infixStart)
+					let infix = PendingInfix(
+						entry: entry, range: SourceRange(infixStart, lexer.position),
+						comparisonPrecedence: entry.precedence, conditionalMiddle: middle, assignmentKind: nil)
+					pending.append(.infix(infix))
+					continue parsing
+				case .assignment:
+					let isItem = operands.last?.isItemTarget ?? false
+					let infix = PendingInfix(
+						entry: entry, range: range,
+						comparisonPrecedence: isItem ? entry.precedence : .listPrefix,
+						conditionalMiddle: nil, assignmentKind: isItem ? .item : .list)
+					pending.append(.infix(infix))
+					continue parsing
+				case .comma, .ordinary:
+					let infix = PendingInfix(
+						entry: entry, range: range, comparisonPrecedence: entry.precedence,
+						conditionalMiddle: nil, assignmentKind: nil)
+					pending.append(.infix(infix))
+					continue parsing
+				}
+			}
+		}
+
+		while !pending.isEmpty {
+			Parser.reduce(&operands, &pending)
+		}
+		guard let result = operands.first else {
+			throw makeError(.confused(reason: "Confused"), at: lexer.position)
+		}
+		return result.expression
+	}
+
+	/// True at a place where a list may stop after a comma.
+	func isAtListEnd() -> Bool {
+		if lexer.isAtEnd {
+			return true
+		}
+		let next = lexer.peek()
+		if next == ";" || Parser.isClosingBracket(next) {
+			return true
+		}
+		if let word = lexer.peekIdentifier(), Parser.statementModifiers.contains(word.text), isKeywordEnd(at: word.end) {
+			return true
+		}
+		return false
+	}
+
+	// MARK: Operands
+
+	/// Parses prefix operators, a term and its postfix operators, and puts
+	/// the term and the operators on the stacks.
+	mutating func parseOperand(
+		into operands: inout [Operand],
+		pending: inout [PendingOperator],
+		afterInfix: Bool
+	) throws {
+		var prefixes: [PendingPrefix] = []
+		while true {
+			try lexer.skipWhitespace()
+			guard let prefix = try matchPrefix() else {
+				break
+			}
+			prefixes.append(prefix)
+		}
+		guard let term = try parseTerm() else {
+			throw missingTermError(after: prefixes.last?.entry, afterInfix: afterInfix)
+		}
+		var postfixes: [PostfixOperation] = []
+		if term.acceptsPostfix {
+			while let postfix = try parsePostfix(afterNumber: term.isNumber && postfixes.isEmpty) {
+				postfixes.append(postfix)
+			}
+		}
+		operands.append(Operand(expression: term.expression, isItemTarget: term.isItemTarget, openChain: nil))
+
+		// Whichever of the outermost prefix and the outermost postfix binds
+		// looser is applied last, so it goes on the stack first.
+		var firstPrefix = 0
+		var lastPostfix = postfixes.count - 1
+		while firstPrefix < prefixes.count && lastPostfix >= 0 {
+			let prefix = prefixes[firstPrefix]
+			let postfix = postfixes[lastPostfix]
+			if postfix.precedence > prefix.entry.precedence {
+				pending.append(.prefix(prefix.entry, prefix.range))
+				firstPrefix += 1
+			} else if postfix.precedence < prefix.entry.precedence {
+				pending.append(.postfix(postfix))
+				lastPostfix -= 1
+			} else {
+				throw makeError(.nonAssociative(left: prefix.entry.symbol, right: postfix.symbol), at: lexer.position)
+			}
+		}
+		while firstPrefix < prefixes.count {
+			pending.append(.prefix(prefixes[firstPrefix].entry, prefixes[firstPrefix].range))
+			firstPrefix += 1
+		}
+		while lastPostfix >= 0 {
+			pending.append(.postfix(postfixes[lastPostfix]))
+			lastPostfix -= 1
+		}
+	}
+
+	/// A prefix operator read from the source.
+	struct PendingPrefix {
+		var entry: OperatorEntry
+		var range: SourceRange
+	}
+
+	/// Reads a prefix operator at the cursor, if one starts there.
+	mutating func matchPrefix() throws -> PendingPrefix? {
+		let start = lexer.position
+		if lexer.matches("->") || lexer.matches("<->") {
+			throw notYetImplemented("Pointy blocks", at: start)
+		}
+		guard let match = operators.longestMatch(.prefix, in: lexer.scalars, at: start) else {
+			return nil
+		}
+		// A term that is at least as long wins: `!!!` is a term, not three negations.
+		if let term = operators.longestMatch(.term, in: lexer.scalars, at: start), term.length >= match.length {
+			return nil
+		}
+		let first = lexer.peek()
+		if first == lexer.peek(1) && (first == "?" || first == "~" || first == "^") {
+			let doubled = String(first) + String(first)
+			throw makeError(.duplicatedPrefix(prefixes: doubled), at: start + 2)
+		}
+		let end = start + match.length
+		// A prefix spelled as a word is a routine call when `(` follows it directly.
+		if CharacterClass.isIdentifierStart(first) && !isKeywordEnd(at: end) {
+			return nil
+		}
+		lexer.position = end
+		return PendingPrefix(entry: match.entry, range: SourceRange(start, end))
+	}
+
+	/// The error for a place where a term is required and none starts.
+	func missingTermError(after prefix: OperatorEntry?, afterInfix: Bool) -> SyntaxError {
+		let position = lexer.position
+		if let match = operators.longestMatch(.infix, in: lexer.scalars, at: position) {
+			return makeError(.infixInTermPosition(infix: match.entry.symbol), at: position + match.length)
+		}
+		if let prefix {
+			let symbol = prefix.symbol
+			return makeError(
+				.adHoc(
+					payload: "Prefix \(symbol) requires an argument, but no valid term found.\n"
+						+ "Did you mean \(symbol) to be an opening bracket for a declarator block?"),
+				at: position)
+		}
+		if afterInfix {
+			return makeError(.adHoc(payload: "Missing required term after infix"), at: position)
+		}
+		return makeError(.confused(reason: "Bogus statement"), at: position)
+	}
+
+	// MARK: Infix operators
+
+	/// Finds the infix operator at the cursor without consuming it.
+	func matchInfix() throws -> OperatorTable.Match? {
+		let position = lexer.position
+		guard let match = operators.longestMatch(.infix, in: lexer.scalars, at: position) else {
+			// A metaoperator prefix in front of an operator, as in `!eq` or `R-`.
+			// `!!` is the second half of the conditional operator, not a negation.
+			if CharacterClass.isOne(lexer.peek(), of: "!RS") && lexer.peek(1) != "!" {
+				if operators.longestMatch(.infix, in: lexer.scalars, at: position + 1) != nil {
+					throw notYetImplemented("Metaoperators", at: position)
+				}
+			}
+			return nil
+		}
+		let end = position + match.length
+		let entry = match.entry
+		let isCrossOrZip = entry.symbol == "X" || entry.symbol == "Z"
+		if isCrossOrZip && operators.longestMatch(.infix, in: lexer.scalars, at: end) != nil {
+			throw notYetImplemented("Metaoperators", at: position)
+		}
+		// An operator directly followed by `=` assigns its result to the left side.
+		let takesAssignment = entry.role == .ordinary && entry.associativity != .chain
+		if takesAssignment && lexer.scalar(at: end) == "=" && lexer.scalar(at: end + 1) != "=" {
+			throw notYetImplemented("The assignment operator \(entry.symbol)=", at: position)
+		}
+		return match
+	}
+
+	/// Consumes the `!!` of a conditional operator, or explains what stands in its place.
+	mutating func expectConditionalSeparator(openedAt start: Int) throws {
+		try lexer.skipWhitespace()
+		if lexer.matches("!!") {
+			lexer.advance(2)
+			return
+		}
+		let position = lexer.position
+		if lexer.matches("::") {
+			throw makeError(.conditionalSecondPartInvalid(secondPart: "::"), at: position)
+		}
+		if lexer.peek() == ":" {
+			throw makeError(.conditionalSecondPartInvalid(secondPart: ":"), at: position)
+		}
+		if let match = operators.longestMatch(.infix, in: lexer.scalars, at: position) {
+			throw makeError(.conditionalPrecedenceTooLoose(symbol: match.entry.symbol), at: position)
+		}
+		throw makeError(.confused(reason: "Confused: Found ?? but no !!"), at: start)
+	}
+
+	// MARK: Folding
+
+	/// Applies the operator on top of the stack to its operands.
+	static func reduce(_ operands: inout [Operand], _ pending: inout [PendingOperator]) {
+		guard let top = pending.popLast() else {
+			return
+		}
+		switch top {
+		case .prefix(let entry, let range):
+			guard let operand = operands.popLast() else {
+				return
+			}
+			let reference = OperatorReference(entry: entry, range: range)
+			let expression = Expr(
+				kind: .prefix(reference, operand.expression), range: range.union(operand.expression.range))
+			operands.append(Operand(expression: expression, isItemTarget: operand.isItemTarget, openChain: nil))
+		case .postfix(let operation):
+			guard let operand = operands.popLast() else {
+				return
+			}
+			let expression = apply(operation, to: operand.expression)
+			operands.append(Operand(expression: expression, isItemTarget: operand.isItemTarget, openChain: nil))
+		case .infix(let infix):
+			reduceInfix(infix, &operands, &pending)
+		}
+	}
+
+	private static func reduceInfix(
+		_ infix: PendingInfix,
+		_ operands: inout [Operand],
+		_ pending: inout [PendingOperator]
+	) {
+		let reference = OperatorReference(entry: infix.entry, range: infix.range)
+
+		if infix.entry.associativity == .list {
+			// Every occurrence of the operator directly below belongs to the same list.
+			var operatorCount = 1
+			while let below = pending.last, case .infix(let other) = below,
+				other.entry.symbol == infix.entry.symbol, other.entry.precedence == infix.entry.precedence
+			{
+				pending.removeLast()
+				operatorCount += 1
+			}
+			let wanted = operatorCount + (infix.lacksRightOperand ? 0 : 1)
+			let count = min(wanted, operands.count)
+			let members = operands[(operands.count - count)...].map { $0.expression }
+			operands.removeLast(count)
+			var range = infix.range
+			for member in members {
+				range = range.union(member.range)
+			}
+			let expression = Expr(kind: .listInfix(reference, members), range: range)
+			operands.append(Operand(expression: expression, isItemTarget: false, openChain: nil))
+			return
+		}
+
+		guard let right = operands.popLast(), let left = operands.popLast() else {
+			return
+		}
+		let range = left.expression.range.union(right.expression.range)
+
+		if let middle = infix.conditionalMiddle {
+			let ternary = Ternary(condition: left.expression, whenTrue: middle, whenFalse: right.expression)
+			operands.append(
+				Operand(
+					expression: Expr(kind: .ternary(ternary), range: range),
+					isItemTarget: right.isItemTarget, openChain: nil))
+		} else if let kind = infix.assignmentKind {
+			let assignment = Assignment(
+				kind: kind, target: left.expression, value: right.expression, operatorRange: infix.range)
+			operands.append(
+				Operand(
+					expression: Expr(kind: .assignment(assignment), range: range),
+					isItemTarget: left.isItemTarget, openChain: nil))
+		} else if infix.entry.associativity == .chain {
+			var chain = Chain(operands: [left.expression, right.expression], operators: [reference])
+			if left.openChain == infix.entry.precedence, case .chain(let earlier) = left.expression.kind {
+				chain = earlier
+				chain.operands.append(right.expression)
+				chain.operators.append(reference)
+			}
+			operands.append(
+				Operand(
+					expression: Expr(kind: .chain(chain), range: range),
+					isItemTarget: right.isItemTarget, openChain: infix.entry.precedence))
+		} else {
+			operands.append(
+				Operand(
+					expression: Expr(kind: .infix(reference, left.expression, right.expression), range: range),
+					isItemTarget: right.isItemTarget, openChain: nil))
+		}
+	}
+
+	/// Builds the node for a postfix operation on an expression.
+	static func apply(_ operation: PostfixOperation, to expression: Expr) -> Expr {
+		switch operation {
+		case .symbol(let entry, let range):
+			let reference = OperatorReference(entry: entry, range: range)
+			return Expr(kind: .postfix(reference, expression), range: expression.range.union(range))
+		case .methodCall(let suffix):
+			let call = MethodCall(
+				invocant: expression, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
+			return Expr(kind: .methodCall(call), range: expression.range.union(suffix.range))
+		}
+	}
+}

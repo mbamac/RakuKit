@@ -1,0 +1,209 @@
+// `.gist` and `.Str` of the core types, and the decimal form of a `Num`.
+
+import RakuKitCore
+
+enum TextForms {
+	static func install(into runtime: inout Runtime) {
+		runtime.addMethod("gist", to: .mu, muGist)
+		runtime.addMethod("Str", to: .mu, muStr)
+		runtime.addMethod("gist", to: .cool, coolGist)
+		runtime.addMethod("Str", to: .num, numStr)
+		runtime.addMethod("Str", to: .str, strStr)
+		runtime.addMethod("Str", to: .bool, boolStr)
+		runtime.addMethod("gist", to: .nilType, nilGist)
+		runtime.addMethod("Str", to: .nilType, nilStr)
+	}
+
+	// MARK: Helpers for other built-ins
+
+	/// The `.gist` of a value as Swift text, the way `say` needs it.
+	///
+	/// The values whose method is known not to be overridden (immediate
+	/// values and plain strings) are formatted here without a method call;
+	/// everything else is asked for `.gist`.
+	static func gist(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> String {
+		let value = runtime.heap.decont(operand)
+		if value.isInt || value.isNativeInt {
+			return String(value.intValue)
+		}
+		if value.isBool {
+			return value.boolValue ? "True" : "False"
+		}
+		if value.isNum || value.isNativeNum {
+			return NumText.format(value.numValue)
+		}
+		if runtime.heap.isStr(value) && runtime.heap.typeID(of: value) == .str {
+			return runtime.heap.string(of: value)
+		}
+		let answer = try runtime.callMethod(runtime.names.gist, on: value)
+		let text = runtime.heap.decont(answer)
+		guard runtime.heap.isStr(text) else {
+			throw runtime.fail(.invalidOperand, "gist of \(runtime.typeName(of: value)) returned \(runtime.typeName(of: text)) instead of a Str")
+		}
+		return runtime.heap.string(of: text)
+	}
+
+	/// What `.Str` of a type object does: a warning and the empty string.
+	static func undefinedStr(_ runtime: inout Runtime, _ invocant: Value) -> Value {
+		Support.warnUndefinedString(runtime, invocant)
+		return runtime.heap.makeStr("")
+	}
+
+	// MARK: Methods
+
+	// `Mu.gist`: the name in parentheses for a type object. A defined object
+	// of a type without its own `gist` shows as a constructor call; without
+	// attributes that call has no arguments.
+	static func muGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		if Support.isTypeObject(runtime, invocant) {
+			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
+		}
+		return runtime.heap.makeStr("\(runtime.typeName(of: invocant)).new")
+	}
+
+	// `Mu.Str`: a warning for a type object; for a defined object the type
+	// name and the identity, which stays fixed because objects never move.
+	static func muStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		if !runtime.heap.isDefined(invocant) {
+			return undefinedStr(&runtime, invocant)
+		}
+		if invocant.holdsReference {
+			return runtime.heap.makeStr("\(runtime.typeName(of: invocant))<\(invocant.ref.index)>")
+		}
+		return runtime.heap.makeStr(runtime.typeName(of: invocant))
+	}
+
+	// `Cool.gist`: a defined value shows as its `.Str`.
+	static func coolGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		if Support.isTypeObject(runtime, invocant) {
+			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
+		}
+		if runtime.heap.isStr(invocant) {
+			return invocant
+		}
+		return runtime.heap.makeStr(try runtime.stringify(invocant))
+	}
+
+	static func numStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		guard invocant.isNum || invocant.isNativeNum else {
+			return undefinedStr(&runtime, invocant)
+		}
+		return runtime.heap.makeStr(NumText.format(invocant.numValue))
+	}
+
+	static func strStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		guard runtime.heap.isStr(invocant) else {
+			return undefinedStr(&runtime, invocant)
+		}
+		return invocant
+	}
+
+	static func boolStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		guard invocant.isBool else {
+			return undefinedStr(&runtime, invocant)
+		}
+		return runtime.heap.makeStr(invocant.boolValue ? "True" : "False")
+	}
+
+	// `Nil` is a type object, but it shows as its name without parentheses.
+	static func nilGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		runtime.heap.makeStr("Nil")
+	}
+
+	static func nilStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		Support.warn(runtime, "Use of Nil in string context")
+		return runtime.heap.makeStr("")
+	}
+}
+
+/// The decimal text of a `Num`.
+enum NumText {
+	/// Formats a number the way `Num.Str` does: the shortest digits that
+	/// read back as the same number; fixed notation for magnitudes from
+	/// 1e-4 up to (not including) 1e16, without a fraction when there is
+	/// none; outside that range one digit before the point and a signed
+	/// exponent of at least two digits (`1e+16`, `9.9e-05`).
+	static func format(_ number: Double) -> String {
+		if number.isNaN {
+			return "NaN"
+		}
+		if number.isInfinite {
+			return number < 0 ? "-Inf" : "Inf"
+		}
+		let sign = number.sign == .minus ? "-" : ""
+		if number == 0 {
+			return sign + "0"
+		}
+		let (digits, exponent) = shortestDigits(of: number.magnitude)
+		if exponent >= -4 && exponent < 16 {
+			return sign + fixed(digits, exponent)
+		}
+		return sign + scientific(digits, exponent)
+	}
+
+	// The shortest round-trip digits of a positive finite number, without
+	// leading or trailing zeros, and the decimal exponent of the first
+	// digit: 1234.5 gives ("12345", 3), 0.00015 gives ("15", -4).
+	//
+	// The digits come from the standard library's `description`, which
+	// produces the shortest round-trip form in either fixed (`1234.5`,
+	// `1000000000000000.0`) or exponent (`1.5e-05`) notation; only its
+	// layout differs from the one wanted here.
+	static func shortestDigits(of number: Double) -> (digits: String, exponent: Int) {
+		let text = number.description
+		var mantissa = Substring(text)
+		var exponent = 0
+		if let marker = text.firstIndex(where: { $0 == "e" || $0 == "E" }) {
+			mantissa = text[..<marker]
+			exponent = Int(text[text.index(after: marker)...]) ?? 0
+		}
+		var whole = mantissa
+		var fraction = Substring("")
+		if let point = mantissa.firstIndex(of: ".") {
+			whole = mantissa[..<point]
+			fraction = mantissa[mantissa.index(after: point)...]
+		}
+		// value = 0.(whole fraction) × 10^(whole.count + exponent)
+		var all = Array(whole) + Array(fraction)
+		var leadingExponent = whole.count + exponent - 1
+		while let first = all.first, first == "0" {
+			all.removeFirst()
+			leadingExponent -= 1
+		}
+		while let last = all.last, last == "0" {
+			all.removeLast()
+		}
+		if all.isEmpty {
+			return ("0", 0)
+		}
+		return (String(all), leadingExponent)
+	}
+
+	static func fixed(_ digits: String, _ exponent: Int) -> String {
+		if exponent < 0 {
+			return "0." + String(repeating: "0", count: -exponent - 1) + digits
+		}
+		let integerCount = exponent + 1
+		if digits.count <= integerCount {
+			return digits + String(repeating: "0", count: integerCount - digits.count)
+		}
+		let split = digits.index(digits.startIndex, offsetBy: integerCount)
+		return String(digits[..<split]) + "." + String(digits[split...])
+	}
+
+	static func scientific(_ digits: String, _ exponent: Int) -> String {
+		var text = String(digits.prefix(1))
+		if digits.count > 1 {
+			text += "." + String(digits.dropFirst())
+		}
+		let magnitude = String(exponent.magnitude)
+		let padded = magnitude.count < 2 ? "0" + magnitude : magnitude
+		return text + "e" + (exponent < 0 ? "-" : "+") + padded
+	}
+}

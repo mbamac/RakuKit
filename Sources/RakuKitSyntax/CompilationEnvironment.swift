@@ -1,0 +1,77 @@
+// The interface between the parser and whoever compiles its output.
+
+/// What the parser asks of the compiler while it reads a program.
+///
+/// Parsing is single-pass: a declaration changes the meaning of the text that
+/// follows it, so the parser reports scopes and declarations as it meets them
+/// and asks about names before it decides how to read them. The parser does
+/// not depend on the runtime; this protocol is its only way out.
+///
+/// The environment owns the symbol tables. The syntax tree carries names and
+/// the identifiers of the scopes the environment opened, nothing else.
+///
+/// A method that rejects what it is given throws; a ``SyntaxError`` is
+/// reported like an error of the parser itself, any other error passes
+/// through the parser unchanged.
+public protocol CompilationEnvironment: AnyObject {
+	/// Opens a lexical scope nested in the current one and makes it current.
+	/// - Parameter kind: What opens the scope.
+	/// - Returns: An identifier the parser stores in the node that owns the scope.
+	func enterScope(_ kind: ScopeKind) -> ScopeID
+
+	/// Closes the current scope and makes its parent current.
+	func leaveScope()
+
+	/// Records a declaration in the current scope.
+	///
+	/// The parser calls this as soon as the declared name has been read,
+	/// before an initializer, so that the rest of the statement already sees
+	/// the declaration.
+	/// - Throws: An error when the declaration is not allowed here.
+	func declare(_ declaration: Declaration) throws
+
+	/// Tells whether a variable may be used at this point of the program.
+	func isDeclared(_ variable: Variable) -> Bool
+
+	/// Tells what a bare name stands for at this point of the program.
+	///
+	/// The answer decides how the name is parsed: a type or a value is a term
+	/// on its own, anything else is a routine call that takes the expression
+	/// after it as arguments.
+	func classify(_ name: Name) -> NameKind
+}
+
+/// Identifies a lexical scope opened by a ``CompilationEnvironment``.
+public struct ScopeID: Hashable, Sendable {
+	/// The value chosen by the environment.
+	public var rawValue: Int
+
+	/// Creates an identifier.
+	public init(_ rawValue: Int) {
+		self.rawValue = rawValue
+	}
+}
+
+/// The constructs that open a lexical scope.
+public enum ScopeKind: Equatable, Sendable {
+	/// A block in braces.
+	case block
+}
+
+/// Something a program declares.
+public enum Declaration: Equatable, Sendable {
+	/// A variable introduced by a declarator.
+	case variable(scope: DeclarationScope, variable: Variable)
+}
+
+/// What a bare name stands for.
+public enum NameKind: Equatable, Sendable {
+	/// Nothing known; the name may be a routine declared later.
+	case unknown
+	/// A routine.
+	case routine
+	/// A type.
+	case type
+	/// A value: an enumeration value, a constant or a variable without sigil.
+	case term
+}

@@ -1,0 +1,475 @@
+// Internal types: name, parents, linearization, method table and the
+// per-type method cache.
+
+/// What a method name resolves to on a type.
+public struct MethodEntry: BitwiseCopyable, Sendable {
+	/// How the method is implemented.
+	public enum Kind: UInt8, Sendable, BitwiseCopyable {
+		/// The type has no such method.
+		case absent = 0
+		/// A function written in Swift; see ``MethodEntry/native``.
+		case native = 1
+		/// A code object on the heap; see ``MethodEntry/code``.
+		case code = 2
+	}
+
+	/// How the method is implemented.
+	public var kind: Kind
+	/// The native function, for `Kind.native`.
+	public var native: NativeID
+	/// The code object, for `Kind.code`.
+	public var code: ObjRef
+	/// The type that declares the method.
+	public var owner: TypeID
+
+	/// Creates an entry.
+	public init(kind: Kind, native: NativeID, code: ObjRef, owner: TypeID) {
+		self.kind = kind
+		self.native = native
+		self.code = code
+		self.owner = owner
+	}
+
+	/// The entry that says "no such method".
+	public static var absent: MethodEntry {
+		MethodEntry(kind: .absent, native: NativeID(raw: 0), code: .null, owner: .null)
+	}
+
+	/// An entry for a native function. The owner is filled in when the entry
+	/// is added to a type.
+	public static func nativeFunction(_ id: NativeID) -> MethodEntry {
+		MethodEntry(kind: .native, native: id, code: .null, owner: .null)
+	}
+
+	/// An entry for a code object. The owner is filled in when the entry is
+	/// added to a type.
+	public static func codeObject(_ ref: ObjRef) -> MethodEntry {
+		MethodEntry(kind: .code, native: NativeID(raw: 0), code: ref, owner: .null)
+	}
+
+	/// True unless the entry says "no such method".
+	public var isPresent: Bool { kind != .absent }
+}
+
+/// A failure to define a type.
+public enum TypeDefinitionError: Error, Sendable, Equatable {
+	/// A parent is not a type of this table.
+	case unknownParent(TypeID)
+	/// The parents cannot be put into one consistent order.
+	case inconsistentHierarchy(name: String)
+}
+
+struct MethodCacheSlot: BitwiseCopyable {
+	// 0 marks an empty slot; `Symbol.null` is never a method name.
+	var symbol: UInt32
+	var entry: MethodEntry
+}
+
+struct TypeRecord {
+	var name: String
+	var parents: [TypeID]
+	var typeObject: ObjRef
+	// The linearization, the type itself first. Kept in unmanaged memory
+	// because subtype tests and method lookups read it on every call.
+	var mro: UnsafeMutablePointer<TypeID>
+	var mroCount: Int
+	var ownMethods: [Symbol: MethodEntry]
+	var ownMethodOrder: [Symbol]
+	// Number of own methods that are code objects; lets the root scan skip
+	// types that have none.
+	var codeMethodCount: Int
+	// Open-addressing table from method name to the entry found by walking
+	// the linearization; misses are cached too.
+	var cache: UnsafeMutablePointer<MethodCacheSlot>?
+	var cacheCapacity: Int
+	var cacheCount: Int
+	var cacheEpoch: UInt64
+}
+
+// The table proper lives at a fixed address, because the collector reaches it
+// through the context pointer of a root source while the owning struct is
+// free to move.
+struct TypeTableStorage {
+	var records: UnsafeMutablePointer<TypeRecord>
+	var count: Int
+	var capacity: Int
+	// Bumped whenever a method is added; a cache from an older epoch is
+	// discarded on its next use.
+	var epoch: UInt64
+}
+
+/// The internal types of one interpreter.
+///
+/// An internal type is what the runtime needs to execute: a name, parents,
+/// the method resolution order computed by C3, and a method table. The Raku
+/// view of a type (its metaobject) is a separate object created on demand.
+///
+/// Reading is not `mutating` even where it fills a method cache: the caches
+/// are private memory of the table, and lookups have to be possible wherever
+/// the runtime is only borrowed.
+public struct TypeTable: ~Copyable {
+	let storage: UnsafeMutablePointer<TypeTableStorage>
+
+	/// Creates a table that holds no types.
+	public init() {
+		let records = UnsafeMutablePointer<TypeRecord>.allocate(capacity: 64)
+		// Record 0 stands for `TypeID.null`, so that the number of a real
+		// type is never 0.
+		records.initialize(to: TypeTable.makeRecord(name: "", parents: [], linearization: []))
+		storage = UnsafeMutablePointer<TypeTableStorage>.allocate(capacity: 1)
+		storage.initialize(to: TypeTableStorage(records: records, count: 1, capacity: 64, epoch: 1))
+	}
+
+	deinit {
+		let table = storage.pointee
+		var index = 0
+		while index < table.count {
+			table.records[index].mro.deallocate()
+			table.records[index].cache?.deallocate()
+			index += 1
+		}
+		table.records.deinitialize(count: table.count)
+		table.records.deallocate()
+		storage.deallocate()
+	}
+
+	static func makeRecord(name: String, parents: [TypeID], linearization: [TypeID]) -> TypeRecord {
+		// At least one element is allocated so that the pointer is always
+		// valid to deallocate.
+		let mro = UnsafeMutablePointer<TypeID>.allocate(capacity: max(linearization.count, 1))
+		var index = 0
+		while index < linearization.count {
+			mro[index] = linearization[index]
+			index += 1
+		}
+		return TypeRecord(
+			name: name,
+			parents: parents,
+			typeObject: .null,
+			mro: mro,
+			mroCount: linearization.count,
+			ownMethods: [:],
+			ownMethodOrder: [],
+			codeMethodCount: 0,
+			cache: nil,
+			cacheCapacity: 0,
+			cacheCount: 0,
+			cacheEpoch: 0
+		)
+	}
+
+	@inline(__always)
+	func record(_ type: TypeID) -> UnsafeMutablePointer<TypeRecord> {
+		assert(isValid(type), "type identifier out of range")
+		return storage.pointee.records + Int(type.raw)
+	}
+
+	// MARK: Definition
+
+	/// Defines a type.
+	///
+	/// - Parameters:
+	///   - name: The name of the type, for messages and introspection.
+	///   - parents: The direct parents in declaration order; empty only for
+	///     the root of the hierarchy.
+	/// - Returns: The identifier of the new type. Identifiers are handed out
+	///   in order, starting at 1.
+	/// - Throws: ``TypeDefinitionError`` when a parent is unknown or when C3
+	///   finds no consistent linearization.
+	public mutating func define(name: String, parents: [TypeID]) throws -> TypeID {
+		for parent in parents where !isValid(parent) {
+			throw TypeDefinitionError.unknownParent(parent)
+		}
+		let id = TypeID(raw: UInt32(storage.pointee.count))
+		guard let linearization = linearize(id, parents: parents) else {
+			throw TypeDefinitionError.inconsistentHierarchy(name: name)
+		}
+		if storage.pointee.count == storage.pointee.capacity {
+			let newCapacity = storage.pointee.capacity * 2
+			let grown = UnsafeMutablePointer<TypeRecord>.allocate(capacity: newCapacity)
+			grown.moveInitialize(from: storage.pointee.records, count: storage.pointee.count)
+			storage.pointee.records.deallocate()
+			storage.pointee.records = grown
+			storage.pointee.capacity = newCapacity
+		}
+		(storage.pointee.records + storage.pointee.count).initialize(
+			to: TypeTable.makeRecord(name: name, parents: parents, linearization: linearization)
+		)
+		storage.pointee.count += 1
+		return id
+	}
+
+	// C3: repeatedly take the first head of the parents' linearizations (and
+	// of the parent list itself) that does not appear later in any of them.
+	func linearize(_ id: TypeID, parents: [TypeID]) -> [TypeID]? {
+		var sequences: [[TypeID]] = []
+		for parent in parents {
+			sequences.append(mro(of: parent))
+		}
+		sequences.append(parents)
+		var positions = [Int](repeating: 0, count: sequences.count)
+		var result = [id]
+		while true {
+			var candidate: TypeID? = nil
+			var exhausted = true
+			for source in 0..<sequences.count where positions[source] < sequences[source].count {
+				exhausted = false
+				let head = sequences[source][positions[source]]
+				var appearsLater = false
+				for other in 0..<sequences.count where !appearsLater {
+					var position = positions[other] + 1
+					while position < sequences[other].count {
+						if sequences[other][position] == head {
+							appearsLater = true
+							break
+						}
+						position += 1
+					}
+				}
+				if !appearsLater {
+					candidate = head
+					break
+				}
+			}
+			if exhausted {
+				return result
+			}
+			guard let next = candidate else {
+				return nil
+			}
+			result.append(next)
+			for source in 0..<sequences.count where positions[source] < sequences[source].count && sequences[source][positions[source]] == next {
+				positions[source] += 1
+			}
+		}
+	}
+
+	func setTypeObject(_ object: ObjRef, of type: TypeID) {
+		record(type).pointee.typeObject = object
+	}
+
+	// MARK: Queries
+
+	/// Number of defined types.
+	public var count: Int { storage.pointee.count - 1 }
+
+	/// Tells whether an identifier names a type of this table.
+	public func isValid(_ type: TypeID) -> Bool {
+		type.raw != 0 && Int(type.raw) < storage.pointee.count
+	}
+
+	/// The name of a type.
+	public func name(of type: TypeID) -> String {
+		record(type).pointee.name
+	}
+
+	/// The names of all defined types with their identifiers, in definition
+	/// order. For the compiler, which decides by them whether a bare name is
+	/// a type.
+	public var namedTypes: [(name: String, id: TypeID)] {
+		let table = storage.pointee
+		var result: [(name: String, id: TypeID)] = []
+		result.reserveCapacity(table.count - 1)
+		var index = 1
+		while index < table.count {
+			result.append((name: table.records[index].name, id: TypeID(raw: UInt32(index))))
+			index += 1
+		}
+		return result
+	}
+
+	/// The direct parents of a type, in declaration order.
+	public func parents(of type: TypeID) -> [TypeID] {
+		record(type).pointee.parents
+	}
+
+	/// The method resolution order of a type: the type itself first, the
+	/// root of the hierarchy last.
+	public func mro(of type: TypeID) -> [TypeID] {
+		let entry = record(type)
+		var result: [TypeID] = []
+		result.reserveCapacity(entry.pointee.mroCount)
+		var index = 0
+		while index < entry.pointee.mroCount {
+			result.append(entry.pointee.mro[index])
+			index += 1
+		}
+		return result
+	}
+
+	/// The type object of a type: its undefined instance.
+	public func typeObject(of type: TypeID) -> ObjRef {
+		record(type).pointee.typeObject
+	}
+
+	/// Tells whether `type` is `ancestor` or inherits from it.
+	public func isSubtype(_ type: TypeID, of ancestor: TypeID) -> Bool {
+		if type.raw == ancestor.raw {
+			return true
+		}
+		let entry = storage.pointee.records + Int(type.raw)
+		let mro = entry.pointee.mro
+		let count = entry.pointee.mroCount
+		var index = 1
+		while index < count {
+			if mro[index].raw == ancestor.raw {
+				return true
+			}
+			index += 1
+		}
+		return false
+	}
+
+	// MARK: Methods
+
+	/// Adds a method to a type, replacing a method of the same name declared
+	/// by the same type.
+	///
+	/// - Parameters:
+	///   - entry: The implementation; its `owner` is set to `type`.
+	///   - name: The method name.
+	///   - type: The type that declares the method.
+	public mutating func addMethod(_ entry: MethodEntry, named name: Symbol, to type: TypeID) {
+		precondition(isValid(type), "method added to an unknown type")
+		precondition(name.id != 0, "a method needs a name")
+		precondition(entry.isPresent, "an absent entry is not a method")
+		var stored = entry
+		stored.owner = type
+		let target = record(type)
+		let previous = target.pointee.ownMethods.updateValue(stored, forKey: name)
+		if let previous {
+			if previous.kind == .code {
+				target.pointee.codeMethodCount -= 1
+			}
+		} else {
+			target.pointee.ownMethodOrder.append(name)
+		}
+		if stored.kind == .code {
+			target.pointee.codeMethodCount += 1
+		}
+		// A new method can change what any subtype resolves, so every cache
+		// is stale now.
+		storage.pointee.epoch &+= 1
+	}
+
+	/// The names of the methods a type declares itself, in declaration order.
+	public func ownMethodNames(of type: TypeID) -> [Symbol] {
+		record(type).pointee.ownMethodOrder
+	}
+
+	/// Resolves a method name on a type by its method resolution order.
+	///
+	/// - Returns: The entry of the first type in the order that declares the
+	///   method, or ``MethodEntry/absent``.
+	public func findMethod(_ name: Symbol, in type: TypeID) -> MethodEntry {
+		let table = storage.pointee
+		assert(type.raw != 0 && Int(type.raw) < table.count, "type identifier out of range")
+		let entry = table.records + Int(type.raw)
+		if entry.pointee.cacheEpoch == table.epoch, let cache = entry.pointee.cache {
+			let mask = entry.pointee.cacheCapacity - 1
+			var slot = Int(name.id) & mask
+			while true {
+				let candidate = cache[slot]
+				if candidate.symbol == name.id {
+					return candidate.entry
+				}
+				if candidate.symbol == 0 {
+					break
+				}
+				slot = (slot + 1) & mask
+			}
+		}
+		return resolveMethod(name, in: type)
+	}
+
+	@inline(never)
+	func resolveMethod(_ name: Symbol, in type: TypeID) -> MethodEntry {
+		let table = storage.pointee
+		let entry = table.records + Int(type.raw)
+		if entry.pointee.cacheEpoch != table.epoch {
+			if let cache = entry.pointee.cache {
+				var slot = 0
+				while slot < entry.pointee.cacheCapacity {
+					cache[slot] = MethodCacheSlot(symbol: 0, entry: .absent)
+					slot += 1
+				}
+			}
+			entry.pointee.cacheCount = 0
+			entry.pointee.cacheEpoch = table.epoch
+		}
+
+		var found = MethodEntry.absent
+		var index = 0
+		while index < entry.pointee.mroCount {
+			let owner = entry.pointee.mro[index]
+			if let declared = table.records[Int(owner.raw)].ownMethods[name] {
+				found = declared
+				break
+			}
+			index += 1
+		}
+
+		// `Symbol.null` cannot be cached: its number marks an empty slot.
+		if name.id != 0 {
+			if entry.pointee.cache == nil || (entry.pointee.cacheCount + 1) * 2 > entry.pointee.cacheCapacity {
+				TypeTable.growCache(of: entry)
+			}
+			if let cache = entry.pointee.cache {
+				TypeTable.insert(MethodCacheSlot(symbol: name.id, entry: found), into: cache, capacity: entry.pointee.cacheCapacity)
+				entry.pointee.cacheCount += 1
+			}
+		}
+		return found
+	}
+
+	static func insert(_ slot: MethodCacheSlot, into cache: UnsafeMutablePointer<MethodCacheSlot>, capacity: Int) {
+		let mask = capacity - 1
+		var position = Int(slot.symbol) & mask
+		while cache[position].symbol != 0 {
+			position = (position + 1) & mask
+		}
+		cache[position] = slot
+	}
+
+	static func growCache(of entry: UnsafeMutablePointer<TypeRecord>) {
+		let oldCapacity = entry.pointee.cacheCapacity
+		// Always a power of two: the probe sequence masks instead of dividing.
+		let newCapacity = max(16, oldCapacity * 2)
+		let grown = UnsafeMutablePointer<MethodCacheSlot>.allocate(capacity: newCapacity)
+		grown.initialize(repeating: MethodCacheSlot(symbol: 0, entry: .absent), count: newCapacity)
+		if let old = entry.pointee.cache {
+			var position = 0
+			while position < oldCapacity {
+				if old[position].symbol != 0 {
+					insert(old[position], into: grown, capacity: newCapacity)
+				}
+				position += 1
+			}
+			old.deallocate()
+		}
+		entry.pointee.cache = grown
+		entry.pointee.cacheCapacity = newCapacity
+	}
+
+	// MARK: Roots
+
+	// The root scanner of the table: type objects and the code objects of
+	// methods are kept alive by the types that refer to them.
+	static func scanRoots(_ context: UnsafeMutableRawPointer?, _ heap: inout Heap) {
+		guard let context else {
+			return
+		}
+		let table = context.assumingMemoryBound(to: TypeTableStorage.self).pointee
+		var index = 1
+		while index < table.count {
+			let entry = table.records + index
+			heap.markRoot(.object(entry.pointee.typeObject))
+			if entry.pointee.codeMethodCount > 0 {
+				for method in entry.pointee.ownMethods.values where method.kind == .code {
+					heap.markRoot(.object(method.code))
+				}
+			}
+			index += 1
+		}
+	}
+}

@@ -1,0 +1,85 @@
+// Built-in methods of the core types, written in Swift.
+
+/// The built-in methods of the core types.
+///
+/// This file is the pattern every built-in method follows.
+///
+/// **1. Write the method as a static function** with the signature of
+/// ``NativeFunction``: `(inout Runtime, Arguments) throws(Raise) -> Value`.
+/// Name it after the type and the method (`intStr` for `Int.Str`).
+///
+/// **2. Read the arguments.** `arguments[0]` is the invocant and is never a
+/// container reference. It can be a type object (`Int.Str` is a legal call),
+/// and it can be an instance of a derived type (`True.Str` reaches `Int.Str`
+/// until `Bool` declares its own). The other arguments arrive as the caller
+/// passed them; read them with `runtime.heap.decont(_:)` unless the method
+/// really wants the container.
+///
+/// **3. Keep the collector in mind.** Every function that allocates
+/// (`makeStr`, `makeScalar`, `allocate…`) can collect before it returns. The
+/// arguments are rooted by the caller for the whole call. A value the method
+/// *creates* and still needs after a later allocation is not: protect it.
+///
+/// ```swift
+/// let scope = runtime.heap.openScope()
+/// defer { runtime.heap.closeScope(scope) }
+/// let first = runtime.heap.makeStr("a")
+/// runtime.heap.protect(first)
+/// let second = runtime.heap.makeStr("b")   // may collect; `first` survives
+/// ```
+///
+/// A value that is returned right after it was created needs no protection.
+/// Functions that take values and allocate (`makeDescriptor`, `makeScalar`)
+/// protect their own parameters, so a fresh value can be passed to them
+/// directly. `Runtime.makeDescriptor` is the worked example of the rule.
+///
+/// **4. Fail by throwing**, never by trapping:
+/// `throw runtime.fail(.invalidOperand, "…")`. The message is what the user
+/// sees for now; typed exceptions replace the fault codes later without a
+/// change to this shape.
+///
+/// **5. Do not call back into Raku code** from a native method. A method
+/// that needs to run a block or another method written in Raku belongs in
+/// the prelude or has to be driven by the virtual machine.
+///
+/// **6. Register the method** in ``Runtime/installCoreMethods()`` with one
+/// line. A type inherits the methods of its parents, so register a method on
+/// the most general type whose instances it handles.
+///
+/// Fields of objects are written only through `runtime.heap.setField`.
+enum CoreMethods {
+	// `Mu.defined`: no allocation, a `Bool` result. `isDefined` answers for
+	// every kind of value, type objects included.
+	static func muDefined(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		.bool(runtime.heap.isDefined(arguments[0]))
+	}
+
+	// `Int.Str`: an allocation whose result is returned at once, the type
+	// object as invocant, and a failure for an invocant this implementation
+	// does not handle yet.
+	static func intStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		if !runtime.heap.isDefined(invocant) {
+			// A type object has no digits: it stringifies to nothing, and
+			// says so.
+			runtime.warn(
+				"Use of uninitialized value of type \(runtime.typeName(of: invocant)) in string context.\n"
+					+ "Methods .^name, .raku, .gist, or .say can be used to stringify it to something meaningful."
+			)
+			return runtime.heap.makeStr("")
+		}
+		guard invocant.isInt else {
+			throw runtime.fail(.unsupported, "Int.Str is implemented only for a small defined Int, not for \(runtime.typeName(of: invocant))")
+		}
+		return runtime.heap.makeStr(String(invocant.intValue))
+	}
+}
+
+extension Runtime {
+	/// Installs the built-in methods of the core types. Called once, when
+	/// the runtime is created. See ``CoreMethods`` for the pattern.
+	mutating func installCoreMethods() {
+		addMethod("defined", to: .mu, CoreMethods.muDefined)
+		addMethod("Str", to: .int, CoreMethods.intStr)
+	}
+}

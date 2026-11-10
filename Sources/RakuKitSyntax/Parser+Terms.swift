@@ -1,0 +1,554 @@
+// Terms, postfix operators, calls and declarations.
+
+extension Parser {
+	/// A term as the expression parser needs it.
+	struct TermResult {
+		var expression: Expr
+		/// The term is a scalar variable or a declaration of one.
+		var isItemTarget = false
+		/// False for a call that took the rest of the expression as its arguments.
+		var acceptsPostfix = true
+		/// The term is a number literal, after which a dot has rules of its own.
+		var isNumber = false
+	}
+
+	/// Words that introduce constructs the parser does not handle yet. Meeting
+	/// one is reported as such instead of reading the word as a routine call.
+	static let unsupportedKeywords: Set<String> = [
+		"sub", "multi", "proto", "only", "method", "submethod", "macro", "regex", "token", "rule",
+		"class", "role", "grammar", "module", "package", "unit", "enum", "subset", "constant", "also",
+		"use", "no", "need", "import", "require",
+		"while", "until", "for", "loop", "repeat", "given", "when", "default", "with", "without", "orwith",
+		"whenever", "react", "supply", "gather", "start", "try", "do", "quietly", "eager", "lazy", "hyper",
+		"race", "sink", "once", "state", "has", "anon", "augment", "supersede",
+		"BEGIN", "CHECK", "INIT", "END", "ENTER", "LEAVE", "KEEP", "UNDO", "FIRST", "NEXT", "LAST", "PRE",
+		"POST", "CATCH", "CONTROL", "QUIT", "CLOSE", "DOC",
+	]
+
+	/// Words that open a quoting construct when a delimiter follows them.
+	static let quoteKeywords: Set<String> = [
+		"q", "qq", "Q", "qw", "qww", "qqw", "qqww", "qx", "qqx", "m", "mm", "rx", "s", "ss", "S", "Ss", "tr", "TR",
+	]
+
+	/// Words that continue a variable declaration with a trait.
+	static let traitKeywords: Set<String> = ["is", "of", "does", "will", "where", "handles", "returns"]
+
+	/// Why a routine may not be called without arguments.
+	enum ArgumentRequirement {
+		/// Other languages let the routine default to the topic.
+		case topicDefault
+		/// The routine has nothing sensible to do without arguments.
+		case always
+	}
+
+	/// Routines that may not be called without arguments.
+	static let argumentRequirements: [String: ArgumentRequirement] = [
+		"say": .topicDefault, "print": .topicDefault, "abs": .topicDefault, "chomp": .topicDefault,
+		"chop": .topicDefault, "chr": .topicDefault, "cos": .topicDefault, "defined": .topicDefault,
+		"exp": .topicDefault, "lc": .topicDefault, "log": .topicDefault, "mkdir": .topicDefault,
+		"ord": .topicDefault, "reverse": .topicDefault, "rmdir": .topicDefault, "sin": .topicDefault,
+		"split": .topicDefault, "sqrt": .topicDefault, "uc": .topicDefault, "unlink": .topicDefault,
+		"fc": .topicDefault,
+		"WHAT": .always, "WHICH": .always, "WHERE": .always, "HOW": .always, "WHENCE": .always, "WHO": .always,
+		"VAR": .always, "any": .always, "all": .always, "none": .always, "one": .always, "set": .always,
+		"bag": .always, "tclc": .always, "wordcase": .always, "put": .always,
+	]
+
+	// MARK: Terms
+
+	/// Parses a term at the cursor.
+	/// - Returns: The term, or nil when nothing that can be a term starts here.
+	mutating func parseTerm() throws -> TermResult? {
+		if lexer.isAtEnd {
+			return nil
+		}
+		let start = lexer.position
+		let next = lexer.peek()
+
+		if CharacterClass.isDigit(next) || (next == "." && CharacterClass.isDigit(lexer.peek(1))) {
+			return try parseNumberTerm()
+		}
+		if next == "'" {
+			return try parseSingleQuoted()
+		}
+		if next == "\"" {
+			return try parseDoubleQuoted()
+		}
+		if Sigil(scalar: next) != nil {
+			return try parseVariableTerm()
+		}
+		if next == "(" {
+			return try parseParenthesizedTerm()
+		}
+		if CharacterClass.isIdentifierStart(next) {
+			return try parseIdentifierTerm()
+		}
+		if let match = operators.longestMatch(.term, in: lexer.scalars, at: start) {
+			lexer.advance(match.length)
+			let range = SourceRange(start, lexer.position)
+			return TermResult(expression: Expr(kind: .term(match.entry.symbol), range: range))
+		}
+
+		switch next {
+		case "[":
+			throw notYetImplemented("Array composers and reduction operators", at: start)
+		case "{":
+			throw notYetImplemented("Blocks and hashes used as terms", at: start)
+		case "<", "«":
+			throw notYetImplemented("Quoted word lists", at: start)
+		case "/":
+			throw notYetImplemented("Regexes", at: start)
+		case ".":
+			throw notYetImplemented("Method calls on the topic", at: start)
+		case ":":
+			throw notYetImplemented("Pairs written with a colon", at: start)
+		case "\\":
+			throw notYetImplemented("Captures", at: start)
+		case "‘", "“", "｢":
+			throw notYetImplemented("Strings in typographic quotes", at: start)
+		default:
+			return nil
+		}
+	}
+
+	mutating func parseNumberTerm() throws -> TermResult? {
+		let start = lexer.position
+		guard let scanned = try lexer.scanNumber() else {
+			return nil
+		}
+		let end = lexer.position
+		if scanned.hasLeadingZero, case .integer(let literal) = scanned.literal {
+			let worry = makeError(.leadingZero(value: literal.digits), at: end)
+			worries.append(worry)
+		}
+
+		let next = lexer.peek()
+		if next == "_" && lexer.peek(1) == "_" {
+			let sorrow = makeError(
+				.adHoc(payload: "Only isolated underscores are allowed inside numbers"), at: end)
+			sorrows.append(sorrow)
+		}
+		// A number cannot run into a word: `3x2` is no repetition and `1e` no exponent.
+		if CharacterClass.isIdentifierStart(next) {
+			throw makeError(.confused(reason: "Confused"), at: end)
+		}
+		if next == ".", case .integer = scanned.literal {
+			// A point after an integer starts a method call or a fraction, never nothing.
+			let after = lexer.peek(1)
+			let atEnd = lexer.position + 1 >= lexer.source.count
+			let endsThere = atEnd || CharacterClass.isWhitespace(after) || CharacterClass.isOne(after, of: ",=:;)]}")
+			if endsThere {
+				let sorrow = makeError(.illegalDecimal, at: end + 1)
+				sorrows.append(sorrow)
+				throw makeError(.malformed(what: "postfix call"), at: end + 1)
+			}
+		}
+
+		let kind: ExprKind
+		switch scanned.literal {
+		case .integer(let literal): kind = .integer(literal)
+		case .decimal(let literal): kind = .decimal(literal)
+		case .floating(let literal): kind = .floating(literal)
+		}
+		return TermResult(expression: Expr(kind: kind, range: SourceRange(start, end)), isNumber: true)
+	}
+
+	mutating func parseVariableTerm() throws -> TermResult {
+		let start = lexer.position
+		guard let variable = lexer.scanVariable() else {
+			throw notYetImplemented("Special variables and contextualizers", at: start)
+		}
+		let expression = try variableReference(variable)
+		return TermResult(expression: expression, isItemTarget: variable.sigil == .scalar)
+	}
+
+	/// Builds the node for a use of a variable, after checking that it may be used here.
+	func variableReference(_ variable: Variable) throws -> Expr {
+		try requireSupported(variable)
+		if initializingVariables.contains(variable.text) {
+			throw makeError(.variableInitializer(name: variable.text), at: variable.range.lowerBound)
+		}
+		if !environment.isDeclared(variable) {
+			throw makeError(.undeclared(what: "Variable", symbol: variable.text), at: variable.range.upperBound)
+		}
+		return Expr(kind: .variable(variable), range: variable.range)
+	}
+
+	/// Rejects the kinds of variables that are not handled yet.
+	func requireSupported(_ variable: Variable) throws {
+		let start = variable.range.lowerBound
+		if let twigil = variable.twigil {
+			throw notYetImplemented("Variables with the twigil \(twigil.rawValue)", at: start)
+		}
+		if variable.sigil != .scalar {
+			throw notYetImplemented("Variables with the sigil \(variable.sigil.rawValue)", at: start)
+		}
+		// A colon can only be part of a name as a package separator.
+		if variable.name.unicodeScalars.contains(":") {
+			throw notYetImplemented("Package-qualified variable names", at: start)
+		}
+	}
+
+	mutating func parseParenthesizedTerm() throws -> TermResult {
+		let start = lexer.position
+		let line = lexer.source.line(at: start)
+		lexer.advance()
+		let statements = try parseStatementList()
+		guard lexer.peek() == ")" else {
+			throw makeError(
+				.failGoal(dba: "parenthesized expression", goal: "')'", lineReal: line), at: lexer.position)
+		}
+		lexer.advance()
+		let range = SourceRange(start, lexer.position)
+		return TermResult(expression: Expr(kind: .parentheses(statements), range: range))
+	}
+
+	/// Parses a term that starts with a word: a declaration, a call, a type or a named value.
+	mutating func parseIdentifierTerm() throws -> TermResult? {
+		let start = lexer.position
+		guard let word = lexer.peekIdentifier() else {
+			return nil
+		}
+		let end = word.end
+		let range = SourceRange(start, end)
+		let next = lexer.scalar(at: end)
+
+		if next == ":" && lexer.scalar(at: end + 1) == ":" {
+			throw notYetImplemented("Package-qualified names", at: start)
+		}
+		if isFollowedByFatArrow(at: end) {
+			throw notYetImplemented("Pairs written with =>", at: start)
+		}
+		if word.text == "my" || word.text == "our" {
+			lexer.position = end
+			return try parseDeclaration(scope: word.text == "my" ? .my : .our, start: start)
+		}
+		if next == "(" {
+			lexer.position = end
+			let arguments = try parseParenthesizedArguments()
+			let call = Call(name: Name(word.text), nameRange: range, arguments: arguments)
+			return TermResult(expression: Expr(kind: .call(call), range: SourceRange(start, lexer.position)))
+		}
+		if isKeywordEnd(at: end) {
+			if Parser.unsupportedKeywords.contains(word.text) {
+				throw notYetImplemented("The keyword '\(word.text)'", at: start)
+			}
+			if Parser.quoteKeywords.contains(word.text) && startsQuoteDelimiter(next) {
+				throw notYetImplemented("The quoting construct '\(word.text)'", at: start)
+			}
+		}
+
+		let name = Name(word.text)
+		let kind = environment.classify(name)
+		lexer.position = end
+		switch kind {
+		case .type:
+			return TermResult(expression: Expr(kind: .typeName(name), range: range))
+		case .term:
+			return TermResult(expression: Expr(kind: .termName(name), range: range))
+		case .unknown:
+			// A program may name a routine like a term of the table; the table loses then.
+			if operators.entry(.term, word.text) != nil {
+				return TermResult(expression: Expr(kind: .term(word.text), range: range))
+			}
+			return try parseListOperatorCall(name: name, nameRange: range)
+		case .routine:
+			return try parseListOperatorCall(name: name, nameRange: range)
+		}
+	}
+
+	/// True for a character that can delimit a quoting construct after its keyword.
+	func startsQuoteDelimiter(_ scalar: Unicode.Scalar) -> Bool {
+		// U+0000 is what the lexer reports past the end of the text.
+		if scalar == "\u{0}" || CharacterClass.isWhitespace(scalar) || CharacterClass.isWord(scalar) {
+			return false
+		}
+		return !CharacterClass.isOne(scalar, of: "(),;=.")
+	}
+
+	// MARK: Calls
+
+	/// Parses a call written without parentheses; the cursor is just past the name.
+	///
+	/// Whitespace after the name makes the expression that follows, down to
+	/// the next loose operator, the argument list. Without whitespace, or
+	/// when the statement ends there, the call has no arguments.
+	mutating func parseListOperatorCall(name: Name, nameRange: SourceRange) throws -> TermResult {
+		let end = lexer.position
+		var arguments = ArgumentList(arguments: [], range: SourceRange(end, end))
+		var hasArguments = false
+
+		if CharacterClass.isWhitespace(lexer.peek()) {
+			try lexer.skipWhitespace()
+			if isAtListEnd() {
+				lexer.position = end
+			} else {
+				let expression = try parseExpression(tighterThan: .listPrefix)
+				arguments = ArgumentList(arguments: Parser.arguments(from: expression), range: expression.range)
+				hasArguments = true
+			}
+		}
+		if !hasArguments {
+			try checkCallWithoutArguments(name.text)
+		}
+		let call = Call(name: name, nameRange: nameRange, arguments: arguments)
+		let range = SourceRange(nameRange.lowerBound, max(end, arguments.range.upperBound))
+		return TermResult(expression: Expr(kind: .call(call), range: range), acceptsPostfix: !hasArguments)
+	}
+
+	/// Splits the expression of an argument list at its top-level commas.
+	static func arguments(from expression: Expr) -> [Argument] {
+		if case .listInfix(let reference, let members) = expression.kind, reference.symbol == "," {
+			return members.map { Argument.positional($0) }
+		}
+		return [.positional(expression)]
+	}
+
+	/// Parses arguments in parentheses; the cursor is on the opening parenthesis.
+	mutating func parseParenthesizedArguments() throws -> ArgumentList {
+		let start = lexer.position
+		let line = lexer.source.line(at: start)
+		lexer.advance()
+		try lexer.skipWhitespace()
+		var arguments: [Argument] = []
+		if lexer.peek() != ")" {
+			let expression = try parseExpression(tighterThan: .listPrefix)
+			arguments = Parser.arguments(from: expression)
+			try lexer.skipWhitespace()
+			if lexer.peek() == ";" {
+				throw notYetImplemented("Argument lists with several dimensions", at: lexer.position)
+			}
+		}
+		guard lexer.peek() == ")" else {
+			throw makeError(.failGoal(dba: "argument list", goal: "')'", lineReal: line), at: lexer.position)
+		}
+		lexer.advance()
+		return ArgumentList(arguments: arguments, range: SourceRange(start, lexer.position))
+	}
+
+	/// Reports a call without arguments of a routine that needs them; the cursor is just past the name.
+	mutating func checkCallWithoutArguments(_ name: String) throws {
+		guard let requirement = Parser.argumentRequirements[name] else {
+			return
+		}
+		let end = lexer.position
+		let next = lexer.peek()
+		if next == "<" || next == "[" || next == "{" {
+			throw makeError(
+				.confused(
+					reason: "Use of non-subscript brackets after \"\(name)\" where postfix is expected; "
+						+ "please use whitespace before any arguments"),
+				at: end)
+		}
+		if CharacterClass.isOne(next, of: "$@%&+-/*") {
+			throw makeError(
+				.confused(
+					reason: "A list operator such as \"\(name)\" must have whitespace before its arguments (or use parens)"),
+				at: end)
+		}
+
+		let diagnostic: SyntaxError
+		switch requirement {
+		case .topicDefault:
+			diagnostic = makeError(
+				.obsolete(
+					old: "bare \"\(name)\"",
+					replacement: ".\(name) if you meant to call it as a method on $_, or use an explicit invocant "
+						+ "or argument, or use &\(name) to refer to the function as a noun",
+					when: "in Raku"),
+				at: end)
+		case .always:
+			diagnostic = makeError(
+				.adHoc(
+					payload: "Function \"\(name)\" may not be called without arguments (please use () or "
+						+ "whitespace to denote arguments, or &\(name) to refer to the function as a noun, "
+						+ "or use .\(name) if you meant to call it as a method on $_)"),
+				at: end)
+		}
+
+		// When the statement plainly ends or goes on with an operator, the
+		// call was meant to be bare; otherwise something that follows was
+		// meant as its argument and could not be read as one.
+		var probe = lexer
+		try probe.skipWhitespace()
+		let after = probe.peek()
+		var endsThere = !probe.isAtEnd && (after == ";" || Parser.isClosingBracket(after))
+		if !endsThere {
+			endsThere = operators.longestMatch(.infix, in: probe.scalars, at: probe.position) != nil
+		}
+		if endsThere {
+			sorrows.append(diagnostic)
+		} else {
+			worries.append(diagnostic)
+			let sorrow = makeError(.adHoc(payload: "Argument to \"\(name)\" seems to be malformed"), at: end)
+			sorrows.append(sorrow)
+		}
+	}
+
+	// MARK: Postfix operators
+
+	/// Parses one postfix operation directly after a term.
+	/// - Parameter afterNumber: The term is a number literal and no postfix has been read yet.
+	/// - Returns: The operation, or nil when none follows.
+	mutating func parsePostfix(afterNumber: Bool) throws -> PostfixOperation? {
+		let start = lexer.position
+		let next = lexer.peek()
+
+		if next == "." {
+			let after = lexer.peek(1)
+			if after == "." {
+				// A range operator, not a method call.
+				return nil
+			}
+			if afterNumber && CharacterClass.isDigit(after) {
+				throw makeError(.malformed(what: "postfix call"), at: start)
+			}
+			if after == "=" {
+				throw notYetImplemented("The .= operator", at: start)
+			}
+			if CharacterClass.isOne(after, of: "^?+*&!") {
+				throw notYetImplemented("The method call form .\(after)", at: start)
+			}
+			if CharacterClass.isOne(after, of: "([{<") {
+				throw notYetImplemented("Subscripts and invocations written after a dot", at: start)
+			}
+			lexer.advance()
+			try lexer.skipWhitespace()
+			if lexer.peekIdentifier() == nil {
+				throw makeError(.malformed(what: "postfix call"), at: start + 1)
+			}
+			let suffix = try parseMethodCallSuffix(dotStart: start)
+			return .methodCall(suffix)
+		}
+
+		switch next {
+		case "(":
+			throw notYetImplemented("Invoking the value of an expression", at: start)
+		case "[":
+			throw notYetImplemented("Positional subscripts", at: start)
+		case "{":
+			throw notYetImplemented("Associative subscripts", at: start)
+		case "«":
+			throw notYetImplemented("Associative subscripts", at: start)
+		case "<":
+			// A subscript if it is closed later on; otherwise a comparison that lacks its space.
+			var index = start + 1
+			while index < lexer.source.count && lexer.scalar(at: index) != ">" {
+				index += 1
+			}
+			if index < lexer.source.count {
+				throw notYetImplemented("Associative subscripts", at: start)
+			}
+			let symbol = operators.longestMatch(.infix, in: lexer.scalars, at: start)?.entry.symbol ?? "<"
+			throw makeError(.adHoc(payload: "Whitespace required before \(symbol) operator"), at: start)
+		case "\\":
+			if CharacterClass.isWhitespace(lexer.peek(1)) {
+				throw notYetImplemented("Whitespace hidden with a backslash", at: start)
+			}
+			return nil
+		case ":":
+			if CharacterClass.isIdentifierStart(lexer.peek(1)) || lexer.peek(1) == "!" {
+				throw notYetImplemented("Adverbs", at: start)
+			}
+			return nil
+		default:
+			break
+		}
+
+		if let match = operators.longestMatch(.postfix, in: lexer.scalars, at: start) {
+			lexer.advance(match.length)
+			return .symbol(match.entry, SourceRange(start, lexer.position))
+		}
+		return nil
+	}
+
+	/// Parses the name and the arguments of a method call; the cursor is on the name.
+	///
+	/// Arguments follow in parentheses directly after the name, or after a
+	/// colon and whitespace, in which case they run to the next loose operator.
+	mutating func parseMethodCallSuffix(dotStart: Int) throws -> MethodCallSuffix {
+		let nameStart = lexer.position
+		guard let word = lexer.peekIdentifier() else {
+			throw makeError(.malformed(what: "postfix call"), at: nameStart)
+		}
+		lexer.position = word.end
+		let nameRange = SourceRange(nameStart, word.end)
+		if lexer.peek() == ":" && lexer.peek(1) == ":" {
+			throw notYetImplemented("Package-qualified method names", at: nameStart)
+		}
+
+		var arguments = ArgumentList(arguments: [], range: SourceRange(word.end, word.end))
+		if lexer.peek() == "(" {
+			arguments = try parseParenthesizedArguments()
+		} else if lexer.peek() == ":" && CharacterClass.isWhitespace(lexer.peek(1)) {
+			lexer.advance()
+			try lexer.skipWhitespace()
+			let expression = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
+			arguments = ArgumentList(arguments: Parser.arguments(from: expression), range: expression.range)
+		}
+		return MethodCallSuffix(
+			name: word.text, nameRange: nameRange, arguments: arguments,
+			range: SourceRange(dotStart, lexer.position))
+	}
+
+	// MARK: Declarations
+
+	/// Parses a variable declaration; the cursor is just past the declarator.
+	mutating func parseDeclaration(scope: DeclarationScope, start: Int) throws -> TermResult {
+		let keywordEnd = lexer.position
+		try lexer.skipWhitespace()
+		let next = lexer.peek()
+		if next == "(" {
+			throw notYetImplemented("Declaring several variables at once", at: lexer.position)
+		}
+		if CharacterClass.isIdentifierStart(next) {
+			throw notYetImplemented("Declarations of typed variables and of routines", at: lexer.position)
+		}
+		guard Sigil(scalar: next) != nil else {
+			throw makeError(.malformed(what: scope.rawValue), at: keywordEnd)
+		}
+		guard let variable = lexer.scanVariable() else {
+			throw notYetImplemented("Anonymous and special variables in declarations", at: lexer.position)
+		}
+		try requireSupported(variable)
+
+		var probe = lexer
+		try probe.skipWhitespace()
+		if let word = probe.peekIdentifier(), Parser.traitKeywords.contains(word.text) {
+			throw notYetImplemented("Traits on variables", at: probe.position)
+		}
+
+		// Declared before the initializer is read: the rest of the statement
+		// already refers to the new variable.
+		try environment.declare(.variable(scope: scope, variable: variable))
+
+		var initializer: Initializer? = nil
+		let afterName = lexer.position
+		try lexer.skipWhitespace()
+		if let match = operators.longestMatch(.infix, in: lexer.scalars, at: lexer.position) {
+			switch match.entry.symbol {
+			case "=":
+				lexer.advance(match.length)
+				// A scalar takes one value, everything else takes the whole list that follows.
+				let limit: Precedence = variable.sigil == .scalar ? Precedence.itemAssignment.looser : .listPrefix
+				initializingVariables.append(variable.text)
+				let value = try parseExpression(tighterThan: limit, afterInfix: true)
+				initializingVariables.removeLast()
+				initializer = .assign(value)
+			case ":=", "::=", ".=":
+				throw notYetImplemented("The initializer \(match.entry.symbol)", at: lexer.position)
+			default:
+				lexer.position = afterName
+			}
+		} else {
+			lexer.position = afterName
+		}
+
+		let declaration = VariableDeclaration(scope: scope, variable: variable, initializer: initializer)
+		let range = SourceRange(start, lexer.position)
+		return TermResult(
+			expression: Expr(kind: .declaration(declaration), range: range),
+			isItemTarget: variable.sigil == .scalar,
+			acceptsPostfix: initializer == nil)
+	}
+}

@@ -1,0 +1,376 @@
+// Tests of the `rakuswift` tool: the built binary is run with a temporary
+// home directory and a working directory of its own, and its standard
+// output, standard error and exit code are compared separately.
+//
+// The binary is looked for next to the test bundle, in the directory of
+// build products. When it is not there the test reports a problem of the
+// environment and does nothing else: a tool that was not built is not a
+// tool that passed.
+
+import Darwin
+import Foundation
+import MachO
+import RakuKit
+import Testing
+
+/// What one run of the tool produced.
+struct ToolResult {
+	var standardOutput: String
+	var standardError: String
+	var status: Int32
+	var reason: Process.TerminationReason
+}
+
+/// A temporary directory with a home and a working directory in it, removed
+/// at the end of the test.
+final class ToolSandbox {
+	let root: URL
+	let home: URL
+	let work: URL
+
+	init() throws {
+		let manager = FileManager.default
+		root = manager.temporaryDirectory.appendingPathComponent("rakuswift-test-\(UUID().uuidString)", isDirectory: true)
+		home = root.appendingPathComponent("home", isDirectory: true)
+		work = root.appendingPathComponent("work", isDirectory: true)
+		try manager.createDirectory(at: home, withIntermediateDirectories: true)
+		try manager.createDirectory(at: work, withIntermediateDirectories: true)
+	}
+
+	deinit {
+		try? FileManager.default.removeItem(at: root)
+	}
+
+	/// Writes a file in the working directory.
+	func write(_ name: String, _ text: String) throws {
+		try text.write(to: work.appendingPathComponent(name), atomically: true, encoding: .utf8)
+	}
+}
+
+/// The directory of build products the test bundle lives in, found from the
+/// images loaded into the process, and the places a build puts the tool.
+private func candidateDirectories() -> [URL] {
+	var directories: [URL] = []
+	var index: UInt32 = 0
+	let count = _dyld_image_count()
+	while index < count {
+		if let name = _dyld_get_image_name(index) {
+			let path = String(cString: name)
+			if let range = path.range(of: ".xctest/") {
+				let bundle = String(path[path.startIndex..<path.index(before: range.upperBound)])
+				directories.append(URL(fileURLWithPath: bundle).deletingLastPathComponent())
+			}
+		}
+		index += 1
+	}
+	directories.append(Bundle.main.bundleURL.deletingLastPathComponent())
+	directories.append(URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent())
+	let root = URL(fileURLWithPath: #filePath)
+		.deletingLastPathComponent()
+		.deletingLastPathComponent()
+		.deletingLastPathComponent()
+	directories.append(root.appendingPathComponent(".build/debug", isDirectory: true))
+	directories.append(root.appendingPathComponent(".build/release", isDirectory: true))
+	return directories
+}
+
+/// The built tool, or `nil` after recording a problem of the environment.
+private func locateTool() -> URL? {
+	let manager = FileManager.default
+	for directory in candidateDirectories() {
+		let candidate = directory.appendingPathComponent("rakuswift")
+		if manager.isExecutableFile(atPath: candidate.path) {
+			return candidate
+		}
+	}
+	let searched = candidateDirectories().map(\.path).joined(separator: ", ")
+	Issue.record("The tool 'rakuswift' was not found next to the test bundle (searched: \(searched)). Build the whole package (swift build) before running the tests.")
+	return nil
+}
+
+/// Runs the tool with arguments, standard input empty, and its output in
+/// files so that neither stream can fill a pipe and block the tool.
+///
+/// - Parameter standardOutput: Where the tool's standard output goes; the
+///   default is a file of the sandbox.
+private func runTool(_ tool: URL, _ arguments: [String], in sandbox: ToolSandbox, standardOutput: FileHandle? = nil) throws -> ToolResult? {
+	let outputURL = sandbox.root.appendingPathComponent("stdout.txt")
+	let errorURL = sandbox.root.appendingPathComponent("stderr.txt")
+	FileManager.default.createFile(atPath: outputURL.path, contents: nil)
+	FileManager.default.createFile(atPath: errorURL.path, contents: nil)
+	let outputHandle = try FileHandle(forWritingTo: outputURL)
+	let errorHandle = try FileHandle(forWritingTo: errorURL)
+	defer {
+		try? outputHandle.close()
+		try? errorHandle.close()
+	}
+
+	let process = Process()
+	process.executableURL = tool
+	process.arguments = arguments
+	process.currentDirectoryURL = sandbox.work
+	process.environment = [
+		"HOME": sandbox.home.path,
+		"PATH": "/usr/bin:/bin",
+		"LANG": "en_US.UTF-8",
+	]
+	process.standardInput = FileHandle.nullDevice
+	process.standardOutput = standardOutput ?? outputHandle
+	process.standardError = errorHandle
+
+	let finished = DispatchSemaphore(value: 0)
+	process.terminationHandler = { _ in
+		finished.signal()
+	}
+	try process.run()
+	if finished.wait(timeout: .now() + 60) == .timedOut {
+		process.terminate()
+		Issue.record("The tool did not finish within 60 seconds: \(arguments)")
+		return nil
+	}
+
+	let output = (try? String(contentsOf: outputURL, encoding: .utf8)) ?? ""
+	let errors = (try? String(contentsOf: errorURL, encoding: .utf8)) ?? ""
+	return ToolResult(
+		standardOutput: output,
+		standardError: errors,
+		status: process.terminationStatus,
+		reason: process.terminationReason
+	)
+}
+
+/// Runs the tool, or does nothing when it is not built.
+private func run(_ arguments: [String], files: [String: String] = [:]) throws -> ToolResult? {
+	guard let tool = locateTool() else {
+		return nil
+	}
+	let sandbox = try ToolSandbox()
+	for (name, text) in files {
+		try sandbox.write(name, text)
+	}
+	return try runTool(tool, arguments, in: sandbox)
+}
+
+@Suite("The command-line tool: running programs")
+struct ToolRunTests {
+	@Test("-e runs the code: its output on the standard output, nothing on the standard error, exit code 0")
+	func runsCode() throws {
+		guard let result = try run(["-e", "say 'hello'"]) else {
+			return
+		}
+		#expect(result.standardOutput == "hello\n")
+		#expect(result.standardError.isEmpty, "\(result.standardError.debugDescription)")
+		#expect(result.status == 0)
+		#expect(result.reason == .exit)
+	}
+
+	@Test("a file argument runs the file with the same results")
+	func runsFile() throws {
+		guard let result = try run(["program.raku"], files: ["program.raku": "say 'from a file';\nsay 'second line';\n"]) else {
+			return
+		}
+		#expect(result.standardOutput == "from a file\nsecond line\n")
+		#expect(result.standardError.isEmpty, "\(result.standardError.debugDescription)")
+		#expect(result.status == 0)
+	}
+
+	@Test("a program file is read as UTF-8 text")
+	func runsUnicodeFile() throws {
+		guard let result = try run(["unicode.raku"], files: ["unicode.raku": "say 'zażółć gęślą jaźń'\n"]) else {
+			return
+		}
+		#expect(result.standardOutput == "zażółć gęślą jaźń\n")
+		#expect(result.status == 0)
+	}
+
+	@Test("the value of the last statement is not printed")
+	func valueIsNotPrinted() throws {
+		guard let result = try run(["-e", "1 + 2"]) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty)
+		#expect(result.standardError.isEmpty)
+		#expect(result.status == 0)
+	}
+
+	@Test("print writes no line end and the output is complete when the tool ends")
+	func printWithoutLineEnd() throws {
+		guard let result = try run(["-e", "print 'a'; print 'b'"]) else {
+			return
+		}
+		#expect(result.standardOutput == "ab")
+		#expect(result.status == 0)
+	}
+
+	@Test("an empty program does nothing and succeeds")
+	func emptyProgram() throws {
+		guard let result = try run(["-e", ""]) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty)
+		#expect(result.standardError.isEmpty)
+		#expect(result.status == 0)
+	}
+
+	@Test("a warning of the program goes to the standard error, not the standard output")
+	func warningsGoToStandardError() throws {
+		guard let result = try run(["-e", "print 'x', Nil"]) else {
+			return
+		}
+		#expect(result.standardOutput == "x")
+		#expect(result.standardError.hasPrefix("Use of Nil in string context"), "\(result.standardError.debugDescription)")
+		#expect(result.status == 0)
+	}
+
+	@Test("the tool does not read or write the home directory of its user")
+	func homeIsNotTouched() throws {
+		guard let tool = locateTool() else {
+			return
+		}
+		let sandbox = try ToolSandbox()
+		guard try runTool(tool, ["-e", "say 'x'"], in: sandbox) != nil else {
+			return
+		}
+		let entries = try FileManager.default.contentsOfDirectory(atPath: sandbox.home.path)
+		#expect(entries.isEmpty, "\(entries)")
+	}
+}
+
+@Suite("The command-line tool: failures")
+struct ToolFailureTests {
+	@Test("a file that is not there: a message on the standard error, nothing on the standard output, exit code 1")
+	func missingFile() throws {
+		guard let result = try run(["no-such-file.raku"]) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty)
+		#expect(!result.standardError.isEmpty)
+		#expect(result.standardError.contains("no-such-file.raku"), "\(result.standardError.debugDescription)")
+		#expect(result.status == 1)
+	}
+
+	@Test("a syntax error: a message on the standard error, nothing on the standard output, exit code 1")
+	func syntaxError() throws {
+		guard let result = try run(["-e", "else if"]) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty)
+		#expect(!result.standardError.isEmpty)
+		#expect(result.status == 1)
+	}
+
+	@Test("an undeclared variable is a compile error: the program does not start, so nothing is printed")
+	func compileErrorPrintsNothing() throws {
+		guard let result = try run(["-e", "say 'before'; $nope"]) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty, "\(result.standardOutput.debugDescription)")
+		#expect(result.standardError.contains("$nope"), "\(result.standardError.debugDescription)")
+		#expect(result.status == 1)
+	}
+
+	@Test("a syntax error in a file is reported the same way")
+	func syntaxErrorInFile() throws {
+		guard let result = try run(["broken.raku"], files: ["broken.raku": "say 'x';\nelse if\n"]) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty)
+		#expect(!result.standardError.isEmpty)
+		#expect(result.status == 1)
+	}
+
+	@Test("an error while running keeps the output written before it, reports on the standard error, exit code 1")
+	func runtimeErrorAfterOutput() throws {
+		guard let result = try run(["-e", "say 'before'; say 9223372036854775807 + 1"]) else {
+			return
+		}
+		#expect(result.standardOutput == "before\n")
+		#expect(result.standardError.contains("overflow"), "\(result.standardError.debugDescription)")
+		#expect(result.status == 1)
+		#expect(result.reason == .exit)
+	}
+
+	@Test("an error that is not caused by the program's syntax does not print a crash report")
+	func noCrashReport() throws {
+		guard let result = try run(["-e", "5.nonesuch"]) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty)
+		#expect(result.status == 1)
+		#expect(!result.standardError.contains("Fatal error"), "\(result.standardError.debugDescription)")
+	}
+}
+
+/// A way of misusing the tool's command line.
+struct UsageCase: Sendable, CustomTestStringConvertible {
+	let arguments: [String]
+
+	init(_ arguments: [String]) {
+		self.arguments = arguments
+	}
+
+	var testDescription: String {
+		arguments.isEmpty ? "no arguments" : arguments.joined(separator: " ").debugDescription
+	}
+}
+
+@Suite("The command-line tool: usage")
+struct ToolUsageTests {
+	static let misuses: [UsageCase] = [
+		UsageCase([]),
+		UsageCase(["--bogus"]),
+		UsageCase(["-x"]),
+		UsageCase(["-e"]),
+		UsageCase(["a.raku", "b.raku"]),
+		UsageCase(["-e", "say 1", "extra"]),
+		UsageCase(["--version", "extra"]),
+	]
+
+	@Test("a wrong command line gives one line of usage on the standard error, nothing on the standard output, exit code 2", arguments: ToolUsageTests.misuses)
+	func usageError(_ testCase: UsageCase) throws {
+		guard let result = try run(testCase.arguments) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty, "\(testCase.testDescription): \(result.standardOutput.debugDescription)")
+		#expect(result.standardError.hasPrefix("usage:"), "\(testCase.testDescription): \(result.standardError.debugDescription)")
+		let lines = result.standardError.split(separator: "\n", omittingEmptySubsequences: true)
+		#expect(lines.count == 1, "\(testCase.testDescription): \(result.standardError.debugDescription)")
+		#expect(result.standardError.hasSuffix("\n"))
+		#expect(result.status == 2, "\(testCase.testDescription)")
+	}
+
+	@Test("--version prints the version of the library and succeeds")
+	func version() throws {
+		guard let result = try run(["--version"]) else {
+			return
+		}
+		#expect(result.standardOutput == "\(rakuKitVersion)\n")
+		#expect(result.standardError.isEmpty)
+		#expect(result.status == 0)
+	}
+}
+
+@Suite("The command-line tool: a closed output")
+struct ToolClosedPipeTests {
+	@Test("when nobody reads the standard output the tool ends without a message on the standard error")
+	func closedPipeIsQuiet() throws {
+		guard let tool = locateTool() else {
+			return
+		}
+		let sandbox = try ToolSandbox()
+		let pipe = Pipe()
+		// The reader goes away before the tool writes anything.
+		try pipe.fileHandleForReading.close()
+		let result = try runTool(tool, ["-e", "say 'x'; say 'y'"], in: sandbox, standardOutput: pipe.fileHandleForWriting)
+		try? pipe.fileHandleForWriting.close()
+		guard let result else {
+			return
+		}
+		#expect(result.standardError.isEmpty, "\(result.standardError.debugDescription)")
+		// A closed pipe ends the process by the signal, as it ends any
+		// program that does not handle it, whatever the process that started
+		// the tool had set.
+		#expect(result.reason == .uncaughtSignal)
+		#expect(result.status == SIGPIPE)
+	}
+}

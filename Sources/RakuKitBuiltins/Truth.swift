@@ -1,0 +1,33 @@
+// `.Bool` and the loose-precedence truth operators `so` and `not`.
+
+import RakuKitCore
+
+enum Truth {
+	static func install(into runtime: inout Runtime) {
+		runtime.addMethod("Bool", to: .mu, muBool)
+		runtime.registerRoutine("prefix:<so>", prefixSo)
+		runtime.registerRoutine("prefix:<not>", prefixNot)
+	}
+
+	// `Mu.Bool`. The runtime decides the truth of numbers, strings and type
+	// objects itself without calling a method, so those go through it; any
+	// other object is true when defined. Asking the runtime about such an
+	// object would call this method again.
+	static func muBool(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		if invocant.holdsReference && !runtime.heap.isStr(invocant) && !Support.isTypeObject(runtime, invocant) {
+			return .bool(true)
+		}
+		return .bool(try runtime.truth(of: invocant))
+	}
+
+	static func prefixSo(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "prefix:<so>", &runtime)
+		return .bool(try runtime.truth(of: arguments[0]))
+	}
+
+	static func prefixNot(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "prefix:<not>", &runtime)
+		return .bool(!(try runtime.truth(of: arguments[0])))
+	}
+}

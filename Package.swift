@@ -61,6 +61,13 @@ let package = Package(
 			name: "rakuswift",
 			dependencies: ["RakuKit"]
 		),
+		// Measurement program for the VM loop. It is not a product: clients of
+		// the package never build it. It depends on the core alone so that the
+		// numbers do not move with the parser or the compiler.
+		.executableTarget(
+			name: "RakuKitBench",
+			dependencies: ["RakuKitCore"]
+		),
 		.testTarget(
 			name: "RakuKitUnicodeTests",
 			dependencies: ["RakuKitUnicode"]
@@ -75,11 +82,14 @@ let package = Package(
 		),
 		.testTarget(
 			name: "RakuKitCompilerTests",
-			dependencies: ["RakuKitCompiler"]
+			// Compiled code is run on a bare runtime and its errors are the
+			// typed errors of the syntax module.
+			dependencies: ["RakuKitCompiler", "RakuKitCore", "RakuKitSyntax"]
 		),
 		.testTarget(
 			name: "RakuKitBuiltinsTests",
-			dependencies: ["RakuKitBuiltins"]
+			// Built-ins are exercised through a bare runtime from the core.
+			dependencies: ["RakuKitBuiltins", "RakuKitCore"]
 		),
 		.testTarget(
 			name: "RakuKitPreludeTests",
