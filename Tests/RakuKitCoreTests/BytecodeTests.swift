@@ -99,17 +99,18 @@ struct BytecodeTests {
 		let groups: [(OperandShape, [Opcode])] = [
 			(.register, [.loadNil, .loadCurrentCode, .ret]),
 			(.registerPair, [.move, .decont, .assign, .neg, .preInc, .preDec, .postInc, .postDec, .toBool, .not]),
-			(.registerTriple, [.add, .sub, .mul, .mod, .concat, .numEq, .numNe, .numLt, .numLe, .numGt, .numGe]),
-			(.registerPairImmediate, [.addImm, .mulImm, .modImm]),
-			(.registerImmediate, [.loadInt]),
+			(.registerTriple, [.add, .sub, .mul, .mod, .concat, .numEq, .numNe, .numLt, .numLe, .numGt, .numGe, .atPos]),
+			(.registerPairImmediate, [.addImm, .mulImm, .modImm, .item]),
+			(.registerImmediate, [.loadInt, .loadCapture]),
 			(.registerFlag, [.loadBool]),
-			(.registerConstant, [.loadConst, .newScalar]),
+			(.registerConstant, [.loadConst, .newScalar, .closure, .newArray]),
 			(.jump, [.jump]),
 			(.registerJump, [.jumpIfTrue, .jumpIfFalse, .jumpIfDefined]),
 			(.registerPairJump, fusedJumpOpcodes),
 			(.call, [.call]),
 			(.nativeCall, [.callNative]),
 			(.methodCall, [.callMethod]),
+			(.regex, [.regex]),
 		]
 		var covered: [Opcode] = []
 		for (shape, opcodes) in groups {
@@ -331,6 +332,7 @@ struct BytecodeTests {
 		builder.emit(.addImm, t1, p0, immediate: -1)
 		builder.emit(.mulImm, t1, p0, immediate: 3)
 		builder.emit(.modImm, t1, p0, immediate: -32768)
+		builder.emit(.item, t1, p0, immediate: 1)
 		builder.emit(.neg, t1, p0)
 		builder.emit(.preInc, t1, t4)
 		builder.emit(.preDec, t1, t4)
@@ -354,6 +356,19 @@ struct BytecodeTests {
 		builder.emitCall(t0, argumentCount: 1)
 		builder.emitCallNative(plus, t0, argumentCount: 2)
 		builder.emitCallMethod(method, t0, argumentCount: 1)
+		// The nested code of a closure is a constant of the enclosing code, a
+		// value that exists before the enclosing code is finished.
+		var nested = CodeBuilder(name: "nested", parameterCount: 0)
+		let nestedResult = nested.newRegister()
+		nested.emit(.loadNil, nestedResult)
+		nested.emit(.ret, nestedResult)
+		let nestedCode = try assembleCode(&runtime, nested)
+		let nestedConstant = builder.constant(rooted: nestedCode)
+		let captureIndex = builder.capture(register: p0)
+		builder.emit(.closure, t0, nestedConstant)
+		builder.emitLoadCapture(t0, captureIndex)
+		builder.emit(.newArray, t0, descriptor)
+		builder.emit(.atPos, t0, p0, p1)
 		builder.bind(end)
 		builder.emit(.ret, t0)
 		let code = try assembleCode(&runtime, builder)
@@ -381,6 +396,7 @@ struct BytecodeTests {
 			"addImm r3, r0, -1",
 			"mulImm r3, r0, 3",
 			"modImm r3, r0, -32768",
+			"item r3, r0, 1",
 			"neg r3, r0",
 			"preInc r3, r6",
 			"preDec r3, r6",
@@ -415,6 +431,10 @@ struct BytecodeTests {
 			"call r2, 1",
 			"callNative r2, 2, infix:<+>",
 			"callMethod r2, 1, .Str",
+			"closure r2, k6 (<Code>)",
+			"loadCapture r2, 0",
+			"newArray r2, k3 (<ContainerDescriptor>)",
+			"atPos r2, r0, r1",
 			"ret r2",
 		]
 		let target = head.count + jumpPrefixes.count + tail.count - 1
@@ -434,7 +454,9 @@ struct BytecodeTests {
 		let shown = Set(lines.map { line in
 			line.split(separator: " ").first.map(String.init) ?? ""
 		})
-		let all = Set(Opcode.allCases.map(\.mnemonic))
+		// A regex instruction is shown under the name of the regex
+		// instruction, never as `regex`; `RegexInstructionTests` lists them.
+		let all = Set(Opcode.allCases.map(\.mnemonic)).subtracting(["regex"])
 		#expect(shown == all)
 	}
 

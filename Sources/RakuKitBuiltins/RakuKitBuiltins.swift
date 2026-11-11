@@ -25,4 +25,8 @@ public func installBuiltins(into runtime: inout Runtime) {
 	Succession.install(into: &runtime)
 	Truth.install(into: &runtime)
 	Output.install(into: &runtime)
+	installTypeAndEquivalenceBuiltins(into: &runtime)
+	ListMethods.install(into: &runtime)
+	RationalParts.install(into: &runtime)
+	Allomorphs.install(into: &runtime)
 }

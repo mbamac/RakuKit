@@ -1,0 +1,112 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/subs.programs
+ok	sub ok($n) { say "ok $n" }; ok(1); ok 2	ok 1\nok 2\n
+ok	say abs -14	14\n
+ok	say 'ok ', 10*say 'ok 9'	ok 9\nok 10\n
+ok	my $c = 2; sub ok_auto { ++$c; say "ok $c" }; ok_auto(); ok_auto;	ok 3\nok 4\n
+ok	foo(1); sub foo($x) { say "foo $x" }	foo 1\n
+ok	foo 1; sub foo($x) { say "foo $x" }	foo 1\n
+ok	foo; sub foo { say "foo" }	foo\n
+ok	sub foo($x) { $x }; say foo -1	-1\n
+ok	sub foo { 10 }; say foo() - 1	9\n
+ok	sub foo { 10 }; say foo() < 20	True\n
+ok	sub foo($x) { $x }; say foo (1)	1\n
+ok	sub foo($x) { $x }; say foo 1 + 1	2\n
+ok	sub foo($a, $b) { "$a|$b" }; say foo 1, 2 + 3	1|5\n
+ok	sub foo($a, $b) { "$a|$b" }; say (foo 1, 2), 3	1|23\n
+ok	sub foo($a) { "[$a]" }; say foo 'a' ~ 'b'	[ab]\n
+ok	sub foo($a) { "[$a]" }; say (foo 'a') ~ 'b'	[a]b\n
+ok	sub foo($a) { $a }; my $r = foo 1 and say 'and'; say $r	and\n1\n
+ok	sub foo($a) { $a }; say foo 1 ?? 'y' !! 'n'	y\n
+ok	sub foo($a) { $a }; say foo 0 ?? 'y' !! 'n'	n\n
+ok	sub foo { 'x' }; say foo() ~ 'y'	xy\n
+ok	sub foo { say 'in foo'; 1 }; say foo() + 1	in foo\n2\n
+ok	sub foo($a) { $a }; say foo 'a', ; say 'ok'	a\nok\n
+ok	sub ok($n) { say "ok $n" }; ok(1),ok(2)	ok 1\nok 2\n
+ok	sub foo() { 1 }; say foo	1\n
+ok	sub foo($x) { $x + 1 }; say foo(foo(1))	3\n
+ok	sub foo($x) { $x }; say foo(Nil)	Nil\n
+ok	sub foo($x) { return $x }; my $v = 3; say foo($v)	3\n
+ok	sub foo($a, $b) { $a - $b }; say foo(10, 3); say foo 10, 3	7\n7\n
+ok	sub foo { 1; 2; 42 }; say foo()	42\n
+ok	sub foo { return }; say foo(); say foo().WHAT	Nil\nNil\n
+ok	sub foo { }; say foo()	Nil\n
+ok	sub foo { }; my $x = foo(); say $x	(Any)\n
+ok	sub foo { }; say foo.WHAT	Nil\n
+ok	sub foo($x) { }; say foo(1)	Nil\n
+ok	sub foo { return 5; 6 }; say foo()	5\n
+ok	sub foo { return; 5 }; say foo()	Nil\n
+ok	sub foo { return Nil }; my $x = foo(); say $x	(Any)\n
+ok	sub foo { return 1, 2 }; say foo()	(1 2)\n
+ok	sub foo { 1, 2 }; say foo(); say foo().WHAT	(1 2)\n(List)\n
+ok	sub foo { my $x = 5 }; say foo()	5\n
+ok	sub foo { if 0 { 1 } }; say foo()	()\n
+ok	sub foo { say 'x' }; say foo()	x\nTrue\n
+ok	sub fact($n) { $n <= 1 ?? 1 !! $n * fact($n - 1) }; say fact(20); say fact(25)	2432902008176640000\n15511210043330985984000000\n
+ok	my $i = 0; sub r { $i++ < 3 ?? r() !! $i }; say r()	4\n
+ok	sub fib($n) { $n < 2 ?? $n !! fib($n - 1) + fib($n - 2) }; say fib(15)	610\n
+ok	sub even($n) { $n == 0 ?? True !! odd($n - 1) }; sub odd($n) { $n == 0 ?? False !! even($n - 1) }; say even(10); say odd(7)	True\nTrue\n
+ok	my $n = 1; sub inc { $n++ }; inc; inc; say $n	3\n
+ok	my $x = 1; sub bump { $x = 5 }; bump; say $x	5\n
+ok	my $x = 1; sub bump { $x = $x + 1 }; bump(); bump(); say $x	3\n
+ok	sub foo { 1 }; { sub foo { 2 }; say foo }; say foo	2\n1\n
+ok	sub foo($x) { $x = 5 }; my $y = 1; try foo($y); say $!.WHAT; say $!.message; say $y	(AdHoc)\nCannot assign to a readonly variable or a value\n1\n
+ok	sub mk { my $i = 0; return { $i++ } }; my $a = mk(); my $b = mk(); $a(); $a(); say $a(); say $b()	2\n0\n
+ok	sub mk($start) { my $i = $start; return { $i++ } }; my $a = mk(10); say $a(); say $a(); say mk(5)()	10\n11\n5\n
+ok	sub counter { my $n = 0; return { $n = $n + 1 } }; my $one = counter(); my $two = counter(); $one(); $one(); $one(); say $two(); say $one()	1\n4\n
+ok	sub adder($n) { return { $n + 1 } }; my $f = adder(1); my $g = adder(10); say $f(); say $g()	2\n11\n
+ok	my $c = { 42 }; say $c(1)	42\n
+ok	sub foo($x) { $x }; my $y = 1; try foo($y, $y); say $!.WHAT; say $!.message	(AdHoc)\nToo many positionals passed; expected 1 argument but got 2\n
+ok	sub foo($x, $y) { $x }; my $v = 1; try foo($v); say $!.WHAT; say $!.message	(AdHoc)\nToo few positionals passed; expected 2 arguments but got 1\n
+ok	sub foo { 10 }; my $v = 1; try foo($v); say $!.WHAT; say $!.message	(AdHoc)\nToo many positionals passed; expected 0 arguments but got 1\n
+err	sub foo($x) { $x }; my $y = 1; say 'reached'; foo($y, $y)	reached\n	X::AdHoc	Too many positionals passed; expected 1 argument but got 2
+err	sub foo($x, $y) { $x }; my $v = 1; say 'reached'; foo($v)	reached\n	X::AdHoc	Too few positionals passed; expected 2 arguments but got 1
+ok	sub f($x, $y, $z) { $x }; my $v = 1; try f($v); say $!.message	Too few positionals passed; expected 3 arguments but got 1\n
+ok	my $c = { 42 }; my $v = 1; try $c($v, $v); say $!.WHAT; say $!.message	(AdHoc)\nToo many positionals passed; expected 0 or 1 arguments but got 2\n
+ok	sub f { say 'a'; return; say 'b' }; f(); say 'c'	a\nc\n
+ok	sub f($x) { if $x { return 'early' }; 'late' }; say f(1); say f(0)	early\nlate\n
+ok	my $n = 1; my $f = { $n }; $f() = 5; say $n	5\n
+ok	my $n = 1; my $f = { $n }; $f()++; say $n	2\n
+ok	my $n = 1; my $f = { $n }; my $m = $f(); $m = 7; say $n	1\n
+err	my $n = 1; sub f { $n }; f() = 5		X::Assignment::RO	Cannot modify an immutable Int (1)
+ok	sub f($a) { my @b = $a; @b.elems }; say f([1,2,3])	1\n
+ok	sub f($a) { my @b = $a; @b.elems }; say f((1,2,3))	1\n
+ok	sub f($a) { my @b = $a; @b.elems }; my @x = 1,2,3; say f(@x)	1\n
+ok	sub f($a) { $a.elems }; say f([1,2,3])	3\n
+ok	sub g($a) { my @b = $a, 4; @b.elems }; say g([1,2,3])	2\n
+ok	sub f($a) { [$a].elems }; say f([1,2,3])	1\n
+ok	sub g($a) { (flat $a).elems }; say g([1,2,3])	3\n
+ok	sub h($a) { (flat $a, 9).elems }; say h([1,2,3])	2\n
+ok	sub inner($b) { my @c = $b; @c.elems }; sub outer($a) { inner($a) }; say outer([1,2,3])	1\n
+ok	sub inner($b) { my @c = $b; @c.elems }; sub o2(@a) { inner(@a) }; say o2([1,2,3])	1\n
+ok	sub f(@a) { my @b = @a; @b.elems }; say f([1,2,3])	3\n
+ok	sub g(@a) { [@a].elems }; say g([1,2,3])	3\n
+ok	my $c = { my @b = $_; @b.elems }; say $c([1,2,3])	3\n
+ok	my $d = { [$_].elems }; say $d([1,2,3])	3\n
+ok	sub f($a) { my @b = $a; @b[0].WHAT }; say f([1,2,3])	(Array)\n
+ok	sub g($a) { $a[1] }; say g([1,2,3])	2\n
+ok	sub f($a) { return $a }; my @r = f([1,2,3]); say @r.elems	1\n
+ok	sub g($a) { $a }; my @q = g([1,2,3]); say @q.elems	1\n
+ok	sub f { my $x = (1,2,3); $x }; my @a = f(); say @a.elems	1\n
+ok	sub g { (1,2,3) }; my @b = g(); say @b.elems	3\n
+ok	sub h { my @y = 1,2,3; @y }; my @c = h(); say @c.elems	3\n
+ok	sub g($a) { $a = 1 }; try { g([1,2]) }; say $!.message	Cannot assign to a readonly variable or a value\n
+ok	$_ = 5; sub f { say $_ }; f()	(Any)\n
+ok	$_ = 5; sub g { $_ = 9 }; g(); say $_	5\n
+ok	$_ = 5; sub f { 3 ~~ $_ + 0; say $_ }; f(); say $_	(Any)\n5\n
+ok	sub h { "x" ~~ "x"; $_ }; say h()	(Any)\n
+ok	$_ = 5; my $b = { say $_ }; $b(); $b(7); { say $_ }	5\n7\n5\n
+ok	$_ = 5; sub k { my $c = { $_ }; $c() }; say k()	(Any)\n
+ok	$_ = 5; sub f { my $b = { g() }; $b() }; sub g { $_ }; say f()	(Any)\n
+ok	sub mm { $_ = 1; my $b = { $_ }; $b() }; say mm()	1\n
+ok	sub g { $_ = 3; $_ }; say g(); say $_	3\n(Any)\n
+ok	$_ = 5; sub f { $_ }; say f(); say $_	(Any)\n5\n
+ok	sub f { try { die "x" }; $! }; f(); say $!	Nil\n
+ok	sub g { "a" ~~ /a/; $/ }; g(); say $/	Nil\n
+ok	try { die 'outer' }; sub f { try { die 'inner' }; $!.message }; say f(); say $!.message	inner\nouter\n
+ok	try { die 'outer' }; sub f { $! }; say f(); say $!.message	Nil\nouter\n
+ok	'xyz' ~~ /y/; sub f { 'q' ~~ /q/; $/.Str }; say f(); say $/.Str	q\ny\n
+ok	'xyz' ~~ /y/; sub f { $/ }; say f(); say $/.Str	Nil\ny\n
+err	nonesuch(1)		X::Undeclared::Symbols	Undeclared routine:
+err	say 'before'; nonesuch 1		X::Undeclared::Symbols	Undeclared routine:
+err	sub foo($x) { $x }; say foo(1)(2)		X::Method::NotFound	No such method 'CALL-ME' for invocant of type 'Int'
+err	sub foo { 1 }; sub foo { 2 }; say foo		X::Redeclaration	Redeclaration of routine 'foo'. Did you mean to declare a multi-sub?

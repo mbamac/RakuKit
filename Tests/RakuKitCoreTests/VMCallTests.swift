@@ -226,8 +226,12 @@ struct VMCallTests {
 		#expect(outcome == .value(.int(16)))
 	}
 
-	@Test(arguments: [0, 2, 3])
-	func callWithTheWrongNumberOfArgumentsFails(argumentCount: Int) throws {
+	@Test(arguments: [
+		(0, "Too few positionals passed; expected 1 argument but got 0"),
+		(2, "Too many positionals passed; expected 1 argument but got 2"),
+		(3, "Too many positionals passed; expected 1 argument but got 3"),
+	])
+	func callWithTheWrongNumberOfArgumentsFails(argumentCount: Int, message: String) throws {
 		var runtime = try makeVMRuntime(.plain)
 		let double = try assembleDouble(&runtime)
 		let forward = try assembleForwarder(&runtime, argumentCount: argumentCount)
@@ -239,8 +243,7 @@ struct VMCallTests {
 		let direct = runCode(&runtime, double, Array(arguments.dropFirst()))
 		let fault = try #require(outcome.failure)
 		#expect(fault.code == .wrongArgumentCount)
-		#expect(fault.message.contains("double"))
-		#expect(fault.message.contains("expected 1"))
+		#expect(fault.message == message)
 		#expect(direct.failure?.code == .wrongArgumentCount)
 	}
 
@@ -492,9 +495,27 @@ struct VMCallTests {
 		let onAbsent = runCode(&runtime, caller, [.absent])
 		let fault = try #require(onInt.failure)
 		#expect(fault.code == .methodNotFound)
-		#expect(fault.message.contains("noSuchMethod"))
-		#expect(fault.message.contains("Int"))
+		#expect(fault.message == "No such method 'noSuchMethod' for invocant of type 'Int'")
 		#expect(onAbsent.failure?.code == .methodNotFound)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aMissingMethodOfADefinedStringNamesTheText(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let caller = try assembleMethodCaller(&runtime, method: "foo")
+		let text = rootedString(&runtime, "abc")
+		let empty = rootedString(&runtime, "")
+		let typeObject = Value.object(runtime.types.typeObject(of: .str))
+		let onText = runCode(&runtime, caller, [text])
+		let onEmpty = runCode(&runtime, caller, [empty])
+		let onNum = runCode(&runtime, caller, [.num(1.5)])
+		let onTypeObject = runCode(&runtime, caller, [typeObject])
+		#expect(onText.failure?.message == "No such method 'foo' for string 'abc'")
+		#expect(onEmpty.failure?.message == "No such method 'foo' for string ''")
+		#expect(onNum.failure?.message == "No such method 'foo' for invocant of type 'Num'")
+		// A type object is named by its type, even the one of `Str`.
+		#expect(onTypeObject.failure?.message == "No such method 'foo' for invocant of type 'Str'")
+		#expect(onText.failure?.typeName == "X::Method::NotFound")
 	}
 
 	// MARK: Recursion

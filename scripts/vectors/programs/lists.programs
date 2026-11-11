@@ -1,0 +1,131 @@
+# Arrays, lists, flat, word lists and allomorphs. Each line is a program; see
+# scripts/vectors/program-vectors.pl.
+
+# Making arrays and lists
+my @a = (1,2,3); say @a; say @a.elems
+my @a = 1,2,3; say @a
+my @a = 5; say @a; say @a.elems
+my @a = (); say @a; say @a.elems
+my @a; say @a.elems; say @a
+my $s = (1,2,3); say $s; say $s.WHAT; say $s.elems
+my $s = 1,2,3; say $s
+my $x; ($x) = 5; say $x
+my $a; my $b; ($a, $b) = 1, 2; say $a; say $b
+my $a = 1; my $b = 2; ($a, $b) = ($b, $a); say $a; say $b
+my $c; my @d; ($c, @d) = 1, 2, 3; say $c; say @d
+my @a = 1,2; say (@a = 3,4)
+my @a = 1,2,3; my @b = 4,5; @a = @b; say @a; @b[0] = 0; say @a
+my @a = 1,2,3; @a = 7; say @a
+my @a = 1,2; @a[1] = Nil; say @a
+my @a = Nil; say @a; say @a.elems
+my @a = Nil, Nil; say @a
+my @a = <a b>; say @a[0].WHAT
+my @a = 'a', 1, 2.5, Int; say @a
+
+# Indexes
+my @a = 1,2,3; say @a[1]; say @a[1].WHAT
+my @a = 1,2,3; say @a[5].WHAT; say @a.elems
+my @a = 1,2,3; my $i = 5; say @a[$i]
+my @a = 1,2,3; say @a[3].defined
+my @a = 1,2,3; @a[0] = 9; say @a
+my @a = 1,2,3; @a[5] = 9; say @a; say @a.elems
+my @a = 1,2,3; @a[3] = 4; say @a; say @a.elems
+my @a; @a[2] = 'x'; say @a; say @a.elems
+say (1,2,3)[1]
+say (1,2,3)[5].WHAT
+my @a = 1,2,3; my $i = 1.7; say @a[$i]
+my @a = 1,2,3; say @a['1']
+my @a = 1,2,3; say @a[1e0]
+my $x = 5; say $x[0]
+say 5[0]; say 'abc'[0]
+my @a = 1,2,3; say @a[0][0]
+my @a = 1,2,3; my $e = @a[0]; $e = 9; say @a
+my @a = 1,2,3; my $i = -1; try say @a[$i]; say $!.WHAT
+my @a = 1,2,3; say @a['x']
+my @a = 1,2,3; say @a[-1]
+my $l = (1,2,3); $l[0] = 9	!! X::Assignment::RO	Cannot modify an immutable
+
+# Copies and containers
+my @a = 1,2,3; my @b = @a; @b[0] = 9; say @a; say @b
+my @a = 1,2,3; my $x = @a; $x[0] = 9; say @a
+my @a = 1,2; my @b = @a, 3; say @b
+my $s = (1,2); my @b = $s, 3; say @b; say @b.elems
+my @b = (1,(2,3)); say @b; say @b.elems
+my @a = (1,2),(3,4); say @a; say @a.elems
+my @a = [1,2],[3,4]; say @a; say @a.elems
+my @a = [1,2]; say @a; say @a.elems
+my @a = (1,2),; say @a; say @a.elems
+
+# How many, and what text
+my @a = 1,2,3; say @a.elems; say (1,2).elems; say <a b c>.elems; say [1,2].elems
+my $x = 5; say $x.elems; say 'abc'.elems; say Int.elems
+my $x = (1,2,3); say $x.elems
+my @a = 1,2,3; say ~@a; say @a.Str; say @a.gist
+my @a = 1,2,3; say @a; print @a; print "\n"
+say (1,2); say (); say [1,2]; say []
+say (1,2,3).Str; say <a b c>.Str; say [1, [2, 3]].Str
+say [1, [2, 3]]; say (1, (2, 3)); say [1, [2, [3]]].gist
+say ((),); say [()]; say [[]]
+say (Nil,); say [Nil]; say (Int, Str); say [Any]
+my @a = 1,2; say @a, 3
+say 1, (2, 3)
+say (1,2) ~ (3,4)
+say [1,2] == 2
+my @a = 1,2,3; say @a == 3; say +@a; say ?@a; my @e; say ?@e; say so ()
+say ?<0>; say so <0>; say ?<5>; say so <5>; say !<0>; say not <0>
+if <0> { say 'true' } else { say 'false' }; unless <0> { say 'unless' }
+say <0> ?? 'y' !! 'n'; say <0.0> ?? 'y' !! 'n'; say <0e0> ?? 'y' !! 'n'; say <1> ?? 'y' !! 'n'
+say (~<5>).WHAT; say (~<5 6>[0]).WHAT; say (~<5>); say (~<1/2>).WHAT; say <1/2>.WHAT; say <1/0>.WHAT
+say (<5> ~ 'x').WHAT; say <5>.Str.WHATmy @a = 1,2,3; say @a.Str.WHAT
+say (1,2).WHAT; say [1,2].WHAT; say <a b>.WHAT; my @a; say @a.WHAT; say ().WHAT
+say <a>.WHAT; say (1).WHAT; say (1,).WHAT
+my @a = 1,2,3; say "@a"
+say 'mail: me@example.com'; say "me@example.com"
+say (Nil,).elems; say (1, Nil, 2).elems
+say ().elems; say [].elems; say ((1,2),3).elems; say [[1,2],3].elems; say Int.elems
+say ().Str eq ''; say [].Str eq ''; say ('a','b').Str; say [1,[2,3]].Str; say ((1,2),3).Str
+say ().gist; say [].gist; say (1,(2,3)).gist; say [1,[2,3]].gist; say ((),).gist; say (Nil,).gist; say (Int,Str).gist
+say [1, 'a', 2.5, Int].gist
+say (flat (1,[2,3])); say (flat ((1,2),(3,(4,5)))); say (flat 1, 2, 3); say flat((1,2),(3,(4,5)))
+say (flat [1,2], 3); say (flat (1,2), 3); say (flat 'a', (2, 'three'))
+my $s = (1,2,3); say (flat $s); say (flat $s, 4)
+my $a = 1; my $b = 2; my $l = ($a, $b); $a = 9; say $l; say $l.Str
+my @a = 1,2,3; my @b; @b = @a; say @b; say @a
+
+# flat
+say [flat 'a', <2 three>]; say [flat 'a', <2 three>].elems
+say flat(1,(2,3)); say (flat (1,(2,3)))
+say (flat 1,[2,3])
+say (flat [1,[2,3]])
+say (flat ()); say flat()
+my $s = (1,2,3); say (flat $s); say (flat $s, 4)
+my $s = [1,2,3]; say (flat $s)
+my @a = 1,2; say (flat @a, 3)
+say (flat (1,2), (3,(4,5)))
+say (flat 1, 2, 3).elems
+
+# Word lists and allomorphs
+say <5 6>[0].WHAT; say <5 6>[1].WHAT; say <2 three>[0].WHAT; say <2 three>[1].WHAT
+say <1/2 3.5 1e3 0x10 -7 +3 1_000>[0].WHAT; say <1/2 3.5 1e3 0x10 -7 +3 1_000>[1].WHAT; say <1/2 3.5 1e3 0x10 -7 +3 1_000>[2].WHAT
+say <1/2 3.5 1e3 0x10 -7 +3 1_000>[3].WHAT; say <1/2 3.5 1e3 0x10 -7 +3 1_000>[4].WHAT; say <1/2 3.5 1e3 0x10 -7 +3 1_000>[5].WHAT; say <1/2 3.5 1e3 0x10 -7 +3 1_000>[6].WHAT
+say <5>.WHAT; say <5>.gist; say <5>.Str; say <5>.Int.WHAT; say (+<5>).WHAT
+say <a>.WHAT; say <a>.Str
+say <1/2>.WHAT; say <1/2>.Str; say +<1/2>
+say <3.5>.WHAT; say <1e3>.WHAT
+say <0x10>.WHAT; say +<0x10>; say <0x10>.Str
+say +<+3>; say <+3>.Str; say +<1_000>; say <1_000>.Str
+my $v = <5 6>[0]; say $v.WHAT; say $v.gist; say $v.Str; say $v.Int.WHAT; say (+$v).WHAT
+my $v = <5 6>[0]; say $v == 5; say $v eq '5'; say $v eqv 5; say $v eqv '5'; say $v eqv <5>
+my $v = <5 6>[0]; say $v.isa(Int); say $v.isa(Str); say $v.isa(IntStr); say $v.isa('Int'); say $v ~~ Int; say $v ~~ Str
+say 'ok ' ~ <5 6>[0]; say 'ok ' ~ <5 6>[1]
+my @b = <5 6>; say @b[0].WHAT; say @b
+say < a  b >[1].WHAT; say < a  b >.elems
+say <5> + 1; say (<5> + 1).WHAT; say <5> ~ 1; say <5>.Numeric.WHAT
+say <0>.Bool; say ?<0.0>; say ?<0e0>; say ?<5>
+say <0>.WHAT; if <0> { say 'true' } else { say 'false' }
+say <5> === 5; say <5> === <5>
+say <5>.succ.WHAT; say <5>.succ
+say <5 6>; say <5 6>.Str; say ~<5 6>; say <5 6>.gist
+say <a b c>.WHAT; say <a b c>; say <  >
+say <a b c>.elems; say <a b c>[1]; say <a b c>[5].WHAT
+say <>

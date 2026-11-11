@@ -2,7 +2,11 @@
 # and the text of a Rat. Each line is a program; see
 # scripts/vectors/number-vectors.pl.
 
-# Rows of the specification (the parts of .nude one at a time)
+# Rows of the specification (.nude whole, then its parts one at a time)
+say (2/4).nude
+say (2/-4).nude
+say (1/0).nude
+say (0/0).nude
 say (2/4).numerator
 say (2/4).denominator
 say (2/-4).numerator

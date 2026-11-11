@@ -78,6 +78,9 @@ struct TypeRecord {
 	// Number of own methods that are code objects; lets the root scan skip
 	// types that have none.
 	var codeMethodCount: Int
+	// What a call of a method the type does not have runs instead of
+	// failing; absent for almost every type. It is inherited like a method.
+	var fallback: MethodEntry
 	// Open-addressing table from method name to the entry found by walking
 	// the linearization; misses are cached too.
 	var cache: UnsafeMutablePointer<MethodCacheSlot>?
@@ -151,6 +154,7 @@ public struct TypeTable: ~Copyable {
 			ownMethods: [:],
 			ownMethodOrder: [],
 			codeMethodCount: 0,
+			fallback: .absent,
 			cache: nil,
 			cacheCapacity: 0,
 			cacheCount: 0,
@@ -352,6 +356,25 @@ public struct TypeTable: ~Copyable {
 		storage.pointee.epoch &+= 1
 	}
 
+	/// Gives a type a fallback: what runs when a method is called that
+	/// neither the type nor any of its ancestors has. Types derived from
+	/// the type inherit it. A lookup of a missing method then answers with
+	/// this entry instead of ``MethodEntry/absent``.
+	///
+	/// - Parameters:
+	///   - entry: The implementation; its `owner` is set to `type`. It gets
+	///     the invocant and the arguments of the call, not the name.
+	///   - type: The type.
+	public mutating func setFallback(_ entry: MethodEntry, for type: TypeID) {
+		precondition(isValid(type), "fallback set on an unknown type")
+		precondition(entry.isPresent, "an absent entry is not a fallback")
+		var stored = entry
+		stored.owner = type
+		record(type).pointee.fallback = stored
+		// What every cache remembers as missing may now be found.
+		storage.pointee.epoch &+= 1
+	}
+
 	/// The names of the methods a type declares itself, in declaration order.
 	public func ownMethodNames(of type: TypeID) -> [Symbol] {
 		record(type).pointee.ownMethodOrder
@@ -407,6 +430,19 @@ public struct TypeTable: ~Copyable {
 				break
 			}
 			index += 1
+		}
+		if !found.isPresent {
+			// No type of the linearization has the method; the nearest
+			// one with a fallback answers for it.
+			index = 0
+			while index < entry.pointee.mroCount {
+				let fallback = table.records[Int(entry.pointee.mro[index].raw)].fallback
+				if fallback.isPresent {
+					found = fallback
+					break
+				}
+				index += 1
+			}
 		}
 
 		// `Symbol.null` cannot be cached: its number marks an empty slot.
@@ -464,6 +500,9 @@ public struct TypeTable: ~Copyable {
 		while index < table.count {
 			let entry = table.records + index
 			heap.markRoot(.object(entry.pointee.typeObject))
+			if entry.pointee.fallback.kind == .code {
+				heap.markRoot(.object(entry.pointee.fallback.code))
+			}
 			if entry.pointee.codeMethodCount > 0 {
 				for method in entry.pointee.ownMethods.values where method.kind == .code {
 					heap.markRoot(.object(method.code))

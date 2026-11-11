@@ -51,11 +51,15 @@ extension Parser {
 	enum PostfixOperation {
 		case symbol(OperatorEntry, SourceRange)
 		case methodCall(MethodCallSuffix)
+		/// A positional subscript; the range covers the brackets.
+		case subscripted(index: Expr?, range: SourceRange)
+		/// A call of the term's value; the range covers the argument list.
+		case invocation(ArgumentList, range: SourceRange)
 
 		var precedence: Precedence {
 			switch self {
 			case .symbol(let entry, _): return entry.precedence
-			case .methodCall: return .methodCall
+			case .methodCall, .subscripted, .invocation: return .methodCall
 			}
 		}
 
@@ -63,6 +67,8 @@ extension Parser {
 			switch self {
 			case .symbol(let entry, _): return entry.symbol
 			case .methodCall(let suffix): return "." + suffix.name
+			case .subscripted: return "[ ]"
+			case .invocation: return "( )"
 			}
 		}
 	}
@@ -94,19 +100,30 @@ extension Parser {
 	/// - Parameters:
 	///   - limit: When given, only infix operators that bind tighter than it belong to the expression.
 	///   - afterInfix: The expression is the right side of an operator; this only selects the error for a missing term.
-	mutating func parseExpression(tighterThan limit: Precedence? = nil, afterInfix: Bool = false) throws -> Expr {
+	///   - leading: A term that has been parsed already and is the first of the expression; the cursor is just past it.
+	mutating func parseExpression(
+		tighterThan limit: Precedence? = nil,
+		afterInfix: Bool = false,
+		leading: TermResult? = nil
+	) throws -> Expr {
 		var operands: [Operand] = []
 		var pending: [PendingOperator] = []
 		var expectsRightOperand = afterInfix
+		var leadingTerm = leading
 
 		parsing: while true {
-			try lexer.skipWhitespace()
-			if let last = pending.last, case .infix(var comma) = last, comma.entry.role == .comma, isAtListEnd() {
-				comma.lacksRightOperand = true
-				pending[pending.count - 1] = .infix(comma)
-				break parsing
+			// Nothing is skipped after a term parsed by the caller: only what
+			// follows it directly is one of its postfixes.
+			if leadingTerm == nil {
+				try lexer.skipWhitespace()
+				if let last = pending.last, case .infix(var comma) = last, comma.entry.role == .comma, isAtListEnd() {
+					comma.lacksRightOperand = true
+					pending[pending.count - 1] = .infix(comma)
+					break parsing
+				}
 			}
-			try parseOperand(into: &operands, pending: &pending, afterInfix: expectsRightOperand)
+			try parseOperand(into: &operands, pending: &pending, afterInfix: expectsRightOperand, leading: leadingTerm)
+			leadingTerm = nil
 
 			while true {
 				if lexer.position == statementEndMark {
@@ -239,21 +256,29 @@ extension Parser {
 
 	/// Parses prefix operators, a term and its postfix operators, and puts
 	/// the term and the operators on the stacks.
+	/// - Parameter leading: A term the caller has parsed already; it takes no prefix operators.
 	mutating func parseOperand(
 		into operands: inout [Operand],
 		pending: inout [PendingOperator],
-		afterInfix: Bool
+		afterInfix: Bool,
+		leading: TermResult? = nil
 	) throws {
 		var prefixes: [PendingPrefix] = []
-		while true {
-			try lexer.skipWhitespace()
-			guard let prefix = try matchPrefix() else {
-				break
+		let term: TermResult
+		if let leading {
+			term = leading
+		} else {
+			while true {
+				try lexer.skipWhitespace()
+				guard let prefix = try matchPrefix() else {
+					break
+				}
+				prefixes.append(prefix)
 			}
-			prefixes.append(prefix)
-		}
-		guard let term = try parseTerm() else {
-			throw missingTermError(after: prefixes.last?.entry, afterInfix: afterInfix)
+			guard let parsed = try parseTerm() else {
+				throw missingTermError(after: prefixes.last?.entry, afterInfix: afterInfix)
+			}
+			term = parsed
 		}
 		var postfixes: [PostfixOperation] = []
 		if term.acceptsPostfix {
@@ -261,7 +286,10 @@ extension Parser {
 				postfixes.append(postfix)
 			}
 		}
-		operands.append(Operand(expression: term.expression, isItemTarget: term.isItemTarget, openChain: nil))
+		// A scalar variable with anything applied after it no longer makes an
+		// `=` an item assignment: `$x[0] = 1, 2` assigns the list.
+		let isItemTarget = term.isItemTarget && postfixes.isEmpty
+		operands.append(Operand(expression: term.expression, isItemTarget: isItemTarget, openChain: nil))
 
 		// Whichever of the outermost prefix and the outermost postfix binds
 		// looser is applied last, so it goes on the stack first.
@@ -531,6 +559,12 @@ extension Parser {
 			let call = MethodCall(
 				invocant: expression, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
 			return Expr(kind: .methodCall(call), range: expression.range.union(suffix.range))
+		case .subscripted(let index, let range):
+			let node = Subscript(base: expression, kind: .positional, index: index, bracketRange: range)
+			return Expr(kind: .subscripted(node), range: expression.range.union(range))
+		case .invocation(let arguments, let range):
+			let node = Invocation(callee: expression, arguments: arguments)
+			return Expr(kind: .invocation(node), range: expression.range.union(range))
 		}
 	}
 }

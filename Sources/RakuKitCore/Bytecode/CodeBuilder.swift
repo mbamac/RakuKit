@@ -70,10 +70,13 @@ public struct CodeBuilder {
 		case descriptor(constraint: TypeID, defaultType: TypeID, name: String, isRW: Bool)
 		case integer(digits: [UInt8], radix: Int, negative: Bool)
 		case rational(numerator: [UInt8], denominator: [UInt8], radix: Int, negative: Bool)
+		case bytes([UInt8])
 	}
 
 	struct PendingInstruction {
 		var opcode: Opcode
+		// For the opcode `regex`, the raw value of the regex instruction.
+		var sub: UInt8
 		var a: UInt16
 		var b: UInt16
 		var c: UInt16
@@ -86,9 +89,38 @@ public struct CodeBuilder {
 		var isLong: Bool
 	}
 
+	struct PendingHandler {
+		var start: Int
+		var end: Int
+		var target: Int
+		var categories: ExceptionCategories
+		var register: UInt16
+		var action: HandlerAction
+	}
+
 	let name: String
 	let parameterCount: Int
 	var registerCount: Int
+	var parameters: [ParameterInfo]
+	var captureSources: [UInt32] = []
+	var handlers: [PendingHandler] = []
+
+	/// Number of parameters, counted from the last, that a call may leave
+	/// out. The register of a parameter that was left out is absent when
+	/// the code starts.
+	public var optionalParameterCount = 0
+
+	/// The type of the closures made from the code: `Block` unless set.
+	/// A routine declared with `sub` sets `Sub`, a regex `Regex`.
+	public var closureType: TypeID = .block
+
+	/// The register that holds the container of `$/` for the whole run of
+	/// the code, loaded there before the first call the code makes; `nil`
+	/// when the code has no `$/`. A built-in that matches on behalf of its
+	/// caller (`Regex.ACCEPTS`, later `match`, `subst`, `parse`) stores its
+	/// result through it, see ``Runtime/setCallerMatch(_:)``.
+	public var matchRegister: Register?
+
 	var instructions: [PendingInstruction] = []
 	// For each label, the index of the instruction it stands in front of,
 	// or -1 while it is not bound.
@@ -112,6 +144,83 @@ public struct CodeBuilder {
 		self.name = name
 		self.parameterCount = parameterCount
 		registerCount = parameterCount
+		parameters = [ParameterInfo](repeating: ParameterInfo(), count: parameterCount)
+	}
+
+	// MARK: Parameters and captures
+
+	/// Describes a parameter: its name for messages and the type an
+	/// argument has to have for the code to be chosen among `multi`
+	/// candidates. A parameter that is not described has no name and takes
+	/// `Any`.
+	///
+	/// - Parameters:
+	///   - index: The position of the parameter.
+	///   - name: The name with its sigil, for example `$a`.
+	///   - type: The nominal type of the parameter.
+	public mutating func declareParameter(_ index: Int, name: String, type: TypeID = .any) {
+		precondition(index >= 0 && index < parameterCount, "no such parameter")
+		parameters[index] = ParameterInfo(name: name, type: type)
+	}
+
+	/// Declares that a closure of this code captures a register of the
+	/// frame that makes the closure.
+	///
+	/// The code being assembled here is nested in other code. When that
+	/// outer code executes ``Opcode/closure`` on this code object, the
+	/// value of `register` in the outer frame at that moment becomes the
+	/// capture; this code reads it with
+	/// ``emitLoadCapture(_:_:)``. A captured variable is its container, so
+	/// both sides see every later assignment.
+	///
+	/// - Parameter register: A register of the outer frame.
+	/// - Returns: The index of the capture in this code.
+	public mutating func capture(register: Register) -> Int {
+		captureSources.append(UInt32(register.index))
+		return captureSources.count - 1
+	}
+
+	/// Declares that a closure of this code captures a value the closure
+	/// that makes it has captured itself: a variable of a scope further
+	/// out.
+	///
+	/// - Parameter index: The index of the capture in the outer code.
+	/// - Returns: The index of the capture in this code.
+	public mutating func capture(outerCapture index: Int) -> Int {
+		precondition(index >= 0 && index <= Int(UInt16.max), "capture index out of range")
+		captureSources.append(CaptureSource.fromCapture | UInt32(index))
+		return captureSources.count - 1
+	}
+
+	/// Number of captures declared so far.
+	public var captureCount: Int { captureSources.count }
+
+	// MARK: Handlers
+
+	/// Protects a range of instructions the way `try` does: an exception
+	/// thrown while the frame is inside the range, in this code or in
+	/// anything it calls, is stored into a container of this frame, and the
+	/// frame continues at `target` with every frame above it gone.
+	///
+	/// Add the handler of an inner range before the handler of a range
+	/// around it: handlers are tried in the order they were added.
+	///
+	/// - Parameters:
+	///   - start: The first protected instruction.
+	///   - end: The first instruction after the range.
+	///   - target: Where the frame continues.
+	///   - categories: The exceptions the handler takes.
+	///   - register: The register that holds the container the exception
+	///     is stored into (the frame's `$!`).
+	public mutating func addHandler(from start: Label, to end: Label, target: Label, categories: ExceptionCategories = .catch, storingInto register: Register) {
+		handlers.append(PendingHandler(
+			start: start.id,
+			end: end.id,
+			target: target.id,
+			categories: categories,
+			register: register.index,
+			action: .unwindAndStore
+		))
 	}
 
 	// MARK: Registers
@@ -227,6 +336,17 @@ public struct CodeBuilder {
 		return constant
 	}
 
+	/// A constant of plain bytes: the text of a regex literal in the form
+	/// the regex instructions compare against, a table. The object is
+	/// created by `finish`; its bytes are read with
+	/// ``Heap/bytes(of:)``.
+	///
+	/// - Parameter bytes: The bytes; what they mean is up to the
+	///   instruction that names the constant.
+	public mutating func constant(bytes: [UInt8]) -> Constant {
+		addConstant(.bytes(bytes))
+	}
+
 	/// A method name, for ``emitCallMethod(_:_:argumentCount:)``.
 	///
 	/// A name is stored as the number of its symbol, so it shares its pool
@@ -264,9 +384,10 @@ public struct CodeBuilder {
 
 	// MARK: Emission
 
-	mutating func append(_ opcode: Opcode, a: UInt16 = 0, b: UInt16 = 0, c: UInt16 = 0, wide: Int32 = 0, label: Int = -1) {
+	mutating func append(_ opcode: Opcode, sub: UInt8 = 0, a: UInt16 = 0, b: UInt16 = 0, c: UInt16 = 0, wide: Int32 = 0, label: Int = -1) {
 		instructions.append(PendingInstruction(
 			opcode: opcode,
+			sub: sub,
 			a: a,
 			b: b,
 			c: c,
@@ -306,7 +427,11 @@ public struct CodeBuilder {
 	}
 
 	/// Emits an instruction that takes a register and a constant
-	/// (`loadConst`, `newScalar`).
+	/// (`loadConst`, `newScalar`, `newArray`, `closure`).
+	///
+	/// For `closure` the constant is the code object of the nested code,
+	/// given with ``constant(rooted:)``; the nested code is therefore
+	/// finished first, and kept rooted until this builder is finished too.
 	public mutating func emit(_ opcode: Opcode, _ a: Register, _ constant: Constant) {
 		precondition(opcode.shape == .registerConstant, "\(opcode) does not take a register and a constant")
 		append(opcode, a: a.index, wide: Int32(constant.index))
@@ -326,6 +451,17 @@ public struct CodeBuilder {
 	/// Loads `True` or `False` into a register.
 	public mutating func emitLoadBool(_ a: Register, _ value: Bool) {
 		append(.loadBool, a: a.index, b: value ? 1 : 0)
+	}
+
+	/// Loads a captured value into a register.
+	///
+	/// - Parameters:
+	///   - a: The register.
+	///   - index: A capture index returned by ``capture(register:)`` or
+	///     ``capture(outerCapture:)``.
+	public mutating func emitLoadCapture(_ a: Register, _ index: Int) {
+		precondition(index >= 0 && index < captureSources.count, "no such capture")
+		append(.loadCapture, a: a.index, wide: Int32(index))
 	}
 
 	/// Emits an unconditional jump.
@@ -348,7 +484,8 @@ public struct CodeBuilder {
 		append(opcode, a: a.index, b: b.index, label: label.id)
 	}
 
-	/// Emits a call of a code object.
+	/// Emits a call of a callable value: a closure, a code object or a
+	/// dispatcher of `multi` candidates.
 	///
 	/// - Parameters:
 	///   - base: The register that holds the callee and receives the result.
@@ -384,6 +521,45 @@ public struct CodeBuilder {
 	public mutating func emitCallMethod(_ name: Constant, _ base: Register, argumentCount: Int) {
 		precondition(argumentCount >= 1 && argumentCount <= Int(UInt16.max), "a method call has at least its invocant")
 		append(.callMethod, a: base.index, b: UInt16(argumentCount), wide: Int32(name.index))
+	}
+
+	// MARK: Regex instructions
+
+	// A regex instruction names no registers, so its operand `a` is any
+	// number of 16 bits.
+	func regexOperand(_ value: Int) -> UInt16 {
+		precondition(value >= 0 && value <= Int(UInt16.max), "regex operand out of range")
+		return UInt16(value)
+	}
+
+	/// Emits a regex instruction whose operands are three numbers
+	/// (``RegexOperandShape/plain``).
+	public mutating func emitRegex(_ opcode: RegexOpcode, _ a: Int = 0, _ b: Int = 0, _ c: Int = 0) {
+		precondition(opcode.shape == .plain, "\(opcode) does not take three numbers")
+		append(.regex, sub: opcode.rawValue, a: regexOperand(a), b: regexOperand(b), c: regexOperand(c))
+	}
+
+	/// Emits a regex instruction that takes a number and a constant
+	/// (``RegexOperandShape/constant``).
+	public mutating func emitRegex(_ opcode: RegexOpcode, _ a: Int = 0, constant: Constant) {
+		precondition(opcode.shape == .constant, "\(opcode) does not take a constant")
+		append(.regex, sub: opcode.rawValue, a: regexOperand(a), wide: Int32(constant.index))
+	}
+
+	/// Emits a regex instruction that takes a number and a position in the
+	/// code (``RegexOperandShape/jump``): a choice point, a jump. The
+	/// operand is the distance in instruction words from the instruction
+	/// after this one, as in every jump.
+	public mutating func emitRegex(_ opcode: RegexOpcode, _ a: Int = 0, to label: Label) {
+		precondition(opcode.shape == .jump, "\(opcode) does not take a position in the code")
+		append(.regex, sub: opcode.rawValue, a: regexOperand(a), label: label.id)
+	}
+
+	/// Emits a regex instruction that takes a number and a signed 32-bit
+	/// integer (``RegexOperandShape/immediate``).
+	public mutating func emitRegex(_ opcode: RegexOpcode, _ a: Int = 0, immediate: Int32) {
+		precondition(opcode.shape == .immediate, "\(opcode) does not take an immediate")
+		append(.regex, sub: opcode.rawValue, a: regexOperand(a), wide: immediate)
 	}
 
 	// MARK: Encoding
@@ -422,11 +598,27 @@ public struct CodeBuilder {
 			case .methodCall:
 				reach = a + b
 				precondition(Int(instruction.wide) < constants.count, "instruction \(position) (\(instruction.opcode)) names a constant outside the pool")
+			case .regex:
+				// No operand of a regex instruction is a register.
+				reach = 0
+				if RegexOpcode(rawValue: instruction.sub)?.shape == .constant {
+					precondition(Int(instruction.wide) < constants.count, "instruction \(position) (regex) names a constant outside the pool")
+				}
 			}
 			if instruction.opcode.shape != .jump {
 				precondition(reach <= registerCount, "instruction \(position) (\(instruction.opcode)) uses a register outside the frame of \(registerCount)")
 			}
+			if instruction.opcode == .loadCapture {
+				precondition(Int(instruction.wide) < captureSources.count, "instruction \(position) reads a capture the code does not declare")
+			}
 		}
+		for handler in handlers {
+			precondition(Int(handler.register) < registerCount, "a handler uses a register outside the frame of \(registerCount)")
+		}
+		if let matchRegister {
+			precondition(Int(matchRegister.index) < registerCount, "the register of $/ lies outside the frame of \(registerCount)")
+		}
+		precondition(optionalParameterCount >= 0 && optionalParameterCount <= parameterCount, "more optional parameters than parameters")
 	}
 
 	/// Creates the code object.
@@ -511,6 +703,16 @@ public struct CodeBuilder {
 					failure = .methodNameOutOfReach(Int(instruction.wide))
 				}
 				words[address] = Instruction.encode(instruction.opcode, a: instruction.a, b: instruction.b, c: UInt16(truncatingIfNeeded: instruction.wide))
+			case .regex:
+				switch RegexOpcode(rawValue: instruction.sub)?.shape ?? .plain {
+				case .plain:
+					words[address] = Instruction.encodeRegex(instruction.sub, a: instruction.a, b: instruction.b, c: instruction.c)
+				case .constant, .immediate:
+					words[address] = Instruction.encodeRegex(instruction.sub, a: instruction.a, wide: instruction.wide)
+				case .jump:
+					let target = addresses[labelPositions[instruction.label]]
+					words[address] = Instruction.encodeRegex(instruction.sub, a: instruction.a, wide: Int32(target - (address + 1)))
+				}
 			}
 		}
 		if let failure {
@@ -518,17 +720,58 @@ public struct CodeBuilder {
 			throw failure
 		}
 
-		// From here on the buffer belongs to the owner, and through the
+		// At least one element each, so that the pointers are always valid
+		// to deallocate.
+		let sources = UnsafeMutablePointer<UInt32>.allocate(capacity: max(captureSources.count, 1))
+		for (index, source) in captureSources.enumerated() {
+			sources[index] = source
+		}
+		// Labels become addresses of instruction words, which is what the
+		// machine compares the position of a frame against.
+		let handlerTable = UnsafeMutablePointer<HandlerInfo>.allocate(capacity: max(handlers.count, 1))
+		for (index, handler) in handlers.enumerated() {
+			handlerTable[index] = HandlerInfo(
+				start: UInt32(addresses[labelPositions[handler.start]]),
+				end: UInt32(addresses[labelPositions[handler.end]]),
+				target: UInt32(addresses[labelPositions[handler.target]]),
+				categories: handler.categories,
+				register: handler.register,
+				action: handler.action
+			)
+		}
+
+		// From here on the buffers belong to the owner, and through the
 		// payload to the code object.
-		let owner = CodeOwner(instructions: words, instructionCount: wordCount, name: name, lines: lines)
-		let payload = CodePayload(
+		let owner = CodeOwner(
 			instructions: words,
+			instructionCount: wordCount,
+			name: name,
+			lines: lines,
+			parameters: parameters,
+			captureSources: sources,
+			handlers: handlerTable
+		)
+		let payload = CodePayload(
+			entry: CodeEntry(
+				instructions: words,
+				// The constant pool is the field area of the object that
+				// does not exist yet; the real address is filled in below.
+				constants: UnsafeRawPointer(words).assumingMemoryBound(to: Value.self),
+				registerCount: Int32(registerCount),
+				parameterCount: Int32(parameterCount)
+			),
 			instructionCount: Int32(wordCount),
-			registerCount: Int32(registerCount),
-			parameterCount: Int32(parameterCount),
+			requiredParameterCount: Int32(parameterCount - optionalParameterCount),
+			captureCount: Int32(captureSources.count),
+			captureSources: sources,
+			handlerCount: Int32(handlers.count),
+			handlers: handlerTable,
+			closureType: closureType,
+			matchRegister: matchRegister.map { Int32($0.index) } ?? -1,
 			owner: owner
 		)
 		let code = runtime.heap.allocateWithPayload(type: .code, payload: payload, kind: .code, fieldCount: constants.count)
+		runtime.heap.codePayload(code).pointee.entry.constants = runtime.heap.fields(of: code)
 
 		// The constants are created one by one, each allocation a possible
 		// collection; the code object is protected, and every constant is
@@ -559,6 +802,8 @@ public struct CodeBuilder {
 				let bottom = runtime.makeInt(digits: denominator, radix: radix, negative: false)
 				value = runtime.makeRational(numerator: top, denominator: bottom, fat: false)
 				runtime.heap.closeScope(parts)
+			case .bytes(let bytes):
+				value = .object(runtime.heap.makeBytes(bytes))
 			}
 			runtime.heap.setField(code, index, value)
 		}

@@ -3,7 +3,7 @@
 // An instruction is one 64-bit word:
 //
 //   bits  0 ...  7   opcode
-//   bits  8 ... 15   unused, zero
+//   bits  8 ... 15   zero; in a regex instruction, which regex instruction
 //   bits 16 ... 31   operand a
 //   bits 32 ... 47   operand b
 //   bits 48 ... 63   operand c
@@ -43,6 +43,23 @@ public enum OperandShape: Sendable, Equatable {
 	case nativeCall
 	/// A method call: first register `a`, argument count `b`, constant `c`.
 	case methodCall
+	/// A regex instruction: which one is told by bits 8 ... 15 of the word,
+	/// and how it uses `a`, `b` and `c` by ``RegexOpcode/shape``.
+	case regex
+}
+
+/// How a regex instruction uses its operands. A regex instruction names no
+/// registers: the frame of a regex has a fixed layout, so all three
+/// operands are free for data.
+public enum RegexOperandShape: Sendable, Equatable {
+	/// Three numbers of 16 bits: `a`, `b`, `c`.
+	case plain
+	/// A number and a constant index: `a`, `bc`.
+	case constant
+	/// A number and a signed 32-bit jump offset: `a`, `bc`.
+	case jump
+	/// A number and a signed 32-bit immediate: `a`, `bc`.
+	case immediate
 }
 
 /// The operations of the virtual machine.
@@ -67,7 +84,8 @@ public enum Opcode: UInt8, CaseIterable, Sendable {
 	case loadBool
 	/// `r[a] = Nil`
 	case loadNil
-	/// `r[a] =` the code object of the running frame
+	/// `r[a] =` what the running frame was called as: its closure, or its
+	/// code object when it was called without one
 	case loadCurrentCode
 
 	// MARK: Containers
@@ -175,8 +193,9 @@ public enum Opcode: UInt8, CaseIterable, Sendable {
 
 	// MARK: Calls
 
-	/// calls the code object `r[a]` with the `b` arguments `r[a+1]...`;
-	/// `r[a] =` the result. Registers above the arguments do not survive.
+	/// calls `r[a]`, a closure, a code object or a dispatcher of `multi`
+	/// candidates, with the `b` arguments `r[a+1]...`; `r[a] =` the
+	/// result. Registers above the arguments do not survive.
 	case call
 	/// calls native function `c` with the `b` arguments `r[a]...`;
 	/// `r[a] =` the result
@@ -187,6 +206,52 @@ public enum Opcode: UInt8, CaseIterable, Sendable {
 	case callMethod
 	/// returns `r[a]` to the caller
 	case ret
+
+	// New instructions are added at the end, so that the numbers of the
+	// existing ones do not change.
+
+	// MARK: Closures
+
+	/// `r[a] =` a new closure of the code object `constant[bc]`; the values
+	/// it captures are taken from the registers and the captures of the
+	/// running frame, as the code object says
+	case closure
+	/// `r[a] =` captured value `bc` of the running closure
+	case loadCapture
+
+	// MARK: Positional objects
+
+	/// `r[a] =` a new, empty `Array` whose elements get the descriptor
+	/// `constant[bc]`
+	case newArray
+	/// `r[a] = r[b][r[c]]`: the element as it is stored. For an array that
+	/// is the container of the element, which can be assigned to; for an
+	/// element that does not exist, a container that creates it when
+	/// assigned.
+	case atPos
+
+	// MARK: Regexes
+
+	/// a regex instruction. All of them share this one opcode; bits 8 ... 15
+	/// of the word say which (``RegexOpcode``). The loop hands a run of
+	/// regex instructions to the regex loop, which works on the same frame
+	/// and gives control back at the first instruction that is not one.
+	///
+	/// One opcode for the whole set keeps the main loop the same however
+	/// many regex instructions there are: a case added to the main loop
+	/// changes the machine code of every path through it.
+	case regex
+
+	// MARK: Items
+
+	/// `r[a] =` the content of `r[b]` as one item. A value that is not
+	/// positional is the value itself, without a container. A positional
+	/// value is put in a read-only container, so that it stays one thing
+	/// wherever a list would give its elements: always when `c` is 0 (a
+	/// parameter takes its argument as an item), and when `c` is 1 only if
+	/// `r[b]` held it in a container already (a routine gives back an item
+	/// as an item).
+	case item
 }
 
 extension Opcode {
@@ -197,15 +262,15 @@ extension Opcode {
 			return .register
 		case .move, .decont, .assign, .neg, .preInc, .preDec, .postInc, .postDec, .toBool, .not:
 			return .registerPair
-		case .add, .sub, .mul, .mod, .concat, .numEq, .numNe, .numLt, .numLe, .numGt, .numGe:
+		case .add, .sub, .mul, .mod, .concat, .numEq, .numNe, .numLt, .numLe, .numGt, .numGe, .atPos:
 			return .registerTriple
-		case .addImm, .mulImm, .modImm:
+		case .addImm, .mulImm, .modImm, .item:
 			return .registerPairImmediate
-		case .loadInt:
+		case .loadInt, .loadCapture:
 			return .registerImmediate
 		case .loadBool:
 			return .registerFlag
-		case .loadConst, .newScalar:
+		case .loadConst, .newScalar, .closure, .newArray:
 			return .registerConstant
 		case .jump:
 			return .jump
@@ -219,6 +284,8 @@ extension Opcode {
 			return .nativeCall
 		case .callMethod:
 			return .methodCall
+		case .regex:
+			return .regex
 		}
 	}
 
@@ -271,6 +338,31 @@ enum Instruction {
 	@inline(__always)
 	static func opcode(_ word: UInt64) -> Opcode {
 		unsafeBitCast(UInt8(truncatingIfNeeded: word), to: Opcode.self)
+	}
+
+	// A regex instruction with three 16-bit operands.
+	@inline(__always)
+	static func encodeRegex(_ sub: UInt8, a: UInt16, b: UInt16, c: UInt16) -> UInt64 {
+		UInt64(Opcode.regex.rawValue) | (UInt64(sub) << 8) | (UInt64(a) << 16) | (UInt64(b) << 32) | (UInt64(c) << 48)
+	}
+
+	// A regex instruction with one 16-bit and one 32-bit operand.
+	@inline(__always)
+	static func encodeRegex(_ sub: UInt8, a: UInt16, wide: Int32) -> UInt64 {
+		UInt64(Opcode.regex.rawValue) | (UInt64(sub) << 8) | (UInt64(a) << 16) | (UInt64(UInt32(bitPattern: wide)) << 32)
+	}
+
+	// Tells whether a word is a regex instruction.
+	@inline(__always)
+	static func isRegex(_ word: UInt64) -> Bool {
+		UInt8(truncatingIfNeeded: word) == Opcode.regex.rawValue
+	}
+
+	// Bits 8 ... 15: which regex instruction a word with the opcode `regex`
+	// is. The raw value of a `RegexOpcode`.
+	@inline(__always)
+	static func regexOpcode(_ word: UInt64) -> UInt8 {
+		UInt8(truncatingIfNeeded: word &>> 8)
 	}
 
 	@inline(__always)

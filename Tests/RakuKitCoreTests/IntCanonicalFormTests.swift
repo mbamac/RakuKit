@@ -420,7 +420,8 @@ struct IntCanonicalFormTests {
 				Issue.record("a shift by 2^70 was computed")
 				continue
 			}
-			#expect(fault.code == .numberTooLarge)
+			#expect(fault.code == .exception)
+			#expect(fault.typeName == "X::AdHoc")
 			#expect(fault.message == "Cannot unbox 71 bit wide bigint into native integer. Did you mix int and Int or literals?")
 		}
 	}

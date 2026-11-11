@@ -223,10 +223,19 @@ final class InterpreterCore: @unchecked Sendable {
 		do {
 			result = try runtime.call(.object(unit.code))
 		} catch {
-			return .failure(RakuError(runtime.takeFault()))
+			// The description is taken first: the blocks that run at the
+			// end of the program may fail themselves, and their failures
+			// are not the program's.
+			let failure = RakuError(runtime.takeFault())
+			runtime.runEndPhasers()
+			return .failure(failure)
 		}
 		let root = runtime.heap.addPermanentRoot(result)
-		return .value(root, snapshot(of: result, runtime))
+		let readable = snapshot(of: result, runtime)
+		// The unit is a whole program: what it queued for its end runs now,
+		// with the result already rooted.
+		runtime.runEndPhasers()
+		return .value(root, readable)
 	}
 
 	static func snapshot(of value: Value, _ runtime: borrowing Runtime) -> ValueSnapshot {
@@ -266,11 +275,11 @@ extension RakuError {
 		)
 	}
 
-	// A program that failed while running. Until exceptions exist, every
-	// such failure is a failure of the interpreter.
+	// A program that ended with an exception nothing in it caught: the class
+	// of the exception, its message and the line it was thrown at.
 	init(_ fault: InternalFault?) {
 		self.init(
-			typeName: RakuError.internalErrorTypeName,
+			typeName: fault?.typeName ?? RakuError.internalErrorTypeName,
 			message: fault?.message ?? "The program failed without a description",
 			line: fault?.line
 		)

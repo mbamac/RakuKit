@@ -1,0 +1,107 @@
+# The first regexes and the smartmatch of Int and Str. Each line is a
+# program; see scripts/vectors/program-vectors.pl.
+
+# Matching
+my $m = 'abc' ~~ /b/; say $m.WHAT; say $m.gist; say $m.Str; say $m.from; say $m.to
+'abc' ~~ /b/; say $/.WHAT; say $/; say ~$/
+'abc' ~~ /x/; say $/.WHAT; say ~$/
+say ('abc' ~~ /x/); say ('abc' ~~ /x/).WHAT
+'abc' ~~ /b/; 'abc' ~~ /x/; say $/
+say $/; say $/.WHAT
+'abc' ~~ /b/; say ~$/
+'2' ~~ /^ \d+ $/ and say "ok ", ~$/
+'abc' ~~ /x/ or say 'no match'
+say 'abc' ~~ /abc/; say 'abc' ~~ / a b c /; say 'a b c' ~~ / a b c /; say 'abc' ~~ /a  b/
+say 'abc' ~~ /b/ ?? 'y' !! 'n'
+say 'abc' ~~ /x/ ?? 'y' !! 'n'
+say 'ABC' ~~ /b/
+say 'a-b' ~~ /a\-b/
+say 'a b' ~~ /'a b'/
+my $m = 'abc' ~~ /b/; say $m.Bool; say ('abc' ~~ /b/).Bool
+'abc' ~~ /b/; my $s = $/; 'q' ~~ /x/; say $s; say $/
+
+# Anchors, classes, quantifiers, backtracking
+say 'abc' ~~ /^b/; say 'abc' ~~ /b$/; say 'abc' ~~ /^abc$/; say "abc\n" ~~ /^abc$/
+say 'aaab' ~~ /a+ab/; say 'aaab' ~~ /^ a+ b $/; say 'ab' ~~ /^a+$/
+say 'xaaay' ~~ /a+/; say ('xaaay' ~~ /a+/).from
+say 'aaa' ~~ /a+?/
+say 'a1' ~~ /\d/; say 'a12b' ~~ /\d+/; say ('a12b' ~~ /\d+/).Str.WHAT
+say 'abc' ~~ /\D/; say 'abc' ~~ /\w+/
+say 'a' ~~ /<alpha>+/; say 'ab1' ~~ /^<alpha>+$/
+say (('a' x 10000) ~~ /^a+b/)
+say (('a' x 10000 ~ 'b') ~~ /^a+b$/) ?? 'y' !! 'n'
+say ('a' x 10000) ~~ /a+$/ ?? 'y' !! 'n'
+say ('x' x 10000 ~ 'abc') ~~ /abc/ ?? 'y' !! 'n'
+
+my $s = 'aaaaaaaaaa'; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s ~~ /^a+b/; say $/; my $t = $s ~ 'b'; $t ~~ /^a+b$/; say $/.to
+sub check($n) { $n == 0 ?? 0 !! (('abc' ~~ /b/ ?? 1 !! 0) + check($n - 1)) }; say check(200)
+'abc' ~~ /b/; say $/.Str; say $/.from; say $/.to
+'abc' ~~ /x/; 'abc' ~~ /b/; say $/.WHAT
+say 'abc' ~~ /x/ ?? 'y' !! 'n'
+say 'xaaay' ~~ /a+/; say $/.to
+say 25 ~~ /5/; say $/.from
+say 'a' ~~ /<alpha>+/; say $/.Str
+
+# <alpha>
+say '_' ~~ /<alpha>/; say 'é' ~~ /<alpha>/; say 'ß' ~~ /<alpha>/; say '1' ~~ /<alpha>/; say 'Ж' ~~ /<alpha>/; say '中' ~~ /<alpha>/
+say 'a' ~~ /<alpha>/; say $/
+say 'ab1' ~~ /<alpha>+/
+
+# \d beyond ASCII
+say '٣' ~~ /\d/; say '５' ~~ /\d/; say 'Ⅷ' ~~ /\d/; say '²' ~~ /\d/; say '3' ~~ /\d/
+say '٣' ~~ /^\d+$/; say +('٣' ~~ /\d/)
+say 'x５９y' ~~ /\d+/
+
+# Not a string on the left
+say 5 ~~ /5/; say 25 ~~ /5/; say (25 ~~ /5/).WHAT; say 3.5 ~~ /\./
+say Int ~~ /5/
+say Nil ~~ /5/
+say 12345 ~~ /3\d/; say $/
+
+# A regex in a variable
+my $r = / 5 /; my $l = 5; say $l ~~ $r; say '25' ~~ $r
+my $rx = / <alpha> /; say '012a456' ~~ $rx; say $rx.WHAT
+my $rx = / <alpha> /; say $rx
+my $rx = /\d+/; say '12' ~~ $rx; say 'ab' ~~ $rx
+my $r = / 5 /; $r = 'abc'; say 'xabcx' ~~ $r
+my $x = 5; say '5' ~~ $x; $x = /5/; say '25' ~~ $x
+
+# Smartmatch of Int and Str
+say 5 ~~ 5; say '5' ~~ 5; say 5 ~~ '5'; say '25' ~~ 5; say '5.0' ~~ 5; say 5 ~~ '5.0'
+say 'abc' ~~ 5
+say (5 ~~ 5).WHAT; say (5 ~~ '5').WHAT
+say 5 ~~ Int; say 'a' ~~ Str; say 5 ~~ Str; say Int ~~ Int; say Int ~~ 5
+say Nil ~~ 5
+say Any ~~ 5
+say 5 ~~ Nil; say Nil ~~ Nil
+say 'a' ~~ 'a'; say 'a' ~~ 'A'; say 5 ~~ 5.0; say 5 ~~ 5e0; say 0.5 ~~ 1/2
+say '5' ~~ '5.0'; say 'a' ~~ Cool; say 5 ~~ Cool; say 5 ~~ Any; say 5 ~~ Mu
+my $x = 5; say $x ~~ 5; say $x ~~ $x
+say 5 !~~ 5; say 5 !~~ 6
+say <5> ~~ 5; say <5> ~~ '5'; say <5> ~~ IntStr
+say 5 ~~ <5>
+say 'x' ~~ 5.5
+say 1e0 ~~ 1
+say Int ~~ Any; say Str ~~ Int; say (Int ~~ Int).WHAT
+say True ~~ 5; say 5 ~~ True; say 5 ~~ False
+say ' 5 ' ~~ 5; say '0x5' ~~ 5; say '05' ~~ 5
+say 5 ~~ 'abc'
+say '25' ~~ 5; say '25' ~~ /5/
+say 7 ~~ 7 and say 'same'
+say 'abc' ~~ 'abc'; say 'abc' ~~ 'abd'
+
+# $/ belongs to a routine
+sub f { 'abc' ~~ /b/ }; f(); say $/
+'xyz' ~~ /y/; sub f { say $/ }; f()
+'xyz' ~~ /y/; sub f { 'q' ~~ /q/; say ~$/ }; f(); say ~$/
+sub f { 'abc' ~~ /b/; ~$/ }; say f(); say $/
+sub f { 'abc' ~~ /b/; { 'abc' ~~ /c/ }; ~$/ }; say f()
+'abc' ~~ /b/; { 'abc' ~~ /c/ }; say ~$/
+sub f { 'abc' ~~ /x/; $/ }; 'abc' ~~ /b/; say f(); say ~$/
+sub f($s) { $s ~~ /\d+/; ~$/ }; say f('a12b'); say f('x345y')
+sub f($s) { $s ~~ /\d+/ ?? ~$/ !! 'none' }; say f('a12b'); say f('abc')
+
+# Errors of regexes
+say 'abc' ~~ //
+say 'a-b' ~~ /a-b/
+say '+' ~~ /+/

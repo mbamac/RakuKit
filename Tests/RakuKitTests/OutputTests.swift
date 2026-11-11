@@ -50,6 +50,16 @@ struct PrintingTests {
 		OutputCase("say \"tab\\there\"", "tab\there\n"),
 		OutputCase("say 'a\\nb'", "a\\nb\n"),
 		OutputCase("say \"two\\nlines\"", "two\nlines\n"),
+		// Lists, arrays and the empty list: the gist of what is written.
+		OutputCase("say ()", "()\n"),
+		OutputCase("say (1, 2)", "(1 2)\n"),
+		OutputCase("say [1, 2]", "[1 2]\n"),
+		OutputCase("say []", "[]\n"),
+		OutputCase("my @a = 1, 2, 3; say @a", "[1 2 3]\n"),
+		OutputCase("my @a = 1, 2, 3; print @a; print \"\\n\"", "1 2 3\n"),
+		OutputCase("say 1, (2, 3)", "1(2 3)\n"),
+		OutputCase("say <a b>", "(a b)\n"),
+		OutputCase("say (if 0 { 1 })", "()\n"),
 	]
 
 	@Test("a program writes exactly the text the language prescribes", arguments: PrintingTests.cases)

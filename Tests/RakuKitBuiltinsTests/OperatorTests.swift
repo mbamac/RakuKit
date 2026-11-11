@@ -17,9 +17,9 @@ let bitwiseCases: [RoutineCase] = [
 	RoutineCase("infix:<+|>", [.int(4), .int(1)], .int(5)),
 	RoutineCase("infix:<+|>", [.text("12"), .text("3")], .int(15)),
 	RoutineCase("infix:<+|>", [.num(5.7), .int(0)], .int(5)),
-	RoutineCase("infix:<+|>", [.num(.infinity), .int(1)], .faultMessage(.invalidOperand, "Cannot convert Inf to Int")),
-	RoutineCase("infix:<+|>", [.num(-Double.infinity), .int(1)], .faultMessage(.invalidOperand, "Cannot convert -Inf to Int")),
-	RoutineCase("infix:<+|>", [.num(.nan), .int(1)], .faultMessage(.invalidOperand, "Cannot convert NaN to Int")),
+	RoutineCase("infix:<+|>", [.num(.infinity), .int(1)], .exceptionMessage("X::Numeric::CannotConvert", "Cannot convert Inf to Int")),
+	RoutineCase("infix:<+|>", [.num(-Double.infinity), .int(1)], .exceptionMessage("X::Numeric::CannotConvert", "Cannot convert -Inf to Int")),
+	RoutineCase("infix:<+|>", [.num(.nan), .int(1)], .exceptionMessage("X::Numeric::CannotConvert", "Cannot convert NaN to Int")),
 	RoutineCase("infix:<+|>", [.num(1e19), .int(0)], .bigInt("10000000000000000000")),
 	RoutineCase("infix:<+&>", [.int(7), .int(-2)], .int(6)),
 	RoutineCase("infix:<+&>", [.int(-5), .int(3)], .int(3)),
@@ -86,7 +86,7 @@ let divisionCases: [RoutineCase] = [
 	RoutineCase("infix:<div>", [.num(7), .int(2)], .int(3)),
 	RoutineCase("infix:<div>", [.int(Int64.max), .int(-1)], .int(-Int64.max)),
 	RoutineCase("infix:<div>", [.int(Int64.min), .int(-1)], .bigInt("9223372036854775808")),
-	RoutineCase("infix:<div>", [.int(7), .int(0)], .faultMessage(.divisionByZero, "Attempt to divide 7 by zero using div")),
+	RoutineCase("infix:<div>", [.int(7), .int(0)], .exceptionMessage("X::Numeric::DivideByZero", "Attempt to divide 7 by zero using div")),
 	RoutineCase("infix:<mod>", [.int(7), .int(3)], .int(1)),
 	RoutineCase("infix:<mod>", [.int(-7), .int(3)], .int(2)),
 	RoutineCase("infix:<mod>", [.int(7), .int(-3)], .int(-2)),
@@ -95,7 +95,7 @@ let divisionCases: [RoutineCase] = [
 	RoutineCase("infix:<mod>", [.int(Int64.min), .int(-1)], .int(0)),
 	RoutineCase("infix:<mod>", [.num(5.5), .int(2)], .num(1.5)),
 	// The language reports a remainder by zero as a division by zero.
-	RoutineCase("infix:<mod>", [.int(7), .int(0)], .faultMessage(.divisionByZero, "Attempt to divide 7 by zero using div")),
+	RoutineCase("infix:<mod>", [.int(7), .int(0)], .exceptionMessage("X::Numeric::DivideByZero", "Attempt to divide 7 by zero using div")),
 ]
 
 let absCases: [RoutineCase] = [
@@ -116,7 +116,7 @@ let numericPrefixCases: [RoutineCase] = [
 	RoutineCase("prefix:<+>", [.num(2.5)], .num(2.5)),
 	RoutineCase("prefix:<+>", [.bool(true)], .int(1)),
 	RoutineCase("prefix:<+>", [.bool(false)], .int(0)),
-	RoutineCase("prefix:<+>", [.text("abc")], .fault(.invalidOperand)),
+	RoutineCase("prefix:<+>", [.text("abc")], .exception("X::Str::Numeric")),
 ]
 
 let stringifyingPrefixCases: [RoutineCase] = [
@@ -526,7 +526,7 @@ struct OperatorTests {
 		if let previous = stepCase.predecessor {
 			expected = .text(previous)
 		} else {
-			expected = .faultMessage(.invalidOperand, "Decrement out of range")
+			expected = .exceptionMessage("X::AdHoc", "Decrement out of range")
 		}
 		#expect(reply.matches(expected), "pred of \(stepCase.testDescription); got \(reply)")
 	}

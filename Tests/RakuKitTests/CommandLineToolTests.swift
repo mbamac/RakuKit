@@ -301,6 +301,85 @@ struct ToolFailureTests {
 	}
 }
 
+// Expected values come from running the language: the vectors are written
+// by `scripts/vectors/program-vectors.pl` from `scripts/vectors/programs/uncaught.cli`.
+@Suite("The command-line tool: programs that die")
+struct ToolDeathTests {
+	@Test("what the program printed, the first line of the report and the exit code are the language's")
+	func vectors() throws {
+		let vectors = loadCommandLineVectors("uncaught")
+		#expect(vectors.count >= 20, "uncaught has only \(vectors.count) programs")
+		var failures: [String] = []
+		var failed = 0
+		for vector in vectors {
+			guard let result = try run(["-e", vector.program]) else {
+				return
+			}
+			let firstLine = result.standardError.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
+			var reasons: [String] = []
+			if result.standardOutput != vector.standardOutput {
+				reasons.append("printed \(abbreviatedText(result.standardOutput)), expected \(abbreviatedText(vector.standardOutput))")
+			}
+			if firstLine != vector.firstErrorLine {
+				reasons.append("first line of the standard error \(abbreviatedText(firstLine)), expected \(abbreviatedText(vector.firstErrorLine))")
+			}
+			if result.status != vector.status || result.reason != .exit {
+				reasons.append("exit code \(result.status), expected \(vector.status)")
+			}
+			if !reasons.isEmpty {
+				failed += 1
+				if failures.count < 12 {
+					failures.append("line \(vector.line): \(vector.program.debugDescription): \(reasons.joined(separator: "; "))")
+				}
+			}
+		}
+		if failed > 0 {
+			Issue.record("\(failed) of \(vectors.count) programs went wrong:\n\(failures.joined(separator: "\n"))")
+		}
+	}
+
+	@Test("a program that dies with a message: the message ends the standard error report, nothing is on the standard output, exit code 1")
+	func dieMessage() throws {
+		guard let result = try run(["-e", "die 'it is over'"]) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty)
+		#expect(result.standardError.hasPrefix("it is over\n"), "\(result.standardError.debugDescription)")
+		#expect(result.status == 1)
+		#expect(result.reason == .exit)
+	}
+
+	@Test("an END block runs after a program that died, and the exit code stays 1")
+	func endAfterDie() throws {
+		guard let result = try run(["-e", "END { say 'cleanup' }; say 'main'; die 'boom'"]) else {
+			return
+		}
+		#expect(result.standardOutput == "main\ncleanup\n")
+		#expect(result.standardError.hasPrefix("boom\n"), "\(result.standardError.debugDescription)")
+		#expect(result.status == 1)
+	}
+
+	@Test("a program that dies in a file prints what came before and reports the message")
+	func dieInFile() throws {
+		guard let result = try run(["dies.raku"], files: ["dies.raku": "say 'one';\nsub f { die 'deep' }\nf();\n"]) else {
+			return
+		}
+		#expect(result.standardOutput == "one\n")
+		#expect(result.standardError.hasPrefix("deep\n"), "\(result.standardError.debugDescription)")
+		#expect(result.status == 1)
+	}
+
+	@Test("a failure in an END block does not change the exit code of a program that succeeded")
+	func failureInEnd() throws {
+		guard let result = try run(["-e", "END { die 'in end' }; say 'main'"]) else {
+			return
+		}
+		#expect(result.standardOutput == "main\n")
+		#expect(result.standardError.contains("in end"), "\(result.standardError.debugDescription)")
+		#expect(result.status == 0)
+	}
+}
+
 /// A way of misusing the tool's command line.
 struct UsageCase: Sendable, CustomTestStringConvertible {
 	let arguments: [String]

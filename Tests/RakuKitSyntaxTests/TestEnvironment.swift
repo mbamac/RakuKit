@@ -13,6 +13,12 @@ final class TestEnvironment: CompilationEnvironment {
 	/// The identifiers handed out by `enterScope`, in order.
 	private(set) var openedScopes: [ScopeID] = []
 
+	/// The routines declared so far, in order.
+	private(set) var declaredRoutines: [RoutineSymbol] = []
+
+	/// The kinds handed to `enterScope`, in order.
+	private(set) var openedKinds: [ScopeKind] = []
+
 	/// The number of scopes left open, the outermost one included.
 	var depth: Int {
 		return scopes.count
@@ -28,6 +34,7 @@ final class TestEnvironment: CompilationEnvironment {
 		let identifier = ScopeID(nextScope)
 		nextScope += 1
 		openedScopes.append(identifier)
+		openedKinds.append(kind)
 		return identifier
 	}
 
@@ -39,12 +46,19 @@ final class TestEnvironment: CompilationEnvironment {
 		switch declaration {
 		case .variable(_, let variable):
 			scopes[scopes.count - 1].insert(variable.text)
+		case .parameter(let variable):
+			scopes[scopes.count - 1].insert(variable.text)
+		case .routine(let symbol):
+			// A routine lives in the scope that encloses it; the `&` prefix
+			// keeps routine names apart from variables.
+			scopes[scopes.count - 1].insert("&" + symbol.name.text)
+			declaredRoutines.append(symbol)
 		}
 	}
 
 	func isDeclared(_ variable: Variable) -> Bool {
-		// The topic is always there.
-		if variable.text == "$_" {
+		// The topic, the match and the exception variable are always there.
+		if variable.text == "$_" || variable.text == "$/" || variable.text == "$!" {
 			return true
 		}
 		return scopes.contains { $0.contains(variable.text) }
@@ -56,9 +70,12 @@ final class TestEnvironment: CompilationEnvironment {
 			return .type
 		case "True", "False":
 			return .term
-		case "say", "print", "abs":
+		case "say", "print", "abs", "die", "return", "flat", "defined":
 			return .routine
 		default:
+			if scopes.contains(where: { $0.contains("&" + name.text) }) {
+				return .routine
+			}
 			return .unknown
 		}
 	}

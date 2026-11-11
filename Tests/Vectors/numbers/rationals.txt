@@ -1,4 +1,8 @@
 # Written by scripts/vectors/number-vectors.pl from scripts/vectors/numbers/rationals.programs
+ok	say (2/4).nude	(1 2)\n
+ok	say (2/-4).nude	(-1 2)\n
+ok	say (1/0).nude	(1 0)\n
+ok	say (0/0).nude	(0 0)\n
 ok	say (2/4).numerator	1\n
 ok	say (2/4).denominator	2\n
 ok	say (2/-4).numerator	-1\n

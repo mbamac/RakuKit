@@ -35,7 +35,7 @@ enum Rationals {
 
 	// The attributes of a type object do not exist.
 	static func noAttributes(_ runtime: inout Runtime, _ invocant: Value) -> Raise {
-		runtime.fail(.invalidOperand, "Cannot look up attributes in a \(runtime.typeName(of: invocant)) type object. Did you forget a '.new'?")
+		runtime.raise(.adHoc, "Cannot look up attributes in a \(runtime.typeName(of: invocant)) type object. Did you forget a '.new'?")
 	}
 
 	static func ratNumerator(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -160,7 +160,7 @@ enum Rationals {
 			return value
 		}
 		let shown = describe(&runtime, value)
-		throw runtime.fail(.typeCheckFailed, "Type check failed in binding to parameter '\(name)'; expected Int but got \(shown)")
+		throw runtime.raise(.typeCheckBindingParameter, "Type check failed in binding to parameter '\(name)'; expected Int but got \(shown)")
 	}
 
 	// A value the way a type check failure shows it: the type, and in
@@ -230,7 +230,10 @@ enum Rationals {
 	// kind and without giving a `Rat` up for a `Num`.
 	static func step(_ runtime: inout Runtime, _ invocant: Value, up: Bool) throws(Raise) -> Value {
 		guard runtime.heap.isRational(invocant) else {
-			throw runtime.fail(.invalidOperand, "Cannot call \(up ? "succ" : "pred") on an undefined \(runtime.typeName(of: invocant))")
+			throw runtime.raise(
+				.numericUninitialized,
+				"Use of uninitialized value of type \(runtime.typeName(of: invocant)) in numeric context"
+			)
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -291,7 +294,7 @@ enum Rationals {
 		} catch {
 			if negative {
 				_ = runtime.takeFault()
-				throw runtime.fail(.numberTooLarge, "Numeric underflow")
+				throw runtime.raise(.numericUnderflow, "Numeric underflow")
 			}
 			throw error
 		}

@@ -53,6 +53,15 @@ struct SanityProgramTests {
 		"05-var.t",
 		"06-op-inplace.t",
 		"07-op-string.t",
+		"15-sub.t",
+		"18-simple-multisubs.t",
+		"20-defined.t",
+		"16-eqv.t",
+		"17-isa.t",
+		"08-var-array.t",
+		"21-try.t",
+		"09-end-blocks.t",
+		"10-regex.t",
 	]
 
 	@Test("a sanity program prints the expected output and writes nothing to the error output", arguments: SanityProgramTests.programs)

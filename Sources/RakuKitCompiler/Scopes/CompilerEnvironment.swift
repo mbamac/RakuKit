@@ -4,14 +4,28 @@
 import RakuKitCore
 import RakuKitSyntax
 
-/// A variable a program declares in a lexical scope.
+/// A name a program declares in a lexical scope: a variable, a parameter, or
+/// a routine, which is declared under its name with the sigil `&`.
 public struct DeclaredVariable: Equatable, Sendable {
-	/// The variable with its sigil, as it is looked up: `$x`.
+	/// What kind of declaration made the name.
+	public enum Role: Equatable, Sendable {
+		/// A variable declared with a declarator, or one of the variables
+		/// that exist without a declaration (`$_`, `$/`, `$!`).
+		case variable
+		/// A parameter of the routine whose scope this is.
+		case parameter
+		/// A routine; ``DeclaredVariable/name`` is its name after `&`.
+		case routine
+	}
+
+	/// The name with its sigil, as it is looked up: `$x`, `@a`, `&f`.
 	public let name: String
 	/// The declarator: `my` or `our`.
 	public let scope: DeclarationScope
-	/// Where the variable is written in the declaration.
+	/// Where the name is written in the declaration.
 	public let range: SourceRange
+	/// What kind of declaration made the name.
+	public let role: Role
 }
 
 /// The symbol tables of one compilation unit.
@@ -21,12 +35,20 @@ public struct DeclaredVariable: Equatable, Sendable {
 /// finished tables: every scope is kept, under the identifier the parser
 /// stored in the syntax tree, with its declarations in source order.
 ///
-/// What the environment knows about types and routines is a snapshot taken
-/// when the unit starts to compile.
+/// Routines a program declares are lexical: they live in these tables, not
+/// in the runtime. What the runtime is asked about is what it alone knows:
+/// its types and its built-in routines. An environment made for a
+/// compilation asks the runtime itself, so it sees what the program has
+/// defined in it so far; an environment made from lists of names answers
+/// from those.
 public final class CompilerEnvironment: CompilationEnvironment {
 	struct ScopeRecord {
 		var parent: Int
+		// Nil for the scope of the unit, which no construct opens.
+		var kind: ScopeKind?
 		var variables: [DeclaredVariable]
+		// The routines declared here, by name without `&`.
+		var routines: [String: RoutineMultiplicity]
 		// Names this scope, or a scope nested in it, has taken from an
 		// enclosing scope. Declaring one of them here afterwards would
 		// change the meaning of code already read.
@@ -36,18 +58,22 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	let source: Source
 	let types: [String: TypeID]
 	let routines: Set<String>
+	// The runtime the unit is compiled for, while it is being compiled;
+	// nil for an environment that answers from lists.
+	let runtime: UnsafeMutablePointer<Runtime>?
 	var scopes: [ScopeRecord]
 	var current = 0
 
 	/// Warnings about declarations, in source order.
 	public private(set) var worries: [SyntaxError] = []
 
-	/// Creates the environment of a unit and opens the scope of the unit.
+	/// Creates the environment of a unit from lists of names and opens the
+	/// scope of the unit.
 	///
 	/// - Parameters:
 	///   - source: The text being compiled, for the positions of diagnostics.
 	///   - types: The types a bare name can stand for.
-	///   - routines: The names of the routines that exist.
+	///   - routines: The names of the built-in routines that exist.
 	public init(source: Source, types: [(name: String, id: TypeID)], routines: [String]) {
 		self.source = source
 		var typeTable: [String: TypeID] = [:]
@@ -56,7 +82,8 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		}
 		self.types = typeTable
 		self.routines = Set(routines)
-		scopes = [ScopeRecord(parent: -1, variables: [], outerUses: [])]
+		runtime = nil
+		scopes = [ScopeRecord(parent: -1, kind: nil, variables: [], routines: [:], outerUses: [])]
 	}
 
 	/// Creates the environment of a unit from the types and routines a
@@ -65,11 +92,28 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		self.init(source: source, types: runtime.types.namedTypes, routines: runtime.routineNames)
 	}
 
+	/// Creates the environment of a unit that asks a runtime about types
+	/// and built-in routines whenever the parser or the generator wants to
+	/// know.
+	///
+	/// - Parameters:
+	///   - source: The text being compiled.
+	///   - runtime: The runtime. The pointer has to stay valid, and nothing
+	///     else may hold the runtime, for as long as the environment is
+	///     asked anything; the compilation driver sees to both.
+	public init(source: Source, liveRuntime runtime: UnsafeMutablePointer<Runtime>) {
+		self.source = source
+		types = [:]
+		routines = []
+		self.runtime = runtime
+		scopes = [ScopeRecord(parent: -1, kind: nil, variables: [], routines: [:], outerUses: [])]
+	}
+
 	// MARK: The parser's questions
 
 	/// Opens a scope nested in the current one.
 	public func enterScope(_ kind: ScopeKind) -> ScopeID {
-		scopes.append(ScopeRecord(parent: current, variables: [], outerUses: []))
+		scopes.append(ScopeRecord(parent: current, kind: kind, variables: [], routines: [:], outerUses: []))
 		current = scopes.count - 1
 		return ScopeID(current)
 	}
@@ -81,27 +125,35 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		current = parent
 	}
 
+	func redeclaration(_ message: String, symbol: String, at position: Int) -> SyntaxError {
+		SyntaxError(
+			.custom(
+				typeName: "X::Redeclaration",
+				fields: [SyntaxError.Field("symbol", .string(symbol))],
+				message: message
+			),
+			at: position,
+			in: source
+		)
+	}
+
 	/// Records a declaration in the current scope.
 	///
-	/// Declaring a name twice in one scope is a warning, and both
-	/// declarations mean the same variable.
+	/// Declaring a variable twice in one scope is a warning, and both
+	/// declarations mean the same variable. A parameter named twice and a
+	/// routine declared twice are errors, except that any number of `multi`
+	/// routines may share a name.
 	///
 	/// - Throws: ``SyntaxError`` of class `X::Redeclaration::Outer` when the
-	///   scope has already used the name with its outer meaning.
+	///   scope has already used the name with its outer meaning, and of
+	///   class `X::Redeclaration` for a second parameter or routine of a
+	///   name.
 	public func declare(_ declaration: Declaration) throws {
 		switch declaration {
 		case .variable(let scope, let variable):
 			let name = variable.text
 			if indexOfVariable(name, in: current) != nil {
-				worries.append(SyntaxError(
-					.custom(
-						typeName: "X::Redeclaration",
-						fields: [SyntaxError.Field("symbol", .string(name))],
-						message: "Redeclaration of symbol '\(name)'."
-					),
-					at: variable.range.upperBound,
-					in: source
-				))
+				worries.append(redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: variable.range.upperBound))
 				return
 			}
 			if scopes[current].outerUses.contains(name) {
@@ -115,27 +167,74 @@ public final class CompilerEnvironment: CompilationEnvironment {
 					in: source
 				)
 			}
-			scopes[current].variables.append(DeclaredVariable(name: name, scope: scope, range: variable.range))
+			scopes[current].variables.append(DeclaredVariable(name: name, scope: scope, range: variable.range, role: .variable))
+
+		case .parameter(let variable):
+			let name = variable.text
+			if indexOfVariable(name, in: current) != nil {
+				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: variable.range.upperBound)
+			}
+			scopes[current].variables.append(DeclaredVariable(name: name, scope: .my, range: variable.range, role: .parameter))
+
+		case .routine(let symbol):
+			let name = symbol.name.text
+			if let existing = scopes[current].routines[name] {
+				// Candidates of one name add up; anything else claims the
+				// name alone.
+				if existing == .multi && symbol.multiplicity == .multi {
+					return
+				}
+				throw redeclaration(
+					"Redeclaration of routine '\(name)'. Did you mean to declare a multi-sub?",
+					symbol: name,
+					at: symbol.nameRange.upperBound
+				)
+			}
+			scopes[current].routines[name] = symbol.multiplicity
+			scopes[current].variables.append(DeclaredVariable(name: "&" + name, scope: symbol.scope, range: symbol.nameRange, role: .routine))
+		}
+	}
+
+	// The scope a variable that exists without a declaration belongs to:
+	// `$_`, `$/` and `$!` are variables of the routine they are used in,
+	// or of the unit outside of any routine. Blocks share them with the
+	// code around.
+	func homeOfImplicitVariable(_ name: String) -> Int? {
+		switch name {
+		case "$_", "$/", "$!":
+			var scope = current
+			while scope > 0 && scopes[scope].kind != .routine {
+				scope = scopes[scope].parent
+			}
+			return scope
+		default:
+			return nil
 		}
 	}
 
 	/// Tells whether a variable may be used at this point of the program.
 	///
-	/// `$_` exists in every unit without a declaration; its first use
-	/// declares it in the scope of the unit.
+	/// `$_`, `$/` and `$!` exist without a declaration; the first use of
+	/// one declares it in the scope it belongs to. A routine does not see
+	/// the ones of the code around it: the search for such a variable ends
+	/// at the routine.
 	public func isDeclared(_ variable: Variable) -> Bool {
 		let name = variable.text
+		let home = homeOfImplicitVariable(name)
 		var scope = current
 		while scope >= 0 {
 			if indexOfVariable(name, in: scope) != nil {
 				noteOuterUse(of: name, foundIn: scope)
 				return true
 			}
+			if scope == home {
+				break
+			}
 			scope = scopes[scope].parent
 		}
-		if name == "$_" {
-			scopes[0].variables.append(DeclaredVariable(name: name, scope: .my, range: variable.range))
-			noteOuterUse(of: name, foundIn: 0)
+		if let home {
+			scopes[home].variables.append(DeclaredVariable(name: name, scope: .my, range: variable.range, role: .variable))
+			noteOuterUse(of: name, foundIn: home)
 			return true
 		}
 		return false
@@ -144,13 +243,21 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	/// Tells what a bare name stands for.
 	public func classify(_ name: Name) -> NameKind {
 		let text = name.text
-		if types[text] != nil {
+		// A routine of the program hides everything of the same name.
+		var scope = current
+		while scope >= 0 {
+			if scopes[scope].routines[text] != nil {
+				return .routine
+			}
+			scope = scopes[scope].parent
+		}
+		if typeID(named: text) != nil {
 			return .type
 		}
-		if text == "True" || text == "False" {
+		if text == "True" || text == "False" || text == "Empty" {
 			return .term
 		}
-		if routines.contains(text) {
+		if hasBuiltinRoutine(text) {
 			return .routine
 		}
 		return .unknown
@@ -170,6 +277,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		}
 	}
 
+	func hasBuiltinRoutine(_ name: String) -> Bool {
+		if let runtime {
+			return runtime.pointee.findRoutine(name) != nil
+		}
+		return routines.contains(name)
+	}
+
 	// MARK: The finished tables
 
 	/// The scope of the unit itself, which the parser never opens.
@@ -187,13 +301,63 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		return parent < 0 ? nil : ScopeID(parent)
 	}
 
-	/// The variables a scope declares itself, in source order.
+	/// What opened a scope; `nil` for the scope of the unit.
+	public func kind(of scope: ScopeID) -> ScopeKind? {
+		scopes[scope.rawValue].kind
+	}
+
+	/// The names a scope declares itself, in source order: variables,
+	/// parameters, and routines under `&` and their name. A name declared
+	/// by several `multi` routines is listed once.
 	public func declarations(in scope: ScopeID) -> [DeclaredVariable] {
 		scopes[scope.rawValue].variables
 	}
 
+	/// How a routine a scope declares itself was declared: alone under its
+	/// name, or as `multi` candidates. `nil` when the scope declares no
+	/// routine of the name.
+	public func routineMultiplicity(named name: String, in scope: ScopeID) -> RoutineMultiplicity? {
+		scopes[scope.rawValue].routines[name]
+	}
+
+	/// What kind of declaration a name means when it is used in a scope:
+	/// the role of the nearest declaration of the name, from the scope
+	/// outwards. `nil` when no scope declares the name.
+	///
+	/// - Parameters:
+	///   - name: The name with its sigil.
+	///   - scope: The scope the name is used in.
+	public func role(of name: String, from scope: ScopeID) -> DeclaredVariable.Role? {
+		var next = scope.rawValue
+		while next >= 0 {
+			if let index = indexOfVariable(name, in: next) {
+				return scopes[next].variables[index].role
+			}
+			next = scopes[next].parent
+		}
+		return nil
+	}
+
+	/// Tells whether a scope, or a scope nested in it, uses a name declared
+	/// further out.
+	///
+	/// - Parameters:
+	///   - name: The name with its sigil.
+	///   - scope: The scope.
+	public func usesOuter(_ name: String, in scope: ScopeID) -> Bool {
+		scopes[scope.rawValue].outerUses.contains(name)
+	}
+
 	/// The type a bare name stands for, if it is a type.
 	public func typeID(named name: String) -> TypeID? {
-		types[name]
+		let type: TypeID?
+		if let runtime {
+			type = runtime.pointee.findType(named: name)
+		} else {
+			type = types[name]
+		}
+		// The type of the runtime's own data cells has a name, but not one
+		// a program can use.
+		return type == .storage ? nil : type
 	}
 }

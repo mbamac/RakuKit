@@ -45,9 +45,14 @@ enum Support {
 		warn(runtime, "Use of uninitialized value of type \(runtime.typeName(of: value)) in numeric context")
 	}
 
-	/// The text a type object shows in `.gist`: its name in parentheses.
+	/// The text a type object shows in `.gist`: the last component of its
+	/// name, after any `::`, in parentheses. `.raku`, `.^name` and the
+	/// messages that name a type keep the full name.
 	static func typeObjectGist(_ runtime: borrowing Runtime, _ value: Value) -> String {
-		"(\(runtime.typeName(of: value)))"
+		let name = runtime.typeName(of: value)
+		// Names contain no single colon, so splitting on `:` cuts at `::`.
+		let short = name.split(separator: ":").last.map(String.init) ?? name
+		return "(\(short))"
 	}
 
 	/// The failure of a method that needs a defined invocant and was called
@@ -61,7 +66,7 @@ enum Support {
 	static func typeObjectInvocant(_ runtime: inout Runtime, _ method: String, _ expected: String, _ invocant: Value) -> Raise {
 		let got = runtime.typeName(of: invocant)
 		let text = "Invocant of method '\(method)' must be an object instance of type '\(expected)', not a type object of type '\(got)'.  Did you forget a '.new'?"
-		return runtime.fail(.invalidOperand, wrapWords(text))
+		return runtime.raise(.invalidConcreteness, wrapWords(text))
 	}
 
 	/// Breaks a message into lines the way the language wraps the longer

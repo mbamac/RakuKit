@@ -104,16 +104,19 @@ func describeScalar(_ value: Value) -> String {
 ///   - registers: Capacity of the register segment of the task.
 ///   - frames: Capacity of the frame stack of the task.
 ///   - safepointInterval: Number of calls and backward jumps between safepoints.
+///   - backtrackEntries: Capacity of the backtracking stack of regexes, in entries.
 func makeVMRuntime(
 	_ mode: HeapMode,
 	registers: Int = 1 << 16,
 	frames: Int = 1 << 12,
-	safepointInterval: Int = 4096
+	safepointInterval: Int = 4096,
+	backtrackEntries: Int = 1 << 14
 ) throws -> Runtime {
 	var task = TaskConfiguration()
 	task.registerCapacity = registers
 	task.frameCapacity = frames
 	task.safepointInterval = safepointInterval
+	task.backtrackCapacity = backtrackEntries
 	return try Runtime(configuration: mode.configuration, task: task)
 }
 

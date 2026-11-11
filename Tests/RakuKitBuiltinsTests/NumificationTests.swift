@@ -29,8 +29,8 @@ private let exponentNeedsInteger = "'E' or 'e' must be followed by decimal (base
 /// The failure of a string that is not a number: the reason, and the string
 /// as given with `<HERE>` where reading stopped.
 private func notANumber(_ reason: String, _ marked: String) -> Expected {
-	.faultMessage(
-		.invalidOperand,
+	.exceptionMessage(
+		"X::Str::Numeric",
 		"Cannot convert string to number: \(reason) in '\(marked)' (indicated by <HERE>)"
 	)
 }
@@ -188,11 +188,11 @@ let numifyRatCases: [NumifyCase] = [
 /// Strings with a sign on the denominator or a fractional part on one side of
 /// the slash are not numbers; a quotient takes two plain integers.
 let numifyBadQuotientCases: [NumifyCase] = [
-	NumifyCase("3/-2", .fault(.invalidOperand)),
-	NumifyCase("-3/-2", .fault(.invalidOperand)),
-	NumifyCase("+3/-2", .fault(.invalidOperand)),
-	NumifyCase("3.0/2", .fault(.invalidOperand)),
-	NumifyCase("3/2.0", .fault(.invalidOperand)),
+	NumifyCase("3/-2", .exception("X::Str::Numeric")),
+	NumifyCase("-3/-2", .exception("X::Str::Numeric")),
+	NumifyCase("+3/-2", .exception("X::Str::Numeric")),
+	NumifyCase("3.0/2", .exception("X::Str::Numeric")),
+	NumifyCase("3/2.0", .exception("X::Str::Numeric")),
 	NumifyCase("1/3x", notANumber(trailingCharacters, "1/3<HERE>x")),
 	NumifyCase("1.2.3", notANumber(trailingCharacters, "1.2<HERE>.3")),
 	NumifyCase("0x1p4", notANumber(trailingCharacters, "0x1<HERE>p4")),
@@ -334,7 +334,7 @@ struct NumificationTests {
 		let value = typeObjectValue(&runtime, .bool)
 		let reply = callMethodNamed(&runtime, "Numeric", on: value)
 		let fault = reply.fault
-		#expect(fault?.code == .methodNotFound, "got \(reply)")
+		#expect(fault?.typeName == "X::Multi::NoMatch", "got \(reply)")
 		#expect(fault?.message.hasPrefix("Cannot resolve caller Numeric(Bool:U: )") == true, "got \(reply)")
 	}
 
@@ -346,7 +346,7 @@ struct NumificationTests {
 		let instance = makeInstance(&runtime, of: type)
 		let reply = callMethodNamed(&runtime, "Numeric", on: instance)
 		let fault = reply.fault
-		#expect(fault?.code == .methodNotFound, "got \(reply)")
+		#expect(fault?.typeName == "X::Multi::NoMatch", "got \(reply)")
 		#expect(fault?.message.hasPrefix("Cannot resolve caller Numeric(Counter:D: )") == true, "got \(reply)")
 	}
 
@@ -366,9 +366,9 @@ let coercionCases: [RoutineCase] = [
 	RoutineCase("infix:<+>", [.text("1e3"), .int(1)], .num(1001)),
 	RoutineCase("infix:<==>", [.text("0"), .text("0")], .bool(true)),
 	RoutineCase("infix:<!=>", [.text("0"), .text("0")], .bool(false)),
-	RoutineCase("infix:<+>", [.text("12abc"), .int(1)], .faultMessage(
-		.invalidOperand,
+	RoutineCase("infix:<+>", [.text("12abc"), .int(1)], .exceptionMessage(
+		"X::Str::Numeric",
 		"Cannot convert string to number: trailing characters after number in '12<HERE>abc' (indicated by <HERE>)"
 	)),
-	RoutineCase("infix:<+>", [.text("abc"), .int(1)], .fault(.invalidOperand)),
+	RoutineCase("infix:<+>", [.text("abc"), .int(1)], .exception("X::Str::Numeric")),
 ]

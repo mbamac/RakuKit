@@ -10,6 +10,8 @@ import Testing
 let sanityFileNames = [
 	"11-tap", "01-literals", "19-say", "12-counter", "02-op-math",
 	"04-op-cmp", "13-equal", "03-op-logic", "14-if", "05-var",
+	"06-op-inplace", "07-op-string", "15-sub", "18-simple-multisubs", "20-defined",
+	"16-eqv", "17-isa", "08-var-array", "21-try", "09-end-blocks", "10-regex",
 ]
 
 /// The root of the repository, found from the location of this file.

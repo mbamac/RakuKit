@@ -54,7 +54,7 @@ enum NumberConversions {
 		}
 		let value = number.numValue
 		guard let whole = runtime.intFromNum(value) else {
-			throw runtime.fail(.invalidOperand, "Cannot convert \(NumText.format(value)) to Int")
+			throw runtime.raise(.numericCannotConvert, "Cannot convert \(NumText.format(value)) to Int")
 		}
 		return whole
 	}

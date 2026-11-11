@@ -740,7 +740,9 @@ struct VMLoopTests {
 		builder.emit(.ret, scalar)
 		let code = try assembleCode(&runtime, builder)
 		let outcome = runCode(&runtime, code)
-		#expect(outcome.failure?.code == .readOnlyAssignment)
+		#expect(outcome.failure?.code == .exception)
+		#expect(outcome.failure?.typeName == "X::AdHoc")
+		#expect(outcome.failure?.message == "Cannot assign to a readonly variable or a value")
 	}
 
 	@Test func assignmentToAValueThatIsNotAContainerFails() throws {
@@ -804,7 +806,19 @@ struct VMLoopTests {
 		var runtime = try makeVMRuntime(.plain)
 		let code = try assembleUnary(&runtime, opcode)
 		let outcome = runCode(&runtime, code, [.int(5)])
-		#expect(outcome.failure?.code == .readOnlyAssignment)
+		#expect(outcome.failure?.code == .exception)
+		#expect(outcome.failure?.typeName == "X::Multi::NoMatch")
+		let routine: String
+		switch opcode {
+		case .preInc: routine = "prefix:<++>"
+		case .preDec: routine = "prefix:<-->"
+		case .postInc: routine = "postfix:<++>"
+		default: routine = "postfix:<-->"
+		}
+		// Only the first line is fixed: the candidates that follow depend on
+		// what the operators are.
+		let first = outcome.failure?.message.split(separator: "\n", maxSplits: 1).first.map(String.init)
+		#expect(first == "Cannot resolve caller \(routine)(Int:D); the following candidates")
 	}
 
 	@Test func incrementThatDoesNotFitStoresABigInt() throws {

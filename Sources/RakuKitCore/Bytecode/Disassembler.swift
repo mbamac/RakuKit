@@ -20,12 +20,17 @@ extension Runtime {
 	/// parentheses belong to the type object), `jumpIfNotLt r0, r1, @3`,
 	/// `call r2, 1`, `callNative r4, 2, infix:<+>`, `callMethod r1, 1, .Str`.
 	///
-	/// - Parameter code: A code object.
+	/// A captured value is read as `loadCapture r1, 0`, the number being the
+	/// capture index; a closure is made as `closure r2, k1 (<Code>)`.
+	///
+	/// - Parameter callable: A code object, or a closure, which shows the
+	///   code it runs.
 	/// - Returns: The lines, in instruction order.
-	public func disassemble(_ code: ObjRef) -> [String] {
+	public func disassemble(_ callable: ObjRef) -> [String] {
+		let code = heap.codeObject(of: callable)
 		let info = heap.codePayload(code)
 		let count = Int(info.pointee.instructionCount)
-		let words = info.pointee.instructions
+		let words = info.pointee.entry.instructions
 		var lines: [String] = []
 		lines.reserveCapacity(count)
 		var index = 0
@@ -78,6 +83,25 @@ extension Runtime {
 					}
 				}
 				line = "\(name) r\(a), \(b), \(method)"
+			case .regex:
+				// Shown under the name of the regex instruction; its
+				// operands are numbers, never registers.
+				let sub = Instruction.regexOpcode(word)
+				guard let regex = RegexOpcode(rawValue: sub) else {
+					line = "<invalid regex instruction \(sub)>"
+					break
+				}
+				switch regex.shape {
+				case .plain:
+					line = "\(regex.mnemonic) \(a), \(b), \(c)"
+				case .constant:
+					let constant = Instruction.wide(word)
+					line = "\(regex.mnemonic) \(a), k\(constant) (\(describeConstant(constant, of: code)))"
+				case .jump:
+					line = "\(regex.mnemonic) \(a), @\(index + 1 + Instruction.signedWide(word))"
+				case .immediate:
+					line = "\(regex.mnemonic) \(a), \(Instruction.signedWide(word))"
+				}
 			}
 			lines.append(line)
 			index += 1
@@ -105,6 +129,9 @@ extension Runtime {
 		}
 		if heap.isStr(value) {
 			return "\"" + heap.string(of: value) + "\""
+		}
+		if heap.isBytes(value) {
+			return "\(heap.bytes(of: value.ref).count) bytes"
 		}
 		if heap.isBigInt(value) {
 			return heap.intDecimalString(value)

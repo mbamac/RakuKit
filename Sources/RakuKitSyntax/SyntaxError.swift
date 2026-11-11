@@ -137,6 +137,20 @@ public struct SyntaxError: Error, Equatable, Sendable {
 		case unrecognizedBackslash(sequence: String, suggestion: String?)
 		/// `X::Comp::FailGoal`: the closing delimiter of a construct is missing.
 		case failGoal(dba: String, goal: String, lineReal: Int)
+		/// `X::Parameter::InvalidType`: a word in front of a parameter that names no type.
+		case invalidParameterType(typename: String)
+		/// `X::Syntax::Regex::Unterminated`: the text ends inside a regex.
+		case regexUnterminated
+		/// `X::Syntax::Regex::NullRegex`: a regex that holds nothing.
+		case regexNull
+		/// `X::Syntax::Regex::SolitaryQuantifier`: a quantifier with nothing in front of it.
+		case regexSolitaryQuantifier
+		/// `X::Syntax::Regex::UnrecognizedMetachar`: a character that is neither a word character nor syntax.
+		case regexUnrecognizedMetachar(metachar: String)
+		/// `X::Syntax::Regex::Unspace`: a backslash in front of whitespace in a regex.
+		case regexUnspace(char: String)
+		/// `X::Syntax::Regex::InsignificantWhitespace`: a space between two word characters, which matches nothing.
+		case regexInsignificantWhitespace
 		/// `X::Undeclared`: a symbol used without a declaration.
 		case undeclared(what: String, symbol: String)
 		/// `X::Obsolete`: a construct of another language.
@@ -171,6 +185,13 @@ public struct SyntaxError: Error, Equatable, Sendable {
 			case .nonVariableDollar: return "X::Backslash::NonVariableDollar"
 			case .unrecognizedBackslash: return "X::Backslash::UnrecognizedSequence"
 			case .failGoal: return "X::Comp::FailGoal"
+			case .invalidParameterType: return "X::Parameter::InvalidType"
+			case .regexUnterminated: return "X::Syntax::Regex::Unterminated"
+			case .regexNull: return "X::Syntax::Regex::NullRegex"
+			case .regexSolitaryQuantifier: return "X::Syntax::Regex::SolitaryQuantifier"
+			case .regexUnrecognizedMetachar: return "X::Syntax::Regex::UnrecognizedMetachar"
+			case .regexUnspace: return "X::Syntax::Regex::Unspace"
+			case .regexInsignificantWhitespace: return "X::Syntax::Regex::InsignificantWhitespace"
 			case .undeclared: return "X::Undeclared"
 			case .obsolete: return "X::Obsolete"
 			case .leadingZero: return "X::Worry::P5::LeadingZero"
@@ -206,8 +227,15 @@ public struct SyntaxError: Error, Equatable, Sendable {
 					Field("meta", .string(meta)), Field("operator", .string(symbol)),
 					Field("reason", .string(reason)), Field("dba", .string(dba)),
 				]
-			case .illegalDecimal, .nonVariableDollar:
+			case .illegalDecimal, .nonVariableDollar, .regexUnterminated, .regexNull, .regexSolitaryQuantifier,
+				.regexInsignificantWhitespace:
 				return []
+			case .invalidParameterType(let typename):
+				return [Field("typename", .string(typename))]
+			case .regexUnrecognizedMetachar(let metachar):
+				return [Field("metachar", .string(metachar))]
+			case .regexUnspace(let char):
+				return [Field("char", .string(char))]
 			case .variableInitializer(let name):
 				return [Field("name", .string(name))]
 			case .unrecognizedBackslash(let sequence, let suggestion):
@@ -235,10 +263,43 @@ public struct SyntaxError: Error, Equatable, Sendable {
 			}
 		}
 
+		/// Breaks a message into lines the way the language lays out its
+		/// longer diagnostics: the words are joined with single spaces, and a
+		/// word that would bring a line to the width starts the next line.
+		///
+		/// The count of a line includes one place for each of its words, the
+		/// first one too. A word that is too long for any line stands on a
+		/// line of its own.
+		static func wrapped(_ text: String, width: Int = 72) -> String {
+			var lines: [String] = []
+			var line: [Substring] = []
+			var used = 0
+			for word in text.split(whereSeparator: { $0.isWhitespace }) {
+				let length = word.count
+				if used + length < width {
+					line.append(word)
+					used += 1 + length
+				} else if line.isEmpty {
+					lines.append(String(word))
+					used = 0
+				} else {
+					lines.append(line.joined(separator: " "))
+					line = [word]
+					used = length
+				}
+			}
+			if !line.isEmpty {
+				lines.append(line.joined(separator: " "))
+			}
+			return lines.joined(separator: "\n")
+		}
+
 		/// The text of the diagnostic.
 		///
 		/// These sentences belong to the language: programs match them, so
-		/// they are fixed English text and not user interface strings.
+		/// they are fixed English text and not user interface strings. The
+		/// longer ones are broken into lines, and a program that matches a
+		/// message sees those line breaks.
 		public var message: String {
 			switch self {
 			case .confused(let reason):
@@ -253,13 +314,14 @@ public struct SyntaxError: Error, Equatable, Sendable {
 				return "\"unless\" does not take \"\(keyword)\", please rewrite using \"if\""
 			case .keywordAsFunction(let word, let needParens):
 				let advice = needParens ? "around the parentheses." : "instead of parentheses."
-				return "The word '\(word)' is interpreted as a '\(word)()' function call. Please use whitespace \(advice)"
+				return Kind.wrapped(
+					"The word '\(word)' is interpreted as a '\(word)()' function call. Please use whitespace \(advice)")
 			case .nonAssociative(let left, let right):
 				return "Operators '\(left)' and '\(right)' are non-associative and require parentheses"
 			case .nonListAssociative(let left, let right):
 				return "Only identical operators may be list associative; since '\(left)' and '\(right)' differ, they are non-associative and you need to clarify with parentheses"
 			case .infixInTermPosition(let infix):
-				return "Preceding context expects a term, but found infix \(infix) instead."
+				return Kind.wrapped("Preceding context expects a term, but found infix \(infix) instead.")
 			case .duplicatedPrefix(let prefixes):
 				let single = prefixes.unicodeScalars.first.map { String($0) } ?? prefixes
 				return "Expected a term, but found either infix \(prefixes) or redundant prefix \(single)"
@@ -283,17 +345,39 @@ public struct SyntaxError: Error, Equatable, Sendable {
 				return base
 			case .failGoal(let dba, let goal, let lineReal):
 				return "Unable to parse expression in \(dba); couldn't find final \(goal) (corresponding starter was at line \(lineReal))"
+			case .invalidParameterType(let typename):
+				return Kind.wrapped("Invalid typename '\(typename)' in parameter declaration.")
+			case .regexUnterminated:
+				return "Regex not terminated."
+			case .regexNull:
+				return Kind.wrapped(
+					"Null regex not allowed. Please use .comb if you wanted to produce a sequence of characters from a string.")
+			case .regexSolitaryQuantifier:
+				return "Quantifier quantifies nothing"
+			case .regexUnrecognizedMetachar(let metachar):
+				return "Unrecognized regex metacharacter \(metachar) (must be quoted to match literally)"
+			case .regexUnspace(let char):
+				var code = char.unicodeScalars.first.map { String($0.value, radix: 16) } ?? ""
+				if code.count < 2 {
+					code = "0" + code
+				}
+				return Kind.wrapped(
+					"No unspace allowed in regex; if you meant to match the literal character, please enclose in single quotes ('\(char)') or use a backslashed form like \\x\(code).")
+			case .regexInsignificantWhitespace:
+				return Kind.wrapped(
+					"Space is not significant here; please use quotes or :s (:sigspace) modifier (or, to suppress this warning, omit the space, or otherwise change the spacing).")
 			case .undeclared(let what, let symbol):
 				let base = "\(what) '\(symbol)' is not declared"
 				if what == "Variable" {
-					return "\(base). Perhaps you forgot a 'sub' if this was\nintended to be part of a signature?"
+					return Kind.wrapped("\(base). Perhaps you forgot a 'sub' if this was intended to be part of a signature?")
 				}
-				return base
+				return Kind.wrapped(base)
 			case .obsolete(let old, let replacement, let when):
 				let moment = when.prefix(1).uppercased() + String(when.dropFirst())
-				return "Unsupported use of \(old). \(moment) please use: \(replacement)."
+				return Kind.wrapped("Unsupported use of \(old). \(moment) please use: \(replacement).")
 			case .leadingZero(let value):
-				return "Leading 0 has no meaning. If you meant to create an octal number, use '0o' prefix; like, '0o\(value)'. If you meant to create a string, please add quotation marks."
+				return Kind.wrapped(
+					"Leading 0 has no meaning. If you meant to create an octal number, use '0o' prefix; like, '0o\(value)'. If you meant to create a string, please add quotation marks.")
 			case .notYetImplemented(let feature):
 				return "\(feature) not yet implemented. Sorry."
 			case .adHoc(let payload):

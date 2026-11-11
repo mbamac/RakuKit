@@ -1,0 +1,28 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/uncaught.cli
+cli	die "x"		x	1
+cli	die "x\\n"		x	1
+cli	say 'out'; die "x"; say 'never'	out\n	x	1
+cli	die		Died	1
+cli	die 42		42	1
+cli	die "a", "b"		ab	1
+cli	die 'Here is ', 3		Here is 3	1
+cli	sub f { die 'in f' }; f()		in f	1
+cli	sub f { die 'in f' }; say 'before'; f(); say 'after'	before\n	in f	1
+cli	try { die 'first' }; die		first	1
+cli	say 7 % 0		Attempt to divide 7 by zero using %	1
+cli	say 'before'; say 7 % 0	before\n	Attempt to divide 7 by zero using %	1
+cli	5.nonesuch		No such method 'nonesuch' for invocant of type 'Int'	1
+cli	1 += 1		Cannot modify an immutable Int (1)	1
+cli	sub foo($x) { $x }; my $y = 1; foo($y, $y)		Too many positionals passed; expected 1 argument but got 2	1
+cli	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; my $v = 1.5; foo($v)		Cannot resolve caller foo(Rat:D); none of these signatures matches:	1
+cli	my @a = 1,2,3; my $i = -1; say @a[$i]		Index out of range. Is: -1, should be in 0..^Inf	1
+cli	say 'abc' + 1		Cannot convert string to number: base-10 number must begin with valid digits or '.' in '<HERE>abc' (indicated by <HERE>)	1
+cli	say Int.succ		Use of uninitialized value of type Int in numeric context	1
+cli	END { say 'e1' }; die 'boom'	e1\n	boom	1
+cli	say 'main'; END { say 'e1' }; die 'boom'; END { say 'e2' }	main\ne2\ne1\n	boom	1
+cli	END { say 'e1' }; END { say 'e2' }; die "boom\\n"	e2\ne1\n	boom	1
+cli	END { die 'in end' }; say 'main'	main\n	Some exceptions were thrown in END blocks:	0
+cli	END { die 'in end' }; END { say 'other' }; say 'main'	main\nother\n	Some exceptions were thrown in END blocks:	0
+cli	END { say 'first' }; END { say 'second' }; say 'main'	main\nsecond\nfirst\n		0
+cli	say 'ok'	ok\n		0
+cli	say 1 + 1	2\n		0

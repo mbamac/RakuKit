@@ -1,0 +1,152 @@
+# try, die, $!, the classes and messages of the errors the language raises,
+# END. Each line is a program; see scripts/vectors/program-vectors.pl.
+
+# try and $!
+say (try { die 'x' }); say (try { 42 })
+my $r = try { die 'x' }; say $r; say $r.WHAT
+try { die "foo\n" }; say $!.WHAT; say $!.message; say ~$!; say $! eq "foo\n"
+try { 'ok' }; say $!; say $!.WHAT; say !$!	=> Nil\nNil\nTrue\n
+say $!; say !$!
+try { die 'a' }; try { 1 }; say $!	=> Nil\n
+say (try die "x"); say $!.message
+my $r = try die "x"; say $r
+say (try 42); say try 1 + 1
+my $x = try { die 'x'; 5 }; say $x
+try { 5 }; say $!.WHAT; say $!	=> Nil\nNil\n
+try { die 'x' }; try { die 'y' }; say $!.message
+try { die 'x' }; say $!.WHAT; say $!.message.WHAT
+try { die 'x' }; say "msg: $!"
+try { die 'x' }; say $!.Str
+try { die 'x' }; say ?$!; say $!.defined; say $!.Bool
+try { die 'x' }; say $!.WHAT.gist; say $!.WHAT.gist eq '(AdHoc)'
+try { die 'x' }; say $!.message eq 'x'
+try { die 'x' }; say $!.payload; say $!.payload.WHAT
+try { die 'x' }; my $e = $!; try { die $e }; say $!.WHAT; say $! === $e
+try { try { die 'inner' }; say "inner caught: $!"; die 'outer' }; say "outer: $!"
+try { try { die 'inner' }; say 'after inner' }; say $!	=> after inner\nNil\n
+{ try { die 'x' } }; say $!.message
+say 'a'; try { say 'b'; die 'c'; say 'never' }; say 'd'
+
+# die
+try { die }; say $!.WHAT; say $!.message
+try { die 'first' }; try { die }; say $!.WHAT; say $!.message
+try { die 'first' }; try { die }; say $!.message eq 'first'
+try { die 'first' }; die
+try { die 42 }; say $!.WHAT; say $!.message; say $!.payload; say $!.payload.WHAT
+try { die "a", "b" }; say $!.message
+try { die 'Here is ', 3 }; say $!.message
+try { die "" }; say $!.WHAT; say $!.message
+try { die Nil }; say $!.WHAT; say $!.message
+try { die 1.5 }; say $!.message
+try { die (1,2) }; say $!.message
+try { die Int }; say $!.WHAT; say $!.message
+sub f { die 'in f' }; try { f() }; say $!.message
+sub f { die 'in f' }; try f(); say $!.message
+sub f { die 'in f' }; sub g { f() }; try g(); say $!.message
+sub f { die 'in f' }; try { f(); say 'never' }; say 'after'
+sub f($n) { $n > 2 ?? die 'deep' !! f($n + 1) }; try f(0); say $!.message
+die
+die 42
+die "a", "b"
+die 'Here is ', 3
+die "x"
+die "x\n"
+die ""
+say 'out'; die "x"; say 'never'
+sub f { die 'in f' }; f()
+sub f { die 'in f' }; say 'before'; f(); say 'after'
+try { die 'x' }; die $!
+my $e; try { die 'x' }; $e = $!; say 'got'; die $e
+
+# Classes and messages of the errors of the language
+say 7 % 0
+say 7 div 0
+say 7 mod 0
+say 0 % 0
+try { my $r = 7 % 0; $r.Str }; say $!.WHAT; say $!.message
+try { my $r = 7 div 0; $r.Str }; say $!.WHAT; say $!.message
+try { 7 mod 0 }; say $!.WHAT; say $!.message
+say 7 / 0
+say 7e0 / 0
+say 5.nonesuch
+try { 5.nonesuch }; say $!.WHAT; say $!.message
+say Int.nonesuch
+try { Int.nonesuch }; say $!.message
+try { Nil.nonesuch }; say $!	=> Nil\n
+say 'abc'.foo(1)
+say 'abc' + 1
+try { my $v = 'abc' + 1; $v.Str }; say $!.WHAT; say $!.message
+say '5x' + 1
+say +'abc'
+say 'a' * 2
+1 += 1
+try { 1 += 1 }; say $!.WHAT; say $!.message
+nonesuch()
+say Int.succ
+say Str.succ
+try Int.succ; say $!.WHAT; say $!.message
+try Str.succ; say $!.WHAT; say $!.message
+try Int.pred; say $!.WHAT
+my $x; $x++; say $x; my $y; $y--; say $y
+say 'before'; 7 % 0
+
+# END
+END { say 'first' }; END { say 'second' }; say 'main'
+say 'a'; END { say 'end' }; say 'b'
+say 'main'; END { say 'e1' }; die 'boom'; END { say 'e2' }
+END { say 'e1' }; die 'boom'
+END { say 'e1' }; die "boom\n"
+our $o = 1; my $m = 2; END { say "o=$o m=$m" }; $o = 10; $m = 20
+our $flag = 0; END { say $flag }; END { $flag = 1; say 'set' }
+my $flag = 0; END { say $flag }; END { $flag = 1; say 'set' }
+END { die 'in end' }; say 'main'
+END { die 'in end' }; END { say 'other' }; say 'main'
+sub f { END { say 'in sub end' } }; say 'main'
+END { say 'only' }
+END { say 'a' }; END { say 'b' }; END { say 'c' }
+if 1 { END { say 'in branch' } }; say 'main'
+sub f { END { say 'f1' }; sub g { END { say 'g' } }; END { say 'f2' } }; END { say 'unit' }
+END { say 'a' }; { END { say 'b' }; { END { say 'c' } }; END { say 'd' } }; END { say 'e' }
+END { say 'e' }; { END { say 'inner' } }; say 'main'
+END { say 'ran' }; sub f { my $v = 5; END { say 'ran in f' } }; say 'main'
+END { die 'first failure' }; END { say 'other' }; END { die 'second failure' }; say 'main'
+try { 7 % 0; 1 }; say $!.message
+try { 7 % 0; 1 }; die $!
+try { die 'x' }; say $!.Str; say ?$!
+try { die 'x' }; try { 5 }; say $!; say ?$!	=> Nil\nFalse\n
+sub f { try { die 'x' }; 5 }; say f()
+sub f { try { die 'x' }; $!.message }; say f()
+sub inner { try { die 'near' }; die 'far' }; try { inner() }; say $!.message
+sub f($n) { $n == 0 ?? die 'bottom' !! f($n - 1) }; try f(500); say $!.message
+our $c = 0; sub r($n) { try { die 'x' }; $c = $c + 1; $n == 0 ?? $c !! r($n - 1) }; say r(99)
+sub r($n) { try { die 'x' }; $n == 0 ?? 0 !! r($n - 1) }; say r(100)
+my $m = ''; try { try { die 'inner' }; $m = $!.message; die 'outer' }; say $m ~ '/' ~ $!.message
+my $n = 0; try { try { die 'a' }; $n = $n + 1; try { die 'b' }; $n = $n + 1 }; say $n
+my $x = 0; try { $x = 1; die 'x'; $x = 2 }; say $x
+my $r = try die 'x'; say $r
+my $e; try { die 'x' }; $e = $!; try { die $e }; say $!.message
+say 7 % 0 + 1
+1++	!! X::Multi::NoMatch	Cannot resolve caller postfix:<++>(Int:D)
+my $a; $a /= 2
+my $a; $a x= 3
+say 1 +< (2**70)
+say 1 +> (2**70)
+sub f($x) { $x = 5 }; my $y = 1; f($y)
+my $a; $a %= 2
+my $x = 5; $x()
+try { die 'caller' }; sub g { die }; g()
+
+# $! belongs to a routine
+sub g { try { die 'x' } }; g(); say $!
+sub g { try { die 'x' }; say $!.message }; g(); say $!
+try { die 'outer' }; sub g { say $! }; g(); say $!.message
+try { die 'first' }; sub g { try { die }; say $!.message }; g()
+sub g { try { die 'x' }; $!.message }; try { die 'y' }; say g(); say $!.message
+sub g { die 'in g' }; sub h { try { g() }; $!.message }; say h(); say $!
+sub g { try { die 'x' }; 5 }; try { die 'y' }; g(); say $!.message
+{ try { die 'x' } }; say $!.message
+sub g { { try { die 'x' } }; $!.message }; say g()
+sub g { 1 }; try { die 'y' }; g(); say $!.message
+sub f { say 'f' }; END { f() }; say 'main'
+say 'start'; sub f { die 'in f' }; END { say 'cleanup' }; f()
+if 0 { END { say 'not reached end' } }; say 'main'	=> main\nnot reached end\n

@@ -10,6 +10,7 @@ enum Numification {
 		runtime.addMethod("Numeric", to: .bool, boolNumeric)
 		runtime.addMethod("Numeric", to: .str, strNumeric)
 		runtime.addMethod("Numeric", to: .nilType, nilNumeric)
+		runtime.addMethod("Numeric", to: .match, matchNumeric)
 	}
 
 	// MARK: Methods
@@ -23,8 +24,8 @@ enum Numification {
 			return .int(0)
 		}
 		let name = runtime.typeName(of: invocant)
-		throw runtime.fail(
-			.methodNotFound,
+		throw runtime.raise(
+			.multiNoMatch,
 			"Cannot resolve caller Numeric(\(name):D: ); none of these signatures matches:\n    (Mu:U \\v:: *%_)"
 		)
 	}
@@ -65,8 +66,8 @@ enum Numification {
 			return .int(invocant.boolValue ? 1 : 0)
 		}
 		let name = runtime.typeName(of: invocant)
-		throw runtime.fail(
-			.methodNotFound,
+		throw runtime.raise(
+			.multiNoMatch,
 			"Cannot resolve caller Numeric(\(name):U: ); none of these signatures matches:\n    (Bool:D $:: *%_)"
 		)
 	}
@@ -77,7 +78,21 @@ enum Numification {
 			Support.warnUndefinedNumeric(runtime, invocant)
 			return .int(0)
 		}
-		let text = runtime.heap.string(of: invocant)
+		return try numeric(ofText: runtime.heap.string(of: invocant), &runtime)
+	}
+
+	// `Match.Numeric`: the text of the match read as a number, exactly as
+	// the string of the same text would be.
+	static func matchNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		guard runtime.heap.isDefined(invocant) else {
+			Support.warnUndefinedNumeric(runtime, invocant)
+			return .int(0)
+		}
+		return try numeric(ofText: runtime.matchedText(of: runtime.heap.decont(invocant)), &runtime)
+	}
+
+	static func numeric(ofText text: String, _ runtime: inout Runtime) throws(Raise) -> Value {
 		switch NumberReader.read(text) {
 		case .integer(let digits):
 			return integer(&runtime, digits)
@@ -91,12 +106,12 @@ enum Numification {
 			let characters = Array(text)
 			let before = String(characters[..<position])
 			let after = String(characters[position...])
-			throw runtime.fail(
-				.invalidOperand,
+			throw runtime.raise(
+				.strNumeric,
 				"Cannot convert string to number: \(reason) in '\(before)<HERE>\(after)' (indicated by <HERE>)"
 			)
 		case .unsupported(let what):
-			throw runtime.fail(.unsupported, "Cannot convert string '\(text)' to a number: \(what) is not implemented yet")
+			throw runtime.raise(.notYetImplemented, "Cannot convert string '\(text)' to a number: \(what) is not implemented yet")
 		}
 	}
 

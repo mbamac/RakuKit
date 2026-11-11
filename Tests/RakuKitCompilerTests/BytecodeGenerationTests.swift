@@ -605,3 +605,143 @@ struct LargeConstantListingTests {
 		#expect(lines.lines(of: "loadConst").allSatisfy { $0.contains("(\(source))") }, "\(lines)")
 	}
 }
+
+// MARK: Conditionals without a branch
+
+@Suite("Bytecode generation: a conditional that has no branch to run")
+struct EmptyBranchListingTests {
+	@Test("an if without else ends by loading the empty slip into the result, where the old code loaded nothing")
+	func ifWithoutElse() throws {
+		let lines = try disassembly(of: "if 0 { 1 }")
+		#expect(lines == [
+			"loadNil r0",
+			"loadInt r1, 0",
+			"jumpIfFalse r1, @5",
+			"loadInt r0, 1",
+			"jump @6",
+			"loadConst r0, k0 (<Slip>)",
+			"decont r0, r0",
+			"ret r0",
+		])
+	}
+
+	@Test("an unless without else jumps on a true condition and loads the empty slip too")
+	func unlessWithoutElse() throws {
+		let lines = try disassembly(of: "unless 1 { 2 }")
+		#expect(lines == [
+			"loadNil r0",
+			"loadInt r1, 1",
+			"jumpIfTrue r1, @5",
+			"loadInt r0, 2",
+			"jump @6",
+			"loadConst r0, k0 (<Slip>)",
+			"decont r0, r0",
+			"ret r0",
+		])
+	}
+
+	@Test("an if with else has no slip in it")
+	func withElseHasNoSlip() throws {
+		let lines = try disassembly(of: "if 1 { 2 } else { 3 }")
+		#expect(lines.lines(of: "loadConst").allSatisfy { !$0.contains("<Slip>") }, "\(lines)")
+	}
+
+	@Test("every if and elsif without a final else ends by loading one slip, once", arguments: [
+		"if 1 { 2 }", "if 1 { 2 } elsif 3 { 4 }", "unless 1 { 2 }", "if 1 < 2 { 3 }",
+	])
+	func oneSlip(_ source: String) throws {
+		let lines = try disassembly(of: source)
+		let slips = lines.lines(of: "loadConst").filter { $0.contains("<Slip>") }
+		#expect(slips.count == 1, "\(source.debugDescription): \(lines)")
+	}
+
+	@Test("a block that is empty still loads Nil, not the slip")
+	func emptyBlock() throws {
+		let lines = try disassembly(of: "if 1 { }")
+		#expect(lines.count(of: "loadNil") == 2, "\(lines)")
+	}
+
+}
+
+// MARK: Routines, blocks and phasers
+
+@Suite("Bytecode generation: routines and blocks")
+struct RoutineListingTests {
+	@Test("a named routine is a closure made when its scope is entered, before the first statement runs")
+	func routineAtScopeEntry() throws {
+		let lines = try disassembly(of: "1; sub f { 2 }")
+		let closure = try #require(lines.positions(of: "closure").first)
+		let load = try #require(lines.positions(of: "loadInt").first)
+		#expect(lines.count(of: "closure") == 1, "\(lines)")
+		#expect(closure < load, "\(lines)")
+	}
+
+	@Test("the code of a routine is not part of the code of the unit: one return, one closure per routine")
+	func nestedCodeIsSeparate() throws {
+		let lines = try disassembly(of: "sub f { 1 }; sub g { 2 }; sub h { 3 }")
+		#expect(lines.count(of: "closure") == 3, "\(lines)")
+		#expect(lines.count(of: "ret") == 1, "\(lines)")
+	}
+
+	@Test("a call in front of the declaration calls the closure the entry of the scope made")
+	func callBeforeDeclaration() throws {
+		let lines = try disassembly(of: "f(1); sub f($x) { $x }")
+		let closure = try #require(lines.positions(of: "closure").first)
+		let call = try #require(lines.positions(of: "call").first)
+		#expect(closure < call, "\(lines)")
+	}
+
+	@Test("a block used as a value is a closure made where the block stands")
+	func blockValue() throws {
+		let lines = try disassembly(of: "my $c = { 42 }")
+		#expect(lines.count(of: "closure") == 1, "\(lines)")
+	}
+
+	@Test("a block used as a statement runs in the frame around it: no closure")
+	func blockStatement() throws {
+		let lines = try disassembly(of: "{ say 1 }")
+		#expect(lines.count(of: "closure") == 0, "\(lines)")
+	}
+
+	@Test("a multi name is one dispatcher and one native call per candidate")
+	func multiDispatcher() throws {
+		let lines = try disassembly(of: "multi f($a) { 1 }; multi f($a, $b) { 2 }")
+		#expect(lines.count(of: "closure") == 2, "\(lines)")
+		// One call makes the dispatcher, one adds each candidate.
+		#expect(lines.count(of: "callNative") == 3, "\(lines)")
+	}
+
+	@Test("a variable of the unit that a routine names is handed to the closure, not loaded in the routine's code")
+	func captureIsMadeByTheClosureInstruction() throws {
+		let lines = try disassembly(of: "my $x = 1; sub f { $x }")
+		#expect(lines.count(of: "closure") == 1, "\(lines)")
+		#expect(lines.count(of: "loadCapture") == 0, "\(lines)")
+	}
+
+	@Test("a program that names $! or $/ gets one container for each, made at the entry of the unit", arguments: ["$/", "$!"])
+	func implicitContainer(_ source: String) throws {
+		let lines = try disassembly(of: source)
+		let scalars = lines.lines(of: "newScalar")
+		#expect(scalars.count == 1, "\(lines)")
+		#expect(scalars.first?.contains("<ContainerDescriptor>") == true, "\(lines)")
+	}
+
+	@Test("a program that never names them has none")
+	func noImplicitContainer() throws {
+		let lines = try disassembly(of: "my $x = 1; $x")
+		#expect(lines.count(of: "newScalar") == 1, "\(lines)")
+	}
+
+	@Test("try without a mention of $! still gets a hidden container to store the exception in")
+	func hiddenErrorContainer() throws {
+		let lines = try disassembly(of: "try { 1 }")
+		#expect(lines.count(of: "newScalar") == 1, "\(lines)")
+	}
+
+	@Test("an END block does not put its code into the unit: the unit only has the entry code for its variables")
+	func endBlockIsSeparate() throws {
+		let lines = try disassembly(of: "END { 1 }")
+		#expect(lines.count(of: "ret") == 1, "\(lines)")
+		#expect(lines.count(of: "closure") == 0, "\(lines)")
+	}
+}

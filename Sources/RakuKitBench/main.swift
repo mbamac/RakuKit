@@ -20,11 +20,14 @@ enum Guard {
 		"""
 		Measures the RakuKit virtual machine on two fixed workloads.
 
-		usage: RakuKitBench [--kernels | --help]
+		usage: RakuKitBench [--kernels | --closures | --help]
 
 		Without an option prints the best of \(repetitions) runs, in processor time of the thread:
 		  fib(\(fibonacciArgument)) ns/call      recursive calls
 		  loop ns/iteration   \(loopIterations) turns of s = s + (i * 3) % 7; i = i + 1
+
+		With --closures measures the same recursive calls made through a
+		closure that reads itself from its captured values.
 
 		With --kernels measures the big-integer kernels instead, on random
 		operands made from a fixed seed: both multiplications, long division
@@ -312,6 +315,32 @@ func runGuard() -> Int32 {
 	}
 }
 
+// Times the Fibonacci workload called through a closure that reads itself
+// from its captures. A measurement of its own, so that the two lines of the
+// guard keep meaning what they meant.
+func runClosures() -> Int32 {
+	do {
+		var runtime = try Runtime(configuration: HeapConfiguration())
+		let fibonacci = try GuardWorkloads.closureFibonacci(&runtime)
+		_ = runtime.heap.addPermanentRoot(fibonacci)
+		let label = "fib(\(Guard.fibonacciArgument)) through a closure"
+		guard let time = bestTime(
+			&runtime,
+			fibonacci.ref,
+			[.int(Int64(Guard.fibonacciArgument))],
+			expecting: GuardWorkloads.expectedFibonacci(Guard.fibonacciArgument),
+			label: label
+		) else {
+			return 1
+		}
+		print("\(label) ns/call: \(perUnit(time, GuardWorkloads.fibonacciCallCount(Guard.fibonacciArgument)))")
+		return 0
+	} catch {
+		writeError("RakuKitBench: cannot set up the virtual machine: \(error)")
+		return 1
+	}
+}
+
 let options = CommandLine.arguments.dropFirst()
 if options.isEmpty {
 	exit(runGuard())
@@ -320,7 +349,9 @@ if options.isEmpty {
 	exit(0)
 } else if options.count == 1, options.first == "--kernels" {
 	exit(KernelBench.run())
+} else if options.count == 1, options.first == "--closures" {
+	exit(runClosures())
 } else {
-	writeError("usage: RakuKitBench [--kernels | --help]")
+	writeError("usage: RakuKitBench [--kernels | --closures | --help]")
 	exit(2)
 }

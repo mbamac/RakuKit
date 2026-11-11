@@ -45,9 +45,65 @@ extension TypeID {
 	@inlinable @inline(__always)
 	public static var containerDescriptor: TypeID { TypeID(raw: 10) }
 
-	/// `Code`: a block of bytecode with its constants.
+	/// `Code`: the root of everything callable. It is also the type of a
+	/// bare code object, a block of bytecode with its constants, which a
+	/// program never sees: what a program holds is a closure, an object of
+	/// one of the types derived from `Code`.
 	@inlinable @inline(__always)
 	public static var code: TypeID { TypeID(raw: 11) }
+
+	// 12 and 13 are `Rat` and `FatRat`, declared with the rationals.
+
+	/// `Block`: a closure made from a bare block.
+	@inlinable @inline(__always)
+	public static var block: TypeID { TypeID(raw: 14) }
+
+	/// `Routine`: a closure that `return` returns from.
+	@inlinable @inline(__always)
+	public static var routine: TypeID { TypeID(raw: 15) }
+
+	/// `Sub`: a routine declared with `sub`, and the dispatcher of `multi`
+	/// candidates declared under one name.
+	@inlinable @inline(__always)
+	public static var sub: TypeID { TypeID(raw: 16) }
+
+	/// `List`: an immutable sequence of values.
+	@inlinable @inline(__always)
+	public static var list: TypeID { TypeID(raw: 17) }
+
+	/// `Array`: a sequence whose elements are containers.
+	@inlinable @inline(__always)
+	public static var array: TypeID { TypeID(raw: 18) }
+
+	/// `Slip`: a list that dissolves into the list it is put in.
+	@inlinable @inline(__always)
+	public static var slip: TypeID { TypeID(raw: 19) }
+
+	/// The type of the cells the runtime keeps its own data in: the element
+	/// storage of a list, the tables of a dispatcher. No program sees one.
+	@inlinable @inline(__always)
+	public static var storage: TypeID { TypeID(raw: 20) }
+
+	/// `Exception`: the root of everything a program can throw and catch.
+	@inlinable @inline(__always)
+	public static var exception: TypeID { TypeID(raw: 21) }
+
+	/// `X::AdHoc`: the exception `die` makes out of a value that is not an
+	/// exception.
+	@inlinable @inline(__always)
+	public static var adHoc: TypeID { TypeID(raw: 22) }
+
+	/// `Method`: a routine called on an invocant.
+	@inlinable @inline(__always)
+	public static var method: TypeID { TypeID(raw: 23) }
+
+	/// `Regex`: the closure type of compiled regexes.
+	@inlinable @inline(__always)
+	public static var regex: TypeID { TypeID(raw: 24) }
+
+	/// `Match`: the result of a successful match.
+	@inlinable @inline(__always)
+	public static var match: TypeID { TypeID(raw: 25) }
 }
 
 extension PayloadKind {
@@ -55,6 +111,34 @@ extension PayloadKind {
 	/// creation, right after the string payload of the heap.
 	@inlinable @inline(__always)
 	public static var code: PayloadKind { PayloadKind(raw: 2) }
+
+	// 3 and 4 are the big integer and the rational.
+
+	/// A closure: a code object together with the variables it captured.
+	/// The untraced bytes of the cell hold a copy of what a call needs to
+	/// know about the code.
+	@inlinable @inline(__always)
+	public static var closure: PayloadKind { PayloadKind(raw: 5) }
+
+	/// The dispatcher of `multi` candidates. The kind only names the
+	/// representation; the cell has no untraced bytes.
+	@inlinable @inline(__always)
+	public static var dispatcher: PayloadKind { PayloadKind(raw: 6) }
+
+	/// A positional object: `List`, `Array`, `Slip` and everything derived
+	/// from them. The kind only names the representation.
+	@inlinable @inline(__always)
+	public static var list: PayloadKind { PayloadKind(raw: 7) }
+
+	/// A cell of plain bytes with their count in front: a constant of a
+	/// code object that an instruction reads as data.
+	@inlinable @inline(__always)
+	public static var bytes: PayloadKind { PayloadKind(raw: 8) }
+
+	/// The text a regex is matched against, in the form the regex
+	/// instructions read. Plain data, laid out by the regex engine.
+	@inlinable @inline(__always)
+	public static var matchTarget: PayloadKind { PayloadKind(raw: 9) }
 }
 
 /// Names the runtime itself looks up, interned once per runtime so that
@@ -157,6 +241,161 @@ public struct DescriptorFlags: OptionSet, BitwiseCopyable, Sendable {
 	/// The constraint is `Mu`: every value passes, so assignment skips the
 	/// type check.
 	public static let unconstrained = DescriptorFlags(rawValue: 1 << 1)
+	/// The descriptor of a container that stands for an array element that
+	/// does not exist yet (see ``VivifierLayout``). Such a descriptor is
+	/// never `unconstrained`, so the inline path of an assignment leaves the
+	/// container to the full one, which puts it into its array first.
+	public static let vivifying = DescriptorFlags(rawValue: 1 << 2)
+}
+
+/// Field indices of a closure: an object of a type derived from `Code` with
+/// the representation ``PayloadKind/closure``.
+///
+/// The captured values follow the code object. A captured variable is the
+/// container (or the array) itself, so the closure and the scope it was made
+/// in share it; two closures made by two passes through the same scope have
+/// nothing in common.
+public enum ClosureLayout {
+	/// The code object the closure runs.
+	@inlinable @inline(__always)
+	public static var code: Int { 0 }
+
+	/// The first captured value.
+	@inlinable @inline(__always)
+	public static var firstCapture: Int { 1 }
+}
+
+/// Field indices of a positional object: an object with the representation
+/// ``PayloadKind/list``.
+///
+/// The elements live in a separate storage cell, so that an array can grow
+/// without moving. A slot of the storage holds a value (in a `List`), a
+/// container (in an `Array`, and in a `List` built from variables), or
+/// ``Value/absent`` for an element of an array that was never assigned.
+public enum ListLayout {
+	/// The storage cell, whose fields are the element slots; absent while
+	/// the object has never held an element.
+	@inlinable @inline(__always)
+	public static var storage: Int { 0 }
+
+	/// For an array, the descriptor of its element containers; absent for
+	/// the default one and in a list.
+	@inlinable @inline(__always)
+	public static var descriptor: Int { 1 }
+
+	/// Number of elements, an `Int`.
+	@inlinable @inline(__always)
+	public static var count: Int { 2 }
+
+	/// Reserved for the part of a list that is not computed yet.
+	@inlinable @inline(__always)
+	public static var pending: Int { 3 }
+
+	/// Number of fields.
+	@inlinable @inline(__always)
+	public static var fieldCount: Int { 4 }
+}
+
+/// Properties of a positional object, kept in the free bits of its header.
+public struct ListFlags: OptionSet, BitwiseCopyable, Sendable {
+	/// The raw bits.
+	public var rawValue: UInt16
+
+	/// Creates a set from raw bits.
+	@inlinable @inline(__always)
+	public init(rawValue: UInt16) {
+		self.rawValue = rawValue
+	}
+
+	/// The object is an array: every element is a container of its own, an
+	/// element can be assigned to, and reading one that does not exist
+	/// gives a container that creates it when assigned.
+	public static let array = ListFlags(rawValue: 1 << 0)
+	/// The object is a `Slip`: put into a list being built, outside of a
+	/// container, it gives the list its elements instead of itself.
+	public static let slip = ListFlags(rawValue: 1 << 1)
+}
+
+/// The extra fields of a `Scalar` that stands for an array element that does
+/// not exist yet.
+///
+/// Reading `@a[7]` of a shorter array does not change the array; it gives
+/// such a container. The first assignment to it makes it the real element:
+/// it takes the element descriptor of the array, is stored into the array
+/// at its index, and is an ordinary `Scalar` from then on. Whoever kept a
+/// reference to it (a binding, an argument) holds the element itself.
+public enum VivifierLayout {
+	/// The array the element belongs to; absent once the container is in it.
+	@inlinable @inline(__always)
+	public static var array: Int { 2 }
+
+	/// The index of the element, an `Int`.
+	@inlinable @inline(__always)
+	public static var index: Int { 3 }
+
+	/// Number of fields, the two of every `Scalar` included.
+	@inlinable @inline(__always)
+	public static var fieldCount: Int { 4 }
+}
+
+/// Field indices of an exception object.
+///
+/// Every exception starts with these fields, whatever its class: they are
+/// what the machine itself reads and writes. Attributes of a class follow
+/// them.
+public enum ExceptionLayout {
+	/// What the exception carries: the message, a string, for an exception
+	/// the runtime makes; any value for `X::AdHoc`.
+	@inlinable @inline(__always)
+	public static var payload: Int { 0 }
+
+	/// The depth of the frame the exception was thrown in, an `Int`; absent
+	/// until the exception is thrown.
+	@inlinable @inline(__always)
+	public static var frame: Int { 1 }
+
+	/// The source line of the throw, an `Int`; absent when unknown.
+	@inlinable @inline(__always)
+	public static var line: Int { 2 }
+
+	/// Reserved for the backtrace.
+	@inlinable @inline(__always)
+	public static var backtrace: Int { 3 }
+
+	/// Number of fields.
+	@inlinable @inline(__always)
+	public static var fieldCount: Int { 4 }
+}
+
+/// Field indices of the dispatcher of `multi` candidates: an object of type
+/// `Sub` with the representation ``PayloadKind/dispatcher``.
+public enum DispatcherLayout {
+	/// The candidates in declaration order: a list of closures.
+	@inlinable @inline(__always)
+	public static var candidates: Int { 0 }
+
+	/// The candidates sorted from the narrowest signatures to the widest, in
+	/// groups; a storage cell, absent until the first call after a
+	/// candidate was added.
+	@inlinable @inline(__always)
+	public static var order: Int { 1 }
+
+	/// Earlier choices by the types of the arguments; a storage cell,
+	/// absent until the first call after a candidate was added.
+	@inlinable @inline(__always)
+	public static var cache: Int { 2 }
+
+	/// Reserved for the closure of an explicit `proto`.
+	@inlinable @inline(__always)
+	public static var proto: Int { 3 }
+
+	/// The name the candidates were declared under, a string.
+	@inlinable @inline(__always)
+	public static var name: Int { 4 }
+
+	/// Number of fields.
+	@inlinable @inline(__always)
+	public static var fieldCount: Int { 5 }
 }
 
 /// References to the objects the runtime needs at hand.
@@ -167,11 +406,74 @@ public struct CoreObjects: BitwiseCopyable, Sendable {
 	public var anyObject: ObjRef
 	/// The descriptor of an untyped, unnamed, writable container.
 	public var defaultDescriptor: ObjRef
+	/// The descriptor of a container that stands for an array element that
+	/// does not exist yet.
+	public var vivifyDescriptor: ObjRef
+	/// The descriptor of a read-only container that keeps a positional
+	/// value one item: what a parameter holds when it was passed a list.
+	public var itemDescriptor: ObjRef
+	/// `Empty`: the `Slip` without elements.
+	public var emptySlip: ObjRef
+	/// The permanent root that holds the exception on its way to a handler,
+	/// once it exists as an object.
+	public var pendingException: RootIndex
 
 	/// Creates a set of null references; `Runtime.init` fills them in.
 	public init() {
 		nilObject = .null
 		anyObject = .null
 		defaultDescriptor = .null
+		vivifyDescriptor = .null
+		itemDescriptor = .null
+		emptySlip = .null
+		pendingException = RootIndex(raw: 0)
+	}
+}
+
+/// Native functions compiled code calls for the rare steps that need no
+/// instruction of their own. None of them is a routine: no name in a program
+/// reaches them.
+public struct CoreIntrinsics: BitwiseCopyable, Sendable {
+	/// Makes the dispatcher of `multi` candidates. One argument: the name
+	/// the candidates are declared under, a string.
+	public var newDispatcher: NativeID
+	/// Adds a candidate. Two arguments: the dispatcher and a closure.
+	/// Returns the dispatcher.
+	public var addCandidate: NativeID
+	/// Replaces a captured value of a closure, for a closure made before
+	/// what it captures: two routines of one scope that call each other,
+	/// and a closure the compiler made itself (an `END` block), which gets
+	/// the variables of a scope when that scope is entered. Three
+	/// arguments: the closure, the capture index, the value. Returns the
+	/// closure.
+	public var setCapture: NativeID
+	/// Makes an `Array` from the value of the expression between square
+	/// brackets; without an argument, an empty one.
+	public var arrayLiteral: NativeID
+	/// `die` written without arguments. One argument: the `$!` of the
+	/// routine, whose exception is thrown again; when it holds none, the
+	/// exception is `X::AdHoc` with the message `Died`.
+	public var dieAgain: NativeID
+	/// Chooses the topic of a block. Two arguments: the register of the
+	/// block's one parameter, absent when the block was called without an
+	/// argument, and the `$_` of the code around the block. Returns the
+	/// first unless it is absent, as it is: the block's `$_` is the
+	/// argument itself, not a copy.
+	public var blockTopic: NativeID
+	/// What compiled code calls where a program assigns to a variable that
+	/// cannot be assigned to, such as a parameter: it takes no arguments
+	/// and always fails, with the error of an assignment to something
+	/// read-only.
+	public var readonlyAssignment: NativeID
+
+	/// Creates a set of zero identifiers; `Runtime.init` fills them in.
+	public init() {
+		readonlyAssignment = NativeID(raw: 0)
+		newDispatcher = NativeID(raw: 0)
+		addCandidate = NativeID(raw: 0)
+		setCapture = NativeID(raw: 0)
+		arrayLiteral = NativeID(raw: 0)
+		dieAgain = NativeID(raw: 0)
+		blockTopic = NativeID(raw: 0)
 	}
 }

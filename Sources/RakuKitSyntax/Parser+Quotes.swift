@@ -101,6 +101,66 @@ extension Parser {
 		return TermResult(expression: Expr(kind: .interpolated(segments), range: range))
 	}
 
+	/// Parses a list of words in angle brackets; the cursor is on the opening bracket.
+	///
+	/// Whitespace separates the words and nothing interpolates. Angle
+	/// brackets inside the list nest and stay part of their word; a backslash
+	/// keeps a bracket or another backslash from counting.
+	mutating func parseWordList() throws -> TermResult {
+		let start = lexer.position
+		let line = lexer.source.line(at: start)
+		if lexer.peek(1) == "<" {
+			throw notYetImplemented("Quoted word lists that interpolate", at: start)
+		}
+		if lexer.peek(1) == ">" {
+			throw makeError(
+				.obsolete(
+					old: "<>",
+					replacement: "lines() to read input, ('') to represent a null string or () to represent an empty list",
+					when: "in Raku"),
+				at: start + 2)
+		}
+		lexer.advance()
+
+		var words: [String] = []
+		var word = String.UnicodeScalarView()
+		var depth = 1
+		while true {
+			if lexer.isAtEnd {
+				throw makeError(.failGoal(dba: "quote words", goal: "'>'", lineReal: line), at: lexer.position)
+			}
+			let scalar = lexer.peek()
+			if scalar == "\\" && CharacterClass.isOne(lexer.peek(1), of: "\\<>") {
+				word.append(lexer.peek(1))
+				lexer.advance(2)
+				continue
+			}
+			if scalar == ">" {
+				depth -= 1
+				if depth == 0 {
+					lexer.advance()
+					break
+				}
+			} else if scalar == "<" {
+				depth += 1
+			}
+			if CharacterClass.isWhitespace(scalar) {
+				if !word.isEmpty {
+					words.append(String(word))
+					word = String.UnicodeScalarView()
+				}
+			} else {
+				word.append(scalar)
+			}
+			lexer.advance()
+		}
+		if !word.isEmpty {
+			words.append(String(word))
+		}
+		let range = SourceRange(start, lexer.position)
+		return TermResult(expression: Expr(kind: .wordList(WordList(words: words)), range: range))
+	}
+
 	/// The error for a `$` in a string that is not followed by a variable name.
 	func dollarError(at position: Int) -> SyntaxError {
 		let next = lexer.scalar(at: position + 1)

@@ -36,7 +36,7 @@ extension Runtime {
 
 	// MARK: Entry from Swift
 
-	/// Calls a code object from Swift code.
+	/// Calls a callable value from Swift code.
 	///
 	/// The callee and the arguments are protected for the duration of the
 	/// call; the result is not rooted. The call can be made from inside a
@@ -44,16 +44,15 @@ extension Runtime {
 	/// running.
 	///
 	/// - Parameters:
-	///   - callee: A code object; a container is replaced by its content.
-	///   - arguments: The arguments, as many as the code object takes.
+	///   - callee: A closure, a code object or a dispatcher of `multi`
+	///     candidates; a container is replaced by its content.
+	///   - arguments: The arguments, as many as the callee takes.
 	/// - Returns: What the code returned.
-	/// - Throws: ``Raise`` when the callee is not code, the argument count
-	///   is wrong, or the code fails; ``takeFault()`` tells which.
+	/// - Throws: ``Raise`` when the callee is not callable, the argument
+	///   count is wrong, or the code fails with an exception nothing in it
+	///   handles; ``takeFault()`` tells which.
 	public mutating func call(_ callee: Value, _ arguments: [Value] = []) throws(Raise) -> Value {
 		let target = heap.decont(callee)
-		guard heap.isCode(target) else {
-			throw fail(.notCallable, "Cannot call a value of type \(typeName(of: target)): it is not code")
-		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		// Roots protected in a row are adjacent, which makes them usable as
@@ -62,11 +61,36 @@ extension Runtime {
 		for argument in arguments {
 			heap.protect(argument)
 		}
-		return try callCode(target.ref, UnsafePointer(heap.scopedRootPointer(first)) + 1, arguments.count)
+		return try callValue(target, UnsafePointer(heap.scopedRootPointer(first)) + 1, arguments.count)
 	}
 
-	// Runs a code object to completion on top of the current frames.
-	mutating func callCode(_ code: ObjRef, _ argumentBase: UnsafePointer<Value>, _ argumentCount: Int) throws(Raise) -> Value {
+	/// Calls a callable value with arguments that already lie in rooted
+	/// memory: the way a native function hands some of its own arguments on
+	/// to code written in Raku.
+	///
+	/// - Parameters:
+	///   - callee: A closure, a code object or a dispatcher, in rooted
+	///     memory itself; a container is replaced by its content.
+	///   - arguments: The arguments.
+	/// - Returns: What the code returned; not rooted.
+	/// - Throws: ``Raise``, in the same cases as the call with an array of
+	///   arguments.
+	public mutating func call(_ callee: Value, with arguments: Arguments) throws(Raise) -> Value {
+		try callValue(heap.decont(callee), UnsafePointer(arguments.base), arguments.count)
+	}
+
+	// Calls anything callable. The callee is rooted by the caller.
+	mutating func callValue(_ callee: Value, _ argumentBase: UnsafePointer<Value>, _ argumentCount: Int) throws(Raise) -> Value {
+		var target = callee
+		if !heap.isInvocable(target) {
+			target = try resolveCallee(target, argumentBase, argumentCount)
+		}
+		return try callCode(target.ref, argumentBase, argumentCount)
+	}
+
+	// Runs a closure or a code object to completion on top of the current
+	// frames.
+	mutating func callCode(_ callee: ObjRef, _ argumentBase: UnsafePointer<Value>, _ argumentCount: Int) throws(Raise) -> Value {
 		let task = self.task
 		let savedTop = task.pointee.top
 		let savedDepth = task.pointee.frameCount
@@ -78,20 +102,22 @@ extension Runtime {
 		if base + argumentCount > task.pointee.registerCapacity {
 			throw stackExhausted()
 		}
-		registers[resultSlot] = .object(code)
+		registers[resultSlot] = .object(callee)
 		var index = 0
 		while index < argumentCount {
 			registers[base + index] = argumentBase[index]
 			index += 1
 		}
 		do {
-			_ = try pushFrame(task, code: code, base: base, argumentCount: argumentCount, resultSlot: resultSlot, returnPC: nil)
+			_ = try enterFrame(task, .object(callee), base: base, argumentCount: argumentCount, resultSlot: resultSlot, returnPC: nil)
 			// The result slot is part of the scanned range from here on.
 			try execute(task)
 		} catch {
-			// Unwinding is dropping the frames: nothing in them needs to
-			// run on the way out yet.
-			task.pointee.frameCount = savedDepth
+			// No handler among the frames of this call took the exception.
+			// It goes on to the native code that made the call, across
+			// which nothing can be resumed, so the frames are given up
+			// here; the description of the failure stays pending.
+			unwindFrames(task, to: savedDepth)
 			task.pointee.top = savedTop
 			throw Raise()
 		}
@@ -102,22 +128,36 @@ extension Runtime {
 
 	// MARK: Frames
 
-	// Makes a frame for `code` whose registers start at slot `base`, where
-	// the arguments already lie. Returns the first instruction.
+	// Gives up the frames above `depth`. This is the one way frames end
+	// without returning, so whatever a frame has to do on its way out (its
+	// queue of leave actions) will be run from here.
+	@inline(__always)
+	func unwindFrames(_ task: UnsafeMutablePointer<VMTask>, to depth: Int) {
+		task.pointee.frameCount = depth
+	}
+
+	// Makes a frame for `callee`, a closure or a code object, whose
+	// registers start at slot `base`, where the arguments already lie.
+	// Returns the first instruction.
+	//
+	// The number of arguments has been found right by the caller. This
+	// function is the whole of a call on its short way, and it is written
+	// so that nothing in it returns from a function that is not inlined
+	// except the zeroing: a call that comes back forces everything alive
+	// around it out of the scratch registers, for every path through the
+	// loop. Whatever a call needs beyond this goes through `enterFrame`,
+	// which is not inlined as a whole.
 	@inline(__always)
 	mutating func pushFrame(
 		_ task: UnsafeMutablePointer<VMTask>,
-		code: ObjRef,
+		callee: ObjRef,
+		entry: UnsafeMutableRawPointer,
 		base: Int,
 		argumentCount: Int,
 		resultSlot: Int,
 		returnPC: UnsafePointer<UInt64>?
 	) throws(Raise) -> UnsafePointer<UInt64> {
-		let info = heap.codePayload(code)
-		if argumentCount != Int(info.pointee.parameterCount) {
-			throw wrongArgumentCount(code, argumentCount)
-		}
-		let limit = base + Int(info.pointee.registerCount)
+		let limit = base + CodeEntry.registerCount(entry)
 		let depth = task.pointee.frameCount
 		if limit > task.pointee.registerCapacity || depth >= task.pointee.frameCapacity {
 			throw stackExhausted()
@@ -132,25 +172,72 @@ extension Runtime {
 			slot += 1
 		}
 		task.pointee.frames[depth] = FrameRecord(
-			code: code,
+			callee: callee,
 			base: UInt32(base),
 			limit: UInt32(limit),
 			resultSlot: UInt32(resultSlot),
 			returnPC: returnPC,
-			constants: heap.fields(of: code)
+			constants: CodeEntry.constants(entry)
 		)
 		task.pointee.frameCount = depth + 1
 		task.pointee.top = limit
-		return UnsafePointer(info.pointee.instructions)
+		return CodeEntry.instructions(entry)
 	}
 
+	// A call on its long way: everything that is not "a closure or a code
+	// object called with exactly as many arguments as it has parameters".
+	// A dispatcher chooses its candidate here, a call that leaves out
+	// optional parameters is accepted here, and every call that cannot be
+	// made is described here. Returns the first instruction of the new
+	// frame; the loop reads the rest of what it needs from the frame record.
 	@inline(never)
-	mutating func wrongArgumentCount(_ code: ObjRef, _ argumentCount: Int) -> Raise {
-		let expected = heap.parameterCount(of: code)
-		let name = heap.name(ofCode: code)
-		let callee = name.isEmpty ? "the code" : "'\(name)'"
-		let problem = argumentCount < expected ? "Too few" : "Too many"
-		return fail(.wrongArgumentCount, "\(problem) positionals passed to \(callee); expected \(expected) arguments but got \(argumentCount)")
+	mutating func enterFrame(
+		_ task: UnsafeMutablePointer<VMTask>,
+		_ callee: Value,
+		base: Int,
+		argumentCount: Int,
+		resultSlot: Int,
+		returnPC: UnsafePointer<UInt64>?
+	) throws(Raise) -> UnsafePointer<UInt64> {
+		var target = callee
+		if !heap.isInvocable(target) {
+			// The candidate is kept alive by its dispatcher, which lies in
+			// a register of the caller.
+			target = try resolveCallee(target, UnsafePointer(task.pointee.registers + base), argumentCount)
+		}
+		try checkArgumentCount(target.ref, argumentCount)
+		return try pushFrame(
+			task,
+			callee: target.ref,
+			entry: heap.payloadPointer(target.ref),
+			base: base,
+			argumentCount: argumentCount,
+			resultSlot: resultSlot,
+			returnPC: returnPC
+		)
+	}
+
+	// The argument count test in full: accepts a call that leaves out
+	// optional parameters and describes every mismatch. This is where the
+	// binding of a signature that is more than a row of positionals will
+	// start.
+	mutating func checkArgumentCount(_ callee: ObjRef, _ argumentCount: Int) throws(Raise) {
+		let code = heap.codeObject(of: callee)
+		let most = heap.parameterCount(of: code)
+		let fewest = heap.requiredParameterCount(of: code)
+		if argumentCount >= fewest && argumentCount <= most {
+			return
+		}
+		let problem = argumentCount < fewest ? "Too few" : "Too many"
+		let expected: String
+		if fewest == most {
+			expected = most == 1 ? "1 argument" : "\(most) arguments"
+		} else if fewest + 1 == most {
+			expected = "\(fewest) or \(most) arguments"
+		} else {
+			expected = "\(fewest) to \(most) arguments"
+		}
+		throw fail(.wrongArgumentCount, "\(problem) positionals passed; expected \(expected) but got \(argumentCount)")
 	}
 
 	@inline(never)
@@ -160,23 +247,38 @@ extension Runtime {
 
 	@inline(never)
 	mutating func notCallable(_ value: Value) -> Raise {
-		fail(.notCallable, "Cannot call a value of type \(typeName(of: value)): it is not code")
+		// Calling a value is calling its `CALL-ME` method, which only code
+		// has.
+		fail(.notCallable, "No such method 'CALL-ME' for invocant of type '\(typeName(of: value))'")
 	}
 
 	@inline(never)
 	mutating func methodNotFound(_ name: Symbol, _ invocant: Value) -> Raise {
-		fail(.methodNotFound, "No such method '\(symbols.name(of: name))' for invocant of type '\(typeName(of: invocant))'")
+		// A string is named by its text, every other invocant by its type;
+		// a string is anything with the representation of one, so a word
+		// that is also a number counts.
+		let value = heap.decont(invocant)
+		if heap.isStr(value) {
+			return fail(.methodNotFound, "No such method '\(symbols.name(of: name))' for string '\(heap.string(of: value))'")
+		}
+		return fail(.methodNotFound, "No such method '\(symbols.name(of: name))' for invocant of type '\(typeName(of: value))'")
 	}
 
-	// Remembers the source line of the instruction that failed, unless a
-	// frame further in has already done so.
+	// Remembers the frame and the source line of the instruction that
+	// failed, unless a loop further in has already done so.
 	@inline(never)
 	mutating func noteFaultLocation(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>) {
-		guard var fault = pendingFault, fault.line == nil, task.pointee.frameCount > 0 else {
+		guard task.pointee.frameCount > 0 else {
 			return
 		}
-		let code = task.pointee.frames[task.pointee.frameCount - 1].code
-		let start = UnsafePointer(heap.codePayload(code).pointee.instructions)
+		if pendingThrowDepth < 0 {
+			pendingThrowDepth = task.pointee.frameCount - 1
+		}
+		guard var fault = pendingFault, fault.line == nil else {
+			return
+		}
+		let code = heap.codeObject(of: task.pointee.frames[task.pointee.frameCount - 1].callee)
+		let start = UnsafePointer(heap.codePayload(code).pointee.entry.instructions)
 		// `pc` has already moved past the instruction.
 		fault.line = heap.line(ofInstruction: (pc - start) - 1, in: code)
 		pendingFault = fault
@@ -272,16 +374,27 @@ extension Runtime {
 
 	// MARK: The loop
 
-	// Runs the top frame of the task until it returns. On a failure the
-	// frames are left as they are; the caller drops them.
+	// Runs the top frame of the task until it returns.
+	//
+	// An instruction that fails leaves a pending failure and lands in the
+	// `catch` below, with every frame still in place. The handlers of the
+	// frames this loop runs, from the topmost down to the one it was
+	// entered for, are searched there; the loop goes on in the frame of the
+	// handler that takes the exception. When none does, the frames are left
+	// as they are and the caller drops them.
+	//
+	// A call without a handler pays nothing for this: handlers are data of
+	// the code, looked at only once something has been thrown.
 	@inline(never)
 	mutating func execute(_ task: UnsafeMutablePointer<VMTask>) throws(Raise) {
 		let registers = task.pointee.registers
 		let frames = task.pointee.frames
-		let entry = frames[task.pointee.frameCount - 1]
-		var regs = registers + Int(entry.base)
-		var consts = entry.constants
-		var pc = UnsafePointer(heap.codePayload(entry.code).pointee.instructions)
+		// The frame the loop was entered for; frames below it belong to
+		// whoever is waiting for this loop to return.
+		let floor = task.pointee.frameCount - 1
+		var regs = registers + Int(frames[floor].base)
+		var consts = frames[floor].constants
+		var pc = CodeEntry.instructions(heap.payloadPointer(frames[floor].callee))
 		var budget = safepointInterval
 
 		while true {
@@ -306,7 +419,7 @@ extension Runtime {
 					regs[a] = nilValue
 
 				case .loadCurrentCode:
-					regs[a] = .object(frames[task.pointee.frameCount - 1].code)
+					regs[a] = .object(frames[task.pointee.frameCount - 1].callee)
 
 				case .decont:
 					regs[a] = heap.decont(regs[Instruction.b(word)])
@@ -545,13 +658,24 @@ extension Runtime {
 
 				case .call:
 					let callee = heap.decont(regs[a])
-					if !heap.isCode(callee) {
-						throw notCallable(callee)
-					}
 					let base = (regs - registers) + a + 1
-					pc = try pushFrame(task, code: callee.ref, base: base, argumentCount: Instruction.b(word), resultSlot: base - 1, returnPC: pc)
+					if heap.isInvocable(callee) {
+						let entry = heap.payloadPointer(callee.ref)
+						if Instruction.b(word) == CodeEntry.parameterCount(entry) {
+							// The short way: no function is called that
+							// returns here, see `pushFrame`.
+							pc = try pushFrame(task, callee: callee.ref, entry: entry, base: base, argumentCount: Instruction.b(word), resultSlot: base - 1, returnPC: pc)
+							regs = registers + base
+							consts = CodeEntry.constants(entry)
+							countCall(&budget)
+							continue
+						}
+					}
+					// A dispatcher, optional parameters, or a call that
+					// cannot be made.
+					pc = try enterFrame(task, callee, base: base, argumentCount: Instruction.b(word), resultSlot: base - 1, returnPC: pc)
 					regs = registers + base
-					consts = heap.fields(of: callee.ref)
+					consts = frames[task.pointee.frameCount - 1].constants
 					countCall(&budget)
 
 				case .callNative:
@@ -574,9 +698,14 @@ extension Runtime {
 						regs[a] = try function(&self, Arguments(base: regs + a, count: Instruction.b(word)))
 					case .code:
 						let base = (regs - registers) + a
-						pc = try pushFrame(task, code: method.code, base: base, argumentCount: Instruction.b(word), resultSlot: base, returnPC: pc)
+						let entry = heap.payloadPointer(method.code)
+						if Instruction.b(word) == CodeEntry.parameterCount(entry) {
+							pc = try pushFrame(task, callee: method.code, entry: entry, base: base, argumentCount: Instruction.b(word), resultSlot: base, returnPC: pc)
+						} else {
+							pc = try enterFrame(task, .object(method.code), base: base, argumentCount: Instruction.b(word), resultSlot: base, returnPC: pc)
+						}
 						regs = registers + base
-						consts = heap.fields(of: method.code)
+						consts = frames[task.pointee.frameCount - 1].constants
 						countCall(&budget)
 					case .absent:
 						throw methodNotFound(name, invocant)
@@ -597,9 +726,63 @@ extension Runtime {
 					consts = caller.constants
 					pc = returnPC
 					task.pointee.top = Int(caller.limit)
+
+				case .closure:
+					regs[a] = makeClosure(task, consts[Instruction.wide(word)].ref)
+
+				case .loadCapture:
+					let running = frames[task.pointee.frameCount - 1].callee
+					regs[a] = heap.field(running, ClosureLayout.firstCapture + Instruction.wide(word))
+
+				case .newArray:
+					regs[a] = makeArray(descriptor: consts[Instruction.wide(word)].ref)
+
+				case .atPos:
+					let target = regs[Instruction.b(word)]
+					let index = regs[Instruction.c(word)]
+					if target.isObject && index.isInt {
+						// Absent stands for everything the inline path does
+						// not decide: not a positional object, an index
+						// outside it, an element never assigned.
+						let element = heap.listSlot(target.ref, index.intValue)
+						if !element.isAbsent {
+							regs[a] = element
+							continue
+						}
+					}
+					regs[a] = try CoreLists.atPos(&self, target, index)
+
+				case .regex:
+					// The regex loop runs this instruction and the regex
+					// instructions that follow it, on this frame, and gives
+					// back where to go on. It never enters or leaves a
+					// frame, so the registers and the constants stay what
+					// they are; a failure of the match is a jump inside it,
+					// not an error.
+					pc = try executeRegex(task, pc - 1, regs, consts)
+
+				case .item:
+					let source = regs[Instruction.b(word)]
+					let value = heap.decont(source)
+					// Nearly every value is its own item. A positional one
+					// needs a container to stay one; for a result only if
+					// it came in one.
+					if !heap.isList(value) || (Instruction.c(word) != 0 && !source.isContainer) {
+						regs[a] = value
+						continue
+					}
+					regs[a] = makeItem(source, holding: value)
 				}
 			} catch {
-				noteFaultLocation(task, pc)
+				if let handler = findHandler(task, pc, floor: floor) {
+					// Every frame above the handler's is gone; the loop goes
+					// on in that frame, at the handler's target.
+					let record = frames[task.pointee.frameCount - 1]
+					regs = registers + Int(record.base)
+					consts = record.constants
+					pc = handler
+					continue
+				}
 				throw Raise()
 			}
 		}

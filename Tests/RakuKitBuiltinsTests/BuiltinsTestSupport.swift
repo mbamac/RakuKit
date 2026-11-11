@@ -90,6 +90,9 @@ final class OutputSink: @unchecked Sendable {
 ///   - sink: Receives the output of both channels.
 func makeBuiltinsRuntime(_ mode: HeapMode, sink: OutputSink) throws -> Runtime {
 	var task = TaskConfiguration()
+	// The default backtracking stack reserves 256 MiB of address space per
+	// runtime; these tests match nothing long.
+	task.backtrackCapacity = 1 << 14
 	task.registerCapacity = 1 << 16
 	task.frameCapacity = 1 << 12
 	var runtime = try Runtime(configuration: mode.configuration, task: task)
@@ -143,6 +146,10 @@ enum Operand: Sendable, CustomTestStringConvertible {
 	case bool(Bool)
 	case nilValue
 	case typeObject(String)
+	/// A `List` of operands.
+	case list([Operand])
+	/// An `Array` of operands, each in a container of its own.
+	case array([Operand])
 
 	var testDescription: String {
 		switch self {
@@ -153,10 +160,12 @@ enum Operand: Sendable, CustomTestStringConvertible {
 		case .bool(let value): return value ? "True" : "False"
 		case .nilValue: return "Nil"
 		case .typeObject(let name): return "(\(name))"
+		case .list(let elements): return "(" + elements.map(\.testDescription).joined(separator: ", ") + (elements.count == 1 ? ",)" : ")")
+		case .array(let elements): return "[" + elements.map(\.testDescription).joined(separator: ", ") + "]"
 		}
 	}
 
-	/// The value this operand stands for; strings are rooted.
+	/// The value this operand stands for; strings and lists are rooted.
 	func realize(_ runtime: inout Runtime) -> Value {
 		switch self {
 		case .int(let value):
@@ -181,6 +190,29 @@ enum Operand: Sendable, CustomTestStringConvertible {
 				preconditionFailure("no type named \(name)")
 			}
 			return typeObjectValue(&runtime, type.id)
+		case .list(let elements):
+			var values: [Value] = []
+			for element in elements {
+				values.append(element.realize(&runtime))
+			}
+			let list = runtime.makeList(values)
+			_ = runtime.heap.addPermanentRoot(list)
+			return list
+		case .array(let elements):
+			var values: [Value] = []
+			for element in elements {
+				values.append(element.realize(&runtime))
+			}
+			let array = runtime.makeArray()
+			_ = runtime.heap.addPermanentRoot(array)
+			for value in values {
+				do throws(Raise) {
+					try runtime.arrayPush(array, value)
+				} catch {
+					preconditionFailure("an element cannot be put in the array")
+				}
+			}
+			return array
 		}
 	}
 }
@@ -204,6 +236,11 @@ enum Expected: Sendable, CustomTestStringConvertible {
 	case fault(InternalFault.Code)
 	/// A failure of the given kind with exactly this text.
 	case faultMessage(InternalFault.Code, String)
+	/// A failure thrown as an exception of this class (the full name, for
+	/// example `X::Str::Numeric`), whatever its text.
+	case exception(String)
+	/// A failure thrown as an exception of this class with exactly this text.
+	case exceptionMessage(String, String)
 
 	var testDescription: String {
 		switch self {
@@ -217,6 +254,8 @@ enum Expected: Sendable, CustomTestStringConvertible {
 		case .fatRat(let numerator, let denominator): return "FatRat \(numerator)/\(denominator)"
 		case .fault(let code): return "fault \(code)"
 		case .faultMessage(let code, let message): return "fault \(code) \(message.debugDescription)"
+		case .exception(let typeName): return "exception \(typeName)"
+		case .exceptionMessage(let typeName, let message): return "exception \(typeName) \(message.debugDescription)"
 		}
 	}
 }
@@ -257,7 +296,7 @@ struct Reply: CustomStringConvertible {
 
 	var description: String {
 		if let fault {
-			return "fault \(fault.code) \(fault.message.debugDescription)"
+			return "fault \(fault.code) \(fault.typeName) \(fault.message.debugDescription)"
 		}
 		if let text {
 			return "Str \(text.debugDescription)"
@@ -302,6 +341,10 @@ struct Reply: CustomStringConvertible {
 			return fault?.code == code
 		case .faultMessage(let code, let message):
 			return fault?.code == code && fault?.message == message
+		case .exception(let typeName):
+			return fault?.typeName == typeName
+		case .exceptionMessage(let typeName, let message):
+			return fault?.typeName == typeName && fault?.message == message
 		}
 	}
 }

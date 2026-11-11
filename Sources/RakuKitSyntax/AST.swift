@@ -166,6 +166,22 @@ public indirect enum ExprKind: Equatable, Sendable {
 	case methodCall(MethodCall)
 	/// A variable declaration, optionally with an initializer.
 	case declaration(VariableDeclaration)
+	/// A list of words in angle brackets, such as `<a b c>`.
+	case wordList(WordList)
+	/// An array composer: square brackets around a list of statements.
+	case arrayComposer([Statement])
+	/// A block in braces used as a value.
+	case block(Block)
+	/// A subscript after an expression, such as `@a[0]`.
+	case subscripted(Subscript)
+	/// A call of the value of an expression, such as `$code(1)`.
+	case invocation(Invocation)
+	/// A routine declaration; its value is the routine.
+	case routine(RoutineDeclaration)
+	/// A statement prefix such as `try` with the block or statement it governs.
+	case statementPrefix(StatementPrefix)
+	/// A regex literal.
+	case regex(RegexLiteral)
 }
 
 /// An integer literal: digits in a radix, of any length.
@@ -518,5 +534,244 @@ public struct VariableDeclaration: Equatable, Sendable {
 		self.scope = scope
 		self.variable = variable
 		self.initializer = initializer
+	}
+}
+
+// MARK: - Lists, subscripts and invocations
+
+/// A list of words in angle brackets.
+///
+/// The node carries the words as text. What a word stands for is decided by
+/// the compiler: a word that reads as a number is both that number and its
+/// text, any other word is a string, and a list of exactly one word is that
+/// one value instead of a list.
+public struct WordList: Equatable, Sendable {
+	/// The words in source order, with `\\`, `\<` and `\>` already replaced.
+	public var words: [String]
+
+	/// Creates a word list node.
+	public init(words: [String]) {
+		self.words = words
+	}
+}
+
+/// The brackets of a subscript.
+public enum SubscriptKind: String, Equatable, Sendable {
+	/// `[ ]`: elements by position.
+	case positional
+}
+
+/// A subscript after an expression.
+public struct Subscript: Equatable, Sendable {
+	/// The expression that is subscripted.
+	public var base: Expr
+	/// The brackets used.
+	public var kind: SubscriptKind
+	/// What stands between the brackets; nil for empty brackets, which stand for all elements.
+	public var index: Expr?
+	/// The source covered by the brackets and what they hold.
+	public var bracketRange: SourceRange
+
+	/// Creates a subscript node.
+	public init(base: Expr, kind: SubscriptKind, index: Expr?, bracketRange: SourceRange) {
+		self.base = base
+		self.kind = kind
+		self.index = index
+		self.bracketRange = bracketRange
+	}
+}
+
+/// A call of the value of an expression: the callee is evaluated, then called.
+public struct Invocation: Equatable, Sendable {
+	/// The expression whose value is called.
+	public var callee: Expr
+	/// The arguments.
+	public var arguments: ArgumentList
+
+	/// Creates an invocation node.
+	public init(callee: Expr, arguments: ArgumentList) {
+		self.callee = callee
+		self.arguments = arguments
+	}
+}
+
+// MARK: - Routines
+
+/// Whether a routine stands alone under its name or is one of several candidates.
+public enum RoutineMultiplicity: String, Equatable, Sendable {
+	/// The only routine of its name in its scope.
+	case single
+	/// One candidate of a name; the arguments of a call choose among the candidates.
+	case multi
+}
+
+/// A routine declared with `sub`.
+///
+/// The parameters and the statements of the body share one lexical scope,
+/// the one stored in ``body``.
+public struct RoutineDeclaration: Equatable, Sendable {
+	/// The declarator written in front of `sub` or `multi`, or nil when there is
+	/// none; a named routine is then visible in the enclosing block like a `my` variable.
+	public var scope: DeclarationScope?
+	/// Whether the routine was declared with `multi`.
+	public var multiplicity: RoutineMultiplicity
+	/// The name, or nil for an anonymous routine.
+	public var name: Name?
+	/// The source covered by the name.
+	public var nameRange: SourceRange?
+	/// The signature, or nil when none is written.
+	public var signature: Signature?
+	/// The body. Its scope was opened in front of the signature and holds the parameters as well.
+	public var body: Block
+
+	/// Creates a routine declaration node.
+	public init(
+		scope: DeclarationScope?,
+		multiplicity: RoutineMultiplicity,
+		name: Name?,
+		nameRange: SourceRange?,
+		signature: Signature?,
+		body: Block
+	) {
+		self.scope = scope
+		self.multiplicity = multiplicity
+		self.name = name
+		self.nameRange = nameRange
+		self.signature = signature
+		self.body = body
+	}
+}
+
+/// The parameters of a routine.
+public struct Signature: Equatable, Sendable {
+	/// The parameters in source order.
+	public var parameters: [Parameter]
+	/// The source covered by the signature, parentheses included.
+	public var range: SourceRange
+
+	/// Creates a signature node.
+	public init(parameters: [Parameter], range: SourceRange) {
+		self.parameters = parameters
+		self.range = range
+	}
+}
+
+/// How a parameter receives its argument.
+public enum ParameterKind: Equatable, Sendable {
+	/// By position.
+	case positional
+	/// By name; the payload lists the names the argument may be passed under.
+	case named([String])
+	/// All remaining positional arguments (with an array variable) or named arguments (with a hash variable).
+	case slurpy(SlurpyKind)
+	/// The whole remaining argument list as one value.
+	case capture
+}
+
+/// How a slurpy parameter treats the arguments it collects.
+public enum SlurpyKind: String, Equatable, Sendable {
+	/// `*`: lists among the arguments are flattened.
+	case flattening = "*"
+	/// `**`: the arguments are kept as they are.
+	case unflattening = "**"
+	/// `+`: a single argument is treated as the list of arguments.
+	case singleArgument = "+"
+}
+
+/// A trait that changes how a parameter is bound.
+public enum ParameterTrait: String, Equatable, Sendable {
+	/// `is copy`: the routine gets a container of its own.
+	case copy
+	/// `is rw`: the routine gets the caller's container.
+	case rw
+	/// `is raw`: the argument is bound as it is.
+	case raw
+	/// `is readonly`: the default.
+	case readonly
+}
+
+/// A type a value has to be of.
+public struct TypeConstraint: Equatable, Sendable {
+	/// The name of the type.
+	public var name: Name
+	/// The source covered by the name.
+	public var range: SourceRange
+
+	/// Creates a type constraint node.
+	public init(name: Name, range: SourceRange) {
+		self.name = name
+		self.range = range
+	}
+}
+
+/// One parameter of a signature.
+public struct Parameter: Equatable, Sendable {
+	/// How the parameter receives its argument.
+	public var kind: ParameterKind
+	/// The type written in front of the variable, if any.
+	public var type: TypeConstraint?
+	/// The variable the argument is bound to, or nil for a parameter without a name.
+	public var variable: Variable?
+	/// True when a call may leave the argument out.
+	public var isOptional: Bool
+	/// The value used when the argument is left out.
+	public var defaultValue: Expr?
+	/// The traits, in source order.
+	public var traits: [ParameterTrait]
+	/// The source covered by the parameter.
+	public var range: SourceRange
+
+	/// Creates a parameter node.
+	public init(
+		kind: ParameterKind,
+		type: TypeConstraint?,
+		variable: Variable?,
+		isOptional: Bool = false,
+		defaultValue: Expr? = nil,
+		traits: [ParameterTrait] = [],
+		range: SourceRange
+	) {
+		self.kind = kind
+		self.type = type
+		self.variable = variable
+		self.isOptional = isOptional
+		self.defaultValue = defaultValue
+		self.traits = traits
+		self.range = range
+	}
+}
+
+// MARK: - Statement prefixes
+
+/// The keywords that govern the block or statement after them.
+public enum StatementPrefixKeyword: String, Equatable, Sendable {
+	/// Runs what follows and catches an exception it throws.
+	case `try`
+	/// Runs the block when the program ends.
+	case end = "END"
+}
+
+/// What a statement prefix governs.
+public enum StatementPrefixBody: Equatable, Sendable {
+	/// A block.
+	case block(Block)
+	/// A statement without a block of its own; it runs to the end of the enclosing statement.
+	case statement(Statement)
+}
+
+/// A statement prefix with what it governs. The construct is a term: it has a value.
+public struct StatementPrefix: Equatable, Sendable {
+	/// The keyword.
+	public var keyword: StatementPrefixKeyword
+	/// The block or statement after the keyword.
+	public var body: StatementPrefixBody
+	/// The source covered by the keyword.
+	public var keywordRange: SourceRange
+
+	/// Creates a statement prefix node.
+	public init(keyword: StatementPrefixKeyword, body: StatementPrefixBody, keywordRange: SourceRange) {
+		self.keyword = keyword
+		self.body = body
+		self.keywordRange = keywordRange
 	}
 }

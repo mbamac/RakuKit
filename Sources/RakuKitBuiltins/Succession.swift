@@ -4,16 +4,45 @@ import RakuKitCore
 
 enum Succession {
 	static func install(into runtime: inout Runtime) {
+		runtime.addMethod("succ", to: .int, intSucc)
+		runtime.addMethod("pred", to: .int, intPred)
 		runtime.addMethod("succ", to: .str, strSucc)
 		runtime.addMethod("pred", to: .str, strPred)
 		runtime.addMethod("succ", to: .bool, boolSucc)
 		runtime.addMethod("pred", to: .bool, boolPred)
 	}
 
+	// `Int.succ` and `.pred`. Only a type object needs the method: `++` on a
+	// defined `Int` is done by the operator itself.
+	static func intSucc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try intStep(&runtime, arguments[0], by: 1)
+	}
+
+	static func intPred(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try intStep(&runtime, arguments[0], by: -1)
+	}
+
+	static func intStep(_ runtime: inout Runtime, _ invocant: Value, by delta: Int64) throws(Raise) -> Value {
+		let value = runtime.heap.decont(invocant)
+		guard runtime.heap.isDefined(value) else {
+			throw runtime.raise(
+				.numericUninitialized,
+				"Use of uninitialized value of type \(runtime.typeName(of: value)) in numeric context"
+			)
+		}
+		if value.isInt {
+			let (sum, overflow) = value.intValue.addingReportingOverflow(delta)
+			if !overflow {
+				return .int(sum)
+			}
+		}
+		return runtime.intAdd(value, .int(delta))
+	}
+
 	static func strSucc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isStr(invocant) else {
-			throw runtime.fail(.invalidOperand, "Cannot call succ on an undefined \(runtime.typeName(of: invocant))")
+			throw Support.typeObjectInvocant(&runtime, "succ", "Str", invocant)
 		}
 		let text = runtime.heap.string(of: invocant)
 		guard let next = StringStep.successor(of: text) else {
@@ -25,7 +54,7 @@ enum Succession {
 	static func strPred(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isStr(invocant) else {
-			throw runtime.fail(.invalidOperand, "Cannot call pred on an undefined \(runtime.typeName(of: invocant))")
+			throw Support.typeObjectInvocant(&runtime, "pred", "Str", invocant)
 		}
 		let text = runtime.heap.string(of: invocant)
 		switch StringStep.predecessor(of: text) {

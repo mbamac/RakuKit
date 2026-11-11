@@ -403,12 +403,24 @@ struct VariableTests {
 		#expect(array.text == "@a")
 	}
 
-	@Test("text that is no variable gives nil and leaves the cursor", arguments: ["$", "$ x", "$1", "$!", "$*", "x", "", "@", "$-x"])
+	@Test("text that is no variable gives nil and leaves the cursor", arguments: ["$", "$ x", "$1", "$*", "x", "", "@", "$-x"])
 	func notAVariable(text: String) {
 		var lexer = Lexer(source: Source(text))
 		let variable = lexer.scanVariable()
 		#expect(variable == nil)
 		#expect(lexer.position == 0)
+	}
+
+	@Test("the exception variable and the match variable are scanned like any other variable", arguments: [
+		("$!", "$!", 2), ("$/", "$/", 2), ("$! eq 1", "$!", 2), ("$/;", "$/", 2),
+	])
+	func punctuationVariables(text: String, variable: String, end: Int) throws {
+		var lexer = Lexer(source: Source(text))
+		let scanned = lexer.scanVariable()
+		let found = try #require(scanned)
+		#expect(found.text == variable)
+		#expect(found.sigil == .scalar)
+		#expect(lexer.position == end)
 	}
 }
 

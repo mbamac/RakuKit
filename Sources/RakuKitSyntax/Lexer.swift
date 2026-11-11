@@ -221,6 +221,9 @@ public struct Lexer {
 	// MARK: Variables
 
 	/// Reads a variable: a sigil, an optional twigil and a name, which may be package-qualified.
+	///
+	/// `$/` and `$!` are variables as well; their name is the punctuation
+	/// character. An exclamation mark in front of a name is a twigil instead.
 	/// - Returns: The variable, or nil (with the cursor unmoved) when the text at the cursor is not of that form.
 	public mutating func scanVariable() -> Variable? {
 		let start = position
@@ -235,6 +238,11 @@ public struct Lexer {
 			nameStart += 1
 		}
 		guard var end = identifierEnd(from: nameStart) else {
+			let mark = scalar(at: nameStart)
+			if sigil == .scalar && twigil == nil && (mark == "/" || mark == "!") {
+				position = nameStart + 1
+				return Variable(sigil: sigil, name: String(mark), range: SourceRange(start, position))
+			}
 			return nil
 		}
 		while scalar(at: end) == ":" && scalar(at: end + 1) == ":", let next = identifierEnd(from: end + 2) {

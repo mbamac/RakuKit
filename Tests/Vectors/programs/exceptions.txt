@@ -1,0 +1,141 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/exceptions.programs
+ok	say (try { die 'x' }); say (try { 42 })	Nil\n42\n
+ok	my $r = try { die 'x' }; say $r; say $r.WHAT	(Any)\n(Any)\n
+ok	try { die "foo\\n" }; say $!.WHAT; say $!.message; say ~$!; say $! eq "foo\\n"	(AdHoc)\nfoo\n\nfoo\n\nTrue\n
+ok	try { 'ok' }; say $!; say $!.WHAT; say !$!	Nil\nNil\nTrue\n
+ok	say $!; say !$!	Nil\nTrue\n
+ok	try { die 'a' }; try { 1 }; say $!	Nil\n
+ok	say (try die "x"); say $!.message	Nil\nx\n
+ok	my $r = try die "x"; say $r	(Any)\n
+ok	say (try 42); say try 1 + 1	42\n2\n
+ok	my $x = try { die 'x'; 5 }; say $x	(Any)\n
+ok	try { 5 }; say $!.WHAT; say $!	Nil\nNil\n
+ok	try { die 'x' }; try { die 'y' }; say $!.message	y\n
+ok	try { die 'x' }; say $!.WHAT; say $!.message.WHAT	(AdHoc)\n(Str)\n
+ok	try { die 'x' }; say "msg: $!"	msg: x\n
+ok	try { die 'x' }; say $!.Str	x\n
+ok	try { die 'x' }; say ?$!; say $!.defined; say $!.Bool	True\nTrue\nTrue\n
+ok	try { die 'x' }; say $!.WHAT.gist; say $!.WHAT.gist eq '(AdHoc)'	(AdHoc)\nTrue\n
+ok	try { die 'x' }; say $!.message eq 'x'	True\n
+ok	try { die 'x' }; say $!.payload; say $!.payload.WHAT	x\n(Str)\n
+ok	try { die 'x' }; my $e = $!; try { die $e }; say $!.WHAT; say $! === $e	(AdHoc)\nTrue\n
+ok	try { try { die 'inner' }; say "inner caught: $!"; die 'outer' }; say "outer: $!"	inner caught: inner\nouter: outer\n
+ok	try { try { die 'inner' }; say 'after inner' }; say $!	after inner\nNil\n
+ok	{ try { die 'x' } }; say $!.message	x\n
+ok	say 'a'; try { say 'b'; die 'c'; say 'never' }; say 'd'	a\nb\nd\n
+ok	try { die }; say $!.WHAT; say $!.message	(AdHoc)\nDied\n
+ok	try { die 'first' }; try { die }; say $!.WHAT; say $!.message	(AdHoc)\nfirst\n
+ok	try { die 'first' }; try { die }; say $!.message eq 'first'	True\n
+err	try { die 'first' }; die		X::AdHoc	first
+ok	try { die 42 }; say $!.WHAT; say $!.message; say $!.payload; say $!.payload.WHAT	(AdHoc)\n42\n42\n(Int)\n
+ok	try { die "a", "b" }; say $!.message	ab\n
+ok	try { die 'Here is ', 3 }; say $!.message	Here is 3\n
+ok	try { die "" }; say $!.WHAT; say $!.message	(AdHoc)\n\n
+ok	try { die Nil }; say $!.WHAT; say $!.message	(AdHoc)\n\n
+ok	try { die 1.5 }; say $!.message	1.5\n
+ok	try { die (1,2) }; say $!.message	1 2\n
+ok	try { die Int }; say $!.WHAT; say $!.message	(AdHoc)\n\n
+ok	sub f { die 'in f' }; try { f() }; say $!.message	in f\n
+ok	sub f { die 'in f' }; try f(); say $!.message	in f\n
+ok	sub f { die 'in f' }; sub g { f() }; try g(); say $!.message	in f\n
+ok	sub f { die 'in f' }; try { f(); say 'never' }; say 'after'	after\n
+ok	sub f($n) { $n > 2 ?? die 'deep' !! f($n + 1) }; try f(0); say $!.message	deep\n
+err	die		X::AdHoc	Died
+err	die 42		X::AdHoc	42
+err	die "a", "b"		X::AdHoc	ab
+err	die 'Here is ', 3		X::AdHoc	Here is 3
+err	die "x"		X::AdHoc	x
+err	die "x\\n"		X::AdHoc	x
+err	die ""		X::AdHoc	
+err	say 'out'; die "x"; say 'never'	out\n	X::AdHoc	x
+err	sub f { die 'in f' }; f()		X::AdHoc	in f
+err	sub f { die 'in f' }; say 'before'; f(); say 'after'	before\n	X::AdHoc	in f
+err	try { die 'x' }; die $!		X::AdHoc	x
+err	my $e; try { die 'x' }; $e = $!; say 'got'; die $e	got\n	X::AdHoc	x
+err	say 7 % 0		X::Numeric::DivideByZero	Attempt to divide 7 by zero using %
+err	say 7 div 0		X::Numeric::DivideByZero	Attempt to divide 7 by zero using div
+err	say 7 mod 0		X::Numeric::DivideByZero	Attempt to divide 7 by zero using div
+err	say 0 % 0		X::Numeric::DivideByZero	Attempt to divide by zero using %
+ok	try { my $r = 7 % 0; $r.Str }; say $!.WHAT; say $!.message	(DivideByZero)\nAttempt to divide 7 by zero using %\n
+ok	try { my $r = 7 div 0; $r.Str }; say $!.WHAT; say $!.message	(DivideByZero)\nAttempt to divide 7 by zero using div\n
+ok	try { 7 mod 0 }; say $!.WHAT; say $!.message	(DivideByZero)\nAttempt to divide 7 by zero using div\n
+err	say 7 / 0		X::Numeric::DivideByZero	Attempt to divide 1 by zero when coercing Rational to Str
+err	say 7e0 / 0		X::Numeric::DivideByZero	Attempt to divide 7 by zero using /
+err	say 5.nonesuch		X::Method::NotFound	No such method 'nonesuch' for invocant of type 'Int'
+ok	try { 5.nonesuch }; say $!.WHAT; say $!.message	(NotFound)\nNo such method 'nonesuch' for invocant of type 'Int'\n
+err	say Int.nonesuch		X::Method::NotFound	No such method 'nonesuch' for invocant of type 'Int'
+ok	try { Int.nonesuch }; say $!.message	No such method 'nonesuch' for invocant of type 'Int'\n
+ok	try { Nil.nonesuch }; say $!	Nil\n
+err	say 'abc'.foo(1)		X::Method::NotFound	No such method 'foo' for string 'abc'
+err	say 'abc' + 1		X::Str::Numeric	Cannot convert string to number: base-10 number must begin with valid digits or '.' in '<HERE>abc' (indicated by <HERE>)
+ok	try { my $v = 'abc' + 1; $v.Str }; say $!.WHAT; say $!.message	(Numeric)\nCannot convert string to number: base-10 number must begin with valid digits or '.' in '<HERE>abc' (indicated by <HERE>)\n
+err	say '5x' + 1		X::Str::Numeric	Cannot convert string to number: trailing characters after number in '5<HERE>x' (indicated by <HERE>)
+err	say +'abc'		X::Str::Numeric	Cannot convert string to number: base-10 number must begin with valid digits or '.' in '<HERE>abc' (indicated by <HERE>)
+err	say 'a' * 2		X::Str::Numeric	Cannot convert string to number: base-10 number must begin with valid digits or '.' in '<HERE>a' (indicated by <HERE>)
+err	1 += 1		X::Assignment::RO	Cannot modify an immutable Int (1)
+ok	try { 1 += 1 }; say $!.WHAT; say $!.message	(RO)\nCannot modify an immutable Int (1)\n
+err	nonesuch()		X::Undeclared::Symbols	Undeclared routine:
+err	say Int.succ		X::Numeric::Uninitialized	Use of uninitialized value of type Int in numeric context
+err	say Str.succ		X::Parameter::InvalidConcreteness	Invocant of method 'succ' must be an object instance of type 'Str', not
+ok	try Int.succ; say $!.WHAT; say $!.message	(Uninitialized)\nUse of uninitialized value of type Int in numeric context\n
+ok	try Str.succ; say $!.WHAT; say $!.message	(InvalidConcreteness)\nInvocant of method 'succ' must be an object instance of type 'Str', not\na type object of type 'Str'. Did you forget a '.new'?\n
+ok	try Int.pred; say $!.WHAT	(Uninitialized)\n
+ok	my $x; $x++; say $x; my $y; $y--; say $y	1\n-1\n
+err	say 'before'; 7 % 0	before\n	X::Numeric::DivideByZero	Attempt to divide 7 by zero using %
+ok	END { say 'first' }; END { say 'second' }; say 'main'	main\nsecond\nfirst\n
+ok	say 'a'; END { say 'end' }; say 'b'	a\nb\nend\n
+err	say 'main'; END { say 'e1' }; die 'boom'; END { say 'e2' }	main\ne2\ne1\n	X::AdHoc	boom
+err	END { say 'e1' }; die 'boom'	e1\n	X::AdHoc	boom
+err	END { say 'e1' }; die "boom\\n"	e1\n	X::AdHoc	boom
+ok	our $o = 1; my $m = 2; END { say "o=$o m=$m" }; $o = 10; $m = 20	o=10 m=20\n
+ok	our $flag = 0; END { say $flag }; END { $flag = 1; say 'set' }	set\n1\n
+ok	my $flag = 0; END { say $flag }; END { $flag = 1; say 'set' }	set\n1\n
+ok	END { die 'in end' }; say 'main'	main\n
+ok	END { die 'in end' }; END { say 'other' }; say 'main'	main\nother\n
+ok	sub f { END { say 'in sub end' } }; say 'main'	main\nin sub end\n
+ok	END { say 'only' }	only\n
+ok	END { say 'a' }; END { say 'b' }; END { say 'c' }	c\nb\na\n
+ok	if 1 { END { say 'in branch' } }; say 'main'	main\nin branch\n
+ok	sub f { END { say 'f1' }; sub g { END { say 'g' } }; END { say 'f2' } }; END { say 'unit' }	unit\nf2\ng\nf1\n
+ok	END { say 'a' }; { END { say 'b' }; { END { say 'c' } }; END { say 'd' } }; END { say 'e' }	e\nd\nc\nb\na\n
+ok	END { say 'e' }; { END { say 'inner' } }; say 'main'	main\ninner\ne\n
+ok	END { say 'ran' }; sub f { my $v = 5; END { say 'ran in f' } }; say 'main'	main\nran in f\nran\n
+ok	END { die 'first failure' }; END { say 'other' }; END { die 'second failure' }; say 'main'	main\nother\n
+ok	try { 7 % 0; 1 }; say $!.message	Attempt to divide 7 by zero using %\n
+err	try { 7 % 0; 1 }; die $!		X::Numeric::DivideByZero	Attempt to divide 7 by zero using %
+ok	try { die 'x' }; say $!.Str; say ?$!	x\nTrue\n
+ok	try { die 'x' }; try { 5 }; say $!; say ?$!	Nil\nFalse\n
+ok	sub f { try { die 'x' }; 5 }; say f()	5\n
+ok	sub f { try { die 'x' }; $!.message }; say f()	x\n
+ok	sub inner { try { die 'near' }; die 'far' }; try { inner() }; say $!.message	far\n
+ok	sub f($n) { $n == 0 ?? die 'bottom' !! f($n - 1) }; try f(500); say $!.message	bottom\n
+ok	our $c = 0; sub r($n) { try { die 'x' }; $c = $c + 1; $n == 0 ?? $c !! r($n - 1) }; say r(99)	100\n
+ok	sub r($n) { try { die 'x' }; $n == 0 ?? 0 !! r($n - 1) }; say r(100)	0\n
+ok	my $m = ''; try { try { die 'inner' }; $m = $!.message; die 'outer' }; say $m ~ '/' ~ $!.message	inner/outer\n
+ok	my $n = 0; try { try { die 'a' }; $n = $n + 1; try { die 'b' }; $n = $n + 1 }; say $n	2\n
+ok	my $x = 0; try { $x = 1; die 'x'; $x = 2 }; say $x	1\n
+ok	my $r = try die 'x'; say $r	(Any)\n
+ok	my $e; try { die 'x' }; $e = $!; try { die $e }; say $!.message	x\n
+err	say 7 % 0 + 1		X::Numeric::DivideByZero	Attempt to divide 7 by zero using %
+errp	1++		X::Multi::NoMatch	Cannot resolve caller postfix:<++>(Int:D)
+err	my $a; $a /= 2		X::NoZeroArgMeaning	No zero-argument meaning for: infix:</>
+err	my $a; $a x= 3		X::NoZeroArgMeaning	No zero-argument meaning for: infix:<x>
+err	say 1 +< (2**70)		X::AdHoc	Cannot unbox 71 bit wide bigint into native integer. Did you mix int and Int or literals?
+err	say 1 +> (2**70)		X::AdHoc	Cannot unbox 71 bit wide bigint into native integer. Did you mix int and Int or literals?
+err	sub f($x) { $x = 5 }; my $y = 1; f($y)		X::AdHoc	Cannot assign to a readonly variable or a value
+err	my $a; $a %= 2		X::NoZeroArgMeaning	No zero-argument meaning for: infix:<%>
+err	my $x = 5; $x()		X::Method::NotFound	No such method 'CALL-ME' for invocant of type 'Int'
+err	try { die 'caller' }; sub g { die }; g()		X::AdHoc	Died
+ok	sub g { try { die 'x' } }; g(); say $!	Nil\n
+ok	sub g { try { die 'x' }; say $!.message }; g(); say $!	x\nNil\n
+ok	try { die 'outer' }; sub g { say $! }; g(); say $!.message	Nil\nouter\n
+ok	try { die 'first' }; sub g { try { die }; say $!.message }; g()	Died\n
+ok	sub g { try { die 'x' }; $!.message }; try { die 'y' }; say g(); say $!.message	x\ny\n
+ok	sub g { die 'in g' }; sub h { try { g() }; $!.message }; say h(); say $!	in g\nNil\n
+ok	sub g { try { die 'x' }; 5 }; try { die 'y' }; g(); say $!.message	y\n
+ok	{ try { die 'x' } }; say $!.message	x\n
+ok	sub g { { try { die 'x' } }; $!.message }; say g()	x\n
+ok	sub g { 1 }; try { die 'y' }; g(); say $!.message	y\n
+ok	sub f { say 'f' }; END { f() }; say 'main'	main\nf\n
+err	say 'start'; sub f { die 'in f' }; END { say 'cleanup' }; f()	start\ncleanup\n	X::AdHoc	in f
+ok	if 0 { END { say 'not reached end' } }; say 'main'	main\nnot reached end\n

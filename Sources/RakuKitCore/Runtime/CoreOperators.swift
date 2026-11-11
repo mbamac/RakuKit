@@ -341,8 +341,11 @@ enum CoreOperators {
 		if runtime.heap.header(of: value.ref).isTypeObject {
 			return false
 		}
-		if runtime.heap.isStr(value) {
-			// Only the empty string is false; "0" is true.
+		if runtime.heap.isStr(value) && runtime.heap.header(of: value.ref).typeID == .str {
+			// Only the empty string is false; "0" is true. This holds for
+			// `Str` itself: an object of a derived type is a string to the
+			// runtime too, but has its own say about its truth (the string
+			// "0" that is also the number 0 is false).
 			return !runtime.heap.string(of: value).isEmpty
 		}
 		if runtime.heap.isBigInt(value) {
@@ -369,7 +372,16 @@ enum CoreOperators {
 	/// `.succ` or `.pred`.
 	static func step(_ runtime: inout Runtime, _ target: Value, by delta: Int64, returningOld: Bool) throws(Raise) -> Value {
 		guard target.isContainer else {
-			throw runtime.fail(.readOnlyAssignment, "Cannot resolve caller \(delta > 0 ? "++" : "--")(\(runtime.typeName(of: target)):D); the argument is not a writable container")
+			// The routine is named as the program used it: by its place
+			// and its symbol. The operand is described as a call that
+			// found no candidate describes an argument.
+			let routine = "\(returningOld ? "postfix" : "prefix"):<\(delta > 0 ? "++" : "--")>"
+			let isTypeObject = target.isObject && runtime.heap.header(of: target.ref).isTypeObject
+			let operand = "\(runtime.typeName(of: target)):\(isTypeObject ? "U" : "D")"
+			throw runtime.raise(
+				.multiNoMatch,
+				"Cannot resolve caller \(routine)(\(operand)); the following candidates\nmatch the type but require mutable arguments:\n    (Mu:D $a is rw)"
+			)
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -507,7 +519,7 @@ enum CoreOperators {
 		if arguments.count > 0 && runtime.heap.isStr(arguments[0]) {
 			name = runtime.heap.string(of: arguments[0])
 		}
-		throw runtime.fail(.wrongArgumentCount, "No zero-argument meaning for: \(name)")
+		throw runtime.raise(.noZeroArgMeaning, "No zero-argument meaning for: \(name)")
 	}
 }
 

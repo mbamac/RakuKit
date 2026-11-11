@@ -144,7 +144,7 @@ struct ArithmeticSemanticsTests {
 	func outputBeforeAFailure() throws {
 		let run = try runProgram("say 'before'; 7 % 0")
 		#expect(run.says == [["before"]])
-		#expect(run.fault?.code == .divisionByZero)
+		#expect(run.fault?.typeName == "X::Numeric::DivideByZero")
 	}
 }
 
@@ -212,7 +212,7 @@ struct CompoundAssignmentSemanticsTests {
 	func targetNotAContainer(_ source: String) throws {
 		let run = try runProgram("say 'start'; " + source)
 		#expect(run.says == [["start"]], "\(source)")
-		#expect(run.fault?.code == .readOnlyAssignment, "\(source): \(run.summary)")
+		#expect(run.fault?.typeName == "X::Assignment::RO", "\(source): \(run.summary)")
 	}
 
 	@Test("the assignment is one expression: the operator is not applied to the value of the variable twice")
@@ -569,7 +569,7 @@ struct CallSemanticsTests {
 	@Test("a method that does not exist is a failure of the program, not of the compiler", arguments: HeapMode.allCases)
 	func missingMethod(_ mode: HeapMode) throws {
 		let run = try runProgram("5.nonesuch", mode)
-		#expect(run.fault?.code == .methodNotFound, "\(run.summary)")
+		#expect(run.fault?.typeName == "X::Method::NotFound", "\(run.summary)")
 	}
 }
 
@@ -604,9 +604,6 @@ struct CompileErrorTests {
 		CompileErrorCase("1;\n2;\n2 x 3", "X::NYI", line: 3),
 		CompileErrorCase("1;\n2;\n5 +& 3", "X::NYI", line: 3),
 		CompileErrorCase("1;\n2;\n'a' lt 'b'", "X::NYI", line: 3),
-		CompileErrorCase("my $x;\n1;\n($x) = 5", "X::NYI", line: 3),
-		CompileErrorCase("1;\n2;\n1, 2", "X::NYI", line: 3),
-		CompileErrorCase("1;\n2;\n()", "X::NYI", line: 3),
 	]
 
 	@Test("a construct the compiler does not handle yet is an X::NYI error with the line of the construct", arguments: CompileErrorTests.notImplemented)
@@ -626,7 +623,7 @@ struct CompileErrorTests {
 
 	@Test("a program that does not compile runs nothing, not even the statements before the error")
 	func nothingRunsAfterACompileError() throws {
-		let run = try runProgram("say 'first';\n1, 2")
+		let run = try runProgram("say 'first';\n$nope")
 		#expect(run.failure != nil)
 		#expect(run.says.isEmpty)
 	}

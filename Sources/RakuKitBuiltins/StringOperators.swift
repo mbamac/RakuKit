@@ -34,7 +34,9 @@ enum StringOperators {
 	static func prefixTilde(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "prefix:<~>", &runtime)
 		let value = runtime.heap.decont(arguments[0])
-		if runtime.heap.isStr(value) {
+		// Only an exact `Str` is returned as it is: an allomorph also holds
+		// a string, but its result has to be a plain `Str`.
+		if runtime.heap.isStr(value) && runtime.heap.typeID(of: value) == .str {
 			return value
 		}
 		return runtime.heap.makeStr(try runtime.stringify(value))
@@ -110,16 +112,16 @@ enum StringOperators {
 		} else if !value.isInt && !runtime.heap.isInteger(value) {
 			let number = value.numValue
 			if number.isNaN {
-				throw runtime.fail(.invalidOperand, "Cannot convert NaN to Int")
+				throw runtime.raise(.numericCannotConvert, "Cannot convert NaN to Int")
 			}
 			if number == .infinity {
-				throw runtime.fail(.unsupported, "Cat object not yet implemented. Sorry.")
+				throw runtime.raise(.notYetImplemented, "Cat object not yet implemented. Sorry.")
 			}
 			if number == -.infinity {
-				throw runtime.fail(.invalidOperand, "Cannot convert -Inf to Int")
+				throw runtime.raise(.numericCannotConvert, "Cannot convert -Inf to Int")
 			}
 			guard let whole = runtime.intFromNum(number) else {
-				throw runtime.fail(.invalidOperand, "Cannot convert \(number) to Int")
+				throw runtime.raise(.numericCannotConvert, "Cannot convert \(number) to Int")
 			}
 			value = whole
 			runtime.heap.protect(value)
@@ -132,8 +134,8 @@ enum StringOperators {
 		let view = runtime.heap.bigIntView(value)
 		let top = view.limbs[view.count - 1]
 		let width = 64 * (view.count - 1) + (64 - top.leadingZeroBitCount)
-		throw runtime.fail(
-			.invalidOperand,
+		throw runtime.raise(
+			.adHoc,
 			"Cannot unbox \(width) bit wide bigint into native integer. Did you mix int and Int or literals?"
 		)
 	}
@@ -151,13 +153,13 @@ enum StringOperators {
 		let (total, overflow) = graphemes.multipliedReportingOverflow(by: UInt64(count))
 		if overflow || total > maxGraphemes {
 			if graphemes == 1 {
-				throw runtime.fail(
-					.invalidOperand,
+				throw runtime.raise(
+					.adHoc,
 					"Repeat count (\(count)) cannot be greater than max allowed number of graphemes \(maxGraphemes)"
 				)
 			}
-			throw runtime.fail(
-				.invalidOperand,
+			throw runtime.raise(
+				.adHoc,
 				"Can't repeat string, required number of graphemes (\(graphemes) * \(count)) greater than max allowed of \(maxGraphemes)"
 			)
 		}
@@ -210,14 +212,14 @@ enum StringOperators {
 		var scalars = String.UnicodeScalarView()
 		for code in result {
 			if code > 0x10FFFF {
-				throw runtime.fail(
-					.invalidOperand,
+				throw runtime.raise(
+					.adHoc,
 					"chr codepoint \(code) (0x\(String(code, radix: 16, uppercase: true))) is out of bounds"
 				)
 			}
 			guard let scalar = Unicode.Scalar(code) else {
-				throw runtime.fail(
-					.invalidOperand,
+				throw runtime.raise(
+					.adHoc,
 					"Error encoding UTF-8 string: could not encode Unicode Surrogate codepoint \(code) (0x\(String(code, radix: 16, uppercase: true)))"
 				)
 			}

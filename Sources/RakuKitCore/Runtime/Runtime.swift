@@ -22,6 +22,11 @@ public typealias OutputHandler = (_ channel: OutputChannel, _ text: String) -> V
 public struct VMStatistics: Sendable, Equatable {
 	/// Number of safepoints passed so far.
 	public var safepoints = 0
+	/// Number of `multi` calls answered from the table of earlier choices.
+	public var multiCacheHits = 0
+	/// Number of `multi` calls that had to walk the candidates, among the
+	/// calls with few enough arguments to be remembered.
+	public var multiCacheMisses = 0
 
 	/// Creates zeroed counters.
 	public init() {}
@@ -46,8 +51,16 @@ public struct Runtime: ~Copyable {
 	public var natives: NativeTable
 	/// Objects the runtime needs at hand.
 	public internal(set) var core: CoreObjects
-	/// The failure described by the last ``fail(_:_:)``, until it is taken.
+	/// The failure on its way to a handler or to the host: described by the
+	/// last ``fail(_:_:)`` or ``raise(_:_:)``, until a handler of the
+	/// program takes it or native code does (``takeFault()``).
 	public internal(set) var pendingFault: InternalFault?
+	// The depth of the frame the pending failure was thrown in; -1 until
+	// the failure has reached an interpreter loop.
+	var pendingThrowDepth: Int
+	/// The native functions compiled code calls for steps that have no
+	/// instruction.
+	public internal(set) var intrinsics: CoreIntrinsics
 	/// Names the runtime looks up while running.
 	public internal(set) var names: CoreSymbols
 	/// Counters of the virtual machine.
@@ -88,6 +101,12 @@ public struct Runtime: ~Copyable {
 	public internal(set) var noZeroArgumentMeaning: NativeID
 	// The containers of package variables, each in a permanent root slot.
 	var globals: [Symbol: RootIndex]
+	// Types by name, for code that names a type instead of holding it: the
+	// classes of exceptions, a type name given as a string.
+	var typeNames: [Symbol: TypeID]
+	// What runs when the program ends, in queueing order; each callable in
+	// a permanent root slot.
+	var endPhasers: [RootIndex]
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.
@@ -104,6 +123,8 @@ public struct Runtime: ~Copyable {
 		task taskConfiguration: TaskConfiguration = TaskConfiguration()
 	) throws {
 		Opcode.verifyLayout()
+		RegexOpcode.verifyLayout()
+		CodeEntry.verifyLayout()
 		var heap = try Heap(configuration: configuration)
 		let types = TypeTable()
 		// The type table keeps type objects alive. Its storage has a fixed
@@ -122,6 +143,16 @@ public struct Runtime: ~Copyable {
 		precondition(bigIntKind == PayloadKind.bigInt, "the big integer kind has to be the third registered kind")
 		let rationalKind = heap.registerRawKind()
 		precondition(rationalKind == PayloadKind.rational, "the rational kind has to be the fourth registered kind")
+		let closureKind = heap.registerRawKind()
+		precondition(closureKind == PayloadKind.closure, "the closure kind has to be the fifth registered kind")
+		let dispatcherKind = heap.registerRawKind()
+		precondition(dispatcherKind == PayloadKind.dispatcher, "the dispatcher kind has to be the sixth registered kind")
+		let listKind = heap.registerRawKind()
+		precondition(listKind == PayloadKind.list, "the list kind has to be the seventh registered kind")
+		let bytesKind = heap.registerRawKind()
+		precondition(bytesKind == PayloadKind.bytes, "the bytes kind has to be the eighth registered kind")
+		let matchTargetKind = heap.registerRawKind()
+		precondition(matchTargetKind == PayloadKind.matchTarget, "the match target kind has to be the ninth registered kind")
 		var symbols = SymbolTable()
 		let names = CoreSymbols(interningIn: &symbols)
 
@@ -133,6 +164,10 @@ public struct Runtime: ~Copyable {
 		natives = NativeTable()
 		core = CoreObjects()
 		pendingFault = nil
+		pendingThrowDepth = -1
+		intrinsics = CoreIntrinsics()
+		typeNames = [:]
+		endPhasers = []
 		vmStatistics = VMStatistics()
 		outputHandler = nil
 		intWorkspace = LimbArena()
@@ -146,6 +181,10 @@ public struct Runtime: ~Copyable {
 		defineCoreTypes()
 		installCoreMethods()
 		installCoreOperators()
+		installCoreCallables()
+		installCoreLists()
+		installCoreExceptions()
+		installCoreRegexes()
 	}
 
 	deinit {
@@ -279,6 +318,8 @@ public struct Runtime: ~Copyable {
 		// with the null reference it sees if this allocation collects.
 		let object = heap.allocate(type: id, flags: .typeObject)
 		types.setTypeObject(object, of: id)
+		let symbol = symbols.intern(name)
+		typeNames[symbol] = id
 		return id
 	}
 
@@ -302,12 +343,60 @@ public struct Runtime: ~Copyable {
 		defineCoreType("Code", parents: [.any], as: .code)
 		defineCoreType("Rat", parents: [.cool], as: .rat)
 		defineCoreType("FatRat", parents: [.cool], as: .fatRat)
+		defineCoreType("Block", parents: [.code], as: .block)
+		defineCoreType("Routine", parents: [.block], as: .routine)
+		defineCoreType("Sub", parents: [.routine], as: .sub)
+		defineCoreType("List", parents: [.cool], as: .list)
+		defineCoreType("Array", parents: [.list], as: .array)
+		defineCoreType("Slip", parents: [.list], as: .slip)
+		defineCoreType("RakuKit::Storage", parents: [.mu], as: .storage)
+		defineCoreType("Exception", parents: [.any], as: .exception)
+		defineCoreType("X::AdHoc", parents: [.exception], as: .adHoc)
+		defineCoreType("Method", parents: [.routine], as: .method)
+		defineCoreType("Regex", parents: [.method], as: .regex)
+		defineCoreType("Match", parents: [.cool], as: .match)
 
 		core.nilObject = types.typeObject(of: .nilType)
 		core.anyObject = types.typeObject(of: .any)
 		let descriptor = makeDescriptor(constraint: .mu, defaultValue: .object(core.anyObject), name: "")
 		_ = heap.addPermanentRoot(.object(descriptor))
 		core.defaultDescriptor = descriptor
+
+		// The slot exists from the start, so that describing a failure
+		// never has to allocate one.
+		core.pendingException = heap.addPermanentRoot(.absent)
+
+		// Not `unconstrained`, although it accepts everything: that keeps
+		// the inline path of an assignment away from a container that has
+		// to be put into its array first.
+		let vivify = makeDescriptor(constraint: .mu, defaultValue: .object(core.anyObject), name: "")
+		heap.setAux(of: vivify, to: DescriptorFlags([.rw, .vivifying]).rawValue)
+		_ = heap.addPermanentRoot(.object(vivify))
+		core.vivifyDescriptor = vivify
+
+		// Accepts everything and cannot be assigned to.
+		let item = makeDescriptor(constraint: .mu, defaultValue: .object(core.anyObject), name: "", isRW: false)
+		_ = heap.addPermanentRoot(.object(item))
+		core.itemDescriptor = item
+
+		let empty = makeEmptyList(type: .slip)
+		_ = heap.addPermanentRoot(empty)
+		core.emptySlip = empty.ref
+	}
+
+	// The `item` instruction for a positional value: a read-only container
+	// around it. `source` is where the value came from; when that is
+	// already such a container, it is the answer. The value is reachable
+	// from the register the instruction read, so the allocation is safe.
+	@inline(never)
+	mutating func makeItem(_ source: Value, holding value: Value) -> Value {
+		if source.isContainer && heap.field(source.ref, ScalarLayout.descriptor).ref == core.itemDescriptor {
+			return source
+		}
+		let container = heap.allocate(type: .scalar, fieldCount: ScalarLayout.fieldCount)
+		heap.setField(container, ScalarLayout.value, value)
+		heap.setField(container, ScalarLayout.descriptor, .object(core.itemDescriptor))
+		return .container(container)
 	}
 
 	/// The type object of a value's type: what `.WHAT` returns. A container
@@ -340,7 +429,7 @@ public struct Runtime: ~Copyable {
 		let subject = heap.decont(value)
 		guard findMethod(names.gist, on: subject).isPresent, let answer = try? callMethod(names.gist, on: subject) else {
 			// A failed `gist` must not replace the failure being reported.
-			pendingFault = nil
+			clearPendingFailure()
 			return name
 		}
 		let text = heap.decont(answer)
@@ -351,32 +440,12 @@ public struct Runtime: ~Copyable {
 	@inlinable @inline(__always)
 	public var nilValue: Value { .object(core.nilObject) }
 
-	// MARK: Failure
+	/// `Empty` as a value: the `Slip` without elements, which is what a
+	/// conditional gives when none of its branches ran.
+	@inlinable @inline(__always)
+	public var emptyValue: Value { .object(core.emptySlip) }
 
-	/// Describes a failure and returns the error to throw.
-	///
-	/// Native code reports a failure in one line:
-	///
-	/// ```swift
-	/// throw runtime.fail(.integerOverflow, "Int overflow in addition")
-	/// ```
-	///
-	/// - Parameters:
-	///   - code: The kind of the failure.
-	///   - message: A description for the person reading the error.
-	/// - Returns: The error to throw.
-	public mutating func fail(_ code: InternalFault.Code, _ message: String) -> Raise {
-		pendingFault = InternalFault(code: code, message: message)
-		return Raise()
-	}
-
-	/// Returns the failure described by the last ``fail(_:_:)`` and forgets
-	/// it. Whoever catches a ``Raise`` calls this to learn what happened.
-	public mutating func takeFault() -> InternalFault? {
-		let fault = pendingFault
-		pendingFault = nil
-		return fault
-	}
+	// Failures and exceptions are in `Exceptions.swift`.
 
 	// MARK: Methods
 
@@ -443,7 +512,7 @@ public struct Runtime: ~Copyable {
 		let receiver = heap.decont(invocant)
 		let entry = findMethod(name, on: receiver)
 		guard entry.isPresent else {
-			throw fail(.methodNotFound, "No such method '\(symbols.name(of: name))' for invocant of type '\(typeName(of: receiver))'")
+			throw methodNotFound(name, receiver)
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
@@ -503,27 +572,52 @@ public struct Runtime: ~Copyable {
 		return .container(scalar)
 	}
 
-	/// Assigns a value to a container.
+	/// Assigns a value to a target: a container, an array, or a list of
+	/// targets.
 	///
-	/// `Nil` restores the default value of the declaration. Any other value
-	/// is checked against the type constraint, unless the constraint is `Mu`,
-	/// and stored without its own container.
+	/// For a container, `Nil` restores the default value of the
+	/// declaration. Any other value is checked against the type constraint,
+	/// unless the constraint is `Mu`, and stored without its own container.
+	///
+	/// An array is given new elements: those of the value when the value is
+	/// positional and not in a container, the value itself otherwise. A
+	/// list hands the elements of the value out to its own elements in
+	/// order, each of which has to be a target itself; the right side is
+	/// read completely before anything is stored.
 	///
 	/// - Parameters:
-	///   - value: The value to assign; a container is replaced by its content.
-	///   - target: A container reference.
-	/// - Throws: ``Raise`` when the target is not a writable container or
-	///   the value fails the type check.
+	///   - value: The value to assign.
+	///   - target: A container reference, an array, or a list.
+	/// - Throws: ``Raise`` when the target cannot be assigned to or a value
+	///   fails a type check.
 	public mutating func assign(_ value: Value, to target: Value) throws(Raise) {
 		guard target.isContainer else {
+			if heap.isList(target) {
+				if heap.isArray(target) {
+					try arrayStore(target.ref, from: value)
+				} else {
+					try listAssign(target.ref, from: value)
+				}
+				return
+			}
 			let shown = describeForMessage(target)
 			throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")
 		}
 		let container = target.ref
-		let descriptor = heap.field(container, ScalarLayout.descriptor).ref
-		let flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
+		var descriptor = heap.field(container, ScalarLayout.descriptor).ref
+		var flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
+		// A container that stands for an array element that does not exist
+		// yet is checked against the element descriptor of its array, the
+		// one it will have as the element. It is put into the array only
+		// once the value has been accepted: a failed assignment leaves the
+		// array as it was.
+		let isVivifying = flags.contains(.vivifying)
+		if isVivifying {
+			descriptor = elementDescriptor(heap.field(container, VivifierLayout.array).ref)
+			flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
+		}
 		guard flags.contains(.rw) else {
-			throw fail(.readOnlyAssignment, "Cannot assign to a readonly variable or a value")
+			throw raise(.adHoc, "Cannot assign to a readonly variable or a value")
 		}
 		var stored = heap.decont(value)
 		if stored == nilValue {
@@ -537,6 +631,9 @@ public struct Runtime: ~Copyable {
 					"Type check failed in assignment to \(name); expected \(types.name(of: constraint)) but got \(typeName(of: stored))"
 				)
 			}
+		}
+		if isVivifying {
+			attachVivifier(container, keeping: stored)
 		}
 		heap.setField(container, ScalarLayout.value, stored)
 	}

@@ -46,6 +46,47 @@ public enum GuardWorkloads {
 		return try builder.finish(&runtime)
 	}
 
+	/// Builds the recursive Fibonacci function as compiled Raku code has
+	/// it: a closure of type `Sub` that finds itself among its captured
+	/// values, the way a routine finds the name it was declared under.
+	///
+	/// The result is the same as that of ``fibonacci(_:)``; what differs is
+	/// that every call goes through a closure and every recursion reads a
+	/// capture.
+	///
+	/// - Parameter runtime: The runtime the code will run in.
+	/// - Returns: The closure, not rooted.
+	public static func closureFibonacci(_ runtime: inout Runtime) throws(CodeBuilderError) -> Value {
+		var builder = CodeBuilder(name: "fib", parameterCount: 1)
+		builder.closureType = .sub
+		// The closure is made from Swift below, so the register named here
+		// is never read.
+		let itself = builder.capture(register: Register(0))
+		let n = builder.parameter(0)
+		let scratch = builder.newRegister()
+		let first = builder.newRegisters(2)
+		let second = builder.newRegisters(2)
+		let recurse = builder.newLabel()
+
+		builder.emitLoadInt(scratch, 2)
+		builder.emitJump(.jumpIfNotLt, n, scratch, to: recurse)
+		builder.emit(.ret, n)
+
+		builder.bind(recurse)
+		builder.emitLoadCapture(first, itself)
+		builder.emit(.addImm, first.advanced(by: 1), n, immediate: -1)
+		builder.emitCall(first, argumentCount: 1)
+		builder.emitLoadCapture(second, itself)
+		builder.emit(.addImm, second.advanced(by: 1), n, immediate: -2)
+		builder.emitCall(second, argumentCount: 1)
+		builder.emit(.add, scratch, first, second)
+		builder.emit(.ret, scratch)
+		let code = try builder.finish(&runtime)
+		let closure = runtime.makeClosure(of: code, capturing: [.absent])
+		runtime.heap.setField(closure.ref, ClosureLayout.firstCapture + itself, closure)
+		return closure
+	}
+
 	/// Builds the counting loop: no parameters, runs
 	/// `s = s + (i * 3) % 7; i = i + 1` for `i` from 0 up to `iterations`
 	/// and returns `s`.

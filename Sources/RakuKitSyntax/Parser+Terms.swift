@@ -15,15 +15,18 @@ extension Parser {
 	/// Words that introduce constructs the parser does not handle yet. Meeting
 	/// one is reported as such instead of reading the word as a routine call.
 	static let unsupportedKeywords: Set<String> = [
-		"sub", "multi", "proto", "only", "method", "submethod", "macro", "regex", "token", "rule",
+		"proto", "only", "method", "submethod", "macro", "regex", "token", "rule",
 		"class", "role", "grammar", "module", "package", "unit", "enum", "subset", "constant", "also",
 		"use", "no", "need", "import", "require",
 		"while", "until", "for", "loop", "repeat", "given", "when", "default", "with", "without", "orwith",
-		"whenever", "react", "supply", "gather", "start", "try", "do", "quietly", "eager", "lazy", "hyper",
+		"whenever", "react", "supply", "gather", "start", "do", "quietly", "eager", "lazy", "hyper",
 		"race", "sink", "once", "state", "has", "anon", "augment", "supersede",
-		"BEGIN", "CHECK", "INIT", "END", "ENTER", "LEAVE", "KEEP", "UNDO", "FIRST", "NEXT", "LAST", "PRE",
+		"BEGIN", "CHECK", "INIT", "ENTER", "LEAVE", "KEEP", "UNDO", "FIRST", "NEXT", "LAST", "PRE",
 		"POST", "CATCH", "CONTROL", "QUIT", "CLOSE", "DOC",
 	]
+
+	/// Kinds of routines that `multi` can stand in front of and that are not handled yet.
+	static let unsupportedRoutineKeywords: Set<String> = ["method", "submethod", "macro", "regex", "token", "rule"]
 
 	/// Words that open a quoting construct when a delimiter follows them.
 	static let quoteKeywords: Set<String> = [
@@ -89,15 +92,19 @@ extension Parser {
 			return TermResult(expression: Expr(kind: .term(match.entry.symbol), range: range))
 		}
 
+		// Where a term is expected, these characters open a term; after a
+		// term the same characters are a subscript, a comparison or a division.
 		switch next {
 		case "[":
-			throw notYetImplemented("Array composers and reduction operators", at: start)
+			return try parseArrayComposer()
 		case "{":
-			throw notYetImplemented("Blocks and hashes used as terms", at: start)
-		case "<", "«":
-			throw notYetImplemented("Quoted word lists", at: start)
+			return try parseBlockTerm()
+		case "<":
+			return try parseWordList()
 		case "/":
-			throw notYetImplemented("Regexes", at: start)
+			return try parseRegexLiteral()
+		case "«":
+			throw notYetImplemented("Quoted word lists that interpolate", at: start)
 		case ".":
 			throw notYetImplemented("Method calls on the topic", at: start)
 		case ":":
@@ -180,7 +187,7 @@ extension Parser {
 		if let twigil = variable.twigil {
 			throw notYetImplemented("Variables with the twigil \(twigil.rawValue)", at: start)
 		}
-		if variable.sigil != .scalar {
+		if variable.sigil == .hash || variable.sigil == .code {
 			throw notYetImplemented("Variables with the sigil \(variable.sigil.rawValue)", at: start)
 		}
 		// A colon can only be part of a name as a package separator.
@@ -230,6 +237,22 @@ extension Parser {
 			return TermResult(expression: Expr(kind: .call(call), range: SourceRange(start, lexer.position)))
 		}
 		if isKeywordEnd(at: end) {
+			switch word.text {
+			case "sub":
+				lexer.position = end
+				return try parseRoutineDeclaration(start: start, scope: nil, multiplicity: .single)
+			case "multi":
+				lexer.position = end
+				return try parseMultiDeclaration(start: start, scope: nil)
+			case "try":
+				lexer.position = end
+				return try parseStatementPrefix(.`try`, start: start)
+			case "END":
+				lexer.position = end
+				return try parseStatementPrefix(.end, start: start)
+			default:
+				break
+			}
 			if Parser.unsupportedKeywords.contains(word.text) {
 				throw notYetImplemented("The keyword '\(word.text)'", at: start)
 			}
@@ -409,8 +432,18 @@ extension Parser {
 			if CharacterClass.isOne(after, of: "^?+*&!") {
 				throw notYetImplemented("The method call form .\(after)", at: start)
 			}
-			if CharacterClass.isOne(after, of: "([{<") {
-				throw notYetImplemented("Subscripts and invocations written after a dot", at: start)
+			if after == "(" {
+				// `.( )` calls the value like `( )` without the dot.
+				lexer.advance()
+				let arguments = try parseParenthesizedArguments()
+				return .invocation(arguments, range: SourceRange(start, lexer.position))
+			}
+			if after == "[" {
+				lexer.advance()
+				return try parseSubscript(start: start)
+			}
+			if CharacterClass.isOne(after, of: "{<") {
+				throw notYetImplemented("Associative subscripts", at: start)
 			}
 			lexer.advance()
 			try lexer.skipWhitespace()
@@ -423,9 +456,10 @@ extension Parser {
 
 		switch next {
 		case "(":
-			throw notYetImplemented("Invoking the value of an expression", at: start)
+			let arguments = try parseParenthesizedArguments()
+			return .invocation(arguments, range: arguments.range)
 		case "[":
-			throw notYetImplemented("Positional subscripts", at: start)
+			return try parseSubscript(start: start)
 		case "{":
 			throw notYetImplemented("Associative subscripts", at: start)
 		case "«":
@@ -491,6 +525,115 @@ extension Parser {
 			range: SourceRange(dotStart, lexer.position))
 	}
 
+	/// Parses a positional subscript; the cursor is on the opening bracket.
+	/// - Parameter start: Where the subscript starts: at the bracket, or at the dot in front of it.
+	mutating func parseSubscript(start: Int) throws -> PostfixOperation {
+		let line = lexer.source.line(at: lexer.position)
+		lexer.advance()
+		try lexer.skipWhitespace()
+		var index: Expr? = nil
+		if lexer.peek() != "]" {
+			index = try parseExpression()
+			try lexer.skipWhitespace()
+			if lexer.peek() == ";" {
+				throw notYetImplemented("Subscripts with several dimensions", at: lexer.position)
+			}
+		}
+		guard lexer.peek() == "]" else {
+			throw makeError(.failGoal(dba: "subscript", goal: "']'", lineReal: line), at: lexer.position)
+		}
+		if let index, case .prefix(let reference, let operand) = index.kind, reference.canonicalSymbol == "-",
+			case .integer(let literal) = operand.kind
+		{
+			// A negative literal never names an element; counting from the end is written differently.
+			throw makeError(
+				.obsolete(
+					old: "a negative -\(literal.digits) subscript to index from the end",
+					replacement: "a function such as *-\(literal.digits)",
+					when: "in Raku"),
+				at: lexer.position)
+		}
+		lexer.advance()
+		return .subscripted(index: index, range: SourceRange(start, lexer.position))
+	}
+
+	// MARK: Brackets and braces as terms
+
+	/// Parses square brackets where a term is expected: an array composer;
+	/// the cursor is on the opening bracket.
+	mutating func parseArrayComposer() throws -> TermResult {
+		let start = lexer.position
+		if isReductionOperator(at: start) {
+			throw notYetImplemented("Reduction operators", at: start)
+		}
+		let line = lexer.source.line(at: start)
+		lexer.advance()
+		let statements = try parseStatementList()
+		guard lexer.peek() == "]" else {
+			throw makeError(.failGoal(dba: "array composer", goal: "']'", lineReal: line), at: lexer.position)
+		}
+		lexer.advance()
+		let range = SourceRange(start, lexer.position)
+		return TermResult(expression: Expr(kind: .arrayComposer(statements), range: range))
+	}
+
+	/// True when the bracket at `index` opens a reduction operator: an infix
+	/// operator, alone or after a backslash, and the closing bracket.
+	func isReductionOperator(at index: Int) -> Bool {
+		var position = index + 1
+		if lexer.scalar(at: position) == "\\" {
+			position += 1
+		}
+		guard let match = infixOperator(at: position) else {
+			return false
+		}
+		return lexer.scalar(at: position + match.length) == "]"
+	}
+
+	/// Parses braces where a term is expected; the cursor is on the opening brace.
+	mutating func parseBlockTerm() throws -> TermResult {
+		let block = try parseBlock()
+		let value = try blockValue(block)
+		return TermResult(expression: value)
+	}
+
+	/// Builds the node for braces used as a value.
+	///
+	/// Braces are read as a block first; what they hold then decides whether
+	/// they are a block or compose a hash.
+	func blockValue(_ block: Block) throws -> Expr {
+		if Parser.composesHash(block) {
+			throw notYetImplemented("Hash composers", at: block.range.lowerBound)
+		}
+		return Expr(kind: .block(block), range: block.range)
+	}
+
+	/// True when braces used as a term compose a hash instead of being a
+	/// block: they are empty, or hold one expression that is a pair or a hash
+	/// variable, or a list that starts with one.
+	static func composesHash(_ block: Block) -> Bool {
+		guard let first = block.statements.first else {
+			return true
+		}
+		guard block.statements.count == 1, case .expression(let expression) = first.kind else {
+			return false
+		}
+		var head = expression
+		if case .listInfix(let reference, let members) = expression.kind, reference.canonicalSymbol == ",",
+			let member = members.first
+		{
+			head = member
+		}
+		switch head.kind {
+		case .infix(let reference, _, _):
+			return reference.canonicalSymbol == "=>"
+		case .variable(let variable):
+			return variable.sigil == .hash
+		default:
+			return false
+		}
+	}
+
 	// MARK: Declarations
 
 	/// Parses a variable declaration; the cursor is just past the declarator.
@@ -502,7 +645,17 @@ extension Parser {
 			throw notYetImplemented("Declaring several variables at once", at: lexer.position)
 		}
 		if CharacterClass.isIdentifierStart(next) {
-			throw notYetImplemented("Declarations of typed variables and of routines", at: lexer.position)
+			if let word = lexer.peekIdentifier(), isKeywordEnd(at: word.end) {
+				if word.text == "sub" {
+					lexer.position = word.end
+					return try parseRoutineDeclaration(start: start, scope: scope, multiplicity: .single)
+				}
+				if word.text == "multi" {
+					lexer.position = word.end
+					return try parseMultiDeclaration(start: start, scope: scope)
+				}
+			}
+			throw notYetImplemented("Declarations of typed variables", at: lexer.position)
 		}
 		guard Sigil(scalar: next) != nil else {
 			throw makeError(.malformed(what: scope.rawValue), at: keywordEnd)
@@ -511,6 +664,11 @@ extension Parser {
 			throw notYetImplemented("Anonymous and special variables in declarations", at: lexer.position)
 		}
 		try requireSupported(variable)
+		if CharacterClass.isOne(lexer.peek(), of: "[{(<") {
+			// Brackets directly after the name give the variable a shape or a
+			// signature; they are no subscript.
+			throw notYetImplemented("Shapes and signatures in variable declarations", at: lexer.position)
+		}
 
 		var probe = lexer
 		try probe.skipWhitespace()

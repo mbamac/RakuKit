@@ -30,7 +30,52 @@ private let coreTypeCases: [CoreTypeCase] = [
 	CoreTypeCase(name: "Code", id: .code, raw: 11, parents: [.any], mro: [.code, .any, .mu]),
 	CoreTypeCase(name: "Rat", id: .rat, raw: 12, parents: [.cool], mro: [.rat, .cool, .any, .mu]),
 	CoreTypeCase(name: "FatRat", id: .fatRat, raw: 13, parents: [.cool], mro: [.fatRat, .cool, .any, .mu]),
+	CoreTypeCase(name: "Block", id: .block, raw: 14, parents: [.code], mro: [.block, .code, .any, .mu]),
+	CoreTypeCase(name: "Routine", id: .routine, raw: 15, parents: [.block], mro: [.routine, .block, .code, .any, .mu]),
+	CoreTypeCase(name: "Sub", id: .sub, raw: 16, parents: [.routine], mro: [.sub, .routine, .block, .code, .any, .mu]),
+	CoreTypeCase(name: "List", id: .list, raw: 17, parents: [.cool], mro: [.list, .cool, .any, .mu]),
+	CoreTypeCase(name: "Array", id: .array, raw: 18, parents: [.list], mro: [.array, .list, .cool, .any, .mu]),
+	CoreTypeCase(name: "Slip", id: .slip, raw: 19, parents: [.list], mro: [.slip, .list, .cool, .any, .mu]),
+	CoreTypeCase(name: "RakuKit::Storage", id: .storage, raw: 20, parents: [.mu], mro: [.storage, .mu]),
+	CoreTypeCase(name: "Exception", id: .exception, raw: 21, parents: [.any], mro: [.exception, .any, .mu]),
+	CoreTypeCase(name: "X::AdHoc", id: .adHoc, raw: 22, parents: [.exception], mro: [.adHoc, .exception, .any, .mu]),
+	CoreTypeCase(name: "Method", id: .method, raw: 23, parents: [.routine], mro: [.method, .routine, .block, .code, .any, .mu]),
+	CoreTypeCase(name: "Regex", id: .regex, raw: 24, parents: [.method], mro: [.regex, .method, .routine, .block, .code, .any, .mu]),
+	CoreTypeCase(name: "Match", id: .match, raw: 25, parents: [.cool], mro: [.match, .cool, .any, .mu]),
 ]
+
+/// The exception classes the core defines after the fixed types, each with
+/// the class it inherits from.
+struct ExceptionClassCase: Sendable {
+	let name: String
+	let parent: String
+}
+
+let coreExceptionClassCases: [ExceptionClassCase] = [
+	ExceptionClassCase(name: "X::Numeric::Overflow", parent: "Exception"),
+	ExceptionClassCase(name: "X::Numeric::Underflow", parent: "Exception"),
+	ExceptionClassCase(name: "X::Numeric::DivideByZero", parent: "Exception"),
+	ExceptionClassCase(name: "X::Numeric::CannotConvert", parent: "Exception"),
+	ExceptionClassCase(name: "X::Numeric::Uninitialized", parent: "Exception"),
+	ExceptionClassCase(name: "X::Str::Numeric", parent: "Exception"),
+	ExceptionClassCase(name: "X::TypeCheck", parent: "Exception"),
+	ExceptionClassCase(name: "X::TypeCheck::Assignment", parent: "X::TypeCheck"),
+	ExceptionClassCase(name: "X::TypeCheck::Binding", parent: "X::TypeCheck"),
+	ExceptionClassCase(name: "X::TypeCheck::Binding::Parameter", parent: "X::TypeCheck::Binding"),
+	ExceptionClassCase(name: "X::Assignment::RO", parent: "Exception"),
+	ExceptionClassCase(name: "X::Method::NotFound", parent: "Exception"),
+	ExceptionClassCase(name: "X::NYI", parent: "Exception"),
+	ExceptionClassCase(name: "X::NoZeroArgMeaning", parent: "Exception"),
+	ExceptionClassCase(name: "X::Multi::NoMatch", parent: "Exception"),
+	ExceptionClassCase(name: "X::Multi::Ambiguous", parent: "Exception"),
+	ExceptionClassCase(name: "X::OutOfRange", parent: "Exception"),
+	ExceptionClassCase(name: "X::Parameter::InvalidConcreteness", parent: "Exception"),
+	ExceptionClassCase(name: "RakuKit::InternalError", parent: "Exception"),
+]
+
+/// The number of types a new runtime starts with: the fixed ones and the
+/// exception classes the core defines after them.
+let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count
 
 struct SubtypeCase: Sendable {
 	let type: TypeID
@@ -45,6 +90,7 @@ private func makeRuntime(_ mode: HeapMode) throws -> Runtime {
 	var task = TaskConfiguration()
 	task.registerCapacity = 1 << 14
 	task.frameCapacity = 1 << 10
+	task.backtrackCapacity = 1 << 10
 	return try Runtime(configuration: mode.configuration, task: task)
 }
 
@@ -64,7 +110,7 @@ struct CoreTypesTests {
 	func coreTypesExistUnderTheirFixedNumbers(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
 		let count = runtime.types.count
-		#expect(count == 13)
+		#expect(count == startingTypeCount)
 		for testCase in coreTypeCases {
 			let name = runtime.types.name(of: testCase.id)
 			let valid = runtime.types.isValid(testCase.id)
@@ -195,12 +241,12 @@ struct CoreTypesTests {
 		let defined = runtime.heap.isDefined(.object(ref))
 		let count = runtime.types.count
 		let subtype = runtime.types.isSubtype(id, of: .any)
-		#expect(id.raw == 14)
+		#expect(id.raw == UInt32(startingTypeCount + 1))
 		#expect(name == "Point")
 		#expect(mro == [id, .cool, .any, .mu])
 		#expect(!ref.isNull)
 		#expect(!defined)
-		#expect(count == 14)
+		#expect(count == startingTypeCount + 1)
 		#expect(subtype)
 	}
 
@@ -261,7 +307,7 @@ struct CoreTypesTests {
 		}
 		let count = runtime.types.count
 		#expect(allAlive)
-		#expect(count == 113)
+		#expect(count == startingTypeCount + 100)
 	}
 
 	// MARK: Methods
@@ -713,7 +759,9 @@ struct CoreTypesTests {
 		#expect(raisedOnValue)
 		#expect(valueFault?.code == .readOnlyAssignment)
 		#expect(raisedOnReadOnly)
-		#expect(readOnlyFault?.code == .readOnlyAssignment)
+		#expect(readOnlyFault?.code == .exception)
+		#expect(readOnlyFault?.typeName == "X::AdHoc")
+		#expect(readOnlyFault?.message == "Cannot assign to a readonly variable or a value")
 		#expect(unchanged == .int(3))
 	}
 
@@ -770,9 +818,9 @@ struct CoreTypesTests {
 		let secondName = second.symbols.intern("onlyInFirst")
 		let secondMethod = second.findMethod(secondName, on: .int(1))
 		let firstMethod = first.findMethod(name, on: .int(1))
-		#expect(localType.raw == 14)
-		#expect(firstCount == 14)
-		#expect(secondCount == 13)
+		#expect(localType.raw == UInt32(startingTypeCount + 1))
+		#expect(firstCount == startingTypeCount + 1)
+		#expect(secondCount == startingTypeCount)
 		#expect(secondSymbol == nil)
 		#expect(!secondMethod.isPresent)
 		#expect(firstMethod.isPresent)

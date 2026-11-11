@@ -19,9 +19,12 @@ public struct CompiledUnit {
 public enum Compiler {
 	/// Compiles one unit.
 	///
-	/// A unit sees the types and routines the runtime has when the
-	/// compilation starts. Its `my` variables are its own; its `our`
-	/// variables are the package variables of the runtime, which outlive it.
+	/// A unit sees the types and built-in routines the runtime has while
+	/// the unit is being read, including what the unit itself has defined
+	/// in it by then. Its `my` variables and its routines are its own; its
+	/// `our` variables are the package variables of the runtime, which
+	/// outlive it. The `END` blocks of a unit that compiled are queued in
+	/// the runtime; a unit that failed to compile queues nothing.
 	///
 	/// - Parameters:
 	///   - text: The source code.
@@ -33,20 +36,27 @@ public enum Compiler {
 	///   a program beyond the limits of the instruction format.
 	public static func compile(_ text: String, name: String = "-e", in runtime: inout Runtime) throws -> CompiledUnit {
 		let source = Source(text, name: name)
-		let environment = CompilerEnvironment(source: source, runtime: runtime)
-		var parser = Parser(source: source, environment: environment)
-		let program = try parser.parseProgram()
-		let worries = parser.worries + environment.worries
+		// For the whole compilation the runtime is reached through one
+		// pointer. While the program is read, the environment asks it what
+		// a name means; while code is generated, the generator has it to
+		// itself. The two never overlap, and nothing else can touch the
+		// runtime in between: the caller has handed it over exclusively.
+		return try withUnsafeMutablePointer(to: &runtime) { (live: UnsafeMutablePointer<Runtime>) throws -> CompiledUnit in
+			let environment = CompilerEnvironment(source: source, liveRuntime: live)
+			var parser = Parser(source: source, environment: environment)
+			let program = try parser.parseProgram()
+			let worries = parser.worries + environment.worries
 
-		var generator = CodeGenerator(source: source, environment: environment)
-		do {
-			let code = try generator.generateUnit(program, &runtime)
-			return CompiledUnit(code: code, worries: worries)
-		} catch let error as SyntaxError {
-			throw ParseFailure(panic: error, sorrows: [], worries: worries)
-		} catch let error as CodeBuilderError {
-			let problem = SyntaxError(.adHoc(payload: describe(error)), at: 0, in: source)
-			throw ParseFailure(panic: problem, sorrows: [], worries: worries)
+			var generator = CodeGenerator(source: source, environment: environment)
+			do {
+				let code = try generator.generateUnit(program, &live.pointee)
+				return CompiledUnit(code: code, worries: worries)
+			} catch let error as SyntaxError {
+				throw ParseFailure(panic: error, sorrows: [], worries: worries)
+			} catch let error as CodeBuilderError {
+				let problem = SyntaxError(.adHoc(payload: Compiler.describe(error)), at: 0, in: source)
+				throw ParseFailure(panic: problem, sorrows: [], worries: worries)
+			}
 		}
 	}
 

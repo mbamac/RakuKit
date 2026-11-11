@@ -1,0 +1,519 @@
+// Positional objects: `List`, `Array`, `Slip`.
+//
+// All three are one representation (`PayloadKind.list`, `ListLayout`): a
+// small object with an element count and a reference to a storage cell whose
+// fields are the element slots. They differ in what a slot holds and what
+// may be done to it:
+//
+// - a `List` is immutable. A slot holds whatever the list was built from: a
+//   value, or the container of a variable (`($a, $b)`), which is what makes
+//   `($a, $b) = 1, 2` an assignment to the variables;
+// - an `Array` (`ListFlags.array`) holds one `Scalar` per element, made with
+//   the element descriptor of the array. A slot that was never assigned is
+//   absent, and reading it gives a container that creates the element when
+//   it is assigned to (`VivifierLayout`);
+// - a `Slip` (`ListFlags.slip`) is a `List` that gives its elements to the
+//   list it is put into. `Empty` is the slip without elements.
+//
+// "Itemization" is a property of the container, not of the type: a list held
+// in a `Scalar` is one item wherever a bare list would be taken apart.
+
+/// The native functions of positional objects, and the pattern for the
+/// methods of the built-in library.
+///
+/// **A method of a positional type** is a native function like any other
+/// method (see ``CoreMethods``). It gets at the elements through four
+/// functions and never reads the fields itself:
+///
+/// ```swift
+/// // `List.elems`: the number of elements; 1 for the type object.
+/// static func listElems(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+/// 	let invocant = arguments[0]
+/// 	guard runtime.heap.isList(invocant) else {
+/// 		return .int(1)
+/// 	}
+/// 	return .int(Int64(runtime.heap.listCount(invocant.ref)))
+/// }
+///
+/// // The texts of the elements, joined by a space.
+/// static func listStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+/// 	let invocant = arguments[0]
+/// 	var parts: [String] = []
+/// 	var index = 0
+/// 	// The count is read again on every turn: `.Str` of an element is a
+/// 	// method call, and it may change the array.
+/// 	while runtime.heap.isList(invocant) && index < runtime.heap.listCount(invocant.ref) {
+/// 		let element = runtime.listValue(invocant.ref, index)
+/// 		parts.append(try runtime.stringify(element))
+/// 		index += 1
+/// 	}
+/// 	return runtime.heap.makeStr(parts.joined(separator: " "))
+/// }
+/// ```
+///
+/// - `heap.isList(_:)` tells a positional object from everything else,
+///   the type objects `List` and `Array` included; `heap.isArray(_:)` and
+///   `heap.isSlip(_:)` tell the kinds apart;
+/// - `heap.listCount(_:)` is the number of elements;
+/// - `runtime.listValue(_:_:)` is the value of an element, without its
+///   container; an element of an array that was never assigned reads as
+///   the default of the array's elements;
+/// - `heap.listSlot(_:_:)` is the slot as stored (a container for an array
+///   element), for a method that hands the element itself on.
+///
+/// The invocant and the elements it holds are rooted for the whole call. A
+/// value read out of a slot stays alive as long as it stays in the list.
+///
+/// **A method that returns a new list** builds it under a scoped root:
+///
+/// ```swift
+/// let scope = runtime.heap.openScope()
+/// defer { runtime.heap.closeScope(scope) }
+/// let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
+/// runtime.listPush(result, element)      // as it is: a container stays one
+/// ```
+///
+/// and one that fills an `Array` uses `runtime.makeArray()` with
+/// `runtime.arrayPush(_:_:)`, which puts each value into a container of its
+/// own. `flat` is the first with a recursion: an element that is a
+/// positional object *and not in a container* is taken apart, everything
+/// else is pushed.
+///
+/// Registered by the core, and not to be registered again: the routines
+/// `infix:<,>` and `postcircumfix:<[ ]>`.
+enum CoreLists {
+	// `infix:<,>`: a `List` of the arguments as they are. A `Slip` among
+	// them, outside of a container, contributes its elements.
+	static func makeList(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let list = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: arguments.count))
+		var index = 0
+		while index < arguments.count {
+			let argument = arguments[index]
+			if runtime.heap.isSlip(argument) {
+				var inner = 0
+				while inner < runtime.heap.listCount(argument.ref) {
+					let slot = runtime.heap.listSlot(argument.ref, Int64(inner))
+					runtime.listPush(list, slot.isAbsent ? runtime.nilValue : slot)
+					inner += 1
+				}
+			} else {
+				runtime.listPush(list, argument)
+			}
+			index += 1
+		}
+		return list
+	}
+
+	// `[…]`: a new `Array` holding what the expression between the
+	// brackets gives. One argument follows the rule of assignment to an
+	// array: a positional value outside of a container gives its elements,
+	// anything else is the one element.
+	static func arrayLiteral(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let array = runtime.heap.keep(runtime.makeArray())
+		if arguments.count == 1 {
+			try runtime.arrayStore(array.ref, from: arguments[0])
+		} else if arguments.count > 1 {
+			let made = try makeList(&runtime, arguments)
+			let list = runtime.heap.keep(made)
+			try runtime.arrayStore(array.ref, from: list)
+		}
+		return array
+	}
+
+	/// `r[b][r[c]]` in full: what the `atPos` instruction does when its
+	/// inline path does not apply, and what the routine
+	/// `postcircumfix:<[ ]>` does.
+	///
+	/// The result is the element as it is stored: for an array, the
+	/// container of the element. An element of an array that does not exist
+	/// gives a container that creates it on assignment; one of a list gives
+	/// `Nil`. A value that is not positional is a list of itself.
+	@inline(never)
+	static func atPos(_ runtime: inout Runtime, _ target: Value, _ index: Value) throws(Raise) -> Value {
+		let position = try runtime.elementIndex(index)
+		let object = runtime.heap.decont(target)
+		if runtime.heap.isList(object) {
+			let slot = runtime.heap.listSlot(object.ref, Int64(position))
+			if !slot.isAbsent {
+				return slot
+			}
+			if runtime.heap.isArray(object) {
+				return runtime.makeVivifier(object.ref, position)
+			}
+			return runtime.nilValue
+		}
+		guard position == 0 else {
+			throw runtime.raise(.outOfRange, "Index out of range. Is: \(position), should be in 0..0")
+		}
+		return object
+	}
+
+	static func postcircumfixIndex(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, "postcircumfix:<[ ]>", &runtime)
+		return try atPos(&runtime, arguments[0], arguments[1])
+	}
+}
+
+extension Heap {
+	/// Tells whether a value is a positional object: a `List`, an `Array`,
+	/// a `Slip` or an object of a type derived from them. A container
+	/// reference is not (read its content first), and neither is a type
+	/// object.
+	@inlinable @inline(__always)
+	public func isList(_ value: Value) -> Bool {
+		value.isObject && header(of: value.ref).payloadKind.raw == PayloadKind.list.raw
+	}
+
+	/// Tells whether a value is an array: a positional object whose
+	/// elements are containers.
+	@inlinable
+	public func isArray(_ value: Value) -> Bool {
+		isList(value) && header(of: value.ref).aux & ListFlags.array.rawValue != 0
+	}
+
+	/// Tells whether a value is a `Slip` outside of a container.
+	@inlinable
+	public func isSlip(_ value: Value) -> Bool {
+		isList(value) && header(of: value.ref).aux & ListFlags.slip.rawValue != 0
+	}
+
+	/// Number of elements of a positional object.
+	@inlinable @inline(__always)
+	public func listCount(_ list: ObjRef) -> Int {
+		Int(field(list, ListLayout.count).intValue)
+	}
+
+	/// The slot of an element as it is stored: a value, or a container.
+	///
+	/// - Parameters:
+	///   - object: Any object.
+	///   - index: The position.
+	/// - Returns: The slot, or ``Value/absent`` when the object is not
+	///   positional, the index is outside it, or the element of an array
+	///   was never assigned.
+	@inlinable @inline(__always)
+	public func listSlot(_ object: ObjRef, _ index: Int64) -> Value {
+		if header(of: object).payloadKind.raw != PayloadKind.list.raw {
+			return .absent
+		}
+		// One unsigned comparison rejects a negative index too.
+		if UInt64(bitPattern: index) >= UInt64(bitPattern: field(object, ListLayout.count).intValue) {
+			return .absent
+		}
+		return field(field(object, ListLayout.storage).ref, Int(index))
+	}
+}
+
+extension Runtime {
+	// MARK: Building
+
+	/// Makes a positional object without elements.
+	///
+	/// - Parameters:
+	///   - type: `List`, `Array`, `Slip` or a type derived from one of
+	///     them; the type decides whether the object is an array or a slip.
+	///   - capacity: Number of elements to make room for.
+	/// - Returns: The object; not rooted.
+	public mutating func makeEmptyList(type: TypeID = .list, capacity: Int = 0) -> Value {
+		var flags: ListFlags = []
+		if types.isSubtype(type, of: .array) {
+			flags.insert(.array)
+		}
+		if types.isSubtype(type, of: .slip) {
+			flags.insert(.slip)
+		}
+		let list = heap.allocate(type: type, fieldCount: ListLayout.fieldCount, payloadKind: .list, aux: flags.rawValue)
+		heap.setField(list, ListLayout.count, .int(0))
+		if capacity > 0 {
+			let scope = heap.openScope()
+			heap.protect(.object(list))
+			let storage = heap.allocate(type: .storage, fieldCount: capacity)
+			heap.setField(list, ListLayout.storage, .object(storage))
+			heap.closeScope(scope)
+		}
+		return .object(list)
+	}
+
+	// Makes room for at least `needed` elements. The object is rooted by
+	// the caller; growing allocates.
+	mutating func reserveList(_ list: ObjRef, _ needed: Int) {
+		let storage = heap.field(list, ListLayout.storage)
+		let capacity = storage.isObject ? Int(heap.header(of: storage.ref).fieldCount) : 0
+		if needed <= capacity {
+			return
+		}
+		// The old storage stays alive through the list while the new one is
+		// made; objects do not move, so it can be read afterwards.
+		let grown = heap.allocate(type: .storage, fieldCount: max(needed, capacity * 2, 4))
+		if storage.isObject {
+			let count = heap.listCount(list)
+			var index = 0
+			while index < count {
+				heap.setField(grown, index, heap.field(storage.ref, index))
+				index += 1
+			}
+		}
+		heap.setField(list, ListLayout.storage, .object(grown))
+	}
+
+	/// Appends a slot to a positional object, as it is: a container stays
+	/// a container. This is how native code builds a list, and how the
+	/// runtime fills an array with containers it has made.
+	///
+	/// - Parameters:
+	///   - list: The object, in rooted memory.
+	///   - element: The value or container to store.
+	public mutating func listPush(_ list: Value, _ element: Value) {
+		let object = list.ref
+		let count = heap.listCount(object)
+		let storage = heap.field(object, ListLayout.storage)
+		if !storage.isObject || count == Int(heap.header(of: storage.ref).fieldCount) {
+			let scope = heap.openScope()
+			heap.protect(element)
+			reserveList(object, count + 1)
+			heap.closeScope(scope)
+		}
+		heap.setField(heap.field(object, ListLayout.storage).ref, count, element)
+		heap.setField(object, ListLayout.count, .int(Int64(count + 1)))
+	}
+
+	/// Makes a positional object from values held in Swift memory.
+	///
+	/// - Parameters:
+	///   - elements: The slots, stored as they are.
+	///   - type: The type of the object.
+	/// - Returns: The object; not rooted.
+	public mutating func makeList(_ elements: [Value], type: TypeID = .list) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		for element in elements {
+			heap.protect(element)
+		}
+		let list = heap.keep(makeEmptyList(type: type, capacity: elements.count))
+		for element in elements {
+			listPush(list, element)
+		}
+		return list
+	}
+
+	/// Makes an `Array` without elements.
+	///
+	/// - Parameter descriptor: The descriptor of the element containers:
+	///   their type constraint and default. Left out, elements are untyped.
+	/// - Returns: The array; not rooted.
+	@inline(never)
+	public mutating func makeArray(descriptor: ObjRef = .null) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		if !descriptor.isNull {
+			heap.protect(.object(descriptor))
+		}
+		let array = makeEmptyList(type: .array)
+		if !descriptor.isNull {
+			heap.setField(array.ref, ListLayout.descriptor, .object(descriptor))
+		}
+		return array
+	}
+
+	// The descriptor the element containers of an array are made with.
+	func elementDescriptor(_ array: ObjRef) -> ObjRef {
+		let own = heap.field(array, ListLayout.descriptor)
+		return own.isObject ? own.ref : core.defaultDescriptor
+	}
+
+	/// Appends a value to an array, in a container of its own.
+	///
+	/// - Parameters:
+	///   - array: The array, in rooted memory.
+	///   - value: The value; a container is replaced by its content.
+	/// - Throws: ``Raise`` when the value fails the type constraint of the
+	///   array's elements.
+	public mutating func arrayPush(_ array: Value, _ value: Value) throws(Raise) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(value)
+		let container = heap.keep(makeScalar(descriptor: elementDescriptor(array.ref)))
+		try assign(value, to: container)
+		listPush(array, container)
+	}
+
+	// MARK: Reading
+
+	/// The value of an element, without its container.
+	///
+	/// - Parameters:
+	///   - list: A positional object.
+	///   - index: A position below the count.
+	/// - Returns: The value. An element of an array that was never
+	///   assigned reads as the default of the array's elements.
+	public func listValue(_ list: ObjRef, _ index: Int) -> Value {
+		let slot = heap.listSlot(list, Int64(index))
+		if slot.isAbsent {
+			return heap.field(elementDescriptor(list), DescriptorLayout.defaultValue)
+		}
+		return heap.decont(slot)
+	}
+
+	// The position an index value stands for: an `Int` as it is, any other
+	// number cut off towards zero, anything else through its numeric value.
+	mutating func elementIndex(_ index: Value) throws(Raise) -> Int {
+		var number = heap.decont(index)
+		if !number.isInt {
+			number = try numify(number)
+		}
+		let position: Int64
+		if number.isInt {
+			position = number.intValue
+		} else if heap.isBigInt(number) {
+			throw cannotUnbox(number)
+		} else {
+			let value = number.isNum ? number.numValue : double(ofNumber: number)
+			guard let whole = Int64(exactly: value.rounded(.towardZero)) else {
+				throw cannotConvertToInt(value)
+			}
+			position = whole
+		}
+		if position < 0 {
+			throw raise(.outOfRange, "Index out of range. Is: \(position), should be in 0..^Inf")
+		}
+		return Int(position)
+	}
+
+	// MARK: Elements that do not exist yet
+
+	// The container that stands for element `index` of an array that has no
+	// such element. It reads as the default of the array's elements. The
+	// array is reachable from a root of the caller.
+	mutating func makeVivifier(_ array: ObjRef, _ index: Int) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(.object(array))
+		let container = heap.allocate(type: .scalar, fieldCount: VivifierLayout.fieldCount)
+		let initial = heap.field(elementDescriptor(array), DescriptorLayout.defaultValue)
+		heap.setField(container, ScalarLayout.value, initial)
+		heap.setField(container, ScalarLayout.descriptor, .object(core.vivifyDescriptor))
+		heap.setField(container, VivifierLayout.array, .object(array))
+		heap.setField(container, VivifierLayout.index, .int(Int64(index)))
+		return .container(container)
+	}
+
+	// Makes a container that stood for a missing element the element: it
+	// takes the element descriptor of its array and its place in the array.
+	// Called by the first assignment to it; `value`, what is about to be
+	// assigned, has to survive the growth of the array.
+	mutating func attachVivifier(_ container: ObjRef, keeping value: Value) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(.container(container))
+		heap.protect(value)
+		let array = heap.field(container, VivifierLayout.array).ref
+		let index = Int(heap.field(container, VivifierLayout.index).intValue)
+		// The container may be all that holds the array (an element of an
+		// array nobody named), and it lets go of it below.
+		heap.protect(.object(array))
+		heap.setField(container, ScalarLayout.descriptor, .object(elementDescriptor(array)))
+		heap.setField(container, VivifierLayout.array, .absent)
+		heap.setField(container, VivifierLayout.index, .absent)
+		reserveList(array, index + 1)
+		heap.setField(heap.field(array, ListLayout.storage).ref, index, .container(container))
+		if index >= heap.listCount(array) {
+			heap.setField(array, ListLayout.count, .int(Int64(index + 1)))
+		}
+	}
+
+	// MARK: Assignment
+
+	// The elements an assignment takes from its right side, as a list of
+	// plain values made before anything is stored: `($a, $b) = ($b, $a)`
+	// and `@a = @a[1], @a[0]` read everything first.
+	//
+	// A positional value outside of a container gives its elements; any
+	// other value is the one element. Elements keep their own structure: a
+	// list inside the list stays a list.
+	mutating func snapshotElements(of source: Value) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(source)
+		if !heap.isList(source) {
+			let single = heap.keep(makeEmptyList(type: .list, capacity: 1))
+			listPush(single, heap.decont(source))
+			return single
+		}
+		let count = heap.listCount(source.ref)
+		let values = heap.keep(makeEmptyList(type: .list, capacity: count))
+		var index = 0
+		while index < count {
+			// A missing element of an array is `Nil` here, which the
+			// assignment turns into the default of its target.
+			let slot = heap.listSlot(source.ref, Int64(index))
+			listPush(values, slot.isAbsent ? nilValue : heap.decont(slot))
+			index += 1
+		}
+		return values
+	}
+
+	// `@a = …`: the array gets new containers, one per element of the right
+	// side. The array is changed only once every element has been accepted.
+	mutating func arrayStore(_ array: ObjRef, from source: Value) throws(Raise) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(.object(array))
+		let values = heap.keep(snapshotElements(of: source))
+		let count = heap.listCount(values.ref)
+		let fresh = heap.keep(makeEmptyList(type: .list, capacity: count))
+		var index = 0
+		while index < count {
+			// The container is in `fresh`, and so rooted, before the
+			// assignment, which can allocate for its message.
+			listPush(fresh, makeScalar(descriptor: elementDescriptor(array)))
+			try assign(heap.listSlot(values.ref, Int64(index)), to: heap.listSlot(fresh.ref, Int64(index)))
+			index += 1
+		}
+		heap.setField(array, ListLayout.storage, heap.field(fresh.ref, ListLayout.storage))
+		heap.setField(array, ListLayout.count, .int(Int64(count)))
+	}
+
+	// `(…) = …`: the targets take the elements of the right side in order.
+	// A container takes one, or `Nil` when none is left; an array takes all
+	// that are left.
+	mutating func listAssign(_ targets: ObjRef, from source: Value) throws(Raise) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(.object(targets))
+		let values = heap.keep(snapshotElements(of: source))
+		let available = heap.listCount(values.ref)
+		var cursor = 0
+		var index = 0
+		while index < heap.listCount(targets) {
+			let target = heap.listSlot(targets, Int64(index))
+			if target.isContainer {
+				let value = cursor < available ? heap.listSlot(values.ref, Int64(cursor)) : nilValue
+				cursor += 1
+				try assign(value, to: target)
+			} else if heap.isArray(target) {
+				let rest = heap.keep(makeEmptyList(type: .list, capacity: max(available - cursor, 0)))
+				while cursor < available {
+					listPush(rest, heap.listSlot(values.ref, Int64(cursor)))
+					cursor += 1
+				}
+				try arrayStore(target.ref, from: rest)
+			} else {
+				let shown = describeForMessage(target)
+				throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")
+			}
+			index += 1
+		}
+	}
+
+	/// Installs the routines of positional objects. Called once, when the
+	/// runtime is created. See ``CoreLists`` for the pattern.
+	mutating func installCoreLists() {
+		registerRoutine("infix:<,>", CoreLists.makeList)
+		registerRoutine("postcircumfix:<[ ]>", CoreLists.postcircumfixIndex)
+		intrinsics.arrayLiteral = natives.register(name: "array-literal", CoreLists.arrayLiteral)
+	}
+}

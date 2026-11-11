@@ -1,0 +1,47 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/multi.programs
+ok	multi sub foo($a) { "one $a" }; multi sub foo($a, $b) { "two $a $b" }; say foo "x"; say foo "x", "y"	one x\ntwo x y\n
+ok	multi foo() { 'none' }; multi foo($a) { 'one' }; say foo; say foo 1	none\none\n
+ok	multi foo() { 'none' }; multi foo($a) { 'one' }; multi foo($a, $b) { 'two' }; say foo(); say foo(1); say foo(1, 2)	none\none\ntwo\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; say foo(1); say foo('a')	Int\nStr\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Any $a) { 'Any' }; say foo(1); say foo('a'); say foo(1.5)	Int\nAny\nAny\n
+ok	multi foo(Any $a) { 'Any' }; multi foo(Int $a) { 'Int' }; say foo(1); say foo('a'); say foo(1.5)	Int\nAny\nAny\n
+ok	multi foo(Cool $a) { 'Cool' }; multi foo(Int $a) { 'Int' }; say foo(1); say foo('a')	Int\nCool\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; multi foo(Cool $a) { 'Cool' }; say foo(1); say foo(1.5); say foo('x')	Int\nCool\nStr\n
+ok	multi foo(Cool $a) { 'Cool' }; multi foo(Str $a) { 'Str' }; multi foo(Int $a) { 'Int' }; say foo(1); say foo(1.5); say foo('x')	Int\nCool\nStr\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; say foo(Int); say foo(Str)	Int\nStr\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; say foo(True)	Int\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Bool $a) { 'Bool' }; say foo(True); say foo(1)	Bool\nInt\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; my $x = 5; say foo($x)	Int\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Num $a) { 'Num' }; say foo(1e0); say foo(1)	Num\nInt\n
+ok	multi foo($a) { 'Any' }; multi foo(Int $a) { 'Int' }; say foo(Int)	Int\n
+ok	multi foo(Int $a, Any $b) { 'IA' }; multi foo(Any $a, Int $b) { 'AI' }; say foo(1, 'x'); say foo('x', 1)	IA\nAI\n
+ok	multi foo(Int $a) { 'Int' }; { multi foo(Str $a) { 'Str' }; say foo(1); say foo('a') }	Int\nStr\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; multi foo(IntStr $a) { 'IntStr' }; say foo(<5 6>[0])	IntStr\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Any $a) { 'Any' }; say foo(<5 6>[0])	Int\n
+ok	multi foo(Str $a) { 'Str' }; multi foo(Any $a) { 'Any' }; say foo(<5 6>[0])	Str\n
+ok	multi sub foo(Int $a) { $a + 1 }; multi sub foo(Str $a) { $a ~ '!' }; say foo(foo(1)); say foo(foo('a'))	3\na!!\n
+ok	multi foo($a) { 'one' }; multi foo($a, $b) { 'two' }; my @l = foo(1), foo(1, 2); say @l	[one two]\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; my $v = 1.5; try foo($v); say $!.WHAT; say $!.message	(NoMatch)\nCannot resolve caller foo(Rat:D); none of these signatures matches:\n    (Int $a)\n    (Str $a)\n
+errp	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; my $v = 1.5; say 'reached'; foo($v)	reached\n	X::Multi::NoMatch	Cannot resolve caller foo(Rat:D); none of these signatures matches:
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; try foo(Any); say $!.WHAT	(NoMatch)\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; my $v; try foo($v); say $!.WHAT	(NoMatch)\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; my $v = 1; try foo($v, $v); say $!.WHAT; say $!.message	(NoMatch)\nCannot resolve caller foo(Int:D, Int:D); none of these signatures matches:\n    (Int $a)\n    (Str $a)\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; try foo('5'); say 'ok'	ok\n
+ok	multi foo(Int $a) { $a }; my $s = '5'; try foo($s); say $!.WHAT	(NoMatch)\n
+ok	multi foo(Int $a) { $a }; my $s = '5'; try foo($s); say $!.message	Cannot resolve caller foo(Str:D); none of these signatures matches:\n    (Int $a)\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; try foo(Any); say $!.message	Cannot resolve caller foo(Any:U); none of these signatures matches:\n    (Int $a)\n    (Str $a)\n
+ok	multi foo(Int $a) { 'I' }; multi foo(Str $a) { 'S' }; sub go($n) { $n == 0 ?? '' !! foo(1) ~ foo('a') ~ go($n - 1) }; say go(3)	ISISIS\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Cool $a) { 'Cool' }; multi foo(Any $a) { 'Any' }; say foo(1) ~ foo('x') ~ foo(1.5)	IntCoolCool\n
+ok	multi foo(Any $a) { 'Any' }; multi foo(Cool $a) { 'Cool' }; multi foo(Int $a) { 'Int' }; say foo(1) ~ foo('x') ~ foo(1.5)	IntCoolCool\n
+ok	multi foo($a) { 'untyped' }; multi foo(Str $a) { 'Str' }; say foo('a') ~ foo(1)	Struntyped\n
+ok	multi foo(Int $a, Int $b) { 'II' }; multi foo(Int $a, Any $b) { 'IA' }; multi foo(Any $a, Any $b) { 'AA' }; say foo(1, 2) ~ foo(1, 'x') ~ foo('x', 1)	IIIAAA\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Rat $a) { 'Rat' }; say foo(1.5)	Rat\n
+ok	multi foo($a) { 'one' }; multi foo($a, $b) { 'two' }; my $x = foo(1); my $y = foo(1, 2); say $x ~ $y	onetwo\n
+ok	my $r = foo(1) ~ foo('a'); multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; say $r	IntStr\n
+ok	multi foo($a) { 'a' }; multi foo($b) { 'b' }; try foo(1); say $!.WHAT	(Ambiguous)\n
+ok	multi foo(Int $a, Any $b) { 'IA' }; multi foo(Any $a, Int $b) { 'AI' }; try foo(1, 2); say $!.WHAT	(Ambiguous)\n
+errp	multi foo(Int $a, Any $b) { 'IA' }; multi foo(Any $a, Int $b) { 'AI' }; say foo(1, 2)		X::Multi::Ambiguous	Ambiguous call to 'foo(Int, Int)'; these signatures all match:
+ok	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; try foo(<5 6>[0]); say $!.WHAT	(Ambiguous)\n
+ok	multi foo(Int $a) { 'Int' }; multi foo(Int $b) { 'Int2' }; try foo(1); say $!.WHAT	(Ambiguous)\n
+err	multi foo($a) { 'one' }; sub foo($a, $b) { 'two' }		X::Redeclaration	Redeclaration of routine 'foo'. Did you mean to declare a multi-sub?
+err	sub foo($a) { 'one' }; multi foo($a, $b) { 'two' }		X::Redeclaration	Redeclaration of routine 'foo'. Did you mean to declare a multi-sub?

@@ -1,0 +1,97 @@
+# eqv, isa, defined, Nil, the value of a conditional without a branch,
+# blocks. Each line is a program; see scripts/vectors/program-vectors.pl.
+
+# eqv
+say 1 eqv 1; say 1 eqv 3; say 1 eqv '1'; say 1 eqv 1e0; say 1 eqv 1.0; say 1 eqv 1/1
+say 0.5 eqv 1/2; say 0.5 eqv 0.50; say 1/2 eqv 2/4; say 1.0 eqv 1.0; say 0.5 eqv 0.5e0
+say 'a' eqv 'a'; say 'a' eqv 'b'; say '' eqv ''
+say (1,2) eqv (1,2); say [1,2] eqv [1,2]; say (1,2) eqv [1,2]; say () eqv (); say [] eqv []
+say (1,2) eqv (1,2,3); say (1,(2,3)) eqv (1,(2,3)); say (1,'2') eqv (1,2)
+say Int eqv Int; say Int eqv Str; say Int eqv 1; say Any eqv Any
+say Nil eqv Nil; say Nil eqv Any; my $x; say $x eqv Any; say $x eqv Nil
+my $x = 5; say $x eqv 5; my @a = 1,2; say @a eqv [1,2]; say @a eqv (1,2)
+my $a = (1,2); say $a eqv (1,2); my $b = [1,2]; say $b eqv [1,2]
+say <5> eqv 5; say <5> eqv '5'; say <5> eqv <5>; say <5> eqv <05>
+say 1 eqv 3; say (1 eqv 3).WHAT
+say True eqv True; say True eqv 1; say 1e0 eqv 1e0; say 0e0 eqv 0e0
+say 2**70 eqv 2**70; say 2**70 eqv 2**71
+say 1/3 eqv FatRat.new(1,3); say FatRat.new(1,3) eqv FatRat.new(1,3)
+my @a = 1,2; my @b = 1,2; say @a eqv @b; my $s = 1; my $t = 1; say $s eqv $t
+say { 1 } eqv { 1 }; my $c = { 1 }; say $c eqv $c
+say [1,[2]] eqv [1,[2]]; say [1,(2,)] eqv [1,[2]]
+say 'a' eqv 'a'.Str; say 1 eqv 1.Int
+say 1 eqv 1 eqv 1
+say 0e0 eqv -0e0; say 1 eqv 2**70; say (Nil,) eqv (Nil,); say () eqv []; say [] eqv (); say Any eqv Nil
+say True eqv False; say True eqv Bool; say 'a' eqv 'a'.Str
+say (1, 2) eqv (1, 2); say [1, [2]] eqv [1, [2]]; say [1, (2,)] eqv [1, (2,)]
+
+# isa
+say 'Pugs'.isa('Str'); say 3.isa('Int'); say 3.isa(Int); say 3.isa('Cool'); say 3.isa('Str'); say 3.isa(Str)
+say 3.isa('Nonesuch')
+say 3.isa(Nonesuch)	!! X::Undeclared::Symbols	Undeclared name:
+say Int.isa(Int); say Int.isa('Int'); say Int.isa(Cool); say Int.isa(Any); say Int.isa(Mu); say 3.isa(Mu)
+say { 42 }.isa('Code'); say { 42 }.isa('Block'); say { 42 }.isa(Block); say { 42 }.isa(Code)
+say 1.5.isa('Rat'); say 1e0.isa('Num'); say True.isa('Int'); say True.isa(Int)
+say 3.isa('int'); say 3.isa('Cool::Foo'); say 3.isa('')
+say Nil.isa(Nil); say Nil.isa(Any); say Nil.isa('Cool')
+my $x; say $x.isa(Any)
+say 'x'.isa(Cool); say 'x'.isa(Any); say 'x'.isa(Int)
+say (1,2).isa(List); say [1,2].isa(List); say [1,2].isa('Array'); say (1,2).isa(Array)
+my $c = { 42 }; say $c.isa('Code'); say $c.isa('Block')
+say 3.isa(Any); say 3.isa(Cool); say 3.isa(Bool); say 1e0.isa(Int); say Int.isa(Str); say Int.isa('Cool')
+say True.isa(Bool); say 1.isa(Bool); say Nil.isa(Int)
+say (2**70).isa(Int); say (2**70).isa('Cool'); say (2**70).isa(Str)
+say ().isa(List); say [].isa(List); say [].isa(Array); say ().isa(Array)
+
+# Blocks
+say { 42 }.WHAT
+my $c = { 42 }; say $c(); say $c.(); say $c.WHAT
+my $b = { 1 }; say $b.WHAT
+my $b = { 1, 2 }; say $b.WHAT
+my $b = { 'a', 1 }; say $b.WHAT
+say { 42 }(); say { 42 }.()
+my $c = { 42 }; say $c(1)
+{ say 'bare block runs' }
+my $c = { say 'not run' }; say 'after'
+my $c = { say 'run' }; $c(); say 'after'
+my $v = { 5 }; say $v.WHAT
+my $x = 5; { $x = 7 }; say $x
+{ my $x = 1; say $x }; { my $x = 2; say $x }
+
+# defined and Nil
+my $x; say defined $x; say $x.defined; $x = 0; say defined $x; $x = ''; say defined $x
+say defined(Nil); say Nil.defined; say defined Int; say Int.defined; say defined Any
+my @a; say defined @a; say @a.defined; my @b = 1; say defined @b
+say 0.defined; say ''.defined; say 'a'.defined; say 0e0.defined; say False.defined; say (2**70).defined
+say Str.defined; say Nil.defined; say [].defined; say [1].defined; say ().defined; say (1,2).defined
+say defined(0); say defined(''); say defined(Nil); say defined(Int); say defined([]); say defined((1,))
+say defined 0 and say 'x'
+say (defined 0) + 1
+my $x; say defined $x ?? 'y' !! 'n'
+my $x; if defined $x { say 'd' } else { say 'u' }
+my $x = 1; if defined $x { say 'd' } else { say 'u' }
+my $x = 1; unless defined $x { say 'u' }; say 'after'
+my $x; unless defined $x { say 'u' }; say 'after'
+my $var = 'x'; $var = Nil; say $var; say $var.WHAT; say defined $var
+my @a = 1,2; @a[0] = Nil; say @a; say @a[0].WHAT
+my $x = Nil; say $x
+say Nil; say Nil.gist; say Nil.WHAT; say Nil.Str.WHAT
+say 'a' ~ Nil ~ 'b'
+say Nil + 1
+sub foo { Nil }; my $x = foo(); say $x
+my $x = 5; $x = Any; say $x
+say Nil.foo
+say Nil.defined.WHAT
+
+# A conditional without a branch
+my $x = (if 0 { 1 }); say $x
+say (if 0 { 1 })
+say (if 0 { 1 }).WHAT
+say (if 1 { 1 }); say (if 0 { 1 } else { 2 })
+say (unless 1 { 1 }); say (unless 0 { 5 })
+my @a = (if 0 { 1 }); say @a; say @a.elems
+say (1, (if 0 { 2 }), 3)
+say (if 0 { 1 } elsif 0 { 2 })
+my $x = (if 1 { }); say $x
+say Empty; say Empty.WHAT; say Empty.elems
+my $x = Empty; say $x

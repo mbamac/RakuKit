@@ -131,6 +131,30 @@ extension Runtime {
 		fail(.numberTooLarge, "Numeric overflow")
 	}
 
+	// The failure of an operation that needs a machine integer and was
+	// given an `Int` too long for one: a shift count, an index.
+	@inline(never)
+	mutating func cannotUnbox(_ number: Value) -> Raise {
+		let view = heap.bigIntView(number)
+		let width = BigIntKernel.bitLength(view.limbs, view.count)
+		return raise(.adHoc, "Cannot unbox \(width) bit wide bigint into native integer. Did you mix int and Int or literals?")
+	}
+
+	// The failure of a conversion to `Int` of a number that has no integer
+	// value: an infinity, a NaN, or a number beyond every machine integer.
+	@inline(never)
+	mutating func cannotConvertToInt(_ number: Double) -> Raise {
+		let shown: String
+		if number.isNaN {
+			shown = "NaN"
+		} else if number.isInfinite {
+			shown = number < 0 ? "-Inf" : "Inf"
+		} else {
+			shown = String(number)
+		}
+		return raise(.numericCannotConvert, "Cannot convert \(shown) to Int")
+	}
+
 	// MARK: Properties
 
 	/// True for the `Int` zero.
@@ -459,9 +483,7 @@ extension Runtime {
 		let operand = Runtime.plainInteger(a)
 		let amount = Runtime.plainInteger(count)
 		guard amount.isInt else {
-			let view = heap.bigIntView(amount)
-			let width = BigIntKernel.bitLength(view.limbs, view.count)
-			throw fail(.numberTooLarge, "Cannot unbox \(width) bit wide bigint into native integer. Did you mix int and Int or literals?")
+			throw cannotUnbox(amount)
 		}
 		let bits = amount.intValue.magnitude
 		let left = amount.intValue < 0 ? !leftward : leftward

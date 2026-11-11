@@ -1,0 +1,15 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/deferred.programs
+err	sub foo($x) { $x }; say foo(1, 2)		X::TypeCheck::Argument	Calling foo(Int, Int) will never work with declared signature ($x)
+err	sub foo($x) { $x }; say foo()		X::TypeCheck::Argument	Calling foo() will never work with declared signature ($x)
+err	sub foo { 42 }; say foo(1)		X::TypeCheck::Argument	Calling foo(Int) will never work with declared signature ()
+err	sub foo { 42 }; say foo 1		X::TypeCheck::Argument	Calling foo(Int) will never work with declared signature ()
+err	sub foo($x, $y) { $x + $y }; say foo(1)		X::TypeCheck::Argument	Calling foo(Int) will never work with declared signature ($x, $y)
+err	sub foo() { 1 }; say foo 2		X::TypeCheck::Argument	Calling foo(Int) will never work with declared signature ()
+err	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; say foo(1.5)		X::TypeCheck::Argument	Calling foo(Rat) will never work with any of these multi signatures:
+err	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; say foo(1, 2)		X::TypeCheck::Argument	Calling foo(Int, Int) will never work with any of these multi signatures:
+err	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; foo(Nil)		X::TypeCheck::Argument	Calling foo(Nil) will never work with any of these multi signatures:
+err	multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; try foo(Nil); say $!.WHAT		X::TypeCheck::Argument	Calling foo(Nil) will never work with any of these multi signatures:
+err	say defined()		X::TypeCheck::Argument	Calling defined() will never work with signature of the proto (Mu, *%)
+err	say defined 1, 2		X::TypeCheck::Argument	Calling defined(Int, Int) will never work with signature of the proto (Mu, *%)
+ok	sub foo(Int $x) { $x }; my $v = 'a'; try foo($v); say $!.WHAT; say $!.message	(Parameter)\nType check failed in binding to parameter '$x'; expected Int but got Str ("a")\n
+err	sub foo(Int $x) { $x }; my $v = 'a'; say 'reached'; foo($v)	reached\n	X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Str ("a")

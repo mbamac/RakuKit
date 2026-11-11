@@ -1,0 +1,86 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/values.programs
+ok	say 1 eqv 1; say 1 eqv 3; say 1 eqv '1'; say 1 eqv 1e0; say 1 eqv 1.0; say 1 eqv 1/1	True\nFalse\nFalse\nFalse\nFalse\nFalse\n
+ok	say 0.5 eqv 1/2; say 0.5 eqv 0.50; say 1/2 eqv 2/4; say 1.0 eqv 1.0; say 0.5 eqv 0.5e0	True\nTrue\nTrue\nTrue\nFalse\n
+ok	say 'a' eqv 'a'; say 'a' eqv 'b'; say '' eqv ''	True\nFalse\nTrue\n
+ok	say (1,2) eqv (1,2); say [1,2] eqv [1,2]; say (1,2) eqv [1,2]; say () eqv (); say [] eqv []	True\nTrue\nFalse\nTrue\nTrue\n
+ok	say (1,2) eqv (1,2,3); say (1,(2,3)) eqv (1,(2,3)); say (1,'2') eqv (1,2)	False\nTrue\nFalse\n
+ok	say Int eqv Int; say Int eqv Str; say Int eqv 1; say Any eqv Any	True\nFalse\nFalse\nTrue\n
+ok	say Nil eqv Nil; say Nil eqv Any; my $x; say $x eqv Any; say $x eqv Nil	True\nFalse\nTrue\nFalse\n
+ok	my $x = 5; say $x eqv 5; my @a = 1,2; say @a eqv [1,2]; say @a eqv (1,2)	True\nTrue\nFalse\n
+ok	my $a = (1,2); say $a eqv (1,2); my $b = [1,2]; say $b eqv [1,2]	True\nTrue\n
+ok	say <5> eqv 5; say <5> eqv '5'; say <5> eqv <5>; say <5> eqv <05>	False\nFalse\nTrue\nFalse\n
+ok	say 1 eqv 3; say (1 eqv 3).WHAT	False\n(Bool)\n
+ok	say True eqv True; say True eqv 1; say 1e0 eqv 1e0; say 0e0 eqv 0e0	True\nFalse\nTrue\nTrue\n
+ok	say 2**70 eqv 2**70; say 2**70 eqv 2**71	True\nFalse\n
+ok	say 1/3 eqv FatRat.new(1,3); say FatRat.new(1,3) eqv FatRat.new(1,3)	False\nTrue\n
+ok	my @a = 1,2; my @b = 1,2; say @a eqv @b; my $s = 1; my $t = 1; say $s eqv $t	True\nTrue\n
+ok	say { 1 } eqv { 1 }; my $c = { 1 }; say $c eqv $c	False\nTrue\n
+ok	say [1,[2]] eqv [1,[2]]; say [1,(2,)] eqv [1,[2]]	True\nFalse\n
+ok	say 'a' eqv 'a'.Str; say 1 eqv 1.Int	True\nTrue\n
+ok	say 1 eqv 1 eqv 1	True\n
+ok	say 0e0 eqv -0e0; say 1 eqv 2**70; say (Nil,) eqv (Nil,); say () eqv []; say [] eqv (); say Any eqv Nil	False\nFalse\nTrue\nFalse\nFalse\nFalse\n
+ok	say True eqv False; say True eqv Bool; say 'a' eqv 'a'.Str	False\nFalse\nTrue\n
+ok	say (1, 2) eqv (1, 2); say [1, [2]] eqv [1, [2]]; say [1, (2,)] eqv [1, (2,)]	True\nTrue\nTrue\n
+ok	say 'Pugs'.isa('Str'); say 3.isa('Int'); say 3.isa(Int); say 3.isa('Cool'); say 3.isa('Str'); say 3.isa(Str)	True\nTrue\nTrue\nTrue\nFalse\nFalse\n
+ok	say 3.isa('Nonesuch')	False\n
+errp	say 3.isa(Nonesuch)		X::Undeclared::Symbols	Undeclared name:
+ok	say Int.isa(Int); say Int.isa('Int'); say Int.isa(Cool); say Int.isa(Any); say Int.isa(Mu); say 3.isa(Mu)	True\nTrue\nTrue\nTrue\nTrue\nTrue\n
+ok	say { 42 }.isa('Code'); say { 42 }.isa('Block'); say { 42 }.isa(Block); say { 42 }.isa(Code)	True\nTrue\nTrue\nTrue\n
+ok	say 1.5.isa('Rat'); say 1e0.isa('Num'); say True.isa('Int'); say True.isa(Int)	True\nTrue\nTrue\nTrue\n
+ok	say 3.isa('int'); say 3.isa('Cool::Foo'); say 3.isa('')	False\nFalse\nFalse\n
+ok	say Nil.isa(Nil); say Nil.isa(Any); say Nil.isa('Cool')	True\nTrue\nTrue\n
+ok	my $x; say $x.isa(Any)	True\n
+ok	say 'x'.isa(Cool); say 'x'.isa(Any); say 'x'.isa(Int)	True\nTrue\nFalse\n
+ok	say (1,2).isa(List); say [1,2].isa(List); say [1,2].isa('Array'); say (1,2).isa(Array)	True\nTrue\nTrue\nFalse\n
+ok	my $c = { 42 }; say $c.isa('Code'); say $c.isa('Block')	True\nTrue\n
+ok	say 3.isa(Any); say 3.isa(Cool); say 3.isa(Bool); say 1e0.isa(Int); say Int.isa(Str); say Int.isa('Cool')	True\nTrue\nFalse\nFalse\nFalse\nTrue\n
+ok	say True.isa(Bool); say 1.isa(Bool); say Nil.isa(Int)	True\nFalse\nFalse\n
+ok	say (2**70).isa(Int); say (2**70).isa('Cool'); say (2**70).isa(Str)	True\nTrue\nFalse\n
+ok	say ().isa(List); say [].isa(List); say [].isa(Array); say ().isa(Array)	True\nTrue\nTrue\nFalse\n
+ok	say { 42 }.WHAT	(Block)\n
+ok	my $c = { 42 }; say $c(); say $c.(); say $c.WHAT	42\n42\n(Block)\n
+ok	my $b = { 1 }; say $b.WHAT	(Block)\n
+ok	my $b = { 1, 2 }; say $b.WHAT	(Block)\n
+ok	my $b = { 'a', 1 }; say $b.WHAT	(Block)\n
+ok	say { 42 }(); say { 42 }.()	42\n42\n
+ok	my $c = { 42 }; say $c(1)	42\n
+ok	{ say 'bare block runs' }	bare block runs\n
+ok	my $c = { say 'not run' }; say 'after'	after\n
+ok	my $c = { say 'run' }; $c(); say 'after'	run\nafter\n
+ok	my $v = { 5 }; say $v.WHAT	(Block)\n
+ok	my $x = 5; { $x = 7 }; say $x	7\n
+ok	{ my $x = 1; say $x }; { my $x = 2; say $x }	1\n2\n
+ok	my $x; say defined $x; say $x.defined; $x = 0; say defined $x; $x = ''; say defined $x	False\nFalse\nTrue\nTrue\n
+ok	say defined(Nil); say Nil.defined; say defined Int; say Int.defined; say defined Any	False\nFalse\nFalse\nFalse\nFalse\n
+ok	my @a; say defined @a; say @a.defined; my @b = 1; say defined @b	True\nTrue\nTrue\n
+ok	say 0.defined; say ''.defined; say 'a'.defined; say 0e0.defined; say False.defined; say (2**70).defined	True\nTrue\nTrue\nTrue\nTrue\nTrue\n
+ok	say Str.defined; say Nil.defined; say [].defined; say [1].defined; say ().defined; say (1,2).defined	False\nFalse\nTrue\nTrue\nTrue\nTrue\n
+ok	say defined(0); say defined(''); say defined(Nil); say defined(Int); say defined([]); say defined((1,))	True\nTrue\nFalse\nFalse\nTrue\nTrue\n
+ok	say defined 0 and say 'x'	True\nx\n
+ok	say (defined 0) + 1	2\n
+ok	my $x; say defined $x ?? 'y' !! 'n'	True\n
+ok	my $x; if defined $x { say 'd' } else { say 'u' }	u\n
+ok	my $x = 1; if defined $x { say 'd' } else { say 'u' }	d\n
+ok	my $x = 1; unless defined $x { say 'u' }; say 'after'	after\n
+ok	my $x; unless defined $x { say 'u' }; say 'after'	u\nafter\n
+ok	my $var = 'x'; $var = Nil; say $var; say $var.WHAT; say defined $var	(Any)\n(Any)\nFalse\n
+ok	my @a = 1,2; @a[0] = Nil; say @a; say @a[0].WHAT	[(Any) 2]\n(Any)\n
+ok	my $x = Nil; say $x	(Any)\n
+ok	say Nil; say Nil.gist; say Nil.WHAT; say Nil.Str.WHAT	Nil\nNil\nNil\n(Str)\n
+ok	say 'a' ~ Nil ~ 'b'	ab\n
+ok	say Nil + 1	1\n
+ok	sub foo { Nil }; my $x = foo(); say $x	(Any)\n
+ok	my $x = 5; $x = Any; say $x	(Any)\n
+ok	say Nil.foo	Nil\n
+ok	say Nil.defined.WHAT	(Bool)\n
+ok	my $x = (if 0 { 1 }); say $x	()\n
+ok	say (if 0 { 1 })	()\n
+ok	say (if 0 { 1 }).WHAT	(Slip)\n
+ok	say (if 1 { 1 }); say (if 0 { 1 } else { 2 })	1\n2\n
+ok	say (unless 1 { 1 }); say (unless 0 { 5 })	()\n5\n
+ok	my @a = (if 0 { 1 }); say @a; say @a.elems	[]\n0\n
+ok	say (1, (if 0 { 2 }), 3)	(1 3)\n
+ok	say (if 0 { 1 } elsif 0 { 2 })	()\n
+ok	my $x = (if 1 { }); say $x	(Any)\n
+ok	say Empty; say Empty.WHAT; say Empty.elems	()\n(Slip)\n0\n
+ok	my $x = Empty; say $x	()\n

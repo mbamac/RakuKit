@@ -40,6 +40,13 @@ struct SyntaxErrorKindTests {
 		KindCase(kind: .nonVariableDollar, typeName: "X::Backslash::NonVariableDollar"),
 		KindCase(kind: .unrecognizedBackslash(sequence: "w", suggestion: nil), typeName: "X::Backslash::UnrecognizedSequence"),
 		KindCase(kind: .failGoal(dba: "d", goal: "g", lineReal: 1), typeName: "X::Comp::FailGoal"),
+		KindCase(kind: .invalidParameterType(typename: "Foo"), typeName: "X::Parameter::InvalidType"),
+		KindCase(kind: .regexUnterminated, typeName: "X::Syntax::Regex::Unterminated"),
+		KindCase(kind: .regexNull, typeName: "X::Syntax::Regex::NullRegex"),
+		KindCase(kind: .regexSolitaryQuantifier, typeName: "X::Syntax::Regex::SolitaryQuantifier"),
+		KindCase(kind: .regexUnrecognizedMetachar(metachar: "-"), typeName: "X::Syntax::Regex::UnrecognizedMetachar"),
+		KindCase(kind: .regexUnspace(char: " "), typeName: "X::Syntax::Regex::Unspace"),
+		KindCase(kind: .regexInsignificantWhitespace, typeName: "X::Syntax::Regex::InsignificantWhitespace"),
 		KindCase(kind: .undeclared(what: "Variable", symbol: "$y"), typeName: "X::Undeclared"),
 		KindCase(kind: .obsolete(old: "o", replacement: "r", when: "in Raku"), typeName: "X::Obsolete"),
 		KindCase(kind: .leadingZero(value: "10"), typeName: "X::Worry::P5::LeadingZero"),
@@ -83,6 +90,13 @@ struct SyntaxErrorKindTests {
 				== [Field("meta", .string("assign")), Field("operator", .string("eq")), Field("reason", .string("r")), Field("dba", .string("d"))])
 		#expect(SyntaxError.Kind.illegalDecimal.fields.isEmpty)
 		#expect(SyntaxError.Kind.nonVariableDollar.fields.isEmpty)
+		#expect(SyntaxError.Kind.invalidParameterType(typename: "Foo").fields == [Field("typename", .string("Foo"))])
+		#expect(SyntaxError.Kind.regexUnrecognizedMetachar(metachar: "-").fields == [Field("metachar", .string("-"))])
+		#expect(SyntaxError.Kind.regexUnspace(char: " ").fields == [Field("char", .string(" "))])
+		#expect(SyntaxError.Kind.regexUnterminated.fields.isEmpty)
+		#expect(SyntaxError.Kind.regexNull.fields.isEmpty)
+		#expect(SyntaxError.Kind.regexSolitaryQuantifier.fields.isEmpty)
+		#expect(SyntaxError.Kind.regexInsignificantWhitespace.fields.isEmpty)
 		#expect(
 			SyntaxError.Kind.custom(typeName: "X::Other", fields: [Field("a", .integer(1))], message: "m").fields
 				== [Field("a", .integer(1))])
@@ -112,6 +126,21 @@ struct SyntaxErrorKindTests {
 			SyntaxError.Kind.cannotMeta(meta: "assign", symbol: "eq", dba: "", reason: "too fiddly or diffy").message
 				== "Cannot assign eq because  operators are too fiddly or diffy")
 		#expect(SyntaxError.Kind.notYetImplemented(feature: "Regexes").message == "Regexes not yet implemented. Sorry.")
+		#expect(
+			SyntaxError.Kind.invalidParameterType(typename: "Foo").message
+				== "Invalid typename 'Foo' in parameter declaration.")
+		#expect(SyntaxError.Kind.regexUnterminated.message == "Regex not terminated.")
+		#expect(
+			SyntaxError.Kind.regexNull.message
+				== "Null regex not allowed. Please use .comb if you wanted to produce a\nsequence of characters from a string.")
+		#expect(SyntaxError.Kind.regexSolitaryQuantifier.message == "Quantifier quantifies nothing")
+		#expect(
+			SyntaxError.Kind.regexUnrecognizedMetachar(metachar: "-").message
+				== "Unrecognized regex metacharacter - (must be quoted to match literally)")
+		#expect(
+			SyntaxError.Kind.regexUnspace(char: " ").message
+				== "No unspace allowed in regex; if you meant to match the literal\ncharacter, please enclose in single quotes (' ') or use a backslashed\nform like \\x20.")
+		#expect(SyntaxError.Kind.regexInsignificantWhitespace.message.hasPrefix("Space is not significant here"))
 		#expect(SyntaxError.Kind.adHoc(payload: "plain").message == "plain")
 		#expect(SyntaxError.Kind.undeclared(what: "Variable", symbol: "$y").message.hasPrefix("Variable '$y' is not declared"))
 		#expect(SyntaxError.Kind.custom(typeName: "X::Other", fields: [], message: "custom text").message == "custom text")

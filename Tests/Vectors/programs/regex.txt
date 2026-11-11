@@ -1,0 +1,87 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/regex.programs
+ok	my $m = 'abc' ~~ /b/; say $m.WHAT; say $m.gist; say $m.Str; say $m.from; say $m.to	(Match)\n｢b｣\nb\n1\n2\n
+ok	'abc' ~~ /b/; say $/.WHAT; say $/; say ~$/	(Match)\n｢b｣\nb\n
+ok	'abc' ~~ /x/; say $/.WHAT; say ~$/	Nil\n\n
+ok	say ('abc' ~~ /x/); say ('abc' ~~ /x/).WHAT	Nil\nNil\n
+ok	'abc' ~~ /b/; 'abc' ~~ /x/; say $/	Nil\n
+ok	say $/; say $/.WHAT	Nil\nNil\n
+ok	'abc' ~~ /b/; say ~$/	b\n
+ok	'2' ~~ /^ \\d+ $/ and say "ok ", ~$/	ok 2\n
+ok	'abc' ~~ /x/ or say 'no match'	no match\n
+ok	say 'abc' ~~ /abc/; say 'abc' ~~ / a b c /; say 'a b c' ~~ / a b c /; say 'abc' ~~ /a  b/	｢abc｣\n｢abc｣\nNil\n｢ab｣\n
+ok	say 'abc' ~~ /b/ ?? 'y' !! 'n'	y\n
+ok	say 'abc' ~~ /x/ ?? 'y' !! 'n'	n\n
+ok	say 'ABC' ~~ /b/	Nil\n
+ok	say 'a-b' ~~ /a\\-b/	｢a-b｣\n
+ok	say 'a b' ~~ /'a b'/	｢a b｣\n
+ok	my $m = 'abc' ~~ /b/; say $m.Bool; say ('abc' ~~ /b/).Bool	True\nTrue\n
+ok	'abc' ~~ /b/; my $s = $/; 'q' ~~ /x/; say $s; say $/	｢b｣\nNil\n
+ok	say 'abc' ~~ /^b/; say 'abc' ~~ /b$/; say 'abc' ~~ /^abc$/; say "abc\\n" ~~ /^abc$/	Nil\nNil\n｢abc｣\nNil\n
+ok	say 'aaab' ~~ /a+ab/; say 'aaab' ~~ /^ a+ b $/; say 'ab' ~~ /^a+$/	｢aaab｣\n｢aaab｣\nNil\n
+ok	say 'xaaay' ~~ /a+/; say ('xaaay' ~~ /a+/).from	｢aaa｣\n1\n
+ok	say 'aaa' ~~ /a+?/	｢a｣\n
+ok	say 'a1' ~~ /\\d/; say 'a12b' ~~ /\\d+/; say ('a12b' ~~ /\\d+/).Str.WHAT	｢1｣\n｢12｣\n(Str)\n
+ok	say 'abc' ~~ /\\D/; say 'abc' ~~ /\\w+/	｢a｣\n｢abc｣\n
+ok	say 'a' ~~ /<alpha>+/; say 'ab1' ~~ /^<alpha>+$/	｢a｣\n alpha => ｢a｣\nNil\n
+ok	say (('a' x 10000) ~~ /^a+b/)	Nil\n
+ok	say (('a' x 10000 ~ 'b') ~~ /^a+b$/) ?? 'y' !! 'n'	y\n
+ok	say ('a' x 10000) ~~ /a+$/ ?? 'y' !! 'n'	y\n
+ok	say ('x' x 10000 ~ 'abc') ~~ /abc/ ?? 'y' !! 'n'	y\n
+ok	my $s = 'aaaaaaaaaa'; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s = $s ~ $s; $s ~~ /^a+b/; say $/; my $t = $s ~ 'b'; $t ~~ /^a+b$/; say $/.to	Nil\n10241\n
+ok	sub check($n) { $n == 0 ?? 0 !! (('abc' ~~ /b/ ?? 1 !! 0) + check($n - 1)) }; say check(200)	200\n
+ok	'abc' ~~ /b/; say $/.Str; say $/.from; say $/.to	b\n1\n2\n
+ok	'abc' ~~ /x/; 'abc' ~~ /b/; say $/.WHAT	(Match)\n
+ok	say 'abc' ~~ /x/ ?? 'y' !! 'n'	n\n
+ok	say 'xaaay' ~~ /a+/; say $/.to	｢aaa｣\n4\n
+ok	say 25 ~~ /5/; say $/.from	｢5｣\n1\n
+ok	say 'a' ~~ /<alpha>+/; say $/.Str	｢a｣\n alpha => ｢a｣\na\n
+ok	say '_' ~~ /<alpha>/; say 'é' ~~ /<alpha>/; say 'ß' ~~ /<alpha>/; say '1' ~~ /<alpha>/; say 'Ж' ~~ /<alpha>/; say '中' ~~ /<alpha>/	｢_｣\n alpha => ｢_｣\n｢é｣\n alpha => ｢é｣\n｢ß｣\n alpha => ｢ß｣\nNil\n｢Ж｣\n alpha => ｢Ж｣\n｢中｣\n alpha => ｢中｣\n
+ok	say 'a' ~~ /<alpha>/; say $/	｢a｣\n alpha => ｢a｣\n｢a｣\n alpha => ｢a｣\n
+ok	say 'ab1' ~~ /<alpha>+/	｢ab｣\n alpha => ｢a｣\n alpha => ｢b｣\n
+ok	say '٣' ~~ /\\d/; say '５' ~~ /\\d/; say 'Ⅷ' ~~ /\\d/; say '²' ~~ /\\d/; say '3' ~~ /\\d/	｢٣｣\n｢５｣\nNil\nNil\n｢3｣\n
+ok	say '٣' ~~ /^\\d+$/; say +('٣' ~~ /\\d/)	｢٣｣\n3\n
+ok	say 'x５９y' ~~ /\\d+/	｢５９｣\n
+ok	say 5 ~~ /5/; say 25 ~~ /5/; say (25 ~~ /5/).WHAT; say 3.5 ~~ /\\./	｢5｣\n｢5｣\n(Match)\n｢.｣\n
+ok	say Int ~~ /5/	Nil\n
+ok	say Nil ~~ /5/	Nil\n
+ok	say 12345 ~~ /3\\d/; say $/	｢34｣\n｢34｣\n
+ok	my $r = / 5 /; my $l = 5; say $l ~~ $r; say '25' ~~ $r	｢5｣\n｢5｣\n
+ok	my $rx = / <alpha> /; say '012a456' ~~ $rx; say $rx.WHAT	｢a｣\n alpha => ｢a｣\n(Regex)\n
+ok	my $rx = / <alpha> /; say $rx	/ <alpha> /\n
+ok	my $rx = /\\d+/; say '12' ~~ $rx; say 'ab' ~~ $rx	｢12｣\nNil\n
+ok	my $r = / 5 /; $r = 'abc'; say 'xabcx' ~~ $r	False\n
+ok	my $x = 5; say '5' ~~ $x; $x = /5/; say '25' ~~ $x	True\n｢5｣\n
+ok	say 5 ~~ 5; say '5' ~~ 5; say 5 ~~ '5'; say '25' ~~ 5; say '5.0' ~~ 5; say 5 ~~ '5.0'	True\nTrue\nTrue\nFalse\nTrue\nFalse\n
+ok	say 'abc' ~~ 5	False\n
+ok	say (5 ~~ 5).WHAT; say (5 ~~ '5').WHAT	(Bool)\n(Bool)\n
+ok	say 5 ~~ Int; say 'a' ~~ Str; say 5 ~~ Str; say Int ~~ Int; say Int ~~ 5	True\nTrue\nFalse\nTrue\nFalse\n
+ok	say Nil ~~ 5	False\n
+ok	say Any ~~ 5	False\n
+ok	say 5 ~~ Nil; say Nil ~~ Nil	False\nTrue\n
+ok	say 'a' ~~ 'a'; say 'a' ~~ 'A'; say 5 ~~ 5.0; say 5 ~~ 5e0; say 0.5 ~~ 1/2	True\nFalse\nTrue\nTrue\nTrue\n
+ok	say '5' ~~ '5.0'; say 'a' ~~ Cool; say 5 ~~ Cool; say 5 ~~ Any; say 5 ~~ Mu	False\nTrue\nTrue\nTrue\nTrue\n
+ok	my $x = 5; say $x ~~ 5; say $x ~~ $x	True\nTrue\n
+ok	say 5 !~~ 5; say 5 !~~ 6	False\nTrue\n
+ok	say <5> ~~ 5; say <5> ~~ '5'; say <5> ~~ IntStr	True\nTrue\nTrue\n
+ok	say 5 ~~ <5>	True\n
+ok	say 'x' ~~ 5.5	False\n
+ok	say 1e0 ~~ 1	True\n
+ok	say Int ~~ Any; say Str ~~ Int; say (Int ~~ Int).WHAT	True\nFalse\n(Bool)\n
+ok	say True ~~ 5; say 5 ~~ True; say 5 ~~ False	False\nTrue\nFalse\n
+ok	say ' 5 ' ~~ 5; say '0x5' ~~ 5; say '05' ~~ 5	True\nTrue\nTrue\n
+ok	say 5 ~~ 'abc'	False\n
+ok	say '25' ~~ 5; say '25' ~~ /5/	False\n｢5｣\n
+ok	say 7 ~~ 7 and say 'same'	True\nsame\n
+ok	say 'abc' ~~ 'abc'; say 'abc' ~~ 'abd'	True\nFalse\n
+ok	sub f { 'abc' ~~ /b/ }; f(); say $/	Nil\n
+ok	'xyz' ~~ /y/; sub f { say $/ }; f()	Nil\n
+ok	'xyz' ~~ /y/; sub f { 'q' ~~ /q/; say ~$/ }; f(); say ~$/	q\ny\n
+ok	sub f { 'abc' ~~ /b/; ~$/ }; say f(); say $/	b\nNil\n
+ok	sub f { 'abc' ~~ /b/; { 'abc' ~~ /c/ }; ~$/ }; say f()	c\n
+ok	'abc' ~~ /b/; { 'abc' ~~ /c/ }; say ~$/	c\n
+ok	sub f { 'abc' ~~ /x/; $/ }; 'abc' ~~ /b/; say f(); say ~$/	Nil\nb\n
+ok	sub f($s) { $s ~~ /\\d+/; ~$/ }; say f('a12b'); say f('x345y')	12\n345\n
+ok	sub f($s) { $s ~~ /\\d+/ ?? ~$/ !! 'none' }; say f('a12b'); say f('abc')	12\nnone\n
+err	say 'abc' ~~ //		X::Syntax::Regex::NullRegex	Null regex not allowed. Please use .comb if you wanted to produce a
+err	say 'a-b' ~~ /a-b/		X::Syntax::Regex::UnrecognizedMetachar	Unrecognized regex metacharacter - (must be quoted to match literally)
+err	say '+' ~~ /+/		X::Syntax::Regex::SolitaryQuantifier	Quantifier quantifies nothing

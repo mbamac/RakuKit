@@ -55,12 +55,20 @@ public struct Raise: Error, Sendable, Equatable {
 	public init() {}
 }
 
-/// A failure of the interpreter itself, as opposed to an exception of the
-/// program. Until the exceptions of the language are thrown as typed objects,
-/// every runtime failure is reported this way.
+/// The description of a failure on its way out of native code: what the
+/// host is told when nothing in the program catches it, and what the
+/// exception object is made from when something does.
+///
+/// A failure starts as this description alone. The exception object, which
+/// costs an allocation, is made only when a handler of the program takes
+/// the failure; see ``Runtime/raise(_:_:)``.
 public struct InternalFault: Sendable, Equatable {
 	/// What kind of failure it is.
 	public enum Code: Sendable, Equatable {
+		/// An exception thrown under the name of its class: by `die`, or by
+		/// native code with ``Runtime/raise(_:_:)``. ``InternalFault/typeName``
+		/// tells the class.
+		case exception
 		/// An `Int` result does not fit in 64 bits.
 		case integerOverflow
 		/// A value does not satisfy the type constraint of a container.
@@ -84,6 +92,29 @@ public struct InternalFault: Sendable, Equatable {
 		/// A number too large to compute: an `Int` longer than the runtime
 		/// allows, or a shift count that is not a machine integer.
 		case numberTooLarge
+
+		/// The exception class a failure of this kind is thrown as when the
+		/// place that reports it names none.
+		public var exceptionName: ExceptionName {
+			switch self {
+			case .exception, .invalidOperand, .wrongArgumentCount:
+				return .adHoc
+			case .integerOverflow, .numberTooLarge:
+				return .numericOverflow
+			case .typeCheckFailed:
+				return .typeCheckAssignment
+			case .readOnlyAssignment:
+				return .assignmentRO
+			case .methodNotFound, .notCallable:
+				return .methodNotFound
+			case .unsupported:
+				return .notYetImplemented
+			case .stackExhausted:
+				return .internalError
+			case .divisionByZero:
+				return .divideByZero
+			}
+		}
 	}
 
 	/// The kind of the failure.
@@ -93,12 +124,23 @@ public struct InternalFault: Sendable, Equatable {
 	/// The source line of the instruction that failed, when the failure
 	/// happened in bytecode that carries line numbers.
 	public var line: Int?
+	/// The name of the exception class the failure is thrown as, for
+	/// example `X::Numeric::DivideByZero`.
+	public var typeName: String
 
 	/// Creates a failure description.
-	public init(code: Code, message: String, line: Int? = nil) {
+	///
+	/// - Parameters:
+	///   - code: The kind of the failure.
+	///   - message: A description for the person reading the error.
+	///   - line: The source line, when known.
+	///   - typeName: The exception class; when left out, the class that
+	///     goes with `code`.
+	public init(code: Code, message: String, line: Int? = nil, typeName: String? = nil) {
 		self.code = code
 		self.message = message
 		self.line = line
+		self.typeName = typeName ?? code.exceptionName.name
 	}
 }
 

@@ -31,6 +31,10 @@ public protocol CompilationEnvironment: AnyObject {
 	func declare(_ declaration: Declaration) throws
 
 	/// Tells whether a variable may be used at this point of the program.
+	///
+	/// The parser asks for every variable it meets, the special ones
+	/// included: `$_`, `$/` and `$!` exist without a declaration, and it is
+	/// the environment that knows which scope each of them belongs to.
 	func isDeclared(_ variable: Variable) -> Bool
 
 	/// Tells what a bare name stands for at this point of the program.
@@ -54,14 +58,50 @@ public struct ScopeID: Hashable, Sendable {
 
 /// The constructs that open a lexical scope.
 public enum ScopeKind: Equatable, Sendable {
-	/// A block in braces.
+	/// A block in braces that is not the body of a routine. Whether the block
+	/// runs where it stands or is a value is not known when it opens; the
+	/// node that holds the block in the syntax tree tells.
 	case block
+	/// A routine. The scope opens in front of the signature, so it holds the
+	/// parameters and the statements of the body alike.
+	case routine
+	/// A regex.
+	case regex
 }
 
 /// Something a program declares.
 public enum Declaration: Equatable, Sendable {
 	/// A variable introduced by a declarator.
 	case variable(scope: DeclarationScope, variable: Variable)
+	/// A parameter of the routine whose scope is current. Parameters are
+	/// declared in the order of the signature, before the body is read.
+	case parameter(Variable)
+	/// A named routine. It is declared in the scope that encloses the
+	/// routine, before the scope of the routine opens, so that the routine
+	/// can call itself.
+	case routine(RoutineSymbol)
+}
+
+/// The name a routine is declared under.
+public struct RoutineSymbol: Equatable, Sendable {
+	/// The name.
+	public var name: Name
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+	/// `my` for a routine visible in the enclosing block only, which is also
+	/// what a declaration without a declarator means; `our` for one that
+	/// belongs to the current package as well.
+	public var scope: DeclarationScope
+	/// Whether the declaration adds a candidate to the name or claims it alone.
+	public var multiplicity: RoutineMultiplicity
+
+	/// Creates a routine symbol.
+	public init(name: Name, nameRange: SourceRange, scope: DeclarationScope, multiplicity: RoutineMultiplicity) {
+		self.name = name
+		self.nameRange = nameRange
+		self.scope = scope
+		self.multiplicity = multiplicity
+	}
 }
 
 /// What a bare name stands for.

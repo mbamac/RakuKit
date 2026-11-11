@@ -232,9 +232,16 @@ public struct Parser {
 	mutating func parseStatement() throws -> Statement {
 		let start = lexer.position
 		if lexer.peek() == "{" {
+			// Braces at the start of a statement are a block that runs where
+			// it stands, unless the statement goes on: then the block is the
+			// first term of an expression.
 			let block = try parseBlock()
-			try rejectBlockUsedAsTerm()
-			return Statement(kind: .block(block), range: block.range)
+			if try !blockContinuesAsExpression() {
+				return Statement(kind: .block(block), range: block.range)
+			}
+			let value = try blockValue(block)
+			let expression = try parseExpression(leading: TermResult(expression: value))
+			return Statement(kind: .expression(expression), range: expression.range)
 		}
 		if let word = lexer.peekIdentifier(), word.text == "if" || word.text == "unless" {
 			if lexer.scalar(at: word.end) == "(" {
@@ -315,11 +322,20 @@ public struct Parser {
 		return try parseBlock()
 	}
 
-	/// Parses a block; the cursor is on its opening brace.
+	/// Parses a block in a scope of its own; the cursor is on its opening brace.
 	mutating func parseBlock() throws -> Block {
+		let scope = environment.enterScope(.block)
+		let block = try parseBraces(scope: scope)
+		environment.leaveScope()
+		return block
+	}
+
+	/// Parses the braces of a block and the statements between them; the
+	/// cursor is on the opening brace. The scope the statements belong to is
+	/// already open and stays open.
+	mutating func parseBraces(scope: ScopeID) throws -> Block {
 		let start = lexer.position
 		lexer.advance()
-		let scope = environment.enterScope(.block)
 		let outerOperators = operators
 		let statements = try parseStatementList()
 		guard lexer.peek() == "}" else {
@@ -327,7 +343,6 @@ public struct Parser {
 		}
 		lexer.advance()
 		operators = outerOperators
-		environment.leaveScope()
 		markStatementEnd()
 		return Block(statements: statements, scope: scope, range: SourceRange(start, lexer.position))
 	}
@@ -347,21 +362,18 @@ public struct Parser {
 		}
 	}
 
-	/// A block at the start of a statement is a statement of its own only
-	/// when nothing continues it into an expression.
-	func rejectBlockUsedAsTerm() throws {
+	/// True when the text after a block at the start of a statement continues
+	/// the block into an expression: a postfix directly after the closing
+	/// brace, or an infix operator. The cursor is just past the brace.
+	func blockContinuesAsExpression() throws -> Bool {
 		if lexer.position == statementEndMark {
-			return
+			return false
 		}
-		let next = lexer.peek()
-		var continuesExpression = CharacterClass.isOne(next, of: ".([{<")
-		if !continuesExpression {
-			var probe = lexer
-			try probe.skipWhitespace()
-			continuesExpression = operators.longestMatch(.infix, in: probe.scalars, at: probe.position) != nil
+		if CharacterClass.isOne(lexer.peek(), of: ".([{<") {
+			return true
 		}
-		if continuesExpression {
-			throw notYetImplemented("Blocks used as terms", at: lexer.position)
-		}
+		var probe = lexer
+		try probe.skipWhitespace()
+		return infixOperator(at: probe.position) != nil
 	}
 }

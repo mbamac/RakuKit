@@ -1,0 +1,32 @@
+# What the command-line tool does with a program that dies: what it printed
+# before, the first line of the standard error and the exit code. Each line is
+# a program; see scripts/vectors/program-vectors.pl. The lines that follow the
+# first in the report (the trace) are not compared.
+
+die "x"
+die "x\n"
+say 'out'; die "x"; say 'never'
+die
+die 42
+die "a", "b"
+die 'Here is ', 3
+sub f { die 'in f' }; f()
+sub f { die 'in f' }; say 'before'; f(); say 'after'
+try { die 'first' }; die
+say 7 % 0
+say 'before'; say 7 % 0
+5.nonesuch
+1 += 1
+sub foo($x) { $x }; my $y = 1; foo($y, $y)
+multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; my $v = 1.5; foo($v)
+my @a = 1,2,3; my $i = -1; say @a[$i]
+say 'abc' + 1
+say Int.succ
+END { say 'e1' }; die 'boom'
+say 'main'; END { say 'e1' }; die 'boom'; END { say 'e2' }
+END { say 'e1' }; END { say 'e2' }; die "boom\n"
+END { die 'in end' }; say 'main'
+END { die 'in end' }; END { say 'other' }; say 'main'
+END { say 'first' }; END { say 'second' }; say 'main'
+say 'ok'
+say 1 + 1

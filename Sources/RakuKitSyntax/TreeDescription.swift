@@ -115,6 +115,113 @@ extension Expr {
 				}
 			}
 			return TreeText.list("\(declaration.scope.rawValue) \(declaration.variable.text)", parts)
+		case .wordList(let list):
+			return TreeText.list("words", list.words.map { TreeText.quoted($0) })
+		case .arrayComposer(let statements):
+			return TreeText.list("array", statements.map { $0.treeDescription })
+		case .block(let block):
+			return block.treeDescription
+		case .subscripted(let node):
+			var parts = [node.base.treeDescription]
+			if let index = node.index {
+				parts.append(index.treeDescription)
+			}
+			return TreeText.list("index", parts)
+		case .invocation(let invocation):
+			return TreeText.list(
+				"invoke", [invocation.callee.treeDescription] + TreeText.arguments(invocation.arguments))
+		case .routine(let routine):
+			// The head lists what was written: a declarator, `multi`, `sub` and the name.
+			var head: [String] = []
+			if let scope = routine.scope {
+				head.append(scope.rawValue)
+			}
+			if routine.multiplicity == .multi {
+				head.append("multi")
+			}
+			head.append("sub")
+			if let name = routine.name {
+				head.append(name.text)
+			}
+			var parts: [String] = []
+			if let signature = routine.signature {
+				parts.append(signature.treeDescription)
+			}
+			parts.append(routine.body.treeDescription)
+			return TreeText.list(head.joined(separator: " "), parts)
+		case .statementPrefix(let prefix):
+			switch prefix.body {
+			case .block(let block):
+				return "(\(prefix.keyword.rawValue) \(block.treeDescription))"
+			case .statement(let statement):
+				return "(\(prefix.keyword.rawValue) \(statement.treeDescription))"
+			}
+		case .regex(let literal):
+			return "(regex \(literal.pattern.treeDescription))"
+		}
+	}
+}
+
+extension Signature {
+	/// The signature in parenthesized prefix form: `(sig (param $a) (param Int $b))`.
+	public var treeDescription: String {
+		var parts: [String] = []
+		for parameter in parameters {
+			var words = ["param"]
+			if let type = parameter.type {
+				words.append(type.name.text)
+			}
+			words.append(parameter.variable?.text ?? "anonymous")
+			parts.append("(\(words.joined(separator: " ")))")
+		}
+		return TreeText.list("sig", parts)
+	}
+}
+
+extension RegexNode {
+	/// The node in parenthesized prefix form, for example `(seq (anchor ^) (quant + (class digit)))`.
+	public var treeDescription: String {
+		switch kind {
+		case .sequence(let nodes):
+			return TreeText.list("seq", nodes.map { $0.treeDescription })
+		case .alternation(let order, let branches):
+			return TreeText.list("alt \(order.rawValue)", branches.map { $0.treeDescription })
+		case .conjunction(let order, let branches):
+			let symbol = order == .longestToken ? "&" : "&&"
+			return TreeText.list("conj \(symbol)", branches.map { $0.treeDescription })
+		case .literal(let text):
+			return "(lit \(TreeText.quoted(text)))"
+		case .builtinClass(let builtin, let negated):
+			return "(class \(negated ? "!" : "")\(builtin.rawValue))"
+		case .characterClass(let characterClass):
+			return TreeText.list("cclass", characterClass.terms.map { TreeText.classTerm($0) })
+		case .anchor(let anchor):
+			return "(anchor \(anchor.rawValue))"
+		case .quantified(let quantifier):
+			return "(quant \(TreeText.quantifierSymbol(quantifier)) \(quantifier.atom.treeDescription))"
+		case .subrule(let subrule):
+			switch subrule.binding {
+			case .capture(let name):
+				let alias = name == subrule.name ? "" : "\(name)="
+				return "(rule \(alias)\(subrule.name))"
+			case .nonCapturing:
+				return "(rule .\(subrule.name))"
+			case .lookahead(let negated):
+				return "(rule \(negated ? "!" : "?")\(subrule.name))"
+			}
+		case .group(let node):
+			return "(group \(node.treeDescription))"
+		case .capture(let capture):
+			if let name = capture.name {
+				return "(capture \(name) \(capture.pattern.treeDescription))"
+			}
+			return "(capture \(capture.pattern.treeDescription))"
+		case .codeBlock(let block):
+			return "(code \(block.treeDescription))"
+		case .codeAssertion(let block, let negated):
+			return "(assert \(negated ? "!" : "?") \(block.treeDescription))"
+		case .goal(let goal):
+			return "(goal \(goal.goal.treeDescription) \(goal.pattern.treeDescription))"
 		}
 	}
 }
@@ -148,6 +255,53 @@ enum TreeText {
 			}
 		}
 		return result + "\""
+	}
+
+	/// The quantifier as it is written: `+`, `*`, `?` or `**` with its bounds,
+	/// then `?` for a frugal one and `:` for one that does not backtrack.
+	static func quantifierSymbol(_ quantifier: RegexQuantifier) -> String {
+		var symbol: String
+		switch (quantifier.minimum, quantifier.maximum) {
+		case (0, nil): symbol = "*"
+		case (1, nil): symbol = "+"
+		case (0, 1?): symbol = "?"
+		case (let minimum, nil): symbol = "**\(minimum)..*"
+		case (let minimum, let maximum?): symbol = "**\(minimum)..\(maximum)"
+		}
+		switch quantifier.mode {
+		case .greedy: break
+		case .frugal: symbol += "?"
+		case .ratchet: symbol += ":"
+		}
+		return symbol
+	}
+
+	/// One set of a character class, with `-` in front when it is taken away.
+	static func classTerm(_ term: RegexClassTerm) -> String {
+		let sign = term.isSubtracted ? "-" : "+"
+		switch term.set {
+		case .items(let items):
+			var parts: [String] = []
+			for item in items {
+				switch item {
+				case .character(let character):
+					parts.append(quoted(character))
+				case .range(let lower, let upper):
+					parts.append("\(quoted(lower))..\(quoted(upper))")
+				case .builtin(let builtin, let negated):
+					parts.append((negated ? "!" : "") + builtin.rawValue)
+				}
+			}
+			return list(sign, parts)
+		case .property(let property):
+			var text = (property.isNegated ? "!" : "") + property.name
+			if let value = property.value {
+				text += "=" + value
+			}
+			return "(\(sign) :\(text))"
+		case .named(let name):
+			return "(\(sign) \(name))"
+		}
 	}
 
 	static func arguments(_ list: ArgumentList) -> [String] {

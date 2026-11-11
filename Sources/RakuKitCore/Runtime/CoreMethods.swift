@@ -33,14 +33,16 @@
 /// protect their own parameters, so a fresh value can be passed to them
 /// directly. `Runtime.makeDescriptor` is the worked example of the rule.
 ///
-/// **4. Fail by throwing**, never by trapping:
-/// `throw runtime.fail(.invalidOperand, "…")`. The message is what the user
-/// sees for now; typed exceptions replace the fault codes later without a
-/// change to this shape.
+/// **4. Fail by throwing**, never by trapping, and name the class of the
+/// exception: `throw runtime.raise(.divideByZero, "…")`. The message is the
+/// complete text the user sees. See ``CoreExceptions`` for the pattern.
 ///
-/// **5. Do not call back into Raku code** from a native method. A method
-/// that needs to run a block or another method written in Raku belongs in
-/// the prelude or has to be driven by the virtual machine.
+/// **5. Call back into Raku code only where nothing has to be suspended.**
+/// A native method can run a block or a method written in Raku
+/// (``CoreCallables`` shows how), but the called code then runs in a nested
+/// loop, across which nothing can be suspended or resumed. A method whose
+/// block must be able to do that belongs in the prelude or has to be driven
+/// by the virtual machine.
 ///
 /// **6. Register the method** in ``Runtime/installCoreMethods()`` with one
 /// line. A type inherits the methods of its parents, so register a method on
@@ -82,6 +84,13 @@ enum CoreMethods {
 		let digits = runtime.intDecimalString(invocant)
 		return runtime.heap.makeStr(digits)
 	}
+
+	// What `Nil` answers to a method it does not have: `Nil` again,
+	// whatever the method and its arguments. Absence stays absence along a
+	// chain of calls instead of becoming an error at its first link.
+	static func nilFallback(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		runtime.nilValue
+	}
 }
 
 extension Runtime {
@@ -91,5 +100,22 @@ extension Runtime {
 		addMethod("defined", to: .mu, CoreMethods.muDefined)
 		addMethod("WHAT", to: .mu, CoreMethods.muWhat)
 		addMethod("Str", to: .int, CoreMethods.intStr)
+		setFallbackMethod(of: .nilType, CoreMethods.nilFallback)
+	}
+
+	/// Gives a type a native function to run when a method is called that
+	/// the type and its ancestors do not have, instead of the failure "no
+	/// such method". Types derived from the type inherit it.
+	///
+	/// - Parameters:
+	///   - type: The type.
+	///   - function: The implementation; argument 0 is the invocant, the
+	///     rest are the arguments of the call. It is not told the name.
+	/// - Returns: The identifier of the registered function.
+	@discardableResult
+	public mutating func setFallbackMethod(of type: TypeID, _ function: @escaping NativeFunction) -> NativeID {
+		let id = natives.register(name: "\(types.name(of: type)).FALLBACK", function)
+		types.setFallback(.nativeFunction(id), for: type)
+		return id
 	}
 }

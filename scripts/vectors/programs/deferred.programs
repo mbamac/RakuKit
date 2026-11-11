@@ -1,0 +1,26 @@
+# Behaviour of the language that the compiler does not have yet: a call whose
+# arguments are all literals and cannot work is an error found while
+# compiling, and the type of a parameter of a single routine is checked when
+# the call is bound. Kept apart from the other lists so that a missing
+# feature fails one group of tests and not the group of its neighbours. Each
+# line is a program; see scripts/vectors/program-vectors.pl.
+
+# Literal arguments that fit no signature
+sub foo($x) { $x }; say foo(1, 2)
+sub foo($x) { $x }; say foo()
+sub foo { 42 }; say foo(1)
+sub foo { 42 }; say foo 1
+sub foo($x, $y) { $x + $y }; say foo(1)
+sub foo() { 1 }; say foo 2
+multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; say foo(1.5)
+multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; say foo(1, 2)
+multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; foo(Nil)
+multi foo(Int $a) { 'Int' }; multi foo(Str $a) { 'Str' }; try foo(Nil); say $!.WHAT
+
+# A call of a built-in routine that cannot work
+say defined()
+say defined 1, 2
+
+# The type of a parameter of a single routine
+sub foo(Int $x) { $x }; my $v = 'a'; try foo($v); say $!.WHAT; say $!.message
+sub foo(Int $x) { $x }; my $v = 'a'; say 'reached'; foo($v)

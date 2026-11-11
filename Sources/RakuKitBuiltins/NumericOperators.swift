@@ -133,11 +133,11 @@ enum NumericOperators {
 			power = try runtime.intPower(base, count)
 		} catch {
 			_ = runtime.takeFault()
-			throw runtime.fail(.numberTooLarge, "Numeric underflow")
+			throw runtime.raise(.numericUnderflow, "Numeric underflow")
 		}
 		let result = runtime.makeRationalResult(numerator: .int(1), denominator: power, fat: false)
 		if result.isNum && result.numValue == 0 {
-			throw runtime.fail(.numberTooLarge, "Numeric underflow")
+			throw runtime.raise(.numericUnderflow, "Numeric underflow")
 		}
 		return result
 	}

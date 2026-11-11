@@ -925,16 +925,23 @@ struct ErrorTests {
 	}
 
 	@Test("constructs that are outside the supported language are reported as not yet implemented", arguments: [
-		"sub f { }", "my @a = 1", "my ($a, $b) = 1, 2", "my Int $y", "my $y is rw", "my $y := 1",
+		"my ($a, $b) = 1, 2", "my Int $y", "my $y is rw", "my $y := 1",
 		"$x .= foo", "say 1 if $x", "while 1 { }", "for 1 { }", "loop { }",
-		"/x/", "[1, 2]", "<a b>", "-> $y { }", "1 R- 2", "$*OUT", "$0", "class A { }", "use v6",
-		"a => 1", ":a", "$x[0]", "$x{'a'}", "$x(1)", "END { }", "try { }", "do { }", "q/x/", "qq{x}",
-		"$x.^name", "@a", "%h", "&f", "{ 1 }.say", "{ 1 } + 1", "1 Z+ 2", "4 !eq 5",
+		"-> $y { }", "1 R- 2", "$*OUT", "$0", "class A { }", "use v6",
+		"a => 1", ":a", "$x{'a'}", "do { }", "q/x/", "qq{x}",
+		"$x.^name", "%h", "&f", "1 Z+ 2", "4 !eq 5",
 		"say 1 unless $x", "given 1 { }", "constant X = 1", "BEGIN { }", "‘x’",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("an array that was never declared is reported with its name")
+	func undeclaredArray() {
+		let rejected = failure(of: "@a")
+		#expect(rejected?.primary.kind == .undeclared(what: "Variable", symbol: "@a"))
+		#expect(rejected?.typeName == "X::Undeclared")
 	}
 
 	@Test("a routine is not rejected for being unknown: it may be declared later", arguments: [

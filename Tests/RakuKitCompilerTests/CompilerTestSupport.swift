@@ -64,6 +64,13 @@ enum ShownValue: Equatable, Sendable, CustomStringConvertible, ExpressibleByInte
 	case nilValue
 	/// A type object, by the name of its type: `(Any)` is `.type("Any")`.
 	case type(String)
+	/// A `List` with its elements; an element an array never assigned is
+	/// `.type("Any")`.
+	case list([ShownValue])
+	/// An `Array` with its elements.
+	case array([ShownValue])
+	/// A `Slip` with its elements.
+	case slip([ShownValue])
 
 	init(integerLiteral value: Int64) {
 		self = .int(value)
@@ -96,6 +103,26 @@ enum ShownValue: Equatable, Sendable, CustomStringConvertible, ExpressibleByInte
 			self = .nilValue
 		} else if runtime.heap.isStr(content) {
 			self = .text(runtime.heap.string(of: content))
+		} else if runtime.heap.isList(content) {
+			var elements: [ShownValue] = []
+			let count = runtime.heap.listCount(content.ref)
+			var index = 0
+			while index < count {
+				let slot = runtime.heap.listSlot(content.ref, Int64(index))
+				if slot == .absent {
+					elements.append(.type("Any"))
+				} else {
+					elements.append(ShownValue(of: slot, &runtime))
+				}
+				index += 1
+			}
+			if runtime.heap.isSlip(content) {
+				self = .slip(elements)
+			} else if runtime.heap.isArray(content) {
+				self = .array(elements)
+			} else {
+				self = .list(elements)
+			}
 		} else {
 			self = .type(runtime.typeName(of: content))
 		}
@@ -111,6 +138,9 @@ enum ShownValue: Equatable, Sendable, CustomStringConvertible, ExpressibleByInte
 		case .rat(let numerator, let denominator): return "Rat \(numerator)/\(denominator)"
 		case .nilValue: return "Nil"
 		case .type(let name): return "(\(name))"
+		case .list(let elements): return "List \(elements)"
+		case .array(let elements): return "Array \(elements)"
+		case .slip(let elements): return "Slip \(elements)"
 		}
 	}
 }
@@ -175,6 +205,11 @@ func registerStandIns(_ runtime: inout Runtime, recorder: CallRecorder) {
 /// A runtime with small reservations and the stand-in routines registered.
 func makeCompilerRuntime(_ mode: HeapMode, recorder: CallRecorder) throws -> Runtime {
 	var task = TaskConfiguration()
+	// The default backtracking stack reserves 256 MiB of address space per
+	// runtime. A text of ten thousand letters matched with backtracking
+	// needs a few entries per letter, so the stack is larger than in tests
+	// that match nothing long, and still small.
+	task.backtrackCapacity = 1 << 17
 	task.registerCapacity = 1 << 16
 	task.frameCapacity = 1 << 12
 	var runtime = try Runtime(configuration: mode.configuration, task: task)
@@ -238,7 +273,7 @@ struct ProgramRun {
 		switch last {
 		case .value(let shown): return "value \(shown)"
 		case .failure(let failure): return "compile error \(failure.primary.typeName): \(failure.primary.message)"
-		case .fault(let fault): return "fault \(fault.code): \(fault.message)"
+		case .fault(let fault): return "fault \(fault.typeName) (\(fault.code)): \(fault.message)"
 		case .unexpected(let text): return "unexpected error \(text)"
 		}
 	}

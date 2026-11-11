@@ -286,8 +286,7 @@ struct InterpreterErrorTests {
 		SyntaxErrorCase("1;\nunless 0 { 2 } else { 3 }", "X::Syntax::UnlessElse", line: 2),
 		SyntaxErrorCase("1;\n1 .. 2 .. 3", "X::Syntax::NonAssociative", line: 2),
 		SyntaxErrorCase("1;\n2;\nnonesuch(1)", "X::Undeclared::Symbols", line: 3),
-		SyntaxErrorCase("1;\n2;\n1, 2", "X::NYI", line: 3),
-		SyntaxErrorCase("1;\n2;\n()", "X::NYI", line: 3),
+		SyntaxErrorCase("1;\n2;\n3.isa(Nonesuch)", "X::Undeclared::Symbols", line: 3),
 	]
 
 	@Test("a program that does not compile throws a RakuError with the class of the error and its line", arguments: InterpreterErrorTests.compileErrors)
@@ -315,11 +314,11 @@ struct InterpreterErrorTests {
 		#expect(error.message == "Undeclared routine:\n    nonesuch used at line 2")
 	}
 
-	@Test("a program that dies while running throws a RakuError of the internal error type")
+	@Test("a program that dies while running throws a RakuError of the class of the exception")
 	func runtimeError() throws {
 		let host = try CollectedInterpreter()
 		let error = try raisedError(host.interpreter, "7 % 0")
-		#expect(error.typeName == "RakuKit::InternalError")
+		#expect(error.typeName == "X::Numeric::DivideByZero")
 		#expect(error.message == "Attempt to divide 7 by zero using %", "\(error.message)")
 	}
 
@@ -334,7 +333,7 @@ struct InterpreterErrorTests {
 	func missingMethod() throws {
 		let host = try CollectedInterpreter()
 		let error = try raisedError(host.interpreter, "5.nonesuch")
-		#expect(error.typeName == "RakuKit::InternalError")
+		#expect(error.typeName == "X::Method::NotFound")
 		#expect(error.message.contains("nonesuch"), "\(error.message)")
 	}
 
