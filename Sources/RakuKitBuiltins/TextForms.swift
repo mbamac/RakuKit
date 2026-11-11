@@ -19,8 +19,8 @@ enum TextForms {
 	/// The `.gist` of a value as Swift text, the way `say` needs it.
 	///
 	/// The values whose method is known not to be overridden (immediate
-	/// values and plain strings) are formatted here without a method call;
-	/// everything else is asked for `.gist`.
+	/// values, plain strings, `Int`s and `Rat`s) are formatted here without
+	/// a method call; everything else is asked for `.gist`.
 	static func gist(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> String {
 		let value = runtime.heap.decont(operand)
 		if value.isInt || value.isNativeInt {
@@ -34,6 +34,12 @@ enum TextForms {
 		}
 		if runtime.heap.isStr(value) && runtime.heap.typeID(of: value) == .str {
 			return runtime.heap.string(of: value)
+		}
+		if runtime.heap.isBigInt(value) && runtime.heap.typeID(of: value) == .int {
+			return runtime.intDecimalString(value)
+		}
+		if runtime.heap.isRational(value) && runtime.heap.typeID(of: value) == .rat {
+			return try RationalText.string(&runtime, value)
 		}
 		let answer = try runtime.callMethod(runtime.names.gist, on: value)
 		let text = runtime.heap.decont(answer)

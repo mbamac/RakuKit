@@ -1,0 +1,164 @@
+# Written by scripts/vectors/number-vectors.pl from scripts/vectors/numbers/strings.programs
+ok	say 'ab' x 2	abab\n
+ok	say 'ab' x 0	\n
+ok	say 'ab' x -1	\n
+ok	say 'ab' x 2.7	abab\n
+ok	say 'ab' x -2.7	\n
+ok	say 'ab' x 2.5e0	abab\n
+ok	say 'ab' x (5/2)	abab\n
+ok	say 'ab' x 1/2	\n
+ok	say 'ab' x '3'	ababab\n
+ok	say 'ab' x ' 3 '	ababab\n
+ok	say 'ab' x '2.9'	abab\n
+ok	say 'ab' x '1e1'	abababababababababab\n
+ok	say 'ab' x ''	\n
+ok	say 'ab' x 2e0	abab\n
+ok	say 'ab' x True	ab\n
+ok	say 'ab' x False	\n
+ok	say 5 x 3	555\n
+ok	say 1.5 x 2	1.51.5\n
+ok	say 1e0 x 2	11\n
+ok	say True x 2	TrueTrue\n
+ok	say '' x 5	\n
+ok	say 'é' x 2	éé\n
+ok	say 'a' x 2 x 3	aaaaaa\n
+ok	say 'a' ~ 'b' x 2	abb\n
+ok	say 'a' x 1 + 1	aa\n
+ok	say (1 x 3).WHAT	(Str)\n
+ok	say ('ab' x 2).WHAT	(Str)\n
+err	say 'ab' x 'b'		Cannot convert string to number: base-10 number must begin with valid digits or '.' in '<HERE>b' (indicated by <HERE>)
+err	say 'ab' x -1e400		Cannot convert -Inf to Int
+err	say 'ab' x (1e400 - 1e400)		Cannot convert NaN to Int
+err	say 'ab' x 1e400		Cat object not yet implemented. Sorry.
+err	say 'ab' x (1/0)		Attempt to divide by zero when calling .Int on Rational
+ok	my $s = 'ab'; $s x= 3; say $s	ababab\n
+err	my $s; $s x= 3		No zero-argument meaning for: infix:<x>
+ok	say 'abc' ~| 'A'	abc\n
+ok	say 'A' ~| 'abc'	abc\n
+ok	say 'abc' ~& 'A'	A\n
+ok	say 'A' ~& 'abc'	A\n
+ok	say 'abc' ~^ 'A'	 bc\n
+ok	say 'A' ~^ 'abc'	 bc\n
+ok	say 'A' ~| 3	s\n
+ok	say 3 ~| 'A'	s\n
+ok	say 1 ~& 3	1\n
+ok	say 12 ~| 3	32\n
+ok	say True ~| 'a'	urue\n
+ok	say 'ą' ~| ' '	ĥ\n
+ok	say 'a' ~^ 'ą'	Ť\n
+ok	say 'ż' ~| 'ж'	վ\n
+ok	say '😀' ~^ 'a'	🙡\n
+ok	say '😀' ~| '😁'	😁\n
+ok	say '' ~| 'abc'	abc\n
+ok	say '' ~& 'abc'	\n
+ok	say '' ~^ 'abc'	abc\n
+ok	say 'abc' ~& ''	\n
+ok	say 'abc' ~| ''	abc\n
+ok	say 'a' ~| 'b' ~& 'c'	c\n
+ok	say 'ab' ~ 'c' ~| 'd'	abg\n
+ok	say 'a' ~| 'b' ~ 'c'	cc\n
+ok	say ('a' ~| 'b').WHAT	(Str)\n
+ok	say 'abc' ~| 'xyz'	y{{\n
+ok	say 'abc' ~& 'xyz'	``b\n
+ok	say 'zażółć' ~| 'ABCDEF'	{cſ÷ŇŇ\n
+ok	my $x = 'z'; $x ~|= 'I'; say $x	{\n
+ok	my $x = 'z'; $x ~&= 'I'; say $x	H\n
+ok	my $x = 'z'; $x ~^= 'C'; say $x	9\n
+errp	say "\\x[10FFFF]" ~^ "\\x[F0000]"		chr codepoint 2097151 (0x1FFFFF) is out of bounds
+errp	say "\\x[F0000]" ~| "\\x[100000]"		chr codepoint 2031616 (0x1F0000) is out of bounds
+ok	my $a = 'fred'; $a++; say $a	free\n
+ok	my $a = 'fred'; $a--; say $a	frec\n
+ok	my $a = 'z'; say $a++; say $a	z\naa\n
+ok	my $a = 'z'; say ++$a; say $a	aa\naa\n
+ok	my $a = 'Zz'; $a++; say $a	AAa\n
+ok	my $a = 'zz'; $a++; say $a	aaa\n
+ok	my $a = 'a9'; $a++; say $a	b0\n
+ok	my $a = 'Az9'; $a++; say $a	Ba0\n
+ok	my $a = 'file9.txt'; $a++; say $a	filf0.txt\n
+ok	my $a = '5'; $a++; say $a; say $a.WHAT	6\n(Str)\n
+ok	my $a = '5'; $a--; say $a; say $a.WHAT	4\n(Str)\n
+ok	my $a = '123.456'; $a++; say $a	124.456\n
+err	my $a = 'a'; $a--; say $a		Decrement out of range
+err	my $a = '0'; $a--; say $a		Decrement out of range
+ok	my $a; $a++; say $a	1\n
+ok	my $a; $a--; say $a	-1\n
+ok	my $a = 'Zz'; $a--; say $a	Zy\n
+ok	my $a = 'ba'; $a--; say $a	az\n
+ok	my $a = '10'; $a--; say $a	09\n
+ok	my $a = 'b0'; $a--; say $a	a9\n
+ok	say 'fred'.succ	free\n
+ok	say 'fred'.pred	frec\n
+ok	say 'az'.succ	ba\n
+ok	say 'az'.pred	ay\n
+ok	say 'zz'.succ	aaa\n
+ok	say 'zz'.pred	zy\n
+ok	say 'Zz'.succ	AAa\n
+ok	say 'Zz'.pred	Zy\n
+ok	say 'zZ'.succ	aaA\n
+ok	say 'zZ'.pred	zY\n
+ok	say 'a9'.succ	b0\n
+ok	say 'a9'.pred	a8\n
+ok	say 'Az9'.succ	Ba0\n
+ok	say 'Az9'.pred	Az8\n
+ok	say 'a'.succ	b\n
+err	say 'a'.pred		Decrement out of range
+ok	say 'aa'.succ	ab\n
+err	say 'aa'.pred		Decrement out of range
+ok	say 'b0'.succ	b1\n
+ok	say 'b0'.pred	a9\n
+ok	say 'ba'.succ	bb\n
+ok	say 'ba'.pred	az\n
+ok	say 'Ba'.succ	Bb\n
+ok	say 'Ba'.pred	Az\n
+ok	say 'B00'.succ	B01\n
+ok	say 'B00'.pred	A99\n
+ok	say 'a0'.succ	a1\n
+err	say 'a0'.pred		Decrement out of range
+ok	say 'A00'.succ	A01\n
+err	say 'A00'.pred		Decrement out of range
+ok	say '0'.succ	1\n
+err	say '0'.pred		Decrement out of range
+ok	say '00'.succ	01\n
+err	say '00'.pred		Decrement out of range
+ok	say '9'.succ	10\n
+ok	say '9'.pred	8\n
+ok	say '09'.succ	10\n
+ok	say '09'.pred	08\n
+ok	say '99'.succ	100\n
+ok	say '99'.pred	98\n
+ok	say 'a.b'.succ	b.b\n
+err	say 'a.b'.pred		Decrement out of range
+ok	say 'file9.txt'.succ	filf0.txt\n
+ok	say 'file9.txt'.pred	file8.txt\n
+ok	say 'file.txt'.succ	filf.txt\n
+ok	say 'file.txt'.pred	fild.txt\n
+ok	say 'a.9.z'.succ	b.9.z\n
+err	say 'a.9.z'.pred		Decrement out of range
+ok	say '.txt'.succ	.txt\n
+ok	say '.txt'.pred	.txt\n
+ok	say '-1'.succ	-2\n
+ok	say '-1'.pred	-0\n
+ok	say '1.5'.succ	2.5\n
+ok	say '1.5'.pred	0.5\n
+ok	say '123.456'.succ	124.456\n
+ok	say '123.456'.pred	122.456\n
+ok	say 'a '.succ	a \n
+ok	say 'a '.pred	a \n
+ok	say '!'.succ	!\n
+ok	say '!'.pred	!\n
+ok	say 'Aa!'.succ	Aa!\n
+ok	say 'Aa!'.pred	Aa!\n
+ok	say '1e5'.succ	1e6\n
+ok	say '1e5'.pred	1e4\n
+ok	say '0x1F'.succ	0x1G\n
+ok	say '0x1F'.pred	0x1E\n
+ok	say 'Inf'.succ	Ing\n
+ok	say 'Inf'.pred	Ine\n
+ok	say 'NaN'.succ	NaO\n
+ok	say 'NaN'.pred	NaM\n
+ok	say 'a b'.succ	a c\n
+ok	say 'a b'.pred	a a\n
+ok	say ' a'.succ	 b\n
+err	say ' a'.pred		Decrement out of range
+ok	say ''.succ	\n
+ok	say ''.pred	\n

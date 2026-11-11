@@ -56,6 +56,10 @@ enum ShownValue: Equatable, Sendable, CustomStringConvertible, ExpressibleByInte
 	case num(Double)
 	case text(String)
 	case bool(Bool)
+	/// An `Int` outside 64 bits, as decimal text.
+	case bigInt(String)
+	/// A `Rat` by its numerator and denominator as decimal text.
+	case rat(String, String)
 	/// `Nil`.
 	case nilValue
 	/// A type object, by the name of its type: `(Any)` is `.type("Any")`.
@@ -82,6 +86,12 @@ enum ShownValue: Equatable, Sendable, CustomStringConvertible, ExpressibleByInte
 			self = .num(content.numValue)
 		} else if content.isBool {
 			self = .bool(content.boolValue)
+		} else if runtime.heap.isBigInt(content) {
+			self = .bigInt(runtime.heap.intDecimalString(content))
+		} else if runtime.heap.isRational(content) && !runtime.heap.isFatRational(content) {
+			let numerator = runtime.heap.intDecimalString(runtime.heap.numerator(of: content))
+			let denominator = runtime.heap.intDecimalString(runtime.heap.denominator(of: content))
+			self = .rat(numerator, denominator)
 		} else if content == runtime.nilValue {
 			self = .nilValue
 		} else if runtime.heap.isStr(content) {
@@ -97,6 +107,8 @@ enum ShownValue: Equatable, Sendable, CustomStringConvertible, ExpressibleByInte
 		case .num(let value): return "Num \(value)"
 		case .text(let value): return "Str \(value.debugDescription)"
 		case .bool(let value): return value ? "True" : "False"
+		case .bigInt(let value): return "big Int \(value)"
+		case .rat(let numerator, let denominator): return "Rat \(numerator)/\(denominator)"
 		case .nilValue: return "Nil"
 		case .type(let name): return "(\(name))"
 		}

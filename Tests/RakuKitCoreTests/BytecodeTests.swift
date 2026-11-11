@@ -105,7 +105,7 @@ struct BytecodeTests {
 			(.registerFlag, [.loadBool]),
 			(.registerConstant, [.loadConst, .newScalar]),
 			(.jump, [.jump]),
-			(.registerJump, [.jumpIfTrue, .jumpIfFalse]),
+			(.registerJump, [.jumpIfTrue, .jumpIfFalse, .jumpIfDefined]),
 			(.registerPairJump, fusedJumpOpcodes),
 			(.call, [.call]),
 			(.nativeCall, [.callNative]),
@@ -347,6 +347,7 @@ struct BytecodeTests {
 		builder.emitJump(to: end)
 		builder.emitJump(.jumpIfTrue, p0, to: end)
 		builder.emitJump(.jumpIfFalse, p0, to: end)
+		builder.emitJump(.jumpIfDefined, p0, to: end)
 		for opcode in fusedJumpOpcodes {
 			builder.emitJump(opcode, p0, p1, to: end)
 		}
@@ -398,6 +399,7 @@ struct BytecodeTests {
 			"jump",
 			"jumpIfTrue r0,",
 			"jumpIfFalse r0,",
+			"jumpIfDefined r0,",
 			"jumpIfEq r0, r1,",
 			"jumpIfNe r0, r1,",
 			"jumpIfLt r0, r1,",
@@ -895,5 +897,134 @@ struct BytecodeTests {
 		#expect(innerWhileHeld)
 		#expect(!innerAfter)
 		#expect(!outerAfter)
+	}
+	// MARK: Constants of any size
+
+	/// The digit values of decimal text.
+	private func decimalDigits(_ text: String) -> [UInt8] {
+		text.utf8.map { $0 - 48 }
+	}
+
+	@Test("a constant given by digits becomes a big Int when the code is finished", arguments: HeapMode.allCases)
+	func bigIntegerConstant(_ mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		var builder = CodeBuilder(name: "big", parameterCount: 0)
+		let result = builder.newRegister()
+		let constant = builder.constant(integerDigits: decimalDigits("123456789012345678901234567890"), radix: 10)
+		builder.emit(.loadConst, result, constant)
+		builder.emit(.ret, result)
+		let code = try assembleCode(&runtime, builder)
+		let lines = runtime.disassemble(code.ref)
+		let outcome = runCodeKeepingResult(&runtime, code)
+		let value = try #require(outcome.returned)
+		let isBig = runtime.heap.isBigInt(value)
+		let text = runtime.heap.intDecimalString(value)
+		#expect(lines.first == "loadConst r0, k0 (123456789012345678901234567890)")
+		#expect(isBig)
+		#expect(text == "123456789012345678901234567890")
+	}
+
+	@Test("the digits of a constant in another radix, and its sign", arguments: HeapMode.allCases)
+	func integerConstantInAnotherRadix(_ mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		var builder = CodeBuilder(name: "radix", parameterCount: 0)
+		let first = builder.newRegister()
+		let second = builder.newRegister()
+		let hex = builder.constant(integerDigits: [UInt8](repeating: 15, count: 18), radix: 16)
+		let negative = builder.constant(integerDigits: decimalDigits("99999999999999999999"), radix: 10, negative: true)
+		builder.emit(.loadConst, first, hex)
+		builder.emit(.loadConst, second, negative)
+		builder.emit(.add, first, first, second)
+		builder.emit(.ret, first)
+		let code = try assembleCode(&runtime, builder)
+		let outcome = runCodeKeepingResult(&runtime, code)
+		let value = try #require(outcome.returned)
+		// (2^72 - 1) - (10^20 - 1) = 2^72 - 10^20.
+		let text = runtime.heap.intDecimalString(value)
+		#expect(text == "4622366482869645213696")
+	}
+
+	@Test("a constant given by digits that fits in 64 bits is a plain value", arguments: HeapMode.allCases)
+	func smallIntegerConstantIsImmediate(_ mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		var builder = CodeBuilder(name: "small", parameterCount: 0)
+		let result = builder.newRegister()
+		let constant = builder.constant(integerDigits: decimalDigits("9223372036854775807"), radix: 10)
+		builder.emit(.loadConst, result, constant)
+		builder.emit(.ret, result)
+		let code = try assembleCode(&runtime, builder)
+		let outcome = runCode(&runtime, code)
+		#expect(outcome == .value(.int(Int64.max)))
+		var minimum = CodeBuilder(name: "minimum", parameterCount: 0)
+		let target = minimum.newRegister()
+		let negative = minimum.constant(integerDigits: decimalDigits("9223372036854775808"), radix: 10, negative: true)
+		minimum.emit(.loadConst, target, negative)
+		minimum.emit(.ret, target)
+		let minimumCode = try assembleCode(&runtime, minimum)
+		let minimumOutcome = runCode(&runtime, minimumCode)
+		#expect(minimumOutcome == .value(.int(Int64.min)))
+	}
+
+	/// The numerator and denominator of the `Rat` a one-constant block
+	/// returns, and whether it is a `FatRat`; `nil` when it is no rational.
+	private func rationalConstantParts(
+		_ runtime: inout Runtime, numerator: String, denominator: String, negative: Bool = false
+	) throws -> (numerator: String, denominator: String, isFat: Bool)? {
+		var builder = CodeBuilder(name: "rational", parameterCount: 0)
+		let result = builder.newRegister()
+		let constant = builder.constant(rationalNumerator: decimalDigits(numerator), denominator: decimalDigits(denominator), negative: negative)
+		builder.emit(.loadConst, result, constant)
+		builder.emit(.ret, result)
+		let code = try assembleCode(&runtime, builder)
+		let outcome = runCodeKeepingResult(&runtime, code)
+		guard let value = outcome.returned, runtime.heap.isRational(value) else {
+			return nil
+		}
+		let top = runtime.heap.intDecimalString(runtime.heap.numerator(of: value))
+		let bottom = runtime.heap.intDecimalString(runtime.heap.denominator(of: value))
+		return (top, bottom, runtime.heap.isFatRational(value))
+	}
+
+	@Test("a constant given by the digits of a fraction is a Rat in lowest terms, however large the denominator", arguments: HeapMode.allCases)
+	func rationalConstant(_ mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let simple = try rationalConstantParts(&runtime, numerator: "15", denominator: "10")
+		let negative = try rationalConstantParts(&runtime, numerator: "15", denominator: "10", negative: true)
+		// 1234567890123456789012345 / 10^24 reduces by 5 and keeps a
+		// denominator beyond 2^64: a literal does not fall back to a Num.
+		let large = try rationalConstantParts(&runtime, numerator: "1234567890123456789012345", denominator: "1" + String(repeating: "0", count: 24))
+		let whole = try rationalConstantParts(&runtime, numerator: "30", denominator: "10")
+		#expect(simple?.numerator == "3")
+		#expect(simple?.denominator == "2")
+		#expect(simple?.isFat == false)
+		#expect(negative?.numerator == "-3")
+		#expect(negative?.denominator == "2")
+		#expect(large?.numerator == "246913578024691357802469")
+		#expect(large?.denominator == "200000000000000000000000")
+		#expect(whole?.numerator == "3")
+		#expect(whole?.denominator == "1")
+	}
+
+	@Test("jumpIfDefined jumps on every value but a type object, and a container is asked about its content", arguments: HeapMode.allCases)
+	func jumpOnDefinedness(_ mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let code = try assembleTruthBranch(&runtime, .jumpIfDefined)
+		let text = rootedString(&runtime, "text")
+		let integer = Value.object(runtime.types.typeObject(of: .int))
+		let nilValue = runtime.nilValue
+		let filled = try makeContainer(&runtime, holding: .int(0))
+		let holdingType = try makeContainer(&runtime, holding: integer)
+		let empty = try makeContainer(&runtime)
+		let thing = try runtime.defineType(name: "Thing", parents: [.any])
+		let instance = makeInstance(&runtime, of: thing)
+		let cases: [(String, Value, Bool)] = [
+			("Int", .int(0), true), ("Num", .num(0.0), true), ("True", .bool(true), true), ("False", .bool(false), true),
+			("Str", text, true), ("instance", instance, true), ("type object", integer, false), ("Nil", nilValue, false),
+			("container with 0", filled, true), ("container with a type object", holdingType, false), ("empty container", empty, false),
+		]
+		for (label, value, defined) in cases {
+			let outcome = runCode(&runtime, code, [value])
+			#expect(outcome == .value(.int(defined ? 1 : 0)), "\(label)")
+		}
 	}
 }

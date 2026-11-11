@@ -37,6 +37,9 @@ enum Numification {
 		if invocant.isNativeInt {
 			return .int(invocant.intValue)
 		}
+		if runtime.heap.isBigInt(invocant) {
+			return invocant
+		}
 		Support.warnUndefinedNumeric(runtime, invocant)
 		return .int(0)
 	}
@@ -76,8 +79,12 @@ enum Numification {
 		}
 		let text = runtime.heap.string(of: invocant)
 		switch NumberReader.read(text) {
-		case .int(let value):
-			return .int(value)
+		case .integer(let digits):
+			return integer(&runtime, digits)
+		case .decimal(let digits, let fractionCount):
+			return decimal(&runtime, digits, fractionCount)
+		case .quotient(let numerator, let denominator):
+			return try quotient(&runtime, numerator, denominator)
 		case .num(let value):
 			return .num(value)
 		case .malformed(let reason, let position):
@@ -88,10 +95,66 @@ enum Numification {
 				.invalidOperand,
 				"Cannot convert string to number: \(reason) in '\(before)<HERE>\(after)' (indicated by <HERE>)"
 			)
-		case .overflow:
-			throw runtime.fail(.integerOverflow, "Int overflow in numification of '\(text)'; big integers are not implemented yet")
 		case .unsupported(let what):
 			throw runtime.fail(.unsupported, "Cannot convert string '\(text)' to a number: \(what) is not implemented yet")
+		}
+	}
+
+	// MARK: Values of what was read
+
+	// The Int of a digit sequence, of any length. In base 1 the only digit
+	// is 0.
+	static func integer(_ runtime: inout Runtime, _ digits: NumberReader.Digits) -> Value {
+		if digits.radix < 2 {
+			return .int(0)
+		}
+		return runtime.makeInt(digits: digits.values, radix: digits.radix, negative: digits.negative)
+	}
+
+	// A number with a radix point: all its digits over the radix to the
+	// number of digits after the point. It stays a Rat however long the
+	// denominator, as a number written in a program does.
+	static func decimal(_ runtime: inout Runtime, _ digits: NumberReader.Digits, _ fractionCount: Int) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let numerator = integer(&runtime, digits)
+		runtime.heap.protect(numerator)
+		var denominator = Value.int(1)
+		if digits.radix >= 2 {
+			let place: [UInt8] = [1] + [UInt8](repeating: 0, count: fractionCount)
+			denominator = runtime.makeInt(digits: place, radix: digits.radix, negative: false)
+		}
+		return runtime.makeRational(numerator: numerator, denominator: denominator, fat: false)
+	}
+
+	// `A/B`: two Ints make a Rat that is reduced and nothing else (`1/0`
+	// included); with a Num on either side the result is their Num
+	// quotient.
+	static func quotient(_ runtime: inout Runtime, _ top: NumberReader.Part, _ bottom: NumberReader.Part) throws(Raise) -> Value {
+		if case .integer(let numeratorDigits) = top, case .integer(let denominatorDigits) = bottom {
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let numerator = integer(&runtime, numeratorDigits)
+			runtime.heap.protect(numerator)
+			let denominator = integer(&runtime, denominatorDigits)
+			return runtime.makeRational(numerator: numerator, denominator: denominator, fat: false)
+		}
+		let dividend = double(&runtime, top)
+		let divisor = double(&runtime, bottom)
+		if divisor == 0 {
+			throw Support.divisionByZero(&runtime, dividend: dividend == 0 ? nil : NumText.format(dividend), "using /")
+		}
+		return .num(dividend / divisor)
+	}
+
+	static func double(_ runtime: inout Runtime, _ part: NumberReader.Part) -> Double {
+		switch part {
+		case .integer(let digits):
+			// Converted at once, so the Int needs no rooting.
+			let value = integer(&runtime, digits)
+			return runtime.intToNum(value)
+		case .num(let value):
+			return value
 		}
 	}
 
@@ -104,22 +167,45 @@ enum Numification {
 /// Reads a number written in a string, the way `Str.Numeric` does.
 ///
 /// Accepted: white space around the number; a sign (`+`, `-` or U+2212);
-/// `Inf` with an optional sign and `NaN` without one; an integer in base 10
+/// `Inf` with an optional sign and `NaN` without one; a number in base 10
 /// or, after `0x`, `0b`, `0o` or `0d` (lower case only, optionally followed
-/// by one `_`), in that base; an integer in the radix form `:16<FF>` with a
-/// base from 1 to 36; a decimal number with an exponent, which is a `Num`. Digits may be separated by single underscores; decimal digits of
-/// any script count. An empty or all-blank string is 0.
+/// by one `_`), in that base, or in the radix form `:16<FF>` with a base
+/// from 1 to 36. A number has whole digits, then optionally a radix point
+/// with at least one digit after it (a `Rat`), then, in base 10 only, an
+/// exponent (a `Num`); only a plain decimal number may start with the
+/// point (`.5`). Two numbers joined by `/` form a fraction: two integers
+/// make a `Rat`, a `Num` on either side makes a `Num`; a side with a radix
+/// point and a denominator with a sign are refused. Digits may be
+/// separated by single underscores; decimal digits of any script count.
+/// An empty or all-blank string is 0.
 ///
 /// Positions are counted in characters of the whole string, white space
 /// included, because the error message shows the string as given.
 enum NumberReader {
+	/// The digits of an integer: their values, most significant first.
+	struct Digits: Equatable {
+		var values: [UInt8]
+		var radix: Int
+		var negative: Bool
+	}
+
+	/// One side of a fraction.
+	enum Part: Equatable {
+		case integer(Digits)
+		case num(Double)
+	}
+
 	enum Outcome: Equatable {
-		case int(Int64)
+		/// An `Int` of any size.
+		case integer(Digits)
+		/// A `Rat`: all the digits, before and after the radix point, over
+		/// the radix to the power of the number of digits after it.
+		case decimal(Digits, fractionCount: Int)
+		/// `A/B`.
+		case quotient(Part, Part)
 		case num(Double)
 		/// Not a number; the reason and the position where reading stopped.
 		case malformed(reason: String, position: Int)
-		/// An integer outside 64 bits.
-		case overflow
 		/// A number of a kind the interpreter cannot represent yet.
 		case unsupported(String)
 	}
@@ -135,24 +221,73 @@ enum NumberReader {
 			end -= 1
 		}
 		if start == end {
-			return .int(0)
+			return .integer(Digits(values: [], radix: 10, negative: false))
 		}
 		var reader = Cursor(characters: characters, index: start, end: end)
+		let first = simpleNumber(&reader)
+		if isFailure(first) {
+			return first
+		}
+		if reader.peek != "/" {
+			return reader.finish(first)
+		}
+		let slash = reader.index
+		reader.index += 1
+		if reader.peek == nil {
+			return .malformed(reason: "denominator expected after '/'", position: reader.index)
+		}
+		// A fraction is written with integers: a side with a radix point
+		// and a denominator with its own sign are not numbers of this form.
+		guard let numerator = part(of: first) else {
+			return .malformed(reason: "numerator of a fraction must be an integer", position: slash)
+		}
+		if reader.peek == "+" || reader.peek == "-" || reader.peek == "\u{2212}" {
+			return .malformed(reason: "denominator of a fraction cannot have a sign", position: reader.index)
+		}
+		let denominatorStart = reader.index
+		let second = simpleNumber(&reader)
+		if isFailure(second) {
+			return second
+		}
+		guard let denominator = part(of: second) else {
+			return .malformed(reason: "denominator of a fraction must be an integer", position: denominatorStart)
+		}
+		return reader.finish(.quotient(numerator, denominator))
+	}
+
+	static func isFailure(_ outcome: Outcome) -> Bool {
+		switch outcome {
+		case .malformed, .unsupported:
+			return true
+		default:
+			return false
+		}
+	}
+
+	// What a side of a fraction may be: an integer or a `Num`.
+	static func part(of outcome: Outcome) -> Part? {
+		switch outcome {
+		case .integer(let digits):
+			return .integer(digits)
+		case .num(let value):
+			return .num(value)
+		default:
+			return nil
+		}
+	}
+
+	// One number with its sign: `NaN` (without a sign), `Inf`, a number
+	// after a base prefix, a radix form, or a plain decimal number.
+	static func simpleNumber(_ reader: inout Cursor) -> Outcome {
+		if reader.skip("NaN") {
+			return .num(Double.nan)
+		}
 		var negative = false
-		var signed = false
 		if reader.peek == "+" {
-			signed = true
 			reader.index += 1
 		} else if reader.peek == "-" || reader.peek == "\u{2212}" {
-			signed = true
 			negative = true
 			reader.index += 1
-		}
-		if reader.skip("Inf") {
-			return reader.finish(.num(negative ? -Double.infinity : Double.infinity))
-		}
-		if !signed && reader.skip("NaN") {
-			return reader.finish(.num(Double.nan))
 		}
 		if reader.peek == ":" {
 			reader.index += 1
@@ -163,34 +298,46 @@ enum NumberReader {
 			if reader.peek == "_" {
 				reader.index += 1
 			}
-			let digits = reader.digits(radix: radix)
-			if digits.isEmpty {
-				if reader.peek == "." {
-					return .unsupported("a fractional number (Rat)")
-				}
+			return body(&reader, radix: radix, negative: negative, leadingPoint: false)
+		}
+		if reader.skip("Inf") {
+			return .num(negative ? -Double.infinity : Double.infinity)
+		}
+		return body(&reader, radix: 10, negative: negative, leadingPoint: true)
+	}
+
+	// The digits of a number in a base: whole digits, then a radix point
+	// and more digits, then in base 10 an exponent. Only a plain decimal
+	// number may leave out the whole digits (`.5`).
+	static func body(_ reader: inout Cursor, radix: Int, negative: Bool, leadingPoint: Bool) -> Outcome {
+		if radix > 36 {
+			return .malformed(reason: "Cannot convert radix of \(radix) (max 36)", position: reader.index)
+		}
+		var whole: [Int] = []
+		if !(leadingPoint && reader.peek == ".") {
+			whole = reader.digits(radix: radix)
+			if whole.isEmpty {
 				return .malformed(reason: "base-\(radix) number must begin with valid digits or '.'", position: reader.index)
 			}
-			if reader.peek == "." {
-				return .unsupported("a fractional number (Rat)")
-			}
-			return reader.finish(integer(digits, radix: radix, negative: negative))
 		}
-		let wholeStart = reader.index
-		let whole = reader.digits(radix: 10)
 		var fraction: [Int] = []
 		var hasPoint = false
 		if reader.peek == "." {
 			reader.index += 1
-			fraction = reader.digits(radix: 10)
+			fraction = reader.digits(radix: radix)
 			if fraction.isEmpty {
 				return .malformed(reason: "radix point must be followed by one or more valid digits", position: reader.index)
 			}
 			hasPoint = true
 		}
-		if whole.isEmpty && !hasPoint {
-			return .malformed(reason: "base-10 number must begin with valid digits or '.'", position: wholeStart)
-		}
+		// In a base above 14 the letter `e` is a digit and never gets here.
 		if reader.peek == "e" || reader.peek == "E" {
+			if radix != 10 {
+				return .malformed(
+					reason: "'E' or 'e' style exponent only allowed on decimal (base-10) numbers, not base-\(radix)",
+					position: reader.index
+				)
+			}
 			reader.index += 1
 			var exponentSign = ""
 			if reader.peek == "+" {
@@ -203,9 +350,6 @@ enum NumberReader {
 			if exponent.isEmpty {
 				return .malformed(reason: "'E' or 'e' must be followed by decimal (base-10) integer", position: reader.index)
 			}
-			if reader.index != end {
-				return .malformed(reason: "trailing characters after number", position: reader.index)
-			}
 			// The digits are rewritten in ASCII, so the standard library's
 			// correctly rounded conversion does the arithmetic.
 			let wholeText = whole.isEmpty ? "0" : asciiDigits(whole)
@@ -216,86 +360,59 @@ enum NumberReader {
 			}
 			return .num(negative ? -value : value)
 		}
-		if hasPoint {
-			if reader.index != end {
-				return .malformed(reason: "trailing characters after number", position: reader.index)
-			}
-			return .unsupported("a fractional number (Rat)")
+		// A single `*` starts a multiplier (`:16<FF*16**2>`); `**` does not.
+		if reader.peek == "*" && reader.character(at: 1) != "*" {
+			return .unsupported("a number with a multiplier")
 		}
-		if reader.peek == "/" {
-			return .unsupported("a fraction (Rat)")
-		}
-		return reader.finish(integer(whole, radix: 10, negative: negative))
+		let digits = Digits(values: (whole + fraction).map { UInt8($0) }, radix: radix, negative: negative)
+		return hasPoint ? .decimal(digits, fractionCount: fraction.count) : .integer(digits)
 	}
 
-	// The radix form `:16<FF>`, read from just after the colon. The base is
-	// written in decimal digits of any script; the body takes the digits of
-	// the base with single underscores between them. Only an integer body
-	// is read so far: a radix point, an exponent, a `*` multiplier and the
-	// `:16[15,15]` digit list are not implemented yet.
+	// The radix form `:16<FF>` (or `:16«FF»`), read from just after the
+	// colon. The base is written in decimal digits of any script; the body
+	// is read like any number in that base. The `:16[15,15]` digit list is
+	// not implemented yet.
 	static func radixNumber(_ reader: inout Cursor, negative: Bool) -> Outcome {
 		let baseDigits = reader.digits(radix: 10)
 		if baseDigits.isEmpty {
 			return .malformed(reason: "radix (in decimal) expected after ':'", position: reader.index)
 		}
-		guard case .int(let base) = integer(baseDigits, radix: 10, negative: false) else {
-			return .overflow
+		// Any base above 36 is refused, so a long one is only capped.
+		var base = 0
+		for digit in baseDigits {
+			base = min(base * 10 + digit, 1_000_000)
 		}
 		if reader.peek == "[" {
 			return .unsupported("a radix number with a digit list")
 		}
-		guard reader.peek == "<" else {
+		let opening: Character
+		let closing: Character
+		switch reader.peek {
+		case "<"?:
+			opening = "<"
+			closing = ">"
+		case "«"?:
+			opening = "«"
+			closing = "»"
+		default:
 			return .malformed(
 				reason: "malformed ':\(base)' style radix number, expecting '<' or '[' after the base",
 				position: reader.index
 			)
 		}
 		reader.index += 1
-		if base > 36 {
-			return .malformed(reason: "Cannot convert radix of \(base) (max 36)", position: reader.index)
+		let number = body(&reader, radix: base, negative: negative, leadingPoint: false)
+		if isFailure(number) {
+			return number
 		}
-		let radix = Int(base)
-		let bodyStart = reader.index
-		let digits = reader.digits(radix: radix)
-		if digits.isEmpty {
-			return .malformed(reason: "base-\(radix) number must begin with valid digits or '.'", position: bodyStart)
-		}
-		var unsupported: String?
-		if reader.peek == "." {
-			reader.index += 1
-			if reader.digits(radix: radix).isEmpty {
-				return .malformed(reason: "radix point must be followed by one or more valid digits", position: reader.index)
-			}
-			unsupported = "a fractional number (Rat)"
-		}
-		// A letter `e` here is not a digit of the base, so it starts an
-		// exponent.
-		if reader.peek == "e" || reader.peek == "E" {
-			reader.index += 1
-			if reader.peek == "+" || reader.peek == "-" || reader.peek == "\u{2212}" {
-				reader.index += 1
-			}
-			if reader.digits(radix: 10).isEmpty {
-				return .malformed(reason: "'E' or 'e' must be followed by decimal (base-10) integer", position: reader.index)
-			}
-			unsupported = unsupported ?? "a radix number with an exponent"
-		}
-		if reader.peek == "*" {
-			return .unsupported("a radix number with a multiplier")
-		}
-		guard reader.peek == ">" else {
+		guard reader.peek == closing else {
 			return .malformed(
-				reason: "malformed ':\(base)' style radix number, expecting '>' after the body",
+				reason: "malformed ':\(base)\(opening)\(closing)' style radix number, expecting '\(closing)' after the body",
 				position: reader.index
 			)
 		}
 		reader.index += 1
-		// The whole string is checked before a form that cannot be computed
-		// yet is reported, so a malformed string still gets its own error.
-		if let unsupported {
-			return reader.finish(.unsupported(unsupported))
-		}
-		return reader.finish(integer(digits, radix: radix, negative: negative))
+		return number
 	}
 
 	// MARK: Pieces
@@ -395,29 +512,5 @@ enum NumberReader {
 
 	static func asciiDigits(_ digits: [Int]) -> String {
 		String(digits.map { Character(Unicode.Scalar(UInt8(48 + $0))) })
-	}
-
-	// The integer of a digit sequence; `overflow` beyond 64 bits.
-	static func integer(_ digits: [Int], radix: Int, negative: Bool) -> Outcome {
-		var magnitude: UInt64 = 0
-		for digit in digits {
-			let scaled = magnitude.multipliedReportingOverflow(by: UInt64(radix))
-			let added = scaled.partialValue.addingReportingOverflow(UInt64(digit))
-			if scaled.overflow || added.overflow {
-				return .overflow
-			}
-			magnitude = added.partialValue
-		}
-		let limit = UInt64(Int64.max)
-		if negative {
-			if magnitude > limit + 1 {
-				return .overflow
-			}
-			return .int(magnitude == limit + 1 ? Int64.min : -Int64(magnitude))
-		}
-		if magnitude > limit {
-			return .overflow
-		}
-		return .int(Int64(magnitude))
 	}
 }

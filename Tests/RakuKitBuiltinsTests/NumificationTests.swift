@@ -130,21 +130,73 @@ let numifyFailureCases: [NumifyCase] = [
 	NumifyCase("1e_3", notANumber(exponentNeedsInteger, "1e<HERE>_3")),
 ]
 
-/// Integers that do not fit in 64 bits; the language gives a big integer.
-let numifyOverflowCases: [NumifyCase] = [
-	NumifyCase("9223372036854775808", .fault(.integerOverflow)),
-	NumifyCase("-9223372036854775809", .fault(.integerOverflow)),
-	NumifyCase("99999999999999999999", .fault(.integerOverflow)),
-	NumifyCase("0xFFFFFFFFFFFFFFFF", .fault(.integerOverflow)),
+/// Integers that do not fit in 64 bits give a big integer, exact whatever
+/// the base the digits are written in.
+let numifyBigIntCases: [NumifyCase] = [
+	NumifyCase("9223372036854775808", .bigInt("9223372036854775808")),
+	NumifyCase("-9223372036854775809", .bigInt("-9223372036854775809")),
+	NumifyCase("99999999999999999999", .bigInt("99999999999999999999")),
+	NumifyCase("99999999999999999999999", .bigInt("99999999999999999999999")),
+	NumifyCase("-99999999999999999999999", .bigInt("-99999999999999999999999")),
+	NumifyCase("1_000_000_000_000_000_000_000", .bigInt("1000000000000000000000")),
+	NumifyCase("0xFFFFFFFFFFFFFFFF", .bigInt("18446744073709551615")),
+	NumifyCase("0o2000000000000000000000", .bigInt("18446744073709551616")),
+	NumifyCase(":16<FFFFFFFFFFFFFFFFFF>", .bigInt("4722366482869645213695")),
+	NumifyCase("  12345678901234567890123456789012345678901234567890  ", .bigInt("12345678901234567890123456789012345678901234567890")),
+	// A number that comes back into 64 bits is a plain Int.
+	NumifyCase("-0x8000000000000000", .int(Int64.min)),
 ]
 
-/// Forms whose value is a `Rat`, which the interpreter does not have yet.
+/// Forms whose value is a `Rat`: a decimal point, in any base, or two
+/// integers around a slash. The fraction is reduced, a denominator of any
+/// size is kept, and a zero denominator is allowed.
 let numifyRatCases: [NumifyCase] = [
-	NumifyCase("1.5", .fault(.unsupported)),
-	NumifyCase(".5", .fault(.unsupported)),
-	NumifyCase("1/2", .fault(.unsupported)),
-	NumifyCase("0x1.8", .fault(.unsupported)),
-	NumifyCase(":16<FF.8>", .fault(.unsupported)),
+	NumifyCase("1.5", .rat("3", "2")),
+	NumifyCase(".5", .rat("1", "2")),
+	NumifyCase("+.5", .rat("1", "2")),
+	NumifyCase("-.5", .rat("-1", "2")),
+	NumifyCase("  1.5  ", .rat("3", "2")),
+	NumifyCase("1_000.5", .rat("2001", "2")),
+	NumifyCase("1.0", .rat("1", "1")),
+	NumifyCase("0.0", .rat("0", "1")),
+	NumifyCase("-0.0", .rat("0", "1")),
+	NumifyCase("1.10", .rat("11", "10")),
+	NumifyCase("123456789012345678901234567890.5", .rat("246913578024691357802469135781", "2")),
+	NumifyCase("0.1234567890123456789012345", .rat("246913578024691357802469", "2000000000000000000000000")),
+	NumifyCase("\u{663}.\u{665}", .rat("7", "2")),
+	NumifyCase("1/2", .rat("1", "2")),
+	NumifyCase("1/3", .rat("1", "3")),
+	NumifyCase("-1/3", .rat("-1", "3")),
+	NumifyCase("2/4", .rat("1", "2")),
+	NumifyCase("1/0", .rat("1", "0")),
+	NumifyCase("0/0", .rat("0", "0")),
+	NumifyCase("-1/0", .rat("-1", "0")),
+	NumifyCase("0x1.8", .rat("3", "2")),
+	NumifyCase("0b1.1", .rat("3", "2")),
+	NumifyCase("0x1F.8", .rat("63", "2")),
+	NumifyCase(":16<FF.8>", .rat("511", "2")),
+	NumifyCase(":16<0.1>", .rat("1", "16")),
+	NumifyCase(":10<1.5>", .rat("3", "2")),
+	NumifyCase(":3<0.1>", .rat("1", "3")),
+	// A quotient with an exponent is a Num.
+	NumifyCase("1/3e0", .num(1.0 / 3.0)),
+	NumifyCase(".5e1", .num(5)),
+	NumifyCase("1.5e0", .num(1.5)),
+	NumifyCase("1e400", .num(Double.infinity)),
+]
+
+/// Strings with a sign on the denominator or a fractional part on one side of
+/// the slash are not numbers; a quotient takes two plain integers.
+let numifyBadQuotientCases: [NumifyCase] = [
+	NumifyCase("3/-2", .fault(.invalidOperand)),
+	NumifyCase("-3/-2", .fault(.invalidOperand)),
+	NumifyCase("+3/-2", .fault(.invalidOperand)),
+	NumifyCase("3.0/2", .fault(.invalidOperand)),
+	NumifyCase("3/2.0", .fault(.invalidOperand)),
+	NumifyCase("1/3x", notANumber(trailingCharacters, "1/3<HERE>x")),
+	NumifyCase("1.2.3", notANumber(trailingCharacters, "1.2<HERE>.3")),
+	NumifyCase("0x1p4", notANumber(trailingCharacters, "0x1<HERE>p4")),
+	NumifyCase("\u{221E}", notANumber(mustBeginWithDigits, "<HERE>\u{221E}")),
 ]
 
 /// A core type whose type object is converted to a number.
@@ -200,14 +252,19 @@ struct NumificationTests {
 		try expectNumeric(numifyFailureCases, mode)
 	}
 
-	@Test("Str.Numeric of an integer beyond 64 bits fails", arguments: HeapMode.allCases)
-	func strNumericFailsOnOverflow(_ mode: HeapMode) throws {
-		try expectNumeric(numifyOverflowCases, mode)
+	@Test("Str.Numeric of an integer beyond 64 bits is a big Int", arguments: HeapMode.allCases)
+	func strNumericGivesBigInts(_ mode: HeapMode) throws {
+		try expectNumeric(numifyBigIntCases, mode)
 	}
 
-	@Test("Str.Numeric of a fraction is reported as not implemented yet", arguments: HeapMode.allCases)
-	func strNumericOfFractionIsNotImplemented(_ mode: HeapMode) throws {
+	@Test("Str.Numeric of a fraction is a Rat, reduced and without a limit on the denominator", arguments: HeapMode.allCases)
+	func strNumericGivesRats(_ mode: HeapMode) throws {
 		try expectNumeric(numifyRatCases, mode)
+	}
+
+	@Test("Str.Numeric rejects a quotient that is not two plain integers, and other malformed forms", arguments: HeapMode.allCases)
+	func strNumericRejectsBadQuotients(_ mode: HeapMode) throws {
+		try expectNumeric(numifyBadQuotientCases, mode)
 	}
 
 	// MARK: Other types

@@ -14,7 +14,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 RAKU="$ROOT/tools/rakudo/bin/raku"
 SOURCES="$ROOT/vendor/rakudo/t/01-sanity"
 TARGET="$ROOT/Tests/Vectors/sanity"
-PROGRAMS="11-tap.t 01-literals.t 19-say.t 12-counter.t 02-op-math.t 04-op-cmp.t 13-equal.t 03-op-logic.t 14-if.t 05-var.t"
+PROGRAMS="11-tap.t 01-literals.t 19-say.t 12-counter.t 02-op-math.t 04-op-cmp.t 13-equal.t 03-op-logic.t 14-if.t 05-var.t 06-op-inplace.t 07-op-string.t"
 LIMIT=20
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/sanity-vectors.XXXXXX")

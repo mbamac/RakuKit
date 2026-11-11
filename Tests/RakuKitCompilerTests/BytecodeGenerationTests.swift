@@ -466,3 +466,142 @@ struct InterpolationInstructionTests {
 		#expect(lines.lines(of: "loadConst").count == 1)
 	}
 }
+
+// MARK: Assignment operators and constants of any size
+
+// The expected listings below are derived from the code of the generator and
+// the disassembler, not from a run. The structure (the order of the
+// instructions around the target, the test of definedness, the operator, the
+// store) is what the rules of the generator fix; register numbers follow
+// from the rule that a variable's container comes first and the two operands
+// of an operator sit on top.
+
+/// True when `run` occurs as a contiguous stretch of instruction names.
+private func containsRun(_ run: [String], in names: [String]) -> Bool {
+	if run.isEmpty || names.count < run.count {
+		return false
+	}
+	var start = 0
+	while start + run.count <= names.count {
+		if Array(names[start..<(start + run.count)]) == run {
+			return true
+		}
+		start += 1
+	}
+	return false
+}
+
+@Suite("Bytecode generation: assignment operators")
+struct CompoundAssignmentListingTests {
+	@Test("an operator with an instruction: target, right side, read of the target, test of definedness, neutral element, the same instruction as the infix, store")
+	func addition() throws {
+		let lines = try disassembly(of: "my $a = 1; $a += 1")
+		#expect(lines == [
+			"newScalar r1, k0 (<ContainerDescriptor>)",
+			"loadNil r0",
+			"loadInt r3, 1",
+			"assign r1, r3",
+			"move r2, r1",
+			"move r0, r1",
+			"loadInt r3, 1",
+			"decont r2, r0",
+			"jumpIfDefined r2, @10",
+			"loadInt r2, 0",
+			"add r2, r2, r3",
+			"assign r0, r2",
+			"decont r0, r0",
+			"ret r0",
+		])
+	}
+
+	@Test("the right side is computed before the target is read")
+	func rightSideFirst() throws {
+		let lines = try disassembly(of: "my $a = 1; $a += $a")
+		let names = lines.mnemonics
+		let read = try #require(names.firstIndex(of: "jumpIfDefined"))
+		// Everything that loads the right operand comes before the read of
+		// the target, which is the `decont` just in front of the test.
+		#expect(names[read - 1] == "decont")
+		#expect(names[read - 2] == "decont" || names[read - 2] == "move")
+		#expect(containsRun(["decont", "jumpIfDefined", "loadInt", "add", "assign"], in: names), "\(lines)")
+	}
+
+	@Test("an operator without an instruction is applied by a call of its routine; with no neutral element the undefined case calls the failing routine")
+	func operatorThroughARoutine() throws {
+		let lines = try disassembly(of: "my $a = 2; $a **= 3")
+		let names = lines.mnemonics
+		#expect(containsRun(["decont", "jumpIfDefined", "loadConst", "callNative", "callNative", "assign"], in: names), "\(lines)")
+		let calls = lines.lines(of: "callNative")
+		#expect(calls.count == 2, "\(lines)")
+		#expect(calls[1].hasSuffix(", 2, infix:<**>"), "\(calls)")
+		#expect(lines.lines(of: "loadConst").contains { $0.hasSuffix("(\"infix:<**>\")") }, "\(lines)")
+		#expect(lines.count(of: "add") == 0)
+	}
+
+	@Test("an operator with an instruction and no neutral element applies the instruction after the failing call")
+	func operatorWithoutIdentity() throws {
+		let lines = try disassembly(of: "my $a = 7; $a %= 4")
+		let names = lines.mnemonics
+		#expect(containsRun(["decont", "jumpIfDefined", "loadConst", "callNative", "mod", "assign"], in: names), "\(lines)")
+		#expect(lines.count(of: "callNative") == 1, "\(lines)")
+		#expect(lines.lines(of: "loadConst").contains { $0.hasSuffix("(\"infix:<%>\")") }, "\(lines)")
+	}
+
+	@Test("an operator with a neutral element loads it as an integer constant, not by a call")
+	func neutralElement() throws {
+		let lines = try disassembly(of: "my $a = 1; $a *= 3")
+		#expect(lines.lines(of: "loadInt").contains("loadInt r2, 1"), "\(lines)")
+		#expect(lines.count(of: "callNative") == 0, "\(lines)")
+		#expect(lines.count(of: "mul") == 1)
+	}
+
+	@Test("a short-circuit operator tests the target, and the right side and the store sit behind the jump")
+	func shortCircuit() throws {
+		let lines = try disassembly(of: "my $a = 0; $a ||= 5")
+		let names = lines.mnemonics
+		#expect(containsRun(["jumpIfTrue", "loadInt", "assign"], in: names), "\(lines)")
+		#expect(lines.count(of: "jumpIfDefined") == 0, "\(lines)")
+		#expect(lines.count(of: "callNative") == 0, "\(lines)")
+		let and = try disassembly(of: "my $a = 1; $a &&= 5")
+		#expect(containsRun(["jumpIfFalse", "loadInt", "assign"], in: and.mnemonics), "\(and)")
+	}
+
+	@Test("the result of an assignment operator is the container of its target: another operator follows on the same register")
+	func resultIsTheTarget() throws {
+		let lines = try disassembly(of: "my $a = 1; ($a += 1) += 10")
+		#expect(lines.count(of: "assign") == 3, "\(lines)")
+		#expect(lines.count(of: "jumpIfDefined") == 2, "\(lines)")
+	}
+}
+
+@Suite("Bytecode generation: constants of any size")
+struct LargeConstantListingTests {
+	@Test("an integer beyond 64 bits is one constant of the pool, loaded by loadConst")
+	func bigInteger() throws {
+		let lines = try disassembly(of: "9223372036854775808")
+		#expect(lines == ["loadNil r0", "loadConst r0, k0 (9223372036854775808)", "decont r0, r0", "ret r0"])
+	}
+
+	@Test("a decimal literal is one constant, shown as a fraction in lowest terms")
+	func rational() throws {
+		let lines = try disassembly(of: "1.5")
+		let loads = lines.lines(of: "loadConst")
+		#expect(loads.count == 1, "\(lines)")
+		#expect(loads.first?.contains("<3/2>") == true, "\(lines)")
+	}
+
+	@Test("a decimal literal with a long denominator is still one constant")
+	func largeDenominator() throws {
+		let lines = try disassembly(of: "0.1234567890123456789012345")
+		let loads = lines.lines(of: "loadConst")
+		#expect(loads.count == 1, "\(lines)")
+		#expect(loads.first?.contains("<246913578024691357802469/2000000000000000000000000>") == true, "\(lines)")
+	}
+
+	@Test("an integer that fits in 64 bits is still loaded as an integer", arguments: ["9223372036854775807", "2147483648"])
+	func smallIntegerStaysSmall(_ source: String) throws {
+		let lines = try disassembly(of: source)
+		#expect(lines.count(of: "loadConst") <= 1, "\(lines)")
+		#expect(lines.lines(of: "loadConst").allSatisfy { $0.contains("(\(source))") }, "\(lines)")
+	}
+}

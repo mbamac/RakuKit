@@ -281,11 +281,11 @@ struct ToolFailureTests {
 
 	@Test("an error while running keeps the output written before it, reports on the standard error, exit code 1")
 	func runtimeErrorAfterOutput() throws {
-		guard let result = try run(["-e", "say 'before'; say 9223372036854775807 + 1"]) else {
+		guard let result = try run(["-e", "say 'before'; say 7 % 0"]) else {
 			return
 		}
 		#expect(result.standardOutput == "before\n")
-		#expect(result.standardError.contains("overflow"), "\(result.standardError.debugDescription)")
+		#expect(result.standardError.contains("by zero"), "\(result.standardError.debugDescription)")
 		#expect(result.status == 1)
 		#expect(result.reason == .exit)
 	}

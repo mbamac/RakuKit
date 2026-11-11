@@ -123,6 +123,10 @@ public struct SyntaxError: Error, Equatable, Sendable {
 		case conditionalPrecedenceTooLoose(symbol: String)
 		/// `X::Syntax::ConditionalOperator::SecondPartInvalid`: something other than `!!` after `??`.
 		case conditionalSecondPartInvalid(secondPart: String)
+		/// `X::Syntax::CannotMeta`: a metaoperator applied to an operator that does not take it.
+		/// `meta` names what was attempted, `symbol` is the operator, `dba` the name of its kind
+		/// and `reason` why it is refused.
+		case cannotMeta(meta: String, symbol: String, dba: String, reason: String)
 		/// `X::Syntax::Number::IllegalDecimal`: a decimal point not followed by a digit.
 		case illegalDecimal
 		/// `X::Syntax::Variable::Initializer`: a variable used in its own initializer.
@@ -161,6 +165,7 @@ public struct SyntaxError: Error, Equatable, Sendable {
 			case .duplicatedPrefix: return "X::Syntax::DuplicatedPrefix"
 			case .conditionalPrecedenceTooLoose: return "X::Syntax::ConditionalOperator::PrecedenceTooLoose"
 			case .conditionalSecondPartInvalid: return "X::Syntax::ConditionalOperator::SecondPartInvalid"
+			case .cannotMeta: return "X::Syntax::CannotMeta"
 			case .illegalDecimal: return "X::Syntax::Number::IllegalDecimal"
 			case .variableInitializer: return "X::Syntax::Variable::Initializer"
 			case .nonVariableDollar: return "X::Backslash::NonVariableDollar"
@@ -196,6 +201,11 @@ public struct SyntaxError: Error, Equatable, Sendable {
 				return [Field("operator", .string(symbol))]
 			case .conditionalSecondPartInvalid(let secondPart):
 				return [Field("second-part", .string(secondPart))]
+			case .cannotMeta(let meta, let symbol, let dba, let reason):
+				return [
+					Field("meta", .string(meta)), Field("operator", .string(symbol)),
+					Field("reason", .string(reason)), Field("dba", .string(dba)),
+				]
 			case .illegalDecimal, .nonVariableDollar:
 				return []
 			case .variableInitializer(let name):
@@ -257,6 +267,8 @@ public struct SyntaxError: Error, Equatable, Sendable {
 				return "Precedence of \(symbol) is too loose to use inside ?? !!; please parenthesize"
 			case .conditionalSecondPartInvalid(let secondPart):
 				return "Please use !! rather than \(secondPart)"
+			case .cannotMeta(let meta, let symbol, let dba, let reason):
+				return "Cannot \(meta) \(symbol) because \(dba) operators are \(reason)"
 			case .illegalDecimal:
 				return "Decimal point must be followed by digit"
 			case .variableInitializer(let name):

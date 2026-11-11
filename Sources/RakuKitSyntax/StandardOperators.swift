@@ -266,14 +266,16 @@ extension OperatorTable {
 
 		// Item assignment.
 		entries.append(.infix("=", .itemAssignment, traits: .fiddly, role: .assignment))
-		entries += OperatorEntry.infixes(.itemAssignment, [":=", "::=", "=>", "⚛=", "⚛+=", "⚛-=", "⚛−="])
+		entries += OperatorEntry.infixes(.itemAssignment, [":=", "::="], traits: .fiddly)
+		entries += OperatorEntry.infixes(.itemAssignment, ["=>", "⚛=", "⚛+=", "⚛-=", "⚛−="])
 		entries += OperatorEntry.infixAliases(.itemAssignment, [("⇒", "=>")])
 
 		// Loose unary.
 		entries += OperatorEntry.prefixes(.looseUnary, ["so", "not"])
 
-		// Comma.
-		entries.append(.infix(",", .comma, traits: .fiddly, role: .comma))
+		// Comma. It has syntax of its own in the parser, but metaoperators
+		// take it like any other operator, so it is not marked fiddly.
+		entries.append(.infix(",", .comma, role: .comma))
 
 		// List infix.
 		entries += OperatorEntry.infixes(.listInfix, ["Z", "X", "...", "...^", "^...", "^...^", "minmax"])

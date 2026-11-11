@@ -60,12 +60,32 @@ public struct Runtime: ~Copyable {
 	/// dropped.
 	public var outputHandler: OutputHandler?
 
+	/// The working memory of integer arithmetic: operands of small `Int`s,
+	/// scratch space and results on their way to the heap. It is outside
+	/// the object heap, so taking memory from it never starts a collection.
+	public var intWorkspace: LimbArena
+
+	/// The longest `Int`, in 64-bit limbs, an operation may produce. A
+	/// multiplication, a power or a shift whose result would be longer
+	/// fails instead of asking the heap for memory it may not have. The
+	/// default, 2^24 limbs, is a number of about 323 million decimal
+	/// digits.
+	public var maximumIntLimbs: Int
+
 	// The task that runs bytecode. One for now; the scheduler will own
 	// several and switch this pointer.
 	var task: UnsafeMutablePointer<VMTask>
 	let safepointInterval: Int
 	// Built-in routines by name, for the compiler.
 	var routines: [Symbol: NativeID]
+	// What the routines of operators return when called without arguments.
+	var identities: [NativeID: OperatorIdentity]
+
+	/// The native function compiled code calls where an operator would have
+	/// to be called without arguments and has no meaning for that. It takes
+	/// one argument, the name of the operator's routine, and always fails.
+	/// It is not a routine: no name in a program reaches it.
+	public internal(set) var noZeroArgumentMeaning: NativeID
 	// The containers of package variables, each in a permanent root slot.
 	var globals: [Symbol: RootIndex]
 
@@ -97,6 +117,11 @@ public struct Runtime: ~Copyable {
 		}
 		let codeKind = heap.registerPayloadKind(CodePayload.self)
 		precondition(codeKind == PayloadKind.code, "the code payload has to be the second registered kind")
+		// The representations recognized by their kind number alone.
+		let bigIntKind = heap.registerRawKind()
+		precondition(bigIntKind == PayloadKind.bigInt, "the big integer kind has to be the third registered kind")
+		let rationalKind = heap.registerRawKind()
+		precondition(rationalKind == PayloadKind.rational, "the rational kind has to be the fourth registered kind")
 		var symbols = SymbolTable()
 		let names = CoreSymbols(interningIn: &symbols)
 
@@ -110,8 +135,13 @@ public struct Runtime: ~Copyable {
 		pendingFault = nil
 		vmStatistics = VMStatistics()
 		outputHandler = nil
+		intWorkspace = LimbArena()
+		maximumIntLimbs = 1 << 24
 		safepointInterval = max(taskConfiguration.safepointInterval, 1)
 		routines = [:]
+		identities = [:]
+		// Replaced by `installCoreOperators` below.
+		noZeroArgumentMeaning = NativeID(raw: 0)
 		globals = [:]
 		defineCoreTypes()
 		installCoreMethods()
@@ -166,14 +196,28 @@ public struct Runtime: ~Copyable {
 	///   - name: The name of the routine.
 	///   - function: The implementation; the arguments arrive as passed,
 	///     containers included.
+	///   - identity: For the routine of an infix operator, what a call
+	///     without arguments means: the operator's neutral element. An
+	///     assignment operator (`+=`) starts from it when its target is
+	///     undefined. Leave it out for an operator that has no such
+	///     meaning; its assignment form then fails on an undefined target.
 	/// - Returns: The identifier to emit in a native call.
 	@discardableResult
-	public mutating func registerRoutine(_ name: String, _ function: @escaping NativeFunction) -> NativeID {
+	public mutating func registerRoutine(_ name: String, _ function: @escaping NativeFunction, identity: OperatorIdentity? = nil) -> NativeID {
 		let symbol = symbols.intern(name)
 		precondition(routines[symbol] == nil, "routine \(name) registered twice")
 		let id = natives.register(name: name, function)
 		routines[symbol] = id
+		if let identity {
+			identities[id] = identity
+		}
 		return id
+	}
+
+	/// What the routine of an operator returns when called without
+	/// arguments, if it has such a meaning.
+	public func identity(of routine: NativeID) -> OperatorIdentity? {
+		identities[routine]
 	}
 
 	/// Finds a built-in routine by name.
@@ -256,6 +300,8 @@ public struct Runtime: ~Copyable {
 		defineCoreType("Scalar", parents: [.any], as: .scalar)
 		defineCoreType("ContainerDescriptor", parents: [.mu], as: .containerDescriptor)
 		defineCoreType("Code", parents: [.any], as: .code)
+		defineCoreType("Rat", parents: [.cool], as: .rat)
+		defineCoreType("FatRat", parents: [.cool], as: .fatRat)
 
 		core.nilObject = types.typeObject(of: .nilType)
 		core.anyObject = types.typeObject(of: .any)
@@ -282,6 +328,23 @@ public struct Runtime: ~Copyable {
 			return "<absent>"
 		}
 		return types.name(of: type)
+	}
+
+	/// A value as messages show it: the name of its type and, in
+	/// parentheses, its `.gist`, for example `Int (1)`. A value whose type
+	/// has no usable `gist` shows as the type name alone.
+	///
+	/// - Parameter value: A value in rooted memory or an immediate one.
+	public mutating func describeForMessage(_ value: Value) -> String {
+		let name = typeName(of: value)
+		let subject = heap.decont(value)
+		guard findMethod(names.gist, on: subject).isPresent, let answer = try? callMethod(names.gist, on: subject) else {
+			// A failed `gist` must not replace the failure being reported.
+			pendingFault = nil
+			return name
+		}
+		let text = heap.decont(answer)
+		return heap.isStr(text) ? "\(name) (\(heap.string(of: text)))" : name
 	}
 
 	/// `Nil` as a value.
@@ -453,7 +516,8 @@ public struct Runtime: ~Copyable {
 	///   the value fails the type check.
 	public mutating func assign(_ value: Value, to target: Value) throws(Raise) {
 		guard target.isContainer else {
-			throw fail(.readOnlyAssignment, "Cannot modify an immutable \(typeName(of: target))")
+			let shown = describeForMessage(target)
+			throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")
 		}
 		let container = target.ref
 		let descriptor = heap.field(container, ScalarLayout.descriptor).ref

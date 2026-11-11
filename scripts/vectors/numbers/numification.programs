@@ -1,0 +1,119 @@
+# Strings read as numbers: integers of any size and base, fractions as
+# Rat, an exponent as Num, and what is not a number. Each line is a
+# program; see scripts/vectors/number-vectors.pl.
+
+# Plain integers
+say +'12'
+say +'+12'
+say +'-12'
+say +' 12 '
+say +"\t12\n"
+say +'0'
+say +'-0'
+say +'00'
+say +'010'
+say +''
+say +' '
+say +'1_000'
+say +'1_2'
+say +'٣'
+say +'99999999999999999999999'
+say +'-99999999999999999999999'
+say +'9223372036854775807'
+say +'9223372036854775808'
+say +'-9223372036854775808'
+say +'-9223372036854775809'
+say (+'9223372036854775808').WHAT
+say +'123456789012345678901234567890' * 2
+say +'0x10'
+say +'0xFFFFFFFFFFFFFFFF'
+say +'0xFFFFFFFFFFFFFFFFFF'
+say +'0b101'
+say +'0o17'
+say +'0d19'
+say +':16<FF>'
+say +'-:16<FF>'
+say +':16<FFFFFFFFFFFFFFFFFF>'
+say +':2<1_01>'
+say +':36<Zz>'
+
+# Fractions
+say +'1.5'
+say (+'1.5').WHAT
+say +'.5'
+say +'+.5'
+say +'-.5'
+say +'  1.5  '
+say +'1_000.5'
+say +'1.0'
+say (+'1.0').WHAT
+say +'0.0'
+say +'-0.0'
+say +'0x1F.8'
+say +'0b1.1'
+say +':16<FF.8>'
+say +':16<0.1>'
+say +':10<1.5>'
+say +':3<0.1>'
+say +'1/3'
+say (+'1/3').WHAT
+say +'-1/3'
+say +'2/4'
+say (+'1/0').numerator
+say (+'1/0').denominator
+say (+'0/0').denominator
+say (+'-1/0').numerator
+say +'12345678901234567890123/7'
+say +'123456789012345678901234567890.5'
+say (+'0.1234567890123456789012345').denominator
+
+# Exponents make a Num
+say +'1e3'
+say (+'1e3').WHAT
+say +'1E3'
+say +'1e+3'
+say +'1e-3'
+say +'2.5E-2'
+say +'1.5e0'
+say +'.5e1'
+say +'1e400'
+say +'1/3e0'
+say +'1e3_0'
+
+# Infinity and not-a-number
+say +'Inf'
+say +'-Inf'
+say +'+Inf'
+say +'NaN'
+
+# Comparison of numbers written as text
+say '1.0' == '1'
+say '0.1' + '0.2' == '0.3'
+say '1/3' + '1/6'
+say '2' * '3.5'
+say '10' / '4'
+say '7' % '2'
+say '12' + 1
+say '1.5' + '1.5'
+say '9223372036854775807' + '1'
+say '99999999999999999999' * '99999999999999999999'
+
+# What is not a number. The five forms with a sign or a fraction on one side
+# of the slash are refused, as the specification of strings as numbers says,
+# although the reference implementation reads them.
+say +'1.'
+say +'123.'
+say +'1/3x'
+say +'1.2.3'
+say +'1__2'
+say +'abc'
+say +'12abc'
+say +'1e'
+say +'0x'
+say +'0b2'
+say +'3/-2'	!! Cannot convert string to number
+say +'-3/-2'	!! Cannot convert string to number
+say +'+3/-2'	!! Cannot convert string to number
+say +'3.0/2'	!! Cannot convert string to number
+say +'3/2.0'	!! Cannot convert string to number
+say +'∞'

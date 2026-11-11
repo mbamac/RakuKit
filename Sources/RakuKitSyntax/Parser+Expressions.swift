@@ -31,6 +31,9 @@ extension Parser {
 		/// The middle part of a conditional operator.
 		var conditionalMiddle: Expr?
 		var assignmentKind: AssignmentKind?
+		/// For an assignment operator such as `+=`: the operator in front of
+		/// the `=`. `entry` is then the made-up entry of the whole operator.
+		var assignmentBase: OperatorReference? = nil
 		/// A comma at the end of a list has no right operand.
 		var lacksRightOperand = false
 	}
@@ -142,6 +145,29 @@ extension Parser {
 				}
 				lexer.advance(match.length)
 				expectsRightOperand = true
+
+				if let base = match.assignmentBase {
+					// Reported here and not where the operator is recognized:
+					// an operator is looked at more often than it is consumed.
+					if !base.traits.isDisjoint(with: [.fiddly, .diffy]) {
+						let sorrow = makeError(
+							.cannotMeta(meta: "assign", symbol: base.symbol, dba: "", reason: "too fiddly or diffy"),
+							at: infixStart)
+						sorrows.append(sorrow)
+					}
+					// The operator in front of the `=` decides how much the right
+					// side takes: one value when it binds tighter than the comma,
+					// the whole list down to the next loose operator otherwise.
+					let takesOneValue = base.precedence > .comma
+					let baseRange = SourceRange(infixStart, range.upperBound - 1)
+					let infix = PendingInfix(
+						entry: entry, range: range,
+						comparisonPrecedence: takesOneValue ? entry.precedence : .listPrefix,
+						conditionalMiddle: nil, assignmentKind: nil,
+						assignmentBase: OperatorReference(entry: base, range: baseRange))
+					pending.append(.infix(infix))
+					continue parsing
+				}
 
 				switch entry.role {
 				case .methodCall:
@@ -319,10 +345,43 @@ extension Parser {
 
 	// MARK: Infix operators
 
-	/// Finds the infix operator at the cursor without consuming it.
-	func matchInfix() throws -> OperatorTable.Match? {
-		let position = lexer.position
+	/// An infix operator found in the source.
+	struct InfixMatch {
+		/// The operator as the expression parser weighs it. For an assignment
+		/// operator such as `+=` this entry is made up on the spot: the symbol
+		/// with its `=`, right-associative at the precedence of assignment.
+		var entry: OperatorEntry
+		/// The number of scalars the operator takes, the `=` of an assignment operator included.
+		var length: Int
+		/// The operator in front of the `=` of an assignment operator.
+		var assignmentBase: OperatorEntry?
+	}
+
+	/// The infix operator that starts at `position`: the longest symbol of
+	/// the table and, directly after it, the `=` that turns it into an
+	/// assignment operator.
+	func infixOperator(at position: Int) -> InfixMatch? {
 		guard let match = operators.longestMatch(.infix, in: lexer.scalars, at: position) else {
+			return nil
+		}
+		let entry = match.entry
+		// The symbols that only begin like an assignment operator (`==`, `<=`,
+		// `=>`, `=:=`) are longer symbols of the table and were preferred above.
+		// The operators with a node of their own stay as they are; after `??`
+		// in particular comes the middle of the conditional, whatever it starts with.
+		let takesAssignment = entry.role == .ordinary || entry.role == .comma
+		if takesAssignment && lexer.scalar(at: position + match.length) == "=" {
+			let assignment = OperatorEntry(
+				category: .infix, symbol: entry.symbol + "=", precedence: .itemAssignment, associativity: .right)
+			return InfixMatch(entry: assignment, length: match.length + 1, assignmentBase: entry)
+		}
+		return InfixMatch(entry: entry, length: match.length, assignmentBase: nil)
+	}
+
+	/// Finds the infix operator at the cursor without consuming it.
+	func matchInfix() throws -> InfixMatch? {
+		let position = lexer.position
+		guard let match = infixOperator(at: position) else {
 			// A metaoperator prefix in front of an operator, as in `!eq` or `R-`.
 			// `!!` is the second half of the conditional operator, not a negation.
 			if CharacterClass.isOne(lexer.peek(), of: "!RS") && lexer.peek(1) != "!" {
@@ -332,16 +391,12 @@ extension Parser {
 			}
 			return nil
 		}
-		let end = position + match.length
-		let entry = match.entry
-		let isCrossOrZip = entry.symbol == "X" || entry.symbol == "Z"
-		if isCrossOrZip && operators.longestMatch(.infix, in: lexer.scalars, at: end) != nil {
+		// `X` and `Z` in front of an operator are metaoperators; that includes
+		// `X=` and `Z=`, which cross and zip with assignment.
+		let plain = match.assignmentBase ?? match.entry
+		let isCrossOrZip = plain.symbol == "X" || plain.symbol == "Z"
+		if isCrossOrZip && operators.longestMatch(.infix, in: lexer.scalars, at: position + 1) != nil {
 			throw notYetImplemented("Metaoperators", at: position)
-		}
-		// An operator directly followed by `=` assigns its result to the left side.
-		let takesAssignment = entry.role == .ordinary && entry.associativity != .chain
-		if takesAssignment && lexer.scalar(at: end) == "=" && lexer.scalar(at: end + 1) != "=" {
-			throw notYetImplemented("The assignment operator \(entry.symbol)=", at: position)
 		}
 		return match
 	}
@@ -360,7 +415,7 @@ extension Parser {
 		if lexer.peek() == ":" {
 			throw makeError(.conditionalSecondPartInvalid(secondPart: ":"), at: position)
 		}
-		if let match = operators.longestMatch(.infix, in: lexer.scalars, at: position) {
+		if let match = infixOperator(at: position) {
 			throw makeError(.conditionalPrecedenceTooLoose(symbol: match.entry.symbol), at: position)
 		}
 		throw makeError(.confused(reason: "Confused: Found ?? but no !!"), at: start)
@@ -439,6 +494,13 @@ extension Parser {
 			operands.append(
 				Operand(
 					expression: Expr(kind: .assignment(assignment), range: range),
+					isItemTarget: left.isItemTarget, openChain: nil))
+		} else if let base = infix.assignmentBase {
+			let assignment = CompoundAssignment(
+				baseOperator: base, target: left.expression, value: right.expression, operatorRange: infix.range)
+			operands.append(
+				Operand(
+					expression: Expr(kind: .compoundAssignment(assignment), range: range),
 					isItemTarget: left.isItemTarget, openChain: nil))
 		} else if infix.entry.associativity == .chain {
 			var chain = Chain(operands: [left.expression, right.expression], operators: [reference])

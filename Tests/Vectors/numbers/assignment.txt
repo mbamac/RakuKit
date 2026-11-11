@@ -1,0 +1,111 @@
+# Written by scripts/vectors/number-vectors.pl from scripts/vectors/numbers/assignment.programs
+ok	my $a = 1; say ($a += 1)	2\n
+ok	my $a = 1; say ($a += 1); say $a	2\n2\n
+ok	my $a = 1; ($a += 1) += 1; say $a	3\n
+ok	my $a = 1; ($a += 1)++; say $a	3\n
+ok	my $a = 1; ++($a += 1); say $a	3\n
+ok	my $a = 1; ($a += 1) *= 5; say $a	10\n
+ok	my $a = 1; say $a += 1, 5	25\n
+ok	my $a = 1; $a += $a += 1; say $a	4\n
+ok	my $a = 1; $a += ++$a; say $a	4\n
+ok	my $a = 1; $a = $a++ + $a++; say $a	3\n
+ok	my $a = 1; my $b = 2; $a += $b += 3; say $a; say $b	6\n5\n
+ok	my $a = 2; $a *= 3 + 4; say $a	14\n
+ok	my $a = 2; $a **= 2 ** 2; say $a	16\n
+ok	my $a = 10; $a -= 2 - 1; say $a	9\n
+ok	my $n = 0; my $a = 1; (++$n && $a) += 1; say $a; say $n	2\n1\n
+ok	my $a = 1; (print('E') && $a) += 1; say $a	E2\n
+ok	my $a = 1; (print('E') && $a) ~= 'x'; say $a	E1x\n
+ok	my $a; $a += 1; say $a	1\n
+ok	my $a; $a -= 1; say $a	-1\n
+ok	my $a; $a *= 5; say $a	5\n
+ok	my $a; $a **= 2; say $a	1\n
+ok	my $a; $a ~= 'x'; say $a	x\n
+ok	my $a; $a ~|= 'a'; say $a	a\n
+ok	my $a; $a ~^= 'a'; say $a	a\n
+ok	my $a; $a +|= 1; say $a	1\n
+ok	my $a; $a +&= 1; say $a	1\n
+ok	my $a; $a +^= 1; say $a	1\n
+err	my $a; $a x= 2		No zero-argument meaning for: infix:<x>
+err	my $a; $a /= 2		No zero-argument meaning for: infix:</>
+err	my $a; $a %= 2		No zero-argument meaning for: infix:<%>
+err	my $a; $a +<= 1		No zero-argument meaning for: infix:«+<»
+err	my $a; $a +>= 1		No zero-argument meaning for: infix:«+>»
+err	my $a; $a ~&= 'a'		No zero-argument meaning for: infix:<~&>
+ok	my $a = 5; $a +<= -1; say $a	2\n
+ok	my $a = 5; $a +>= 100; say $a	0\n
+ok	my $a = 5; $a +<= 100; say $a	6338253001141147007483516026880\n
+ok	my $a = -5; $a +>= 100; say $a	-1\n
+ok	my $a = 5; $a /= 2; say $a	2.5\n
+ok	my $a = 6; $a /= 3; say $a	2\n
+ok	my $a = 6; $a /= 3; say $a.WHAT	(Rat)\n
+ok	my $a = 2; $a **= -1; say $a	0.5\n
+ok	my $a = 2; $a **= 100; say $a	1267650600228229401496703205376\n
+ok	my $a = 3; $a ~= 4; say $a	34\n
+ok	my $a = 3; $a ~= 4; say $a.WHAT	(Str)\n
+ok	my $a = '3'; $a += 4; say $a	7\n
+ok	my $a = '3'; $a += 4; say $a.WHAT	(Int)\n
+ok	my $a = 9223372036854775807; $a += 1; say $a	9223372036854775808\n
+ok	my $a = -9223372036854775808; $a -= 1; say $a	-9223372036854775809\n
+ok	my $a = 4611686018427387904; $a *= 2; say $a	9223372036854775808\n
+ok	my $a = 4611686018427387904; $a *= 2; say $a.WHAT	(Int)\n
+ok	my $a = 9223372036854775808; $a -= 1; say $a.WHAT	(Int)\n
+ok	my $a = 'ab'; $a x= 3; say $a	ababab\n
+ok	my $a = 'ab'; $a x= 0; say $a	\n
+ok	my $a = 5; $a x= 2; say $a	55\n
+ok	my $a = 'a'; $a x= 2; $a x= 2; say $a	aaaa\n
+err	say 'start'; 1 += 1	start\n	Cannot modify an immutable Int (1)
+err	say 'start'; 'a' ~= 'b'	start\n	Cannot modify an immutable Str (a)
+err	say 'start'; my $x = 1; ($x + 1) += 1	start\n	Cannot modify an immutable Int (2)
+ok	my $a = 7; $a += 3; say $a; say $a.WHAT	10\n(Int)\n
+ok	my $a = (2**70 + 5); $a += 3; say $a; say $a.WHAT	1180591620717411303432\n(Int)\n
+ok	my $a = (7/3); $a += 3; say $a; say $a.WHAT	5.333333\n(Rat)\n
+ok	my $a = '12'; $a += 3; say $a; say $a.WHAT	15\n(Int)\n
+ok	my $a = 7; $a -= 3; say $a; say $a.WHAT	4\n(Int)\n
+ok	my $a = (2**70 + 5); $a -= 3; say $a; say $a.WHAT	1180591620717411303426\n(Int)\n
+ok	my $a = (7/3); $a -= 3; say $a; say $a.WHAT	-0.666667\n(Rat)\n
+ok	my $a = '12'; $a -= 3; say $a; say $a.WHAT	9\n(Int)\n
+ok	my $a = 7; $a *= 3; say $a; say $a.WHAT	21\n(Int)\n
+ok	my $a = (2**70 + 5); $a *= 3; say $a; say $a.WHAT	3541774862152233910287\n(Int)\n
+ok	my $a = (7/3); $a *= 3; say $a; say $a.WHAT	7\n(Rat)\n
+ok	my $a = '12'; $a *= 3; say $a; say $a.WHAT	36\n(Int)\n
+ok	my $a = 7; $a /= 3; say $a; say $a.WHAT	2.333333\n(Rat)\n
+ok	my $a = (2**70 + 5); $a /= 3; say $a; say $a.WHAT	393530540239137101143\n(Rat)\n
+ok	my $a = (7/3); $a /= 3; say $a; say $a.WHAT	0.777778\n(Rat)\n
+ok	my $a = '12'; $a /= 3; say $a; say $a.WHAT	4\n(Rat)\n
+ok	my $a = 7; $a %= 3; say $a; say $a.WHAT	1\n(Int)\n
+ok	my $a = (2**70 + 5); $a %= 3; say $a; say $a.WHAT	0\n(Int)\n
+ok	my $a = (7/3); $a %= 3; say $a; say $a.WHAT	2.333333\n(Rat)\n
+ok	my $a = '12'; $a %= 3; say $a; say $a.WHAT	0\n(Int)\n
+ok	my $a = 7; $a **= 3; say $a; say $a.WHAT	343\n(Int)\n
+ok	my $a = (2**70 + 5); $a **= 3; say $a; say $a.WHAT	1645504557321206042175876131180972964178014145885741508108222589\n(Int)\n
+ok	my $a = (7/3); $a **= 3; say $a; say $a.WHAT	12.703704\n(Rat)\n
+ok	my $a = '12'; $a **= 3; say $a; say $a.WHAT	1728\n(Int)\n
+ok	my $a = 7; $a +|= 3; say $a; say $a.WHAT	7\n(Int)\n
+ok	my $a = (2**70 + 5); $a +|= 3; say $a; say $a.WHAT	1180591620717411303431\n(Int)\n
+ok	my $a = (7/3); $a +|= 3; say $a; say $a.WHAT	3\n(Int)\n
+ok	my $a = '12'; $a +|= 3; say $a; say $a.WHAT	15\n(Int)\n
+ok	my $a = 7; $a +&= 3; say $a; say $a.WHAT	3\n(Int)\n
+ok	my $a = (2**70 + 5); $a +&= 3; say $a; say $a.WHAT	1\n(Int)\n
+ok	my $a = (7/3); $a +&= 3; say $a; say $a.WHAT	2\n(Int)\n
+ok	my $a = '12'; $a +&= 3; say $a; say $a.WHAT	0\n(Int)\n
+ok	my $a = 7; $a +^= 3; say $a; say $a.WHAT	4\n(Int)\n
+ok	my $a = (2**70 + 5); $a +^= 3; say $a; say $a.WHAT	1180591620717411303430\n(Int)\n
+ok	my $a = (7/3); $a +^= 3; say $a; say $a.WHAT	1\n(Int)\n
+ok	my $a = '12'; $a +^= 3; say $a; say $a.WHAT	15\n(Int)\n
+ok	my $a = 7; $a +<= 3; say $a; say $a.WHAT	56\n(Int)\n
+ok	my $a = (2**70 + 5); $a +<= 3; say $a; say $a.WHAT	9444732965739290427432\n(Int)\n
+ok	my $a = (7/3); $a +<= 3; say $a; say $a.WHAT	16\n(Int)\n
+ok	my $a = '12'; $a +<= 3; say $a; say $a.WHAT	96\n(Int)\n
+ok	my $a = 7; $a +>= 3; say $a; say $a.WHAT	0\n(Int)\n
+ok	my $a = (2**70 + 5); $a +>= 3; say $a; say $a.WHAT	147573952589676412928\n(Int)\n
+ok	my $a = (7/3); $a +>= 3; say $a; say $a.WHAT	0\n(Int)\n
+ok	my $a = '12'; $a +>= 3; say $a; say $a.WHAT	1\n(Int)\n
+ok	my $a = 7; $a ~= 3; say $a; say $a.WHAT	73\n(Str)\n
+ok	my $a = (2**70 + 5); $a ~= 3; say $a; say $a.WHAT	11805916207174113034293\n(Str)\n
+ok	my $a = (7/3); $a ~= 3; say $a; say $a.WHAT	2.3333333\n(Str)\n
+ok	my $a = '12'; $a ~= 3; say $a; say $a.WHAT	123\n(Str)\n
+ok	my $a = 7; $a x= 3; say $a; say $a.WHAT	777\n(Str)\n
+ok	my $a = (2**70 + 5); $a x= 3; say $a; say $a.WHAT	118059162071741130342911805916207174113034291180591620717411303429\n(Str)\n
+ok	my $a = (7/3); $a x= 3; say $a; say $a.WHAT	2.3333332.3333332.333333\n(Str)\n
+ok	my $a = '12'; $a x= 3; say $a; say $a.WHAT	121212\n(Str)\n

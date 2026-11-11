@@ -59,7 +59,11 @@ struct FrameRecord: BitwiseCopyable {
 /// stays a root until the caller overwrites it or calls again. The collector
 /// may therefore keep an object alive a little longer than the program can
 /// reach it; it never frees one too early.
-struct VMTask {
+///
+/// The task owns its two reservations: it cannot be copied, and they are
+/// released when it is destroyed. It still lives in a box of its own,
+/// because its address has to stay fixed while the runtime, a value, moves.
+struct VMTask: ~Copyable {
 	var registers: UnsafeMutablePointer<Value>
 	var registerCapacity: Int
 	var registerByteCount: Int
@@ -71,8 +75,14 @@ struct VMTask {
 	var frameCount: Int
 	var rootSource: RootSourceID
 
-	// Reserves the memory of a task and registers it with the collector.
-	// Returns nil when the system refuses the address range.
+	deinit {
+		munmap(UnsafeMutableRawPointer(registers), registerByteCount)
+		munmap(UnsafeMutableRawPointer(frames), frameByteCount)
+	}
+
+	// Reserves the memory of a task, puts the task at a fixed address and
+	// registers it with the collector. Returns nil when the system refuses
+	// the address range.
 	static func create(_ configuration: TaskConfiguration, heap: inout Heap) -> UnsafeMutablePointer<VMTask>? {
 		let pageBytes = Int(getpagesize())
 		let registerSlots = max(configuration.registerCapacity, 256)
@@ -102,12 +112,11 @@ struct VMTask {
 		return task
 	}
 
-	// Releases the memory of a task. The root source is not removed here:
-	// the only caller tears the whole runtime down, heap included, so the
-	// scanner is never called again.
+	// Destroys a task, which releases its memory, and frees its box. The
+	// root source is not removed here: the only caller tears the whole
+	// runtime down, heap included, so the scanner is never called again.
 	static func destroy(_ task: UnsafeMutablePointer<VMTask>) {
-		munmap(UnsafeMutableRawPointer(task.pointee.registers), task.pointee.registerByteCount)
-		munmap(UnsafeMutableRawPointer(task.pointee.frames), task.pointee.frameByteCount)
+		task.deinitialize(count: 1)
 		task.deallocate()
 	}
 

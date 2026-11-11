@@ -26,6 +26,19 @@ import RakuKitSyntax
 ///
 /// The key is ``OperatorReference/canonicalSymbol``, so alternative
 /// spellings of one operator share a row.
+///
+/// **Assignment operators (`+=`, `x=`) need no rows of their own.** `a op= b`
+/// is compiled from what is known about `op`: its row in ``infix`` if it
+/// has one, else its routine. Two things beyond that:
+///
+/// - What the operator starts from when the target is undefined is not in
+///   this table. It is the `identity` given where the operator's routine is
+///   registered (`registerRoutine("infix:<+|>", …, identity: .int(0))`); an
+///   operator registered without one fails on an undefined target.
+/// - An operator that does not simply take two values and give one cannot
+///   be compiled as "apply, then store". Such operators are listed in
+///   ``withoutAssignmentForm`` and are reported as not yet implemented,
+///   unless they have a short-circuit row in ``infix``.
 public enum OperatorLowering {
 	/// How an infix operator is compiled.
 	public enum Infix: Sendable, Equatable {
@@ -116,6 +129,27 @@ public enum OperatorLowering {
 	public static let listInfix: [String: ListInfix] = [
 		"^^": .exclusiveOr,
 		"xor": .exclusiveOr,
+	]
+
+	/// Infix operators whose assignment form (`op=`) is not compiled, even
+	/// when the operator has a routine: operators that do not evaluate both
+	/// operands as plain values (they skip one, build a structure from
+	/// them, or keep state between evaluations), so that "apply the
+	/// operator, store the result" is not what their assignment form means.
+	///
+	/// The short-circuit operators with a row in ``infix`` (`&&`, `||`) are
+	/// not listed: their assignment form is compiled from that row.
+	public static let withoutAssignmentForm: Set<String> = [
+		// Skip the right side, or the assignment, by a test of the left.
+		"//", "^^", "xor", "andthen", "notandthen", "orelse",
+		// Build a list or a pair out of the operands.
+		",", "xx", "=>", "...", "...^", "^...", "^...^", "…", "…^", "^…", "^…^",
+		// Keep state between evaluations.
+		"ff", "^ff", "ff^", "^ff^", "fff", "^fff", "fff^", "^fff^",
+		// Feed operators.
+		"==>", "<==", "==>>", "<<==",
+		// Atomic assignment operators.
+		"⚛=", "⚛+=", "⚛-=", "⚛−=",
 	]
 
 	/// The names under which the routine of an operator may be registered,

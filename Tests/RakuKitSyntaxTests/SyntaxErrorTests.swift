@@ -32,6 +32,9 @@ struct SyntaxErrorKindTests {
 		KindCase(
 			kind: .conditionalSecondPartInvalid(secondPart: "::"),
 			typeName: "X::Syntax::ConditionalOperator::SecondPartInvalid"),
+		KindCase(
+			kind: .cannotMeta(meta: "assign", symbol: "eq", dba: "", reason: "too fiddly or diffy"),
+			typeName: "X::Syntax::CannotMeta"),
 		KindCase(kind: .illegalDecimal, typeName: "X::Syntax::Number::IllegalDecimal"),
 		KindCase(kind: .variableInitializer(name: "$x"), typeName: "X::Syntax::Variable::Initializer"),
 		KindCase(kind: .nonVariableDollar, typeName: "X::Backslash::NonVariableDollar"),
@@ -75,6 +78,9 @@ struct SyntaxErrorKindTests {
 		#expect(
 			SyntaxError.Kind.undeclared(what: "Variable", symbol: "$y").fields
 				== [Field("what", .string("Variable")), Field("symbol", .string("$y"))])
+		#expect(
+			SyntaxError.Kind.cannotMeta(meta: "assign", symbol: "eq", dba: "d", reason: "r").fields
+				== [Field("meta", .string("assign")), Field("operator", .string("eq")), Field("reason", .string("r")), Field("dba", .string("d"))])
 		#expect(SyntaxError.Kind.illegalDecimal.fields.isEmpty)
 		#expect(SyntaxError.Kind.nonVariableDollar.fields.isEmpty)
 		#expect(
@@ -102,6 +108,9 @@ struct SyntaxErrorKindTests {
 		#expect(
 			SyntaxError.Kind.unrecognizedBackslash(sequence: "w", suggestion: nil).message
 				== "Unrecognized backslash sequence: '\\w'")
+		#expect(
+			SyntaxError.Kind.cannotMeta(meta: "assign", symbol: "eq", dba: "", reason: "too fiddly or diffy").message
+				== "Cannot assign eq because  operators are too fiddly or diffy")
 		#expect(SyntaxError.Kind.notYetImplemented(feature: "Regexes").message == "Regexes not yet implemented. Sorry.")
 		#expect(SyntaxError.Kind.adHoc(payload: "plain").message == "plain")
 		#expect(SyntaxError.Kind.undeclared(what: "Variable", symbol: "$y").message.hasPrefix("Variable '$y' is not declared"))

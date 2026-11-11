@@ -54,9 +54,15 @@ enum CoreMethods {
 		.bool(runtime.heap.isDefined(arguments[0]))
 	}
 
+	// `Mu.WHAT`: the type object of the invocant's type, which for a type
+	// object is the invocant itself. No allocation.
+	static func muWhat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		runtime.typeObject(of: arguments[0])
+	}
+
 	// `Int.Str`: an allocation whose result is returned at once, the type
-	// object as invocant, and a failure for an invocant this implementation
-	// does not handle yet.
+	// object as invocant, both forms of an `Int`, and a failure for an
+	// invocant this implementation does not handle yet.
 	static func intStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if !runtime.heap.isDefined(invocant) {
@@ -68,10 +74,13 @@ enum CoreMethods {
 			)
 			return runtime.heap.makeStr("")
 		}
-		guard invocant.isInt else {
-			throw runtime.fail(.unsupported, "Int.Str is implemented only for a small defined Int, not for \(runtime.typeName(of: invocant))")
+		guard runtime.heap.isInteger(invocant) else {
+			throw runtime.fail(.unsupported, "Int.Str is implemented only for a defined Int, not for \(runtime.typeName(of: invocant))")
 		}
-		return runtime.heap.makeStr(String(invocant.intValue))
+		// The digits are a Swift string before the allocation, so a big
+		// invocant does not have to outlive it.
+		let digits = runtime.intDecimalString(invocant)
+		return runtime.heap.makeStr(digits)
 	}
 }
 
@@ -80,6 +89,7 @@ extension Runtime {
 	/// the runtime is created. See ``CoreMethods`` for the pattern.
 	mutating func installCoreMethods() {
 		addMethod("defined", to: .mu, CoreMethods.muDefined)
+		addMethod("WHAT", to: .mu, CoreMethods.muWhat)
 		addMethod("Str", to: .int, CoreMethods.intStr)
 	}
 }

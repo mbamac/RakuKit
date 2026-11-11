@@ -582,7 +582,9 @@ public struct Heap: ~Copyable {
 		}
 		let typeID = headerPointer(granule).pointee.typeID.raw
 		if typeID == 0 || typeID == Heap.poisonedTypeID {
-			fatalError("RakuKit heap: reference \(granule) points at a freed cell")
+			// The usual cause, named so that the reader of the message
+			// knows where to look: not here, but where the value was made.
+			fatalError("RakuKit heap: reference \(granule) points at a freed cell (a value was used after a later allocation without having been rooted)")
 		}
 	}
 

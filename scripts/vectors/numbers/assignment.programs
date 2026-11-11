@@ -1,0 +1,124 @@
+# Assignment operators: the value of the expression, the target as a
+# container, a target that was never assigned, and every operator on every
+# kind of number and on a string. Each line is a program; see
+# scripts/vectors/number-vectors.pl.
+
+# The value of the expression is the target itself
+my $a = 1; say ($a += 1)
+my $a = 1; say ($a += 1); say $a
+my $a = 1; ($a += 1) += 1; say $a
+my $a = 1; ($a += 1)++; say $a
+my $a = 1; ++($a += 1); say $a
+my $a = 1; ($a += 1) *= 5; say $a
+my $a = 1; say $a += 1, 5
+my $a = 1; $a += $a += 1; say $a
+my $a = 1; $a += ++$a; say $a
+my $a = 1; $a = $a++ + $a++; say $a
+my $a = 1; my $b = 2; $a += $b += 3; say $a; say $b
+my $a = 2; $a *= 3 + 4; say $a
+my $a = 2; $a **= 2 ** 2; say $a
+my $a = 10; $a -= 2 - 1; say $a
+
+# The target is evaluated once
+my $n = 0; my $a = 1; (++$n && $a) += 1; say $a; say $n
+my $a = 1; (print('E') && $a) += 1; say $a
+my $a = 1; (print('E') && $a) ~= 'x'; say $a
+
+# A target that was never assigned takes the neutral element
+my $a; $a += 1; say $a
+my $a; $a -= 1; say $a
+my $a; $a *= 5; say $a
+my $a; $a **= 2; say $a
+my $a; $a ~= 'x'; say $a
+my $a; $a ~|= 'a'; say $a
+my $a; $a ~^= 'a'; say $a
+my $a; $a +|= 1; say $a
+my $a; $a +&= 1; say $a
+my $a; $a +^= 1; say $a
+my $a; $a x= 2
+my $a; $a /= 2
+my $a; $a %= 2
+my $a; $a +<= 1
+my $a; $a +>= 1
+my $a; $a ~&= 'a'
+
+# Results of a few shifts and powers
+my $a = 5; $a +<= -1; say $a
+my $a = 5; $a +>= 100; say $a
+my $a = 5; $a +<= 100; say $a
+my $a = -5; $a +>= 100; say $a
+my $a = 5; $a /= 2; say $a
+my $a = 6; $a /= 3; say $a
+my $a = 6; $a /= 3; say $a.WHAT
+my $a = 2; $a **= -1; say $a
+my $a = 2; $a **= 100; say $a
+my $a = 3; $a ~= 4; say $a
+my $a = 3; $a ~= 4; say $a.WHAT
+my $a = '3'; $a += 4; say $a
+my $a = '3'; $a += 4; say $a.WHAT
+my $a = 9223372036854775807; $a += 1; say $a
+my $a = -9223372036854775808; $a -= 1; say $a
+my $a = 4611686018427387904; $a *= 2; say $a
+my $a = 4611686018427387904; $a *= 2; say $a.WHAT
+my $a = 9223372036854775808; $a -= 1; say $a.WHAT
+my $a = 'ab'; $a x= 3; say $a
+my $a = 'ab'; $a x= 0; say $a
+my $a = 5; $a x= 2; say $a
+my $a = 'a'; $a x= 2; $a x= 2; say $a
+
+# Not a container: a run-time error, after what the program printed
+say 'start'; 1 += 1
+say 'start'; 'a' ~= 'b'
+say 'start'; my $x = 1; ($x + 1) += 1
+my $a = 7; $a += 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a += 3; say $a; say $a.WHAT
+my $a = (7/3); $a += 3; say $a; say $a.WHAT
+my $a = '12'; $a += 3; say $a; say $a.WHAT
+my $a = 7; $a -= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a -= 3; say $a; say $a.WHAT
+my $a = (7/3); $a -= 3; say $a; say $a.WHAT
+my $a = '12'; $a -= 3; say $a; say $a.WHAT
+my $a = 7; $a *= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a *= 3; say $a; say $a.WHAT
+my $a = (7/3); $a *= 3; say $a; say $a.WHAT
+my $a = '12'; $a *= 3; say $a; say $a.WHAT
+my $a = 7; $a /= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a /= 3; say $a; say $a.WHAT
+my $a = (7/3); $a /= 3; say $a; say $a.WHAT
+my $a = '12'; $a /= 3; say $a; say $a.WHAT
+my $a = 7; $a %= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a %= 3; say $a; say $a.WHAT
+my $a = (7/3); $a %= 3; say $a; say $a.WHAT
+my $a = '12'; $a %= 3; say $a; say $a.WHAT
+my $a = 7; $a **= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a **= 3; say $a; say $a.WHAT
+my $a = (7/3); $a **= 3; say $a; say $a.WHAT
+my $a = '12'; $a **= 3; say $a; say $a.WHAT
+my $a = 7; $a +|= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a +|= 3; say $a; say $a.WHAT
+my $a = (7/3); $a +|= 3; say $a; say $a.WHAT
+my $a = '12'; $a +|= 3; say $a; say $a.WHAT
+my $a = 7; $a +&= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a +&= 3; say $a; say $a.WHAT
+my $a = (7/3); $a +&= 3; say $a; say $a.WHAT
+my $a = '12'; $a +&= 3; say $a; say $a.WHAT
+my $a = 7; $a +^= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a +^= 3; say $a; say $a.WHAT
+my $a = (7/3); $a +^= 3; say $a; say $a.WHAT
+my $a = '12'; $a +^= 3; say $a; say $a.WHAT
+my $a = 7; $a +<= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a +<= 3; say $a; say $a.WHAT
+my $a = (7/3); $a +<= 3; say $a; say $a.WHAT
+my $a = '12'; $a +<= 3; say $a; say $a.WHAT
+my $a = 7; $a +>= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a +>= 3; say $a; say $a.WHAT
+my $a = (7/3); $a +>= 3; say $a; say $a.WHAT
+my $a = '12'; $a +>= 3; say $a; say $a.WHAT
+my $a = 7; $a ~= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a ~= 3; say $a; say $a.WHAT
+my $a = (7/3); $a ~= 3; say $a; say $a.WHAT
+my $a = '12'; $a ~= 3; say $a; say $a.WHAT
+my $a = 7; $a x= 3; say $a; say $a.WHAT
+my $a = (2**70 + 5); $a x= 3; say $a; say $a.WHAT
+my $a = (7/3); $a x= 3; say $a; say $a.WHAT
+my $a = '12'; $a x= 3; say $a; say $a.WHAT

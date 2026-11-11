@@ -158,6 +158,8 @@ public indirect enum ExprKind: Equatable, Sendable {
 	case ternary(Ternary)
 	/// An assignment with `=`.
 	case assignment(Assignment)
+	/// An assignment operator made from an infix operator, such as `+=`.
+	case compoundAssignment(CompoundAssignment)
 	/// A call of a routine by name.
 	case call(Call)
 	/// A method call.
@@ -395,6 +397,36 @@ public struct Assignment: Equatable, Sendable {
 	/// Creates an assignment node.
 	public init(kind: AssignmentKind, target: Expr, value: Expr, operatorRange: SourceRange) {
 		self.kind = kind
+		self.target = target
+		self.value = value
+		self.operatorRange = operatorRange
+	}
+}
+
+/// An assignment operator made from an infix operator: `target op= value`
+/// applies the operator to the target and the value and assigns the result
+/// to the target.
+///
+/// The target stands in the tree once although it is both read and assigned
+/// to; it is meant to be evaluated once. This is a node of its own and not
+/// an ``Assignment`` with an operator attached, because it reads the target,
+/// may leave it alone when the operator does not evaluate its right side,
+/// and takes its right side by the precedence of the operator, not by the
+/// form of the target.
+public struct CompoundAssignment: Equatable, Sendable {
+	/// The operator in front of the `=`, the one to select an implementation
+	/// by; its range covers the symbol without the `=`.
+	public var baseOperator: OperatorReference
+	/// The left side: read as the left operand, then assigned to.
+	public var target: Expr
+	/// The right side: the right operand of the operator.
+	public var value: Expr
+	/// The source covered by the whole operator, the `=` included.
+	public var operatorRange: SourceRange
+
+	/// Creates a compound assignment node.
+	public init(baseOperator: OperatorReference, target: Expr, value: Expr, operatorRange: SourceRange) {
+		self.baseOperator = baseOperator
 		self.target = target
 		self.value = value
 		self.operatorRange = operatorRange

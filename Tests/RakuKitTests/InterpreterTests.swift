@@ -46,12 +46,20 @@ struct InterpreterValueTests {
 		SimpleValueCase("'zażółć gęślą jaźń'", .string("zażółć gęślą jaźń")),
 		SimpleValueCase("my $b = 9; \"ok $b\"", .string("ok 9")),
 		SimpleValueCase("''", .string("")),
+		SimpleValueCase("'1.0' == '1'", .bool(true)),
+		SimpleValueCase("'0.1' + '0.2' == '0.3'", .bool(true)),
 		SimpleValueCase("1 < 2", .bool(true)),
 		SimpleValueCase("1 > 2", .bool(false)),
 		SimpleValueCase("True", .bool(true)),
 		SimpleValueCase("False", .bool(false)),
 		SimpleValueCase("!0", .bool(true)),
 		SimpleValueCase("say ''", .bool(true)),
+		// Readings are strict: a big Int and a Rat are neither an Int that
+		// fits in 64 bits nor a Num.
+		SimpleValueCase("9223372036854775808", .none),
+		SimpleValueCase("2 ** 64", .none),
+		SimpleValueCase("7 / 2", .none),
+		SimpleValueCase("1.5", .none),
 		SimpleValueCase("Nil", .none),
 		SimpleValueCase("Int", .none),
 		SimpleValueCase("Num", .none),
@@ -222,7 +230,7 @@ struct InterpreterStateTests {
 		let host = try CollectedInterpreter()
 		try host.evaluate("our $keep = 9")
 		_ = try raisedError(host.interpreter, "$nope")
-		_ = try raisedError(host.interpreter, "9223372036854775807 + 1")
+		_ = try raisedError(host.interpreter, "7 % 0")
 		let value = try host.evaluate("our $keep; $keep")
 		#expect(value.int == 9)
 	}
@@ -278,8 +286,8 @@ struct InterpreterErrorTests {
 		SyntaxErrorCase("1;\nunless 0 { 2 } else { 3 }", "X::Syntax::UnlessElse", line: 2),
 		SyntaxErrorCase("1;\n1 .. 2 .. 3", "X::Syntax::NonAssociative", line: 2),
 		SyntaxErrorCase("1;\n2;\nnonesuch(1)", "X::Undeclared::Symbols", line: 3),
-		SyntaxErrorCase("1;\n2;\n7 / 2", "X::NYI", line: 3),
-		SyntaxErrorCase("1;\n2;\n1.5", "X::NYI", line: 3),
+		SyntaxErrorCase("1;\n2;\n1, 2", "X::NYI", line: 3),
+		SyntaxErrorCase("1;\n2;\n()", "X::NYI", line: 3),
 	]
 
 	@Test("a program that does not compile throws a RakuError with the class of the error and its line", arguments: InterpreterErrorTests.compileErrors)
@@ -310,15 +318,15 @@ struct InterpreterErrorTests {
 	@Test("a program that dies while running throws a RakuError of the internal error type")
 	func runtimeError() throws {
 		let host = try CollectedInterpreter()
-		let error = try raisedError(host.interpreter, "9223372036854775807 + 1")
+		let error = try raisedError(host.interpreter, "7 % 0")
 		#expect(error.typeName == "RakuKit::InternalError")
-		#expect(error.message.contains("overflow"), "\(error.message)")
+		#expect(error.message == "Attempt to divide 7 by zero using %", "\(error.message)")
 	}
 
 	@Test("a failure while running reports the line of the statement that failed")
 	func runtimeErrorLine() throws {
 		let host = try CollectedInterpreter()
-		let error = try raisedError(host.interpreter, "1;\n2;\n9223372036854775807 + 1")
+		let error = try raisedError(host.interpreter, "1;\n2;\n7 % 0")
 		#expect(error.line == 3, "\(error)")
 	}
 
@@ -333,7 +341,7 @@ struct InterpreterErrorTests {
 	@Test("a program that fails keeps the output it produced before failing")
 	func outputBeforeFailure() throws {
 		let host = try CollectedInterpreter()
-		_ = try raisedError(host.interpreter, "say 'before'; 9223372036854775807 + 1")
+		_ = try raisedError(host.interpreter, "say 'before'; 7 % 0")
 		#expect(host.output.text == "before\n")
 	}
 

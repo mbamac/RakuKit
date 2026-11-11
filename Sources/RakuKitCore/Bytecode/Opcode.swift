@@ -142,6 +142,9 @@ public enum Opcode: UInt8, CaseIterable, Sendable {
 	case jumpIfTrue
 	/// jumps by `bc` when `r[a]` is false; `r[a]` is left as it is
 	case jumpIfFalse
+	/// jumps by `bc` when `r[a]` is defined: anything but a type object; a
+	/// container is asked about its content. `r[a]` is left as it is
+	case jumpIfDefined
 
 	// MARK: Comparisons fused with a jump
 
@@ -206,7 +209,7 @@ extension Opcode {
 			return .registerConstant
 		case .jump:
 			return .jump
-		case .jumpIfTrue, .jumpIfFalse:
+		case .jumpIfTrue, .jumpIfFalse, .jumpIfDefined:
 			return .registerJump
 		case .jumpIfEq, .jumpIfNe, .jumpIfLt, .jumpIfNotLt, .jumpIfLe, .jumpIfNotLe, .jumpIfGt, .jumpIfNotGt, .jumpIfGe, .jumpIfNotGe:
 			return .registerPairJump

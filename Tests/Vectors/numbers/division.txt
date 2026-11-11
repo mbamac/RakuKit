@@ -1,0 +1,39 @@
+# Written by scripts/vectors/number-vectors.pl from scripts/vectors/numbers/division.programs
+err	say 1 div 0		Attempt to divide 1 by zero using div
+err	say 1 % 0		Attempt to divide 1 by zero using %
+err	say 1 mod 0		Attempt to divide 1 by zero using div
+err	say 0 div 0		Attempt to divide by zero using div
+err	say 0 % 0		Attempt to divide by zero using %
+err	say -7 div 0		Attempt to divide -7 by zero using div
+err	say 7 % 0		Attempt to divide 7 by zero using %
+err	say (2**70) div 0		Attempt to divide 1180591620717411303424 by zero using div
+err	say (2**70) % 0		Attempt to divide 1180591620717411303424 by zero using %
+err	say (2**70) mod 0		Attempt to divide 1180591620717411303424 by zero using div
+err	say -(2**70) div 0		Attempt to divide -1180591620717411303424 by zero using div
+err	say 1 / 0		Attempt to divide 1 by zero when coercing Rational to Str
+err	say 1e0 / 0		Attempt to divide 1 by zero using /
+err	say 1 / 0e0		Attempt to divide 1 by zero using /
+err	say 1e0 / 0e0		Attempt to divide 1 by zero using /
+err	say 0e0 / 0e0		Attempt to divide by zero using /
+err	say 1 % 0e0		Attempt to divide 1 by zero using %
+err	say 1e0 % 0		Attempt to divide 1 by zero using %
+err	say 1.5 % 0		Attempt to divide by zero when calling .floor on Rational
+err	say 1.5 div 0		Attempt to divide 1.5 by zero using div
+err	say 1 div 0.5		Attempt to divide 1 by zero using div
+ok	say 1 % 0.5	0\n
+err	say (1/3) mod (1/4)		Attempt to divide 0.333333 by zero using div
+err	say (5/2) % 0		Attempt to divide by zero when calling .floor on Rational
+err	say (5/2) div 0		Attempt to divide 2.5 by zero using div
+err	say 5 / 0		Attempt to divide 1 by zero when coercing Rational to Str
+ok	say (5 / 0).denominator	0\n
+ok	say (5 / 0).numerator	1\n
+ok	say (-5 / 0).numerator	-1\n
+err	say 0 / 0		Attempt to divide by zero when coercing Rational to Str
+ok	say (0 / 0).numerator	0\n
+ok	my $a = 5; $a /= 0; say $a.WHAT	(Rat)\n
+ok	my $a = 5; $a /= 0; say $a.denominator	0\n
+err	my $a = 5; $a /= 0; say $a		Attempt to divide 1 by zero when coercing Rational to Str
+err	my $a = 5; $a div= 0; say $a		Attempt to divide 5 by zero using div
+err	my $a = 5; $a %= 0; say $a		Attempt to divide 5 by zero using %
+err	say 'before'; say 1 div 0	before\n	Attempt to divide 1 by zero using div
+err	say 'before'; say 1 / 0	before\n	Attempt to divide 1 by zero when coercing Rational to Str

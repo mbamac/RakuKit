@@ -231,7 +231,7 @@ struct TextFormTests {
 	}
 
 	// The core registers its own `Int.Str`, which does not handle the type
-	// object (it fails with an "implemented only for a small defined Int"
+	// object (it fails with an "implemented only for a defined Int"
 	// error); kept apart from the other type objects for that reason.
 	@Test("Str of the Int type object is empty and warns on the error channel", arguments: HeapMode.allCases)
 	func intTypeObjectStrIsEmptyWithWarning(_ mode: HeapMode) throws {

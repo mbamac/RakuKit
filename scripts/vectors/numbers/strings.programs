@@ -1,0 +1,176 @@
+# Strings: repetition with x, the bitwise operators on the code points of
+# strings, and ++ and -- on strings. Each line is a program; see
+# scripts/vectors/number-vectors.pl.
+
+# Repetition: the count is truncated toward zero, below one it gives an
+# empty string, and the left side is a string whatever it was
+say 'ab' x 2
+say 'ab' x 0
+say 'ab' x -1
+say 'ab' x 2.7
+say 'ab' x -2.7
+say 'ab' x 2.5e0
+say 'ab' x (5/2)
+say 'ab' x 1/2
+say 'ab' x '3'
+say 'ab' x ' 3 '
+say 'ab' x '2.9'
+say 'ab' x '1e1'
+say 'ab' x ''
+say 'ab' x 2e0
+say 'ab' x True
+say 'ab' x False
+say 5 x 3
+say 1.5 x 2
+say 1e0 x 2
+say True x 2
+say '' x 5
+say 'é' x 2
+say 'a' x 2 x 3
+say 'a' ~ 'b' x 2
+say 'a' x 1 + 1
+say (1 x 3).WHAT
+say ('ab' x 2).WHAT
+say 'ab' x 'b'
+say 'ab' x -1e400
+say 'ab' x (1e400 - 1e400)
+say 'ab' x 1e400
+say 'ab' x (1/0)
+my $s = 'ab'; $s x= 3; say $s
+my $s; $s x= 3
+
+# Bitwise operators on strings work on code points: the shorter string is
+# padded for | and ^ and cut for &
+say 'abc' ~| 'A'
+say 'A' ~| 'abc'
+say 'abc' ~& 'A'
+say 'A' ~& 'abc'
+say 'abc' ~^ 'A'
+say 'A' ~^ 'abc'
+say 'A' ~| 3
+say 3 ~| 'A'
+say 1 ~& 3
+say 12 ~| 3
+say True ~| 'a'
+say 'ą' ~| ' '
+say 'a' ~^ 'ą'
+say 'ż' ~| 'ж'
+say '😀' ~^ 'a'
+say '😀' ~| '😁'
+say '' ~| 'abc'
+say '' ~& 'abc'
+say '' ~^ 'abc'
+say 'abc' ~& ''
+say 'abc' ~| ''
+say 'a' ~| 'b' ~& 'c'
+say 'ab' ~ 'c' ~| 'd'
+say 'a' ~| 'b' ~ 'c'
+say ('a' ~| 'b').WHAT
+say 'abc' ~| 'xyz'
+say 'abc' ~& 'xyz'
+say 'zażółć' ~| 'ABCDEF'
+my $x = 'z'; $x ~|= 'I'; say $x
+my $x = 'z'; $x ~&= 'I'; say $x
+my $x = 'z'; $x ~^= 'C'; say $x
+say "\x[10FFFF]" ~^ "\x[F0000]"	!! chr codepoint 2097151 (0x1FFFFF) is out of bounds
+say "\x[F0000]" ~| "\x[100000]"	!! chr codepoint 2031616 (0x1F0000) is out of bounds
+
+# Successor and predecessor: the last character of the part before the
+# first dot steps, with a carry to the left; a predecessor with nothing to
+# borrow from is an error
+my $a = 'fred'; $a++; say $a
+my $a = 'fred'; $a--; say $a
+my $a = 'z'; say $a++; say $a
+my $a = 'z'; say ++$a; say $a
+my $a = 'Zz'; $a++; say $a
+my $a = 'zz'; $a++; say $a
+my $a = 'a9'; $a++; say $a
+my $a = 'Az9'; $a++; say $a
+my $a = 'file9.txt'; $a++; say $a
+my $a = '5'; $a++; say $a; say $a.WHAT
+my $a = '5'; $a--; say $a; say $a.WHAT
+my $a = '123.456'; $a++; say $a
+my $a = 'a'; $a--; say $a
+my $a = '0'; $a--; say $a
+my $a; $a++; say $a
+my $a; $a--; say $a
+my $a = 'Zz'; $a--; say $a
+my $a = 'ba'; $a--; say $a
+my $a = '10'; $a--; say $a
+my $a = 'b0'; $a--; say $a
+say 'fred'.succ
+say 'fred'.pred
+say 'az'.succ
+say 'az'.pred
+say 'zz'.succ
+say 'zz'.pred
+say 'Zz'.succ
+say 'Zz'.pred
+say 'zZ'.succ
+say 'zZ'.pred
+say 'a9'.succ
+say 'a9'.pred
+say 'Az9'.succ
+say 'Az9'.pred
+say 'a'.succ
+say 'a'.pred
+say 'aa'.succ
+say 'aa'.pred
+say 'b0'.succ
+say 'b0'.pred
+say 'ba'.succ
+say 'ba'.pred
+say 'Ba'.succ
+say 'Ba'.pred
+say 'B00'.succ
+say 'B00'.pred
+say 'a0'.succ
+say 'a0'.pred
+say 'A00'.succ
+say 'A00'.pred
+say '0'.succ
+say '0'.pred
+say '00'.succ
+say '00'.pred
+say '9'.succ
+say '9'.pred
+say '09'.succ
+say '09'.pred
+say '99'.succ
+say '99'.pred
+say 'a.b'.succ
+say 'a.b'.pred
+say 'file9.txt'.succ
+say 'file9.txt'.pred
+say 'file.txt'.succ
+say 'file.txt'.pred
+say 'a.9.z'.succ
+say 'a.9.z'.pred
+say '.txt'.succ
+say '.txt'.pred
+say '-1'.succ
+say '-1'.pred
+say '1.5'.succ
+say '1.5'.pred
+say '123.456'.succ
+say '123.456'.pred
+say 'a '.succ
+say 'a '.pred
+say '!'.succ
+say '!'.pred
+say 'Aa!'.succ
+say 'Aa!'.pred
+say '1e5'.succ
+say '1e5'.pred
+say '0x1F'.succ
+say '0x1F'.pred
+say 'Inf'.succ
+say 'Inf'.pred
+say 'NaN'.succ
+say 'NaN'.pred
+say 'a b'.succ
+say 'a b'.pred
+say ' a'.succ
+say ' a'.pred
+say ''.succ
+say ''.pred

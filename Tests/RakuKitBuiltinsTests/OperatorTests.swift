@@ -20,7 +20,7 @@ let bitwiseCases: [RoutineCase] = [
 	RoutineCase("infix:<+|>", [.num(.infinity), .int(1)], .faultMessage(.invalidOperand, "Cannot convert Inf to Int")),
 	RoutineCase("infix:<+|>", [.num(-Double.infinity), .int(1)], .faultMessage(.invalidOperand, "Cannot convert -Inf to Int")),
 	RoutineCase("infix:<+|>", [.num(.nan), .int(1)], .faultMessage(.invalidOperand, "Cannot convert NaN to Int")),
-	RoutineCase("infix:<+|>", [.num(1e19), .int(0)], .fault(.integerOverflow)),
+	RoutineCase("infix:<+|>", [.num(1e19), .int(0)], .bigInt("10000000000000000000")),
 	RoutineCase("infix:<+&>", [.int(7), .int(-2)], .int(6)),
 	RoutineCase("infix:<+&>", [.int(-5), .int(3)], .int(3)),
 	RoutineCase("infix:<+&>", [.num(-5.7), .int(-1)], .int(-5)),
@@ -47,8 +47,8 @@ let shiftCases: [RoutineCase] = [
 	RoutineCase(shiftLeft, [.int(1), .int(62)], .int(4_611_686_018_427_387_904)),
 	RoutineCase(shiftLeft, [.int(-1), .int(63)], .int(Int64.min)),
 	// The language continues with a big integer where 64 bits end.
-	RoutineCase(shiftLeft, [.int(1), .int(63)], .fault(.integerOverflow)),
-	RoutineCase(shiftLeft, [.int(1), .int(70)], .fault(.integerOverflow)),
+	RoutineCase(shiftLeft, [.int(1), .int(63)], .bigInt("9223372036854775808")),
+	RoutineCase(shiftLeft, [.int(1), .int(70)], .bigInt("1180591620717411303424")),
 ]
 
 let powerCases: [RoutineCase] = [
@@ -62,12 +62,12 @@ let powerCases: [RoutineCase] = [
 	RoutineCase("infix:<**>", [.int(2), .int(62)], .int(4_611_686_018_427_387_904)),
 	RoutineCase("infix:<**>", [.int(-2), .int(63)], .int(Int64.min)),
 	// The language continues with a big integer where 64 bits end.
-	RoutineCase("infix:<**>", [.int(2), .int(63)], .fault(.integerOverflow)),
-	RoutineCase("infix:<**>", [.int(2), .int(100)], .fault(.integerOverflow)),
+	RoutineCase("infix:<**>", [.int(2), .int(63)], .bigInt("9223372036854775808")),
+	RoutineCase("infix:<**>", [.int(2), .int(100)], .bigInt("1267650600228229401496703205376")),
 	// A negative exponent gives a Rat in the language.
-	RoutineCase("infix:<**>", [.int(2), .int(-2)], .fault(.unsupported)),
-	RoutineCase("infix:<**>", [.int(1), .int(-1)], .fault(.unsupported)),
-	RoutineCase("infix:<**>", [.int(0), .int(-1)], .fault(.unsupported)),
+	RoutineCase("infix:<**>", [.int(2), .int(-2)], .rat("1", "4")),
+	RoutineCase("infix:<**>", [.int(1), .int(-1)], .rat("1", "1")),
+	RoutineCase("infix:<**>", [.int(0), .int(-1)], .rat("1", "0")),
 	// A Num operand gives a Num.
 	RoutineCase("infix:<**>", [.num(2), .int(3)], .num(8)),
 	RoutineCase("infix:<**>", [.int(2), .num(3)], .num(8)),
@@ -85,7 +85,7 @@ let divisionCases: [RoutineCase] = [
 	RoutineCase("infix:<div>", [.text("7"), .int(2)], .int(3)),
 	RoutineCase("infix:<div>", [.num(7), .int(2)], .int(3)),
 	RoutineCase("infix:<div>", [.int(Int64.max), .int(-1)], .int(-Int64.max)),
-	RoutineCase("infix:<div>", [.int(Int64.min), .int(-1)], .fault(.integerOverflow)),
+	RoutineCase("infix:<div>", [.int(Int64.min), .int(-1)], .bigInt("9223372036854775808")),
 	RoutineCase("infix:<div>", [.int(7), .int(0)], .faultMessage(.divisionByZero, "Attempt to divide 7 by zero using div")),
 	RoutineCase("infix:<mod>", [.int(7), .int(3)], .int(1)),
 	RoutineCase("infix:<mod>", [.int(-7), .int(3)], .int(2)),
@@ -105,7 +105,7 @@ let absCases: [RoutineCase] = [
 	RoutineCase("abs", [.num(-2.5)], .num(2.5)),
 	RoutineCase("abs", [.num(-0.0)], .num(0)),
 	RoutineCase("abs", [.text("-3")], .int(3)),
-	RoutineCase("abs", [.int(Int64.min)], .fault(.integerOverflow)),
+	RoutineCase("abs", [.int(Int64.min)], .bigInt("9223372036854775808")),
 ]
 
 let numericPrefixCases: [RoutineCase] = [
@@ -157,6 +157,94 @@ let stringComparisonCases: [RoutineCase] = [
 	RoutineCase("infix:<ge>", [.text("b"), .text("a")], .bool(true)),
 	RoutineCase("infix:<ge>", [.text("a"), .text("a")], .bool(true)),
 	RoutineCase("infix:<ge>", [.text("a"), .text("b")], .bool(false)),
+]
+
+/// `Int / Int` makes a Rat in lowest terms, with a zero denominator allowed;
+/// the denominator that reaches 2^64 gives a Num.
+let quotientCases: [RoutineCase] = [
+	RoutineCase("infix:</>", [.int(7), .int(2)], .rat("7", "2")),
+	RoutineCase("infix:</>", [.int(6), .int(3)], .rat("2", "1")),
+	RoutineCase("infix:</>", [.int(-6), .int(-4)], .rat("3", "2")),
+	RoutineCase("infix:</>", [.int(6), .int(-4)], .rat("-3", "2")),
+	RoutineCase("infix:</>", [.int(0), .int(5)], .rat("0", "1")),
+	RoutineCase("infix:</>", [.int(1), .int(0)], .rat("1", "0")),
+	RoutineCase("infix:</>", [.int(-5), .int(0)], .rat("-1", "0")),
+	RoutineCase("infix:</>", [.int(0), .int(0)], .rat("0", "0")),
+	RoutineCase("infix:</>", [.integer("1180591620717411303424"), .int(3)], .rat("1180591620717411303424", "3")),
+	RoutineCase("infix:</>", [.integer("1180591620717411303424"), .integer("590295810358705651712")], .rat("2", "1")),
+	RoutineCase("infix:</>", [.int(1), .integer("18446744073709551615")], .rat("1", "18446744073709551615")),
+	RoutineCase("infix:</>", [.int(1), .integer("18446744073709551616")], .num(0x1.0p-64)),
+	RoutineCase("infix:</>", [.int(Int64.min), .int(-1)], .rat("9223372036854775808", "1")),
+	RoutineCase("infix:</>", [.num(7), .int(2)], .num(3.5)),
+	RoutineCase("infix:</>", [.int(7), .num(2)], .num(3.5)),
+	RoutineCase("infix:</>", [.text("7"), .text("2")], .rat("7", "2")),
+]
+
+/// Operators on integers of both forms: a result below 2^63 is a plain
+/// value again, one beyond it is a big integer.
+let bigArithmeticCases: [RoutineCase] = [
+	RoutineCase("infix:<+>", [.integer("9223372036854775808"), .int(-1)], .int(Int64.max)),
+	RoutineCase("infix:<+>", [.int(Int64.max), .int(1)], .bigInt("9223372036854775808")),
+	RoutineCase("infix:<->", [.int(Int64.min), .int(1)], .bigInt("-9223372036854775809")),
+	RoutineCase("infix:<->", [.integer("9223372036854775808"), .integer("9223372036854775808")], .int(0)),
+	RoutineCase("infix:<*>", [.integer("18446744073709551616"), .integer("18446744073709551616")], .bigInt("340282366920938463463374607431768211456")),
+	RoutineCase("infix:<*>", [.integer("18446744073709551616"), .int(0)], .int(0)),
+	RoutineCase("infix:<*>", [.int(Int64.min), .int(-1)], .bigInt("9223372036854775808")),
+	RoutineCase("infix:<%>", [.integer("1180591620717411303424"), .int(-3)], .int(-2)),
+	RoutineCase("infix:<div>", [.integer("-1180591620717411303424"), .int(3)], .bigInt("-393530540239137101142")),
+	RoutineCase("infix:<mod>", [.integer("-1180591620717411303424"), .int(3)], .int(2)),
+	RoutineCase("infix:<==>", [.integer("9223372036854775808"), .integer("9223372036854775808")], .bool(true)),
+	RoutineCase("infix:<==>", [.integer("9223372036854775808"), .int(Int64.max)], .bool(false)),
+	RoutineCase("infix:«<»", [.int(Int64.max), .integer("9223372036854775808")], .bool(true)),
+	RoutineCase("infix:«>»", [.integer("-9223372036854775809"), .int(Int64.min)], .bool(false)),
+	RoutineCase("prefix:<->", [.integer("9223372036854775808")], .int(Int64.min)),
+	RoutineCase("prefix:<->", [.int(Int64.min)], .bigInt("9223372036854775808")),
+	RoutineCase("prefix:<+^>", [.integer("1180591620717411303424")], .bigInt("-1180591620717411303425")),
+	RoutineCase("infix:<+|>", [.integer("-1180591620717411303424"), .int(1)], .bigInt("-1180591620717411303423")),
+	RoutineCase("infix:<+&>", [.integer("1180591620717411303424"), .integer("590295810358705651712")], .int(0)),
+	RoutineCase(shiftRight, [.integer("1180591620717411303424"), .int(70)], .int(1)),
+	RoutineCase(shiftRight, [.integer("-1180591620717411303424"), .int(71)], .int(-1)),
+	RoutineCase(shiftLeft, [.int(1), .int(100)], .bigInt("1267650600228229401496703205376")),
+	RoutineCase("infix:<**>", [.int(3), .int(41)], .bigInt("36472996377170786403")),
+	RoutineCase("infix:<**>", [.integer("18446744073709551616"), .int(2)], .bigInt("340282366920938463463374607431768211456")),
+	RoutineCase("abs", [.integer("-9223372036854775809")], .bigInt("9223372036854775809")),
+	RoutineCase("prefix:<+>", [.integer("-9223372036854775809")], .bigInt("-9223372036854775809")),
+]
+
+/// Repetition and the bitwise operators of strings: the count is truncated
+/// toward zero and below one gives an empty string; the bitwise operators
+/// work on code points.
+let stringOperatorCases: [RoutineCase] = [
+	RoutineCase("infix:<x>", [.text("ab"), .int(2)], .text("abab")),
+	RoutineCase("infix:<x>", [.text("ab"), .int(0)], .text("")),
+	RoutineCase("infix:<x>", [.text("ab"), .int(-1)], .text("")),
+	RoutineCase("infix:<x>", [.text("ab"), .num(2.7)], .text("abab")),
+	RoutineCase("infix:<x>", [.text("ab"), .num(-2.7)], .text("")),
+	RoutineCase("infix:<x>", [.text("ab"), .text("3")], .text("ababab")),
+	RoutineCase("infix:<x>", [.text("ab"), .bool(true)], .text("ab")),
+	RoutineCase("infix:<x>", [.text("ab"), .bool(false)], .text("")),
+	RoutineCase("infix:<x>", [.int(5), .int(3)], .text("555")),
+	RoutineCase("infix:<x>", [.bool(true), .int(2)], .text("TrueTrue")),
+	RoutineCase("infix:<x>", [.text(""), .int(5)], .text("")),
+	RoutineCase("infix:<x>", [.text("\u{E9}"), .int(2)], .text("\u{E9}\u{E9}")),
+	RoutineCase("infix:<~|>", [.text("abc"), .text("A")], .text("abc")),
+	RoutineCase("infix:<~|>", [.text("A"), .text("abc")], .text("abc")),
+	RoutineCase("infix:<~&>", [.text("abc"), .text("A")], .text("A")),
+	RoutineCase("infix:<~&>", [.text("A"), .text("abc")], .text("A")),
+	RoutineCase("infix:<~^>", [.text("abc"), .text("A")], .text(" bc")),
+	RoutineCase("infix:<~|>", [.text("A"), .int(3)], .text("s")),
+	RoutineCase("infix:<~|>", [.int(3), .text("A")], .text("s")),
+	RoutineCase("infix:<~&>", [.int(1), .int(3)], .text("1")),
+	RoutineCase("infix:<~|>", [.int(12), .int(3)], .text("32")),
+	RoutineCase("infix:<~|>", [.bool(true), .text("a")], .text("urue")),
+	RoutineCase("infix:<~|>", [.text("\u{105}"), .text(" ")], .text("\u{125}")),
+	RoutineCase("infix:<~|>", [.text("\u{17C}"), .text("\u{436}")], .text("\u{57E}")),
+	RoutineCase("infix:<~|>", [.text("\u{1F600}"), .text("\u{1F601}")], .text("\u{1F601}")),
+	RoutineCase("infix:<~^>", [.text("\u{1F600}"), .text("a")], .text("\u{1F661}")),
+	RoutineCase("infix:<~|>", [.text(""), .text("abc")], .text("abc")),
+	RoutineCase("infix:<~&>", [.text(""), .text("abc")], .text("")),
+	RoutineCase("infix:<~&>", [.text("abc"), .text("")], .text("")),
+	RoutineCase("infix:<~^>", [.text(""), .text("abc")], .text("abc")),
 ]
 
 /// A value and its truth.
@@ -246,6 +334,32 @@ let stepCases: [StepCase] = [
 	StepCase("...9", "...9", "...9"),
 	StepCase("", "", ""),
 	StepCase(" ", " ", " "),
+	StepCase("fred", "free", "frec"),
+	StepCase("Az9", "Ba0", "Az8"),
+	StepCase("aa", "ab", nil),
+	StepCase("b0", "b1", "a9"),
+	StepCase("ba", "bb", "az"),
+	StepCase("Ba", "Bb", "Az"),
+	StepCase("B00", "B01", "A99"),
+	StepCase("A00", "A01", nil),
+	StepCase("00", "01", nil),
+	StepCase("09", "10", "08"),
+	StepCase("-1", "-2", "-0"),
+	StepCase("1.5", "2.5", "0.5"),
+	StepCase("123.456", "124.456", "122.456"),
+	StepCase("file9.txt", "filf0.txt", "file8.txt"),
+	StepCase("file.txt", "filf.txt", "fild.txt"),
+	StepCase("a.9.z", "b.9.z", nil),
+	StepCase(".txt", ".txt", ".txt"),
+	StepCase(" a", " b", nil),
+	StepCase("a ", "a ", "a "),
+	StepCase("!", "!", "!"),
+	StepCase("Aa!", "Aa!", "Aa!"),
+	StepCase("a b", "a c", "a a"),
+	StepCase("1e5", "1e6", "1e4"),
+	StepCase("0x1F", "0x1G", "0x1E"),
+	StepCase("Inf", "Ing", "Ine"),
+	StepCase("NaN", "NaO", "NaM"),
 ]
 
 // MARK: Tests
@@ -323,6 +437,21 @@ struct OperatorTests {
 		#expect(plus.matches(.int(10)), "got \(plus)")
 		#expect(tilde.matches(.text("0x0a")), "got \(tilde)")
 		#expect(equal.matches(.bool(true)), "got \(equal)")
+	}
+
+	@Test("Int / Int and the rationals that come out of it", arguments: HeapMode.allCases, quotientCases)
+	func quotients(_ mode: HeapMode, _ routineCase: RoutineCase) throws {
+		try expectRoutine(routineCase, mode)
+	}
+
+	@Test("operators on integers of both forms", arguments: HeapMode.allCases, bigArithmeticCases)
+	func bigArithmetic(_ mode: HeapMode, _ routineCase: RoutineCase) throws {
+		try expectRoutine(routineCase, mode)
+	}
+
+	@Test("repetition and the bitwise operators of strings", arguments: HeapMode.allCases, stringOperatorCases)
+	func stringOperators(_ mode: HeapMode, _ routineCase: RoutineCase) throws {
+		try expectRoutine(routineCase, mode)
 	}
 
 	// MARK: Truth

@@ -40,12 +40,20 @@ enum RunOutcome: Equatable {
 /// What a test expects of a run: a value, or a failure of a given kind.
 enum ExpectedResult: Sendable, Equatable {
 	case value(Value)
+	/// A big `Int` (outside 64 bits), given as decimal text: it is a heap
+	/// object, so it cannot be written as a `Value` literal.
+	case bigInt(String)
 	case fault(InternalFault.Code)
 
-	func matches(_ outcome: RunOutcome) -> Bool {
+	/// Compares an outcome with the expectation. A big `Int` is compared by
+	/// its form (a heap object, never an immediate value) and its decimal
+	/// text, read from the heap before anything else is allocated.
+	func matches(_ outcome: RunOutcome, _ runtime: borrowing Runtime) -> Bool {
 		switch (self, outcome) {
 		case (.value(let expected), .value(let actual)):
 			return expected == actual
+		case (.bigInt(let text), .value(let actual)):
+			return runtime.heap.isBigInt(actual) && runtime.heap.intDecimalString(actual) == text
 		case (.fault(let expected), .fault(let actual)):
 			return expected == actual.code
 		default:

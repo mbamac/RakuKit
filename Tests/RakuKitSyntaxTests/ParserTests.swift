@@ -926,7 +926,7 @@ struct ErrorTests {
 
 	@Test("constructs that are outside the supported language are reported as not yet implemented", arguments: [
 		"sub f { }", "my @a = 1", "my ($a, $b) = 1, 2", "my Int $y", "my $y is rw", "my $y := 1",
-		"$x += 1", "$x ~= 'a'", "$x .= foo", "say 1 if $x", "while 1 { }", "for 1 { }", "loop { }",
+		"$x .= foo", "say 1 if $x", "while 1 { }", "for 1 { }", "loop { }",
 		"/x/", "[1, 2]", "<a b>", "-> $y { }", "1 R- 2", "$*OUT", "$0", "class A { }", "use v6",
 		"a => 1", ":a", "$x[0]", "$x{'a'}", "$x(1)", "END { }", "try { }", "do { }", "q/x/", "qq{x}",
 		"$x.^name", "@a", "%h", "&f", "{ 1 }.say", "{ 1 } + 1", "1 Z+ 2", "4 !eq 5",
@@ -944,5 +944,137 @@ struct ErrorTests {
 	])
 	func unknownRoutine(_ testCase: TreeCase) throws {
 		try expectTree(testCase)
+	}
+}
+
+// MARK: - Compound assignment
+
+@Suite("Parser: compound assignment operators")
+struct CompoundAssignmentParserTests {
+	static let cases: [TreeCase] = [
+		TreeCase("$a += 1", "(op= + (var $a) (int 1))"),
+		TreeCase("$a -= 1", "(op= - (var $a) (int 1))"),
+		TreeCase("$a *= 2", "(op= * (var $a) (int 2))"),
+		TreeCase("$a /= 2", "(op= / (var $a) (int 2))"),
+		TreeCase("$a %= 2", "(op= % (var $a) (int 2))"),
+		TreeCase("$a **= 2", "(op= ** (var $a) (int 2))"),
+		TreeCase("$a +|= 2", "(op= +| (var $a) (int 2))"),
+		TreeCase("$a +&= 2", "(op= +& (var $a) (int 2))"),
+		TreeCase("$a +^= 2", "(op= +^ (var $a) (int 2))"),
+		TreeCase("$a +<= 3", "(op= +< (var $a) (int 3))"),
+		TreeCase("$a +>= 1", "(op= +> (var $a) (int 1))"),
+		TreeCase("$a ~= 'x'", "(op= ~ (var $a) (str \"x\"))"),
+		TreeCase("$a x= 3", "(op= x (var $a) (int 3))"),
+		TreeCase("$a min= 1", "(op= min (var $a) (int 1))"),
+		TreeCase("$a ||= 1", "(op= || (var $a) (int 1))"),
+		TreeCase("$a &&= 1", "(op= && (var $a) (int 1))"),
+		TreeCase("$a //= 1", "(op= // (var $a) (int 1))"),
+		TreeCase("$a ~|= 'a'", "(op= ~| (var $a) (str \"a\"))"),
+		TreeCase("$a ~&= 'a'", "(op= ~& (var $a) (str \"a\"))"),
+		TreeCase("$a ~^= 'a'", "(op= ~^ (var $a) (str \"a\"))"),
+		// The comparison operators with the same letters are not assignments.
+		TreeCase("$a <= 3", "(chain (var $a) <= (int 3))"),
+		TreeCase("$a >= 3", "(chain (var $a) >= (int 3))"),
+		// The right side takes what the operator's precedence allows.
+		TreeCase("$a += $b += 1", "(op= + (var $a) (op= + (var $b) (int 1)))"),
+		TreeCase("$a += 1, 2", "(list , (op= + (var $a) (int 1)) (int 2))"),
+		TreeCase("$a ~= 'x' x 2", "(op= ~ (var $a) (infix x (str \"x\") (int 2)))"),
+		TreeCase("$a += 1 or 2", "(infix or (op= + (var $a) (int 1)) (int 2))"),
+		TreeCase("$a += 1 ?? 10 !! 20", "(op= + (var $a) (ternary (int 1) (int 10) (int 20)))"),
+		TreeCase("$a = $b += 2", "(assign item (var $a) (op= + (var $b) (int 2)))"),
+		TreeCase("$a += $b = 2", "(op= + (var $a) (assign item (var $b) (int 2)))"),
+		TreeCase("$a ,= 1, 2", "(op= , (var $a) (list , (int 1) (int 2)))"),
+		TreeCase("$a or= 1, 2", "(op= or (var $a) (list , (int 1) (int 2)))"),
+		// Targets that are not plain variables still parse; the failure is
+		// a run-time one.
+		TreeCase("my $a += 1", "(op= + (my $a) (int 1))"),
+		TreeCase("-$a += 2", "(op= + (prefix - (var $a)) (int 2))"),
+		TreeCase("so $a += 3", "(prefix so (op= + (var $a) (int 3)))"),
+		TreeCase("$a => $b += 3", "(infix => (var $a) (op= + (var $b) (int 3)))"),
+		TreeCase("say $a += 1", "(call say (op= + (var $a) (int 1)))"),
+		TreeCase("1 += 1", "(op= + (int 1) (int 1))"),
+		// Spacing does not matter.
+		TreeCase("$a +=1", "(op= + (var $a) (int 1))"),
+		TreeCase("$a+=1", "(op= + (var $a) (int 1))"),
+		TreeCase("$a +=\n2", "(op= + (var $a) (int 2))"),
+		TreeCase("$a x=3", "(op= x (var $a) (int 3))"),
+		// The alternative spelling of the minus sign is the same operator.
+		TreeCase("$a \u{2212}= 2", "(op= \u{2212} (var $a) (int 2))"),
+	]
+
+	@Test("an assignment operator is one node with the operator in front of the equals sign", arguments: CompoundAssignmentParserTests.cases)
+	func trees(_ testCase: TreeCase) throws {
+		try expectTree(testCase)
+	}
+
+	@Test("the node knows the operator with and without its equals sign")
+	func ranges() throws {
+		let program = try Parser.parse("$a += 1", environment: TestEnvironment(declared: commonVariables))
+		let statement = try #require(program.statements.first)
+		guard case .expression(let expression) = statement.kind, case .compoundAssignment(let node) = expression.kind else {
+			Issue.record("not a compound assignment: \(program.treeDescription)")
+			return
+		}
+		#expect(node.baseOperator.range == SourceRange(3, 4))
+		#expect(node.operatorRange == SourceRange(3, 5))
+		#expect(node.baseOperator.symbol == "+")
+		#expect(node.baseOperator.canonicalSymbol == "+")
+		#expect(node.baseOperator.routineName == "infix:<+>")
+	}
+
+	@Test("the alternative minus sign names the routine of the ordinary one")
+	func alternativeSpelling() throws {
+		let program = try Parser.parse("$a \u{2212}= 2", environment: TestEnvironment(declared: commonVariables))
+		let statement = try #require(program.statements.first)
+		guard case .expression(let expression) = statement.kind, case .compoundAssignment(let node) = expression.kind else {
+			Issue.record("not a compound assignment: \(program.treeDescription)")
+			return
+		}
+		#expect(node.baseOperator.symbol == "\u{2212}")
+		#expect(node.baseOperator.canonicalSymbol == "-")
+		#expect(node.baseOperator.routineName == "infix:<->")
+	}
+
+	@Test("an equals sign that does not touch an operator is an infix in term position", arguments: ["$a + = 1", "$a +== 1", "$a += = 9", "$a ??= 9", "$a x = 9"])
+	func strayEquals(code: String) {
+		let rejected = failure(of: code)
+		#expect(rejected?.primary.kind == .infixInTermPosition(infix: "="), "parsing \(code)")
+		#expect(rejected?.primary.typeName == "X::Syntax::InfixInTermPosition", "parsing \(code)")
+	}
+
+	@Test("operators that cannot be made into an assignment are refused with the reason", arguments: [
+		"$a eq= 2", "6 >== 2", "6 ~~= 2", "$a ..= 9", "$a <=>= 9", "$a ==== 9", "$a :== 9",
+	])
+	func cannotMeta(code: String) {
+		let rejected = failure(of: code)
+		let kind = rejected?.primary.kind
+		guard case .cannotMeta(let meta, _, _, _)? = kind else {
+			Issue.record("expected cannotMeta for \(code), got \(String(describing: kind))")
+			return
+		}
+		#expect(meta == "assign")
+		#expect(rejected?.primary.typeName == "X::Syntax::CannotMeta", "parsing \(code)")
+		#expect(rejected?.panic == nil, "parsing \(code): a refused operator does not stop the parse")
+	}
+
+	@Test("the refusal of an assignment operator carries the operator and the reason")
+	func cannotMetaFields() {
+		let rejected = failure(of: "$a eq= 2")
+		#expect(rejected?.primary.kind == .cannotMeta(meta: "assign", symbol: "eq", dba: "", reason: "too fiddly or diffy"))
+		#expect(rejected?.primary.message == "Cannot assign eq because  operators are too fiddly or diffy")
+	}
+
+	@Test("an assignment operator inside the conditional operator is too loose")
+	func conditionalTooLoose() {
+		let plus = failure(of: "1 ?? $a += 1 !! 2")
+		#expect(plus?.primary.kind == .conditionalPrecedenceTooLoose(symbol: "+="))
+		let comma = failure(of: "1 ?? 2 ,= 3 !! 4")
+		#expect(comma?.primary.kind == .conditionalPrecedenceTooLoose(symbol: ",="))
+	}
+
+	@Test("the cross and zip forms and the method assignment are not yet implemented", arguments: ["$a X= 2", "$a Z= 2", "$a .= foo"])
+	func notYetImplemented(code: String) {
+		let rejected = failure(of: code)
+		#expect(rejected?.primary.typeName == "X::NYI", "parsing \(code)")
 	}
 }

@@ -101,9 +101,9 @@ private let arithmeticCases: [ArithmeticCase] = [
 	ArithmeticCase(.add, .int(2), .int(3), .value(.int(5))),
 	ArithmeticCase(.add, .int(-4), .int(4), .value(.int(0))),
 	ArithmeticCase(.add, .int(Int64.max), .int(Int64.min), .value(.int(-1))),
-	ArithmeticCase(.add, .int(Int64.max), .int(1), .fault(.integerOverflow)),
-	ArithmeticCase(.add, .int(1), .int(Int64.max), .fault(.integerOverflow)),
-	ArithmeticCase(.add, .int(Int64.min), .int(-1), .fault(.integerOverflow)),
+	ArithmeticCase(.add, .int(Int64.max), .int(1), .bigInt("9223372036854775808")),
+	ArithmeticCase(.add, .int(1), .int(Int64.max), .bigInt("9223372036854775808")),
+	ArithmeticCase(.add, .int(Int64.min), .int(-1), .bigInt("-9223372036854775809")),
 	ArithmeticCase(.add, .num(1.5), .num(2.25), .value(.num(3.75))),
 	ArithmeticCase(.add, .int(1), .num(0.5), .value(.num(1.5))),
 	ArithmeticCase(.add, .num(0.5), .int(1), .value(.num(1.5))),
@@ -113,9 +113,9 @@ private let arithmeticCases: [ArithmeticCase] = [
 	// Subtraction.
 	ArithmeticCase(.sub, .int(5), .int(7), .value(.int(-2))),
 	ArithmeticCase(.sub, .int(0), .int(0), .value(.int(0))),
-	ArithmeticCase(.sub, .int(Int64.min), .int(1), .fault(.integerOverflow)),
-	ArithmeticCase(.sub, .int(Int64.max), .int(-1), .fault(.integerOverflow)),
-	ArithmeticCase(.sub, .int(0), .int(Int64.min), .fault(.integerOverflow)),
+	ArithmeticCase(.sub, .int(Int64.min), .int(1), .bigInt("-9223372036854775809")),
+	ArithmeticCase(.sub, .int(Int64.max), .int(-1), .bigInt("9223372036854775808")),
+	ArithmeticCase(.sub, .int(0), .int(Int64.min), .bigInt("9223372036854775808")),
 	ArithmeticCase(.sub, .int(-1), .int(Int64.max), .value(.int(Int64.min))),
 	ArithmeticCase(.sub, .num(2.5), .int(1), .value(.num(1.5))),
 	ArithmeticCase(.sub, .num(1.0), .num(0.25), .value(.num(0.75))),
@@ -125,9 +125,10 @@ private let arithmeticCases: [ArithmeticCase] = [
 	ArithmeticCase(.mul, .int(-3), .int(4), .value(.int(-12))),
 	ArithmeticCase(.mul, .int(0), .int(Int64.max), .value(.int(0))),
 	ArithmeticCase(.mul, .int(3_000_000_000), .int(3_000_000_000), .value(.int(9_000_000_000_000_000_000))),
-	ArithmeticCase(.mul, .int(4_000_000_000), .int(4_000_000_000), .fault(.integerOverflow)),
-	ArithmeticCase(.mul, .int(Int64.max), .int(2), .fault(.integerOverflow)),
-	ArithmeticCase(.mul, .int(Int64.min), .int(-1), .fault(.integerOverflow)),
+	ArithmeticCase(.mul, .int(4_000_000_000), .int(4_000_000_000), .bigInt("16000000000000000000")),
+	ArithmeticCase(.mul, .int(Int64.max), .int(2), .bigInt("18446744073709551614")),
+	ArithmeticCase(.mul, .int(Int64.min), .int(-1), .bigInt("9223372036854775808")),
+	ArithmeticCase(.mul, .int(Int64.min), .int(Int64.min), .bigInt("85070591730234615865843651857942052864")),
 	ArithmeticCase(.mul, .int(2), .num(1.5), .value(.num(3.0))),
 	ArithmeticCase(.mul, .num(0.5), .num(0.5), .value(.num(0.25))),
 	ArithmeticCase(.mul, .bool(true), .int(5), .value(.int(5))),
@@ -163,14 +164,14 @@ private let immediateCases: [ImmediateCase] = [
 	ImmediateCase(.addImm, .int(5), 0, .value(.int(5))),
 	ImmediateCase(.addImm, .int(5), 32767, .value(.int(32772))),
 	ImmediateCase(.addImm, .int(5), -32768, .value(.int(-32763))),
-	ImmediateCase(.addImm, .int(Int64.max), 1, .fault(.integerOverflow)),
-	ImmediateCase(.addImm, .int(Int64.min), -1, .fault(.integerOverflow)),
+	ImmediateCase(.addImm, .int(Int64.max), 1, .bigInt("9223372036854775808")),
+	ImmediateCase(.addImm, .int(Int64.min), -1, .bigInt("-9223372036854775809")),
 	ImmediateCase(.addImm, .num(1.5), 2, .value(.num(3.5))),
 	ImmediateCase(.addImm, .bool(true), 1, .value(.int(2))),
 	ImmediateCase(.mulImm, .int(6), 7, .value(.int(42))),
 	ImmediateCase(.mulImm, .int(-3), -3, .value(.int(9))),
-	ImmediateCase(.mulImm, .int(Int64.max), 2, .fault(.integerOverflow)),
-	ImmediateCase(.mulImm, .int(Int64.min), -1, .fault(.integerOverflow)),
+	ImmediateCase(.mulImm, .int(Int64.max), 2, .bigInt("18446744073709551614")),
+	ImmediateCase(.mulImm, .int(Int64.min), -1, .bigInt("9223372036854775808")),
 	ImmediateCase(.mulImm, .num(1.5), 2, .value(.num(3.0))),
 	ImmediateCase(.mulImm, .bool(false), 5, .value(.int(0))),
 	ImmediateCase(.modImm, .int(7), 3, .value(.int(1))),
@@ -190,7 +191,7 @@ private let negationCases: [UnaryCase] = [
 	UnaryCase(.int(-5), .value(.int(5))),
 	UnaryCase(.int(0), .value(.int(0))),
 	UnaryCase(.int(Int64.max), .value(.int(-Int64.max))),
-	UnaryCase(.int(Int64.min), .fault(.integerOverflow)),
+	UnaryCase(.int(Int64.min), .bigInt("9223372036854775808")),
 	UnaryCase(.num(1.5), .value(.num(-1.5))),
 	UnaryCase(.num(-2.5), .value(.num(2.5))),
 	UnaryCase(.bool(true), .value(.int(-1))),
@@ -435,7 +436,8 @@ struct VMLoopTests {
 		var runtime = try makeVMRuntime(.plain)
 		let code = try assembleBinary(&runtime, testCase.opcode)
 		let outcome = runCode(&runtime, code, [testCase.lhs, testCase.rhs])
-		#expect(testCase.expected.matches(outcome), "\(outcome)")
+		let matches = testCase.expected.matches(outcome, runtime)
+		#expect(matches, "\(outcome)")
 	}
 
 	@Test(arguments: immediateCases)
@@ -443,7 +445,8 @@ struct VMLoopTests {
 		var runtime = try makeVMRuntime(.plain)
 		let code = try assembleImmediate(&runtime, testCase.opcode, immediate: testCase.immediate)
 		let outcome = runCode(&runtime, code, [testCase.operand])
-		#expect(testCase.expected.matches(outcome), "\(outcome)")
+		let matches = testCase.expected.matches(outcome, runtime)
+		#expect(matches, "\(outcome)")
 	}
 
 	@Test(arguments: negationCases)
@@ -451,7 +454,8 @@ struct VMLoopTests {
 		var runtime = try makeVMRuntime(.plain)
 		let code = try assembleUnary(&runtime, .neg)
 		let outcome = runCode(&runtime, code, [testCase.operand])
-		#expect(testCase.expected.matches(outcome), "\(outcome)")
+		let matches = testCase.expected.matches(outcome, runtime)
+		#expect(matches, "\(outcome)")
 	}
 
 	@Test func negatingNumZeroGivesNegativeZero() throws {
@@ -464,13 +468,25 @@ struct VMLoopTests {
 		#expect(result.numValue.sign == .minus)
 	}
 
-	@Test func overflowDescribesTheOperation() throws {
+	@Test func divisionByZeroDescribesTheOperation() throws {
 		var runtime = try makeVMRuntime(.plain)
-		let code = try assembleBinary(&runtime, .add)
-		let outcome = runCode(&runtime, code, [.int(Int64.max), .int(1)])
+		let code = try assembleBinary(&runtime, .mod)
+		let outcome = runCode(&runtime, code, [.int(Int64.max), .int(0)])
 		let fault = try #require(outcome.failure)
-		#expect(fault.code == .integerOverflow)
-		#expect(fault.message.contains("9223372036854775807 + 1"))
+		#expect(fault.code == .divisionByZero)
+		#expect(fault.message == "Attempt to divide 9223372036854775807 by zero using %", "\(fault.message)")
+	}
+
+	@Test func sumThatDoesNotFitIsABigIntAndComesBackToAnImmediateValue() throws {
+		var runtime = try makeVMRuntime(.plain)
+		let add = try assembleBinary(&runtime, .add)
+		let sub = try assembleBinary(&runtime, .sub)
+		let big = runCodeKeepingResult(&runtime, add, [.int(Int64.max), .int(1)])
+		let bigValue = try #require(big.returned)
+		let isBig = runtime.heap.isBigInt(bigValue)
+		let back = runCode(&runtime, sub, [bigValue, .int(1)])
+		#expect(isBig)
+		#expect(back == .value(.int(Int64.max)))
 	}
 
 	@Test func failureLeavesNoFramesBehind() throws {
@@ -791,20 +807,30 @@ struct VMLoopTests {
 		#expect(outcome.failure?.code == .readOnlyAssignment)
 	}
 
-	@Test func incrementThatOverflowsFailsAndKeepsTheContent() throws {
+	@Test func incrementThatDoesNotFitStoresABigInt() throws {
 		var runtime = try makeVMRuntime(.plain)
 		let high = try makeContainer(&runtime, holding: .int(Int64.max))
 		let low = try makeContainer(&runtime, holding: .int(Int64.min))
 		let increment = try assembleUnary(&runtime, .preInc)
 		let decrement = try assembleUnary(&runtime, .postDec)
-		let highOutcome = runCode(&runtime, increment, [high])
-		let lowOutcome = runCode(&runtime, decrement, [low])
+		let highOutcome = runCodeKeepingResult(&runtime, increment, [high])
+		let lowOutcome = runCodeKeepingResult(&runtime, decrement, [low])
 		let highContent = runtime.heap.decont(high)
 		let lowContent = runtime.heap.decont(low)
-		#expect(highOutcome.failure?.code == .integerOverflow)
-		#expect(lowOutcome.failure?.code == .integerOverflow)
-		#expect(highContent == .int(Int64.max))
-		#expect(lowContent == .int(Int64.min))
+		let highBig = runtime.heap.isBigInt(highContent)
+		let lowBig = runtime.heap.isBigInt(lowContent)
+		let highText = highBig ? runtime.heap.intDecimalString(highContent) : ""
+		let lowText = lowBig ? runtime.heap.intDecimalString(lowContent) : ""
+		// The pre-increment returns the new value, the post-decrement the
+		// old one.
+		let lowReturned = lowOutcome.returned
+		#expect(highOutcome.failure == nil)
+		#expect(lowOutcome.failure == nil)
+		#expect(highBig)
+		#expect(lowBig)
+		#expect(highText == "9223372036854775808")
+		#expect(lowText == "-9223372036854775809")
+		#expect(lowReturned == .int(Int64.min))
 	}
 
 	// MARK: Concatenation
@@ -988,10 +1014,12 @@ struct VMLoopTests {
 		let instruction = try assembleBinary(&runtime, opcode)
 		let call = try assembleRoutineCall(&runtime, routine, argumentCount: 2)
 		for testCase in arithmeticCases where testCase.opcode == opcode {
-			let direct = runCode(&runtime, instruction, [testCase.lhs, testCase.rhs])
-			let routed = runCode(&runtime, call, [testCase.lhs, testCase.rhs])
-			#expect(sameResult(direct, routed), "\(testCase.testDescription): \(direct) / \(routed)")
-			#expect(testCase.expected.matches(routed), "\(testCase.testDescription): \(routed)")
+			let direct = runCodeKeepingResult(&runtime, instruction, [testCase.lhs, testCase.rhs])
+			let routed = runCodeKeepingResult(&runtime, call, [testCase.lhs, testCase.rhs])
+			let same = sameResult(direct, routed, runtime)
+			let matches = testCase.expected.matches(routed, runtime)
+			#expect(same, "\(testCase.testDescription): \(direct) / \(routed)")
+			#expect(matches, "\(testCase.testDescription): \(routed)")
 		}
 	}
 
@@ -1022,9 +1050,10 @@ struct VMLoopTests {
 		let not = try assembleUnary(&runtime, .not)
 		let notRoutine = try assembleRoutineCall(&runtime, "prefix:<!>", argumentCount: 1)
 		for testCase in negationCases {
-			let direct = runCode(&runtime, negate, [testCase.operand])
-			let routed = runCode(&runtime, negateRoutine, [testCase.operand])
-			#expect(sameResult(direct, routed), "neg \(testCase.testDescription)")
+			let direct = runCodeKeepingResult(&runtime, negate, [testCase.operand])
+			let routed = runCodeKeepingResult(&runtime, negateRoutine, [testCase.operand])
+			let same = sameResult(direct, routed, runtime)
+			#expect(same, "neg \(testCase.testDescription)")
 		}
 		for (label, value, _) in cases {
 			let truthDirect = runCode(&runtime, toBool, [value])
@@ -1052,11 +1081,15 @@ struct VMLoopTests {
 	}
 }
 
-// Two outcomes are the same when they return the same value or fail in the
-// same way.
-private func sameResult(_ first: RunOutcome, _ second: RunOutcome) -> Bool {
+// Two outcomes are the same when they return the same value (big integers by
+// their digits) or fail in the same way.
+private func sameResult(_ first: RunOutcome, _ second: RunOutcome, _ runtime: borrowing Runtime) -> Bool {
 	switch (first, second) {
 	case (.value(let left), .value(let right)):
+		if runtime.heap.isBigInt(left) || runtime.heap.isBigInt(right) {
+			return runtime.heap.isBigInt(left) && runtime.heap.isBigInt(right)
+				&& runtime.heap.intDecimalString(left) == runtime.heap.intDecimalString(right)
+		}
 		return left == right
 	case (.fault(let left), .fault(let right)):
 		return left.code == right.code

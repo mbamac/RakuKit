@@ -92,26 +92,134 @@ struct ArithmeticSemanticsTests {
 		try expectValue(testCase, mode)
 	}
 
-	static let overflowing: [String] = [
-		"9223372036854775807 + 1",
-		"-9223372036854775807 - 2",
-		"9223372036854775807 * 2",
-		"my $x = 9223372036854775807; $x + 1",
-		"my $big = 9223372036854775807; $big++",
-		"my $big = 9223372036854775807; ++$big",
+	static let outgrowing: [ValueCase] = [
+		ValueCase("9223372036854775807 + 1", .bigInt("9223372036854775808")),
+		ValueCase("-9223372036854775807 - 2", .bigInt("-9223372036854775809")),
+		ValueCase("9223372036854775807 * 2", .bigInt("18446744073709551614")),
+		ValueCase("my $x = 9223372036854775807; $x + 1", .bigInt("9223372036854775808")),
+		ValueCase("my $big = 9223372036854775807; $big++; $big", .bigInt("9223372036854775808")),
+		ValueCase("my $big = 9223372036854775807; ++$big", .bigInt("9223372036854775808")),
+		ValueCase("my $big = -9223372036854775808; --$big", .bigInt("-9223372036854775809")),
+		// Coming back below 2^63 gives the immediate form again, which
+		// compares equal to a literal.
+		ValueCase("9223372036854775808 - 1", 9223372036854775807),
+		ValueCase("9223372036854775808 - 9223372036854775808", 0),
+		ValueCase("-9223372036854775809 + 1", -9223372036854775808),
+		ValueCase("9223372036854775808 == 9223372036854775807 + 1", true),
 	]
 
-	@Test("an Int result that does not fit in 64 bits is an error, not a wrong value", arguments: ArithmeticSemanticsTests.overflowing)
-	func overflowIsAnError(_ source: String) throws {
-		let run = try runProgram(source)
-		#expect(run.fault?.code == .integerOverflow, "\(source): \(run.summary)")
+	@Test("an Int result that does not fit in 64 bits is a big Int, and one that fits again is a small one", arguments: HeapMode.allCases, ArithmeticSemanticsTests.outgrowing)
+	func resultsGrowAndShrink(_ mode: HeapMode, _ testCase: ValueCase) throws {
+		try expectValue(testCase, mode)
+	}
+
+	static let numericLiterals: [ValueCase] = [
+		// A decimal point without an exponent makes a Rat, in lowest terms.
+		ValueCase("1.5", .rat("3", "2")),
+		ValueCase(".5", .rat("1", "2")),
+		ValueCase("3.0", .rat("3", "1")),
+		ValueCase("0.10", .rat("1", "10")),
+		ValueCase("1_000.5", .rat("2001", "2")),
+		ValueCase("0.000001", .rat("1", "1000000")),
+		// A denominator beyond 64 bits stays as it is: a literal reduces
+		// but does not fall back to a Num.
+		ValueCase("0.1234567890123456789012345", .rat("246913578024691357802469", "2000000000000000000000000")),
+		ValueCase("1.5e0", .num(1.5)),
+		ValueCase("1e3", .num(1000.0)),
+		// An integer literal of any length is exact.
+		ValueCase("9223372036854775808", .bigInt("9223372036854775808")),
+		ValueCase("99999999999999999999999", .bigInt("99999999999999999999999")),
+		ValueCase("-9223372036854775808", -9223372036854775808),
+		ValueCase("0xFFFFFFFFFFFFFFFFFF", .bigInt("4722366482869645213695")),
+		ValueCase("0b1000000000000000000000000000000000000000000000000000000000000000", .bigInt("9223372036854775808")),
+		ValueCase("0o1000000000000000000000", .bigInt("9223372036854775808")),
+	]
+
+	@Test("numeric literals have the exact value and type of their text", arguments: HeapMode.allCases, ArithmeticSemanticsTests.numericLiterals)
+	func literals(_ mode: HeapMode, _ testCase: ValueCase) throws {
+		try expectValue(testCase, mode)
 	}
 
 	@Test("a program that fails keeps what it printed before the failure")
 	func outputBeforeAFailure() throws {
-		let run = try runProgram("say 'before'; 9223372036854775807 + 1")
+		let run = try runProgram("say 'before'; 7 % 0")
 		#expect(run.says == [["before"]])
-		#expect(run.fault?.code == .integerOverflow)
+		#expect(run.fault?.code == .divisionByZero)
+	}
+}
+
+// MARK: Assignment operators
+
+// Only the operators with an instruction of their own, and the two the
+// stand-in routines provide, can run in this target: the others need the
+// built-in library and are tested with it.
+@Suite("Compiled programs: assignment operators")
+struct CompoundAssignmentSemanticsTests {
+	static let cases: [ValueCase] = [
+		ValueCase("my $a = 1; $a += 2; $a", 3),
+		ValueCase("my $a = 5; $a -= 2; $a", 3),
+		ValueCase("my $a = 3; $a *= 4; $a", 12),
+		ValueCase("my $a = 7; $a %= 4; $a", 3),
+		ValueCase("my $a = -7; $a %= 4; $a", 1),
+		ValueCase("my $a = 2; $a **= 3; $a", 8),
+		ValueCase("my $a = 1; $a +<= 3; $a", 8),
+		ValueCase("my $a = 'a'; $a ~= 'b'; $a", "ab"),
+		ValueCase("my $a = 'a'; $a ~= 1 + 1; $a", "a2"),
+		// The value of the expression is the new value, and the target
+		// itself: another assignment can follow.
+		ValueCase("my $a = 5; ($a += 1)", 6),
+		ValueCase("my $a = 1; ($a += 1) += 10; $a", 12),
+		ValueCase("my $a = 1; ($a += 1)++; $a", 3),
+		ValueCase("my $a = 1; ++($a += 1); $a", 3),
+		ValueCase("my $a = 1; ($a += 1) *= 5; $a", 10),
+		// The right side is evaluated before the left is read.
+		ValueCase("my $a = 1; $a += $a += 1; $a", 4),
+		ValueCase("my $a = 1; $a += ++$a; $a", 4),
+		ValueCase("my $a = 1; my $b = 2; $a += $b += 3; $a", 6),
+		ValueCase("my $a = 1; my $b = 2; $a += $b += 3; $b", 5),
+		// The right side takes what the operator's precedence allows.
+		ValueCase("my $a = 2; $a *= 3 + 4; $a", 14),
+		ValueCase("my $a = 10; $a -= 2 - 1; $a", 9),
+		ValueCase("my $a = 2; $a **= 2 ** 2; $a", 16),
+		// An integer that outgrows 64 bits becomes a big one.
+		ValueCase("my $a = 9223372036854775807; $a += 1; $a", .bigInt("9223372036854775808")),
+		ValueCase("my $a = -9223372036854775808; $a -= 1; $a", .bigInt("-9223372036854775809")),
+		ValueCase("my $a = 4611686018427387904; $a *= 2; $a", .bigInt("9223372036854775808")),
+		ValueCase("my $a = 9223372036854775808; $a -= 1; $a", 9223372036854775807),
+	]
+
+	@Test("an assignment operator reads the target, computes, stores, and gives the target", arguments: HeapMode.allCases, CompoundAssignmentSemanticsTests.cases)
+	func value(_ mode: HeapMode, _ testCase: ValueCase) throws {
+		try expectValue(testCase, mode)
+	}
+
+	static let probed: [ProbeCase] = [
+		// The target is evaluated once: `&&` gives the container of its
+		// right operand, and the probe in the left operand runs once.
+		ProbeCase("my $a = 1; (probe(7) && $a) += 2; $a", 3, probes: [7]),
+		ProbeCase("my $a = 1; (probe(7) && $a) ~= 'x'; $a", "1x", probes: [7]),
+		ProbeCase("my $a = 1; (probe(7) && $a) += probe(2); $a", 3, probes: [7, 2]),
+	]
+
+	@Test("the target of an assignment operator is evaluated once", arguments: HeapMode.allCases, CompoundAssignmentSemanticsTests.probed)
+	func targetOnce(_ mode: HeapMode, _ testCase: ProbeCase) throws {
+		try expectProbes(testCase, mode)
+	}
+
+	@Test("a target that is not a container is a failure while running, after what the program printed", arguments: [
+		"1 += 1", "'a' ~= 'b'", "my $x = 1; ($x + 1) += 1", "my $x = 1; $x++ += 1",
+	])
+	func targetNotAContainer(_ source: String) throws {
+		let run = try runProgram("say 'start'; " + source)
+		#expect(run.says == [["start"]], "\(source)")
+		#expect(run.fault?.code == .readOnlyAssignment, "\(source): \(run.summary)")
+	}
+
+	@Test("the assignment is one expression: the operator is not applied to the value of the variable twice")
+	func operatorAppliedOnce() throws {
+		let run = try runProgram("my $a = 1; $a += probe(5); $a")
+		#expect(run.value == 6)
+		#expect(run.probes == [5])
 	}
 }
 
@@ -488,17 +596,15 @@ struct CompileErrorCase: Sendable, CustomTestStringConvertible {
 @Suite("Compiled programs: errors found while compiling")
 struct CompileErrorTests {
 	// Two lines come before the construct, so a line number that is lost
-	// or taken from the wrong place shows.
+	// or taken from the wrong place shows. The operators here have no routine
+	// in this target (it does not depend on the built-in library), so the
+	// compiler cannot call them.
 	static let notImplemented: [CompileErrorCase] = [
 		CompileErrorCase("1;\n2;\n7 div 2", "X::NYI", line: 3),
 		CompileErrorCase("1;\n2;\n2 x 3", "X::NYI", line: 3),
 		CompileErrorCase("1;\n2;\n5 +& 3", "X::NYI", line: 3),
 		CompileErrorCase("1;\n2;\n'a' lt 'b'", "X::NYI", line: 3),
 		CompileErrorCase("my $x;\n1;\n($x) = 5", "X::NYI", line: 3),
-		CompileErrorCase("1;\n2;\n1.5", "X::NYI", line: 3),
-		CompileErrorCase("1;\n2;\n.5", "X::NYI", line: 3),
-		CompileErrorCase("1;\n2;\n9223372036854775808", "X::NYI", line: 3),
-		CompileErrorCase("1;\n2;\n99999999999999999999999", "X::NYI", line: 3),
 		CompileErrorCase("1;\n2;\n1, 2", "X::NYI", line: 3),
 		CompileErrorCase("1;\n2;\n()", "X::NYI", line: 3),
 	]
@@ -520,7 +626,7 @@ struct CompileErrorTests {
 
 	@Test("a program that does not compile runs nothing, not even the statements before the error")
 	func nothingRunsAfterACompileError() throws {
-		let run = try runProgram("say 'first';\n1.5")
+		let run = try runProgram("say 'first';\n1, 2")
 		#expect(run.failure != nil)
 		#expect(run.says.isEmpty)
 	}

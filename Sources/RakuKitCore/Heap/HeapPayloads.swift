@@ -28,6 +28,30 @@ extension Heap {
 		return kind
 	}
 
+	/// Reserves a kind number for a representation that keeps plain data in
+	/// the untraced bytes of its cells instead of a Swift value: the limbs
+	/// of a big integer, for example.
+	///
+	/// Such a kind only names the representation in the object header, so
+	/// that it can be recognized whatever the type of the object. Cells of
+	/// the kind are allocated with
+	/// ``allocate(type:fieldCount:payloadBytes:flags:payloadKind:aux:)``,
+	/// never get the flag of a payload to deinitialize, and are freed
+	/// without any action.
+	///
+	/// - Returns: The kind. The numbers come from the same sequence as
+	///   those of ``registerPayloadKind(_:)``, so the two never collide.
+	public mutating func registerRawKind() -> PayloadKind {
+		precondition(payloadKindCount < 256, "too many payload kinds")
+		let kind = PayloadKind(raw: UInt8(payloadKindCount))
+		// The stride of zero matches no Swift payload, which keeps the
+		// payload accessors from accepting such a cell.
+		let entry = PayloadEntry(finalize: { _ in }, stride: 0)
+		(payloadEntries + payloadKindCount).initialize(to: entry)
+		payloadKindCount += 1
+		return kind
+	}
+
 	/// Allocates an object that carries a Swift payload.
 	///
 	/// Like every allocation this can start a collection first.

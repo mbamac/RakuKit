@@ -1,0 +1,59 @@
+// `===`: whether two values are the same thing.
+
+import RakuKitCore
+
+enum ValueIdentity {
+	static func install(into runtime: inout Runtime) {
+		runtime.registerRoutine("infix:<===>", infixIdentical)
+	}
+
+	static func infixIdentical(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "infix:<===>", &runtime)
+		return .bool(identical(&runtime, arguments[0], arguments[1]))
+	}
+
+	/// Two values are identical when they are the same object, or when both
+	/// are values of the same type with the same content: numbers, strings
+	/// and rationals compare by what they hold, not by where they live.
+	/// Types differ for `1 === 1.0` and `1 === True`; a `Num` compares its
+	/// bits, so `0e0` and `-0e0` differ while every NaN is identical.
+	static func identical(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) -> Bool {
+		let a = runtime.heap.decont(lhs)
+		let b = runtime.heap.decont(rhs)
+		if a.isNum && b.isNum {
+			if a.numValue.isNaN && b.numValue.isNaN {
+				return true
+			}
+			return a.numValue.bitPattern == b.numValue.bitPattern
+		}
+		if a == b {
+			return true
+		}
+		guard a.holdsReference && b.holdsReference else {
+			return false
+		}
+		guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) else {
+			return false
+		}
+		let leftIsType = Support.isTypeObject(runtime, a)
+		let rightIsType = Support.isTypeObject(runtime, b)
+		if leftIsType || rightIsType {
+			return false
+		}
+		if runtime.heap.isStr(a) && runtime.heap.isStr(b) {
+			return runtime.heap.string(of: a) == runtime.heap.string(of: b)
+		}
+		if runtime.heap.isBigInt(a) && runtime.heap.isBigInt(b) {
+			return runtime.intCompare(a, b) == 0
+		}
+		if runtime.heap.isRational(a) && runtime.heap.isRational(b) {
+			let x = runtime.rationalParts(of: a)
+			let y = runtime.rationalParts(of: b)
+			if runtime.intCompare(x.numerator, y.numerator) != 0 {
+				return false
+			}
+			return runtime.intCompare(x.denominator, y.denominator) == 0
+		}
+		return false
+	}
+}

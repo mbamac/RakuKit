@@ -106,6 +106,15 @@ extension Runtime {
 		if heap.isStr(value) {
 			return "\"" + heap.string(of: value) + "\""
 		}
+		if heap.isBigInt(value) {
+			return heap.intDecimalString(value)
+		}
+		if heap.isRational(value) {
+			// The reduced fraction, which shows what the literal became.
+			let numerator = heap.intDecimalString(heap.numerator(of: value))
+			let denominator = heap.intDecimalString(heap.denominator(of: value))
+			return "<" + numerator + "/" + denominator + ">"
+		}
 		if value.isObject && heap.header(of: value.ref).isTypeObject {
 			return "(" + typeName(of: value) + ")"
 		}

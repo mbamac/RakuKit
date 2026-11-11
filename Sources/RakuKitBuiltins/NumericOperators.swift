@@ -9,130 +9,44 @@ enum NumericOperators {
 		runtime.registerRoutine("prefix:<+>", prefixPlus)
 		runtime.registerRoutine("prefix:<+^>", prefixBitwiseNot)
 		runtime.registerRoutine("abs", absolute)
-		runtime.registerRoutine("infix:<+|>", infixBitwiseOr)
-		runtime.registerRoutine("infix:<+&>", infixBitwiseAnd)
-		runtime.registerRoutine("infix:<+^>", infixBitwiseXor)
+		// The identity is the operator's value without operands, which its
+		// assignment form (`+|=`) starts from when the target is undefined.
+		// `+&` starts from all ones. The shifts, `div` and `mod` have none.
+		runtime.registerRoutine("infix:<+|>", infixBitwiseOr, identity: .int(0))
+		runtime.registerRoutine("infix:<+&>", infixBitwiseAnd, identity: .int(-1))
+		runtime.registerRoutine("infix:<+^>", infixBitwiseXor, identity: .int(0))
 		// Symbols containing angle brackets are quoted with French quotes
 		// in routine names; this is the name the parser asks for.
 		runtime.registerRoutine("infix:«+<»", infixShiftLeft)
 		runtime.registerRoutine("infix:«+>»", infixShiftRight)
-		runtime.registerRoutine("infix:<**>", infixPower)
+		runtime.registerRoutine("infix:<**>", infixPower, identity: .int(1))
 		runtime.registerRoutine("infix:<div>", infixDiv)
 		runtime.registerRoutine("infix:<mod>", infixMod)
+		runtime.registerRoutine("infix:</>", infixDivide)
+		runtime.registerRoutine("infix:<gcd>", infixGCD)
+		runtime.registerRoutine("infix:<lcm>", infixLCM)
 	}
 
 	// MARK: Coercion
 
-	// Two operands after numeric coercion.
-	enum NumericPair {
-		case ints(Int64, Int64)
-		case nums(Double, Double)
-	}
-
-	static func numericPair(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> NumericPair {
-		// Numeric coercion yields an immediate value, so the first result
-		// needs no protection while the second operand is coerced.
-		let left = try runtime.numify(lhs)
-		let right = try runtime.numify(rhs)
-		if left.isInt && right.isInt {
-			return .ints(left.intValue, right.intValue)
-		}
-		let leftNum = left.isInt ? Double(left.intValue) : left.numValue
-		let rightNum = right.isInt ? Double(right.intValue) : right.numValue
-		return .nums(leftNum, rightNum)
-	}
-
-	/// The integer value of an operand: a number truncated toward zero.
-	static func integer(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Int64 {
+	/// The integer value of an operand, as an `Int` of either form: a
+	/// number truncated toward zero.
+	///
+	/// The result can be a fresh object and is not rooted; a caller that
+	/// allocates before using it protects it.
+	static func integer(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Value {
 		let value = try runtime.numify(operand)
-		if value.isInt {
-			return value.intValue
-		}
-		let number = value.numValue
-		if number.isNaN {
-			throw runtime.fail(.invalidOperand, "Cannot convert NaN to Int")
-		}
-		if number.isInfinite {
-			throw runtime.fail(.invalidOperand, "Cannot convert \(number < 0 ? "-Inf" : "Inf") to Int")
-		}
-		let truncated = number.rounded(.towardZero)
-		// 2^63 is exactly representable; every Double below it in magnitude
-		// that is an integer fits in Int64.
-		guard truncated >= -9_223_372_036_854_775_808.0 && truncated < 9_223_372_036_854_775_808.0 else {
-			throw runtime.fail(.integerOverflow, "Int overflow converting \(NumText.format(number)) to Int; big integers are not implemented yet")
-		}
-		return Int64(truncated)
+		return try NumberConversions.truncatedInteger(&runtime, value)
 	}
 
-	static func overflow(_ runtime: inout Runtime, _ left: Int64, _ symbol: String, _ right: Int64) -> Raise {
-		runtime.fail(.integerOverflow, "Int overflow in \(left) \(symbol) \(right); big integers are not implemented yet")
-	}
-
-	// MARK: Semantics
-
-	/// `x ** n` for a non-negative `n`, by repeated squaring; `nil` when the
-	/// result does not fit in 64 bits.
-	static func power(_ base: Int64, _ exponent: Int64) -> Int64? {
-		var result: Int64 = 1
-		var factor = base
-		var remaining = exponent
-		while remaining > 0 {
-			if remaining & 1 == 1 {
-				let product = result.multipliedReportingOverflow(by: factor)
-				if product.overflow {
-					return nil
-				}
-				result = product.partialValue
-			}
-			remaining >>= 1
-			// The square is computed only while it is still needed, and then
-			// the result is at least as large in magnitude, so overflow here
-			// means overflow of the result.
-			if remaining > 0 {
-				let square = factor.multipliedReportingOverflow(by: factor)
-				if square.overflow {
-					return nil
-				}
-				factor = square.partialValue
-			}
-		}
-		return result
-	}
-
-	/// `x +< n`: a shift with infinite sign extension; a negative count
-	/// shifts the other way. `nil` when the result does not fit in 64 bits.
-	static func shiftLeft(_ value: Int64, _ count: Int64) -> Int64? {
-		if count < 0 {
-			return shiftRight(value, count == Int64.min ? Int64.max : -count)
-		}
-		if value == 0 {
-			return 0
-		}
-		if count >= 63 {
-			// Only -1 << 63 still fits.
-			return value == -1 && count == 63 ? Int64.min : nil
-		}
-		let shifted = value << count
-		return shifted >> count == value ? shifted : nil
-	}
-
-	/// `x +> n`: division by 2^n rounded toward negative infinity.
-	static func shiftRight(_ value: Int64, _ count: Int64) -> Int64? {
-		if count < 0 {
-			return shiftLeft(value, count == Int64.min ? Int64.max : -count)
-		}
-		if count >= 64 {
-			return value < 0 ? -1 : 0
-		}
-		return value >> count
-	}
-
-	static func flooredRemainder(_ dividend: Int64, _ divisor: Int64) -> Int64 {
-		if divisor == -1 {
-			return 0
-		}
-		let remainder = dividend % divisor
-		return remainder != 0 && (remainder < 0) != (divisor < 0) ? remainder + divisor : remainder
+	// Both integer operands of an infix. The first is protected in the
+	// caller's scope while the second is coerced, because the coercion can
+	// allocate and the first can be a fresh big Int.
+	static func integers(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> (Value, Value) {
+		let left = try integer(&runtime, arguments[0])
+		runtime.heap.protect(left)
+		let right = try integer(&runtime, arguments[1])
+		return (left, right)
 	}
 
 	// MARK: Routines
@@ -144,109 +58,216 @@ enum NumericOperators {
 
 	static func prefixBitwiseNot(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "prefix:<+^>", &runtime)
-		return .int(~(try integer(&runtime, arguments[0])))
+		let operand = try integer(&runtime, arguments[0])
+		return runtime.intBitwiseNot(operand)
 	}
 
 	static func absolute(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "abs", &runtime)
 		let value = try runtime.numify(arguments[0])
-		if value.isInt {
-			let number = value.intValue
-			if number == Int64.min {
-				throw runtime.fail(.integerOverflow, "Int overflow in abs \(number); big integers are not implemented yet")
-			}
-			return .int(number < 0 ? -number : number)
+		if runtime.heap.isInteger(value) {
+			return runtime.intAbsolute(value)
+		}
+		if runtime.heap.isRational(value) {
+			return Rationals.absolute(&runtime, value)
 		}
 		return .num(value.numValue.magnitude)
 	}
 
+	static func bitwise(
+		_ operation: BigIntKernel.BitOperation,
+		_ name: String,
+		_ runtime: inout Runtime,
+		_ arguments: Arguments
+	) throws(Raise) -> Value {
+		try Support.expect(2, arguments, name, &runtime)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let (left, right) = try integers(&runtime, arguments)
+		return runtime.intBitwise(operation, left, right)
+	}
+
 	static func infixBitwiseOr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try Support.expect(2, arguments, "infix:<+|>", &runtime)
-		let left = try integer(&runtime, arguments[0])
-		let right = try integer(&runtime, arguments[1])
-		return .int(left | right)
+		try bitwise(.or, "infix:<+|>", &runtime, arguments)
 	}
 
 	static func infixBitwiseAnd(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try Support.expect(2, arguments, "infix:<+&>", &runtime)
-		let left = try integer(&runtime, arguments[0])
-		let right = try integer(&runtime, arguments[1])
-		return .int(left & right)
+		try bitwise(.and, "infix:<+&>", &runtime, arguments)
 	}
 
 	static func infixBitwiseXor(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try Support.expect(2, arguments, "infix:<+^>", &runtime)
-		let left = try integer(&runtime, arguments[0])
-		let right = try integer(&runtime, arguments[1])
-		return .int(left ^ right)
+		try bitwise(.xor, "infix:<+^>", &runtime, arguments)
 	}
 
 	static func infixShiftLeft(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "infix:«+<»", &runtime)
-		let left = try integer(&runtime, arguments[0])
-		let right = try integer(&runtime, arguments[1])
-		guard let result = shiftLeft(left, right) else {
-			throw overflow(&runtime, left, "+<", right)
-		}
-		return .int(result)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let (left, right) = try integers(&runtime, arguments)
+		return try runtime.intShiftLeft(left, right)
 	}
 
 	static func infixShiftRight(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "infix:«+>»", &runtime)
-		let left = try integer(&runtime, arguments[0])
-		let right = try integer(&runtime, arguments[1])
-		guard let result = shiftRight(left, right) else {
-			throw overflow(&runtime, left, "+>", right)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let (left, right) = try integers(&runtime, arguments)
+		return try runtime.intShiftRight(left, right)
+	}
+
+	// An integer to a negative integer power is the reciprocal of the
+	// positive power, a rational made by the arithmetic creation point. It
+	// moves the sign of a negative power to the numerator (`(-2) ** -3` is
+	// -1/8), reduces a zero denominator to 1/0 (`0 ** -1`), and gives up
+	// the fraction for a Num when the power outgrows a Rat's denominator
+	// (`2 ** -64`). A positive power too long to compute, or a Num that
+	// came out as zero, means a result too close to zero: a numeric
+	// underflow, not the overflow `intPower` reports.
+	static func negativePower(_ runtime: inout Runtime, _ base: Value, _ exponent: Value) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(base)
+		let count = runtime.intNegate(exponent)
+		let power: Value
+		do {
+			power = try runtime.intPower(base, count)
+		} catch {
+			_ = runtime.takeFault()
+			throw runtime.fail(.numberTooLarge, "Numeric underflow")
 		}
-		return .int(result)
+		let result = runtime.makeRationalResult(numerator: .int(1), denominator: power, fat: false)
+		if result.isNum && result.numValue == 0 {
+			throw runtime.fail(.numberTooLarge, "Numeric underflow")
+		}
+		return result
 	}
 
 	static func infixPower(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "infix:<**>", &runtime)
-		switch try numericPair(&runtime, arguments[0], arguments[1]) {
+		switch try runtime.numericOperands(arguments[0], arguments[1]) {
 		case .ints(let base, let exponent):
 			if exponent < 0 {
-				throw runtime.fail(.unsupported, "\(base) ** \(exponent) is a Rat, and Rat is not implemented yet")
+				return try negativePower(&runtime, .int(base), .int(exponent))
 			}
-			guard let result = power(base, exponent) else {
-				throw overflow(&runtime, base, "**", exponent)
+			return try runtime.intPower(.int(base), .int(exponent))
+		case .integers(let base, let exponent):
+			if runtime.intSign(exponent) < 0 {
+				return try negativePower(&runtime, base, exponent)
 			}
-			return .int(result)
+			return try runtime.intPower(base, exponent)
+		case .rationals(let base, let exponent):
+			// Only a rational to an integer power stays exact; an exponent
+			// with a fraction makes the power a Num.
+			if runtime.heap.isRational(base) && runtime.heap.isInteger(exponent) {
+				return try Rationals.power(&runtime, base, exponent)
+			}
+			let x = runtime.double(ofNumber: base)
+			let y = runtime.double(ofNumber: exponent)
+			return .num(pow(x, y))
 		case .nums(let base, let exponent):
 			return .num(pow(base, exponent))
 		}
 	}
 
+	// `/`: two Ints make a Rat, also when the division leaves nothing over
+	// (`6 / 3`), and a zero divisor gives a Rat with denominator 0 rather
+	// than a failure. Only a Num division by zero fails.
+	static func infixDivide(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "infix:</>", &runtime)
+		switch try runtime.numericOperands(arguments[0], arguments[1]) {
+		case .ints(let left, let right):
+			return runtime.makeRationalResult(wideNumerator: Int128(left), wideDenominator: Int128(right), fat: false)
+		case .integers(let left, let right):
+			return runtime.makeRationalResult(numerator: left, denominator: right, fat: false)
+		case .rationals(let left, let right):
+			return Rationals.divide(&runtime, left, right)
+		case .nums(let left, let right):
+			if right == 0 {
+				throw Support.divisionByZero(&runtime, dividend: left == 0 ? nil : NumText.format(left), "using /")
+			}
+			return .num(left / right)
+		}
+	}
+
+	// `div` divides the integer parts of its operands; the failure names
+	// the dividend as it was given.
 	static func infixDiv(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "infix:<div>", &runtime)
-		let left = try integer(&runtime, arguments[0])
-		let right = try integer(&runtime, arguments[1])
-		if right == 0 {
-			throw runtime.fail(.divisionByZero, "Attempt to divide \(left) by zero using div")
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let leftNumber = try runtime.numify(arguments[0])
+		runtime.heap.protect(leftNumber)
+		let rightNumber = try runtime.numify(arguments[1])
+		runtime.heap.protect(rightNumber)
+		let left = try NumberConversions.truncatedInteger(&runtime, leftNumber)
+		runtime.heap.protect(left)
+		let right = try NumberConversions.truncatedInteger(&runtime, rightNumber)
+		if runtime.intIsZero(right) {
+			throw NumberConversions.divisionByZero(&runtime, leftNumber, "using div")
 		}
-		if left == Int64.min && right == -1 {
-			throw overflow(&runtime, left, "div", right)
-		}
-		let quotient = left / right
-		// Truncating division rounds toward zero; floor division differs
-		// when the signs differ and something is left over.
-		if left % right != 0 && (left < 0) != (right < 0) {
-			return .int(quotient - 1)
-		}
-		return .int(quotient)
+		return runtime.intFloorDivide(left, right)
 	}
 
 	static func infixMod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "infix:<mod>", &runtime)
-		switch try numericPair(&runtime, arguments[0], arguments[1]) {
+		switch try runtime.numericOperands(arguments[0], arguments[1]) {
 		case .ints(let left, let right):
 			if right == 0 {
 				// The language reports this through the division it uses.
-				throw runtime.fail(.divisionByZero, "Attempt to divide \(left) by zero using div")
+				throw NumberConversions.divisionByZero(&runtime, .int(left), "using div")
 			}
-			return .int(flooredRemainder(left, right))
+			return runtime.intFloorRemainder(.int(left), .int(right))
+		case .integers(let left, let right):
+			if runtime.intIsZero(right) {
+				throw NumberConversions.divisionByZero(&runtime, left, "using div")
+			}
+			return runtime.intFloorRemainder(left, right)
+		case .rationals(let left, let right):
+			return try Rationals.modulo(&runtime, left, right)
 		case .nums(let left, let right):
-			return .num(left - (left / right).rounded(.down) * right)
+			// `a - (a div b) · b`, where `div` divides the integer parts
+			// of both operands: the same rule as for rationals. A divisor
+			// whose integer part is zero therefore fails, through `div`.
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let whole = try NumberConversions.truncatedInteger(&runtime, .num(left))
+			runtime.heap.protect(whole)
+			let divisor = try NumberConversions.truncatedInteger(&runtime, .num(right))
+			if runtime.intIsZero(divisor) {
+				throw Support.divisionByZero(&runtime, dividend: left == 0 ? nil : NumText.format(left), "using div")
+			}
+			let quotient = runtime.intFloorDivide(whole, divisor)
+			return .num(left - runtime.intToNum(quotient) * right)
 		}
+	}
+
+	// `gcd` and `lcm` work on the integer parts of their operands; both
+	// results are never negative.
+	static func infixGCD(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "infix:<gcd>", &runtime)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let (left, right) = try integers(&runtime, arguments)
+		return runtime.intGCD(left, right)
+	}
+
+	static func infixLCM(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "infix:<lcm>", &runtime)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let (left, right) = try integers(&runtime, arguments)
+		if runtime.intIsZero(left) || runtime.intIsZero(right) {
+			return .int(0)
+		}
+		runtime.heap.protect(right)
+		// |a| / gcd · |b|: dividing first keeps the intermediate small.
+		let divisor = runtime.intGCD(left, right)
+		runtime.heap.protect(divisor)
+		let magnitude = runtime.intAbsolute(left)
+		runtime.heap.protect(magnitude)
+		let share = runtime.intFloorDivide(magnitude, divisor)
+		runtime.heap.protect(share)
+		let other = runtime.intAbsolute(right)
+		return try runtime.intMultiply(share, other)
 	}
 }

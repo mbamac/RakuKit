@@ -135,6 +135,9 @@ func makeInstance(_ runtime: inout Runtime, of type: TypeID) -> Value {
 /// and print readably. The runtime is needed only to realize it.
 enum Operand: Sendable, CustomTestStringConvertible {
 	case int(Int64)
+	/// An integer of any size, as decimal text; an `Int` outside 64 bits is
+	/// a heap object.
+	case integer(String)
 	case num(Double)
 	case text(String)
 	case bool(Bool)
@@ -144,6 +147,7 @@ enum Operand: Sendable, CustomTestStringConvertible {
 	var testDescription: String {
 		switch self {
 		case .int(let value): return "\(value)"
+		case .integer(let text): return text.count > 24 ? "\(text.prefix(20))...(\(text.count) digits)" : text
 		case .num(let value): return "\(value)e0"
 		case .text(let value): return value.debugDescription
 		case .bool(let value): return value ? "True" : "False"
@@ -157,6 +161,12 @@ enum Operand: Sendable, CustomTestStringConvertible {
 		switch self {
 		case .int(let value):
 			return .int(value)
+		case .integer(let text):
+			guard let value = runtime.makeInt(decimal: text) else {
+				preconditionFailure("not a decimal number: \(text)")
+			}
+			_ = runtime.heap.addPermanentRoot(value)
+			return value
 		case .num(let value):
 			return .num(value)
 		case .text(let value):
@@ -184,6 +194,12 @@ enum Expected: Sendable, CustomTestStringConvertible {
 	case nan
 	case bool(Bool)
 	case text(String)
+	/// An `Int` outside 64 bits (a heap object), as decimal text.
+	case bigInt(String)
+	/// A `Rat` with this numerator and denominator, as decimal text.
+	case rat(String, String)
+	/// A `FatRat` with this numerator and denominator, as decimal text.
+	case fatRat(String, String)
 	/// A failure of the given kind, whatever its text.
 	case fault(InternalFault.Code)
 	/// A failure of the given kind with exactly this text.
@@ -196,6 +212,9 @@ enum Expected: Sendable, CustomTestStringConvertible {
 		case .nan: return "Num NaN"
 		case .bool(let value): return "Bool \(value)"
 		case .text(let value): return "Str \(value.debugDescription)"
+		case .bigInt(let value): return "big Int \(value)"
+		case .rat(let numerator, let denominator): return "Rat \(numerator)/\(denominator)"
+		case .fatRat(let numerator, let denominator): return "FatRat \(numerator)/\(denominator)"
 		case .fault(let code): return "fault \(code)"
 		case .faultMessage(let code, let message): return "fault \(code) \(message.debugDescription)"
 		}
@@ -230,6 +249,11 @@ struct Reply: CustomStringConvertible {
 	var fault: InternalFault?
 	/// Whether the result is `Nil`.
 	var isNil: Bool
+	/// The decimal text, when the result is an `Int` outside 64 bits.
+	var bigIntText: String? = nil
+	/// The parts as decimal text and whether it is a `FatRat`, when the
+	/// result is a `Rat` or a `FatRat`.
+	var rational: (numerator: String, denominator: String, isFat: Bool)? = nil
 
 	var description: String {
 		if let fault {
@@ -237,6 +261,12 @@ struct Reply: CustomStringConvertible {
 		}
 		if let text {
 			return "Str \(text.debugDescription)"
+		}
+		if let bigIntText {
+			return "big Int \(bigIntText)"
+		}
+		if let rational {
+			return "\(rational.isFat ? "FatRat" : "Rat") \(rational.numerator)/\(rational.denominator)"
 		}
 		if isNil {
 			return "Nil"
@@ -256,6 +286,18 @@ struct Reply: CustomStringConvertible {
 			return fault == nil && value == .bool(flag)
 		case .text(let string):
 			return fault == nil && text == string
+		case .bigInt(let digits):
+			return fault == nil && bigIntText == digits
+		case .rat(let numerator, let denominator):
+			guard fault == nil, let rational else {
+				return false
+			}
+			return !rational.isFat && rational.numerator == numerator && rational.denominator == denominator
+		case .fatRat(let numerator, let denominator):
+			guard fault == nil, let rational else {
+				return false
+			}
+			return rational.isFat && rational.numerator == numerator && rational.denominator == denominator
 		case .fault(let code):
 			return fault?.code == code
 		case .faultMessage(let code, let message):
@@ -271,7 +313,15 @@ func makeReply(_ runtime: inout Runtime, _ result: Value) -> Reply {
 		text = runtime.heap.string(of: content)
 	}
 	let nilValue = runtime.nilValue
-	return Reply(value: content, text: text, fault: nil, isNil: content == nilValue)
+	var reply = Reply(value: content, text: text, fault: nil, isNil: content == nilValue)
+	if runtime.heap.isBigInt(content) {
+		reply.bigIntText = runtime.heap.intDecimalString(content)
+	} else if runtime.heap.isRational(content) {
+		let numerator = runtime.heap.intDecimalString(runtime.heap.numerator(of: content))
+		let denominator = runtime.heap.intDecimalString(runtime.heap.denominator(of: content))
+		reply.rational = (numerator, denominator, runtime.heap.isFatRational(content))
+	}
+	return reply
 }
 
 func makeFaultReply(_ runtime: inout Runtime) -> Reply {

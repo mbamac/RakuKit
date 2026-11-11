@@ -1,0 +1,280 @@
+# Written by scripts/vectors/number-vectors.pl from scripts/vectors/numbers/rationals.programs
+ok	say (2/4).numerator	1\n
+ok	say (2/4).denominator	2\n
+ok	say (2/-4).numerator	-1\n
+ok	say (2/-4).denominator	2\n
+ok	say (1 / (2**64 - 1)).WHAT	(Rat)\n
+ok	say (1 / 2**64).WHAT	(Num)\n
+ok	say ((1 / 2**32) * (1 / 2**31)).WHAT	(Rat)\n
+ok	say ((1 / 2**32) * (1 / 2**32)).WHAT	(Num)\n
+ok	say (2**40/3) * (3/2**40)	1\n
+ok	say ((2**40/3) * (3/2**40)).WHAT	(Rat)\n
+ok	say Rat.new(1, 2**70).WHAT	(Rat)\n
+ok	say (Rat.new(1, 2**64) + 0).WHAT	(Num)\n
+ok	say (FatRat.new(1, 3) + (1/3)).WHAT	(FatRat)\n
+ok	say (FatRat.new(1, 3) + 1).WHAT	(FatRat)\n
+ok	say (FatRat.new(1, 3) + 1e0).WHAT	(Num)\n
+ok	say (1/0).numerator	1\n
+ok	say (1/0).denominator	0\n
+ok	say (0/0).numerator	0\n
+ok	say (0/0).denominator	0\n
+ok	say (1/0).Num	Inf\n
+ok	say (0/0).Num	NaN\n
+ok	say 0.1 + 0.2 == 0.3	True\n
+ok	say (1/3) === (2/6)	True\n
+ok	say (1/3).Str	0.333333\n
+ok	say (1/1024).Str	0.000977\n
+ok	say (22/7).Str	3.142857\n
+ok	say 3.0.Str	3\n
+ok	say (1/3000000).Str	0.00000033\n
+ok	say 6 / 3	2\n
+ok	say (6 / 3).WHAT	(Rat)\n
+ok	say -6 / 3	-2\n
+ok	say 0 / 5	0\n
+ok	say 7 / 2	3.5\n
+ok	say (7 / 2).WHAT	(Rat)\n
+ok	say 6 / -4	-1.5\n
+ok	say 1 / (2**64 - 1)	0.000000000000000000054\n
+ok	say 1 / 2**64	5.421010862427522e-20\n
+ok	say (1/2) + 1	1.5\n
+ok	say ((1/2) + (1/2)).WHAT	(Rat)\n
+ok	say 0.5 + 0.5	1\n
+ok	say (0.5 + 0.5).WHAT	(Rat)\n
+ok	say (1/2) * 2	1\n
+ok	say (1/2**63) + (1/3)	0.3333333333333333\n
+ok	say ((1/2**63) + (1/3)).WHAT	(Num)\n
+ok	say (1/3) + 1e0	1.3333333333333333\n
+ok	say 1e0 + (1/3)	1.3333333333333333\n
+ok	say (1/3) + 0e0	0.3333333333333333\n
+ok	say ((1/3) + 0e0).WHAT	(Num)\n
+ok	say (1/3) ** 2	0.111111\n
+ok	say (2/3) ** -2	2.25\n
+ok	say (1/3) ** 0	1\n
+ok	say (0/1) ** 0	1\n
+ok	say (1/3) ** 40	0.000000000000000000082\n
+ok	say ((1/3) ** 40).WHAT	(Rat)\n
+ok	say (1/3) ** 50	1.3929555690985384e-24\n
+ok	say ((1/3) ** 50).WHAT	(Num)\n
+ok	say ((1/2) ** 63).WHAT	(Rat)\n
+ok	say ((1/2) ** 64).WHAT	(Num)\n
+ok	say (1/2) ** -70	1180591620717411303424\n
+ok	say 0.5 ** 0.5	0.7071067811865476\n
+ok	say 2 ** -2	0.25\n
+ok	say (2 ** -63).WHAT	(Rat)\n
+ok	say 2 ** -64	5.421010862427522e-20\n
+ok	say (2 ** -64).WHAT	(Num)\n
+ok	say 1 ** -5	1\n
+ok	say (1 ** -5).WHAT	(Rat)\n
+ok	say 3 ** -3	0.037037\n
+ok	say (3 ** -3).WHAT	(Rat)\n
+ok	say 10 ** -1	0.1\n
+err	say 0 ** -1		Attempt to divide 1 by zero when coercing Rational to Str
+ok	say (0 ** -1).denominator	0\n
+ok	say (5/2) % (1/3)	0.166667\n
+ok	say (-5/2) % (1/3)	0.166667\n
+ok	say (5/2) % 1	0.5\n
+ok	say (5/2) % 2	0.5\n
+ok	say 7 % (5/2)	2\n
+ok	say (5/2) % 1e0	0.5\n
+ok	say (1/3) div 1	0\n
+ok	say (7/2) div 2	1\n
+ok	say (1/3) == (2/6)	True\n
+ok	say (1/2) == 0.5e0	True\n
+ok	say (2/1) == 2	True\n
+ok	say (4/2) === 2	False\n
+ok	say 1 === 1.0	False\n
+ok	say (1/3) < (1/2)	True\n
+ok	say (1/3) > (1/2)	False\n
+ok	say (1/3) <= (1/3)	True\n
+ok	say (1/3) != (1/3)	False\n
+ok	say 0.1e0 + 0.2e0 == 0.3e0	False\n
+ok	say 0.1 + 0.2	0.3\n
+ok	say -(1/3)	-0.333333\n
+ok	say -(0.0)	0\n
+ok	say (-(1/3)).numerator	-1\n
+ok	say (-(1/3)).denominator	3\n
+ok	say (2**70)/(2**69)	2\n
+ok	say (2**70) / 3	393530540239137101141.333333\n
+ok	say (2**70)/(2**70*3)	0.333333\n
+ok	say (2**64)/(2**64)	1\n
+ok	say (3**700)/(3**699)	3\n
+ok	say (1/4294967291) * (1/4294967279)	0.000000000000000000054\n
+ok	say ((1/4294967291) * (1/4294967279)).WHAT	(Rat)\n
+ok	say ((1/3) / 0).numerator	1\n
+ok	say ((1/3) / 0).denominator	0\n
+ok	say (1/3) * 0	0\n
+ok	say ((1/3) * 0).WHAT	(Rat)\n
+ok	say ((1/0) + 1).numerator	1\n
+ok	say ((1/0) + 1).denominator	0\n
+ok	say ((1/0) * 0).numerator	0\n
+ok	say ((1/0) * 0).denominator	0\n
+ok	say ((1/0) - (1/0)).denominator	0\n
+ok	say 1 / (1/0)	0\n
+ok	say (1/0) == (2/0)	True\n
+ok	say (1/0) === (2/0)	True\n
+ok	say (0/0) == (0/0)	False\n
+ok	say (1/0).Bool	True\n
+ok	say (0/0).Bool	False\n
+ok	say (1/0).WHAT	(Rat)\n
+ok	say (1/3).Bool	True\n
+ok	say 0.0.Bool	False\n
+ok	say ?(0/5)	False\n
+ok	say !(1/2)	False\n
+ok	say 5 + (1/2)	5.5\n
+ok	say 5 - (1/2)	4.5\n
+ok	say 5 * (1/2)	2.5\n
+ok	say 5 / (1/2)	10\n
+ok	say (1/2) / 5	0.1\n
+ok	say (1/2) - 5	-4.5\n
+ok	say (3/2) % 1	0.5\n
+ok	say (-3/2) % 1	0.5\n
+ok	say (1/3) + (2/3)	1\n
+ok	say ((1/3) + (2/3)).WHAT	(Rat)\n
+ok	say (1/3) - (1/3)	0\n
+ok	say ((1/3) - (1/3)).WHAT	(Rat)\n
+ok	say (1/3) * (3/1)	1\n
+ok	say (1/3) / (1/3)	1\n
+ok	say (2/3) / (4/3)	0.5\n
+ok	say (1/3) + 1	1.333333\n
+ok	say (1/3) - 1	-0.666667\n
+ok	say (1/3) * 3	1\n
+ok	say (1/3) / 2	0.166667\n
+ok	say 2 / (1/3)	6\n
+ok	say 1 + 2 / 3	1.666667\n
+ok	say (1 + 2) / 3	1\n
+ok	say 1 / 2 / 3	0.166667\n
+ok	say 1 / 2 * 3	1.5\n
+ok	say 12345678901234567890 / 3	4115226300411522630\n
+ok	say 12345678901234567890 / 7	1763668414462081127.142857\n
+ok	say 1 / 12345678901234567890	0.000000000000000000081\n
+ok	say 1 / 123456789012345678901	8.1000000729e-21\n
+ok	say (12345678901234567890 / 7).WHAT	(Rat)\n
+ok	say (1 / 123456789012345678901).WHAT	(Num)\n
+ok	my $r = 1/2; say $r++; say $r	0.5\n1.5\n
+ok	my $r = 1/2; say ++$r; say $r	1.5\n1.5\n
+ok	my $r = 1/2; say $r--; say $r	0.5\n-0.5\n
+ok	my $r = Rat.new(1, 2**64); $r++; say $r.WHAT	(Rat)\n
+ok	my $r = Rat.new(1, 2**64); $r--; say $r.WHAT	(Rat)\n
+ok	say (-Rat.new(1, 2**64)).WHAT	(Rat)\n
+ok	say (-Rat.new(1, 2**64)).denominator	18446744073709551616\n
+ok	say (Rat.new(1, 2**64) - Rat.new(1, 2**64)).WHAT	(Rat)\n
+ok	say Rat.new(1, 2**64) - Rat.new(1, 2**64)	0\n
+ok	say Rat.new(1, 2**64) + 0	5.421010862427522e-20\n
+ok	say Rat.new(1, 2**64) * 1	5.421010862427522e-20\n
+ok	say Rat.new(1, 2**70).numerator	1\n
+ok	say Rat.new(1, 2**70).denominator	1180591620717411303424\n
+ok	say Rat.new(2, 4)	0.5\n
+ok	say Rat.new(1, -2)	-0.5\n
+ok	say Rat.new(-1, -2)	0.5\n
+ok	say Rat.new(0, 7)	0\n
+ok	say Rat.new	0\n
+ok	say Rat.new(3)	3\n
+ok	say Rat.new(1, 0).numerator	1\n
+ok	say Rat.new(1, 0).denominator	0\n
+ok	say Rat.new(6, 0).numerator	1\n
+ok	say Rat.new(-7, 0).numerator	-1\n
+ok	say Rat.new(0, 0).denominator	0\n
+ok	say Rat.new(2**70, 2**69)	2\n
+ok	say Rat.new(2**70, 2**69).WHAT	(Rat)\n
+ok	say Rat.new(2**70, 3).WHAT	(Rat)\n
+ok	say FatRat.new(2, 4).WHAT	(FatRat)\n
+ok	say FatRat.new(2, 4).numerator	1\n
+ok	say FatRat.new(2, 4).denominator	2\n
+ok	say FatRat.new(4, 2).denominator	1\n
+ok	say (FatRat.new(1, 3) * 3).WHAT	(FatRat)\n
+ok	say (FatRat.new(1, 3) * 3).numerator	1\n
+ok	say (FatRat.new(1, 3) * 3).denominator	1\n
+ok	say (1 + FatRat.new(1, 3)).WHAT	(FatRat)\n
+ok	say ((1/3) + FatRat.new(1, 3)).WHAT	(FatRat)\n
+ok	say (FatRat.new(1, 3) + (1/3)).numerator	2\n
+ok	say (FatRat.new(1, 3) + (1/3)).denominator	3\n
+ok	say (FatRat.new(1, 3) + 1).numerator	4\n
+ok	say (FatRat.new(1, 3) + 1).denominator	3\n
+ok	say (FatRat.new(1, 2**40) * FatRat.new(1, 2**40)).WHAT	(FatRat)\n
+ok	say (FatRat.new(1, 2**40) * FatRat.new(1, 2**40)).denominator	1208925819614629174706176\n
+ok	say (FatRat.new(1, 2**80) + 0).WHAT	(FatRat)\n
+ok	say (FatRat.new(1, 2**80) + 0).denominator	1208925819614629174706176\n
+ok	say (FatRat.new(1, 3) ** 50).WHAT	(FatRat)\n
+ok	say FatRat.new(1, 3) + 1e0	1.3333333333333333\n
+ok	say FatRat.new(1, 3) == 1/3	True\n
+ok	say FatRat.new(1, 3).Str	0.333333\n
+ok	say FatRat.new(1, 3).gist	0.333333\n
+ok	say FatRat.new(4, 2).Str	2\n
+ok	say 1/99999	0.00001\n
+ok	say 2/99999	0.00002\n
+ok	say 99998/99999	0.99999\n
+ok	say 1/100000	0.00001\n
+ok	say 1/100001	0.00001\n
+ok	say 7/100001	0.00007\n
+ok	say 1/3	0.333333\n
+ok	say 2/3	0.666667\n
+ok	say 1/7	0.142857\n
+ok	say -1/3	-0.333333\n
+ok	say -2/3	-0.666667\n
+ok	say 1/1024	0.000977\n
+ok	say -1/1024	-0.000977\n
+ok	say 1/128	0.007813\n
+ok	say 3/1024	0.00293\n
+ok	say 1/3000000	0.00000033\n
+ok	say 1/2000000	0.0000005\n
+ok	say 1/999999	0.000001\n
+ok	say 999999/1000000	0.999999\n
+ok	say 5/2	2.5\n
+ok	say -5/2	-2.5\n
+ok	say 0.000001	0.000001\n
+ok	say 0.0000001	0.0000001\n
+ok	say 1/(10**20)	1e-20\n
+ok	say 1/(2**63)	0.00000000000000000011\n
+ok	say 1/(2**64-1)	0.000000000000000000054\n
+ok	say 22/7	3.142857\n
+ok	say 355/113	3.141593\n
+ok	say 1/6	0.166667\n
+ok	say 1/9	0.111111\n
+ok	say 1/11	0.090909\n
+ok	say 1/12	0.083333\n
+ok	say 5/6	0.833333\n
+ok	say (2**70+1)/3	393530540239137101141.666667\n
+ok	say 4/2	2\n
+ok	say 3.0	3\n
+ok	say -3.0	-3\n
+ok	say 0.0	0\n
+ok	say -0.0	0\n
+ok	say 0/5	0\n
+ok	say 1/3*3	1\n
+ok	say 1.10	1.1\n
+ok	say 100.0001	100.0001\n
+ok	say 1000001/10000	100.0001\n
+ok	say 13/39	0.333333\n
+ok	say 1/8	0.125\n
+ok	say (10**20+1)/(10**20)	1\n
+ok	say (1/3).gist	0.333333\n
+ok	say 3.0.gist	3\n
+ok	say 1/3.0	0.333333\n
+ok	say ~(1/3)	0.333333\n
+ok	say (1/3).Str.WHAT	(Str)\n
+ok	say 'a' ~ (1/3) ~ 'b'	a0.333333b\n
+ok	print 4/2; say ''	2\n
+ok	say 0.9999999999999999999999	1\n
+ok	say Rat.new(3**41 - 1, 3**41)	1\n
+ok	say Rat.new(3**41 div 2, 3**41)	0.5\n
+ok	say Rat.new(1, 3**41)	0.000000000000000000027\n
+ok	say Rat.new(10**400, 9**999)	0\n
+ok	say Rat.new(1, 99999999999999999999)	0.00000000000000000001\n
+ok	say Rat.new(2**70 + 1, 2**70)	1.00000000000000000000085\n
+ok	say Rat.new(10**21 + 1, 10**21)	1.000000000000000000001\n
+ok	say 1.234567890123456789012345	1.2345678901234568144093184\n
+ok	say 0.1234567890123456789012345	0.1234567890123456824475648\n
+ok	say 0.12345678901234567891	0.1234567890123456774144\n
+ok	say 0.000000000000000000001	0.000000000000000000001\n
+ok	say Rat.new(1, 2**64)	0.000000000000000000054\n
+ok	say Rat.new(3, 2**65)	0.000000000000000000081\n
+ok	say 1/(10**20)	1e-20\n
+ok	say (1/(10**20)).WHAT	(Num)\n
+err	say 1/0		Attempt to divide 1 by zero when coercing Rational to Str
+err	say (1/0).Str		Attempt to divide 1 by zero when coercing Rational to Str
+err	say ~(1/0)		Attempt to divide 1 by zero when coercing Rational to Str
+err	say (1/0).gist		Attempt to divide 1 by zero when coercing Rational to Str
+err	say (5/0).Str		Attempt to divide 1 by zero when coercing Rational to Str
+err	say (0/0).Str		Attempt to divide by zero when coercing Rational to Str
+err	say (1/0) + 1		Attempt to divide 1 by zero when coercing Rational to Str
+err	say FatRat.new(1, 0).Str		Attempt to divide 1 by zero when coercing Rational to Str

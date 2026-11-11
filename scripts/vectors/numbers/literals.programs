@@ -1,0 +1,69 @@
+# Numeric literals: a decimal point without an exponent makes a Rat, an
+# exponent a Num, and an integer of any length is exact. Each line is a
+# program; see scripts/vectors/number-vectors.pl.
+
+say 1.5
+say (1.5).WHAT
+say .5
+say 1_000.5
+say 1_0.0_1
+say 00.5
+say -.5
+say +.5
+say 1.5e0
+say (1.5e0).WHAT
+say 1e3
+say (1e3).WHAT
+say 1E3
+say 1.5e-3
+say 0.5e1
+say 5e-1
+say 1.0e0
+say 1e400
+say 1e-400
+say -0e0
+say 0.0
+say (0.0).WHAT
+say 3.0.Str
+say 1.5.Str
+say 1.50
+say 1.23456789012345678e0
+say 99999999999999999999999
+say (99999999999999999999999).WHAT
+say 0xFFFFFFFFFFFFFFFFFF
+say 0b1111111111111111111111111111111111111111111111111111111111111111
+say 0o1777777777777777777777
+say 9223372036854775807
+say 9223372036854775808
+say (9223372036854775808).WHAT
+say -9223372036854775808
+say (-9223372036854775808).WHAT
+say -9223372036854775809
+say 0.1234567890123456789012345.numerator
+say 0.1234567890123456789012345.denominator
+say 0.1234567890123456789012345.WHAT
+say 0.12345678901234567890
+say 1.00000000000000000000000000001.numerator
+say 1.00000000000000000000000000001.denominator
+say 0.000000000000000000001.numerator
+say 0.000000000000000000001.denominator
+say 123456789012345678901234567890.5.numerator
+say 123456789012345678901234567890.5.denominator
+say 0.5.numerator
+say 0.5.denominator
+say 3.0.numerator
+say 3.0.denominator
+say 1.5 + 1.5
+say 1.5 * 2
+say 0.1 + 0.2 == 0.3
+say 1.1 * 1.1
+say (1.1 * 1.1).WHAT
+say 1e0 + 1.5
+say 2 * 1.5
+say 2 ** 0.5
+say -1e400
+say 1e400 - 1e400
+say (1e400).WHAT
+say 1e400 + 1
+say -1e400 + 1e400
+say 0 * 1e400

@@ -28,6 +28,8 @@ private let coreTypeCases: [CoreTypeCase] = [
 	CoreTypeCase(name: "Scalar", id: .scalar, raw: 9, parents: [.any], mro: [.scalar, .any, .mu]),
 	CoreTypeCase(name: "ContainerDescriptor", id: .containerDescriptor, raw: 10, parents: [.mu], mro: [.containerDescriptor, .mu]),
 	CoreTypeCase(name: "Code", id: .code, raw: 11, parents: [.any], mro: [.code, .any, .mu]),
+	CoreTypeCase(name: "Rat", id: .rat, raw: 12, parents: [.cool], mro: [.rat, .cool, .any, .mu]),
+	CoreTypeCase(name: "FatRat", id: .fatRat, raw: 13, parents: [.cool], mro: [.fatRat, .cool, .any, .mu]),
 ]
 
 struct SubtypeCase: Sendable {
@@ -62,7 +64,7 @@ struct CoreTypesTests {
 	func coreTypesExistUnderTheirFixedNumbers(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
 		let count = runtime.types.count
-		#expect(count == 11)
+		#expect(count == 13)
 		for testCase in coreTypeCases {
 			let name = runtime.types.name(of: testCase.id)
 			let valid = runtime.types.isValid(testCase.id)
@@ -193,12 +195,12 @@ struct CoreTypesTests {
 		let defined = runtime.heap.isDefined(.object(ref))
 		let count = runtime.types.count
 		let subtype = runtime.types.isSubtype(id, of: .any)
-		#expect(id.raw == 12)
+		#expect(id.raw == 14)
 		#expect(name == "Point")
 		#expect(mro == [id, .cool, .any, .mu])
 		#expect(!ref.isNull)
 		#expect(!defined)
-		#expect(count == 12)
+		#expect(count == 14)
 		#expect(subtype)
 	}
 
@@ -259,7 +261,7 @@ struct CoreTypesTests {
 		}
 		let count = runtime.types.count
 		#expect(allAlive)
-		#expect(count == 111)
+		#expect(count == 113)
 	}
 
 	// MARK: Methods
@@ -357,13 +359,14 @@ struct CoreTypesTests {
 	@Test func ownMethodNamesListDeclarationOrder() throws {
 		var runtime = try makeRuntime(.plain)
 		let defined = runtime.symbols.intern("defined")
+		let what = runtime.symbols.intern("WHAT")
 		let one = runtime.symbols.intern("one")
 		let two = runtime.symbols.intern("two")
 		runtime.addMethod("one", to: .mu) { _, _ in Value.int(1) }
 		runtime.addMethod("two", to: .mu) { _, _ in Value.int(2) }
 		let names = runtime.types.ownMethodNames(of: .mu)
 		let none = runtime.types.ownMethodNames(of: .any)
-		#expect(names == [defined, one, two])
+		#expect(names == [defined, what, one, two])
 		#expect(none.isEmpty)
 	}
 
@@ -767,9 +770,9 @@ struct CoreTypesTests {
 		let secondName = second.symbols.intern("onlyInFirst")
 		let secondMethod = second.findMethod(secondName, on: .int(1))
 		let firstMethod = first.findMethod(name, on: .int(1))
-		#expect(localType.raw == 12)
-		#expect(firstCount == 12)
-		#expect(secondCount == 11)
+		#expect(localType.raw == 14)
+		#expect(firstCount == 14)
+		#expect(secondCount == 13)
 		#expect(secondSymbol == nil)
 		#expect(!secondMethod.isPresent)
 		#expect(firstMethod.isPresent)

@@ -1,4 +1,4 @@
-// Tests that run the ten sanity programs through the public API and compare
+// Tests that run the sanity programs through the public API and compare
 // what they print with the expected output.
 //
 // The programs are read from the vendored sources, the expected output from
@@ -51,6 +51,8 @@ struct SanityProgramTests {
 		"03-op-logic.t",
 		"14-if.t",
 		"05-var.t",
+		"06-op-inplace.t",
+		"07-op-string.t",
 	]
 
 	@Test("a sanity program prints the expected output and writes nothing to the error output", arguments: SanityProgramTests.programs)

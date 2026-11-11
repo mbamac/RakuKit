@@ -483,6 +483,14 @@ extension Runtime {
 						jump(&pc, &budget, by: Instruction.signedWide(word))
 					}
 
+				case .jumpIfDefined:
+					let value = regs[a]
+					// Numbers held in the value itself are always defined;
+					// only an object can be a type object.
+					if value.isInt || value.isNum || heap.isDefined(value) {
+						jump(&pc, &budget, by: Instruction.signedWide(word))
+					}
+
 				// Each fused comparison has a case of its own: a shared case
 				// would have to look at the opcode a second time.
 				case .jumpIfEq:

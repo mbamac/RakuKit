@@ -81,6 +81,9 @@ public struct InternalFault: Sendable, Equatable {
 		case stackExhausted
 		/// An integer division or remainder by zero.
 		case divisionByZero
+		/// A number too large to compute: an `Int` longer than the runtime
+		/// allows, or a shift count that is not a machine integer.
+		case numberTooLarge
 	}
 
 	/// The kind of the failure.

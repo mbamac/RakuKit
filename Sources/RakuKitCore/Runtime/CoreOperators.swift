@@ -51,6 +51,14 @@
 /// that is not a number is asked for `.Numeric`, one that is not a string
 /// for `.Str`. An operator therefore learns a new type when that type gets
 /// the method, not by growing a case here.
+///
+/// **Numbers come in four kinds**, and ``Runtime/numericOperands(_:_:)``
+/// sorts a pair of operands into the arithmetic it calls for (see
+/// ``NumericOperands``). `arithmetic` below is the worked example of an
+/// operator over all four; a numeric operator elsewhere follows it case by
+/// case, with the `Int` cases calling the `int…` functions of the runtime
+/// and the rational case ending in
+/// ``Runtime/makeRationalResult(numerator:denominator:fat:)``.
 enum CoreOperators {
 	enum Arithmetic {
 		case add, sub, mul, mod
@@ -60,16 +68,21 @@ enum CoreOperators {
 		case equal, less, lessOrEqual, greater, greaterOrEqual
 	}
 
-	// Two operands after numeric coercion.
-	enum NumericPair {
-		case ints(Int64, Int64)
-		case nums(Double, Double)
-	}
-
 	// MARK: Coercion
 
-	// The numeric value of one operand: a small Int or a Num. `Bool` is an
-	// `Int` and needs no method call; anything else is asked for `.Numeric`.
+	// A number that is a heap object: a big Int, a Rat or a FatRat.
+	@inline(__always)
+	static func isNumberObject(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		guard value.isObject else {
+			return false
+		}
+		let kind = runtime.heap.header(of: value.ref).payloadKind.raw
+		return kind == PayloadKind.bigInt.raw || kind == PayloadKind.rational.raw
+	}
+
+	// The numeric value of one operand: an Int of either form, a Num or a
+	// rational. `Bool` is an `Int` and needs no method call; anything that
+	// is not a number is asked for `.Numeric`.
 	static func numeric(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Value {
 		let value = runtime.heap.decont(operand)
 		if value.isInt || value.isNum {
@@ -84,27 +97,38 @@ enum CoreOperators {
 		if value.isNativeNum {
 			return .num(value.numValue)
 		}
+		if isNumberObject(runtime, value) {
+			return value
+		}
 		let answer = try runtime.callMethod(runtime.names.numeric, on: value)
 		let coerced = runtime.heap.decont(answer)
-		guard coerced.isInt || coerced.isNum else {
+		guard coerced.isInt || coerced.isNum || isNumberObject(runtime, coerced) else {
 			throw runtime.fail(.invalidOperand, "Numeric of \(runtime.typeName(of: value)) returned \(runtime.typeName(of: coerced)), which the interpreter cannot compute with yet")
 		}
 		return coerced
 	}
 
-	static func numericPair(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> NumericPair {
-		// Both results are immediate values, so the first needs no
-		// protection while the second is coerced. Once a coercion can
-		// return a heap object (a big Int), the first result has to be
-		// protected across the second call.
+	static func numericPair(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> NumericOperands {
 		let left = try numeric(&runtime, lhs)
+		// A coercion can return a fresh heap object (the big Int a string
+		// numifies to), and the second coercion can allocate: the first
+		// result has to survive it.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(left)
 		let right = try numeric(&runtime, rhs)
 		if left.isInt && right.isInt {
 			return .ints(left.intValue, right.intValue)
 		}
-		let leftNum = left.isInt ? Double(left.intValue) : left.numValue
-		let rightNum = right.isInt ? Double(right.intValue) : right.numValue
-		return .nums(leftNum, rightNum)
+		if left.isNum || right.isNum {
+			let leftNum = runtime.double(ofNumber: left)
+			let rightNum = runtime.double(ofNumber: right)
+			return .nums(leftNum, rightNum)
+		}
+		if runtime.heap.isRational(left) || runtime.heap.isRational(right) {
+			return .rationals(left, right)
+		}
+		return .integers(left, right)
 	}
 
 	// The text of one operand: a string as it is, anything else through
@@ -137,24 +161,49 @@ enum CoreOperators {
 	static func arithmetic(_ operation: Arithmetic, _ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Value {
 		switch try numericPair(&runtime, lhs, rhs) {
 		case .ints(let left, let right):
-			let outcome: (partialValue: Int64, overflow: Bool)
+			// A result that leaves 64 bits is computed again in 128, where
+			// it always fits, and becomes a big Int.
 			switch operation {
 			case .add:
-				outcome = left.addingReportingOverflow(right)
+				let outcome = left.addingReportingOverflow(right)
+				if outcome.overflow {
+					return runtime.makeInt(Int128(left) + Int128(right))
+				}
+				return .int(outcome.partialValue)
 			case .sub:
-				outcome = left.subtractingReportingOverflow(right)
+				let outcome = left.subtractingReportingOverflow(right)
+				if outcome.overflow {
+					return runtime.makeInt(Int128(left) - Int128(right))
+				}
+				return .int(outcome.partialValue)
 			case .mul:
-				outcome = left.multipliedReportingOverflow(by: right)
+				let outcome = left.multipliedReportingOverflow(by: right)
+				if outcome.overflow {
+					return runtime.makeInt(Int128(left) * Int128(right))
+				}
+				return .int(outcome.partialValue)
 			case .mod:
 				if right == 0 {
-					throw runtime.fail(.divisionByZero, "Attempt to divide \(left) by zero using %")
+					throw remainderByZero(&runtime, dividend: .int(left))
 				}
 				return .int(right == -1 ? 0 : flooredRemainder(left, right))
 			}
-			if outcome.overflow {
-				throw runtime.fail(.integerOverflow, "Int overflow in \(left) \(symbol(of: operation)) \(right); big integers are not implemented yet")
+		case .integers(let left, let right):
+			switch operation {
+			case .add:
+				return runtime.intAdd(left, right)
+			case .sub:
+				return runtime.intSubtract(left, right)
+			case .mul:
+				return try runtime.intMultiply(left, right)
+			case .mod:
+				if runtime.intIsZero(right) {
+					throw remainderByZero(&runtime, dividend: left)
+				}
+				return runtime.intFloorRemainder(left, right)
 			}
-			return .int(outcome.partialValue)
+		case .rationals(let left, let right):
+			return try RationalArithmetic.arithmetic(operation, &runtime, left, right)
 		case .nums(let left, let right):
 			switch operation {
 			case .add:
@@ -167,7 +216,7 @@ enum CoreOperators {
 				if right == 0 {
 					// Not a NaN: a remainder by zero is an error for every
 					// kind of number.
-					throw runtime.fail(.divisionByZero, "Attempt to divide \(describe(left)) by zero using %")
+					throw remainderByZero(&runtime, dividend: .num(left))
 				}
 				// The remainder with the sign of the divisor, as for Int.
 				return .num(left - (left / right).rounded(.down) * right)
@@ -175,8 +224,37 @@ enum CoreOperators {
 		}
 	}
 
-	// A floating-point operand as a message shows it: without a fraction
-	// when it has none.
+	// The failure of `%` with a zero divisor. The dividend is named the
+	// way its `.Str` shows it, and left out when it is zero.
+	static func remainderByZero(_ runtime: inout Runtime, dividend: Value) -> Raise {
+		var shown = ""
+		if dividend.isInt {
+			if dividend.intValue != 0 {
+				shown = " " + String(dividend.intValue)
+			}
+		} else if dividend.isNum {
+			// A NaN is not zero, so it is named.
+			if dividend.numValue != 0 {
+				// The text of a Num belongs to its `Str` method, which the
+				// core does not define itself; without one the number is
+				// shown in a plain form.
+				if let text = try? string(&runtime, dividend) {
+					shown = " " + text
+				} else {
+					// The missing method must not replace this failure.
+					_ = runtime.takeFault()
+					shown = " " + describe(dividend.numValue)
+				}
+			}
+		} else {
+			// A big Int, which is never zero.
+			shown = " " + runtime.intDecimalString(dividend)
+		}
+		return runtime.fail(.divisionByZero, "Attempt to divide\(shown) by zero using %")
+	}
+
+	// A floating-point number in a plain form: without a fraction when it
+	// has none.
 	static func describe(_ number: Double) -> String {
 		if number == number.rounded() && abs(number) < 1e15 {
 			return String(Int64(number))
@@ -184,26 +262,18 @@ enum CoreOperators {
 		return String(number)
 	}
 
-	static func symbol(of operation: Arithmetic) -> String {
-		switch operation {
-		case .add: return "+"
-		case .sub: return "-"
-		case .mul: return "*"
-		case .mod: return "%"
-		}
-	}
-
 	/// Unary minus on any operand.
 	static func negate(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Value {
 		let value = try numeric(&runtime, operand)
-		if value.isInt {
-			let (result, overflow) = (0 as Int64).subtractingReportingOverflow(value.intValue)
-			if overflow {
-				throw runtime.fail(.integerOverflow, "Int overflow in -\(value.intValue); big integers are not implemented yet")
-			}
-			return .int(result)
+		if value.isNum {
+			return .num(-value.numValue)
 		}
-		return .num(-value.numValue)
+		if runtime.heap.isRational(value) {
+			return RationalArithmetic.negate(&runtime, value)
+		}
+		// The smallest small Int has a big negation, and the big Int just
+		// above the small range a small one.
+		return runtime.intNegate(value)
 	}
 
 	/// `==`, `<`, `<=`, `>` and `>=` on any two operands; `!=` is the
@@ -218,6 +288,17 @@ enum CoreOperators {
 			case .greater: return left > right
 			case .greaterOrEqual: return left >= right
 			}
+		case .integers(let left, let right):
+			let order = runtime.intCompare(left, right)
+			switch relation {
+			case .equal: return order == 0
+			case .less: return order < 0
+			case .lessOrEqual: return order <= 0
+			case .greater: return order > 0
+			case .greaterOrEqual: return order >= 0
+			}
+		case .rationals(let left, let right):
+			return try RationalArithmetic.compare(relation, &runtime, left, right)
 		case .nums(let left, let right):
 			switch relation {
 			case .equal: return left == right
@@ -264,6 +345,10 @@ enum CoreOperators {
 			// Only the empty string is false; "0" is true.
 			return !runtime.heap.string(of: value).isEmpty
 		}
+		if runtime.heap.isBigInt(value) {
+			// Zero is always a small Int.
+			return true
+		}
 		let entry = runtime.findMethod(runtime.names.bool, on: value)
 		guard entry.isPresent else {
 			// A defined object without an opinion is true.
@@ -293,12 +378,12 @@ enum CoreOperators {
 		if !runtime.heap.isDefined(old) {
 			old = .int(0)
 			updated = .int(delta)
-		} else if old.isInt {
-			let outcome = old.intValue.addingReportingOverflow(delta)
-			if outcome.overflow {
-				throw runtime.fail(.integerOverflow, "Int overflow in \(delta > 0 ? "++" : "--") of \(old.intValue); big integers are not implemented yet")
-			}
-			updated = .int(outcome.partialValue)
+		} else if runtime.heap.isInteger(old) {
+			// The old value has to outlive the assignment below, which
+			// drops it from the container; a big Int is an object.
+			runtime.heap.protect(old)
+			updated = runtime.intAdd(old, .int(delta))
+			runtime.heap.protect(updated)
 		} else if old.isNum {
 			updated = .num(old.numValue + Double(delta))
 		} else {
@@ -412,6 +497,39 @@ enum CoreOperators {
 		try expect(1, arguments, "postfix:<-->", &runtime)
 		return try step(&runtime, arguments[0], by: -1, returningOld: true)
 	}
+
+	// What compiled code calls instead of an operator that would have to
+	// start from nothing and cannot: an assignment operator such as `x=` on
+	// an undefined target. The argument is the name of the operator's
+	// routine.
+	static func noZeroArgumentMeaning(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		var name = "the operator"
+		if arguments.count > 0 && runtime.heap.isStr(arguments[0]) {
+			name = runtime.heap.string(of: arguments[0])
+		}
+		throw runtime.fail(.wrongArgumentCount, "No zero-argument meaning for: \(name)")
+	}
+}
+
+/// What the routine of an infix operator returns when it is called without
+/// arguments: the neutral element of the operator.
+///
+/// It is given where the routine is registered
+/// (``Runtime/registerRoutine(_:_:identity:)``), as plain data, so the
+/// compiler can load it as a constant where it is needed instead of making
+/// a call:
+///
+/// ```swift
+/// runtime.registerRoutine("infix:<+|>", infixBitwiseOr, identity: .int(0))
+/// runtime.registerRoutine("infix:<~|>", infixStringOr, identity: .string(""))
+/// ```
+public enum OperatorIdentity: Sendable, Equatable {
+	/// An `Int`: 0 for `+`, 1 for `*`, -1 for `+&`.
+	case int(Int64)
+	/// A `Num`: an infinity for `min` and `max`.
+	case num(Double)
+	/// A `Str`: the empty string for `~`.
+	case string(String)
 }
 
 extension Runtime {
@@ -419,12 +537,15 @@ extension Runtime {
 	/// Called once, when the runtime is created. See ``CoreOperators`` for
 	/// the pattern.
 	mutating func installCoreOperators() {
-		registerRoutine("infix:<+>", CoreOperators.infixPlus)
-		registerRoutine("infix:<->", CoreOperators.infixMinus)
-		registerRoutine("infix:<*>", CoreOperators.infixTimes)
+		// The identity is what the operator means without operands; `%` has
+		// no such meaning.
+		registerRoutine("infix:<+>", CoreOperators.infixPlus, identity: .int(0))
+		registerRoutine("infix:<->", CoreOperators.infixMinus, identity: .int(0))
+		registerRoutine("infix:<*>", CoreOperators.infixTimes, identity: .int(1))
 		registerRoutine("infix:<%>", CoreOperators.infixModulo)
 		registerRoutine("prefix:<->", CoreOperators.prefixMinus)
-		registerRoutine("infix:<~>", CoreOperators.infixConcat)
+		registerRoutine("infix:<~>", CoreOperators.infixConcat, identity: .string(""))
+		noZeroArgumentMeaning = natives.register(name: "no-zero-argument-meaning", CoreOperators.noZeroArgumentMeaning)
 		registerRoutine("infix:<==>", CoreOperators.infixEqual)
 		registerRoutine("infix:<!=>", CoreOperators.infixNotEqual)
 		// A symbol that contains an angle bracket is quoted with « », as
@@ -456,11 +577,47 @@ extension Runtime {
 		try CoreOperators.string(&self, value)
 	}
 
-	/// The numeric value of a value: a small `Int` or a `Num` as it is,
-	/// anything else through its `.Numeric` method.
+	/// The numeric value of a value: a number as it is, anything else
+	/// through its `.Numeric` method.
 	///
+	/// - Returns: A small `Int`, a `Num`, or an object: a big `Int`
+	///   (``Heap/isBigInt(_:)``) or a rational (``Heap/isRational(_:)``).
+	///   An object result can be fresh and is not rooted.
 	/// - Throws: ``Raise`` when the value has no usable `.Numeric`.
 	public mutating func numify(_ value: Value) throws(Raise) -> Value {
 		try CoreOperators.numeric(&self, value)
 	}
+
+	/// Coerces two operands to numbers and tells which arithmetic they
+	/// call for. This is the first step of every numeric operator with two
+	/// operands.
+	///
+	/// - Returns: The operands sorted into a ``NumericOperands`` case.
+	///   Operands that are objects can be fresh and are not rooted.
+	/// - Throws: ``Raise`` when an operand has no usable `.Numeric`.
+	public mutating func numericOperands(_ lhs: Value, _ rhs: Value) throws(Raise) -> NumericOperands {
+		try CoreOperators.numericPair(&self, lhs, rhs)
+	}
+}
+
+/// Two operands of a numeric operator after coercion, sorted by the
+/// arithmetic they call for.
+///
+/// The cases follow the way numbers of different kinds combine: a `Num` on
+/// either side makes the operation a `Num` operation; otherwise a rational
+/// on either side makes it a rational one; otherwise it is an integer
+/// operation, on machine integers when both operands are small.
+public enum NumericOperands {
+	/// Two small `Int`s. The result may still not fit in 64 bits; the
+	/// `int…` functions of the runtime take care of that.
+	case ints(Int64, Int64)
+	/// Two `Int`s of which at least one is big. Compute with the `int…`
+	/// functions of the runtime.
+	case integers(Value, Value)
+	/// At least one `Rat` or `FatRat`; the other operand is a rational or
+	/// an `Int`. Read the parts with ``Runtime/rationalParts(of:)`` and end
+	/// in ``Runtime/makeRationalResult(numerator:denominator:fat:)``.
+	case rationals(Value, Value)
+	/// At least one `Num`; the other operand has been converted.
+	case nums(Double, Double)
 }

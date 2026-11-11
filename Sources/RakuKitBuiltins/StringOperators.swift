@@ -1,6 +1,7 @@
-// String operators without an instruction of their own: `prefix:<~>` and the
-// string comparisons.
+// String operators without an instruction of their own: `prefix:<~>`, the
+// string comparisons, repetition and the string bitwise infixes.
 
+import Foundation
 import RakuKitCore
 
 enum StringOperators {
@@ -12,6 +13,13 @@ enum StringOperators {
 		runtime.registerRoutine("infix:<le>", infixLe)
 		runtime.registerRoutine("infix:<gt>", infixGt)
 		runtime.registerRoutine("infix:<ge>", infixGe)
+		// Repetition has no identity: an undefined target of `x=` is an
+		// error. The bitwise infixes of `~|` and `~^` start from the empty
+		// string; `~&` has nothing to start from.
+		runtime.registerRoutine("infix:<x>", infixRepeat)
+		runtime.registerRoutine("infix:<~|>", infixStringOr, identity: .string(""))
+		runtime.registerRoutine("infix:<~&>", infixStringAnd)
+		runtime.registerRoutine("infix:<~^>", infixStringXor, identity: .string(""))
 	}
 
 	// The texts of both operands. Each is copied out as a Swift string, so
@@ -64,5 +72,169 @@ enum StringOperators {
 	static func infixGe(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let (left, right) = try texts(&runtime, arguments, "infix:<ge>")
 		return .bool(left >= right)
+	}
+
+	// MARK: Repetition
+
+	// The longest string, in graphemes, the repetition builds.
+	static let maxGraphemes: UInt64 = 4_294_967_295
+
+	/// The number of repetitions an operand asks for, as a machine integer
+	/// below which nothing is repeated: anything under 1 comes back as 0.
+	///
+	/// A `Bool` counts as itself, a number is truncated toward zero, and a
+	/// string or a type object goes through its numeric value. A count that
+	/// does not fit in 64 bits is an error, as is infinity.
+	static func repeatCount(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Int64 {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var value = try runtime.numify(operand)
+		runtime.heap.protect(value)
+		if value.isBool {
+			return value.boolValue ? 1 : 0
+		}
+		if !value.isInt && runtime.heap.isRational(value) {
+			let parts = runtime.rationalParts(of: value)
+			runtime.heap.protect(parts.numerator)
+			runtime.heap.protect(parts.denominator)
+			if runtime.intIsZero(parts.denominator) {
+				throw runtime.fail(.divisionByZero, "Attempt to divide by zero when calling .Int on Rational")
+			}
+			// A negative fraction truncates to zero or below, so it asks for
+			// no repetition at all; a non-negative one truncates to its floor.
+			if runtime.intSign(parts.numerator) < 0 {
+				return 0
+			}
+			value = runtime.intFloorDivide(parts.numerator, parts.denominator)
+			runtime.heap.protect(value)
+		} else if !value.isInt && !runtime.heap.isInteger(value) {
+			let number = value.numValue
+			if number.isNaN {
+				throw runtime.fail(.invalidOperand, "Cannot convert NaN to Int")
+			}
+			if number == .infinity {
+				throw runtime.fail(.unsupported, "Cat object not yet implemented. Sorry.")
+			}
+			if number == -.infinity {
+				throw runtime.fail(.invalidOperand, "Cannot convert -Inf to Int")
+			}
+			guard let whole = runtime.intFromNum(number) else {
+				throw runtime.fail(.invalidOperand, "Cannot convert \(number) to Int")
+			}
+			value = whole
+			runtime.heap.protect(value)
+		}
+		if value.isInt {
+			return max(value.intValue, 0)
+		}
+		// A big Int: report the width of its magnitude, with the sign bit
+		// not counted.
+		let view = runtime.heap.bigIntView(value)
+		let top = view.limbs[view.count - 1]
+		let width = 64 * (view.count - 1) + (64 - top.leadingZeroBitCount)
+		throw runtime.fail(
+			.invalidOperand,
+			"Cannot unbox \(width) bit wide bigint into native integer. Did you mix int and Int or literals?"
+		)
+	}
+
+	static func infixRepeat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "infix:<x>", &runtime)
+		let text = normalizedComposition(try runtime.stringify(arguments[0]))
+		let count = try repeatCount(&runtime, arguments[1])
+		if count < 1 || text.isEmpty {
+			return runtime.heap.makeStr("")
+		}
+		// Checked before anything is built: the limit is on the length in
+		// graphemes of the result.
+		let graphemes = UInt64(text.count)
+		let (total, overflow) = graphemes.multipliedReportingOverflow(by: UInt64(count))
+		if overflow || total > maxGraphemes {
+			if graphemes == 1 {
+				throw runtime.fail(
+					.invalidOperand,
+					"Repeat count (\(count)) cannot be greater than max allowed number of graphemes \(maxGraphemes)"
+				)
+			}
+			throw runtime.fail(
+				.invalidOperand,
+				"Can't repeat string, required number of graphemes (\(graphemes) * \(count)) greater than max allowed of \(maxGraphemes)"
+			)
+		}
+		return runtime.heap.makeStr(String(repeating: text, count: Int(count)))
+	}
+
+	// MARK: Bitwise infixes
+
+	enum BitwiseStringOperation {
+		case or, and, xor
+	}
+
+	/// The canonical composition of a text: the form the bitwise infixes
+	/// read and the form they return.
+	static func normalizedComposition(_ text: String) -> String {
+		text.precomposedStringWithCanonicalMapping
+	}
+
+	// The operation runs on the code points of the composed forms, not on
+	// grapheme clusters. `~&` is as long as the shorter operand; `~|` and
+	// `~^` are as long as the longer one, whose tail is copied unchanged.
+	// A result outside the code space, or a surrogate, cannot be a string
+	// and is an error at creation, whichever operator made it.
+	static func bitwise(
+		_ operation: BitwiseStringOperation,
+		_ name: String,
+		_ runtime: inout Runtime,
+		_ arguments: Arguments
+	) throws(Raise) -> Value {
+		let (leftText, rightText) = try texts(&runtime, arguments, name)
+		let left = normalizedComposition(leftText).unicodeScalars.map { $0.value }
+		let right = normalizedComposition(rightText).unicodeScalars.map { $0.value }
+		let shared = min(left.count, right.count)
+		var result: [UInt32] = []
+		result.reserveCapacity(operation == .and ? shared : max(left.count, right.count))
+		for index in 0..<shared {
+			switch operation {
+			case .or: result.append(left[index] | right[index])
+			case .and: result.append(left[index] & right[index])
+			case .xor: result.append(left[index] ^ right[index])
+			}
+		}
+		if operation != .and {
+			if left.count > shared {
+				result.append(contentsOf: left[shared...])
+			} else if right.count > shared {
+				result.append(contentsOf: right[shared...])
+			}
+		}
+		var scalars = String.UnicodeScalarView()
+		for code in result {
+			if code > 0x10FFFF {
+				throw runtime.fail(
+					.invalidOperand,
+					"chr codepoint \(code) (0x\(String(code, radix: 16, uppercase: true))) is out of bounds"
+				)
+			}
+			guard let scalar = Unicode.Scalar(code) else {
+				throw runtime.fail(
+					.invalidOperand,
+					"Error encoding UTF-8 string: could not encode Unicode Surrogate codepoint \(code) (0x\(String(code, radix: 16, uppercase: true)))"
+				)
+			}
+			scalars.append(scalar)
+		}
+		return runtime.heap.makeStr(normalizedComposition(String(scalars)))
+	}
+
+	static func infixStringOr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try bitwise(.or, "infix:<~|>", &runtime, arguments)
+	}
+
+	static func infixStringAnd(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try bitwise(.and, "infix:<~&>", &runtime, arguments)
+	}
+
+	static func infixStringXor(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try bitwise(.xor, "infix:<~^>", &runtime, arguments)
 	}
 }

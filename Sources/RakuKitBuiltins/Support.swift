@@ -49,4 +49,62 @@ enum Support {
 	static func typeObjectGist(_ runtime: borrowing Runtime, _ value: Value) -> String {
 		"(\(runtime.typeName(of: value)))"
 	}
+
+	/// The failure of a method that needs a defined invocant and was called
+	/// on a type object (`Int.Num`).
+	///
+	/// - Parameters:
+	///   - method: The name of the method.
+	///   - expected: The type the method is declared for, as the message
+	///     names it (`Rational` for the methods `Rat` and `FatRat` share).
+	///   - invocant: The type object.
+	static func typeObjectInvocant(_ runtime: inout Runtime, _ method: String, _ expected: String, _ invocant: Value) -> Raise {
+		let got = runtime.typeName(of: invocant)
+		let text = "Invocant of method '\(method)' must be an object instance of type '\(expected)', not a type object of type '\(got)'.  Did you forget a '.new'?"
+		return runtime.fail(.invalidOperand, wrapWords(text))
+	}
+
+	/// Breaks a message into lines the way the language wraps the longer
+	/// messages of its exceptions: words joined by single spaces, a new line
+	/// before a word that would reach the 72nd column.
+	static func wrapWords(_ text: String, width: Int = 72) -> String {
+		var lines: [String] = []
+		var line: [Substring] = []
+		var used = 0
+		for word in text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }) {
+			let length = word.count
+			if used + length >= width {
+				if line.isEmpty {
+					lines.append(String(word))
+					used = 0
+				} else {
+					lines.append(line.joined(separator: " "))
+					line = [word]
+					used = length
+				}
+			} else {
+				line.append(word)
+				used += 1 + length
+			}
+		}
+		if !line.isEmpty {
+			lines.append(line.joined(separator: " "))
+		}
+		return lines.joined(separator: "\n")
+	}
+
+	/// The message of a division by zero: `Attempt to divide 1 by zero
+	/// using div`. The dividend is left out when it is zero (and so false),
+	/// the operation when there is none.
+	static func divisionByZero(_ runtime: inout Runtime, dividend: String?, _ how: String) -> Raise {
+		var text = "Attempt to divide"
+		if let dividend {
+			text += " \(dividend)"
+		}
+		text += " by zero"
+		if !how.isEmpty {
+			text += " \(how)"
+		}
+		return runtime.fail(.divisionByZero, text)
+	}
 }

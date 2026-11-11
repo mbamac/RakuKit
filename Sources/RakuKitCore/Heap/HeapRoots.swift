@@ -166,6 +166,28 @@ extension Heap {
 		return ScopedRoot(slot: slot)
 	}
 
+	/// Keeps a value alive until the current scope is closed, and hands the
+	/// same value back.
+	///
+	/// This is ``protect(_:)`` in the shape that fits around the call that
+	/// produced the value, so that a fresh result is rooted in the
+	/// statement that makes it:
+	///
+	/// ```swift
+	/// let quotient = runtime.heap.keep(runtime.intFloorDivide(a, b))
+	/// let other = runtime.heap.keep(runtime.intFloorDivide(c, d))   // `quotient` survives
+	/// ```
+	///
+	/// Every function that allocates returns a value nobody roots. A value
+	/// that is looked at again after *any later* allocation has to be kept,
+	/// however soon afterwards: in the mode that collects before every
+	/// allocation, the very next one frees it.
+	@inlinable @inline(__always)
+	public mutating func keep(_ value: Value) -> Value {
+		protect(value)
+		return value
+	}
+
 	@usableFromInline @inline(never)
 	static func scopedRootOverflow(capacity: Int) -> Never {
 		fatalError("RakuKit heap: more than \(capacity) scoped roots; native code recursed too deep")

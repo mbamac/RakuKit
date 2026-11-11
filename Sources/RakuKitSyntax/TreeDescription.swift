@@ -98,6 +98,9 @@ extension Expr {
 				[ternary.condition.treeDescription, ternary.whenTrue.treeDescription, ternary.whenFalse.treeDescription])
 		case .assignment(let assignment):
 			return "(assign \(assignment.kind.rawValue) \(assignment.target.treeDescription) \(assignment.value.treeDescription))"
+		case .compoundAssignment(let assignment):
+			// The head is fixed and the operator follows without its `=`, as it is written.
+			return "(op= \(assignment.baseOperator.symbol) \(assignment.target.treeDescription) \(assignment.value.treeDescription))"
 		case .call(let call):
 			return TreeText.list("call \(call.name.text)", TreeText.arguments(call.arguments))
 		case .methodCall(let call):

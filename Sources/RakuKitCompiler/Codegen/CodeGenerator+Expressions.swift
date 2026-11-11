@@ -19,7 +19,7 @@ extension CodeGenerator {
 	// register: a variable, or something that hands one of its operands on.
 	func mayYieldContainer(_ expression: Expr) -> Bool {
 		switch expression.kind {
-		case .variable, .declaration, .assignment, .parentheses, .ternary, .listInfix:
+		case .variable, .declaration, .assignment, .compoundAssignment, .parentheses, .ternary, .listInfix:
 			return true
 		case .infix(let reference, _, _):
 			let row = OperatorLowering.infix[reference.canonicalSymbol]
@@ -47,13 +47,25 @@ extension CodeGenerator {
 		setLine(position)
 		switch expression.kind {
 		case .integer(let literal):
-			guard let value = literal.value else {
-				throw notYetImplemented("Integer literals that do not fit in 64 bits", at: position)
+			if let value = literal.value {
+				builder.emitLoadInt(target, Int64(value))
+			} else {
+				// Too long for 64 bits: a constant made from the digits
+				// when the code object is created.
+				let digits = try digitValues(literal.digits, radix: literal.radix, at: position)
+				let pooled = builder.constant(integerDigits: digits, radix: literal.radix)
+				builder.emit(.loadConst, target, pooled)
 			}
-			builder.emitLoadInt(target, Int64(value))
 
-		case .decimal:
-			throw notYetImplemented("Rational number literals", at: position)
+		case .decimal(let literal):
+			// All the digits over a power of ten. The constant is reduced
+			// to lowest terms and stays a rational whatever its
+			// denominator, as a literal does.
+			let whole = try digitValues(literal.integerDigits, radix: 10, at: position)
+			let fraction = try digitValues(literal.fractionDigits, radix: 10, at: position)
+			let denominator: [UInt8] = [1] + [UInt8](repeating: 0, count: fraction.count)
+			let pooled = builder.constant(rationalNumerator: whole + fraction, denominator: denominator)
+			builder.emit(.loadConst, target, pooled)
 
 		case .floating(let literal):
 			let pooled = builder.constant(num: literal.value)
@@ -136,6 +148,9 @@ extension CodeGenerator {
 			builder.emit(.assign, target, value)
 			release(to: mark)
 
+		case .compoundAssignment(let compound):
+			try emitCompoundAssignment(compound, into: target, &runtime)
+
 		case .call(let call):
 			guard let native = runtime.findRoutine(call.name.text) else {
 				throw undeclaredRoutine(call.name.text, at: call.nameRange.lowerBound)
@@ -175,6 +190,115 @@ extension CodeGenerator {
 			}
 			builder.emit(.move, target, variable)
 		}
+	}
+
+	// The digits of a number literal as digit values, most significant
+	// first: the form in which a constant too long for a machine integer
+	// goes into the constant pool.
+	func digitValues(_ text: String, radix: Int, at position: Int) throws -> [UInt8] {
+		var values: [UInt8] = []
+		for character in text {
+			// Letters are digits above nine; a decimal digit of any script
+			// counts by its value.
+			guard let value = character.hexDigitValue ?? character.wholeNumberValue, value >= 0, value < radix else {
+				throw internalError("A number literal has the digit '\(character)', which its radix \(radix) does not have", at: position)
+			}
+			values.append(UInt8(value))
+		}
+		return values
+	}
+
+	// MARK: Assignment operators
+
+	// `target op= value`: the operator applied to the content of the
+	// target and to the value, and the result assigned to the target.
+	//
+	// The order is the language's: the target is evaluated once, to its
+	// container; then the right side; only then is the content of the
+	// target read. A target that is undefined at that point is replaced by
+	// what the operator means without operands. The result of the whole
+	// expression is the container, which is why it stays in `target`.
+	//
+	// A target that is no container is not an error here: the read gives
+	// the value itself, and the final assignment reports it when it runs.
+	mutating func emitCompoundAssignment(_ compound: CompoundAssignment, into target: Register, _ runtime: inout Runtime) throws {
+		let reference = compound.baseOperator
+		let symbol = reference.canonicalSymbol
+		let position = compound.operatorRange.lowerBound
+		let row = OperatorLowering.infix[symbol]
+
+		if row == .and || row == .or {
+			// The assignment happens only when the operator would go on to
+			// its right operand; otherwise the right side is not evaluated
+			// and the target keeps its content.
+			let end = builder.newLabel()
+			try emitExpression(compound.target, into: target, &runtime)
+			setLine(position)
+			builder.emitJump(row == .and ? .jumpIfFalse : .jumpIfTrue, target, to: end)
+			let mark = nextRegister
+			let value = try allocate(at: position)
+			try emitValue(compound.value, into: value, &runtime)
+			setLine(position)
+			builder.emit(.assign, target, value)
+			release(to: mark)
+			builder.bind(end)
+			return
+		}
+		if OperatorLowering.withoutAssignmentForm.contains(symbol) {
+			throw notYetImplemented("The assignment operator \(reference.symbol)=", at: position)
+		}
+
+		// What applies the operator: its instruction if it has one, else
+		// its routine. The routine is looked up either way, because the
+		// operator's identity is registered with it.
+		var opcode: Opcode? = nil
+		if let row, case .instruction(let instruction) = row {
+			opcode = instruction
+		}
+		let native = routine(of: reference, runtime)
+		if opcode == nil && native == nil {
+			throw unknownOperator(reference)
+		}
+		var identity: OperatorIdentity? = nil
+		if let native {
+			identity = runtime.identity(of: native)
+		}
+
+		try emitExpression(compound.target, into: target, &runtime)
+		let mark = nextRegister
+		// The two operands in consecutive registers on top, as a call of
+		// the routine takes them; an instruction is content with that too.
+		let left = try allocate(2, at: position)
+		let right = left.advanced(by: 1)
+		try emitValue(compound.value, into: right, &runtime)
+		setLine(position)
+		builder.emit(.decont, left, target)
+		let ready = builder.newLabel()
+		builder.emitJump(.jumpIfDefined, left, to: ready)
+		switch identity {
+		case .int(let value)?:
+			builder.emitLoadInt(left, value)
+		case .num(let value)?:
+			let pooled = builder.constant(num: value)
+			builder.emit(.loadConst, left, pooled)
+		case .string(let text)?:
+			let pooled = builder.constant(string: text)
+			builder.emit(.loadConst, left, pooled)
+		case nil:
+			// No meaning without operands: a call that fails and names the
+			// operator. It runs only when the target is undefined.
+			let name = builder.constant(string: reference.routineName)
+			builder.emit(.loadConst, left, name)
+			builder.emitCallNative(runtime.noZeroArgumentMeaning, left, argumentCount: 1)
+		}
+		builder.bind(ready)
+		if let opcode {
+			builder.emit(opcode, left, left, right)
+		} else if let native {
+			builder.emitCallNative(native, left, argumentCount: 2)
+		}
+		builder.emit(.assign, target, left)
+		release(to: mark)
 	}
 
 	func positionalArguments(_ list: ArgumentList) -> [Expr] {

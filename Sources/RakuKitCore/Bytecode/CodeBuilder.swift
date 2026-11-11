@@ -68,6 +68,8 @@ public struct CodeBuilder {
 		case string(String)
 		case typeObject(TypeID)
 		case descriptor(constraint: TypeID, defaultType: TypeID, name: String, isRW: Bool)
+		case integer(digits: [UInt8], radix: Int, negative: Bool)
+		case rational(numerator: [UInt8], denominator: [UInt8], radix: Int, negative: Bool)
 	}
 
 	struct PendingInstruction {
@@ -176,6 +178,37 @@ public struct CodeBuilder {
 		let constant = addConstant(.value(.int(value)))
 		integerConstants[value] = constant.index
 		return constant
+	}
+
+	/// An `Int` constant of any size, given by its digits: the value of a
+	/// literal too long for 64 bits. The number is created by `finish`,
+	/// through the same function that reads a number from a string, so it
+	/// comes out in canonical form: small when it fits after all.
+	///
+	/// - Parameters:
+	///   - digits: Digit values (not characters), each below the radix,
+	///     most significant first.
+	///   - radix: From 2 to 36.
+	///   - negative: True for a number below zero.
+	public mutating func constant(integerDigits digits: [UInt8], radix: Int, negative: Bool = false) -> Constant {
+		precondition(radix >= 2 && radix <= 36, "radix out of range")
+		return addConstant(.integer(digits: digits, radix: radix, negative: negative))
+	}
+
+	/// A `Rat` constant given by the digits of a numerator and a
+	/// denominator: the value of a literal with a fraction. The rational is
+	/// created by `finish` as a literal is: reduced to lowest terms, and
+	/// kept a `Rat` however large the denominator.
+	///
+	/// - Parameters:
+	///   - numerator: Digit values of the numerator, most significant first.
+	///   - denominator: Digit values of the denominator, most significant
+	///     first.
+	///   - radix: The radix of both digit sequences, from 2 to 36.
+	///   - negative: True for a number below zero.
+	public mutating func constant(rationalNumerator numerator: [UInt8], denominator: [UInt8], radix: Int = 10, negative: Bool = false) -> Constant {
+		precondition(radix >= 2 && radix <= 36, "radix out of range")
+		return addConstant(.rational(numerator: numerator, denominator: denominator, radix: radix, negative: negative))
 	}
 
 	/// A `Num` constant.
@@ -300,8 +333,8 @@ public struct CodeBuilder {
 		append(.jump, label: label.id)
 	}
 
-	/// Emits a jump on the truth of a register (`jumpIfTrue`,
-	/// `jumpIfFalse`).
+	/// Emits a jump on a property of one register: its truth (`jumpIfTrue`,
+	/// `jumpIfFalse`) or its definedness (`jumpIfDefined`).
 	public mutating func emitJump(_ opcode: Opcode, _ a: Register, to label: Label) {
 		precondition(opcode.shape == .registerJump, "\(opcode) is not a jump on one register")
 		append(opcode, a: a.index, label: label.id)
@@ -514,6 +547,18 @@ public struct CodeBuilder {
 			case .descriptor(let constraint, let defaultType, let name, let isRW):
 				let defaultValue = Value.object(runtime.types.typeObject(of: defaultType))
 				value = .object(runtime.makeDescriptor(constraint: constraint, defaultValue: defaultValue, name: name, isRW: isRW))
+			case .integer(let digits, let radix, let negative):
+				value = runtime.makeInt(digits: digits, radix: radix, negative: negative)
+			case .rational(let numerator, let denominator, let radix, let negative):
+				// Two numbers and the object that holds them: the first has
+				// to survive the making of the second. The rational itself
+				// goes straight into the code object below.
+				let parts = runtime.heap.openScope()
+				let top = runtime.makeInt(digits: numerator, radix: radix, negative: negative)
+				runtime.heap.protect(top)
+				let bottom = runtime.makeInt(digits: denominator, radix: radix, negative: false)
+				value = runtime.makeRational(numerator: top, denominator: bottom, fat: false)
+				runtime.heap.closeScope(parts)
 			}
 			runtime.heap.setField(code, index, value)
 		}

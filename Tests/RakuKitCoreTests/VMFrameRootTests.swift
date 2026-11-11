@@ -334,8 +334,10 @@ struct VMFrameRootTests {
 		builder.emit(.loadConst, other, right)
 		builder.emit(.concat, window, piece, other)
 		builder.emitCallNative(record, window, argumentCount: 1)
-		builder.emitLoadInt(number, Int64.max)
-		builder.emit(.addImm, number, number, immediate: 1)
+		let zero = builder.newRegister()
+		builder.emitLoadInt(number, 7)
+		builder.emitLoadInt(zero, 0)
+		builder.emit(.mod, number, number, zero)
 		builder.emit(.ret, number)
 		let code = try assembleCode(&runtime, builder)
 		let outcome = runCode(&runtime, code)
@@ -344,7 +346,7 @@ struct VMFrameRootTests {
 		for ref in log.references {
 			aliveAfter.append(runtime.heap.isLiveObject(ref))
 		}
-		#expect(outcome.failure?.code == .integerOverflow)
+		#expect(outcome.failure?.code == .divisionByZero)
 		#expect(log.references.count == 1)
 		#expect(aliveAfter == [false])
 	}

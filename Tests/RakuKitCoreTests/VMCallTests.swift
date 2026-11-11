@@ -120,15 +120,17 @@ private func assembleCountdown(_ runtime: inout Runtime) throws -> Value {
 	return try assembleCode(&runtime, builder)
 }
 
-// () -> Int64.max + 1, which fails. With `lined`, the three instructions are
-// on the lines 10, 11 and 12; the failing one is on 11.
-private func assembleOverflow(_ runtime: inout Runtime, lined: Bool) throws -> Value {
-	var builder = CodeBuilder(name: "overflow", parameterCount: 0)
+// () -> 7 % 0, which fails. With `lined`, the instructions are on the lines
+// 10, 11 and 12; the failing one is on 11.
+private func assembleDivisionByZero(_ runtime: inout Runtime, lined: Bool) throws -> Value {
+	var builder = CodeBuilder(name: "division by zero", parameterCount: 0)
 	let result = builder.newRegister()
+	let zero = builder.newRegister()
 	builder.currentLine = lined ? 10 : 0
-	builder.emitLoadInt(result, Int64.max)
+	builder.emitLoadInt(result, 7)
+	builder.emitLoadInt(zero, 0)
 	builder.currentLine = lined ? 11 : 0
-	builder.emit(.addImm, result, result, immediate: 1)
+	builder.emit(.mod, result, result, zero)
 	builder.currentLine = lined ? 12 : 0
 	builder.emit(.ret, result)
 	return try assembleCode(&runtime, builder)
@@ -609,21 +611,21 @@ struct VMCallTests {
 
 	@Test func failureCarriesTheLineOfTheFailingInstruction() throws {
 		var runtime = try makeVMRuntime(.plain)
-		let lined = try assembleOverflow(&runtime, lined: true)
-		let unlined = try assembleOverflow(&runtime, lined: false)
+		let lined = try assembleDivisionByZero(&runtime, lined: true)
+		let unlined = try assembleDivisionByZero(&runtime, lined: false)
 		let linedOutcome = runCode(&runtime, lined)
 		let unlinedOutcome = runCode(&runtime, unlined)
 		#expect(linedOutcome.failure?.line == 11)
 		#expect(unlinedOutcome.failure?.line == nil)
-		#expect(linedOutcome.failure?.code == .integerOverflow)
+		#expect(linedOutcome.failure?.code == .divisionByZero)
 	}
 
 	@Test func failureInACalleeCarriesTheLineInTheCallee() throws {
 		var runtime = try makeVMRuntime(.plain)
-		let overflow = try assembleOverflow(&runtime, lined: true)
+		let failing = try assembleDivisionByZero(&runtime, lined: true)
 		var builder = CodeBuilder(name: "caller", parameterCount: 0)
 		let window = builder.newRegister()
-		let callee = builder.constant(rooted: overflow)
+		let callee = builder.constant(rooted: failing)
 		builder.currentLine = 20
 		builder.emit(.loadConst, window, callee)
 		builder.currentLine = 21
@@ -810,10 +812,10 @@ struct VMCallTests {
 		let nest = runtime.registerRoutine("test:nest") { (inner: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 			try inner.call(arguments[0], [])
 		}
-		let overflow = try assembleOverflow(&runtime, lined: true)
+		let failing = try assembleDivisionByZero(&runtime, lined: true)
 		var builder = CodeBuilder(name: "outer", parameterCount: 0)
 		let window = builder.newRegister()
-		let callee = builder.constant(rooted: overflow)
+		let callee = builder.constant(rooted: failing)
 		builder.currentLine = 60
 		builder.emit(.loadConst, window, callee)
 		builder.currentLine = 61
@@ -825,7 +827,7 @@ struct VMCallTests {
 		let depth = runtime.frameDepth
 		let top = runtime.registerTop
 		let fault = try #require(outcome.failure)
-		#expect(fault.code == .integerOverflow)
+		#expect(fault.code == .divisionByZero)
 		// The line of the failing instruction stays; the outer frame does
 		// not overwrite it.
 		#expect(fault.line == 11)
@@ -883,12 +885,12 @@ struct VMCallTests {
 	@Test func faultOfOneRuntimeIsNotSeenByTheOther() throws {
 		var first = try makeVMRuntime(.plain)
 		var second = try makeVMRuntime(.plain)
-		let overflow = try assembleOverflow(&first, lined: true)
+		let failing = try assembleDivisionByZero(&first, lined: true)
 		let double = try assembleDouble(&second)
-		let failed = runCode(&first, overflow)
+		let failed = runCode(&first, failing)
 		let succeeded = runCode(&second, double, [.int(2)])
 		let secondFault = second.takeFault()
-		#expect(failed.failure?.code == .integerOverflow)
+		#expect(failed.failure?.code == .divisionByZero)
 		#expect(succeeded == .value(.int(4)))
 		#expect(secondFault == nil)
 	}

@@ -1,0 +1,103 @@
+# Written by scripts/vectors/number-vectors.pl from scripts/vectors/numbers/numification.programs
+ok	say +'12'	12\n
+ok	say +'+12'	12\n
+ok	say +'-12'	-12\n
+ok	say +' 12 '	12\n
+ok	say +"\\t12\\n"	12\n
+ok	say +'0'	0\n
+ok	say +'-0'	0\n
+ok	say +'00'	0\n
+ok	say +'010'	10\n
+ok	say +''	0\n
+ok	say +' '	0\n
+ok	say +'1_000'	1000\n
+ok	say +'1_2'	12\n
+ok	say +'٣'	3\n
+ok	say +'99999999999999999999999'	99999999999999999999999\n
+ok	say +'-99999999999999999999999'	-99999999999999999999999\n
+ok	say +'9223372036854775807'	9223372036854775807\n
+ok	say +'9223372036854775808'	9223372036854775808\n
+ok	say +'-9223372036854775808'	-9223372036854775808\n
+ok	say +'-9223372036854775809'	-9223372036854775809\n
+ok	say (+'9223372036854775808').WHAT	(Int)\n
+ok	say +'123456789012345678901234567890' * 2	246913578024691357802469135780\n
+ok	say +'0x10'	16\n
+ok	say +'0xFFFFFFFFFFFFFFFF'	18446744073709551615\n
+ok	say +'0xFFFFFFFFFFFFFFFFFF'	4722366482869645213695\n
+ok	say +'0b101'	5\n
+ok	say +'0o17'	15\n
+ok	say +'0d19'	19\n
+ok	say +':16<FF>'	255\n
+ok	say +'-:16<FF>'	-255\n
+ok	say +':16<FFFFFFFFFFFFFFFFFF>'	4722366482869645213695\n
+ok	say +':2<1_01>'	5\n
+ok	say +':36<Zz>'	1295\n
+ok	say +'1.5'	1.5\n
+ok	say (+'1.5').WHAT	(Rat)\n
+ok	say +'.5'	0.5\n
+ok	say +'+.5'	0.5\n
+ok	say +'-.5'	-0.5\n
+ok	say +'  1.5  '	1.5\n
+ok	say +'1_000.5'	1000.5\n
+ok	say +'1.0'	1\n
+ok	say (+'1.0').WHAT	(Rat)\n
+ok	say +'0.0'	0\n
+ok	say +'-0.0'	0\n
+ok	say +'0x1F.8'	31.5\n
+ok	say +'0b1.1'	1.5\n
+ok	say +':16<FF.8>'	255.5\n
+ok	say +':16<0.1>'	0.0625\n
+ok	say +':10<1.5>'	1.5\n
+ok	say +':3<0.1>'	0.333333\n
+ok	say +'1/3'	0.333333\n
+ok	say (+'1/3').WHAT	(Rat)\n
+ok	say +'-1/3'	-0.333333\n
+ok	say +'2/4'	0.5\n
+ok	say (+'1/0').numerator	1\n
+ok	say (+'1/0').denominator	0\n
+ok	say (+'0/0').denominator	0\n
+ok	say (+'-1/0').numerator	-1\n
+ok	say +'12345678901234567890123/7'	1763668414462081127160.428571\n
+ok	say +'123456789012345678901234567890.5'	123456789012345678901234567890.5\n
+ok	say (+'0.1234567890123456789012345').denominator	2000000000000000000000000\n
+ok	say +'1e3'	1000\n
+ok	say (+'1e3').WHAT	(Num)\n
+ok	say +'1E3'	1000\n
+ok	say +'1e+3'	1000\n
+ok	say +'1e-3'	0.001\n
+ok	say +'2.5E-2'	0.025\n
+ok	say +'1.5e0'	1.5\n
+ok	say +'.5e1'	5\n
+ok	say +'1e400'	Inf\n
+ok	say +'1/3e0'	0.3333333333333333\n
+ok	say +'1e3_0'	1e+30\n
+ok	say +'Inf'	Inf\n
+ok	say +'-Inf'	-Inf\n
+ok	say +'+Inf'	Inf\n
+ok	say +'NaN'	NaN\n
+ok	say '1.0' == '1'	True\n
+ok	say '0.1' + '0.2' == '0.3'	True\n
+ok	say '1/3' + '1/6'	0.5\n
+ok	say '2' * '3.5'	7\n
+ok	say '10' / '4'	2.5\n
+ok	say '7' % '2'	1\n
+ok	say '12' + 1	13\n
+ok	say '1.5' + '1.5'	3\n
+ok	say '9223372036854775807' + '1'	9223372036854775808\n
+ok	say '99999999999999999999' * '99999999999999999999'	9999999999999999999800000000000000000001\n
+err	say +'1.'		Cannot convert string to number: radix point must be followed by one or more valid digits in '1.<HERE>' (indicated by <HERE>)
+err	say +'123.'		Cannot convert string to number: radix point must be followed by one or more valid digits in '123.<HERE>' (indicated by <HERE>)
+err	say +'1/3x'		Cannot convert string to number: trailing characters after number in '1/3<HERE>x' (indicated by <HERE>)
+err	say +'1.2.3'		Cannot convert string to number: trailing characters after number in '1.2<HERE>.3' (indicated by <HERE>)
+err	say +'1__2'		Cannot convert string to number: trailing characters after number in '1<HERE>__2' (indicated by <HERE>)
+err	say +'abc'		Cannot convert string to number: base-10 number must begin with valid digits or '.' in '<HERE>abc' (indicated by <HERE>)
+err	say +'12abc'		Cannot convert string to number: trailing characters after number in '12<HERE>abc' (indicated by <HERE>)
+err	say +'1e'		Cannot convert string to number: 'E' or 'e' must be followed by decimal (base-10) integer in '1e<HERE>' (indicated by <HERE>)
+err	say +'0x'		Cannot convert string to number: base-16 number must begin with valid digits or '.' in '0x<HERE>' (indicated by <HERE>)
+err	say +'0b2'		Cannot convert string to number: base-2 number must begin with valid digits or '.' in '0b<HERE>2' (indicated by <HERE>)
+errp	say +'3/-2'		Cannot convert string to number
+errp	say +'-3/-2'		Cannot convert string to number
+errp	say +'+3/-2'		Cannot convert string to number
+errp	say +'3.0/2'		Cannot convert string to number
+errp	say +'3/2.0'		Cannot convert string to number
+err	say +'∞'		Cannot convert string to number: base-10 number must begin with valid digits or '.' in '<HERE>∞' (indicated by <HERE>)
