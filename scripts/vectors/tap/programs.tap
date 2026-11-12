@@ -1,0 +1,262 @@
+### pass-and-fail
+use Test;
+plan 8;
+ok 1, 'ok with desc';
+ok 1;
+ok 0, 'ok fail desc';
+ok 0;
+is 1, 1, 'is with desc';
+is 2, 2;
+is 1, 2, 'is fail desc';
+is 'a', 'b';
+### return-values
+use Test;
+plan 4;
+my $r = ok 1; note $r;
+$r = ok 0; note $r;
+$r = is 1, 1; note $r;
+$r = is 1, 2; note $r;
+### plan-immediate
+use Test;
+note 'before';
+plan 1;
+note 'after plan';
+ok 1;
+### plan-more
+use Test;
+plan 3;
+ok 1;
+### plan-fewer
+use Test;
+plan 1;
+ok 1;
+ok 1;
+### plan-fewer-fail
+use Test;
+plan 1;
+ok 0;
+ok 1;
+### plan-more-fail
+use Test;
+plan 3;
+ok 0;
+### noplan-pass
+use Test;
+ok 1;
+ok 1;
+### noplan-fail
+use Test;
+ok 1;
+ok 0;
+### three-fail
+use Test;
+plan 4;
+ok 0; ok 0; ok 0; ok 1;
+### many-fail
+use Test;
+plan 300;
+my $i = 0;
+while $i < 300 {
+	ok 0;
+	$i = $i + 1;
+}
+### is-undefined
+use Test;
+plan 5;
+is Any, '', 'any vs empty';
+my %h; is %h<missing>, '', 'missing key';
+is Any, Any, 'any vs any';
+is '', Any, 'empty vs any';
+is 'a', Any;
+### is-int-str
+use Test;
+plan 4;
+is 1, '1', 'int vs str';
+is '1.0', 1, 'str 1.0 vs int';
+is 1.0, 1, 'rat vs int';
+is 1.5, 1.6, 'rat vs rat';
+### is-multiline
+use Test;
+plan 1;
+is "a\nb", "a\nc", 'multi';
+### desc-escape
+use Test;
+plan 4;
+ok 1, 'has # hash';
+ok 1, "line1\nline2";
+ok 0, 'fail # hash';
+ok 1, 'back\\slash';
+### desc-newline-fail
+use Test;
+plan 2;
+ok 0, "first\nsecond # third";
+is 1, 2, "x\ny";
+### desc-falsy
+use Test;
+plan 4;
+ok 1, 0;
+ok 1, '0';
+ok 1, '';
+ok 0, 0;
+### skip-variants
+use Test;
+plan 6;
+skip 'reason one';
+skip 'reason two', 2;
+skip;
+skip 1;
+skip '', 1;
+skip 'has # hash', 1;
+### skip-count-off
+use Test;
+plan 2;
+skip 'x', 3;
+### skip-noninteger
+use Test;
+plan 2;
+skip 'x', 1.5;
+### todo-pass-fail
+use Test;
+plan 4;
+todo 'not yet';
+ok 0, 'todo fail';
+todo 'passes anyway';
+ok 1, 'todo pass';
+todo 'two', 2;
+ok 0, 'a';
+is 1, 2, 'b';
+### todo-scope-ends
+use Test;
+plan 2;
+todo 'one';
+ok 0, 'in scope';
+ok 0, 'out of scope';
+### todo-nodesc
+use Test;
+plan 2;
+todo 'r';
+ok 0;
+todo 'r';
+is 1, 2;
+### todo-only-fail
+use Test;
+plan 1;
+todo 'r';
+ok 0, 'x';
+### todo-zero
+use Test;
+plan 2;
+todo 'r', 0;
+ok 0, 'a';
+ok 1, 'b';
+### todo-skip
+use Test;
+todo 'x';
+ok 0, 'a';
+skip 'y', 1;
+### todo-skip-in-scope
+use Test;
+todo 'r';
+skip 'y';
+ok 1, 'after';
+### dies-ok
+use Test;
+plan 4;
+dies-ok { die 'x' }, 'dies';
+dies-ok { 1 }, 'lives';
+dies-ok { die 'x' };
+dies-ok { 1 };
+### dies-ok-return
+use Test;
+plan 2;
+my $r = dies-ok { die 'x' }; note $r;
+$r = dies-ok { 1 }; note $r;
+### is-nil-type
+use Test;
+plan 3;
+is Nil, Nil, 'nil';
+is Int, Int, 'Int type';
+is Int, Str, 'Int vs Str type';
+### ok-nonbool
+use Test;
+plan 4;
+ok 'a', 'str';
+ok '', 'empty str';
+ok '0', 'str zero';
+ok Any, 'Any';
+### plan-0
+use Test;
+plan 0;
+### is-eq
+use Test;
+plan 3;
+is 1e0, 1, 'num vs int';
+is [1,2], '1 2', 'array vs str';
+is '1.0', 1, 'str vs int fails';
+### is-whitespace
+use Test;
+plan 4;
+is 'ab', 'a b', 'inner space';
+is "a\n", 'a', 'trailing newline';
+is "a\tb", "a b", 'tab';
+is 'x y', 'xy ', 'both sides';
+### is-whitespace-int
+use Test;
+plan 1;
+is 1, "1 ", 'int vs str with space';
+### is-got-undef-expected-type
+use Test;
+plan 2;
+is 'a', Int, 'defined vs type';
+is Any, Int, 'type vs type';
+### die-after-plan
+use Test;
+plan 2;
+ok 1;
+die 'boom';
+### done-testing-noplan
+use Test;
+ok 1;
+ok 0, 'x';
+done-testing;
+### done-testing-clean
+use Test;
+ok 1;
+ok 1;
+done-testing;
+### done-testing-with-plan
+use Test;
+plan 2;
+ok 1;
+ok 1;
+done-testing;
+### done-testing-mismatch
+use Test;
+plan 3;
+ok 1;
+done-testing;
+### failure-line-numbers
+use Test;
+plan 3;
+sub check($v) {
+	ok $v, 'from sub';
+}
+check(0);
+ok(
+	0,
+	'spread');
+is 1,
+	2,
+	'is spread';
+### rat-and-list
+use Test;
+plan 3;
+is 0.5, '0.5', 'rat as text';
+is (1, 2), '1 3', 'list';
+is 0.5, 0.25, 'rat fail';
+### ok-multi-todo-diag-stdout
+use Test;
+plan 2;
+todo 'r';
+is 'a', 'b', 'todo is';
+is 'c', 'd', 'plain is';

@@ -1,0 +1,7 @@
+# Failed test 'multi'
+# at 14-is-multiline.t line 3
+# expected: 'a
+# c'
+#      got: 'a
+# b'
+# You failed 1 test of 1

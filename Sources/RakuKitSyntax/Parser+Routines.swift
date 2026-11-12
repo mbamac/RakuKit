@@ -55,7 +55,7 @@ extension Parser {
 			// routine may call itself.
 			let symbol = RoutineSymbol(
 				name: Name(word.text), nameRange: range, scope: scope ?? .my, multiplicity: multiplicity)
-			try environment.declare(.routine(symbol))
+			try declare(.routine(symbol))
 		} else if multiplicity == .multi {
 			throw makeError(
 				.custom(
@@ -69,7 +69,7 @@ extension Parser {
 		}
 
 		// One scope for the parameters and the body.
-		let routineScope = environment.enterScope(.routine)
+		let routineScope = openScope(.routine)
 		var signature: Signature? = nil
 		if lexer.peek() == "(" {
 			signature = try parseSignature()
@@ -83,7 +83,7 @@ extension Parser {
 			throw makeError(.missing(what: "block"), at: headEnd)
 		}
 		let body = try parseBraces(scope: routineScope)
-		environment.leaveScope()
+		closeScope()
 
 		let declaration = RoutineDeclaration(
 			scope: scope, multiplicity: multiplicity, name: name, nameRange: nameRange, signature: signature, body: body)
@@ -209,7 +209,7 @@ extension Parser {
 		}
 
 		if let variable {
-			try environment.declare(.parameter(variable))
+			try declare(.parameter(variable))
 		}
 		return Parameter(kind: .positional, type: type, variable: variable, range: SourceRange(start, lexer.position))
 	}

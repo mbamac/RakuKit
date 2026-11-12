@@ -1,0 +1,4 @@
+1..3
+ok 1 - nil
+ok 2 - Int type
+not ok 3 - Int vs Str type

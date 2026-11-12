@@ -131,7 +131,9 @@ enum CoreLists {
 	/// The result is the element as it is stored: for an array, the
 	/// container of the element. An element of an array that does not exist
 	/// gives a container that creates it on assignment; one of a list gives
-	/// `Nil`. A value that is not positional is a list of itself.
+	/// `Nil`. Every element of a container whose content is undefined is
+	/// such a creating container too: the assignment makes an array of the
+	/// content first. A value that is not positional is a list of itself.
 	@inline(never)
 	static func atPos(_ runtime: inout Runtime, _ target: Value, _ index: Value) throws(Raise) -> Value {
 		let position = try runtime.elementIndex(index)
@@ -145,6 +147,12 @@ enum CoreLists {
 				return runtime.makeVivifier(object.ref, position)
 			}
 			return runtime.nilValue
+		}
+		if target.isContainer && !runtime.heap.isDefined(object) && object != runtime.nilValue {
+			// A variable that holds nothing yet: assigning to the element
+			// makes an array of it. `Nil` is not nothing yet: it is what a
+			// failed match left, and its elements are `Nil`.
+			return runtime.makeVivifier(owner: target, place: .int(Int64(position)))
 		}
 		guard position == 0 else {
 			throw runtime.raise(.outOfRange, "Index out of range. Is: \(position), should be in 0..0")
@@ -385,43 +393,117 @@ extension Runtime {
 
 	// MARK: Elements that do not exist yet
 
-	// The container that stands for element `index` of an array that has no
-	// such element. It reads as the default of the array's elements. The
-	// array is reachable from a root of the caller.
-	mutating func makeVivifier(_ array: ObjRef, _ index: Int) -> Value {
+	// The descriptor the element a vivifying container stands for will
+	// have: that of the elements of its owner, or the default one when the
+	// owner is a container that has nothing to hold elements yet.
+	func vivifierDescriptor(_ container: ObjRef) -> ObjRef {
+		let owner = heap.field(container, VivifierLayout.array)
+		if heap.isList(owner) {
+			return elementDescriptor(owner.ref)
+		}
+		if heap.isHash(owner) {
+			return hashElementDescriptor(owner.ref)
+		}
+		return core.defaultDescriptor
+	}
+
+	// The container that stands for an element that does not exist: the
+	// element at `place`, an `Int` index or a `Str` key, of `owner`, an
+	// array, a hash, or a container with undefined content. It reads as the
+	// default of the owner's elements. Both values are protected here.
+	mutating func makeVivifier(owner: Value, place: Value) -> Value {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
-		heap.protect(.object(array))
+		heap.protect(owner)
+		heap.protect(place)
 		let container = heap.allocate(type: .scalar, fieldCount: VivifierLayout.fieldCount)
-		let initial = heap.field(elementDescriptor(array), DescriptorLayout.defaultValue)
-		heap.setField(container, ScalarLayout.value, initial)
 		heap.setField(container, ScalarLayout.descriptor, .object(core.vivifyDescriptor))
-		heap.setField(container, VivifierLayout.array, .object(array))
-		heap.setField(container, VivifierLayout.index, .int(Int64(index)))
+		heap.setField(container, VivifierLayout.array, owner)
+		heap.setField(container, VivifierLayout.index, place)
+		let initial = heap.field(vivifierDescriptor(container), DescriptorLayout.defaultValue)
+		heap.setField(container, ScalarLayout.value, initial)
 		return .container(container)
 	}
 
+	// The container that stands for element `index` of an array that has no
+	// such element.
+	mutating func makeVivifier(_ array: ObjRef, _ index: Int) -> Value {
+		makeVivifier(owner: .object(array), place: .int(Int64(index)))
+	}
+
+	// The container that stands for the element under a key. `original` is
+	// the value the program used as the key; when it is a plain string, it
+	// is the key object, and no new one is made.
+	mutating func makeVivifier(owner: Value, key: String, from original: Value) -> Value {
+		let given = heap.decont(original)
+		if heap.isStr(given) && heap.typeID(of: given) == .str {
+			return makeVivifier(owner: owner, place: given)
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(owner)
+		let place = heap.keep(heap.makeStr(key))
+		return makeVivifier(owner: owner, place: place)
+	}
+
 	// Makes a container that stood for a missing element the element: it
-	// takes the element descriptor of its array and its place in the array.
-	// Called by the first assignment to it; `value`, what is about to be
-	// assigned, has to survive the growth of the array.
-	mutating func attachVivifier(_ container: ObjRef, keeping value: Value) {
+	// takes the element descriptor of its owner and its place in the owner.
+	// An owner that is a container with nothing in it first gets an array
+	// or a hash to hold the element. Called by the first assignment to the
+	// container; `value`, what is about to be assigned, has to survive the
+	// allocations made here. A failure leaves everything as it was.
+	mutating func attachVivifier(_ container: ObjRef, keeping value: Value) throws(Raise) {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(.container(container))
 		heap.protect(value)
-		let array = heap.field(container, VivifierLayout.array).ref
-		let index = Int(heap.field(container, VivifierLayout.index).intValue)
-		// The container may be all that holds the array (an element of an
+		let place = heap.field(container, VivifierLayout.index)
+		var owner = heap.field(container, VivifierLayout.array)
+		// The container may be all that holds its owner (an element of an
 		// array nobody named), and it lets go of it below.
-		heap.protect(.object(array))
-		heap.setField(container, ScalarLayout.descriptor, .object(elementDescriptor(array)))
+		heap.protect(owner)
+		heap.protect(place)
+		if owner.isContainer {
+			var content = heap.decont(owner)
+			if !heap.isDefined(content) {
+				content = heap.keep(place.isInt ? makeArray() : makeHash())
+				try assign(content, to: owner)
+			}
+			// What the container holds stays alive through the container.
+			owner = content
+		}
+		if place.isInt {
+			guard heap.isArray(owner) else {
+				throw raise(.adHoc, "Cannot create an element of \(typeName(of: owner)) by assigning to it")
+			}
+			let array = owner.ref
+			let index = Int(place.intValue)
+			heap.setField(container, ScalarLayout.descriptor, .object(elementDescriptor(array)))
+			heap.setField(container, VivifierLayout.array, .absent)
+			heap.setField(container, VivifierLayout.index, .absent)
+			reserveList(array, index + 1)
+			heap.setField(heap.field(array, ListLayout.storage).ref, index, .container(container))
+			if index >= heap.listCount(array) {
+				heap.setField(array, ListLayout.count, .int(Int64(index + 1)))
+			}
+			return
+		}
+		guard heap.isHash(owner) else {
+			throw noAssociativeIndexing(owner)
+		}
+		let hash = owner.ref
+		let key = heap.string(of: place)
+		heap.setField(container, ScalarLayout.descriptor, .object(hashElementDescriptor(hash)))
 		heap.setField(container, VivifierLayout.array, .absent)
 		heap.setField(container, VivifierLayout.index, .absent)
-		reserveList(array, index + 1)
-		heap.setField(heap.field(array, ListLayout.storage).ref, index, .container(container))
-		if index >= heap.listCount(array) {
-			heap.setField(array, ListLayout.count, .int(Int64(index + 1)))
+		let code = key.hashValue
+		let entry = hashLocate(hash, key, code)
+		if entry >= 0 {
+			// The key was stored by other means in the meantime; this
+			// container takes its place.
+			heap.setField(heap.field(hash, HashLayout.entries).ref, entry * HashLayout.entryStride + 1, .container(container))
+		} else {
+			hashInsert(hash, keyValue: place, code: code, slot: .container(container))
 		}
 	}
 

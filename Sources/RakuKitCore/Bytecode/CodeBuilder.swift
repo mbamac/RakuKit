@@ -121,6 +121,11 @@ public struct CodeBuilder {
 	/// result through it, see ``Runtime/setCallerMatch(_:)``.
 	public var matchRegister: Register?
 
+	/// The name of the source the code is compiled from, as the user of
+	/// the compiler gave it: what a program is told when it asks where it
+	/// was called from. Empty when there is none.
+	public var sourceName = ""
+
 	var instructions: [PendingInstruction] = []
 	// For each label, the index of the instruction it stands in front of,
 	// or -1 while it is not bound.
@@ -746,6 +751,7 @@ public struct CodeBuilder {
 			instructions: words,
 			instructionCount: wordCount,
 			name: name,
+			sourceName: sourceName,
 			lines: lines,
 			parameters: parameters,
 			captureSources: sources,

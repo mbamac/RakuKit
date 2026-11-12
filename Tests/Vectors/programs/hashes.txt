@@ -1,0 +1,121 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/hashes.programs
+ok	my %h = a => 1, b => 2; say %h	{a => 1, b => 2}\n
+ok	my %h = b => 2, a => 1; say %h	{a => 1, b => 2}\n
+ok	my %h; say %h	{}\n
+ok	my %h = a => 1; say %h	{a => 1}\n
+ok	my %h = a => 1, b => 2; say %h.Str	a\t1\nb\t2\n
+ok	my %h = a => 1, b => 2; say ~%h	a\t1\nb\t2\n
+ok	my %h = a => 1, b => 2; say %h.gist	{a => 1, b => 2}\n
+ok	my %h; say %h.Str eq ''	True\n
+ok	my %h; my $i = 0; while $i < 101 { %h{$i} = $i; $i++ }; say %h	{0 => 0, 1 => 1, 10 => 10, 100 => 100, 11 => 11, 12 => 12, 13 => 13, 14 => 14, 15 => 15, 16 => 16, 17 => 17, 18 => 18, 19 => 19, 2 => 2, 20 => 20, 21 => 21, 22 => 22, 23 => 23, 24 => 24, 25 => 25, 26 => 26, 27 => 27, 28 => 28, 29 => 29, 3 => 3, 30 => 30, 31 => 31, 32 => 32, 33 => 33, 34 => 34, 35 => 35, 36 => 36, 37 => 37, 38 => 38, 39 => 39, 4 => 4, 40 => 40, 41 => 41, 42 => 42, 43 => 43, 44 => 44, 45 => 45, 46 => 46, 47 => 47, 48 => 48, 49 => 49, 5 => 5, 50 => 50, 51 => 51, 52 => 52, 53 => 53, 54 => 54, 55 => 55, 56 => 56, 57 => 57, 58 => 58, 59 => 59, 6 => 6, 60 => 60, 61 => 61, 62 => 62, 63 => 63, 64 => 64, 65 => 65, 66 => 66, 67 => 67, 68 => 68, 69 => 69, 7 => 7, 70 => 70, 71 => 71, 72 => 72, 73 => 73, 74 => 74, 75 => 75, 76 => 76, 77 => 77, 78 => 78, 79 => 79, 8 => 8, 80 => 80, 81 => 81, 82 => 82, 83 => 83, 84 => 84, 85 => 85, 86 => 86, 87 => 87, 88 => 88, 89 => 89, 9 => 9, 90 => 90, 91 => 91, 92 => 92, 93 => 93, 94 => 94, 95 => 95, 96 => 96, 97 => 97, 98 => 98, ...}\n
+ok	my %h; my $i = 0; while $i < 100 { %h{$i} = $i; $i++ }; say %h	{0 => 0, 1 => 1, 10 => 10, 11 => 11, 12 => 12, 13 => 13, 14 => 14, 15 => 15, 16 => 16, 17 => 17, 18 => 18, 19 => 19, 2 => 2, 20 => 20, 21 => 21, 22 => 22, 23 => 23, 24 => 24, 25 => 25, 26 => 26, 27 => 27, 28 => 28, 29 => 29, 3 => 3, 30 => 30, 31 => 31, 32 => 32, 33 => 33, 34 => 34, 35 => 35, 36 => 36, 37 => 37, 38 => 38, 39 => 39, 4 => 4, 40 => 40, 41 => 41, 42 => 42, 43 => 43, 44 => 44, 45 => 45, 46 => 46, 47 => 47, 48 => 48, 49 => 49, 5 => 5, 50 => 50, 51 => 51, 52 => 52, 53 => 53, 54 => 54, 55 => 55, 56 => 56, 57 => 57, 58 => 58, 59 => 59, 6 => 6, 60 => 60, 61 => 61, 62 => 62, 63 => 63, 64 => 64, 65 => 65, 66 => 66, 67 => 67, 68 => 68, 69 => 69, 7 => 7, 70 => 70, 71 => 71, 72 => 72, 73 => 73, 74 => 74, 75 => 75, 76 => 76, 77 => 77, 78 => 78, 79 => 79, 8 => 8, 80 => 80, 81 => 81, 82 => 82, 83 => 83, 84 => 84, 85 => 85, 86 => 86, 87 => 87, 88 => 88, 89 => 89, 9 => 9, 90 => 90, 91 => 91, 92 => 92, 93 => 93, 94 => 94, 95 => 95, 96 => 96, 97 => 97, 98 => 98, 99 => 99}\n
+ok	my %h = a => 1; say %h.WHAT	(Hash)\n
+ok	my %h = a => 1, b => 2; say %h.keys.sort	(a b)\n
+ok	my %h = a => 1, b => 2; say %h.values.sort	(1 2)\n
+ok	my %h = a => 1, b => 2; say %h.pairs.sort	(a => 1 b => 2)\n
+ok	my %h = a => 1, b => 2; say %h.sort	(a => 1 b => 2)\n
+ok	my %h = a => 1, b => 2; say %h.kv.sort	(1 2 a b)\n
+ok	my %h = a => 1, b => 2; say %h.keys.sort.join(',')	a,b\n
+ok	my %h = a => 1, b => 2; say %h.values.sort.join('-')	1-2\n
+ok	my %h = a => 1, b => 2, c => 3; say %h.keys.sort.reverse	(c b a)\n
+ok	my %h = a => 1; say %h.keys	(a)\n
+ok	my %h = a => 1; say %h.values	(1)\n
+ok	my %h = a => 1; say %h.pairs	(a => 1)\n
+ok	my %h = a => 1, b => 2; for %h.keys.sort { say $_ }	a\nb\n
+ok	my %h = a => 1, b => 2; for %h.pairs.sort { say $_.key; say $_.value }	a\n1\nb\n2\n
+ok	my %h = a => 1; for %h.pairs { $_.value = 5 }; say %h<a>	5\n
+ok	my %h = a => 1; for %h.values { $_ = 5 }; say %h<a>	5\n
+ok	my %h = a => 1; $_++ for %h.values; say %h<a>	2\n
+ok	my %h = a => 1, b => 2; say +%h; say ?%h; say %h == 2; say %h.elems	2\nTrue\nTrue\n2\n
+ok	my %e; say +%e; say ?%e; say %e.elems	0\nFalse\n0\n
+ok	my %h = a => 1; say %h<a>; say %h{'a'}; say %h<b>; say %h<b>.defined	1\n1\n(Any)\nFalse\n
+ok	my %h; %h{1} = 'x'; say %h<1>; say %h.keys[0].WHAT	x\n(Str)\n
+ok	my %h; %h<1> = 'x'; say %h{1}	x\n
+ok	my %h = a => 1; my $k = 'a'; say %h{$k}	1\n
+ok	my %h = a => 1; my $k = 'a'; say %h<$k>	(Any)\n
+ok	my %h = a => 1, b => 2; say %h<a b>	(1 2)\n
+ok	my %h = a => 1; say %h<a x>	(1 (Any))\n
+ok	my %h = a => 1, 'b', 2; say %h	{a => 1, b => 2}\n
+ok	my %h = 'a', 1, 'b', 2; say %h	{a => 1, b => 2}\n
+ok	my %h = a => 1, b => 2; my %g = %h; %g<a> = 9; say %h; say %g	{a => 1, b => 2}\n{a => 9, b => 2}\n
+ok	my %h = a => 1; my %g = %h, b => 2; say %g	{a => 1, b => 2}\n
+ok	my %h = a => 1; %h = (%h, b => 2); say %h	{a => 1, b => 2}\n
+ok	my %h = a => 1; %h = b => 2; say %h	{b => 2}\n
+ok	my %h = a => (1, 2); say %h	{a => (1 2)}\n
+ok	my %h = a => [1, 2]; say %h	{a => [1 2]}\n
+ok	my %h = a => {b => 1}; say %h	{a => {b => 1}}\n
+ok	my %h = a => 1, a => 2; say %h	{a => 2}\n
+ok	my %h; %h<a><b> = 1; say %h	{a => {b => 1}}\n
+ok	my %h; %h<a>[2] = 1; say %h	{a => [(Any) (Any) 1]}\n
+ok	my $h; $h<a> = 1; say $h; say $h.WHAT	{a => 1}\n(Hash)\n
+ok	my $x; $x[3] = 1; say $x; say $x.WHAT	[(Any) (Any) (Any) 1]\n(Array)\n
+ok	my %h; %h<a>++; say %h	{a => 1}\n
+ok	my %h; %h<a> ~= 'x'; say %h	{a => x}\n
+ok	my %h; %h<a> += 5; say %h	{a => 5}\n
+ok	my %h; %h{1.5} = 'a'; say %h	{1.5 => a}\n
+ok	my %h; %h{'x y'} = 1; say %h	{x y => 1}\n
+ok	my %h = a => 1; %h<b>; say %h.elems	1\n
+errp	my %h = a => 1, 'b'		X::Hash::Store::OddNumber	Odd number of elements found where hash initializer expected:
+errp	my %h = 'a'		X::Hash::Store::OddNumber	Odd number of elements found where hash initializer expected:
+errp	my $h = { a => 1, 2 }		X::Hash::Store::OddNumber	Odd number of elements found where hash initializer expected:
+ok	say (a => 1)	a => 1\n
+ok	say (a => 1).gist	a => 1\n
+ok	say (a => 1).Str	a\t1\n
+ok	say (a => 1).key; say (a => 1).value	a\n1\n
+ok	say (a => (b => 2))	a => b => 2\n
+ok	say (1 => [1, 2])	1 => [1 2]\n
+ok	say (1 => (1, 2))	1 => (1 2)\n
+ok	say (1 => {a => 1})	1 => {a => 1}\n
+ok	say ((a => 1) => 2)	(a => 1) => 2\n
+ok	say (1 => 2).key.WHAT; say (a => 1).key.WHAT	(Int)\n(Str)\n
+ok	my $x = 5; my $p = (a => $x); $x = 6; say $p.value	6\n
+ok	my $p = a => 1; say $p.WHAT	(Pair)\n
+ok	my $x = 1; my @l = (a => $x, b => 2); say @l	[a => 1 b => 2]\n
+ok	say {}.WHAT	(Hash)\n
+ok	say { 1 }.WHAT	(Block)\n
+ok	say { a => 1 }.WHAT	(Hash)\n
+ok	say { a => 1, b => 2 }.WHAT	(Hash)\n
+ok	say { $_ => 1 }.WHAT	(Block)\n
+ok	say { 'a', 1 }.WHAT	(Block)\n
+ok	say { 1, 2 }.WHAT	(Block)\n
+ok	my %h = a => 1; say { %h }.WHAT	(Hash)\n
+ok	my $h = { a => 1, b => 2 }; say $h<b>	2\n
+ok	my $h = {}; $h<a> = 1; say $h<a>	1\n
+ok	my %h = a => 1; say %h ~~ Hash; say %h ~~ Map; say %h ~~ List	True\nTrue\nFalse\n
+ok	my $h = {}; say $h ~~ Hash	True\n
+ok	say (8).WHAT; say (8,).WHAT; say ().WHAT; say [8].WHAT; say [].WHAT	(Int)\n(List)\n(List)\n(Array)\n(Array)\n
+ok	say (8); say (8,); say (); say [8]; say []	8\n(8)\n()\n[8]\n[]\n
+ok	say < a >.WHAT; say < >.WHAT; say <a b>.WHAT; say <a>.WHAT	(Str)\n(List)\n(List)\n(Str)\n
+ok	say < a >; say < >; say <a b>	a\n()\n(a b)\n
+ok	say +< a b >; say +< a b c >; say +< >	2\n3\n0\n
+ok	say < 1 >.WHAT; say <1.5>.WHAT; say <a 1>[1].WHAT	(IntStr)\n(RatStr)\n(IntStr)\n
+ok	say [1, 2] ~~ List; say (1, 2) ~~ Array; my @a = 1; say @a ~~ List	True\nFalse\nTrue\n
+ok	my @a; @a[10] = 1; say @a.elems; say @a	11\n[(Any) (Any) (Any) (Any) (Any) (Any) (Any) (Any) (Any) (Any) 1]\n
+ok	my @a = 1,2,3; say @a[1.5]; say @a['2']; say @a[1e0]	2\n3\n2\n
+errp	my @a = 1,2,3; say @a['x']		X::Str::Numeric	Cannot convert string to number: base-10 number must begin with valid digits or '.' in '<HERE>x' (indicated by <HERE>)
+ok	my @a = [1, 2]; say @a.elems	2\n
+ok	my @a = [1, 2], 3; say @a.elems	2\n
+ok	my $a = [1, 2]; my @b = $a; say @b.elems	1\n
+ok	say (3, 1, 2).sort	(1 2 3)\n
+ok	say (3, 1, 2).sort.reverse	(3 2 1)\n
+ok	say ('b', 'a', 'c').sort	(a b c)\n
+ok	say (10, 9, 100).sort	(9 10 100)\n
+ok	say (10, '9', 100).sort	(10 100 9)\n
+ok	say ('b', 10, 'a', 9).sort	(9 10 a b)\n
+ok	say (1, 1.0, 1e0).sort	(1 1 1)\n
+ok	say (0.5, 1/3, 2).sort	(0.333333 0.5 2)\n
+ok	say (1, 2, 3).reverse	(3 2 1)\n
+ok	say (1, 2, 3).join(',')	1,2,3\n
+ok	say (1, 2, 3).join	123\n
+ok	say [1, [2, 3]].join(',')	1,2 3\n
+ok	say [1, 2].join(', ')	1, 2\n
+ok	say 5.reverse	(5)\n
+ok	say 'abc'.reverse	(abc)\n
+ok	say 5.join(',')	5\n
+ok	say (b => 2, a => 1).sort	(a => 1 b => 2)\n
+ok	say ((2 => 'b'), (1 => 'a')).sort	(1 => a 2 => b)\n
+ok	say (('b', 1), ('a', 2), ('a', 1)).sort	((a 1) (a 2) (b 1))\n
+ok	my @a = 3, 1, 2; say @a.sort; say @a	(1 2 3)\n[3 1 2]\n
+ok	my @a = 3, 1, 2; say @a.reverse; say @a	(2 1 3)\n[3 1 2]\n
+ok	say ().sort; say ().reverse; say ().join(',')	()\n()\n\n
+ok	say (1,).sort; say (1,).reverse	(1)\n(1)\n

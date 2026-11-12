@@ -1,0 +1,82 @@
+# Binding, identity, the defined-or and conditional operators, precedence of
+# the unary minus. Each line is a program; see
+# scripts/vectors/program-vectors.pl.
+
+# :=
+my $b = 1; my $a := $b; $a = 2; say $b
+my $b = 1; my $a := $b; $b = 3; say $a
+my $b = 1; my $a := $b; my $c = 9; $b := $c; $b = 7; say $a; say $c
+my $b = 1; my $a := $b; $a++; say $b
+my $a := 5; say $a; say $a.WHAT
+my $f = 0; say (($f := $f + 1) == 1); say $f
+my @a = 1,2,3; my @b := @a; @b[0] = 9; say @a
+my @a = 1,2,3; my @b := @a; @a[1] = 8; say @b
+my $x; sub f { $x }; $x := 5; say f()
+my $x = 1; my $y = 2; my $g = { $x := $y }; $g(); $y = 5; say $x
+our $x := 5; say $x
+my $y = 3; our $x := $y; $y = 4; say $x
+my $x = 1; { my $y := $x; $y = 9 }; say $x
+my $x = 1; my $y := $x; my $z := $y; $z = 4; say $x
+my $x = 1; my $y := $x; $y := 2; say $x; say $y
+my $x = 1; my $y = 2; my $z := $x; $z := $y; $z = 7; say $x; say $y
+my $a = 10; my $b := $a; sub f { $b = 20 }; f(); say $a
+my $a = 10; my $b := $a; my $g = { $b }; $a = 3; say $g()
+my $a = 1; my $b = 2; my $c := $a; my $d := $b; $c = 5; $d = 6; say $a + $b
+
+# =:=
+my $a; my $b; say $a =:= $b
+my $a; say $a =:= $a
+my @a; say @a =:= @a
+my @a = 1; say @a[0] =:= @a[0]
+my $a = 1; my $b = 1; say $a =:= $b
+my $a = 1; say $a =:= 1
+say (1,2) =:= (1,2)
+say 1 =:= 1
+say Int =:= Int
+say Int =:= Str
+say 1 =:= 1.0
+my $x = 5; my $y := $x; say $x =:= $y
+my %h; say %h =:= %h
+my %h = a => 1; say %h<a> =:= %h<a>
+my @a = 1,2; my @b = 1,2; say @a =:= @b
+my @a = 1,2; my @b := @a; say @a =:= @b
+my $a = 1; my $b := $a; $b := 2; say $a =:= $b
+
+# //
+say 0 // 5; say '' // 5; say Any // 5; say Nil // 5; say 3 // 5
+my $a; say $a // 'undef'
+my $a = 3; say $a // 5
+my $a = 1; ($a // 5) = 9; say $a
+say 0 || 2 // 3
+say Any // 0 || 7
+say 1 && 2 // 3
+say Any // Any // 4
+say (Any // 5).WHAT
+my $a; $a //= 5; say $a
+my $a = 3; $a //= 5; say $a
+my $a = 0; $a //= 5; say $a
+my $a; $a //= 5; $a //= 6; say $a
+my @a; @a[2] //= 'x'; say @a
+my @a = 1; @a[0] //= 9; say @a
+my %h; %h<a> //= 1; say %h
+my %h = a => 0; %h<a> //= 1; say %h
+my $a; my $b; $a //= $b //= 6; say $a; say $b
+my $a; ($a // 5) = 9	!! X::Assignment::RO	Cannot modify an immutable Int (5)
+
+# ?? !!
+say 1 ?? 2 !! 3
+say 0 ?? 1 !! 0 ?? 2 !! 3
+say 1 ?? 1 ?? 'a' !! 'b' !! 'c'
+say 0 ?? 1 ?? 'a' !! 'b' !! 'c'
+my $a = 1; ($a ?? $a !! 0) = 7; say $a
+my $a = 0; my $b = 0; ($a ?? $a !! $b) = 7; say $b
+say (1 ?? 'y' !! 'n').WHAT
+my $x = 3; say $x > 2 ?? 'big' !! 'small'
+
+# precedence
+say -2**2
+say (-2)**2
+my $x = 2; say -$x ** 2
+say 2 ** 3 ** 2
+say -2 ** 2 + 1
+say 1 + 2 * 3 ** 2

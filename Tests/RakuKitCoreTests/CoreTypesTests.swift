@@ -42,6 +42,10 @@ private let coreTypeCases: [CoreTypeCase] = [
 	CoreTypeCase(name: "Method", id: .method, raw: 23, parents: [.routine], mro: [.method, .routine, .block, .code, .any, .mu]),
 	CoreTypeCase(name: "Regex", id: .regex, raw: 24, parents: [.method], mro: [.regex, .method, .routine, .block, .code, .any, .mu]),
 	CoreTypeCase(name: "Match", id: .match, raw: 25, parents: [.cool], mro: [.match, .cool, .any, .mu]),
+	CoreTypeCase(name: "Map", id: .map, raw: 26, parents: [.cool], mro: [.map, .cool, .any, .mu]),
+	CoreTypeCase(name: "Hash", id: .hash, raw: 27, parents: [.map], mro: [.hash, .map, .cool, .any, .mu]),
+	CoreTypeCase(name: "Pair", id: .pair, raw: 28, parents: [.any], mro: [.pair, .any, .mu]),
+	CoreTypeCase(name: "CallFrame", id: .callFrame, raw: 29, parents: [.any], mro: [.callFrame, .any, .mu]),
 ]
 
 /// The exception classes the core defines after the fixed types, each with
@@ -71,6 +75,7 @@ let coreExceptionClassCases: [ExceptionClassCase] = [
 	ExceptionClassCase(name: "X::OutOfRange", parent: "Exception"),
 	ExceptionClassCase(name: "X::Parameter::InvalidConcreteness", parent: "Exception"),
 	ExceptionClassCase(name: "RakuKit::InternalError", parent: "Exception"),
+	ExceptionClassCase(name: "X::Hash::Store::OddNumber", parent: "Exception"),
 ]
 
 /// The number of types a new runtime starts with: the fixed ones and the

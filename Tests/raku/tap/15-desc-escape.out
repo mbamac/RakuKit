@@ -1,0 +1,6 @@
+1..4
+ok 1 - has  \# hash
+ok 2 - line1
+# line2
+not ok 3 - fail  \# hash
+ok 4 - back\slash

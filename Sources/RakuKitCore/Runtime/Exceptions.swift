@@ -488,7 +488,8 @@ extension Runtime {
 	@inline(never)
 	mutating func findHandler(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>, floor: Int) -> UnsafePointer<UInt64>? {
 		noteFaultLocation(task, pc)
-		guard pendingFault != nil else {
+		// An `exit` on its way out is not an exception: nothing takes it.
+		guard pendingFault != nil, !exiting else {
 			return nil
 		}
 		// Everything thrown so far is an ordinary exception; control

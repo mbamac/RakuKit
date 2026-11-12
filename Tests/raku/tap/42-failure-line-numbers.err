@@ -1,0 +1,9 @@
+# Failed test 'from sub'
+# at 42-failure-line-numbers.t line 4
+# Failed test 'spread'
+# at 42-failure-line-numbers.t line 7
+# Failed test 'is spread'
+# at 42-failure-line-numbers.t line 10
+# expected: '2'
+#      got: '1'
+# You failed 3 tests of 3

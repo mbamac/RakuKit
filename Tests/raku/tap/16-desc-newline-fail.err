@@ -1,0 +1,9 @@
+# Failed test 'first
+# # second  \# third'
+# at 16-desc-newline-fail.t line 3
+# Failed test 'x
+# # y'
+# at 16-desc-newline-fail.t line 4
+# expected: '2'
+#      got: '1'
+# You failed 2 tests of 2

@@ -71,6 +71,11 @@ enum ShownValue: Equatable, Sendable, CustomStringConvertible, ExpressibleByInte
 	case array([ShownValue])
 	/// A `Slip` with its elements.
 	case slip([ShownValue])
+	/// A `Hash` or `Map`: its keys in the order of its entries, and the
+	/// value under each.
+	case hash([String], [ShownValue])
+	/// A `Pair` with its key and its value.
+	indirect case pair(ShownValue, ShownValue)
 
 	init(integerLiteral value: Int64) {
 		self = .int(value)
@@ -123,6 +128,22 @@ enum ShownValue: Equatable, Sendable, CustomStringConvertible, ExpressibleByInte
 			} else {
 				self = .list(elements)
 			}
+		} else if runtime.heap.isHash(content) {
+			var keys: [String] = []
+			var values: [ShownValue] = []
+			var entry = 0
+			while entry < runtime.heap.hashEntryCount(content.ref) {
+				let key = runtime.heap.hashEntryKey(content.ref, entry)
+				if !key.isAbsent {
+					keys.append(runtime.heap.string(of: key))
+					values.append(ShownValue(of: runtime.heap.hashEntrySlot(content.ref, entry), &runtime))
+				}
+				entry += 1
+			}
+			self = .hash(keys, values)
+		} else if runtime.heap.isPair(content) {
+			let key = ShownValue(of: runtime.heap.pairKey(content.ref), &runtime)
+			self = .pair(key, ShownValue(of: runtime.heap.pairValue(content.ref), &runtime))
 		} else {
 			self = .type(runtime.typeName(of: content))
 		}
@@ -141,6 +162,8 @@ enum ShownValue: Equatable, Sendable, CustomStringConvertible, ExpressibleByInte
 		case .list(let elements): return "List \(elements)"
 		case .array(let elements): return "Array \(elements)"
 		case .slip(let elements): return "Slip \(elements)"
+		case .hash(let keys, let values): return "Hash \(Array(zip(keys, values)))"
+		case .pair(let key, let value): return "Pair \(key) => \(value)"
 		}
 	}
 }
@@ -203,8 +226,9 @@ func registerStandIns(_ runtime: inout Runtime, recorder: CallRecorder) {
 }
 
 /// A runtime with small reservations and the stand-in routines registered.
-func makeCompilerRuntime(_ mode: HeapMode, recorder: CallRecorder) throws -> Runtime {
+func makeCompilerRuntime(_ mode: HeapMode, recorder: CallRecorder, safepointInterval: Int = 4096) throws -> Runtime {
 	var task = TaskConfiguration()
+	task.safepointInterval = safepointInterval
 	// The default backtracking stack reserves 256 MiB of address space per
 	// runtime. A text of ten thousand letters matched with backtracking
 	// needs a few entries per letter, so the stack is larger than in tests

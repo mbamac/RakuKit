@@ -376,6 +376,17 @@ struct VariableTests {
 		VariableCase(text: "$a::b", sigil: .scalar, twigil: nil, name: "a::b", end: 5),
 		VariableCase(text: "$a::b::c d", sigil: .scalar, twigil: nil, name: "a::b::c", end: 8),
 		VariableCase(text: "$a:b", sigil: .scalar, twigil: nil, name: "a", end: 2),
+		// A hyphen or an apostrophe continues the name only in front of a letter or an underscore.
+		VariableCase(text: "$x'y'z", sigil: .scalar, twigil: nil, name: "x'y'z", end: 6),
+		VariableCase(text: "$don't", sigil: .scalar, twigil: nil, name: "don't", end: 6),
+		VariableCase(text: "$x-_y", sigil: .scalar, twigil: nil, name: "x-_y", end: 5),
+		VariableCase(text: "$a1-b2", sigil: .scalar, twigil: nil, name: "a1-b2", end: 6),
+		VariableCase(text: "$é-ü", sigil: .scalar, twigil: nil, name: "é-ü", end: 4),
+		VariableCase(text: "$a-1", sigil: .scalar, twigil: nil, name: "a", end: 2),
+		VariableCase(text: "$a-1-1", sigil: .scalar, twigil: nil, name: "a", end: 2),
+		VariableCase(text: "$x'", sigil: .scalar, twigil: nil, name: "x", end: 2),
+		VariableCase(text: "$x-", sigil: .scalar, twigil: nil, name: "x", end: 2),
+		VariableCase(text: "$x'1", sigil: .scalar, twigil: nil, name: "x", end: 2),
 	]
 
 	@Test("a variable has a sigil, an optional twigil and a name", arguments: VariableTests.cases)
@@ -534,11 +545,91 @@ struct WhitespaceTests {
 		#expect(error?.kind == .failGoal(dba: "embedded comment", goal: "')'", lineReal: 2))
 	}
 
-	@Test("a documentation block is not handled yet")
-	func documentationBlock() {
-		var lexer = Lexer(source: Source("=begin pod\ntext\n=end pod\n"))
+	@Test("a block between begin and end is skipped as a whole", arguments: [
+		"=begin comment\nhidden\n=end comment\nx",
+		"=begin comment\n=end comment\nx",
+		"=begin pod\ntext\n=end pod\nx",
+		"=begin pod :config\ntext\n=end pod\nx",
+		"=begin comment\nline # not a comment\n=head1 not a block\n=end comment\nx",
+		"  =begin comment\n  hidden\n  =end comment\nx",
+		"\t=begin comment\n\t=end comment\nx",
+		"# first\n=begin comment\nhidden\n=end comment\n# last\nx",
+		"=begin comment\r\nhidden\r\n=end comment\r\nx",
+	])
+	func blockCommentBetweenBeginAndEndIsSkipped(text: String) throws {
+		var lexer = Lexer(source: Source(text))
+		let moved = try lexer.skipWhitespace()
+		#expect(moved)
+		#expect(lexer.peek() == "x", "after \(text.debugDescription)")
+	}
+
+	@Test("a paragraph of documentation ends at a blank line or at the next block", arguments: [
+		"=for comment\nhidden\nmore\n\nx",
+		"=for comment\nhidden\n\n\n\nx",
+		"=comment hidden\n\nx",
+		"=comment\nhidden\n\nx",
+		"=head1 Title\n\nx",
+		"=comment hidden\n=head1 Title\n\nx",
+		"=for comment\n\nx",
+		"  =comment hidden\n  more\n\nx",
+	])
+	func commentParagraphEndsAtBlankLine(text: String) throws {
+		var lexer = Lexer(source: Source(text))
+		try lexer.skipWhitespace()
+		#expect(lexer.peek() == "x", "after \(text.debugDescription)")
+	}
+
+	@Test("a paragraph of documentation takes the lines up to the blank one")
+	func paragraphIncludesFollowingLines() throws {
+		var lexer = Lexer(source: Source("=comment a\nb\nc\n\nx"))
+		try lexer.skipWhitespace()
+		#expect(lexer.position == 16)
+	}
+
+	@Test("the finish marker ends the source")
+	func finishMarker() throws {
+		var lexer = Lexer(source: Source("=finish\nanything ( at all\n=end comment\n"))
+		try lexer.skipWhitespace()
+		#expect(lexer.isAtEnd)
+	}
+
+	@Test("an end marker needs the same indentation and the same name as its begin marker", arguments: [
+		"=begin comment\n  =end comment\n",
+		"  =begin comment\n=end comment\n",
+		"=begin comment\n=end other\n",
+		"=begin comment\nhidden\n",
+		"=begin comment some text\nhidden\n=end comment\n",
+		"=begin\nhidden\n=end\n",
+	])
+	func unbalancedBlock(text: String) {
+		var lexer = Lexer(source: Source(text))
 		let error = syntaxError { _ = try lexer.skipWhitespace() }
-		#expect(error?.typeName == "X::NYI")
+		#expect(error?.typeName == "X::Syntax::InfixInTermPosition", "after \(text.debugDescription)")
+		#expect(error?.fields == [SyntaxError.Field("infix", .string("="))])
+	}
+
+	@Test("an end marker without a begin marker is an error", arguments: ["=end comment\nx", "  =end comment\nx", "=end\nx"])
+	func strayEndMarker(text: String) {
+		var lexer = Lexer(source: Source(text))
+		let error = syntaxError { _ = try lexer.skipWhitespace() }
+		#expect(error?.typeName == "X::Syntax::InfixInTermPosition", "after \(text.debugDescription)")
+	}
+
+	@Test("a begin marker inside a block does not nest, so the second end marker has nothing to close")
+	func nestedBlocks() {
+		var lexer = Lexer(source: Source("=begin comment\n=begin comment\n=end comment\n=end comment\nx"))
+		let error = syntaxError { _ = try lexer.skipWhitespace() }
+		#expect(error?.typeName == "X::Syntax::InfixInTermPosition")
+	}
+
+	@Test("an equals sign that does not start a line, or that is not followed by a word, is no documentation", arguments: [
+		"x =begin comment", "= x", "=1", "=\nx",
+	])
+	func notDocumentation(text: String) throws {
+		var lexer = Lexer(source: Source(text))
+		let moved = try lexer.skipWhitespace()
+		#expect(moved == false, "after \(text.debugDescription)")
+		#expect(lexer.position == 0)
 	}
 
 	@Test("an equals sign inside a line is no documentation block")
@@ -667,13 +758,143 @@ struct BackslashSequenceTests {
 	@Test("a code point beyond Unicode is an error")
 	func codePointOutOfRange() {
 		let error = syntaxError { _ = try scanEscape(#"\x110000"#) }
-		#expect(error?.typeName == "X::Comp::AdHoc")
+		#expect(error?.typeName == "X::AdHoc")
+		#expect(error?.message == "chr codepoint 1114112 (0x110000) is out of bounds")
 	}
 
-	@Test("a sequence of a form that is not handled yet is reported as such")
-	func unsupportedSequence() {
-		let error = syntaxError { _ = try scanEscape(#"\c[LATIN SMALL LETTER A]"#) }
-		#expect(error?.typeName == "X::NYI")
+	@Test("a character written by name stands for that character")
+	func unicodeNameEscape() throws {
+		let (result, position) = try scanEscape(#"\c[LATIN SMALL LETTER A]"#)
+		#expect(result == "a")
+		#expect(position == #"\c[LATIN SMALL LETTER A]"#.unicodeScalars.count)
+	}
+}
+
+// MARK: - Characters by number and name
+
+struct CharacterSpecificationCase: Sendable, CustomTestStringConvertible {
+	let text: String
+	let result: String
+	var testDescription: String {
+		return text
+	}
+}
+
+@Suite("Lexer: characters written with a backslash and c")
+struct CharacterSpecificationTests {
+	static let cases: [CharacterSpecificationCase] = [
+		// A decimal number.
+		CharacterSpecificationCase(text: #"\c111"#, result: "o"),
+		CharacterSpecificationCase(text: #"\c65"#, result: "A"),
+		CharacterSpecificationCase(text: #"\c0"#, result: "\u{00}"),
+		CharacterSpecificationCase(text: #"\c128512"#, result: "\u{1F600}"),
+		// A control character written as the character 64 places above it.
+		CharacterSpecificationCase(text: #"\c@"#, result: "\u{00}"),
+		CharacterSpecificationCase(text: #"\cA"#, result: "\u{01}"),
+		CharacterSpecificationCase(text: #"\cJ"#, result: "\n"),
+		CharacterSpecificationCase(text: #"\cM"#, result: "\r"),
+		CharacterSpecificationCase(text: #"\c?"#, result: "\u{7F}"),
+		CharacterSpecificationCase(text: #"\cZ"#, result: "\u{1A}"),
+		// A bracketed list of numbers.
+		CharacterSpecificationCase(text: #"\c[111,107]"#, result: "ok"),
+		CharacterSpecificationCase(text: #"\c[111, 107]"#, result: "ok"),
+		CharacterSpecificationCase(text: #"\c[ 111 , 107 ]"#, result: "ok"),
+		CharacterSpecificationCase(text: #"\c[0x41,0o102,0b1000011,0d68]"#, result: "ABCD"),
+		CharacterSpecificationCase(text: #"\c[0o101]"#, result: "A"),
+		CharacterSpecificationCase(text: #"\c[0x1F600]"#, result: "\u{1F600}"),
+		// A bracketed list of names.
+		CharacterSpecificationCase(text: #"\c[LATIN SMALL LETTER A]"#, result: "a"),
+		CharacterSpecificationCase(
+			text: #"\c[LATIN SMALL LETTER O, LATIN SMALL LETTER K]"#, result: "ok"),
+		CharacterSpecificationCase(text: #"\c[latin small letter a]"#, result: "a"),
+		CharacterSpecificationCase(text: #"\c[  latin small letter a ,SPACE]"#, result: "a "),
+		CharacterSpecificationCase(text: #"\c[DIGIT ONE]"#, result: "1"),
+		CharacterSpecificationCase(text: #"\c[GREEK SMALL LETTER ALPHA]"#, result: "\u{3B1}"),
+		CharacterSpecificationCase(text: #"\c[WHITE SMILING FACE]"#, result: "\u{263A}"),
+		CharacterSpecificationCase(text: #"\c[GRINNING FACE]"#, result: "\u{1F600}"),
+		// The usual short names of control characters.
+		CharacterSpecificationCase(text: #"\c[LF]"#, result: "\n"),
+		CharacterSpecificationCase(text: #"\c[NULL]"#, result: "\u{00}"),
+		CharacterSpecificationCase(text: #"\c[SPACE]"#, result: " "),
+		// Numbers and names in one list.
+		CharacterSpecificationCase(text: #"\c[DIGIT ONE, 0x41]"#, result: "1A"),
+		CharacterSpecificationCase(text: #"\c[65, DIGIT ONE]"#, result: "A1"),
+		CharacterSpecificationCase(text: #"\c[LF, 0x41, 66]"#, result: "\nAB"),
+	]
+
+	@Test("a sequence stands for its characters and takes the whole text", arguments: CharacterSpecificationTests.cases)
+	func sequences(_ testCase: CharacterSpecificationCase) throws {
+		let (result, position) = try scanEscape(testCase.text)
+		#expect(result == testCase.result)
+		#expect(position == testCase.text.unicodeScalars.count)
+	}
+
+	@Test("the letter after c that is no digit and no bracket ends the sequence after one character")
+	func controlLetterTakesOneCharacter() throws {
+		let (result, position) = try scanEscape(#"\cAB"#)
+		#expect(result == "\u{01}")
+		#expect(position == 3)
+	}
+
+	@Test("digits take every decimal digit that follows")
+	func digitsTakeAll() throws {
+		let (result, position) = try scanEscape(#"\c111z"#)
+		#expect(result == "o")
+		#expect(position == 5)
+	}
+
+	@Test("the letter e is the escape character")
+	func escapeLetter() throws {
+		let (result, position) = try scanEscape(#"\e"#)
+		#expect(result.unicodeScalars.map { $0.value } == [27])
+		#expect(position == 2)
+	}
+
+	@Test("a number or name that nothing stands behind is an error with the words of the language", arguments: [
+		(#"\c[]"#, "Unrecognized \\c character"),
+		(#"\c[65,]"#, "Unrecognized \\c character"),
+		(#"\c[,65]"#, "Unrecognized \\c character"),
+		(#"\c[65"#, "Unrecognized \\c character"),
+		(#"\cx"#, "Unrecognized \\c character"),
+		(#"\c "#, "Unrecognized \\c character"),
+		(#"\c[NO SUCH]"#, "Unrecognized character name [NO SUCH]"),
+		(#"\c[65, NO SUCH NAME ]"#, "Unrecognized character name [NO SUCH NAME]"),
+		(#"\c[LATIN SMALL LETTER NOT A LETTER]"#, "Unrecognized character name [LATIN SMALL LETTER NOT A LETTER]"),
+		(#"\c[1114112]"#, "chr codepoint 1114112 (0x110000) is out of bounds"),
+		(#"\c[0x110000]"#, "chr codepoint 1114112 (0x110000) is out of bounds"),
+		(#"\c1114112"#, "chr codepoint 1114112 (0x110000) is out of bounds"),
+	])
+	func malformed(text: String, payload: String) {
+		let error = syntaxError { _ = try scanEscape(text) }
+		if payload.hasPrefix("chr codepoint") {
+			// A number beyond Unicode is reported as the language does: the
+			// class X::AdHoc with the message of chr.
+			#expect(error?.typeName == "X::AdHoc", "scanning \(text.debugDescription)")
+			#expect(error?.message == payload, "scanning \(text.debugDescription)")
+			return
+		}
+		#expect(error?.kind == .adHoc(payload: payload), "scanning \(text.debugDescription)")
+		#expect(error?.typeName == "X::Comp::AdHoc", "scanning \(text.debugDescription)")
+	}
+
+	@Test("names are looked up by the function the caller gives, which sees them as written")
+	func customNames() throws {
+		var lexer = Lexer(source: Source(#"\c[MY NAME, 66, other]"#))
+		var asked: [String] = []
+		let known: [String: Unicode.Scalar] = ["MY NAME": "Z", "other": "Y"]
+		let result = try lexer.scanBackslashSequence(characterNamed: { name in
+			asked.append(name)
+			return known[name]
+		})
+		#expect(result == "ZBY")
+		#expect(asked == ["MY NAME", "other"])
+	}
+
+	@Test("a name the caller's function does not know is an error even when the standard table knows it")
+	func customNamesReplaceTheTable() {
+		var lexer = Lexer(source: Source(#"\c[LATIN SMALL LETTER A]"#))
+		let error = syntaxError { _ = try lexer.scanBackslashSequence(characterNamed: { _ in nil }) }
+		#expect(error?.kind == .adHoc(payload: "Unrecognized character name [LATIN SMALL LETTER A]"))
 	}
 }
 

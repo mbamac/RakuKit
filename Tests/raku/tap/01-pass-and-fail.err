@@ -1,0 +1,11 @@
+# Failed test 'ok fail desc'
+# at 01-pass-and-fail.t line 5
+# Failed test at 01-pass-and-fail.t line 6
+# Failed test 'is fail desc'
+# at 01-pass-and-fail.t line 9
+# expected: '2'
+#      got: '1'
+# Failed test at 01-pass-and-fail.t line 10
+# expected: 'b'
+#      got: 'a'
+# You failed 4 tests of 8

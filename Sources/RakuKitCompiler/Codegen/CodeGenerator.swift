@@ -82,11 +82,28 @@ struct CodeGenerator {
 	var endPhasers: [(position: Int, closure: Value)] = []
 	// The positions of the `END` keywords already compiled.
 	var compiledEndPhasers: Set<Int> = []
+	// The names of the variables the unit binds with `:=` anywhere. Only a
+	// variable with one of these names can be kept in a cell; a unit that
+	// binds nothing never looks further.
+	var boundNames: Set<String> = []
+	// The variables kept in a cell, by the scope that declares them, for
+	// every scope entered and not yet left in any function being generated.
+	// See `isBoxed`.
+	var boxedVariables: [ScopeID: Set<String>] = [:]
+	// Number of scopes made up so far to give `$_` another meaning for a
+	// stretch of code. Their identifiers are negative, which no scope of
+	// the environment has.
+	var topicScopeCount = 0
+	// The name of the module whose unit is being generated; nil for the
+	// unit of a program. The unit of a module hands the routines it
+	// exports to the runtime at its entry.
+	var exportingModule: String?
 
 	init(source: Source, environment: CompilerEnvironment) {
 		self.source = source
 		self.environment = environment
 		builder = CodeBuilder(name: source.name, parameterCount: 0)
+		builder.sourceName = source.name
 	}
 
 	// MARK: Errors
@@ -194,6 +211,80 @@ struct CodeGenerator {
 		return .capture(index)
 	}
 
+	static func declaringScope(_ name: String, _ chain: [ScopeID], _ registers: [ScopeID: [String: Register]]) -> ScopeID? {
+		var index = chain.count - 1
+		while index >= 0 {
+			if registers[chain[index]]?[name] != nil {
+				return chain[index]
+			}
+			index -= 1
+		}
+		return nil
+	}
+
+	// Tells whether a variable is kept in a cell.
+	//
+	// A variable the program binds with `:=` can come to stand for another
+	// container at any time, and every closure that captured it before has
+	// to see that. Captures are copies, so such a variable is not the
+	// container itself but a cell that holds it: the register and the
+	// captures hold the cell, binding replaces what the cell holds, and
+	// every use reads the cell first. The cell has the shape of a `Scalar`,
+	// so reading it is the instruction that reads a container; it never
+	// leaves the code that loads the variable.
+	//
+	// Variables nobody binds, which is nearly all of them, are not touched
+	// by any of this.
+	func isBoxed(_ name: String) -> Bool {
+		guard boundNames.contains(name) else {
+			return false
+		}
+		if let scope = CodeGenerator.declaringScope(name, scopeChain, variableRegisters) {
+			return boxedVariables[scope]?.contains(name) ?? false
+		}
+		var level = enclosing.count - 1
+		while level >= 0 {
+			if let scope = CodeGenerator.declaringScope(name, enclosing[level].scopeChain, enclosing[level].variableRegisters) {
+				return boxedVariables[scope]?.contains(name) ?? false
+			}
+			level -= 1
+		}
+		return false
+	}
+
+	// Puts what a located variable stands for into a register: its
+	// container, its array, or, for a variable bound to a value, the value.
+	mutating func emitLoadVariable(_ name: String, _ location: Location, into target: Register) {
+		emitLoad(location, into: target)
+		if isBoxed(name) {
+			builder.emit(.decont, target, target)
+		}
+	}
+
+	// The innermost scope of the program around the code being generated;
+	// the scopes made up for a topic are passed over.
+	var innermostProgramScope: ScopeID? {
+		scopeChain.last(where: { $0.rawValue >= 0 })
+	}
+
+	// MARK: The topic
+
+	// Gives `$_` another meaning for the code generated until `popTopic`:
+	// the value in a register. A loop does this for its turns and a
+	// smartmatch for its right side. The variable `$_` of the routine is
+	// not touched, so nothing has to be restored, whichever way the code
+	// is left; a block made in between captures the new meaning.
+	mutating func pushTopic(_ register: Register) {
+		topicScopeCount += 1
+		let scope = ScopeID(-topicScopeCount)
+		scopeChain.append(scope)
+		variableRegisters[scope] = ["$_": register]
+	}
+
+	mutating func popTopic() {
+		leaveScope()
+	}
+
 	// The register of a variable the function being generated declares
 	// itself.
 	func register(of variable: Variable) throws -> Register {
@@ -277,6 +368,7 @@ struct CodeGenerator {
 		// The function prologue may have placed names already: parameters,
 		// the topic of a block.
 		var registers = variableRegisters[scope] ?? [:]
+		var boxed: Set<String> = []
 		for variable in environment.declarations(in: scope) where registers[variable.name] == nil {
 			switch variable.role {
 			case .parameter:
@@ -290,10 +382,39 @@ struct CodeGenerator {
 				registers[variable.name] = register
 				// What cannot be made is reported where the variable is
 				// declared, not where its scope starts.
-				try emitVariableStorage(variable, into: register, at: variable.range.lowerBound, &runtime)
+				let declared = variable.range.lowerBound
+				// `$_`, `$/` and `$!` are never kept in a cell: the machine
+				// and the topic of a loop reach them in their registers.
+				let isRoutineVariable = variable.name == "$_" || variable.name == "$/" || variable.name == "$!"
+				guard boundNames.contains(variable.name), !isRoutineVariable else {
+					try emitVariableStorage(variable, into: register, at: declared, &runtime)
+					continue
+				}
+				// A variable that is bound somewhere: the register gets a
+				// cell, and the cell the storage the variable starts with.
+				boxed.insert(variable.name)
+				let cell = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: variable.name)
+				builder.emit(.newScalar, register, cell)
+				let mark = nextRegister
+				let window = try allocate(2, at: declared)
+				builder.emit(.move, window, register)
+				try emitVariableStorage(variable, into: window.advanced(by: 1), at: declared, &runtime)
+				builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+				release(to: mark)
 			}
 		}
 		variableRegisters[scope] = registers
+		if !boxed.isEmpty {
+			boxedVariables[scope] = boxed
+		}
+		// The routines a `use` brought into the scope exist already: the
+		// runtime keeps them, and the scope gets them as constants.
+		for imported in environment.importedRoutines(in: scope) {
+			if let register = registers["&" + imported.name] {
+				let pooled = builder.constant(rooted: imported.routine)
+				builder.emit(.loadConst, register, pooled)
+			}
+		}
 		try emitRoutines(of: scope, statements, at: position, &runtime)
 		try emitEndPhasers(statements, at: position, &runtime)
 	}
@@ -302,7 +423,8 @@ struct CodeGenerator {
 	// sigil.
 	mutating func emitVariableStorage(_ variable: DeclaredVariable, into register: Register, at position: Int, _ runtime: inout Runtime) throws {
 		let isArray = variable.name.hasPrefix("@")
-		guard isArray || variable.name.hasPrefix("$") else {
+		let isHash = variable.name.hasPrefix("%")
+		guard isArray || isHash || variable.name.hasPrefix("$") else {
 			throw notYetImplemented("Variables with the sigil of '\(variable.name)'", at: position)
 		}
 		switch variable.scope {
@@ -310,6 +432,12 @@ struct CodeGenerator {
 			if isArray {
 				let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: variable.name)
 				builder.emit(.newArray, register, descriptor)
+			} else if isHash {
+				// The descriptor of the values travels as the one argument
+				// of the call that makes the hash.
+				let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: variable.name)
+				builder.emit(.loadConst, register, descriptor)
+				builder.emitCallNative(runtime.intrinsics.newHash, register, argumentCount: 1)
 			} else {
 				// `$/` and `$!` hold `Nil` until something is stored, and
 				// again after it is taken back.
@@ -322,8 +450,8 @@ struct CodeGenerator {
 				builder.emit(.newScalar, register, descriptor)
 			}
 		case .our:
-			guard !isArray else {
-				throw notYetImplemented("Package variables with the sigil @", at: position)
+			guard !isArray && !isHash else {
+				throw notYetImplemented("Package variables with the sigil \(isArray ? "@" : "%")", at: position)
 			}
 			// The container belongs to the package and outlives the
 			// unit; the scope only gets a name for it.
@@ -336,6 +464,7 @@ struct CodeGenerator {
 	mutating func leaveScope() {
 		if let scope = scopeChain.popLast() {
 			variableRegisters[scope] = nil
+			boxedVariables[scope] = nil
 		}
 	}
 
@@ -352,9 +481,13 @@ struct CodeGenerator {
 		let roots = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(roots) }
 		functionKind = .unit
+		boundNames = TreeSurvey.boundVariables(in: program.statements)
 		let start = program.range.lowerBound
 		let result = try allocate(at: start)
 		try emitFunctionEntry(program.statements, scope: environment.unitScope, at: start, &runtime)
+		if let module = exportingModule {
+			try emitExports(of: module, program.statements, at: start, &runtime)
+		}
 		builder.emit(.loadNil, result)
 		try emitStatements(program.statements, into: result, &runtime)
 		leaveScope()
@@ -371,6 +504,30 @@ struct CodeGenerator {
 			runtime.addEndPhaser(phaser.closure)
 		}
 		return code
+	}
+
+	// Hands the routines a module exports to the runtime: the named
+	// routines of the outermost scope of its unit that are declared with
+	// `our`. They exist from the entry of the scope on, so this runs before
+	// the first statement of the module.
+	mutating func emitExports(of module: String, _ statements: [Statement], at position: Int, _ runtime: inout Runtime) throws {
+		var exported: Set<String> = []
+		for declaration in TreeSurvey.routines(in: statements) where declaration.scope == .our {
+			// The candidates of a `multi` share one name and one routine.
+			guard let name = declaration.name?.text, !exported.contains(name), let routine = locate("&" + name) else {
+				continue
+			}
+			exported.insert(name)
+			let mark = nextRegister
+			let window = try allocate(3, at: position)
+			let moduleName = builder.constant(string: module)
+			builder.emit(.loadConst, window, moduleName)
+			let routineName = builder.constant(string: name)
+			builder.emit(.loadConst, window.advanced(by: 1), routineName)
+			emitLoad(routine, into: window.advanced(by: 2))
+			builder.emitCallNative(runtime.intrinsics.exportRoutine, window, argumentCount: 3)
+			release(to: mark)
+		}
 	}
 
 	// MARK: Statements
@@ -400,13 +557,28 @@ struct CodeGenerator {
 			try emitBlock(block, into: target, &runtime)
 		case .conditional(let conditional):
 			try emitConditional(conditional, into: target, &runtime)
+		case .whileLoop(let loop):
+			try emitWhileLoop(loop, at: statement.range.lowerBound, into: target, &runtime)
+		case .forLoop(let loop):
+			try emitForLoop(loop, at: statement.range.lowerBound, into: target, &runtime)
+		case .modified(let modified):
+			try emitModified(modified, at: statement.range.lowerBound, into: target, &runtime)
+		case .use:
+			// The environment acted on the statement while the program was
+			// read; where it stands it has no effect and no value.
+			builder.emit(.loadNil, target)
 		}
 	}
 
 	// A block used as a statement runs once, where it stands, in the frame
-	// of the code around it.
-	mutating func emitBlock(_ block: Block, into target: Register, _ runtime: inout Runtime) throws {
+	// of the code around it. `placed` are the names the block starts out
+	// with in registers the caller has filled: the parameter after an
+	// arrow.
+	mutating func emitBlock(_ block: Block, placing placed: [String: Register] = [:], into target: Register, _ runtime: inout Runtime) throws {
 		let mark = nextRegister
+		if !placed.isEmpty {
+			variableRegisters[block.scope] = placed
+		}
 		try enterScope(block.scope, block.statements, at: block.range.lowerBound, &runtime)
 		if block.statements.isEmpty {
 			builder.emit(.loadNil, target)
@@ -417,6 +589,12 @@ struct CodeGenerator {
 	}
 
 	mutating func emitConditional(_ conditional: Conditional, into target: Register, _ runtime: inout Runtime) throws {
+		if conditional.elseSignature != nil || conditional.branches.contains(where: { $0.signature != nil }) {
+			// A block with an arrow takes the value of the condition, so
+			// the conditions cannot become fused jumps.
+			try emitConditionalPassingValue(conditional, into: target, &runtime)
+			return
+		}
 		let end = builder.newLabel()
 		for branch in conditional.branches {
 			let next = builder.newLabel()

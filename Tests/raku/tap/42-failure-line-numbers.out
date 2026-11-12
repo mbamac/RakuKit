@@ -1,0 +1,4 @@
+1..3
+not ok 1 - from sub
+not ok 2 - spread
+not ok 3 - is spread

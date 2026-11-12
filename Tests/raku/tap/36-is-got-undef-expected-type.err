@@ -1,0 +1,9 @@
+# Failed test 'defined vs type'
+# at 36-is-got-undef-expected-type.t line 3
+# expected: (Int)
+#      got: 'a'
+# Failed test 'type vs type'
+# at 36-is-got-undef-expected-type.t line 4
+# expected: (Int)
+#      got: (Any)
+# You failed 2 tests of 2

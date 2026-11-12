@@ -1,0 +1,7 @@
+1..2
+not ok 1 - todo is # TODO r
+# Failed test 'todo is'
+# at 44-ok-multi-todo-diag-stdout.t line 4
+# expected: 'b'
+#      got: 'a'
+not ok 2 - plain is

@@ -1,0 +1,109 @@
+# Quoting constructs, escapes, interpolation, names of characters and
+# identifiers with hyphens and apostrophes. Each line is a program; see
+# scripts/vectors/program-vectors.pl. A program is one line, so comments
+# written as Pod are covered by tests that give the source with line ends.
+
+# q, qq, Q
+say q{a {b} c}
+say q[a [b] c]
+say q<a <b> c>
+say q{{ab}}
+say q[[$foo $bar]]
+say Q{a\nb\\c $x}
+say Q{a $x}
+say q{a\}b}
+say q{a\{b}
+say q{a\'b}
+say 'a\nb'
+say 'a\\b'
+say 'a\'b'
+say 'a\tb'
+say 'a\"b'
+say q{a\nb}
+say qq{a\nb}
+say qq{a {1+1} b}
+say qq<a {1+1} b>
+say q (a b)
+say q <a b>
+say qq[x]
+say Q[x [y] z]
+say q{}
+say qq{}
+say "a\tb"
+say "\e" eq "\x[1B]"
+say "\0" eq "\x[0]"
+say "\$x"
+say "\@a"
+say "\{"
+say "a\\b"
+say "\""
+say "a\'b"
+say "a\ b"
+say 'a' ~ q{b} ~ "c"
+
+# interpolation
+say "{1 + 1}"
+my $b = 'B'; say "{$b}x"
+my $b = 'B'; say "x{$b}"
+my $b = 'B'; say "<{$b}>"
+say "{ 1 + 1 }{ 2 + 2 }"
+say "a{1}b{2}c"
+my $x = 'X'; say "$x."
+my $x = 'X'; say "$x.foo"
+my $x = 'X'; say "$x-"
+my $x = 'X'; say "<$x>"
+my $x = 'X'; say "$x$x"
+my $x = 'X'; say "${x}"	!! X::Obsolete	Unsupported use of ${x}. In Raku please use: {$x}.
+my @a = 1, 2; say "@a"
+my @a = 1, 2; say "@a[]"
+my @a = 1, 2; say "@a[0]"
+my @a = 1, 2; say "@a.elems()"
+my %h = a => 1; say "%h"
+my %h = a => 1; say "%h<a>"
+my %h = a => 1; say "%h{'a'}"
+say "a@b.c"
+say "x@a.y"
+my $x = 'X'; say "$x[0]"
+my $x = [1, 2]; say "$x"
+my $x = 'X'; say "{$x}[0]"
+my $foo-bar = 'FB'; say "$foo-bar"
+my $x = 'X'; say "$x's"	!! X::Undeclared	Variable '$x's' is not declared
+
+# \c, \x, \o
+say "\c111"
+say "\c[111,107]"
+say "\c[LATIN SMALL LETTER O]"
+say "\c[LATIN SMALL LETTER O, LATIN SMALL LETTER K]"
+say "\c[latin small letter o]"
+say "\c[ LATIN SMALL LETTER O ]"
+say "\c[DIGIT ONE, 0x41]"
+say "\c[65, DIGIT ONE]"
+say "\c[LF]" eq "\x[A]"
+say "\c[NULL]" eq "\x[0]"
+say "\c[SPACE]" eq " "
+say "\c65"
+say "\c@" eq "\x[0]"
+say "\cA" eq "\x[1]"
+say "\cJ" eq "\x[A]"
+say "\x41"
+say "\x[42,43]"
+say "\x[1F600]"
+say "\o101"
+say "\c[NO SUCH NAME]"	!! X::Comp::AdHoc	Unrecognized character name [NO SUCH NAME]
+say "\c[]"	!! X::Comp::AdHoc	Unrecognized \c character
+say "\c[1114112]"	!! X::AdHoc	chr codepoint 1114112 (0x110000) is out of bounds
+
+# identifiers
+my $foo-bar = 1; say $foo-bar
+my $don't = 2; say $don't
+my $a1-b2 = 3; say $a1-b2
+my $x'y'z = 4; say $x'y'z
+my $x-_y = 5; say $x-_y
+my $é-ü = 6; say $é-ü
+my $a = 5; say $a-1
+my $a = 5; say $a-1-1
+my $a = 5; say $a - 1
+sub foo-bar { 7 }; say foo-bar()
+sub don't { 8 }; say don't()
+my $x-y = 4; my $x = 9; say $x-y
+say $a-b	!! X::Undeclared	Variable '$a-b' is not declared

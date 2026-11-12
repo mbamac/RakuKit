@@ -1,0 +1,5 @@
+1..4
+ok 1 - int vs str
+not ok 2 - str 1.0 vs int
+ok 3 - rat vs int
+not ok 4 - rat vs rat

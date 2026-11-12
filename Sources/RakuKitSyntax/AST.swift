@@ -36,13 +36,21 @@ public struct Statement: Equatable, Sendable {
 }
 
 /// The forms of a statement.
-public enum StatementKind: Equatable, Sendable {
+public indirect enum StatementKind: Equatable, Sendable {
 	/// An expression evaluated for its value or effect.
 	case expression(Expr)
 	/// A bare block, run once where it stands.
 	case block(Block)
 	/// An `if` or `unless` statement with its branches.
 	case conditional(Conditional)
+	/// A `while`, `until` or `repeat` loop.
+	case whileLoop(WhileLoop)
+	/// A `for` loop.
+	case forLoop(ForLoop)
+	/// An expression or a bare block governed by statement modifiers.
+	case modified(ModifiedStatement)
+	/// A `use` statement.
+	case use(UseStatement)
 }
 
 /// A block: statements in a lexical scope of their own.
@@ -68,11 +76,16 @@ public struct Conditional: Equatable, Sendable {
 	public var branches: [ConditionalBranch]
 	/// The block of the `else` branch, if there is one.
 	public var elseBlock: Block?
+	/// The parameters written after `else ->`, or nil without an arrow. They
+	/// are declared in the scope of ``elseBlock`` and receive the value of
+	/// the condition tested last.
+	public var elseSignature: Signature?
 
 	/// Creates a conditional node.
-	public init(branches: [ConditionalBranch], elseBlock: Block?) {
+	public init(branches: [ConditionalBranch], elseBlock: Block?, elseSignature: Signature? = nil) {
 		self.branches = branches
 		self.elseBlock = elseBlock
+		self.elseSignature = elseSignature
 	}
 }
 
@@ -92,17 +105,168 @@ public struct ConditionalBranch: Equatable, Sendable {
 	public var keyword: ConditionalKeyword
 	/// The condition.
 	public var condition: Expr
+	/// The parameters written after `->` in front of the block, or nil
+	/// without an arrow. They are declared in the scope of ``body`` and
+	/// receive the value of the condition.
+	public var signature: Signature?
 	/// The block run when the branch is chosen.
 	public var body: Block
 	/// The source covered by the branch, keyword included.
 	public var range: SourceRange
 
 	/// Creates a branch node.
-	public init(keyword: ConditionalKeyword, condition: Expr, body: Block, range: SourceRange) {
+	public init(
+		keyword: ConditionalKeyword,
+		condition: Expr,
+		signature: Signature? = nil,
+		body: Block,
+		range: SourceRange
+	) {
 		self.keyword = keyword
 		self.condition = condition
+		self.signature = signature
 		self.body = body
 		self.range = range
+	}
+}
+
+/// The keyword of a loop that runs while a condition allows it.
+public enum LoopKeyword: String, Equatable, Sendable {
+	/// The loop goes on as long as the condition is true.
+	case `while`
+	/// The loop goes on as long as the condition is false.
+	case until
+}
+
+/// A `while` or `until` loop, also in its `repeat` forms.
+public struct WhileLoop: Equatable, Sendable {
+	/// The keyword in front of the condition.
+	public var keyword: LoopKeyword
+	/// The condition.
+	public var condition: Expr
+	/// True for a loop written with `repeat`: the body runs once before the
+	/// condition is tested for the first time. Where the condition stands,
+	/// in front of the body or after it, makes no difference.
+	public var testsAfterBody: Bool
+	/// The parameters written after `->` in front of the body, or nil
+	/// without an arrow. They are declared in the scope of ``body`` and
+	/// receive the value the condition had when it was last tested, which in
+	/// the first turn of a `repeat` loop is no value at all.
+	public var signature: Signature?
+	/// The body.
+	public var body: Block
+
+	/// Creates a loop node.
+	public init(keyword: LoopKeyword, condition: Expr, testsAfterBody: Bool, signature: Signature?, body: Block) {
+		self.keyword = keyword
+		self.condition = condition
+		self.testsAfterBody = testsAfterBody
+		self.signature = signature
+		self.body = body
+	}
+}
+
+/// A `for` loop.
+public struct ForLoop: Equatable, Sendable {
+	/// The expression whose values the loop goes through.
+	public var source: Expr
+	/// The parameters written after `->` in front of the body; each turn
+	/// takes as many values as there are parameters. Nil without an arrow:
+	/// the body then gets each value as its topic.
+	public var signature: Signature?
+	/// The body. Its scope holds the parameters.
+	public var body: Block
+
+	/// Creates a loop node.
+	public init(source: Expr, signature: Signature?, body: Block) {
+		self.source = source
+		self.signature = signature
+		self.body = body
+	}
+}
+
+/// The keywords that can follow a statement as its modifier.
+public enum StatementModifierKeyword: String, Equatable, Sendable {
+	/// The statement runs when the expression is true.
+	case `if`
+	/// The statement runs when the expression is false.
+	case unless
+	/// The statement runs again and again while the expression is true.
+	case `while`
+	/// The statement runs again and again while the expression is false.
+	case until
+	/// The statement runs once for every value of the expression, with the value as the topic.
+	case `for`
+
+	/// True for the modifiers that run the statement repeatedly.
+	public var isLoop: Bool {
+		switch self {
+		case .if, .unless: return false
+		case .while, .until, .for: return true
+		}
+	}
+}
+
+/// One modifier after a statement.
+public struct StatementModifier: Equatable, Sendable {
+	/// The keyword.
+	public var keyword: StatementModifierKeyword
+	/// The expression after the keyword.
+	public var expression: Expr
+	/// The source covered by the keyword.
+	public var keywordRange: SourceRange
+
+	/// Creates a modifier node.
+	public init(keyword: StatementModifierKeyword, expression: Expr, keywordRange: SourceRange) {
+		self.keyword = keyword
+		self.expression = expression
+		self.keywordRange = keywordRange
+	}
+}
+
+/// A statement with modifiers after it, as in `say $_ if $_ > 1 for @a`.
+///
+/// The only chain the language allows is a condition followed by a loop, so
+/// the node has one place for each instead of a list. At least one of the
+/// two is present. With both, the loop is the outer one: the condition is
+/// tested anew in every turn. No modifier opens a scope.
+public struct ModifiedStatement: Equatable, Sendable {
+	/// What the modifiers govern: an expression statement, or a bare block,
+	/// which is run (not taken as a value) each time.
+	public var body: Statement
+	/// The `if` or `unless` modifier, if there is one.
+	public var condition: StatementModifier?
+	/// The `while`, `until` or `for` modifier, if there is one.
+	public var loop: StatementModifier?
+
+	/// Creates a modified statement node.
+	public init(body: Statement, condition: StatementModifier?, loop: StatementModifier?) {
+		self.body = body
+		self.condition = condition
+		self.loop = loop
+	}
+}
+
+/// What a `use` statement names.
+public enum UseTarget: Equatable, Sendable {
+	/// A module, by name.
+	case module(Name)
+	/// A language version, as written after the `v`: `6`, `6.d`.
+	case version(String)
+}
+
+/// A `use` statement. Whether the module exists and what it brings into
+/// scope is for the compiler to say.
+public struct UseStatement: Equatable, Sendable {
+	/// The module or the language version.
+	public var target: UseTarget
+	/// The source covered by the name or the version.
+	public var targetRange: SourceRange
+
+	/// Creates a `use` node.
+	public init(target: UseTarget, targetRange: SourceRange) {
+		self.target = target
+		self.targetRange = targetRange
 	}
 }
 
@@ -182,6 +346,12 @@ public indirect enum ExprKind: Equatable, Sendable {
 	case statementPrefix(StatementPrefix)
 	/// A regex literal.
 	case regex(RegexLiteral)
+	/// A binding with `:=`.
+	case binding(Binding)
+	/// A pair whose key is a bare word, as in `a => 1`.
+	case pair(PairLiteral)
+	/// A hash composer: braces that hold nothing, or a list that starts with a pair or a hash.
+	case hashComposer(HashComposer)
 }
 
 /// An integer literal: digits in a radix, of any length.
@@ -238,6 +408,10 @@ public enum StringSegment: Equatable, Sendable {
 	case literal(String)
 	/// An expression whose value is converted to a string.
 	case expression(Expr)
+	/// A block in braces: it is run where the string is built, and the value
+	/// of its last statement is converted to a string. The block has a scope
+	/// of its own like any other block.
+	case block(Block)
 }
 
 /// The sigil of a variable.
@@ -449,6 +623,68 @@ public struct CompoundAssignment: Equatable, Sendable {
 	}
 }
 
+/// A binding with `:=`: the target becomes another name for what the right
+/// side gives, container included, instead of receiving a copy of the value.
+///
+/// This is a node of its own and not an ``Assignment`` of another kind: a
+/// compiler that knew nothing of it would store a value where the program
+/// asked for an alias. The right side is always a single value, whatever the
+/// sigil of the target.
+public struct Binding: Equatable, Sendable {
+	/// The left side.
+	public var target: Expr
+	/// The right side.
+	public var value: Expr
+	/// The source covered by the `:=`.
+	public var operatorRange: SourceRange
+
+	/// Creates a binding node.
+	public init(target: Expr, value: Expr, operatorRange: SourceRange) {
+		self.target = target
+		self.value = value
+		self.operatorRange = operatorRange
+	}
+}
+
+/// A pair written as a bare word, `=>` and a value.
+///
+/// A pair with any other key (`'a' => 1`, `$k => 1`) is an infix `=>`. The
+/// two are kept apart because only this form is a named argument when it
+/// stands in an argument list.
+public struct PairLiteral: Equatable, Sendable {
+	/// The key: the word in front of the `=>`.
+	public var key: String
+	/// The source covered by the key.
+	public var keyRange: SourceRange
+	/// The value.
+	public var value: Expr
+
+	/// Creates a pair node.
+	public init(key: String, keyRange: SourceRange, value: Expr) {
+		self.key = key
+		self.keyRange = keyRange
+		self.value = value
+	}
+}
+
+/// Braces that compose a hash.
+///
+/// Braces are read as a block before what they hold decides that they are a
+/// hash, so the compilation environment has opened and closed a scope for
+/// them. That scope declares nothing.
+public struct HashComposer: Equatable, Sendable {
+	/// The list of pairs, keys and values; nil for empty braces.
+	public var content: Expr?
+	/// The scope the environment opened for the braces.
+	public var scope: ScopeID
+
+	/// Creates a hash composer node.
+	public init(content: Expr?, scope: ScopeID) {
+		self.content = content
+		self.scope = scope
+	}
+}
+
 /// One argument of a call.
 public enum Argument: Equatable, Sendable {
 	/// An argument passed by position.
@@ -518,6 +754,8 @@ public enum DeclarationScope: String, Equatable, Sendable {
 public enum Initializer: Equatable, Sendable {
 	/// `= value`: the value is assigned.
 	case assign(Expr)
+	/// `:= value`: the variable is bound to what the expression gives.
+	case bind(Expr)
 }
 
 /// A variable declaration.
@@ -559,6 +797,10 @@ public struct WordList: Equatable, Sendable {
 public enum SubscriptKind: String, Equatable, Sendable {
 	/// `[ ]`: elements by position.
 	case positional
+	/// `{ }` and `< >`: elements by key. With angle brackets the index is a
+	/// ``WordList``, which stands for one key when it holds one word and for
+	/// a list of keys otherwise.
+	case associative
 }
 
 /// A subscript after an expression.
@@ -646,7 +888,8 @@ public struct RoutineDeclaration: Equatable, Sendable {
 public struct Signature: Equatable, Sendable {
 	/// The parameters in source order.
 	public var parameters: [Parameter]
-	/// The source covered by the signature, parentheses included.
+	/// The source covered by the signature, parentheses included; for the
+	/// parameters after an arrow, which have none, the parameters alone.
 	public var range: SourceRange
 
 	/// Creates a signature node.

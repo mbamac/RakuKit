@@ -4,8 +4,8 @@
 // the entry of a scope or of a function, before the code that needs them is
 // reached: which routines the scope declares (they exist from the entry on,
 // so that a call can stand in front of the declaration), which blocks run at
-// the end of the program, and whether the function catches or rethrows
-// exceptions.
+// the end of the program, whether the function catches or rethrows
+// exceptions, and which variables the program binds.
 
 import RakuKitSyntax
 
@@ -20,6 +20,8 @@ enum TreeSurvey {
 		/// used as values and blocks that run at the end of the program,
 		/// which get frames of their own, are not.
 		case frame
+		/// Everything, the bodies of nested routines and blocks included.
+		case unit
 	}
 
 	// MARK: Questions
@@ -68,6 +70,29 @@ enum TreeSurvey {
 		return touches
 	}
 
+	/// The names, with sigil, of the variables the statements bind with
+	/// `:=` anywhere, in whatever scope or nested function. A variable that
+	/// is bound has to be reachable by everything that captured it before
+	/// the binding, so its storage is made differently from the start.
+	static func boundVariables(in statements: [Statement]) -> Set<String> {
+		var names: Set<String> = []
+		visit(statements, reach: .unit) { expression in
+			switch expression.kind {
+			case .binding(let binding):
+				if case .variable(let variable) = binding.target.kind {
+					names.insert(variable.text)
+				}
+			case .declaration(let declaration):
+				if case .bind(_)? = declaration.initializer {
+					names.insert(declaration.variable.text)
+				}
+			default:
+				break
+			}
+		}
+		return names
+	}
+
 	// MARK: The walk
 
 	/// Calls `body` for every expression of the statements within reach,
@@ -83,20 +108,42 @@ enum TreeSurvey {
 		case .expression(let expression):
 			visit(expression, reach: reach, body)
 		case .block(let block):
-			if reach == .frame {
+			if reach != .scope {
 				visit(block.statements, reach: reach, body)
 			}
 		case .conditional(let conditional):
 			for branch in conditional.branches {
 				// A condition belongs to the scope around the statement.
 				visit(branch.condition, reach: reach, body)
-				if reach == .frame {
+				if reach != .scope {
 					visit(branch.body.statements, reach: reach, body)
 				}
 			}
-			if reach == .frame, let elseBlock = conditional.elseBlock {
+			if reach != .scope, let elseBlock = conditional.elseBlock {
 				visit(elseBlock.statements, reach: reach, body)
 			}
+		case .whileLoop(let loop):
+			visit(loop.condition, reach: reach, body)
+			if reach != .scope {
+				visit(loop.body.statements, reach: reach, body)
+			}
+		case .forLoop(let loop):
+			visit(loop.source, reach: reach, body)
+			if reach != .scope {
+				visit(loop.body.statements, reach: reach, body)
+			}
+		case .modified(let modified):
+			// A modifier opens no scope: the statement and the expressions
+			// of its modifiers belong to the scope around them.
+			visit(modified.body, reach: reach, body)
+			if let condition = modified.condition {
+				visit(condition.expression, reach: reach, body)
+			}
+			if let loop = modified.loop {
+				visit(loop.expression, reach: reach, body)
+			}
+		case .use:
+			break
 		}
 	}
 
@@ -116,8 +163,16 @@ enum TreeSurvey {
 			break
 		case .interpolated(let segments):
 			for segment in segments {
-				if case .expression(let inner) = segment {
+				switch segment {
+				case .literal:
+					break
+				case .expression(let inner):
 					visit(inner, reach: reach, body)
+				case .block(let block):
+					// Runs where the string stands, in a scope of its own.
+					if reach != .scope {
+						visit(block.statements, reach: reach, body)
+					}
 				}
 			}
 		case .parentheses(let statements), .arrayComposer(let statements):
@@ -154,9 +209,20 @@ enum TreeSurvey {
 		case .declaration(let declaration):
 			if let initializer = declaration.initializer {
 				switch initializer {
-				case .assign(let initial):
+				case .assign(let initial), .bind(let initial):
 					visit(initial, reach: reach, body)
 				}
+			}
+		case .binding(let binding):
+			visit(binding.target, reach: reach, body)
+			visit(binding.value, reach: reach, body)
+		case .pair(let pair):
+			visit(pair.value, reach: reach, body)
+		case .hashComposer(let composer):
+			// The braces of a hash declare nothing: what stands between
+			// them belongs to the scope around.
+			if let content = composer.content {
+				visit(content, reach: reach, body)
 			}
 		case .subscripted(let subscripted):
 			visit(subscripted.base, reach: reach, body)
@@ -170,19 +236,27 @@ enum TreeSurvey {
 			// What `END` governs runs in a frame of its own. What `try`
 			// governs runs where it stands: a statement in the scope
 			// around it, a block in a scope of its own.
-			guard prefix.keyword == .try else {
+			guard prefix.keyword == .try || reach == .unit else {
 				break
 			}
 			switch prefix.body {
 			case .statement(let statement):
 				visit(statement, reach: reach, body)
 			case .block(let block):
-				if reach == .frame {
+				if reach != .scope {
 					visit(block.statements, reach: reach, body)
 				}
 			}
-		case .block, .routine, .regex:
-			// Frames of their own.
+		case .block(let block):
+			// A frame of its own.
+			if reach == .unit {
+				visit(block.statements, reach: reach, body)
+			}
+		case .routine(let declaration):
+			if reach == .unit {
+				visit(declaration.body.statements, reach: reach, body)
+			}
+		case .regex:
 			break
 		}
 	}

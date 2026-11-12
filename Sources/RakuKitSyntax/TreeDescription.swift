@@ -21,13 +21,35 @@ extension Statement {
 		case .conditional(let conditional):
 			var parts: [String] = []
 			for branch in conditional.branches {
-				parts.append(
-					"(\(branch.keyword.rawValue) \(branch.condition.treeDescription) \(branch.body.treeDescription))")
+				let body = TreeText.pointyBlock(branch.signature, branch.body)
+				parts.append("(\(branch.keyword.rawValue) \(branch.condition.treeDescription) \(body))")
 			}
 			if let elseBlock = conditional.elseBlock {
-				parts.append("(else \(elseBlock.treeDescription))")
+				parts.append("(else \(TreeText.pointyBlock(conditional.elseSignature, elseBlock)))")
 			}
 			return TreeText.list("cond", parts)
+		case .whileLoop(let loop):
+			// `repeat` in front of the keyword marks the loop that runs its body first.
+			let head = (loop.testsAfterBody ? "repeat " : "") + loop.keyword.rawValue
+			return "(\(head) \(loop.condition.treeDescription) \(TreeText.pointyBlock(loop.signature, loop.body)))"
+		case .forLoop(let loop):
+			return "(for \(loop.source.treeDescription) \(TreeText.pointyBlock(loop.signature, loop.body)))"
+		case .modified(let modified):
+			// The body first, then the modifiers in the order they are written.
+			var parts = [modified.body.treeDescription]
+			for modifier in [modified.condition, modified.loop] {
+				if let modifier {
+					parts.append("(\(modifier.keyword.rawValue) \(modifier.expression.treeDescription))")
+				}
+			}
+			return TreeText.list("mod", parts)
+		case .use(let statement):
+			switch statement.target {
+			case .module(let name):
+				return "(use \(name.text))"
+			case .version(let version):
+				return "(use v\(version))"
+			}
 		}
 	}
 }
@@ -62,6 +84,8 @@ extension Expr {
 					parts.append(TreeText.quoted(text))
 				case .expression(let expression):
 					parts.append(expression.treeDescription)
+				case .block(let block):
+					parts.append(block.treeDescription)
 				}
 			}
 			return TreeText.list("interp", parts)
@@ -112,6 +136,8 @@ extension Expr {
 				switch initializer {
 				case .assign(let value):
 					parts.append("(= \(value.treeDescription))")
+				case .bind(let value):
+					parts.append("(:= \(value.treeDescription))")
 				}
 			}
 			return TreeText.list("\(declaration.scope.rawValue) \(declaration.variable.text)", parts)
@@ -126,7 +152,7 @@ extension Expr {
 			if let index = node.index {
 				parts.append(index.treeDescription)
 			}
-			return TreeText.list("index", parts)
+			return TreeText.list(node.kind == .positional ? "index" : "key", parts)
 		case .invocation(let invocation):
 			return TreeText.list(
 				"invoke", [invocation.callee.treeDescription] + TreeText.arguments(invocation.arguments))
@@ -158,6 +184,12 @@ extension Expr {
 			}
 		case .regex(let literal):
 			return "(regex \(literal.pattern.treeDescription))"
+		case .binding(let binding):
+			return "(bind \(binding.target.treeDescription) \(binding.value.treeDescription))"
+		case .pair(let pair):
+			return "(pair \(pair.key) \(pair.value.treeDescription))"
+		case .hashComposer(let composer):
+			return TreeText.list("hash", composer.content.map { [$0.treeDescription] } ?? [])
 		}
 	}
 }
@@ -234,6 +266,14 @@ enum TreeText {
 			return "(\(head))"
 		}
 		return "(\(head) \(parts.joined(separator: " ")))"
+	}
+
+	/// A block with the parameters written in front of it, if any: `(sig …) (block …)`.
+	static func pointyBlock(_ signature: Signature?, _ block: Block) -> String {
+		if let signature {
+			return "\(signature.treeDescription) \(block.treeDescription)"
+		}
+		return block.treeDescription
 	}
 
 	/// The text in double quotes, with quotes, backslashes and control characters escaped.

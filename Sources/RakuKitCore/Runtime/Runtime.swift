@@ -108,6 +108,16 @@ public struct Runtime: ~Copyable {
 	// a permanent root slot.
 	var endPhasers: [RootIndex]
 
+	/// The status the program asked to end with by calling `exit`; `nil`
+	/// while it has not. Whoever runs a program clears it before the
+	/// program starts and reads it when the program and its `END` blocks
+	/// are done: an `exit` in an `END` block replaces an earlier status.
+	public var exitStatus: Int?
+	// What the modules loaded so far export, by module name: the name of
+	// each routine and the permanent root slot of its closure. A module
+	// that exports nothing has an empty list.
+	var moduleExports: [String: [(name: String, root: RootIndex)]]
+
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.
 	///
@@ -153,6 +163,10 @@ public struct Runtime: ~Copyable {
 		precondition(bytesKind == PayloadKind.bytes, "the bytes kind has to be the eighth registered kind")
 		let matchTargetKind = heap.registerRawKind()
 		precondition(matchTargetKind == PayloadKind.matchTarget, "the match target kind has to be the ninth registered kind")
+		let hashKind = heap.registerRawKind()
+		precondition(hashKind == PayloadKind.hash, "the hash kind has to be the tenth registered kind")
+		let pairKind = heap.registerRawKind()
+		precondition(pairKind == PayloadKind.pair, "the pair kind has to be the eleventh registered kind")
 		var symbols = SymbolTable()
 		let names = CoreSymbols(interningIn: &symbols)
 
@@ -168,6 +182,8 @@ public struct Runtime: ~Copyable {
 		intrinsics = CoreIntrinsics()
 		typeNames = [:]
 		endPhasers = []
+		exitStatus = nil
+		moduleExports = [:]
 		vmStatistics = VMStatistics()
 		outputHandler = nil
 		intWorkspace = LimbArena()
@@ -184,6 +200,8 @@ public struct Runtime: ~Copyable {
 		installCoreCallables()
 		installCoreLists()
 		installCoreExceptions()
+		installCoreHashes()
+		installCoreProgram()
 		installCoreRegexes()
 	}
 
@@ -355,6 +373,10 @@ public struct Runtime: ~Copyable {
 		defineCoreType("Method", parents: [.routine], as: .method)
 		defineCoreType("Regex", parents: [.method], as: .regex)
 		defineCoreType("Match", parents: [.cool], as: .match)
+		defineCoreType("Map", parents: [.cool], as: .map)
+		defineCoreType("Hash", parents: [.map], as: .hash)
+		defineCoreType("Pair", parents: [.any], as: .pair)
+		defineCoreType("CallFrame", parents: [.any], as: .callFrame)
 
 		core.nilObject = types.typeObject(of: .nilType)
 		core.anyObject = types.typeObject(of: .any)
@@ -427,7 +449,18 @@ public struct Runtime: ~Copyable {
 	public mutating func describeForMessage(_ value: Value) -> String {
 		let name = typeName(of: value)
 		let subject = heap.decont(value)
-		guard findMethod(names.gist, on: subject).isPresent, let answer = try? callMethod(names.gist, on: subject) else {
+		guard findMethod(names.gist, on: subject).isPresent else {
+			// Without the method, the values whose text the core knows
+			// itself are still shown.
+			if heap.isInteger(subject) && !subject.isBool {
+				return "\(name) (\(intDecimalString(subject)))"
+			}
+			if heap.isStr(subject) {
+				return "\(name) (\(heap.string(of: subject)))"
+			}
+			return name
+		}
+		guard let answer = try? callMethod(names.gist, on: subject) else {
 			// A failed `gist` must not replace the failure being reported.
 			clearPendingFailure()
 			return name
@@ -583,11 +616,13 @@ public struct Runtime: ~Copyable {
 	/// positional and not in a container, the value itself otherwise. A
 	/// list hands the elements of the value out to its own elements in
 	/// order, each of which has to be a target itself; the right side is
-	/// read completely before anything is stored.
+	/// read completely before anything is stored. A hash is given new keys
+	/// and values: those of the pairs and hashes in the value, and what is
+	/// neither is a key followed by its value.
 	///
 	/// - Parameters:
 	///   - value: The value to assign.
-	///   - target: A container reference, an array, or a list.
+	///   - target: A container reference, an array, a hash, or a list.
 	/// - Throws: ``Raise`` when the target cannot be assigned to or a value
 	///   fails a type check.
 	public mutating func assign(_ value: Value, to target: Value) throws(Raise) {
@@ -600,20 +635,24 @@ public struct Runtime: ~Copyable {
 				}
 				return
 			}
+			if heap.isHash(target) {
+				try hashAssign(target.ref, from: value)
+				return
+			}
 			let shown = describeForMessage(target)
 			throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")
 		}
 		let container = target.ref
 		var descriptor = heap.field(container, ScalarLayout.descriptor).ref
 		var flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
-		// A container that stands for an array element that does not exist
-		// yet is checked against the element descriptor of its array, the
-		// one it will have as the element. It is put into the array only
-		// once the value has been accepted: a failed assignment leaves the
-		// array as it was.
+		// A container that stands for an element that does not exist yet is
+		// checked against the element descriptor of its owner, the one it
+		// will have as the element. It is put into the owner only once the
+		// value has been accepted: a failed assignment leaves the array or
+		// the hash as it was.
 		let isVivifying = flags.contains(.vivifying)
 		if isVivifying {
-			descriptor = elementDescriptor(heap.field(container, VivifierLayout.array).ref)
+			descriptor = vivifierDescriptor(container)
 			flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
 		}
 		guard flags.contains(.rw) else {
@@ -633,7 +672,7 @@ public struct Runtime: ~Copyable {
 			}
 		}
 		if isVivifying {
-			attachVivifier(container, keeping: stored)
+			try attachVivifier(container, keeping: stored)
 		}
 		heap.setField(container, ScalarLayout.value, stored)
 	}

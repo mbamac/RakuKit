@@ -1,0 +1,5 @@
+# Failed test 'str vs int fails'
+# at 33-is-eq.t line 5
+# expected: '1'
+#      got: '1.0'
+# You failed 1 test of 3

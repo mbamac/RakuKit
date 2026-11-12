@@ -72,6 +72,7 @@ extension CodeGenerator {
 		))
 		builder = CodeBuilder(name: name, parameterCount: parameterCount)
 		builder.closureType = closureType
+		builder.sourceName = source.name
 		builder.currentLine = source.line(at: position)
 		nextRegister = parameterCount
 		scopeChain = []
@@ -348,15 +349,25 @@ extension CodeGenerator {
 
 		var standIns: [Value] = []
 		for name in function.captureNames {
-			let standIn: Value
+			var standIn: Value
 			if name.hasPrefix("$") {
 				standIn = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
 			} else if name.hasPrefix("@") {
 				standIn = runtime.makeArray()
+			} else if name.hasPrefix("%") {
+				standIn = runtime.makeHash()
 			} else {
 				standIn = runtime.nilValue
 			}
 			runtime.heap.protect(standIn)
+			if isBoxed(name) {
+				// The block reads the variable through its cell, so the
+				// stand-in is a cell too.
+				let cell = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
+				runtime.heap.setField(cell.ref, ScalarLayout.value, standIn)
+				runtime.heap.protect(cell)
+				standIn = cell
+			}
 			standIns.append(standIn)
 		}
 		let closure = runtime.makeClosure(of: function.code, capturing: standIns)
@@ -562,21 +573,16 @@ extension CodeGenerator {
 	// The right side of a smartmatch, computed with the left side as the
 	// topic.
 	mutating func emitSmartmatchOperand(_ expression: Expr, topic: Register, into target: Register, _ runtime: inout Runtime) throws {
-		// The topic is the routine's own: a routine that never names `$_`
-		// has none to set, and must not set the one of the code around it.
-		guard rightSideSeesTopic(expression), let location = locateRoutineVariable("$_") else {
+		guard rightSideSeesTopic(expression) else {
 			try emitValue(expression, into: target, &runtime)
 			return
 		}
-		let position = expression.range.lowerBound
-		let mark = nextRegister
-		let container = try materialize(location, at: position)
-		let saved = try allocate(at: position)
-		builder.emit(.decont, saved, container)
-		builder.emit(.assign, container, topic)
+		// For the right side `$_` means the register of the left one. The
+		// variable `$_` of the routine keeps its content, so nothing is
+		// left to restore when the right side throws.
+		pushTopic(topic)
 		try emitValue(expression, into: target, &runtime)
-		builder.emit(.assign, container, saved)
-		release(to: mark)
+		popTopic()
 	}
 
 	// `left ~~ right`: the right side decides, through its `ACCEPTS`.

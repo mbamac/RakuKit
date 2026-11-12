@@ -1,0 +1,17 @@
+# Failed test 'inner space'
+# at 34-is-whitespace.t line 3
+# expected: "a b"
+#      got: "ab"
+# Failed test 'trailing newline'
+# at 34-is-whitespace.t line 4
+# expected: "a"
+#      got: "a\n"
+# Failed test 'tab'
+# at 34-is-whitespace.t line 5
+# expected: "a b"
+#      got: "a\tb"
+# Failed test 'both sides'
+# at 34-is-whitespace.t line 6
+# expected: "xy "
+#      got: "x y"
+# You failed 4 tests of 4

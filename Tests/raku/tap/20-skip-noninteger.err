@@ -1,0 +1,4 @@
+skip() was passed a non-integer number of tests.  Did you get the arguments backwards or use a non-integer number?
+  in sub skip at <PROJECT>/tools/rakudo/share/perl6/core/sources/79CABA4C2785819A0A7E9C3AAED3AF01A51DAE7A (Test) line 397
+  in block <unit> at 20-skip-noninteger.t line 3
+

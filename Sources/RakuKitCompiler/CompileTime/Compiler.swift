@@ -15,6 +15,30 @@ public struct CompiledUnit {
 	public let worries: [SyntaxError]
 }
 
+/// The source of a module, as whoever provides modules hands it over.
+public struct ModuleSource: Sendable {
+	/// The source code.
+	public let text: String
+	/// The name shown in diagnostics and told to code that asks where it
+	/// was called from: usually the path of the file.
+	public let name: String
+
+	/// Wraps the source of a module.
+	public init(text: String, name: String) {
+		self.text = text
+		self.name = name
+	}
+}
+
+/// Finds the source of a module by the name a `use` statement gives it;
+/// `nil` when there is no such module.
+///
+/// The compiler knows nothing about where modules are kept. Whoever
+/// compiles a program hands it a provider: the embedding layer one that
+/// reads the modules shipped with the library, a test one that answers from
+/// strings.
+public typealias ModuleProvider = (_ name: String) -> ModuleSource?
+
 /// Compiles Raku source for a runtime.
 public enum Compiler {
 	/// Compiles one unit.
@@ -28,13 +52,35 @@ public enum Compiler {
 	///
 	/// - Parameters:
 	///   - text: The source code.
-	///   - name: The name shown in diagnostics: a file path, or `-e`.
+	///   - name: The name shown in diagnostics: a file path, or `-e`. Code
+	///     that asks where it was called from is told this name.
 	///   - runtime: The runtime the code will run in.
+	///   - modules: Where the source of a module named by `use` comes from.
+	///     Without a provider there are no modules.
 	/// - Returns: The code object and the warnings.
 	/// - Throws: ``ParseFailure`` for every error in the program: a syntax
 	///   error, an undeclared name, a construct that is not implemented yet,
-	///   a program beyond the limits of the instruction format.
-	public static func compile(_ text: String, name: String = "-e", in runtime: inout Runtime) throws -> CompiledUnit {
+	///   a program beyond the limits of the instruction format, a module
+	///   that cannot be loaded.
+	public static func compile(
+		_ text: String,
+		name: String = "-e",
+		in runtime: inout Runtime,
+		modules: ModuleProvider? = nil
+	) throws -> CompiledUnit {
+		try compile(text, name: name, asModule: nil, in: &runtime, modules: modules)
+	}
+
+	// Compiles a unit; with a module name, the unit of that module, whose
+	// code hands the routines the module exports to the runtime when it
+	// runs.
+	static func compile(
+		_ text: String,
+		name: String,
+		asModule module: String?,
+		in runtime: inout Runtime,
+		modules: ModuleProvider?
+	) throws -> CompiledUnit {
 		let source = Source(text, name: name)
 		// For the whole compilation the runtime is reached through one
 		// pointer. While the program is read, the environment asks it what
@@ -42,12 +88,13 @@ public enum Compiler {
 		// itself. The two never overlap, and nothing else can touch the
 		// runtime in between: the caller has handed it over exclusively.
 		return try withUnsafeMutablePointer(to: &runtime) { (live: UnsafeMutablePointer<Runtime>) throws -> CompiledUnit in
-			let environment = CompilerEnvironment(source: source, liveRuntime: live)
+			let environment = CompilerEnvironment(source: source, liveRuntime: live, modules: modules)
 			var parser = Parser(source: source, environment: environment)
 			let program = try parser.parseProgram()
 			let worries = parser.worries + environment.worries
 
 			var generator = CodeGenerator(source: source, environment: environment)
+			generator.exportingModule = module
 			do {
 				let code = try generator.generateUnit(program, &live.pointee)
 				return CompiledUnit(code: code, worries: worries)

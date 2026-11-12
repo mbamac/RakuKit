@@ -1,0 +1,16 @@
+# Failed test 'any vs empty'
+# at 12-is-undefined.t line 3
+# expected: ''
+#      got: (Any)
+# Failed test 'missing key'
+# at 12-is-undefined.t line 4
+# expected: ''
+#      got: (Any)
+# Failed test 'empty vs any'
+# at 12-is-undefined.t line 6
+# expected: (Any)
+#      got: ''
+# Failed test at 12-is-undefined.t line 7
+# expected: (Any)
+#      got: 'a'
+# You failed 4 tests of 5

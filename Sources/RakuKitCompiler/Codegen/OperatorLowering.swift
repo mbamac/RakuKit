@@ -48,6 +48,8 @@ public enum OperatorLowering {
 		case and
 		/// Short circuit: the left operand if it is true, else the right.
 		case or
+		/// Short circuit: the left operand if it is defined, else the right.
+		case definedOr
 	}
 
 	/// How a comparison operator is compiled: one instruction where a `Bool`
@@ -96,6 +98,7 @@ public enum OperatorLowering {
 		"and": .and,
 		"||": .or,
 		"or": .or,
+		"//": .definedOr,
 	]
 
 	/// Chaining comparison operators with a row.
@@ -137,11 +140,12 @@ public enum OperatorLowering {
 	/// them, or keep state between evaluations), so that "apply the
 	/// operator, store the result" is not what their assignment form means.
 	///
-	/// The short-circuit operators with a row in ``infix`` (`&&`, `||`) are
-	/// not listed: their assignment form is compiled from that row.
+	/// The short-circuit operators with a row in ``infix`` (`&&`, `||`,
+	/// `//`) are not listed: their assignment form is compiled from that
+	/// row.
 	public static let withoutAssignmentForm: Set<String> = [
 		// Skip the right side, or the assignment, by a test of the left.
-		"//", "^^", "xor", "andthen", "notandthen", "orelse",
+		"^^", "xor", "andthen", "notandthen", "orelse",
 		// Build a list or a pair out of the operands.
 		",", "xx", "=>", "...", "...^", "^...", "^...^", "…", "…^", "^…", "^…^",
 		// Keep state between evaluations.

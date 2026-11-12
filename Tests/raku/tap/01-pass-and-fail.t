@@ -1,0 +1,10 @@
+use Test;
+plan 8;
+ok 1, 'ok with desc';
+ok 1;
+ok 0, 'ok fail desc';
+ok 0;
+is 1, 1, 'is with desc';
+is 2, 2;
+is 1, 2, 'is fail desc';
+is 'a', 'b';

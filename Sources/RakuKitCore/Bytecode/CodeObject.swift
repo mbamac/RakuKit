@@ -106,6 +106,9 @@ final class CodeOwner {
 	let instructions: UnsafeMutablePointer<UInt64>
 	let instructionCount: Int
 	let name: String
+	// The name of the source the code was compiled from, as its user gave
+	// it; empty when unknown.
+	let sourceName: String
 	// One entry per instruction word; 0 means "no line known".
 	let lines: [UInt32]
 	let parameters: [ParameterInfo]
@@ -116,6 +119,7 @@ final class CodeOwner {
 		instructions: UnsafeMutablePointer<UInt64>,
 		instructionCount: Int,
 		name: String,
+		sourceName: String,
 		lines: [UInt32],
 		parameters: [ParameterInfo],
 		captureSources: UnsafeMutablePointer<UInt32>,
@@ -124,6 +128,7 @@ final class CodeOwner {
 		self.instructions = instructions
 		self.instructionCount = instructionCount
 		self.name = name
+		self.sourceName = sourceName
 		self.lines = lines
 		self.parameters = parameters
 		self.captureSources = captureSources
@@ -344,6 +349,13 @@ extension Heap {
 	/// The name given to the code object when it was built, for messages.
 	public func name(ofCode code: ObjRef) -> String {
 		codePayload(code).pointee.owner.name
+	}
+
+	/// The name of the source the code object was compiled from, exactly
+	/// as it was given to the compiler: a file path, or `-e`. Empty when
+	/// the code was built without one.
+	public func sourceName(ofCode code: ObjRef) -> String {
+		codePayload(code).pointee.owner.sourceName
 	}
 
 	/// The source line recorded for an instruction of the code object.

@@ -10,6 +10,9 @@ extension Parser {
 		var acceptsPostfix = true
 		/// The term is a number literal, after which a dot has rules of its own.
 		var isNumber = false
+		/// Set when the term is a bare word in front of `=>`, read as the
+		/// string it spells; the range is that of the word.
+		var pairKey: SourceRange? = nil
 	}
 
 	/// Words that introduce constructs the parser does not handle yet. Meeting
@@ -170,13 +173,16 @@ extension Parser {
 	}
 
 	/// Builds the node for a use of a variable, after checking that it may be used here.
-	func variableReference(_ variable: Variable) throws -> Expr {
+	mutating func variableReference(_ variable: Variable) throws -> Expr {
 		try requireSupported(variable)
 		if initializingVariables.contains(variable.text) {
 			throw makeError(.variableInitializer(name: variable.text), at: variable.range.lowerBound)
 		}
 		if !environment.isDeclared(variable) {
 			throw makeError(.undeclared(what: "Variable", symbol: variable.text), at: variable.range.upperBound)
+		}
+		if variable.text == "$_" {
+			scopeFacts[scopeFacts.count - 1].usesTopic = true
 		}
 		return Expr(kind: .variable(variable), range: variable.range)
 	}
@@ -187,7 +193,7 @@ extension Parser {
 		if let twigil = variable.twigil {
 			throw notYetImplemented("Variables with the twigil \(twigil.rawValue)", at: start)
 		}
-		if variable.sigil == .hash || variable.sigil == .code {
+		if variable.sigil == .code {
 			throw notYetImplemented("Variables with the sigil \(variable.sigil.rawValue)", at: start)
 		}
 		// A colon can only be part of a name as a package separator.
@@ -224,7 +230,15 @@ extension Parser {
 			throw notYetImplemented("Package-qualified names", at: start)
 		}
 		if isFollowedByFatArrow(at: end) {
-			throw notYetImplemented("Pairs written with =>", at: start)
+			// A word in front of `=>` is the key of a pair, whatever the word
+			// means elsewhere.
+			lexer.position = end
+			return TermResult(expression: Expr(kind: .string(word.text), range: range), pairKey: range)
+		}
+		if let language = Parser.quoteLanguages[word.text],
+			let quote = try parseKeywordQuote(language, keywordEnd: end)
+		{
+			return quote
 		}
 		if word.text == "my" || word.text == "our" {
 			lexer.position = end
@@ -307,7 +321,7 @@ extension Parser {
 				lexer.position = end
 			} else {
 				let expression = try parseExpression(tighterThan: .listPrefix)
-				arguments = ArgumentList(arguments: Parser.arguments(from: expression), range: expression.range)
+				arguments = ArgumentList(arguments: try self.arguments(from: expression), range: expression.range)
 				hasArguments = true
 			}
 		}
@@ -320,11 +334,21 @@ extension Parser {
 	}
 
 	/// Splits the expression of an argument list at its top-level commas.
-	static func arguments(from expression: Expr) -> [Argument] {
-		if case .listInfix(let reference, let members) = expression.kind, reference.symbol == "," {
-			return members.map { Argument.positional($0) }
+	///
+	/// A pair with a bare word as its key that stands directly in the list
+	/// is an argument passed by name; in parentheses of its own it is a
+	/// pair passed by position.
+	func arguments(from expression: Expr) throws -> [Argument] {
+		var members = [expression]
+		if case .listInfix(let reference, let listed) = expression.kind, reference.symbol == "," {
+			members = listed
 		}
-		return [.positional(expression)]
+		for member in members {
+			if case .pair(let pair) = member.kind {
+				throw notYetImplemented("Arguments passed by name", at: pair.keyRange.lowerBound)
+			}
+		}
+		return members.map { Argument.positional($0) }
 	}
 
 	/// Parses arguments in parentheses; the cursor is on the opening parenthesis.
@@ -336,7 +360,7 @@ extension Parser {
 		var arguments: [Argument] = []
 		if lexer.peek() != ")" {
 			let expression = try parseExpression(tighterThan: .listPrefix)
-			arguments = Parser.arguments(from: expression)
+			arguments = try self.arguments(from: expression)
 			try lexer.skipWhitespace()
 			if lexer.peek() == ";" {
 				throw notYetImplemented("Argument lists with several dimensions", at: lexer.position)
@@ -461,20 +485,11 @@ extension Parser {
 		case "[":
 			return try parseSubscript(start: start)
 		case "{":
-			throw notYetImplemented("Associative subscripts", at: start)
+			return try parseBraceSubscript(start: start)
 		case "«":
-			throw notYetImplemented("Associative subscripts", at: start)
+			throw notYetImplemented("Associative subscripts that interpolate", at: start)
 		case "<":
-			// A subscript if it is closed later on; otherwise a comparison that lacks its space.
-			var index = start + 1
-			while index < lexer.source.count && lexer.scalar(at: index) != ">" {
-				index += 1
-			}
-			if index < lexer.source.count {
-				throw notYetImplemented("Associative subscripts", at: start)
-			}
-			let symbol = operators.longestMatch(.infix, in: lexer.scalars, at: start)?.entry.symbol ?? "<"
-			throw makeError(.adHoc(payload: "Whitespace required before \(symbol) operator"), at: start)
+			return try parseAngleSubscript(start: start)
 		case "\\":
 			if CharacterClass.isWhitespace(lexer.peek(1)) {
 				throw notYetImplemented("Whitespace hidden with a backslash", at: start)
@@ -518,7 +533,7 @@ extension Parser {
 			lexer.advance()
 			try lexer.skipWhitespace()
 			let expression = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
-			arguments = ArgumentList(arguments: Parser.arguments(from: expression), range: expression.range)
+			arguments = ArgumentList(arguments: try self.arguments(from: expression), range: expression.range)
 		}
 		return MethodCallSuffix(
 			name: word.text, nameRange: nameRange, arguments: arguments,
@@ -554,7 +569,52 @@ extension Parser {
 				at: lexer.position)
 		}
 		lexer.advance()
-		return .subscripted(index: index, range: SourceRange(start, lexer.position))
+		return .subscripted(kind: .positional, index: index, range: SourceRange(start, lexer.position))
+	}
+
+	/// Parses an associative subscript in braces; the cursor is on the opening brace.
+	/// - Parameter start: Where the subscript starts.
+	mutating func parseBraceSubscript(start: Int) throws -> PostfixOperation {
+		let line = lexer.source.line(at: lexer.position)
+		lexer.advance()
+		try lexer.skipWhitespace()
+		var index: Expr? = nil
+		if lexer.peek() != "}" {
+			index = try parseExpression()
+			try lexer.skipWhitespace()
+			if lexer.peek() == ";" {
+				throw notYetImplemented("Subscripts with several dimensions", at: lexer.position)
+			}
+		}
+		guard lexer.peek() == "}" else {
+			throw makeError(.failGoal(dba: "subscript", goal: "'}'", lineReal: line), at: lexer.position)
+		}
+		lexer.advance()
+		return .subscripted(kind: .associative, index: index, range: SourceRange(start, lexer.position))
+	}
+
+	/// Parses an associative subscript in angle brackets, whose keys are
+	/// words taken as written; the cursor is on the opening bracket.
+	///
+	/// An angle bracket directly after a term always opens a subscript. When
+	/// nothing closes it, a comparison was meant that lacks its space.
+	/// - Parameter start: Where the subscript starts.
+	mutating func parseAngleSubscript(start: Int) throws -> PostfixOperation {
+		let open = lexer.position
+		if lexer.peek(1) == "<" {
+			throw notYetImplemented("Associative subscripts that interpolate", at: open)
+		}
+		var index = open + 1
+		while index < lexer.source.count && lexer.scalar(at: index) != ">" {
+			index += 1
+		}
+		if index >= lexer.source.count {
+			let symbol = operators.longestMatch(.infix, in: lexer.scalars, at: open)?.entry.symbol ?? "<"
+			throw makeError(.adHoc(payload: "Whitespace required before \(symbol) operator"), at: open)
+		}
+		let words = try scanAngleWords()
+		let keys = Expr(kind: .wordList(WordList(words: words)), range: SourceRange(open, lexer.position))
+		return .subscripted(kind: .associative, index: keys, range: SourceRange(start, lexer.position))
 	}
 
 	// MARK: Brackets and braces as terms
@@ -592,28 +652,40 @@ extension Parser {
 
 	/// Parses braces where a term is expected; the cursor is on the opening brace.
 	mutating func parseBlockTerm() throws -> TermResult {
-		let block = try parseBlock()
-		let value = try blockValue(block)
-		return TermResult(expression: value)
+		let (block, facts) = try parseBlockWithFacts()
+		return TermResult(expression: blockValue(block, facts: facts))
 	}
 
 	/// Builds the node for braces used as a value.
 	///
 	/// Braces are read as a block first; what they hold then decides whether
 	/// they are a block or compose a hash.
-	func blockValue(_ block: Block) throws -> Expr {
-		if Parser.composesHash(block) {
-			throw notYetImplemented("Hash composers", at: block.range.lowerBound)
+	func blockValue(_ block: Block, facts: ScopeFacts) -> Expr {
+		guard composesHash(block, facts: facts) else {
+			return Expr(kind: .block(block), range: block.range)
 		}
-		return Expr(kind: .block(block), range: block.range)
+		var content: Expr? = nil
+		if let statement = block.statements.first, case .expression(let expression) = statement.kind {
+			content = expression
+		}
+		return Expr(kind: .hashComposer(HashComposer(content: content, scope: block.scope)), range: block.range)
 	}
 
-	/// True when braces used as a term compose a hash instead of being a
-	/// block: they are empty, or hold one expression that is a pair or a hash
-	/// variable, or a list that starts with one.
-	static func composesHash(_ block: Block) -> Bool {
+	/// True when braces compose a hash instead of being a block: they hold
+	/// nothing at all, or one expression that is a pair or a hash variable,
+	/// or a list that starts with one. Braces that declare something or use
+	/// the topic are a block whatever else they hold, because only a block
+	/// can own a declaration or be given a topic.
+	func composesHash(_ block: Block, facts: ScopeFacts) -> Bool {
 		guard let first = block.statements.first else {
+			// A lone semicolon is an empty statement: it makes the braces a block.
+			for index in block.range.lowerBound..<block.range.upperBound where lexer.scalar(at: index) == ";" {
+				return false
+			}
 			return true
+		}
+		if facts.declares || facts.usesTopic {
+			return false
 		}
 		guard block.statements.count == 1, case .expression(let expression) = first.kind else {
 			return false
@@ -625,6 +697,8 @@ extension Parser {
 			head = member
 		}
 		switch head.kind {
+		case .pair:
+			return true
 		case .infix(let reference, _, _):
 			return reference.canonicalSymbol == "=>"
 		case .variable(let variable):
@@ -678,7 +752,7 @@ extension Parser {
 
 		// Declared before the initializer is read: the rest of the statement
 		// already refers to the new variable.
-		try environment.declare(.variable(scope: scope, variable: variable))
+		try declare(.variable(scope: scope, variable: variable))
 
 		var initializer: Initializer? = nil
 		let afterName = lexer.position
@@ -693,7 +767,14 @@ extension Parser {
 				let value = try parseExpression(tighterThan: limit, afterInfix: true)
 				initializingVariables.removeLast()
 				initializer = .assign(value)
-			case ":=", "::=", ".=":
+			case ":=":
+				lexer.advance(match.length)
+				// A binding takes one value whatever the sigil of the variable.
+				initializingVariables.append(variable.text)
+				let value = try parseExpression(tighterThan: Precedence.itemAssignment.looser, afterInfix: true)
+				initializingVariables.removeLast()
+				initializer = .bind(value)
+			case "::=", ".=":
 				throw notYetImplemented("The initializer \(match.entry.symbol)", at: lexer.position)
 			default:
 				lexer.position = afterName

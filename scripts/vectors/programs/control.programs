@@ -1,0 +1,101 @@
+# Loops, for, statement modifiers and conditionals with a pointy block. Each
+# line is a program; see scripts/vectors/program-vectors.pl. Every loop ends.
+
+# while, until, repeat
+my $i = 0; while $i < 3 { say $i; $i++ }; say 'after'
+my $i = 3; until $i == 0 { say $i; $i-- }; say 'after'
+my $i = 0; while $i < 0 { say 'never' }; say 'skipped'
+my $i = 0; repeat { say $i; $i++ } while $i < 3
+my $i = 5; repeat { say $i; $i++ } while $i < 3
+my $i = 0; repeat { say $i; $i++ } until $i >= 2
+my $i = 5; repeat { say $i; $i++ } until $i >= 2
+my $i = 0; repeat while $i < 2 { say $i; $i++ }
+my $i = 9; repeat while $i < 2 { say $i; $i++ }
+my $i = 0; repeat until $i >= 2 { say $i; $i++ }
+my $i = 9; repeat until $i >= 2 { say $i; $i++ }
+my $i = 0; repeat { $i++ } while $i < 3; say $i
+my $n = 3; while $n -> $v { say $v; $n-- }
+my $n = 0; until $n >= 2 -> $v { say $v; $n++ }
+my $n = 3; while $n -> $v { say $v.WHAT; $n-- }
+my $n = 2; repeat while $n -> $x { say $x.WHAT; say $x.defined; $n-- }
+my $n = 0; repeat until $n >= 2 -> $x { say $x.WHAT; say $x.defined; $n++ }
+my $n = 2; repeat -> $x { say $x.WHAT; $n-- } while $n
+my $i = 0; while $i < 3 { my $v = $i * 10; say $v; $i++ }
+sub f { my $i = 0; while $i < 2 { $i++ } }; say f().raku
+sub f { my $i = 0; while 1 { $i++; return $i if $i > 2 } }; say f()
+repeat { say 1 }	!! X::Syntax::Missing	Missing "while" or "until"
+
+# for
+for 1, 2, 3 { say $_ }
+for <a b c> { say $_ }
+for (1, 2, 3) { say $_ }
+for 1, 2, 3 -> $x { say $x * 2 }
+my @a = 1,2,3; for @a { $_ *= 2 }; say @a
+my @a = 1,2,3; for @a -> $x { say $x }
+my @a = 1,2,3; for @a { $_++ }; say @a
+for () { say 'never' }; say 'done'
+for 5 { say $_ }
+for 'a' { say $_ }
+my $s = (1, 2, 3); for $s { say $_ }
+my $s = [1, 2, 3]; for $s { say $_ }
+my @a = 1,2,3; for @a, 3 { say $_ }
+my $x = 1; for $x { $_ = 2 }; say $x
+for 1, 2 { say $_; for 5, 6 { say $_ }; say $_ }
+$_ = 'outer'; for 1, 2 { }; say $_
+$_ = 'outer'; for 1, 2 -> $y { }; say $_
+for <1 2 3> { say $_.WHAT }
+for 1, 2 { $_ * 2 }; say 'ok'
+my $x = 5; for 1, 2 { $x ~~ ($_ + 1) }; say $x
+my $x = 5; for 1, 2 { say $x ~~ ($_ + 4) }
+my %h = a => 1; for %h { say $_ }
+my %h = a => 1; for %h { say $_.WHAT }
+sub f { for 1, 2 { } }; say f().raku
+sub f { for 1, 2, 3 { return $_ if $_ > 1 }; 99 }; say f()
+my @subs; for 1, 2, 3 { my $v = $_; @subs[$v - 1] = { $v } }; my $f = @subs[0]; say $f(); $f = @subs[2]; say $f()
+my @subs; for 1, 2, 3 -> $x { @subs[$x - 1] = { $x } }; my $f = @subs[1]; say $f()
+for 1, 2 { $_++ }	!! X::Multi::NoMatch	Cannot resolve caller postfix:<++>(Int:D)
+
+# statement modifiers
+say $_ for 1, 2
+say $_ * 2 for 1, 2, 3
+say 'a' if 1
+say 'a' if 0
+say 'a' unless 0
+say 'a' unless 1
+my $i = 0; say $i++ while $i < 3
+my $i = 0; say $i++ until $i >= 3
+say $_ if $_ > 1 for 1, 2, 3
+say 'x' unless 0 for 1, 2
+say 'x' unless 1 for 1, 2
+my @a = 1, 2, 3; $_++ for @a; say @a
+my @a = 1, 2, 3; $_ *= 10 for @a; say @a
+my $a = 0; { $a++ } for 1, 2, 3; say $a
+my $a = 0; { $a++ } if 1; say $a
+my $a = 0; { $a++ } unless 1; say $a
+{ say 'block' } if 1
+$_ = 'outer'; my $x; $x = $_ for 1, 2; say $_; say $x
+say (1 if 0)
+say (1 if 0).elems
+my @r = (1 if 0); say @r
+my @r = (1 if 1); say @r
+say 'x' if 1 while 0
+1 for 1, 2 for 3, 4	!! X::Syntax::Confused	Missing semicolon
+
+# if with a pointy block
+if 0 { say 'a' } elsif 5 -> $v { say $v } else { say 'c' }
+if 7 -> $v { say $v }
+if 0 { say 'a' } else -> $v { say $v }
+if 0 { say 'a' } elsif '' { say 'b' } else -> $w { say $w.raku }
+if 0 { say 'a' } elsif Any { say 'b' } else -> $w { say $w.raku }
+unless 0 -> $v { say $v }
+unless '' -> $v { say $v.raku }
+if 'abc' { say $_.raku }
+if 1 -> { say 'no parameter' }
+if 0 { say 'a' } elsif 0 { say 'b' } elsif 9 -> $z { say $z + 1 }
+if 5 { say 'a' } else -> $v { say 'never' }
+sub f { if 0 { 5 } }; say f()
+sub f { if 1 { 5 } }; say f()
+say (if 0 { 5 })
+if 1 -> $v { $v = 6 }	!! X::AdHoc	Cannot assign to a readonly variable or a value
+unless 0 { say 1 } else { say 2 }	!! X::Syntax::UnlessElse	"unless" does not take "else", please rewrite using "if"
+if 0 { 1 } else if 1 { 2 }	!! X::Syntax::Malformed::Elsif	In Raku, please use "elsif' instead of "else if"

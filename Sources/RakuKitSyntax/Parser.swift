@@ -31,6 +31,19 @@ public struct Parser {
 	/// Variables whose initializer is being parsed, written with their sigil.
 	var initializingVariables: [String] = []
 
+	/// What the parser has seen directly in each open scope, innermost last.
+	/// Braces are a hash or a block depending on it, and the answer is only
+	/// known when the braces close.
+	var scopeFacts: [ScopeFacts] = [ScopeFacts()]
+
+	/// What happened directly in a scope, not counting the scopes nested in it.
+	struct ScopeFacts {
+		/// Something was declared in the scope.
+		var declares = false
+		/// The topic variable was used in the scope.
+		var usesTopic = false
+	}
+
 	/// Creates a parser.
 	/// - Parameters:
 	///   - source: The text to parse.
@@ -113,6 +126,32 @@ public struct Parser {
 		return makeError(.notYetImplemented(feature: feature), at: position)
 	}
 
+	// MARK: Scopes
+
+	/// Opens a scope in the compilation environment.
+	mutating func openScope(_ kind: ScopeKind) -> ScopeID {
+		scopeFacts.append(ScopeFacts())
+		return environment.enterScope(kind)
+	}
+
+	/// Closes the innermost scope.
+	/// - Returns: What was seen directly in it.
+	@discardableResult
+	mutating func closeScope() -> ScopeFacts {
+		environment.leaveScope()
+		// The entry of the outermost scope stays: nothing closes that scope.
+		if scopeFacts.count > 1 {
+			return scopeFacts.removeLast()
+		}
+		return ScopeFacts()
+	}
+
+	/// Records a declaration in the innermost scope.
+	mutating func declare(_ declaration: Declaration) throws {
+		try environment.declare(declaration)
+		scopeFacts[scopeFacts.count - 1].declares = true
+	}
+
 	// MARK: Statement lists
 
 	/// Parses statements up to the end of the source or a closing bracket, which is left for the caller.
@@ -183,15 +222,15 @@ public struct Parser {
 		let skipped = try probe.skipWhitespace()
 		let next = probe.peek()
 
+		let followsBlock = end > 0 && lexer.scalar(at: end - 1) == "}"
 		if let word = probe.peekIdentifier(), isKeywordEnd(at: word.end) {
-			if Parser.statementModifiers.contains(word.text) {
-				return notYetImplemented("The statement modifier '\(word.text)'", at: probe.position)
-			}
-			if Parser.statementOpeners.contains(word.text) {
+			// A modifier that reaches this point follows a statement that takes none.
+			let isModifier = Parser.statementModifiers.contains(word.text) && !followsBlock
+			if isModifier || Parser.statementOpeners.contains(word.text) {
 				return makeError(.confused(reason: "Missing semicolon"), at: end)
 			}
 		}
-		if end > 0 && lexer.scalar(at: end - 1) == "}" {
+		if followsBlock {
 			return makeError(.confused(reason: "Strange text after block (missing semicolon or comma?)"), at: end)
 		}
 		let startsTerm = CharacterClass.isOne(next, of: "$@'\"") || CharacterClass.isWord(next)
@@ -229,21 +268,47 @@ public struct Parser {
 
 	// MARK: Statements
 
+	/// Statement keywords that are read as a routine call when a parenthesis
+	/// follows them directly.
+	static let conditionKeywords: Set<String> = ["if", "unless", "while", "until", "for"]
+
 	mutating func parseStatement() throws -> Statement {
 		let start = lexer.position
 		if lexer.peek() == "{" {
 			// Braces at the start of a statement are a block that runs where
-			// it stands, unless the statement goes on: then the block is the
-			// first term of an expression.
-			let block = try parseBlock()
-			if try !blockContinuesAsExpression() {
-				return Statement(kind: .block(block), range: block.range)
+			// it stands, unless they compose a hash or the statement goes
+			// on: then they are the first term of an expression.
+			let (block, facts) = try parseBlockWithFacts()
+			let continues = try blockContinuesAsExpression()
+			if !continues && !composesHash(block, facts: facts) {
+				return try parseStatementModifiers(after: Statement(kind: .block(block), range: block.range))
 			}
-			let value = try blockValue(block)
-			let expression = try parseExpression(leading: TermResult(expression: value))
-			return Statement(kind: .expression(expression), range: expression.range)
+			var expression = blockValue(block, facts: facts)
+			if continues {
+				expression = try parseExpression(leading: TermResult(expression: expression))
+			}
+			return try parseStatementModifiers(
+				after: Statement(kind: .expression(expression), range: expression.range))
 		}
-		if let word = lexer.peekIdentifier(), word.text == "if" || word.text == "unless" {
+		if let word = lexer.peekIdentifier(), isKeywordEnd(at: word.end) {
+			switch word.text {
+			case "while", "until":
+				lexer.position = word.end
+				return try parseWhileLoop(keyword: word.text == "while" ? .while : .until, start: start)
+			case "repeat":
+				lexer.position = word.end
+				return try parseRepeatLoop(start: start)
+			case "for":
+				lexer.position = word.end
+				return try parseForLoop(start: start)
+			case "use":
+				lexer.position = word.end
+				return try parseUse(start: start)
+			default:
+				break
+			}
+		}
+		if let word = lexer.peekIdentifier(), Parser.conditionKeywords.contains(word.text) {
 			if lexer.scalar(at: word.end) == "(" {
 				// Read as a routine call, which is never what was meant.
 				let sorrow = makeError(.keywordAsFunction(word: word.text, needParens: false), at: word.end)
@@ -257,38 +322,266 @@ public struct Parser {
 				}
 				return Statement(kind: .expression(expression), range: expression.range)
 			}
-			if isKeywordEnd(at: word.end) {
+			if isKeywordEnd(at: word.end) && (word.text == "if" || word.text == "unless") {
 				lexer.position = word.end
 				return try parseConditional(keyword: word.text, start: start)
 			}
 		}
 		let expression = try parseExpression()
-		return Statement(kind: .expression(expression), range: expression.range)
+		return try parseStatementModifiers(after: Statement(kind: .expression(expression), range: expression.range))
 	}
+
+	// MARK: Statement modifiers
+
+	/// A modifier keyword found after a statement.
+	struct ModifierKeyword {
+		var word: IdentifierToken
+		var start: Int
+	}
+
+	/// The modifier keyword that follows the cursor, if any; nothing is consumed.
+	func peekStatementModifier() throws -> ModifierKeyword? {
+		if lexer.position == statementEndMark {
+			return nil
+		}
+		var probe = lexer
+		try probe.skipWhitespace()
+		guard let word = probe.peekIdentifier(), Parser.statementModifiers.contains(word.text),
+			isKeywordEnd(at: word.end)
+		else {
+			return nil
+		}
+		return ModifierKeyword(word: word, start: probe.position)
+	}
+
+	/// Parses a modifier whose keyword has been found.
+	mutating func parseStatementModifier(_ found: ModifierKeyword) throws -> StatementModifier {
+		guard let keyword = StatementModifierKeyword(rawValue: found.word.text) else {
+			throw notYetImplemented("The statement modifier '\(found.word.text)'", at: found.start)
+		}
+		lexer.position = found.word.end
+		let expression = try parseExpression()
+		return StatementModifier(
+			keyword: keyword, expression: expression, keywordRange: SourceRange(found.start, found.word.end))
+	}
+
+	/// Parses the modifiers after a statement, if there are any.
+	///
+	/// A statement takes one modifier, or a condition followed by a loop.
+	/// Any other chain reads like two statements without a semicolon between them.
+	mutating func parseStatementModifiers(after statement: Statement) throws -> Statement {
+		guard let first = try peekStatementModifier() else {
+			return statement
+		}
+		var condition: StatementModifier? = nil
+		var loop: StatementModifier? = nil
+		let modifier = try parseStatementModifier(first)
+		if modifier.keyword.isLoop {
+			loop = modifier
+		} else {
+			condition = modifier
+			if let next = try peekStatementModifier(),
+				let keyword = StatementModifierKeyword(rawValue: next.word.text), keyword.isLoop
+			{
+				loop = try parseStatementModifier(next)
+			}
+		}
+		if let extra = try peekStatementModifier() {
+			if StatementModifierKeyword(rawValue: extra.word.text) == nil {
+				throw notYetImplemented("The statement modifier '\(extra.word.text)'", at: extra.start)
+			}
+			throw makeError(.confused(reason: "Missing semicolon"), at: extra.start)
+		}
+		let modified = ModifiedStatement(body: statement, condition: condition, loop: loop)
+		return Statement(kind: .modified(modified), range: SourceRange(statement.range.lowerBound, lexer.position))
+	}
+
+	// MARK: Loops
+
+	/// Parses a `while` or `until` loop; the cursor is just past the keyword.
+	mutating func parseWhileLoop(keyword: LoopKeyword, start: Int) throws -> Statement {
+		let condition = try parseExpression()
+		let block = try parsePointyBlock()
+		let loop = WhileLoop(
+			keyword: keyword, condition: condition, testsAfterBody: false, signature: block.signature, body: block.body)
+		return Statement(kind: .whileLoop(loop), range: SourceRange(start, lexer.position))
+	}
+
+	/// Parses a `repeat` loop; the cursor is just past the keyword.
+	///
+	/// The condition stands in front of the body or after it; either way the
+	/// body runs once before the condition is tested.
+	mutating func parseRepeatLoop(start: Int) throws -> Statement {
+		try lexer.skipWhitespace()
+		if let word = lexer.peekIdentifier(), let keyword = LoopKeyword(rawValue: word.text), isKeywordEnd(at: word.end) {
+			lexer.position = word.end
+			let condition = try parseExpression()
+			let block = try parsePointyBlock()
+			let loop = WhileLoop(
+				keyword: keyword, condition: condition, testsAfterBody: true, signature: block.signature,
+				body: block.body)
+			return Statement(kind: .whileLoop(loop), range: SourceRange(start, lexer.position))
+		}
+
+		let block = try parsePointyBlock()
+		let afterBody = lexer.position
+		// The keyword may stand on the line after the closing brace.
+		try lexer.skipWhitespace()
+		guard let word = lexer.peekIdentifier(), let keyword = LoopKeyword(rawValue: word.text),
+			isKeywordEnd(at: word.end)
+		else {
+			throw makeError(.missing(what: "\"while\" or \"until\""), at: afterBody)
+		}
+		lexer.position = word.end
+		let condition = try parseExpression()
+		var probe = lexer
+		try probe.skipWhitespace()
+		if probe.matches("->") || probe.matches("<->") {
+			// The parameters of this form belong in front of the body.
+			throw makeError(
+				.adHoc(
+					payload: "Unexpected block in infix position (missing statement control word before the "
+						+ "expression? Or did you forget a semi-colon?)"),
+				at: lexer.position)
+		}
+		let loop = WhileLoop(
+			keyword: keyword, condition: condition, testsAfterBody: true, signature: block.signature, body: block.body)
+		return Statement(kind: .whileLoop(loop), range: SourceRange(start, lexer.position))
+	}
+
+	/// Parses a `for` loop; the cursor is just past the keyword.
+	mutating func parseForLoop(start: Int) throws -> Statement {
+		let source = try parseExpression()
+		let block = try parsePointyBlock()
+		let loop = ForLoop(source: source, signature: block.signature, body: block.body)
+		return Statement(kind: .forLoop(loop), range: SourceRange(start, lexer.position))
+	}
+
+	/// The block of a statement keyword with the parameters written in front of it.
+	struct PointyBlock {
+		var signature: Signature?
+		var body: Block
+	}
+
+	/// Parses the block a statement keyword requires, with the parameters an
+	/// arrow may put in front of it: `{ … }` or `-> $a, $b { … }`.
+	///
+	/// The parameters are declared in the scope of the block.
+	mutating func parsePointyBlock() throws -> PointyBlock {
+		let end = lexer.position
+		try lexer.skipWhitespace()
+		if lexer.matches("<->") {
+			throw notYetImplemented("Blocks with read-write parameters", at: lexer.position)
+		}
+		guard lexer.matches("->") else {
+			guard lexer.peek() == "{" else {
+				throw makeError(.missing(what: "block"), at: end)
+			}
+			return PointyBlock(signature: nil, body: try parseBlock())
+		}
+		lexer.advance(2)
+		let scope = openScope(.block)
+		try lexer.skipWhitespace()
+		let signatureStart = lexer.position
+		var signatureEnd = signatureStart
+		var parameters: [Parameter] = []
+		while lexer.peek() != "{" {
+			if lexer.isAtEnd {
+				throw makeError(.missing(what: "block"), at: signatureEnd)
+			}
+			parameters.append(try parseParameter())
+			signatureEnd = lexer.position
+			try lexer.skipWhitespace()
+			if lexer.peek() == "," {
+				lexer.advance()
+				try lexer.skipWhitespace()
+			} else if lexer.peek() != "{" {
+				throw makeError(.missing(what: "block"), at: signatureEnd)
+			}
+		}
+		let signature = Signature(parameters: parameters, range: SourceRange(signatureStart, signatureEnd))
+		let body = try parseBraces(scope: scope)
+		closeScope()
+		return PointyBlock(signature: signature, body: body)
+	}
+
+	// MARK: Use
+
+	/// Parses a `use` statement; the cursor is just past the keyword.
+	///
+	/// The environment is told at once: what a module brings into scope
+	/// changes how the text after the statement is read.
+	mutating func parseUse(start: Int) throws -> Statement {
+		let keywordEnd = lexer.position
+		try lexer.skipWhitespace()
+		let targetStart = lexer.position
+		let target: UseTarget
+		if lexer.peek() == "v" && CharacterClass.isDigit(lexer.peek(1)) {
+			lexer.advance()
+			let versionStart = lexer.position
+			while CharacterClass.isWord(lexer.peek()) || CharacterClass.isOne(lexer.peek(), of: ".*+") {
+				lexer.advance()
+			}
+			target = .version(lexer.source.text(in: versionStart..<lexer.position))
+		} else if let word = lexer.peekIdentifier() {
+			var parts = [word.text]
+			var end = word.end
+			while lexer.scalar(at: end) == ":" && lexer.scalar(at: end + 1) == ":",
+				let next = lexer.identifierEnd(from: end + 2)
+			{
+				parts.append(lexer.source.text(in: (end + 2)..<next))
+				end = next
+			}
+			lexer.position = end
+			target = .module(Name(parts: parts))
+		} else {
+			throw makeError(.malformed(what: "use"), at: keywordEnd)
+		}
+		let statement = UseStatement(target: target, targetRange: SourceRange(targetStart, lexer.position))
+
+		var probe = lexer
+		try probe.skipWhitespace()
+		if !(probe.isAtEnd || probe.peek() == ";" || Parser.isClosingBracket(probe.peek())) {
+			throw notYetImplemented("Arguments of a use statement", at: probe.position)
+		}
+		try environment.use(statement)
+		return Statement(kind: .use(statement), range: SourceRange(start, lexer.position))
+	}
+
+	// MARK: Conditionals
 
 	/// Parses an `if` or `unless` statement; the cursor is just past the keyword.
 	mutating func parseConditional(keyword: String, start: Int) throws -> Statement {
 		let isUnless = keyword == "unless"
 		var branches: [ConditionalBranch] = []
 		var elseBlock: Block? = nil
+		var elseSignature: Signature? = nil
 		var branchKeyword: ConditionalKeyword = isUnless ? .unless : .`if`
 		var branchStart = start
 
 		while true {
 			let condition = try parseExpression()
-			let body = try parseRequiredBlock()
+			let block = try parsePointyBlock()
 			branches.append(
 				ConditionalBranch(
-					keyword: branchKeyword, condition: condition, body: body,
+					keyword: branchKeyword, condition: condition, signature: block.signature, body: block.body,
 					range: SourceRange(branchStart, lexer.position)))
 
 			// `elsif` and `else` may follow on a later line; when neither
 			// does, the statement ends right after the block.
 			let afterBlock = lexer.position
 			try lexer.skipWhitespace()
-			guard let word = lexer.peekIdentifier(), word.text == "elsif" || word.text == "else" else {
+			guard let word = lexer.peekIdentifier(), word.text == "elsif" || word.text == "else" || word.text == "elif"
+			else {
 				lexer.position = afterBlock
 				break
+			}
+			if word.text == "elif" {
+				if !isKeywordEnd(at: word.end) {
+					lexer.position = afterBlock
+					break
+				}
+				throw makeError(.malformedElsif(what: "elif"), at: word.end)
 			}
 			if isUnless {
 				throw makeError(.unlessElse(keyword: word.text), at: word.end)
@@ -305,29 +598,27 @@ public struct Parser {
 			if let following = probe.peekIdentifier(), following.text == "if" {
 				throw makeError(.malformedElsif(what: "else if"), at: following.end)
 			}
-			elseBlock = try parseRequiredBlock()
+			let finalBlock = try parsePointyBlock()
+			elseBlock = finalBlock.body
+			elseSignature = finalBlock.signature
 			break
 		}
-		let conditional = Conditional(branches: branches, elseBlock: elseBlock)
+		let conditional = Conditional(branches: branches, elseBlock: elseBlock, elseSignature: elseSignature)
 		return Statement(kind: .conditional(conditional), range: SourceRange(start, lexer.position))
-	}
-
-	/// Parses the block a statement keyword requires.
-	mutating func parseRequiredBlock() throws -> Block {
-		let end = lexer.position
-		try lexer.skipWhitespace()
-		guard lexer.peek() == "{" else {
-			throw makeError(.missing(what: "block"), at: end)
-		}
-		return try parseBlock()
 	}
 
 	/// Parses a block in a scope of its own; the cursor is on its opening brace.
 	mutating func parseBlock() throws -> Block {
-		let scope = environment.enterScope(.block)
+		return try parseBlockWithFacts().block
+	}
+
+	/// Parses a block in a scope of its own and tells what was seen directly
+	/// in that scope; the cursor is on the opening brace.
+	mutating func parseBlockWithFacts() throws -> (block: Block, facts: ScopeFacts) {
+		let scope = openScope(.block)
 		let block = try parseBraces(scope: scope)
-		environment.leaveScope()
-		return block
+		let facts = closeScope()
+		return (block, facts)
 	}
 
 	/// Parses the braces of a block and the statements between them; the

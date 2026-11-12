@@ -53,6 +53,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// enclosing scope. Declaring one of them here afterwards would
 		// change the meaning of code already read.
 		var outerUses: Set<String>
+		// The routines a `use` in this scope brought in: their names
+		// without `&`, and the routines themselves, which the runtime
+		// keeps alive.
+		var imports: [(name: String, routine: Value)] = []
 	}
 
 	let source: Source
@@ -61,6 +65,8 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// The runtime the unit is compiled for, while it is being compiled;
 	// nil for an environment that answers from lists.
 	let runtime: UnsafeMutablePointer<Runtime>?
+	// Where the sources of modules come from; nil when there are none.
+	let modules: ModuleProvider?
 	var scopes: [ScopeRecord]
 	var current = 0
 
@@ -83,6 +89,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		self.types = typeTable
 		self.routines = Set(routines)
 		runtime = nil
+		modules = nil
 		scopes = [ScopeRecord(parent: -1, kind: nil, variables: [], routines: [:], outerUses: [])]
 	}
 
@@ -101,11 +108,14 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	///   - runtime: The runtime. The pointer has to stay valid, and nothing
 	///     else may hold the runtime, for as long as the environment is
 	///     asked anything; the compilation driver sees to both.
-	public init(source: Source, liveRuntime runtime: UnsafeMutablePointer<Runtime>) {
+	///   - modules: Where the source of a module named by `use` comes
+	///     from; without a provider there are no modules.
+	public init(source: Source, liveRuntime runtime: UnsafeMutablePointer<Runtime>, modules: ModuleProvider? = nil) {
 		self.source = source
 		types = [:]
 		routines = []
 		self.runtime = runtime
+		self.modules = modules
 		scopes = [ScopeRecord(parent: -1, kind: nil, variables: [], routines: [:], outerUses: [])]
 	}
 
@@ -263,6 +273,92 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		return .unknown
 	}
 
+	/// Acts on a `use` statement, right after the parser has read it and
+	/// before it reads on.
+	///
+	/// A language version up to the one implemented is accepted and changes
+	/// nothing; a later one ends the compilation. A module is loaded, once
+	/// per runtime, and the routines it exports become routines of the
+	/// scope the statement stands in.
+	///
+	/// - Throws: ``SyntaxError`` of class `X::Language::Unsupported` for a
+	///   language version that is not implemented, of class `X::NYI` for a
+	///   module nobody provides, and of class `X::Comp::AdHoc` for a module
+	///   that does not compile or fails while it is loaded.
+	public func use(_ statement: UseStatement) throws {
+		switch statement.target {
+		case .version(let version):
+			let number = version.hasPrefix("v") ? String(version.dropFirst()) : version
+			if number.hasPrefix("6.e") {
+				throw SyntaxError(
+					.custom(
+						typeName: "X::Language::Unsupported",
+						fields: [SyntaxError.Field("version", .string(version))],
+						message: "No compiler available for Raku \(version)"
+					),
+					at: statement.targetRange.lowerBound,
+					in: source
+				)
+			}
+			return
+		case .module(let name):
+			try loadModule(name.text, at: statement.targetRange.lowerBound)
+		}
+	}
+
+	// The one place where a module enters a compilation: by the time this
+	// returns, the routines the module exports are names the rest of the
+	// scope can call.
+	//
+	// A module is a unit of its own. The first `use` of it in a runtime
+	// compiles it and runs it, right here, while the unit that uses it is
+	// still being read: the runtime is free at this moment, because the
+	// parser is waiting for this call. What the module's code keeps in its
+	// own variables lives on in the closures of its routines; what it
+	// queues for the end of the program runs after everything the using
+	// unit queues. A later `use`, in this unit or in another, finds the
+	// module loaded and only takes its routines.
+	func loadModule(_ name: String, at position: Int) throws {
+		guard let runtime else {
+			throw SyntaxError(.notYetImplemented(feature: "Loading the module '\(name)'"), at: position, in: source)
+		}
+		if !runtime.pointee.isModuleLoaded(name) {
+			guard let module = modules?(name) else {
+				throw SyntaxError(.notYetImplemented(feature: "Loading the module '\(name)'"), at: position, in: source)
+			}
+			let unit: CompiledUnit
+			do {
+				unit = try Compiler.compile(module.text, name: module.name, asModule: name, in: &runtime.pointee, modules: modules)
+			} catch let failure as ParseFailure {
+				let problem = failure.primary
+				let place = " (\(module.name) line \(problem.line))"
+				throw SyntaxError(.adHoc(payload: "The module '\(name)' does not compile\(place): \(problem.message)"), at: position, in: source)
+			}
+			// Loaded from here on, also when its code fails below: a
+			// second attempt would run the part that worked a second time.
+			runtime.pointee.beginModule(name)
+			do {
+				// The code object is called before anything else can
+				// allocate, which is all the rooting it needs.
+				_ = try runtime.pointee.call(.object(unit.code))
+			} catch {
+				let fault = runtime.pointee.takeFault()
+				let problem = fault?.message ?? "no description"
+				throw SyntaxError(.adHoc(payload: "The module '\(name)' failed while it was loaded: \(problem)"), at: position, in: source)
+			}
+		}
+		for export in runtime.pointee.exports(ofModule: name) where scopes[current].routines[export.name] == nil {
+			scopes[current].routines[export.name] = .single
+			scopes[current].variables.append(DeclaredVariable(
+				name: "&" + export.name,
+				scope: .my,
+				range: SourceRange(position, position),
+				role: .routine
+			))
+			scopes[current].imports.append((name: export.name, routine: export.routine))
+		}
+	}
+
 	func indexOfVariable(_ name: String, in scope: Int) -> Int? {
 		scopes[scope].variables.firstIndex { $0.name == name }
 	}
@@ -311,6 +407,14 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	/// by several `multi` routines is listed once.
 	public func declarations(in scope: ScopeID) -> [DeclaredVariable] {
 		scopes[scope.rawValue].variables
+	}
+
+	/// The routines a `use` statement brought into a scope: the name of
+	/// each without `&`, and the routine itself, a closure or a dispatcher
+	/// the runtime keeps alive. Each is also among the declarations of the
+	/// scope, under `&` and its name.
+	public func importedRoutines(in scope: ScopeID) -> [(name: String, routine: Value)] {
+		scopes[scope.rawValue].imports
 	}
 
 	/// How a routine a scope declares itself was declared: alone under its

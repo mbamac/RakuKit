@@ -44,10 +44,10 @@ extension Parser {
 	mutating func parseRegexLiteral() throws -> TermResult {
 		let start = lexer.position
 		lexer.advance()
-		let scope = environment.enterScope(.regex)
+		let scope = openScope(.regex)
 		let pattern = try parseRegexPattern(terminator: "/")
 		lexer.advance()
-		environment.leaveScope()
+		closeScope()
 		let range = SourceRange(start, lexer.position)
 		let literal = RegexLiteral(pattern: pattern, scope: scope, range: range)
 		return TermResult(expression: Expr(kind: .regex(literal), range: range))

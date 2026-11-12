@@ -1,0 +1,8 @@
+1..6
+ok 1 - # SKIP reason one
+ok 2 - # SKIP reason two
+ok 3 - # SKIP reason two
+ok 4 - # SKIP
+ok 5 - # SKIP 1
+ok 6 - # SKIP 
+ok 7 - # SKIP has  \# hash

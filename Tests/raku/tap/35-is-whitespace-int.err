@@ -1,0 +1,5 @@
+# Failed test 'int vs str with space'
+# at 35-is-whitespace-int.t line 3
+# expected: "1 "
+#      got: 1
+# You failed 1 test of 1

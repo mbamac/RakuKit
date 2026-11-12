@@ -1,0 +1,5 @@
+1..2
+not ok 1 - first
+# second  \# third
+not ok 2 - x
+# y

@@ -455,6 +455,15 @@ struct InterpolationSemanticsTests {
 		ValueCase("my $b = 9; $b = 10; \"b is $b\"", "b is 10"),
 		ValueCase("\"plain\"", "plain"),
 		ValueCase("\"\"", ""),
+		// A block of code inside the string: the value of the block is the
+		// text, whatever follows it stays text.
+		ValueCase("my $b = 'B'; \"{$b}x\"", "Bx"),
+		ValueCase("\"{1 + 1}\"", "2"),
+		ValueCase("my $b = 'B'; \"x{$b}\"", "xB"),
+		ValueCase("my $b = 'B'; \"<{$b}>\"", "<B>"),
+		ValueCase("\"{ 1 + 1 }{ 2 + 2 }\"", "24"),
+		ValueCase("\"a{1}b{2}c\"", "a1b2c"),
+		ValueCase("my $b = 'B'; $b = 'C'; \"{$b}\"", "C"),
 	]
 
 	@Test("a double-quoted string has the text of its parts, a variable read when the string is evaluated", arguments: HeapMode.allCases, InterpolationSemanticsTests.values)

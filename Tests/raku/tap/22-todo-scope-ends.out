@@ -1,0 +1,5 @@
+1..2
+not ok 1 - in scope # TODO one
+# Failed test 'in scope'
+# at 22-todo-scope-ends.t line 4
+not ok 2 - out of scope

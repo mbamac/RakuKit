@@ -33,7 +33,8 @@ extension Runtime {
 	///
 	/// A callable that fails does not stop the others and is not a failure
 	/// of the program: the failures are reported together, on the standard
-	/// error of the program, after the last callable has run.
+	/// error of the program, after the last callable has run. A callable
+	/// that calls `exit` sets ``exitStatus`` and ends there.
 	public mutating func runEndPhasers() {
 		var failures: [InternalFault] = []
 		while let root = endPhasers.popLast() {
@@ -43,7 +44,9 @@ extension Runtime {
 				// can be given back right after.
 				_ = try call(callable)
 			} catch {
-				if let fault = takeFault() {
+				// An `exit` ends the block it stands in and leaves its
+				// status; the blocks still queued run all the same.
+				if !takeExit(), let fault = takeFault() {
 					failures.append(fault)
 				}
 			}

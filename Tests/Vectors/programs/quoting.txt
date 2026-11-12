@@ -1,0 +1,98 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/quoting.programs
+ok	say q{a {b} c}	a {b} c\n
+ok	say q[a [b] c]	a [b] c\n
+ok	say q<a <b> c>	a <b> c\n
+ok	say q{{ab}}	ab\n
+ok	say q[[$foo $bar]]	$foo $bar\n
+ok	say Q{a\\nb\\\\c $x}	a\\nb\\\\c $x\n
+ok	say Q{a $x}	a $x\n
+ok	say q{a\\}b}	a}b\n
+ok	say q{a\\{b}	a{b\n
+ok	say q{a\\'b}	a\\'b\n
+ok	say 'a\\nb'	a\\nb\n
+ok	say 'a\\\\b'	a\\b\n
+ok	say 'a\\'b'	a'b\n
+ok	say 'a\\tb'	a\\tb\n
+ok	say 'a\\"b'	a\\"b\n
+ok	say q{a\\nb}	a\\nb\n
+ok	say qq{a\\nb}	a\nb\n
+ok	say qq{a {1+1} b}	a {1+1} b\n
+ok	say qq<a {1+1} b>	a 2 b\n
+ok	say q (a b)	a b\n
+ok	say q <a b>	a b\n
+ok	say qq[x]	x\n
+ok	say Q[x [y] z]	x [y] z\n
+ok	say q{}	\n
+ok	say qq{}	\n
+ok	say "a\\tb"	a\tb\n
+ok	say "\\e" eq "\\x[1B]"	True\n
+ok	say "\\0" eq "\\x[0]"	True\n
+ok	say "\\$x"	$x\n
+ok	say "\\@a"	@a\n
+ok	say "\\{"	{\n
+ok	say "a\\\\b"	a\\b\n
+ok	say "\\""	"\n
+ok	say "a\\'b"	a'b\n
+ok	say "a\\ b"	a b\n
+ok	say 'a' ~ q{b} ~ "c"	abc\n
+ok	say "{1 + 1}"	2\n
+ok	my $b = 'B'; say "{$b}x"	Bx\n
+ok	my $b = 'B'; say "x{$b}"	xB\n
+ok	my $b = 'B'; say "<{$b}>"	<B>\n
+ok	say "{ 1 + 1 }{ 2 + 2 }"	24\n
+ok	say "a{1}b{2}c"	a1b2c\n
+ok	my $x = 'X'; say "$x."	X.\n
+ok	my $x = 'X'; say "$x.foo"	X.foo\n
+ok	my $x = 'X'; say "$x-"	X-\n
+ok	my $x = 'X'; say "<$x>"	<X>\n
+ok	my $x = 'X'; say "$x$x"	XX\n
+errp	my $x = 'X'; say "${x}"		X::Obsolete	Unsupported use of ${x}. In Raku please use: {$x}.
+ok	my @a = 1, 2; say "@a"	@a\n
+ok	my @a = 1, 2; say "@a[]"	1 2\n
+ok	my @a = 1, 2; say "@a[0]"	1\n
+ok	my @a = 1, 2; say "@a.elems()"	2\n
+ok	my %h = a => 1; say "%h"	%h\n
+ok	my %h = a => 1; say "%h<a>"	1\n
+ok	my %h = a => 1; say "%h{'a'}"	1\n
+ok	say "a@b.c"	a@b.c\n
+ok	say "x@a.y"	x@a.y\n
+ok	my $x = 'X'; say "$x[0]"	X\n
+ok	my $x = [1, 2]; say "$x"	1 2\n
+ok	my $x = 'X'; say "{$x}[0]"	X[0]\n
+ok	my $foo-bar = 'FB'; say "$foo-bar"	FB\n
+errp	my $x = 'X'; say "$x's"		X::Undeclared	Variable '$x's' is not declared
+ok	say "\\c111"	o\n
+ok	say "\\c[111,107]"	ok\n
+ok	say "\\c[LATIN SMALL LETTER O]"	o\n
+ok	say "\\c[LATIN SMALL LETTER O, LATIN SMALL LETTER K]"	ok\n
+ok	say "\\c[latin small letter o]"	o\n
+ok	say "\\c[ LATIN SMALL LETTER O ]"	o\n
+ok	say "\\c[DIGIT ONE, 0x41]"	1A\n
+ok	say "\\c[65, DIGIT ONE]"	A1\n
+ok	say "\\c[LF]" eq "\\x[A]"	True\n
+ok	say "\\c[NULL]" eq "\\x[0]"	True\n
+ok	say "\\c[SPACE]" eq " "	True\n
+ok	say "\\c65"	A\n
+ok	say "\\c@" eq "\\x[0]"	True\n
+ok	say "\\cA" eq "\\x[1]"	True\n
+ok	say "\\cJ" eq "\\x[A]"	True\n
+ok	say "\\x41"	A\n
+ok	say "\\x[42,43]"	BC\n
+ok	say "\\x[1F600]"	😀\n
+ok	say "\\o101"	A\n
+errp	say "\\c[NO SUCH NAME]"		X::Comp::AdHoc	Unrecognized character name [NO SUCH NAME]
+errp	say "\\c[]"		X::Comp::AdHoc	Unrecognized \\c character
+errp	say "\\c[1114112]"		X::AdHoc	chr codepoint 1114112 (0x110000) is out of bounds
+ok	my $foo-bar = 1; say $foo-bar	1\n
+ok	my $don't = 2; say $don't	2\n
+ok	my $a1-b2 = 3; say $a1-b2	3\n
+ok	my $x'y'z = 4; say $x'y'z	4\n
+ok	my $x-_y = 5; say $x-_y	5\n
+ok	my $é-ü = 6; say $é-ü	6\n
+ok	my $a = 5; say $a-1	4\n
+ok	my $a = 5; say $a-1-1	3\n
+ok	my $a = 5; say $a - 1	4\n
+ok	sub foo-bar { 7 }; say foo-bar()	7\n
+ok	sub don't { 8 }; say don't()	8\n
+ok	my $x-y = 4; my $x = 9; say $x-y	4\n
+errp	say $a-b		X::Undeclared	Variable '$a-b' is not declared

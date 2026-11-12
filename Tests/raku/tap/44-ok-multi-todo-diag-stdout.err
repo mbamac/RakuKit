@@ -1,0 +1,5 @@
+# Failed test 'plain is'
+# at 44-ok-multi-todo-diag-stdout.t line 5
+# expected: 'd'
+#      got: 'c'
+# You failed 1 test of 2

@@ -1,0 +1,5 @@
+1..4
+ok 1 - str
+not ok 2 - empty str
+ok 3 - str zero
+not ok 4 - Any

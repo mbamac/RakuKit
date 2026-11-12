@@ -266,7 +266,8 @@ extension OperatorTable {
 
 		// Item assignment.
 		entries.append(.infix("=", .itemAssignment, traits: .fiddly, role: .assignment))
-		entries += OperatorEntry.infixes(.itemAssignment, [":=", "::="], traits: .fiddly)
+		entries.append(.infix(":=", .itemAssignment, traits: .fiddly, role: .binding))
+		entries.append(.infix("::=", .itemAssignment, traits: .fiddly))
 		entries += OperatorEntry.infixes(.itemAssignment, ["=>", "⚛=", "⚛+=", "⚛-=", "⚛−="])
 		entries += OperatorEntry.infixAliases(.itemAssignment, [("⇒", "=>")])
 

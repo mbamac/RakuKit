@@ -1,0 +1,5 @@
+1..4
+not ok 1 - inner space
+not ok 2 - trailing newline
+not ok 3 - tab
+not ok 4 - both sides

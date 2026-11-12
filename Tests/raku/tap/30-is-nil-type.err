@@ -1,0 +1,5 @@
+# Failed test 'Int vs Str type'
+# at 30-is-nil-type.t line 5
+# expected: (Str)
+#      got: (Int)
+# You failed 1 test of 3

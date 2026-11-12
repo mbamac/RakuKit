@@ -1,0 +1,9 @@
+# Failed test 'str 1.0 vs int'
+# at 13-is-int-str.t line 4
+# expected: '1'
+#      got: '1.0'
+# Failed test 'rat vs rat'
+# at 13-is-int-str.t line 6
+# expected: '1.6'
+#      got: '1.5'
+# You failed 2 tests of 4

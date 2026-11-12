@@ -316,20 +316,28 @@ public struct ListFlags: OptionSet, BitwiseCopyable, Sendable {
 	public static let slip = ListFlags(rawValue: 1 << 1)
 }
 
-/// The extra fields of a `Scalar` that stands for an array element that does
-/// not exist yet.
+/// The extra fields of a `Scalar` that stands for an element of an array or
+/// of a hash that does not exist yet.
 ///
-/// Reading `@a[7]` of a shorter array does not change the array; it gives
-/// such a container. The first assignment to it makes it the real element:
-/// it takes the element descriptor of the array, is stored into the array
-/// at its index, and is an ordinary `Scalar` from then on. Whoever kept a
-/// reference to it (a binding, an argument) holds the element itself.
+/// Reading `@a[7]` of a shorter array, or `%h<k>` of a hash without that
+/// key, does not change the array or the hash; it gives such a container.
+/// The first assignment to it makes it the real element: it takes the
+/// element descriptor of its owner, is stored into the owner at its index
+/// or under its key, and is an ordinary `Scalar` from then on. Whoever kept
+/// a reference to it (a binding, an argument) holds the element itself.
+///
+/// The owner can also be a container whose content is undefined
+/// (`my $h; $h<a> = 1`, and every step but the last of `%h<a><b> = 1`). The
+/// assignment then first gives that container something to hold the
+/// element: an `Array` for an index, a `Hash` for a key.
 public enum VivifierLayout {
-	/// The array the element belongs to; absent once the container is in it.
+	/// What the element belongs to: an array, a hash, or a container that
+	/// gets one of them when the element is assigned. Absent once the
+	/// container is in place.
 	@inlinable @inline(__always)
 	public static var array: Int { 2 }
 
-	/// The index of the element, an `Int`.
+	/// The place of the element: an `Int` index, or a `Str` key.
 	@inlinable @inline(__always)
 	public static var index: Int { 3 }
 
@@ -465,9 +473,50 @@ public struct CoreIntrinsics: BitwiseCopyable, Sendable {
 	/// and always fails, with the error of an assignment to something
 	/// read-only.
 	public var readonlyAssignment: NativeID
+	/// Makes the `Hash` of a variable. Without arguments, or with one: the
+	/// descriptor of its value containers.
+	public var newHash: NativeID
+	/// Makes a `Hash` from the value of the expression between braces;
+	/// without an argument, an empty one.
+	public var hashLiteral: NativeID
+	/// The element under a key. Two arguments: what is indexed, as it is,
+	/// and the key. Returns the container of the element, or one that
+	/// creates the element when it is assigned to.
+	public var atKey: NativeID
+	/// Makes a `Pair`. Two arguments: the key and the value. It is the
+	/// routine of the operator `=>`.
+	public var pair: NativeID
+	/// Binds a variable that the program binds somewhere. Two arguments:
+	/// the cell of the variable and what the variable stands for from now
+	/// on, as it is. Returns the second.
+	public var bindVariable: NativeID
+	/// Makes what a `for` loop walks out of the value after `for`, given as
+	/// it is: a positional object whose slots are the values of the turns.
+	public var forSource: NativeID
+	/// Number of turns of a `for` loop. One argument: what ``forSource``
+	/// returned.
+	public var forCount: NativeID
+	/// Adds a routine to what a module exports; the unit of a module calls
+	/// it at its entry. Three arguments: the name of the module, the name
+	/// of the routine, the routine.
+	public var exportRoutine: NativeID
+	/// Assigns to a variable that may stand for a value instead of a
+	/// container (a variable bound with `:=`, the topic of a loop). Two
+	/// arguments: what the variable stands for, and the value. Assigning
+	/// to a value fails as an assignment to a name does. Returns the first.
+	public var assignVariable: NativeID
 
 	/// Creates a set of zero identifiers; `Runtime.init` fills them in.
 	public init() {
+		assignVariable = NativeID(raw: 0)
+		exportRoutine = NativeID(raw: 0)
+		newHash = NativeID(raw: 0)
+		hashLiteral = NativeID(raw: 0)
+		atKey = NativeID(raw: 0)
+		pair = NativeID(raw: 0)
+		bindVariable = NativeID(raw: 0)
+		forSource = NativeID(raw: 0)
+		forCount = NativeID(raw: 0)
 		readonlyAssignment = NativeID(raw: 0)
 		newDispatcher = NativeID(raw: 0)
 		addCandidate = NativeID(raw: 0)

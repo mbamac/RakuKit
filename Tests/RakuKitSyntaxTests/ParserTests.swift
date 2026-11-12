@@ -497,8 +497,7 @@ struct StringTests {
 	}
 
 	@Test("forms of interpolation that are not handled yet are reported as such", arguments: [
-		#""$b[0]""#, #""$b<x>""#, #""$b.uc()""#, #""$b()""#, #""$b {1}""#, #""@a[]""#, #""{1}""#, #""$0""#,
-		#""$*OUT""#,
+		#""$0""#, #""$*OUT""#, #""$(1)""#, #""$@a""#, #""&a()""#, #"'a\q[x]b'"#,
 	])
 	func interpolationNotYetImplemented(code: String) {
 		let rejected = failure(of: code)
@@ -579,7 +578,7 @@ struct StatementTests {
 
 	@Test("a block is a statement of its own", arguments: [
 		TreeCase("{ say 1 }", "(block (call say (int 1)))"),
-		TreeCase("{ }", "(block)"),
+		TreeCase("{;}", "(block)"),
 		TreeCase("{ say 1; say 2 }", "(block (call say (int 1)) (call say (int 2)))"),
 		TreeCase("{ { say 1 } }", "(block (block (call say (int 1))))"),
 		TreeCase("{ my $y = 6; say $y };", "(block (my $y (= (int 6))) (call say (var $y)))"),
@@ -925,12 +924,13 @@ struct ErrorTests {
 	}
 
 	@Test("constructs that are outside the supported language are reported as not yet implemented", arguments: [
-		"my ($a, $b) = 1, 2", "my Int $y", "my $y is rw", "my $y := 1",
-		"$x .= foo", "say 1 if $x", "while 1 { }", "for 1 { }", "loop { }",
-		"-> $y { }", "1 R- 2", "$*OUT", "$0", "class A { }", "use v6",
-		"a => 1", ":a", "$x{'a'}", "do { }", "q/x/", "qq{x}",
-		"$x.^name", "%h", "&f", "1 Z+ 2", "4 !eq 5",
-		"say 1 unless $x", "given 1 { }", "constant X = 1", "BEGIN { }", "‘x’",
+		"my ($a, $b) = 1, 2", "my Int $y", "my $y is rw", "my $y ::= 1",
+		"$x .= foo", "loop { }",
+		"-> $y { }", "1 R- 2", "$*OUT", "$0", "class A { }",
+		":a", "do { }", "qw<a b>", "m/x/", "q:to/END/", "«a b»",
+		"$x.^name", "&f", "1 Z+ 2", "4 !eq 5",
+		"given 1 { }", "with 1 { }", "constant X = 1", "BEGIN { }", "‘x’",
+		"@(1)", "%(a => 1)", "Foo::Bar", "no strict",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)

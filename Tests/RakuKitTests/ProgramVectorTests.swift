@@ -1,6 +1,7 @@
-// Small programs about procedures, multi dispatch, lists, values, exceptions
-// and regexes, run through the public API and compared with the output (or
-// the class and message of the error) expected for them.
+// Small programs about procedures, multi dispatch, lists, values, exceptions,
+// regexes, loops and conditionals, hashes, binding and quoting, run through
+// the public API and compared with the output (or the class and message of
+// the error) expected for them.
 //
 // Expected values come from running the language, not from the code under
 // test; `scripts/vectors/program-vectors.pl` writes the files in
@@ -17,7 +18,7 @@ import RakuKit
 import Testing
 
 struct ProgramVectorTests {
-	static let groups = ["subs", "multi", "lists", "values", "exceptions", "regex"]
+	static let groups = ["subs", "multi", "lists", "values", "exceptions", "regex", "control", "hashes", "binding", "quoting"]
 
 	@Test("every program prints the expected output, or fails with its class and message", arguments: ProgramVectorTests.groups)
 	func programs(_ group: String) throws {

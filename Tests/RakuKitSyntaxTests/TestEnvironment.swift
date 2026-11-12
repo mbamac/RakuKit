@@ -19,6 +19,9 @@ final class TestEnvironment: CompilationEnvironment {
 	/// The kinds handed to `enterScope`, in order.
 	private(set) var openedKinds: [ScopeKind] = []
 
+	/// The `use` statements the parser reported, in order.
+	private(set) var usedModules: [UseStatement] = []
+
 	/// The number of scopes left open, the outermost one included.
 	var depth: Int {
 		return scopes.count
@@ -56,6 +59,26 @@ final class TestEnvironment: CompilationEnvironment {
 		}
 	}
 
+	func use(_ statement: UseStatement) throws {
+		usedModules.append(statement)
+		guard case .module(let name) = statement.target else {
+			return
+		}
+		if name.text == "Test" {
+			// A variable that exists only after the statement was reported:
+			// the text that follows can name it only if the parser told the
+			// environment before reading on.
+			scopes[scopes.count - 1].insert("$brought-by-test")
+		}
+		if name.text == "Nonesuch" {
+			throw SyntaxError(
+				.custom(
+					typeName: "X::CompUnit::UnsatisfiedDependency", fields: [],
+					message: "Could not find Nonesuch"),
+				at: 0, in: Source(""))
+		}
+	}
+
 	func isDeclared(_ variable: Variable) -> Bool {
 		// The topic, the match and the exception variable are always there.
 		if variable.text == "$_" || variable.text == "$/" || variable.text == "$!" {
@@ -83,6 +106,24 @@ final class TestEnvironment: CompilationEnvironment {
 
 /// The variables most test programs use without declaring them.
 let commonVariables = ["$a", "$b", "$x"]
+
+/// The variables the tests of statements, hashes and quoting use without declaring them.
+let syntaxVariables = ["$a", "$b", "$x", "$f", "@a", "%h"]
+
+/// Checks that a piece of code parses to the tree of a test case.
+func expectParsed(
+	_ testCase: TreeCase,
+	declared: [String] = syntaxVariables,
+	sourceLocation: SourceLocation = #_sourceLocation
+) throws {
+	let actual = try tree(testCase.code, declared: declared)
+	#expect(actual == testCase.tree, "parsing \(testCase.code.debugDescription)", sourceLocation: sourceLocation)
+}
+
+/// Parses code and returns its statements.
+func parsedStatements(_ code: String, declared: [String] = syntaxVariables) throws -> [Statement] {
+	return try Parser.parse(code, environment: TestEnvironment(declared: declared)).statements
+}
 
 /// Parses code and returns the tree of the program, one statement per line.
 func tree(_ code: String, declared: [String] = commonVariables) throws -> String {

@@ -18,6 +18,9 @@ extension Parser {
 		/// this precedence may still extend. A chain in parentheses is a
 		/// different node and is never extended.
 		var openChain: Precedence?
+		/// Set when the operand is a bare word read as the key of a pair; the
+		/// range is that of the word.
+		var pairKey: SourceRange? = nil
 	}
 
 	/// An infix operator that waits for its right operand.
@@ -36,6 +39,8 @@ extension Parser {
 		var assignmentBase: OperatorReference? = nil
 		/// A comma at the end of a list has no right operand.
 		var lacksRightOperand = false
+		/// The operator is `:=`.
+		var isBinding = false
 	}
 
 	/// A method call after its invocant: the name and the arguments.
@@ -51,8 +56,8 @@ extension Parser {
 	enum PostfixOperation {
 		case symbol(OperatorEntry, SourceRange)
 		case methodCall(MethodCallSuffix)
-		/// A positional subscript; the range covers the brackets.
-		case subscripted(index: Expr?, range: SourceRange)
+		/// A subscript; the range covers the brackets.
+		case subscripted(kind: SubscriptKind, index: Expr?, range: SourceRange)
 		/// A call of the term's value; the range covers the argument list.
 		case invocation(ArgumentList, range: SourceRange)
 
@@ -67,7 +72,7 @@ extension Parser {
 			switch self {
 			case .symbol(let entry, _): return entry.symbol
 			case .methodCall(let suffix): return "." + suffix.name
-			case .subscripted: return "[ ]"
+			case .subscripted(let kind, _, _): return kind == .positional ? "[ ]" : "{ }"
 			case .invocation: return "( )"
 			}
 		}
@@ -218,6 +223,13 @@ extension Parser {
 						conditionalMiddle: nil, assignmentKind: isItem ? .item : .list)
 					pending.append(.infix(infix))
 					continue parsing
+				case .binding:
+					var infix = PendingInfix(
+						entry: entry, range: range, comparisonPrecedence: entry.precedence,
+						conditionalMiddle: nil, assignmentKind: nil)
+					infix.isBinding = true
+					pending.append(.infix(infix))
+					continue parsing
 				case .comma, .ordinary:
 					let infix = PendingInfix(
 						entry: entry, range: range, comparisonPrecedence: entry.precedence,
@@ -289,7 +301,10 @@ extension Parser {
 		// A scalar variable with anything applied after it no longer makes an
 		// `=` an item assignment: `$x[0] = 1, 2` assigns the list.
 		let isItemTarget = term.isItemTarget && postfixes.isEmpty
-		operands.append(Operand(expression: term.expression, isItemTarget: isItemTarget, openChain: nil))
+		// A word is the key of a pair only as it stands, with nothing applied to it.
+		let pairKey = prefixes.isEmpty && postfixes.isEmpty ? term.pairKey : nil
+		operands.append(
+			Operand(expression: term.expression, isItemTarget: isItemTarget, openChain: nil, pairKey: pairKey))
 
 		// Whichever of the outermost prefix and the outermost postfix binds
 		// looser is applied last, so it goes on the stack first.
@@ -393,11 +408,19 @@ extension Parser {
 			return nil
 		}
 		let entry = match.entry
+		// A minus directly in front of `>` is the arrow of a block with
+		// parameters, as in `if $x -> $v { }`, and ends the expression; in
+		// front of `>>` it is the operand of a hyper operator.
+		if entry.symbol == "-" && lexer.scalar(at: position + 1) == ">" && lexer.scalar(at: position + 2) != ">" {
+			return nil
+		}
 		// The symbols that only begin like an assignment operator (`==`, `<=`,
 		// `=>`, `=:=`) are longer symbols of the table and were preferred above.
 		// The operators with a node of their own stay as they are; after `??`
 		// in particular comes the middle of the conditional, whatever it starts with.
-		let takesAssignment = entry.role == .ordinary || entry.role == .comma
+		// `:=` is among the takers although it has a node: `:==` must be
+		// refused as an assignment operator, not read as a binding to nothing.
+		let takesAssignment = entry.role == .ordinary || entry.role == .comma || entry.role == .binding
 		if takesAssignment && lexer.scalar(at: position + match.length) == "=" {
 			let assignment = OperatorEntry(
 				category: .infix, symbol: entry.symbol + "=", precedence: .itemAssignment, associativity: .right)
@@ -530,6 +553,18 @@ extension Parser {
 				Operand(
 					expression: Expr(kind: .compoundAssignment(assignment), range: range),
 					isItemTarget: left.isItemTarget, openChain: nil))
+		} else if infix.isBinding {
+			let binding = Binding(target: left.expression, value: right.expression, operatorRange: infix.range)
+			operands.append(
+				Operand(
+					expression: Expr(kind: .binding(binding), range: range),
+					isItemTarget: left.isItemTarget, openChain: nil))
+		} else if reference.canonicalSymbol == "=>", let keyRange = left.pairKey,
+			case .string(let key) = left.expression.kind
+		{
+			let pair = PairLiteral(key: key, keyRange: keyRange, value: right.expression)
+			operands.append(
+				Operand(expression: Expr(kind: .pair(pair), range: range), isItemTarget: false, openChain: nil))
 		} else if infix.entry.associativity == .chain {
 			var chain = Chain(operands: [left.expression, right.expression], operators: [reference])
 			if left.openChain == infix.entry.precedence, case .chain(let earlier) = left.expression.kind {
@@ -559,8 +594,8 @@ extension Parser {
 			let call = MethodCall(
 				invocant: expression, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
 			return Expr(kind: .methodCall(call), range: expression.range.union(suffix.range))
-		case .subscripted(let index, let range):
-			let node = Subscript(base: expression, kind: .positional, index: index, bracketRange: range)
+		case .subscripted(let kind, let index, let range):
+			let node = Subscript(base: expression, kind: kind, index: index, bracketRange: range)
 			return Expr(kind: .subscripted(node), range: expression.range.union(range))
 		case .invocation(let arguments, let range):
 			let node = Invocation(callee: expression, arguments: arguments)

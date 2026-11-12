@@ -6,6 +6,7 @@ import Foundation
 import RakuKitBuiltins
 import RakuKitCompiler
 import RakuKitCore
+import RakuKitPrelude
 import RakuKitSyntax
 
 // A piece of work for the interpreter's thread. It gets the runtime by
@@ -109,6 +110,24 @@ enum EvaluationOutcome: Sendable {
 	case failure(RakuError)
 }
 
+// A value kept alive for the host, with what the host can read of it.
+struct RootedValue: Sendable {
+	var root: RootIndex
+	var snapshot: ValueSnapshot
+}
+
+// How a whole program ended.
+struct ProgramOutcome: Sendable {
+	// The value of the last statement, when it was asked for and the
+	// program got that far.
+	var value: RootedValue? = nil
+	// The compilation error or the exception nothing caught.
+	var failure: RakuError? = nil
+	// The status the program gave to `exit`, also when it did so in a
+	// block that runs at its end, after a failure.
+	var exitStatus: Int? = nil
+}
+
 // One interpreter: a runtime and the thread it lives on.
 final class InterpreterCore: @unchecked Sendable {
 	// The stack of the interpreter's thread. Raku calls do not use it:
@@ -204,38 +223,104 @@ final class InterpreterCore: @unchecked Sendable {
 
 	// MARK: Work done on the interpreter's thread
 
-	// Compiles and runs one unit. The result is rooted before anything else
-	// can allocate.
-	static func evaluate(_ source: String, _ runtime: inout Runtime) -> EvaluationOutcome {
+	// The modules shipped with the library, for the compiler: the source of
+	// a module is the file under its name in the resources of the prelude,
+	// with `::` in the name as a directory separator.
+	static func preludeModule(_ name: String) -> ModuleSource? {
+		let parts = name.components(separatedBy: "::")
+		// A name is made of identifiers; anything else names no file here.
+		for part in parts {
+			let isPlain = part.unicodeScalars.allSatisfy { scalar in
+				scalar == "-" || scalar == "'" || scalar == "_" || scalar.properties.isAlphabetic || scalar.properties.numericType != nil
+			}
+			if part.isEmpty || !isPlain {
+				return nil
+			}
+		}
+		var url = preludeResourcesDirectory
+		for part in parts.dropLast() {
+			url = url.appending(path: part, directoryHint: .isDirectory)
+		}
+		url = url.appending(path: parts[parts.count - 1] + ".rakumod", directoryHint: .notDirectory)
+		guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+			return nil
+		}
+		return ModuleSource(text: text, name: url.path(percentEncoded: false))
+	}
+
+	// Compiles and runs one unit as a whole program: the unit, then what
+	// it queued for its end. `name` is what the program is told its source
+	// is called.
+	//
+	// A host that evaluates code wants the value of the last statement:
+	// it is rooted, before anything else can allocate, and handed back,
+	// and a failure is only described in the outcome. A program run as a
+	// script (`asScript`) has no use for the value, and its failure is
+	// written to its standard error here, at the moment it happens: before
+	// the blocks that run at the end of the program, which may write too.
+	static func run(_ source: String, name: String, asScript: Bool, _ runtime: inout Runtime) -> ProgramOutcome {
+		var outcome = ProgramOutcome()
+		runtime.exitStatus = nil
 		let unit: CompiledUnit
 		do {
-			unit = try Compiler.compile(source, in: &runtime)
-		} catch let failure as ParseFailure {
-			return .failure(RakuError(failure))
+			unit = try Compiler.compile(source, name: name, in: &runtime, modules: InterpreterCore.preludeModule)
 		} catch {
-			return .failure(RakuError(
-				typeName: RakuError.internalErrorTypeName,
-				message: "The compiler failed: \(error)",
-				line: nil
-			))
-		}
-		let result: Value
-		do {
-			result = try runtime.call(.object(unit.code))
-		} catch {
-			// The description is taken first: the blocks that run at the
-			// end of the program may fail themselves, and their failures
-			// are not the program's.
-			let failure = RakuError(runtime.takeFault())
+			if let failure = error as? ParseFailure {
+				outcome.failure = RakuError(failure)
+			} else {
+				outcome.failure = RakuError(
+					typeName: RakuError.internalErrorTypeName,
+					message: "The compiler failed: \(error)",
+					line: nil
+				)
+			}
+			if asScript, let failure = outcome.failure {
+				runtime.write(failure.message + "\n", to: .standardError)
+			}
+			// A module loaded before the error may have queued blocks for
+			// the end of the program; they belong to this run.
 			runtime.runEndPhasers()
+			outcome.exitStatus = runtime.exitStatus
+			return outcome
+		}
+		do {
+			let result = try runtime.call(.object(unit.code))
+			if !asScript {
+				outcome.value = RootedValue(root: runtime.heap.addPermanentRoot(result), snapshot: snapshot(of: result, runtime))
+			}
+		} catch {
+			// An `exit` is no failure. For anything else the description
+			// is taken first: the blocks that run at the end of the
+			// program may fail themselves, and their failures are not the
+			// program's.
+			if !runtime.takeExit() {
+				let failure = RakuError(runtime.takeFault())
+				outcome.failure = failure
+				if asScript {
+					runtime.write(failure.message + "\n", to: .standardError)
+				}
+			}
+		}
+		// The unit is a whole program: what it queued for its end runs now,
+		// with the result already rooted. A block that calls `exit` has the
+		// last word on the status.
+		runtime.runEndPhasers()
+		outcome.exitStatus = runtime.exitStatus
+		return outcome
+	}
+
+	// Compiles and runs one unit for a host that wants its value. A
+	// program that ended itself with `exit` has no value: the host gets
+	// `Nil`.
+	static func evaluate(_ source: String, name: String, _ runtime: inout Runtime) -> EvaluationOutcome {
+		let outcome = run(source, name: name, asScript: false, &runtime)
+		if let failure = outcome.failure {
 			return .failure(failure)
 		}
-		let root = runtime.heap.addPermanentRoot(result)
-		let readable = snapshot(of: result, runtime)
-		// The unit is a whole program: what it queued for its end runs now,
-		// with the result already rooted.
-		runtime.runEndPhasers()
-		return .value(root, readable)
+		if let value = outcome.value {
+			return .value(value.root, value.snapshot)
+		}
+		return .value(runtime.heap.addPermanentRoot(runtime.nilValue), .other)
 	}
 
 	static func snapshot(of value: Value, _ runtime: borrowing Runtime) -> ValueSnapshot {

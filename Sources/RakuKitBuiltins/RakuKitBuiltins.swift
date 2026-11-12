@@ -27,6 +27,9 @@ public func installBuiltins(into runtime: inout Runtime) {
 	Output.install(into: &runtime)
 	installTypeAndEquivalenceBuiltins(into: &runtime)
 	ListMethods.install(into: &runtime)
+	ListOrdering.install(into: &runtime)
+	HashMethods.install(into: &runtime)
 	RationalParts.install(into: &runtime)
 	Allomorphs.install(into: &runtime)
+	StringMethods.install(into: &runtime)
 }

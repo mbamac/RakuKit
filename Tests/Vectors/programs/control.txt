@@ -1,0 +1,92 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/control.programs
+ok	my $i = 0; while $i < 3 { say $i; $i++ }; say 'after'	0\n1\n2\nafter\n
+ok	my $i = 3; until $i == 0 { say $i; $i-- }; say 'after'	3\n2\n1\nafter\n
+ok	my $i = 0; while $i < 0 { say 'never' }; say 'skipped'	skipped\n
+ok	my $i = 0; repeat { say $i; $i++ } while $i < 3	0\n1\n2\n
+ok	my $i = 5; repeat { say $i; $i++ } while $i < 3	5\n
+ok	my $i = 0; repeat { say $i; $i++ } until $i >= 2	0\n1\n
+ok	my $i = 5; repeat { say $i; $i++ } until $i >= 2	5\n
+ok	my $i = 0; repeat while $i < 2 { say $i; $i++ }	0\n1\n
+ok	my $i = 9; repeat while $i < 2 { say $i; $i++ }	9\n
+ok	my $i = 0; repeat until $i >= 2 { say $i; $i++ }	0\n1\n
+ok	my $i = 9; repeat until $i >= 2 { say $i; $i++ }	9\n
+ok	my $i = 0; repeat { $i++ } while $i < 3; say $i	3\n
+ok	my $n = 3; while $n -> $v { say $v; $n-- }	3\n2\n1\n
+ok	my $n = 0; until $n >= 2 -> $v { say $v; $n++ }	False\nFalse\n
+ok	my $n = 3; while $n -> $v { say $v.WHAT; $n-- }	(Int)\n(Int)\n(Int)\n
+ok	my $n = 2; repeat while $n -> $x { say $x.WHAT; say $x.defined; $n-- }	(Mu)\nFalse\n(Int)\nTrue\n
+ok	my $n = 0; repeat until $n >= 2 -> $x { say $x.WHAT; say $x.defined; $n++ }	(Mu)\nFalse\n(Bool)\nTrue\n
+ok	my $n = 2; repeat -> $x { say $x.WHAT; $n-- } while $n	(Mu)\n(Int)\n
+ok	my $i = 0; while $i < 3 { my $v = $i * 10; say $v; $i++ }	0\n10\n20\n
+ok	sub f { my $i = 0; while $i < 2 { $i++ } }; say f().raku	Nil\n
+ok	sub f { my $i = 0; while 1 { $i++; return $i if $i > 2 } }; say f()	3\n
+errp	repeat { say 1 }		X::Syntax::Missing	Missing "while" or "until"
+ok	for 1, 2, 3 { say $_ }	1\n2\n3\n
+ok	for <a b c> { say $_ }	a\nb\nc\n
+ok	for (1, 2, 3) { say $_ }	1\n2\n3\n
+ok	for 1, 2, 3 -> $x { say $x * 2 }	2\n4\n6\n
+ok	my @a = 1,2,3; for @a { $_ *= 2 }; say @a	[2 4 6]\n
+ok	my @a = 1,2,3; for @a -> $x { say $x }	1\n2\n3\n
+ok	my @a = 1,2,3; for @a { $_++ }; say @a	[2 3 4]\n
+ok	for () { say 'never' }; say 'done'	done\n
+ok	for 5 { say $_ }	5\n
+ok	for 'a' { say $_ }	a\n
+ok	my $s = (1, 2, 3); for $s { say $_ }	(1 2 3)\n
+ok	my $s = [1, 2, 3]; for $s { say $_ }	[1 2 3]\n
+ok	my @a = 1,2,3; for @a, 3 { say $_ }	[1 2 3]\n3\n
+ok	my $x = 1; for $x { $_ = 2 }; say $x	2\n
+ok	for 1, 2 { say $_; for 5, 6 { say $_ }; say $_ }	1\n5\n6\n1\n2\n5\n6\n2\n
+ok	$_ = 'outer'; for 1, 2 { }; say $_	outer\n
+ok	$_ = 'outer'; for 1, 2 -> $y { }; say $_	outer\n
+ok	for <1 2 3> { say $_.WHAT }	(IntStr)\n(IntStr)\n(IntStr)\n
+ok	for 1, 2 { $_ * 2 }; say 'ok'	ok\n
+ok	my $x = 5; for 1, 2 { $x ~~ ($_ + 1) }; say $x	5\n
+ok	my $x = 5; for 1, 2 { say $x ~~ ($_ + 4) }	False\nFalse\n
+ok	my %h = a => 1; for %h { say $_ }	a => 1\n
+ok	my %h = a => 1; for %h { say $_.WHAT }	(Pair)\n
+ok	sub f { for 1, 2 { } }; say f().raku	Nil\n
+ok	sub f { for 1, 2, 3 { return $_ if $_ > 1 }; 99 }; say f()	2\n
+ok	my @subs; for 1, 2, 3 { my $v = $_; @subs[$v - 1] = { $v } }; my $f = @subs[0]; say $f(); $f = @subs[2]; say $f()	1\n3\n
+ok	my @subs; for 1, 2, 3 -> $x { @subs[$x - 1] = { $x } }; my $f = @subs[1]; say $f()	2\n
+errp	for 1, 2 { $_++ }		X::Multi::NoMatch	Cannot resolve caller postfix:<++>(Int:D)
+ok	say $_ for 1, 2	1\n2\n
+ok	say $_ * 2 for 1, 2, 3	2\n4\n6\n
+ok	say 'a' if 1	a\n
+ok	say 'a' if 0	
+ok	say 'a' unless 0	a\n
+ok	say 'a' unless 1	
+ok	my $i = 0; say $i++ while $i < 3	0\n1\n2\n
+ok	my $i = 0; say $i++ until $i >= 3	0\n1\n2\n
+ok	say $_ if $_ > 1 for 1, 2, 3	2\n3\n
+ok	say 'x' unless 0 for 1, 2	x\nx\n
+ok	say 'x' unless 1 for 1, 2	
+ok	my @a = 1, 2, 3; $_++ for @a; say @a	[2 3 4]\n
+ok	my @a = 1, 2, 3; $_ *= 10 for @a; say @a	[10 20 30]\n
+ok	my $a = 0; { $a++ } for 1, 2, 3; say $a	3\n
+ok	my $a = 0; { $a++ } if 1; say $a	1\n
+ok	my $a = 0; { $a++ } unless 1; say $a	0\n
+ok	{ say 'block' } if 1	block\n
+ok	$_ = 'outer'; my $x; $x = $_ for 1, 2; say $_; say $x	outer\n2\n
+ok	say (1 if 0)	()\n
+ok	say (1 if 0).elems	0\n
+ok	my @r = (1 if 0); say @r	[]\n
+ok	my @r = (1 if 1); say @r	[1]\n
+ok	say 'x' if 1 while 0	
+errp	1 for 1, 2 for 3, 4		X::Syntax::Confused	Missing semicolon
+ok	if 0 { say 'a' } elsif 5 -> $v { say $v } else { say 'c' }	5\n
+ok	if 7 -> $v { say $v }	7\n
+ok	if 0 { say 'a' } else -> $v { say $v }	0\n
+ok	if 0 { say 'a' } elsif '' { say 'b' } else -> $w { say $w.raku }	""\n
+ok	if 0 { say 'a' } elsif Any { say 'b' } else -> $w { say $w.raku }	Any\n
+ok	unless 0 -> $v { say $v }	0\n
+ok	unless '' -> $v { say $v.raku }	""\n
+ok	if 'abc' { say $_.raku }	Any\n
+ok	if 1 -> { say 'no parameter' }	no parameter\n
+ok	if 0 { say 'a' } elsif 0 { say 'b' } elsif 9 -> $z { say $z + 1 }	10\n
+ok	if 5 { say 'a' } else -> $v { say 'never' }	a\n
+ok	sub f { if 0 { 5 } }; say f()	()\n
+ok	sub f { if 1 { 5 } }; say f()	5\n
+ok	say (if 0 { 5 })	()\n
+errp	if 1 -> $v { $v = 6 }		X::AdHoc	Cannot assign to a readonly variable or a value
+errp	unless 0 { say 1 } else { say 2 }		X::Syntax::UnlessElse	"unless" does not take "else", please rewrite using "if"
+errp	if 0 { 1 } else if 1 { 2 }		X::Syntax::Malformed::Elsif	In Raku, please use "elsif' instead of "else if"

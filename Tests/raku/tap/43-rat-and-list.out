@@ -1,0 +1,4 @@
+1..3
+ok 1 - rat as text
+not ok 2 - list
+not ok 3 - rat fail

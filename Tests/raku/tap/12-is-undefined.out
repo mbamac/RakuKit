@@ -1,0 +1,6 @@
+1..5
+not ok 1 - any vs empty
+not ok 2 - missing key
+ok 3 - any vs any
+not ok 4 - empty vs any
+not ok 5 - 

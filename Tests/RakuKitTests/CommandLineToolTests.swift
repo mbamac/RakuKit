@@ -75,7 +75,7 @@ private func candidateDirectories() -> [URL] {
 }
 
 /// The built tool, or `nil` after recording a problem of the environment.
-private func locateTool() -> URL? {
+func locateTool() -> URL? {
 	let manager = FileManager.default
 	for directory in candidateDirectories() {
 		let candidate = directory.appendingPathComponent("rakuswift")
@@ -93,7 +93,7 @@ private func locateTool() -> URL? {
 ///
 /// - Parameter standardOutput: Where the tool's standard output goes; the
 ///   default is a file of the sandbox.
-private func runTool(_ tool: URL, _ arguments: [String], in sandbox: ToolSandbox, standardOutput: FileHandle? = nil) throws -> ToolResult? {
+func runTool(_ tool: URL, _ arguments: [String], in sandbox: ToolSandbox, standardOutput: FileHandle? = nil) throws -> ToolResult? {
 	let outputURL = sandbox.root.appendingPathComponent("stdout.txt")
 	let errorURL = sandbox.root.appendingPathComponent("stderr.txt")
 	FileManager.default.createFile(atPath: outputURL.path, contents: nil)
@@ -149,6 +149,18 @@ private func run(_ arguments: [String], files: [String: String] = [:]) throws ->
 		try sandbox.write(name, text)
 	}
 	return try runTool(tool, arguments, in: sandbox)
+}
+
+@Suite("The command-line tool: the binary")
+struct ToolPresenceTests {
+	// The other tests of the tool report a problem when the binary is not
+	// found, and then do nothing else; this one says it outright, so that a
+	// pass of the tool's tests means the binary was run.
+	@Test("the built tool is found next to the test bundle or in the build directory")
+	func toolIsFound() {
+		let tool = locateTool()
+		#expect(tool != nil, "The tool 'rakuswift' was not found; build the whole package before running the tests")
+	}
 }
 
 @Suite("The command-line tool: running programs")

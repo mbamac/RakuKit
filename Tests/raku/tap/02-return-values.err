@@ -1,0 +1,9 @@
+True
+# Failed test at 02-return-values.t line 4
+False
+True
+# Failed test at 02-return-values.t line 6
+# expected: '2'
+#      got: '1'
+False
+# You failed 2 tests of 4

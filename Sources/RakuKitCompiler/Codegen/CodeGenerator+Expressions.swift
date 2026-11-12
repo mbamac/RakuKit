@@ -19,11 +19,11 @@ extension CodeGenerator {
 	// register: a variable, or something that hands one of its operands on.
 	func mayYieldContainer(_ expression: Expr) -> Bool {
 		switch expression.kind {
-		case .variable, .declaration, .assignment, .compoundAssignment, .parentheses, .ternary, .listInfix, .subscripted, .statementPrefix:
+		case .variable, .declaration, .assignment, .compoundAssignment, .parentheses, .ternary, .listInfix, .subscripted, .statementPrefix, .binding:
 			return true
 		case .infix(let reference, _, _):
 			let row = OperatorLowering.infix[reference.canonicalSymbol]
-			return row == .and || row == .or
+			return row == .and || row == .or || row == .definedOr
 		default:
 			return false
 		}
@@ -36,7 +36,7 @@ extension CodeGenerator {
 	// read-only. An array parameter is the caller's array and can be
 	// assigned to.
 	func isReadonlyTarget(_ expression: Expr) -> Bool {
-		guard case .variable(let variable) = expression.kind, variable.sigil == .scalar, let scope = scopeChain.last else {
+		guard case .variable(let variable) = expression.kind, variable.sigil == .scalar, let scope = innermostProgramScope else {
 			return false
 		}
 		return environment.role(of: variable.text, from: scope) == .parameter
@@ -95,7 +95,7 @@ extension CodeGenerator {
 			guard let location = locate(variable.text) else {
 				throw internalError("Variable '\(variable.text)' has no storage", at: position)
 			}
-			emitLoad(location, into: target)
+			emitLoadVariable(variable.text, location, into: target)
 
 		case .typeName(let name):
 			guard let type = typeID(named: name.text, runtime) else {
@@ -179,7 +179,7 @@ extension CodeGenerator {
 				// what fails.
 				builder.emitCallNative(runtime.intrinsics.readonlyAssignment, value, argumentCount: 0)
 			} else {
-				builder.emit(.assign, target, value)
+				try emitStore(value, into: target, of: assignment.target, at: position, &runtime)
 			}
 			release(to: mark)
 
@@ -208,13 +208,21 @@ extension CodeGenerator {
 		case .declaration(let declaration):
 			// The container was made when the scope was entered; the
 			// declaration only names it and runs the initializer.
-			let variable = try register(of: declaration.variable)
+			let home = try register(of: declaration.variable)
+			let boxed = isBoxed(declaration.variable.text)
 			if let initializer = declaration.initializer {
+				let mark = nextRegister
 				switch initializer {
 				case .assign(let initial):
-					let mark = nextRegister
+					// What is assigned to: the register holds it, or the
+					// cell in the register does.
+					var variable = home
+					if boxed {
+						variable = try allocate(at: position)
+						builder.emit(.decont, variable, home)
+					}
 					let value = try allocate(at: position)
-					if declaration.variable.sigil == .array {
+					if declaration.variable.sigil == .array || declaration.variable.sigil == .hash {
 						// As in a list assignment: the right side as it is.
 						try emitExpression(initial, into: value, &runtime)
 					} else {
@@ -222,10 +230,23 @@ extension CodeGenerator {
 					}
 					setLine(position)
 					builder.emit(.assign, variable, value)
-					release(to: mark)
+				case .bind(let bound):
+					guard boxed else {
+						throw notYetImplemented("Binding to the variable '\(declaration.variable.text)'", at: position)
+					}
+					let window = try allocate(2, at: position)
+					try emitExpression(bound, into: window.advanced(by: 1), &runtime)
+					setLine(position)
+					builder.emit(.move, window, home)
+					builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
 				}
+				release(to: mark)
 			}
-			builder.emit(.move, target, variable)
+			if boxed {
+				builder.emit(.decont, target, home)
+			} else {
+				builder.emit(.move, target, home)
+			}
 
 		case .wordList(let list):
 			try emitWordList(list, at: position, into: target, &runtime)
@@ -263,6 +284,30 @@ extension CodeGenerator {
 					// Empty brackets stand for the whole thing.
 					builder.emit(.decont, target, target)
 				}
+			case .associative:
+				guard let index = subscripted.index else {
+					// Empty braces stand for the whole thing.
+					try emitExpression(subscripted.base, into: target, &runtime)
+					builder.emit(.decont, target, target)
+					break
+				}
+				if case .wordList(let list) = index.kind, list.words.isEmpty {
+					try emitExpression(subscripted.base, into: target, &runtime)
+					builder.emit(.decont, target, target)
+					break
+				}
+				// What is indexed goes as it is: a variable that holds
+				// nothing yet becomes a hash when the element is assigned.
+				// The key goes as it is too: a list of keys, outside of a
+				// container, asks for the list of their elements.
+				let mark = nextRegister
+				let window = try allocate(2, at: position)
+				try emitExpression(subscripted.base, into: window, &runtime)
+				try emitExpression(index, into: window.advanced(by: 1), &runtime)
+				setLine(subscripted.bracketRange.lowerBound)
+				builder.emitCallNative(runtime.intrinsics.atKey, window, argumentCount: 2)
+				builder.emit(.move, target, window)
+				release(to: mark)
 			}
 
 		case .invocation(let invocation):
@@ -291,7 +336,65 @@ extension CodeGenerator {
 			let pooled = builder.constant(rooted: .object(code))
 			setLine(position)
 			builder.emit(.closure, target, pooled)
+
+		case .binding(let binding):
+			try emitBinding(binding, into: target, &runtime)
+
+		case .pair(let pair):
+			// The key is the word as written; the value goes as it is, so
+			// a pair made from a variable holds the variable.
+			let mark = nextRegister
+			let window = try allocate(2, at: position)
+			let key = builder.constant(string: pair.key)
+			builder.emit(.loadConst, window, key)
+			try emitExpression(pair.value, into: window.advanced(by: 1), &runtime)
+			setLine(position)
+			builder.emitCallNative(runtime.intrinsics.pair, window, argumentCount: 2)
+			builder.emit(.move, target, window)
+			release(to: mark)
+
+		case .hashComposer(let composer):
+			// A new hash from what the braces hold: one value, taken by the
+			// rule of assignment to a hash. The scope of the braces
+			// declares nothing, so it is not entered.
+			let mark = nextRegister
+			let window = try allocate(at: position)
+			if let content = composer.content {
+				try emitExpression(content, into: window, &runtime)
+			}
+			setLine(position)
+			builder.emitCallNative(runtime.intrinsics.hashLiteral, window, argumentCount: composer.content == nil ? 0 : 1)
+			builder.emit(.move, target, window)
+			release(to: mark)
 		}
+	}
+
+	// `target := value`: the variable stands for what the right side gives
+	// from now on: its container when it gives one, so that both names
+	// mean one variable, and otherwise the value itself, which cannot be
+	// assigned to. The result is what was bound.
+	//
+	// Only a variable kept in a cell can be bound; every variable a unit
+	// binds is, except parameters and the variables of a routine (`$_`,
+	// `$/`, `$!`).
+	mutating func emitBinding(_ binding: Binding, into target: Register, _ runtime: inout Runtime) throws {
+		let position = binding.operatorRange.lowerBound
+		guard case .variable(let variable) = binding.target.kind else {
+			throw notYetImplemented("Binding to anything but a variable", at: position)
+		}
+		guard isBoxed(variable.text), let location = locate(variable.text) else {
+			throw notYetImplemented("Binding to the variable '\(variable.text)'", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		try emitExpression(binding.value, into: window.advanced(by: 1), &runtime)
+		setLine(position)
+		// The cell itself, from the register or from the captures: a
+		// closure binds the variable for everybody who shares it.
+		emitLoad(location, into: window)
+		builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+		builder.emit(.move, target, window)
+		release(to: mark)
 	}
 
 	// The digits of a number literal as digit values, most significant
@@ -329,19 +432,20 @@ extension CodeGenerator {
 		let position = compound.operatorRange.lowerBound
 		let row = OperatorLowering.infix[symbol]
 
-		if row == .and || row == .or {
+		if row == .and || row == .or || row == .definedOr {
 			// The assignment happens only when the operator would go on to
 			// its right operand; otherwise the right side is not evaluated
 			// and the target keeps its content.
 			let end = builder.newLabel()
 			try emitExpression(compound.target, into: target, &runtime)
 			setLine(position)
-			builder.emitJump(row == .and ? .jumpIfFalse : .jumpIfTrue, target, to: end)
+			let skip: Opcode = row == .and ? .jumpIfFalse : (row == .or ? .jumpIfTrue : .jumpIfDefined)
+			builder.emitJump(skip, target, to: end)
 			let mark = nextRegister
 			let value = try allocate(at: position)
 			try emitValue(compound.value, into: value, &runtime)
 			setLine(position)
-			builder.emit(.assign, target, value)
+			try emitStore(value, into: target, of: compound.target, at: position, &runtime)
 			release(to: mark)
 			builder.bind(end)
 			return
@@ -405,7 +509,48 @@ extension CodeGenerator {
 		} else if let native {
 			builder.emitCallNative(native, left, argumentCount: 2)
 		}
-		builder.emit(.assign, target, left)
+		try emitStore(left, into: target, of: compound.target, at: position, &runtime)
+		release(to: mark)
+	}
+
+	// MARK: Stores
+
+	// Tells whether the target of an assignment is a name that may stand
+	// for a value instead of a container: a variable the program binds, or
+	// the `$_` a loop or a smartmatch has given its meaning.
+	func mayNameAValue(_ expression: Expr) -> Bool {
+		guard case .variable(let variable) = expression.kind else {
+			return false
+		}
+		if isBoxed(variable.text) {
+			return true
+		}
+		if variable.text == "$_", let scope = CodeGenerator.declaringScope("$_", scopeChain, variableRegisters) {
+			return scope.rawValue < 0
+		}
+		return false
+	}
+
+	// Emits the store of an assignment: the value in `value` into what
+	// `target` holds, which the expression `expression` gave.
+	//
+	// An assignment to something that is no container fails in two ways.
+	// When the target is the result of an expression, the failure names
+	// the value that cannot be modified, and the instruction reports it.
+	// When the target is a name that stands for a value, the failure is
+	// that of the name. Only the two kinds of name that can stand for a
+	// value take the second way, through a native call; every other store
+	// is the instruction with its inline path.
+	mutating func emitStore(_ value: Register, into target: Register, of expression: Expr, at position: Int, _ runtime: inout Runtime) throws {
+		guard mayNameAValue(expression) else {
+			builder.emit(.assign, target, value)
+			return
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		builder.emit(.move, window, target)
+		builder.emit(.move, window.advanced(by: 1), value)
+		builder.emitCallNative(runtime.intrinsics.assignVariable, window, argumentCount: 2)
 		release(to: mark)
 	}
 
@@ -496,6 +641,17 @@ extension CodeGenerator {
 				builder.emitJump(row == .and ? .jumpIfFalse : .jumpIfTrue, target, to: end)
 				try emitExpression(right, into: target, &runtime)
 				builder.bind(end)
+			case .definedOr:
+				// As above, with definedness in the place of truth. The
+				// test reads through a container, and the operand stays
+				// what it is: a variable on the left comes out as the
+				// variable.
+				let end = builder.newLabel()
+				try emitExpression(left, into: target, &runtime)
+				setLine(position)
+				builder.emitJump(.jumpIfDefined, target, to: end)
+				try emitExpression(right, into: target, &runtime)
+				builder.bind(end)
 			}
 			return
 		}
@@ -571,13 +727,22 @@ extension CodeGenerator {
 		var left = try allocate(at: position)
 		var right = try allocate(at: position)
 		let end = builder.newLabel()
-		try emitValue(chain.operands[0], into: left, &runtime)
+		// `=:=` asks about the containers, so its operands go as they are;
+		// every other comparison gets values.
+		if chain.operators[0].canonicalSymbol == "=:=" {
+			try emitExpression(chain.operands[0], into: left, &runtime)
+		} else {
+			try emitValue(chain.operands[0], into: left, &runtime)
+		}
 		for (index, reference) in chain.operators.enumerated() {
 			if reference.canonicalSymbol == "~~" || reference.canonicalSymbol == "!~~" {
 				// The right side is computed with the left one as the topic,
 				// and then asked whether it accepts it.
 				try emitSmartmatchOperand(chain.operands[index + 1], topic: left, into: right, &runtime)
 				try emitSmartmatch(negated: reference.canonicalSymbol == "!~~", left, right, at: reference.range.lowerBound, into: target, &runtime)
+			} else if reference.canonicalSymbol == "=:=" {
+				try emitExpression(chain.operands[index + 1], into: right, &runtime)
+				try emitComparison(reference, left, right, into: target, runtime)
 			} else {
 				try emitValue(chain.operands[index + 1], into: right, &runtime)
 				try emitComparison(reference, left, right, into: target, runtime)
@@ -587,6 +752,10 @@ extension CodeGenerator {
 				// The right operand of this comparison is the left one of
 				// the next; its register is kept, the other is reused.
 				swap(&left, &right)
+				if reference.canonicalSymbol == "=:=" && chain.operators[index + 1].canonicalSymbol != "=:=" {
+					// The next comparison is one of values.
+					builder.emit(.decont, left, left)
+				}
 			}
 		}
 		builder.bind(end)
@@ -642,6 +811,15 @@ extension CodeGenerator {
 				}
 			case .expression(let inner):
 				try emitValue(inner, into: piece, &runtime)
+				setLine(position)
+				builder.emit(.concat, target, target, piece)
+			case .block(let block):
+				// The block runs here, in this frame; an empty one adds
+				// nothing.
+				if block.statements.isEmpty {
+					continue
+				}
+				try emitBlock(block, into: piece, &runtime)
 				setLine(position)
 				builder.emit(.concat, target, target, piece)
 			}

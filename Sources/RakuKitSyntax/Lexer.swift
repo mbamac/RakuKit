@@ -112,8 +112,8 @@ public struct Lexer {
 						position += 1
 					}
 				}
-			} else if scalar == "=" && isAtLineStart && CharacterClass.isIdentifierStart(peek(1)) {
-				throw SyntaxError(.notYetImplemented(feature: "Documentation blocks"), at: position, in: source)
+			} else if scalar == "=" && CharacterClass.isIdentifierStart(peek(1)) && isFirstOnLine(position) {
+				try skipDocumentation()
 			} else {
 				break
 			}
@@ -121,8 +121,161 @@ public struct Lexer {
 		return position > start
 	}
 
-	private var isAtLineStart: Bool {
-		return position == 0 || CharacterClass.isVerticalWhitespace(scalars[position - 1])
+	/// True when only space stands between the start of the line and `index`.
+	private func isFirstOnLine(_ index: Int) -> Bool {
+		var before = index - 1
+		while before >= 0 && CharacterClass.isHorizontalWhitespace(scalars[before]) {
+			before -= 1
+		}
+		return before < 0 || CharacterClass.isVerticalWhitespace(scalars[before])
+	}
+
+	// MARK: Documentation
+
+	/// Skips documentation that starts with the `=` at the cursor, which is
+	/// the first character on its line.
+	///
+	/// Three forms exist. `=begin NAME` runs to the line `=end NAME` with the
+	/// same indentation. `=for NAME` and the short form `=NAME` run to the
+	/// next empty line or the next line that starts a documentation block.
+	/// `=finish` takes the rest of the source. What a block holds is not
+	/// looked at: the program does not see it.
+	private mutating func skipDocumentation() throws {
+		let start = position
+		let indentation = start - source.lineStart(at: start)
+		position += 1
+		let directive = scanIdentifier() ?? ""
+		switch directive {
+		case "begin":
+			skipHorizontalWhitespace()
+			let name = scanIdentifier() ?? ""
+			skipHorizontalWhitespace()
+			let restStart = position
+			skipToLineEnd()
+			// After the name only configuration may follow, which starts with a colon.
+			if name.isEmpty || (position > restStart && scalars[restStart] != ":") {
+				var marker = name
+				let rest = Lexer.trimmed(source.text(in: restStart..<position))
+				if !rest.isEmpty {
+					marker += (marker.isEmpty ? "" : " ") + rest
+				}
+				throw documentationError(missing: "an '=end \(marker)'", isEnd: true, at: start)
+			}
+			while position < scalars.count {
+				skipLineBreak()
+				var index = position
+				while CharacterClass.isHorizontalWhitespace(scalar(at: index)) {
+					index += 1
+				}
+				if index - position == indentation && isEndMarker(at: index, name: name) {
+					position = index
+					skipToLineEnd()
+					return
+				}
+				position = index
+				skipToLineEnd()
+			}
+			throw documentationError(missing: "an '=end \(name)'", isEnd: true, at: start)
+		case "end":
+			skipHorizontalWhitespace()
+			let name = scanIdentifier() ?? ""
+			throw documentationError(missing: "a '=begin \(name)'", isEnd: false, at: start)
+		case "finish":
+			position = scalars.count
+		default:
+			skipToLineEnd()
+			while position < scalars.count {
+				var index = position
+				// One line break, then the indentation of the next line.
+				let lineBreak = scalars[index]
+				index += 1
+				if lineBreak == "\r" && scalar(at: index) == "\n" {
+					index += 1
+				}
+				while CharacterClass.isHorizontalWhitespace(scalar(at: index)) {
+					index += 1
+				}
+				let first = scalar(at: index)
+				let isEmptyLine = index >= scalars.count || CharacterClass.isVerticalWhitespace(first)
+				let startsBlock = first == "=" && CharacterClass.isIdentifierStart(scalar(at: index + 1))
+				if isEmptyLine || startsBlock {
+					return
+				}
+				position = index
+				skipToLineEnd()
+			}
+		}
+	}
+
+	/// True when `=end NAME` and nothing else of weight stands at `index`.
+	private func isEndMarker(at index: Int, name: String) -> Bool {
+		var probe = self
+		probe.position = index
+		guard probe.matches("=end") else {
+			return false
+		}
+		probe.position += 4
+		guard CharacterClass.isHorizontalWhitespace(probe.peek()) else {
+			return false
+		}
+		probe.skipHorizontalWhitespace()
+		guard probe.scanIdentifier() == name else {
+			return false
+		}
+		return probe.isAtEnd || CharacterClass.isWhitespace(probe.peek())
+	}
+
+	/// The error for a documentation block whose other end is missing.
+	/// - Parameters:
+	///   - missing: The marker that was expected, with its article.
+	///   - isEnd: True when the missing marker is the one that ends a block.
+	private func documentationError(missing: String, isEnd: Bool, at start: Int) -> SyntaxError {
+		var text = "An error in RakuDoc syntax is suspected. Perhaps \(missing) marker was forgotten or was improperly nested? "
+		if isEnd {
+			text += "Or such a marker was absorbed by an unclosed '=begin ignore' marker? "
+		}
+		text += "Alternately, an infix '=' was seen where a term was expected."
+		return SyntaxError(
+			.custom(
+				typeName: "X::Syntax::InfixInTermPosition",
+				fields: [SyntaxError.Field("infix", .string("="))],
+				message: SyntaxError.Kind.wrapped(text)),
+			at: start + 1, in: source)
+	}
+
+	private mutating func skipHorizontalWhitespace() {
+		while CharacterClass.isHorizontalWhitespace(peek()) {
+			position += 1
+		}
+	}
+
+	/// Moves the cursor to the character that ends the line, or to the end of the text.
+	private mutating func skipToLineEnd() {
+		while position < scalars.count && !CharacterClass.isVerticalWhitespace(scalars[position]) {
+			position += 1
+		}
+	}
+
+	/// Moves the cursor past one line break; a carriage return and a line feed together are one.
+	private mutating func skipLineBreak() {
+		guard position < scalars.count else {
+			return
+		}
+		let lineBreak = scalars[position]
+		position += 1
+		if lineBreak == "\r" && peek() == "\n" {
+			position += 1
+		}
+	}
+
+	private static func trimmed(_ text: String) -> String {
+		var scalars = Array(text.unicodeScalars)
+		while let last = scalars.last, CharacterClass.isWhitespace(last) {
+			scalars.removeLast()
+		}
+		var view = String.UnicodeScalarView()
+		view.append(contentsOf: scalars)
+		return String(view)
 	}
 
 	private static func closingBracket(for opener: Unicode.Scalar) -> Unicode.Scalar? {
@@ -168,7 +321,8 @@ public struct Lexer {
 			.failGoal(dba: "embedded comment", goal: "'\(goal)'", lineReal: line), at: position, in: source)
 	}
 
-	private func run(of scalar: Unicode.Scalar, hasLength length: Int) -> Bool {
+	/// True when `scalar` stands at the cursor `length` times in a row.
+	func run(of scalar: Unicode.Scalar, hasLength length: Int) -> Bool {
 		for offset in 0..<length where peek(offset) != scalar {
 			return false
 		}
@@ -387,9 +541,12 @@ public struct Lexer {
 	// MARK: Escape sequences
 
 	/// Reads one backslash sequence of an interpolating string; the cursor is on the backslash.
+	/// - Parameter characterNamed: Finds the character a name in `\c[…]` stands for.
 	/// - Returns: The text the sequence stands for.
 	/// - Throws: ``SyntaxError`` for an unknown or malformed sequence.
-	public mutating func scanBackslashSequence() throws -> String {
+	public mutating func scanBackslashSequence(
+		characterNamed: (String) -> Unicode.Scalar? = UnicodeNames.scalar(named:)
+	) throws -> String {
 		let start = position
 		position += 1
 		if isAtEnd {
@@ -408,8 +565,7 @@ public struct Lexer {
 		case "f": return "\u{0C}"
 		case "x": return try scanCodePoints(hexadecimal: true, letter: "x", start: start)
 		case "o": return try scanCodePoints(hexadecimal: false, letter: "o", start: start)
-		case "c":
-			throw SyntaxError(.notYetImplemented(feature: "The \\c escape sequence"), at: start, in: source)
+		case "c": return try scanCharacterSpecification(characterNamed: characterNamed)
 		case "0":
 			return "\u{00}"
 		default:
@@ -469,6 +625,88 @@ public struct Lexer {
 		return String(result)
 	}
 
+	/// Reads what follows `\c`: a decimal number, a control character
+	/// written as the character 64 places above it (`\cJ` is a line feed),
+	/// or a bracketed list in which each item is a number or the name of a
+	/// character.
+	private mutating func scanCharacterSpecification(characterNamed: (String) -> Unicode.Scalar?) throws -> String {
+		let afterLetter = position
+		let first = peek()
+		if CharacterClass.isDigit(first) {
+			let digits = scanDigits(hexadecimal: false)
+			return String(try character(numbered: digits, radix: 10))
+		}
+		if first.value >= 0x3F && first.value <= 0x5A, let control = Unicode.Scalar(first.value ^ 0x40) {
+			position += 1
+			return String(control)
+		}
+		guard first == "[" else {
+			throw SyntaxError(.adHoc(payload: "Unrecognized \\c character"), at: afterLetter, in: source)
+		}
+		position += 1
+		var result = String.UnicodeScalarView()
+		while true {
+			skipPlainWhitespace()
+			let itemStart = position
+			while position < scalars.count && peek() != "," && peek() != "]" {
+				position += 1
+			}
+			var itemEnd = position
+			while itemEnd > itemStart && CharacterClass.isWhitespace(scalars[itemEnd - 1]) {
+				itemEnd -= 1
+			}
+			// An empty item, also after a comma at the end, and a list that never closes.
+			if itemEnd == itemStart || position >= scalars.count {
+				throw SyntaxError(.adHoc(payload: "Unrecognized \\c character"), at: afterLetter, in: source)
+			}
+			let item = source.text(in: itemStart..<itemEnd)
+			if let number = Lexer.radixNumber(item) {
+				result.append(try character(numbered: number.digits, radix: number.radix))
+			} else if let scalar = characterNamed(item) {
+				result.append(scalar)
+			} else {
+				throw SyntaxError(.adHoc(payload: "Unrecognized character name [\(item)]"), at: itemEnd, in: source)
+			}
+			let separator = peek()
+			position += 1
+			if separator == "]" {
+				return String(result)
+			}
+		}
+	}
+
+	/// Splits a number written in decimal digits or with a radix prefix
+	/// (`0x`, `0o`, `0b`, `0d`) into its digits and its radix; nil for
+	/// anything else.
+	private static func radixNumber(_ text: String) -> (digits: String, radix: Int)? {
+		var digits = Substring(text)
+		var radix = 10
+		let scalars = Array(text.unicodeScalars)
+		if scalars.count > 2, scalars[0] == "0", let prefixed = Lexer.radix(forPrefix: scalars[1]) {
+			radix = prefixed
+			digits = digits.dropFirst(2)
+		}
+		if digits.isEmpty || UInt64(digits, radix: radix) == nil {
+			return nil
+		}
+		return (String(digits), radix)
+	}
+
+	/// The character with a number, which must be a Unicode scalar value.
+	private func character(numbered digits: String, radix: Int) throws -> Unicode.Scalar {
+		let value = UInt64(digits, radix: radix) ?? UInt64.max
+		if value <= 0x10FFFF, let scalar = Unicode.Scalar(UInt32(value)) {
+			return scalar
+		}
+		// The error has the class of the one the character-from-number routine
+		// raises when a program calls it, although it stops the compilation.
+		let hexadecimal = String(value, radix: 16, uppercase: true)
+		let message = "chr codepoint \(value) (0x\(hexadecimal)) is out of bounds"
+		throw SyntaxError(
+			.custom(typeName: "X::AdHoc", fields: [SyntaxError.Field("payload", .string(message))], message: message),
+			at: position, in: source)
+	}
+
 	private mutating func skipPlainWhitespace() {
 		while CharacterClass.isWhitespace(peek()) {
 			position += 1
@@ -479,10 +717,6 @@ public struct Lexer {
 		if !hexadecimal {
 			try validate(digits, radix: 8)
 		}
-		guard let value = UInt32(digits, radix: hexadecimal ? 16 : 8), let scalar = Unicode.Scalar(value) else {
-			throw SyntaxError(
-				.adHoc(payload: "'\(digits)' is not the number of a Unicode character"), at: position, in: source)
-		}
-		return scalar
+		return try character(numbered: digits, radix: hexadecimal ? 16 : 8)
 	}
 }

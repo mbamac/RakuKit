@@ -43,6 +43,31 @@ public protocol CompilationEnvironment: AnyObject {
 	/// on its own, anything else is a routine call that takes the expression
 	/// after it as arguments.
 	func classify(_ name: Name) -> NameKind
+
+	/// Carries out a `use` statement.
+	///
+	/// The parser calls this as soon as the statement has been read, before
+	/// it reads on: what a module declares is in effect for the text that
+	/// follows. The statement is in the syntax tree as well, at its place.
+	/// - Throws: An error when the module or the version is not available.
+	func use(_ statement: UseStatement) throws
+
+	/// Finds a character by its Unicode name, as written in `\c[…]`.
+	/// - Parameter name: The name as written, without the surrounding space;
+	///   letter case and the amount of space between its words do not matter.
+	/// - Returns: The character, or nil when no character has that name.
+	func unicodeScalar(named name: String) -> Unicode.Scalar?
+}
+
+extension CompilationEnvironment {
+	/// Does nothing: an environment that loads no modules accepts every `use`.
+	public func use(_ statement: UseStatement) throws {
+	}
+
+	/// Looks the name up in the character names the standard library knows.
+	public func unicodeScalar(named name: String) -> Unicode.Scalar? {
+		return UnicodeNames.scalar(named: name)
+	}
 }
 
 /// Identifies a lexical scope opened by a ``CompilationEnvironment``.

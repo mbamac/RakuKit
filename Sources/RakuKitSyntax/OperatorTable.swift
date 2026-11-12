@@ -122,6 +122,8 @@ public enum OperatorRole: Sendable, Hashable {
 	case ordinary
 	/// `=`: item or list assignment, chosen by the form of the left side.
 	case assignment
+	/// `:=`: binding; the right side is one value whatever the left side is.
+	case binding
 	/// `??`: the conditional operator, closed by `!!`.
 	case conditional
 	/// `.` with space before it: a method call on the left operand.

@@ -1,0 +1,13 @@
+1..4
+not ok 1 - todo fail # TODO not yet
+# Failed test 'todo fail'
+# at 21-todo-pass-fail.t line 4
+ok 2 - todo pass # TODO passes anyway
+not ok 3 - a # TODO two
+# Failed test 'a'
+# at 21-todo-pass-fail.t line 8
+not ok 4 - b # TODO two
+# Failed test 'b'
+# at 21-todo-pass-fail.t line 9
+# expected: '2'
+#      got: '1'

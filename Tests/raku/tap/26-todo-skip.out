@@ -1,0 +1,4 @@
+not ok 1 - a # TODO x
+# Failed test 'a'
+# at 26-todo-skip.t line 3
+ok 2 - # SKIP y

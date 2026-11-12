@@ -369,10 +369,18 @@ struct RoutineErrorTests {
 		#expect(rejected?.primary.kind == .confused(reason: "Strange text after block (missing semicolon or comma?)"))
 	}
 
-	@Test("a brace pair that could be a hash is not supported yet", arguments: ["my $c = {}", "my $c = { 1 => 2 }"])
-	func hashComposer(code: String) {
-		let rejected = failure(of: code)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	@Test("a brace pair that holds nothing or a pair is a hash, one that holds anything else is a block", arguments: [
+		TreeCase("my $c = {}", "(my $c (= (hash)))"),
+		TreeCase("my $c = { 1 => 2 }", "(my $c (= (hash (infix => (int 1) (int 2)))))"),
+		TreeCase("my $c = { 1 }", "(my $c (= (block (int 1))))"),
+	])
+	func hashComposer(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a parameter that is a hash takes the whole hash")
+	func hashParameter() throws {
+		try expectParsed(TreeCase("sub f(%h) { }", "(sub f (sig (param %h)) (block))"))
 	}
 
 	@Test("an unclosed argument list names the construct and the missing delimiter")
@@ -383,7 +391,7 @@ struct RoutineErrorTests {
 
 	@Test("signatures and traits outside the supported subset are not yet implemented", arguments: [
 		"sub f(:$a) { }", "sub f(*@a) { }", "sub f($a?) { }", "sub f($a = 1) { }", "sub f($a is copy) { }",
-		"sub f(Int:D $a) { }", "sub f(--> Int) { }", "sub f(5) { }", "sub f(%h) { }", "sub f is export { }",
+		"sub f(Int:D $a) { }", "sub f(--> Int) { }", "sub f(5) { }", "sub f is export { }",
 		"sub infix:<+>($a, $b) { }", "multi method m { }", "proto f { }",
 	])
 	func notYetImplemented(code: String) {
