@@ -352,6 +352,16 @@ public indirect enum ExprKind: Equatable, Sendable {
 	case pair(PairLiteral)
 	/// A hash composer: braces that hold nothing, or a list that starts with a pair or a hash.
 	case hashComposer(HashComposer)
+	/// A block with its parameters written after an arrow, used as a value: `-> $a, $b { … }`.
+	case arrowBlock(ArrowBlock)
+	/// `{*}`: in the body of a `proto` routine, the call of the candidate
+	/// chosen by the arguments the routine was called with. The term may
+	/// stand anywhere; outside of a dispatch it fails when it runs.
+	case protoDispatch
+	/// A call of a method whose name is the value of a quoted string, as in `$x."$name"(1)`.
+	case indirectMethodCall(IndirectMethodCall)
+	/// A package declared with its block, such as `module M { … }`.
+	case package(PackageDeclaration)
 }
 
 /// An integer literal: digits in a radix, of any length.
@@ -479,6 +489,25 @@ public struct Variable: Equatable, Sendable {
 	public var text: String {
 		return sigil.rawValue + (twigil?.rawValue ?? "") + name
 	}
+
+	/// True when the name says which package the variable belongs to, as in
+	/// `$GLOBAL::x`. Such a variable is not looked up lexically and needs no
+	/// declaration: it is the variable of that package, made when first used.
+	public var isQualified: Bool {
+		return name.unicodeScalars.contains(":")
+	}
+
+	/// The parts of the name in front of the last `::`; empty for a name that is not qualified.
+	public var packageParts: [String] {
+		var parts = Name.split(name)
+		parts.removeLast()
+		return parts
+	}
+
+	/// The name without the packages in front of it.
+	public var baseName: String {
+		return Name.split(name).last ?? name
+	}
 }
 
 /// The name of a routine, type or other symbol.
@@ -499,6 +528,27 @@ public struct Name: Hashable, Sendable {
 	/// The name as written, parts joined with `::`.
 	public var text: String {
 		return parts.joined(separator: "::")
+	}
+
+	/// Cuts a name at every `::`. A single colon, as in the name of a routine
+	/// written `term:sym<x>`, does not separate parts.
+	static func split(_ text: String) -> [String] {
+		var parts: [String] = []
+		var part = String.UnicodeScalarView()
+		let scalars = Array(text.unicodeScalars)
+		var index = 0
+		while index < scalars.count {
+			if scalars[index] == ":" && index + 1 < scalars.count && scalars[index + 1] == ":" {
+				parts.append(String(part))
+				part = String.UnicodeScalarView()
+				index += 2
+			} else {
+				part.append(scalars[index])
+				index += 1
+			}
+		}
+		parts.append(String(part))
+		return parts
 	}
 }
 
@@ -646,13 +696,20 @@ public struct Binding: Equatable, Sendable {
 	}
 }
 
-/// A pair written as a bare word, `=>` and a value.
+/// A pair whose key is a word of the source: `a => 1`, or one of the forms
+/// that start with a colon.
+///
+/// The colon forms all come down to a key and a value: `:a(1)`, `:a<x>`,
+/// `:a[1]` and `:a{…}` take the value from the brackets, `:a` has the value
+/// `True` and `:!a` the value `False` (both as the named values of those
+/// names), and `:$a` has the variable as its value and the name of the
+/// variable as its key.
 ///
 /// A pair with any other key (`'a' => 1`, `$k => 1`) is an infix `=>`. The
 /// two are kept apart because only this form is a named argument when it
 /// stands in an argument list.
 public struct PairLiteral: Equatable, Sendable {
-	/// The key: the word in front of the `=>`.
+	/// The key: the word in front of the `=>` or after the colon.
 	public var key: String
 	/// The source covered by the key.
 	public var keyRange: SourceRange
@@ -686,9 +743,36 @@ public struct HashComposer: Equatable, Sendable {
 }
 
 /// One argument of a call.
+///
+/// Which of the three an argument is, is decided by how it is written, never
+/// by its value: a pair held in a variable is passed by position.
 public enum Argument: Equatable, Sendable {
 	/// An argument passed by position.
 	case positional(Expr)
+	/// An argument passed by name: a pair with a word as its key that stands
+	/// directly in the argument list.
+	case named(NamedArgument)
+	/// An argument written with `|` in front: what the value holds is passed
+	/// in its place, the elements of something positional by position and
+	/// the pairs of something associative by name.
+	case flattened(Expr)
+}
+
+/// An argument passed by name.
+public struct NamedArgument: Equatable, Sendable {
+	/// The name.
+	public var name: String
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+	/// The value.
+	public var value: Expr
+
+	/// Creates a named argument.
+	public init(name: String, nameRange: SourceRange, value: Expr) {
+		self.name = name
+		self.nameRange = nameRange
+		self.value = value
+	}
 }
 
 /// The arguments of a call.
@@ -742,6 +826,28 @@ public struct MethodCall: Equatable, Sendable {
 	}
 }
 
+/// A call of a method whose name is only known when the program runs: the
+/// name is written as a quoted string, which may interpolate.
+///
+/// This is a node of its own and not a ``MethodCall`` with another kind of
+/// name: a compiler that looked up the name while compiling has nothing to
+/// look up here.
+public struct IndirectMethodCall: Equatable, Sendable {
+	/// The object the method is called on.
+	public var invocant: Expr
+	/// The quoted string that gives the name.
+	public var name: Expr
+	/// The arguments; this form always has parentheses.
+	public var arguments: ArgumentList
+
+	/// Creates an indirect method call node.
+	public init(invocant: Expr, name: Expr, arguments: ArgumentList) {
+		self.invocant = invocant
+		self.name = name
+		self.arguments = arguments
+	}
+}
+
 /// The scope a declarator gives a variable.
 public enum DeclarationScope: String, Equatable, Sendable {
 	/// `my`: visible in the enclosing block.
@@ -762,16 +868,55 @@ public enum Initializer: Equatable, Sendable {
 public struct VariableDeclaration: Equatable, Sendable {
 	/// The declarator.
 	public var scope: DeclarationScope
+	/// The type written between the declarator and the variable, if any, as in `my int $x`.
+	public var type: TypeConstraint?
 	/// The declared variable.
 	public var variable: Variable
 	/// The initializer, if any.
 	public var initializer: Initializer?
 
 	/// Creates a declaration node.
-	public init(scope: DeclarationScope, variable: Variable, initializer: Initializer?) {
+	public init(scope: DeclarationScope, type: TypeConstraint? = nil, variable: Variable, initializer: Initializer?) {
 		self.scope = scope
+		self.type = type
 		self.variable = variable
 		self.initializer = initializer
+	}
+}
+
+/// The keywords that declare a package together with its block.
+public enum PackageKeyword: String, Equatable, Sendable {
+	/// A package that holds routines and variables.
+	case module
+	/// A package without anything of its own.
+	case package
+}
+
+/// A package declared with the block that is its body.
+///
+/// The block runs once, where the declaration stands. Its scope is opened
+/// with ``ScopeKind/package(_:)``, so the compilation environment knows which
+/// package the `our` declarations inside belong to.
+public struct PackageDeclaration: Equatable, Sendable {
+	/// The keyword.
+	public var keyword: PackageKeyword
+	/// The declarator written in front of the keyword, or nil when there is
+	/// none; the package is then visible like an `our` declaration.
+	public var scope: DeclarationScope?
+	/// The name.
+	public var name: Name
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+	/// The body.
+	public var body: Block
+
+	/// Creates a package declaration node.
+	public init(keyword: PackageKeyword, scope: DeclarationScope?, name: Name, nameRange: SourceRange, body: Block) {
+		self.keyword = keyword
+		self.scope = scope
+		self.name = name
+		self.nameRange = nameRange
+		self.body = body
 	}
 }
 
@@ -813,13 +958,36 @@ public struct Subscript: Equatable, Sendable {
 	public var index: Expr?
 	/// The source covered by the brackets and what they hold.
 	public var bracketRange: SourceRange
+	/// The adverbs written directly after the brackets, in source order, as
+	/// in `%h<a>:exists`. With an adverb the subscript does something other
+	/// than give the element, so a compiler must not overlook them.
+	public var adverbs: [PairLiteral]
 
 	/// Creates a subscript node.
-	public init(base: Expr, kind: SubscriptKind, index: Expr?, bracketRange: SourceRange) {
+	public init(base: Expr, kind: SubscriptKind, index: Expr?, bracketRange: SourceRange, adverbs: [PairLiteral] = []) {
 		self.base = base
 		self.kind = kind
 		self.index = index
 		self.bracketRange = bracketRange
+		self.adverbs = adverbs
+	}
+}
+
+/// A block with parameters written after an arrow, used as a value.
+///
+/// The parameters are declared in the scope of the body, like those of the
+/// block of a `for` loop. Unlike a block in bare braces, this one has no
+/// topic of its own and takes exactly what its signature says.
+public struct ArrowBlock: Equatable, Sendable {
+	/// The parameters; empty for `-> { … }`, which takes no arguments.
+	public var signature: Signature
+	/// The body. Its scope holds the parameters.
+	public var body: Block
+
+	/// Creates an arrow block node.
+	public init(signature: Signature, body: Block) {
+		self.signature = signature
+		self.body = body
 	}
 }
 
@@ -845,12 +1013,17 @@ public enum RoutineMultiplicity: String, Equatable, Sendable {
 	case single
 	/// One candidate of a name; the arguments of a call choose among the candidates.
 	case multi
+	/// The routine every call of a name with candidates goes through; where
+	/// its body says ``ExprKind/protoDispatch``, the candidate is chosen and called.
+	case proto
 }
 
-/// A routine declared with `sub`.
+/// A routine declared with `sub`, or with `multi` or `proto` alone.
 ///
 /// The parameters and the statements of the body share one lexical scope,
-/// the one stored in ``body``.
+/// the one stored in ``body``. The body of a `proto` routine written as
+/// `{*}`, with or without space around the star, is a block whose only
+/// statement is ``ExprKind/protoDispatch``.
 public struct RoutineDeclaration: Equatable, Sendable {
 	/// The declarator written in front of `sub` or `multi`, or nil when there is
 	/// none; a named routine is then visible in the enclosing block like a `my` variable.
@@ -903,12 +1076,32 @@ public struct Signature: Equatable, Sendable {
 public enum ParameterKind: Equatable, Sendable {
 	/// By position.
 	case positional
-	/// By name; the payload lists the names the argument may be passed under.
+	/// By name; the payload lists the names the argument may be passed
+	/// under, in source order: one for `:$y` and `:y($z)`, more for `:a(:b($z))`.
 	case named([String])
-	/// All remaining positional arguments (with an array variable) or named arguments (with a hash variable).
+	/// All remaining positional arguments, or, with a hash variable, all
+	/// remaining named arguments; ``Parameter/collectsNamed`` tells which.
 	case slurpy(SlurpyKind)
 	/// The whole remaining argument list as one value.
 	case capture
+}
+
+/// The mark written directly after a parameter.
+public enum ParameterMark: String, Equatable, Sendable {
+	/// `?`: a call may leave the argument out.
+	case optional = "?"
+	/// `!`: a call has to pass the argument.
+	case required = "!"
+}
+
+/// The types whose values are stored without an object around them.
+public enum NativeType: String, Equatable, Sendable {
+	/// A machine integer.
+	case int
+	/// A floating-point number.
+	case num
+	/// A string.
+	case str
 }
 
 /// How a slurpy parameter treats the arguments it collects.
@@ -945,9 +1138,19 @@ public struct TypeConstraint: Equatable, Sendable {
 		self.name = name
 		self.range = range
 	}
+
+	/// The native type the name stands for, or nil for a type of objects.
+	public var native: NativeType? {
+		return name.parts.count == 1 ? NativeType(rawValue: name.parts[0]) : nil
+	}
 }
 
 /// One parameter of a signature.
+///
+/// The node says everything about the parameter that a call has to know.
+/// The variable carries the rest: its sigil tells what the argument has to
+/// be, and the twigil `*` makes the parameter a dynamic variable of the
+/// routine, which the routines it calls can see.
 public struct Parameter: Equatable, Sendable {
 	/// How the parameter receives its argument.
 	public var kind: ParameterKind
@@ -955,9 +1158,16 @@ public struct Parameter: Equatable, Sendable {
 	public var type: TypeConstraint?
 	/// The variable the argument is bound to, or nil for a parameter without a name.
 	public var variable: Variable?
-	/// True when a call may leave the argument out.
+	/// The mark written after the parameter, or nil when there is none.
+	/// ``isOptional`` already takes it into account.
+	public var mark: ParameterMark?
+	/// True when a call may leave the argument out: a positional parameter
+	/// with `?` or a default value, and a named parameter without `!`.
+	/// False for a parameter that collects arguments, which is never missing.
 	public var isOptional: Bool
-	/// The value used when the argument is left out.
+	/// The value used when the argument is left out. The expression belongs
+	/// to the scope of the routine; it sees the parameters in front of it and
+	/// its own, which has no value yet, and it runs only when it is needed.
 	public var defaultValue: Expr?
 	/// The traits, in source order.
 	public var traits: [ParameterTrait]
@@ -969,6 +1179,7 @@ public struct Parameter: Equatable, Sendable {
 		kind: ParameterKind,
 		type: TypeConstraint?,
 		variable: Variable?,
+		mark: ParameterMark? = nil,
 		isOptional: Bool = false,
 		defaultValue: Expr? = nil,
 		traits: [ParameterTrait] = [],
@@ -977,10 +1188,29 @@ public struct Parameter: Equatable, Sendable {
 		self.kind = kind
 		self.type = type
 		self.variable = variable
+		self.mark = mark
 		self.isOptional = isOptional
 		self.defaultValue = defaultValue
 		self.traits = traits
 		self.range = range
+	}
+
+	/// True for a parameter that takes all the named arguments no other
+	/// parameter asked for: a slurpy one with a hash variable.
+	public var collectsNamed: Bool {
+		if case .slurpy = kind {
+			return variable?.sigil == .hash
+		}
+		return false
+	}
+
+	/// True for a parameter that takes all the positional arguments that
+	/// are left: a slurpy one with any other variable.
+	public var collectsPositional: Bool {
+		if case .slurpy = kind {
+			return variable?.sigil != .hash
+		}
+		return false
 	}
 }
 

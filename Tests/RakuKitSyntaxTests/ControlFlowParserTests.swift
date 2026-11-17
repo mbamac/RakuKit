@@ -378,17 +378,38 @@ struct PointyConditionalParserTests {
 		#expect(rejected?.primary.kind == .unlessElse(keyword: keyword), "parsing \(code)")
 	}
 
-	@Test("a parameter that is not a plain scalar is not handled yet", arguments: [
-		"if $x -> $v is rw { }", "if $x -> $v? { }", "if $x -> :$v { }", "if $x -> *@v { }",
+	@Test("a parameter of an arrow may be a trait, optional, named or slurpy", arguments: [
+		TreeCase("if $x -> $v is rw { }", "(cond (if (var $x) (sig (param $v is rw)) (block)))"),
+		TreeCase("if $x -> $v? { }", "(cond (if (var $x) (sig (param $v?)) (block)))"),
+		TreeCase("if $x -> :$v { }", "(cond (if (var $x) (sig (param :v $v)) (block)))"),
+		TreeCase("if $x -> *@v { }", "(cond (if (var $x) (sig (param *@v)) (block)))"),
 	])
-	func parameterNotYetImplemented(code: String) {
-		let rejected = failure(of: code)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	func parameterForms(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
 	}
 
-	@Test("a block with an arrow in the place of a term is not handled yet", arguments: ["-> $y { }", "my $c = -> $y { }", "say -> { }"])
-	func arrowAsTerm(code: String) {
-		let rejected = failure(of: code)
+	@Test("an arrow in the place of a term is a block without a topic", arguments: [
+		TreeCase("-> $y { }", "(arrow (sig (param $y)) (block))"),
+		TreeCase("my $c = -> $y { }", "(my $c (= (arrow (sig (param $y)) (block))))"),
+		TreeCase("say -> { }", "(call say (arrow (sig) (block)))"),
+		TreeCase("-> $a, $b? { }", "(arrow (sig (param $a) (param $b?)) (block))"),
+		TreeCase("-> { }", "(arrow (sig) (block))"),
+	])
+	func arrowAsTerm(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a loop over a list takes several parameters, or none", arguments: [
+		TreeCase("for @a -> $p, $q { }", "(for (var @a) (sig (param $p) (param $q)) (block))"),
+		TreeCase("for @a -> { }", "(for (var @a) (sig) (block))"),
+	])
+	func loopParameters(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("an arrow that may write to its parameters is not handled yet", arguments: ["<-> $y { }", "for @a <-> $y { }"])
+	func readWriteArrow(code: String) {
+		let rejected = failure(of: code, declared: syntaxVariables)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
 	}
 }

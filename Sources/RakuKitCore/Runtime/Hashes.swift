@@ -335,14 +335,14 @@ extension Heap {
 	}
 
 	/// Number of keys of an associative object.
-	@inlinable
+	@inlinable @inline(__always)
 	public func hashCount(_ hash: ObjRef) -> Int {
 		Int(field(hash, HashLayout.count).intValue)
 	}
 
 	/// Number of entries of an associative object, the gaps of removed
 	/// keys included: the bound of a walk over the entries.
-	@inlinable
+	@inlinable @inline(__always)
 	public func hashEntryCount(_ hash: ObjRef) -> Int {
 		Int(field(hash, HashLayout.used).intValue)
 	}
@@ -354,7 +354,7 @@ extension Heap {
 	///   - entry: A number below ``hashEntryCount(_:)``.
 	/// - Returns: The key, or ``Value/absent`` for the gap a removed key
 	///   left.
-	@inlinable
+	@inlinable @inline(__always)
 	public func hashEntryKey(_ hash: ObjRef, _ entry: Int) -> Value {
 		field(field(hash, HashLayout.entries).ref, entry * HashLayout.entryStride)
 	}
@@ -366,25 +366,25 @@ extension Heap {
 	///   - entry: A number below ``hashEntryCount(_:)``.
 	/// - Returns: The slot, or ``Value/absent`` for the gap a removed key
 	///   left.
-	@inlinable
+	@inlinable @inline(__always)
 	public func hashEntrySlot(_ hash: ObjRef, _ entry: Int) -> Value {
 		field(field(hash, HashLayout.entries).ref, entry * HashLayout.entryStride + 1)
 	}
 
 	/// Tells whether a value is a `Pair` outside of a container.
-	@inlinable
+	@inlinable @inline(__always)
 	public func isPair(_ value: Value) -> Bool {
 		value.isObject && header(of: value.ref).payloadKind.raw == PayloadKind.pair.raw
 	}
 
 	/// The key of a `Pair`.
-	@inlinable
+	@inlinable @inline(__always)
 	public func pairKey(_ pair: ObjRef) -> Value {
 		field(pair, PairLayout.key)
 	}
 
 	/// The value of a `Pair`, as the pair holds it: possibly a container.
-	@inlinable
+	@inlinable @inline(__always)
 	public func pairValue(_ pair: ObjRef) -> Value {
 		field(pair, PairLayout.value)
 	}

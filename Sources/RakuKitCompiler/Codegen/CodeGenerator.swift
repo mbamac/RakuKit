@@ -52,7 +52,14 @@ struct CodeGenerator {
 		var captureIndices: [String: Int]
 		var captureNames: [String]
 		var hiddenError: Register?
+		var argumentsRegister: Register?
+		var functionName: String
 	}
+
+	// The name under which the activation token of a routine is found by
+	// the blocks nested in it. It is looked up and captured like a variable,
+	// and no variable of a program can have this name.
+	static let returnTokenName = "return token"
 
 	let source: Source
 	let environment: CompilerEnvironment
@@ -71,8 +78,32 @@ struct CodeGenerator {
 	// The container that stands in for `$!` in a function that catches or
 	// rethrows exceptions while the program never names the variable.
 	var hiddenError: Register?
+	// In a `proto` with a body of its own, the register of the record of
+	// the arguments it was called with, which `{*}` dispatches on. Nil in
+	// every other function: a `{*}` there has no dispatcher.
+	var argumentsRegister: Register?
+	// The name of the function being generated, for messages.
+	var functionName = ""
 	// The functions around the one being generated, outermost first.
 	var enclosing: [FunctionState] = []
+	// The parameters that can be assigned to and bound (`is copy`,
+	// `is rw`), by the scope that declares them. Every other parameter is
+	// a value: an assignment to it is refused when it is compiled.
+	var writableParameters: [ScopeID: Set<String>] = [:]
+	// The named routines each scope entered so far declares, by name, as
+	// they are written: what a call by name is checked against while it is
+	// compiled.
+	var routineDeclarations: [ScopeID: [String: [RoutineDeclaration]]] = [:]
+	// The variables declared with a native type, by the scope that
+	// declares them: they cannot be bound.
+	var nativeVariables: [ScopeID: Set<String>] = [:]
+	// Those of them, and the parameters, that are declared `int`: their
+	// arithmetic wraps around at 64 bits.
+	var nativeIntVariables: [ScopeID: Set<String>] = [:]
+	// The dynamic variables of the scopes entered and not yet left: what
+	// the code object will say about each once the end of its scope is
+	// known.
+	var dynamicScopes: [ScopeID: [(name: Symbol, register: Register, start: Label, isBoxed: Bool)]] = [:]
 	// The closures of the `END` blocks compiled so far, each with the
 	// position of its keyword. They are compiled in the order the generator
 	// reaches their scopes, which is not the order they are written in: a
@@ -368,7 +399,10 @@ struct CodeGenerator {
 		// The function prologue may have placed names already: parameters,
 		// the topic of a block.
 		var registers = variableRegisters[scope] ?? [:]
-		var boxed: Set<String> = []
+		// A parameter that the program binds was put in a cell by the
+		// function prologue.
+		var boxed: Set<String> = boxedVariables[scope] ?? []
+		let types = TreeSurvey.declaredTypes(in: statements)
 		for variable in environment.declarations(in: scope) where registers[variable.name] == nil {
 			switch variable.role {
 			case .parameter:
@@ -386,8 +420,10 @@ struct CodeGenerator {
 				// `$_`, `$/` and `$!` are never kept in a cell: the machine
 				// and the topic of a loop reach them in their registers.
 				let isRoutineVariable = variable.name == "$_" || variable.name == "$/" || variable.name == "$!"
+				let type = types[variable.name]
 				guard boundNames.contains(variable.name), !isRoutineVariable else {
-					try emitVariableStorage(variable, into: register, at: declared, &runtime)
+					try emitVariableStorage(variable, type: type, scope: scope, into: register, at: declared, &runtime)
+					noteDynamicVariable(variable.name, register, isBoxed: false, scope: scope, &runtime)
 					continue
 				}
 				// A variable that is bound somewhere: the register gets a
@@ -398,9 +434,10 @@ struct CodeGenerator {
 				let mark = nextRegister
 				let window = try allocate(2, at: declared)
 				builder.emit(.move, window, register)
-				try emitVariableStorage(variable, into: window.advanced(by: 1), at: declared, &runtime)
+				try emitVariableStorage(variable, type: type, scope: scope, into: window.advanced(by: 1), at: declared, &runtime)
 				builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
 				release(to: mark)
+				noteDynamicVariable(variable.name, register, isBoxed: true, scope: scope, &runtime)
 			}
 		}
 		variableRegisters[scope] = registers
@@ -419,17 +456,97 @@ struct CodeGenerator {
 		try emitEndPhasers(statements, at: position, &runtime)
 	}
 
+	// Tells whether a name with its sigil has the twigil of a dynamic
+	// variable.
+	static func isDynamicName(_ name: String) -> Bool {
+		name.dropFirst().first == "*"
+	}
+
+	// A dynamic variable is in scope, for the code this one calls, from
+	// here to the end of its scope; the code object is told when the scope
+	// is left.
+	mutating func noteDynamicVariable(_ name: String, _ register: Register, isBoxed: Bool, scope: ScopeID, _ runtime: inout Runtime) {
+		guard CodeGenerator.isDynamicName(name) else {
+			return
+		}
+		let start = builder.newLabel()
+		builder.bind(start)
+		dynamicScopes[scope, default: []].append((name: runtime.symbols.intern(name), register: register, start: start, isBoxed: isBoxed))
+	}
+
+	// The packages around a scope as the prefix of the names of their
+	// variables: `A::B::`, or nothing outside of any package, where a
+	// variable belongs to `GLOBAL`.
+	func packagePrefix(of scope: ScopeID) -> String {
+		var names: [String] = []
+		var next: ScopeID? = scope
+		while let current = next {
+			if case .package(let name)? = environment.kind(of: current) {
+				names.insert(name.text, at: 0)
+			}
+			next = environment.parent(of: current)
+		}
+		var prefix = ""
+		for name in names {
+			prefix += name + "::"
+		}
+		return prefix
+	}
+
+	// The name a package variable is kept under: the sigil and the name
+	// with its packages, without `GLOBAL`, which is where a name without a
+	// package belongs anyway.
+	func packageVariableKey(_ variable: Variable) -> String {
+		var parts: [String] = []
+		for part in variable.name.split(separator: ":", omittingEmptySubsequences: true) {
+			parts.append(String(part))
+		}
+		if parts.count > 1 && parts[0] == "GLOBAL" {
+			parts.removeFirst()
+		}
+		return variable.sigil.rawValue + parts.joined(separator: "::")
+	}
+
 	// The storage a declared variable starts with: a container by its
-	// sigil.
-	mutating func emitVariableStorage(_ variable: DeclaredVariable, into register: Register, at position: Int, _ runtime: inout Runtime) throws {
+	// sigil and, when it was declared with one, its type.
+	mutating func emitVariableStorage(_ variable: DeclaredVariable, type: TypeConstraint?, scope: ScopeID, into register: Register, at position: Int, _ runtime: inout Runtime) throws {
 		let isArray = variable.name.hasPrefix("@")
 		let isHash = variable.name.hasPrefix("%")
 		guard isArray || isHash || variable.name.hasPrefix("$") else {
 			throw notYetImplemented("Variables with the sigil of '\(variable.name)'", at: position)
 		}
+		if let type, variable.scope == .our || isArray || isHash {
+			throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
+		}
 		switch variable.scope {
 		case .my:
-			if isArray {
+			if let type {
+				// A typed scalar: a native type has a descriptor of its
+				// own kind, any other constrains the container.
+				let descriptor: Constant
+				if let native = type.native {
+					let kind: ParameterInfo.Native
+					switch native {
+					case .int:
+						kind = .int
+					case .num:
+						kind = .num
+					case .str:
+						kind = .str
+					}
+					descriptor = builder.constant(nativeDescriptor: kind, name: variable.name)
+					nativeVariables[scope, default: []].insert(variable.name)
+					if native == .int {
+						nativeIntVariables[scope, default: []].insert(variable.name)
+					}
+				} else {
+					guard let found = typeID(named: type.name.text, runtime) else {
+						throw notYetImplemented("The type '\(type.name.text)'", at: type.range.lowerBound)
+					}
+					descriptor = builder.constant(descriptorWithConstraint: found, defaultType: found, name: variable.name)
+				}
+				builder.emit(.newScalar, register, descriptor)
+			} else if isArray {
 				let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: variable.name)
 				builder.emit(.newArray, register, descriptor)
 			} else if isHash {
@@ -450,12 +567,11 @@ struct CodeGenerator {
 				builder.emit(.newScalar, register, descriptor)
 			}
 		case .our:
-			guard !isArray && !isHash else {
-				throw notYetImplemented("Package variables with the sigil \(isArray ? "@" : "%")", at: position)
-			}
-			// The container belongs to the package and outlives the
-			// unit; the scope only gets a name for it.
-			let container = runtime.globalVariable(variable.name)
+			// The variable belongs to the package around the declaration
+			// and outlives the unit; the scope only gets a name for it.
+			// It is the same variable a qualified name reaches.
+			let key = String(variable.name.prefix(1)) + packagePrefix(of: scope) + String(variable.name.dropFirst())
+			let container = runtime.globalVariable(key)
 			let pooled = builder.constant(rooted: container)
 			builder.emit(.loadConst, register, pooled)
 		}
@@ -463,6 +579,14 @@ struct CodeGenerator {
 
 	mutating func leaveScope() {
 		if let scope = scopeChain.popLast() {
+			if let dynamics = dynamicScopes.removeValue(forKey: scope) {
+				// The scope ends here for the code object too.
+				let end = builder.newLabel()
+				builder.bind(end)
+				for dynamic in dynamics {
+					builder.addDynamicVariable(dynamic.name, in: dynamic.register, from: dynamic.start, to: end, isBoxed: dynamic.isBoxed)
+				}
+			}
 			variableRegisters[scope] = nil
 			boxedVariables[scope] = nil
 		}
@@ -486,7 +610,11 @@ struct CodeGenerator {
 		let result = try allocate(at: start)
 		try emitFunctionEntry(program.statements, scope: environment.unitScope, at: start, &runtime)
 		if let module = exportingModule {
-			try emitExports(of: module, program.statements, at: start, &runtime)
+			try emitExports(of: module, program.statements, onlyOur: true, at: start, &runtime)
+		} else {
+			// The named routines of a program's unit stay with the runtime
+			// for the units compiled after this one.
+			try emitExports(of: Compiler.sessionModule, program.statements, onlyOur: false, at: start, &runtime)
 		}
 		builder.emit(.loadNil, result)
 		try emitStatements(program.statements, into: result, &runtime)
@@ -510,9 +638,9 @@ struct CodeGenerator {
 	// routines of the outermost scope of its unit that are declared with
 	// `our`. They exist from the entry of the scope on, so this runs before
 	// the first statement of the module.
-	mutating func emitExports(of module: String, _ statements: [Statement], at position: Int, _ runtime: inout Runtime) throws {
+	mutating func emitExports(of module: String, _ statements: [Statement], onlyOur: Bool, at position: Int, _ runtime: inout Runtime) throws {
 		var exported: Set<String> = []
-		for declaration in TreeSurvey.routines(in: statements) where declaration.scope == .our {
+		for declaration in TreeSurvey.routines(in: statements) where !onlyOur || declaration.scope == .our {
 			// The candidates of a `multi` share one name and one routine.
 			guard let name = declaration.name?.text, !exported.contains(name), let routine = locate("&" + name) else {
 				continue

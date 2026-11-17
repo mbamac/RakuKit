@@ -1,0 +1,227 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/signatures.programs
+ok	sub f($x?) { $x.defined }; say f(); say f(1)	False\nTrue\n
+ok	sub f($x?) { say $x.WHAT }; f(); f(1)	(Any)\n(Int)\n
+ok	sub f(Int $x?) { say $x.WHAT }; f(); f(2)	(Int)\n(Int)\n
+ok	sub f(Str $x?) { say $x.WHAT }; f()	(Str)\n
+ok	sub f(@a?) { say @a.elems }; f(); f([1, 2])	0\n2\n
+ok	sub f(%h?) { say %h.elems }; f(); f({a => 1})	0\n1\n
+ok	sub f($x, $y?) { $y.defined ?? "$x $y" !! $x }; say f(1); say f(1, 2)	1\n1 2\n
+ok	sub f($x?, $y?) { say $x.defined; say $y.defined }; f(); f(1); f(1, 2)	False\nFalse\nTrue\nFalse\nTrue\nTrue\n
+ok	sub f($x = 1, $y?) { say $x }; f(); f(5)	1\n5\n
+err	sub f($x?) { $x = 5 }; my $v = 1; f($v)		X::AdHoc	Cannot assign to a readonly variable or a value
+ok	sub f($x? is copy) { $x = 5; $x }; say f()	5\n
+ok	sub f($x?, $y?) { say $x.defined }; f(1); f(Any)	True\nFalse\n
+ok	my $n = 0; sub f($x = ++$n) { $x }; say f(); say f(); say f(10); say f()	1\n2\n10\n3\n
+ok	sub f($x, $y = $x * 2) { "$x $y" }; say f(1); say f(1, 5)	1 2\n1 5\n
+ok	sub f($x = 1, $y = $x + 1, $z = $y + 1) { "$x $y $z" }; say f(); say f(5); say f(5, 7)	1 2 3\n5 6 7\n5 7 8\n
+ok	my $z = 8; sub f($x = $z) { $x }; say f(); $z = 9; say f()	8\n9\n
+ok	sub f($x = 5) { $x.defined }; say f(Any); say f()	False\nTrue\n
+ok	sub f($x = 5) { $x.WHAT }; say f(Any); my $u; say f($u)	(Any)\n(Any)\n
+ok	sub f($x = 5) { $x }; say f(Nil)	Nil\n
+ok	sub f($x = 5) { $x }; say f(0)	0\n
+ok	sub f($x = []) { $x.push(1); $x.elems }; say f(); say f()	1\n1\n
+err	sub f($x = 5) { $x = 6 }; f()		X::AdHoc	Cannot assign to a readonly variable or a value
+ok	sub f($x is copy = 5) { $x = 6; $x }; say f(); say f(1)	6\n6\n
+err	sub f($x = die 'boom') { $x }; say f(1); f()	1\n	X::AdHoc	boom
+ok	sub f(:$y = 5) { $y }; say f(); say f(:y(0)); say f(:y(1))	5\n0\n1\n
+ok	sub f(:$y = 1, :$z = $y + 1) { "$y $z" }; say f(); say f(:y(5)); say f(:z(0))	1 2\n5 6\n1 0\n
+ok	sub f(@a = (1, 2)) { @a.elems }; say f(); say f([1, 2, 3])	2\n3\n
+err	sub f($x = 1, $y) { }		X::Parameter::WrongOrder	Cannot put required parameter $y after optional parameters
+ok	sub f(:$y) { $y }; say f(); say f(:y(1)); say f(y => 2); say f(:y); say f(:!y); my $y = 7; say f(:$y)	(Any)\n1\n2\nTrue\nFalse\n7\n
+ok	sub f(:$y) { $y.defined }; say f(); say f(:y(Any))	False\nFalse\n
+ok	sub f(:y($z)) { $z }; say f(:y(3)); say f(y => 4)	3\n4\n
+err	sub f(:y($z)) { $z }; f(:z(3))		X::AdHoc	Unexpected named argument 'z' passed
+ok	sub f(:y(:$z)) { $z }; say f(:y(1)); say f(:z(2))	1\n2\n
+ok	sub f($x, :$y) { "$x $y" }; say f(1, :y(2)); say f(:y(2), 1)	1 2\n1 2\n
+ok	sub f($x, :$y, :$z) { "$x $y $z" }; say f(:z(2), -3, :y(1))	-3 1 2\n
+ok	sub f(:$y) { $y }; say f(:y(1), :y(2))	2\n
+ok	sub f(:$y) { $y }; say f(:y(1), y => 2, :y(3))	3\n
+ok	sub f(*%h) { %h.elems }; say f(:y(1), y => 2)	1\n
+ok	sub f(:$y) { $y }; my %h = y => 9; say f(|%h); say f(:y(1), |%h); say f(|%h, :y(1))	9\n9\n1\n
+ok	sub f(:$y!) { $y }; say f(:y(1)); say f(:y(Any)).defined	1\nFalse\n
+err	sub f(:$y!) { $y }; f()		X::TypeCheck::Argument	Calling f() will never work with declared signature (:$y!)
+err	sub f(:$y!) { $y }; f(:z(1))		X::AdHoc	Required named parameter 'y' not passed
+err	sub f(:$y!) { $y }; my $a = 1; f($a)		X::AdHoc	Too many positionals passed; expected 0 arguments but got 1
+err	sub f($x, :$y!) { $x }; f(1)		X::TypeCheck::Argument	Calling f(Int) will never work with declared signature ($x, :$y!)
+err	sub f(:$y) { $y }; f(:y(1), :z(2))		X::AdHoc	Unexpected named argument 'z' passed
+err	sub f(:$y) { 1 }; f(:z(1), :w(2))		X::AdHoc	Unexpected named argument 'z' passed
+err	sub f() { 1 }; f(:a(1))		X::AdHoc	Unexpected named argument 'a' passed
+err	sub f($x) { $x }; f(y => 1)		X::AdHoc	Too few positionals passed; expected 1 argument but got 0
+ok	sub f($x) { $x }; say f('y' => 1)	y => 1\n
+ok	sub f($x) { $x }; my $p = y => 1; say f($p)	y => 1\n
+err	sub f(:$y) { $y }; my $p = y => 1; f($p)		X::AdHoc	Too many positionals passed; expected 0 arguments but got 1
+ok	sub f(:$y) { $y }; my $p = y => 1; say f(|$p)	1\n
+ok	sub f(Int :$y) { $y.WHAT }; say f()	(Int)\n
+err	sub f(Int :$y) { $y }; f(:y('a'))		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$y'; expected Int but got Str ("a")
+ok	sub f(:$y is copy) { $y = 3; $y }; say f(); say f(:y(1))	3\n3\n
+err	sub f(:$y) { $y = 3 }; f()		X::AdHoc	Cannot assign to a readonly variable or a value
+ok	sub f(:$y = 5) { $y }; say f(:y)	True\n
+ok	sub f(:$y, :$z) { "$y $z" }; say f(:z(1), :y(2)); say f(y => 3, z => 4)	2 1\n3 4\n
+ok	sub f(*@a) { @a.elems }; say f(); say f(1); say f(1, 2, 3)	0\n1\n3\n
+ok	sub f(*@a) { @a.join('|') }; say f((1, 2), [3, 4], 5)	1|2|3|4|5\n
+ok	sub f(*@a) { @a.elems }; my @b = 1, 2; say f(@b, 3)	3\n
+ok	sub f(*@a) { @a.elems }; say f(1, (2, 3), ((4, 5), 6))	6\n
+ok	sub f(*@a) { @a.elems }; my $l = (1, 2); say f($l, 3)	2\n
+ok	sub f(*@a) { @a.elems }; say f(Empty); say f(()); say f(Nil); say f(Any)	0\n0\n1\n1\n
+ok	sub f(*@a) { @a.push(9); @a.elems }; my @b = 1, 2; say f(@b); say @b.elems	3\n2\n
+ok	sub f(*@a) { @a[0] = 9 }; my $x = 1; f($x); say $x	1\n
+ok	sub f($x, *@a, :$n, *%h) { $x ~ '|' ~ @a.join(',') ~ '|' ~ $n ~ '|' ~ %h.elems }; say f(1, 2, 3, :n(4), :m(5))	1|2,3|4|1\n
+err	sub f(*@a) { 1 }; f(a => 1)		X::AdHoc	Unexpected named argument 'a' passed
+ok	sub f(*%h) { %h.elems }; say f(); say f(:a(1), :b(2))	0\n2\n
+ok	sub f(*%h) { %h<a> = 2 }; my $v = 1; f(:a($v)); say $v	2\n
+ok	sub f(*%h) { %h<a> = 2 }; my %g = a => 1; f(|%g); say %g<a>	2\n
+err	sub f($x, *@a) { $x }; f()		X::TypeCheck::Argument	Calling f() will never work with declared signature ($x, *@a)
+err	sub f($x, *@a) { $x }; my @e; f(|@e)		X::AdHoc	Too few positionals passed; expected at least 1 arguments but got only 0
+err	sub f($a, $b, *@r) { 1 }; my $v = 1; f($v)		X::AdHoc	Too few positionals passed; expected at least 2 arguments but got only 1
+ok	sub f($x, *@a) { @a.elems }; my @b = 1, 2, 3; say f(@b); say f(|@b)	0\n2\n
+ok	sub f($x?, *@a) { @a.elems }; say f(); say f(1); say f(1, 2, 3)	0\n0\n2\n
+ok	sub f(*@a, *%h) { @a.elems ~ ' ' ~ %h.elems }; say f(1, 2, :a(3))	2 1\n
+err	sub f(*@a, $x) { }		X::Parameter::WrongOrder	Cannot put required parameter $x after variadic parameters
+err	sub f(*@a, $x?) { }		X::Parameter::WrongOrder	Cannot put optional positional parameter $x after variadic parameters
+ok	sub f($a, $b) { "$a$b" }; my @a = 1, 2; say f(|@a)	12\n
+ok	sub f($a, $b) { "$a$b" }; my $l = (1, 2); say f(|$l)	12\n
+ok	sub f($a, $b) { "$a$b" }; say f(|(1, 2))	12\n
+ok	sub f(*@a) { @a.join('-') }; my @bc = 'b', 'c'; say f('a', |@bc, 'd')	a-b-c-d\n
+ok	sub f(*@a) { @a.elems }; my @e; say f(|@e); say f(1, |@e, 2); say f(|())	0\n2\n0\n
+err	sub f($x) { $x }; my @e; f(|@e)		X::AdHoc	Too few positionals passed; expected 1 argument but got 0
+ok	sub f(:$a, :$b) { "$a$b" }; my %h = a => 1, b => 2; say f(|%h)	12\n
+err	sub f(:$a) { $a }; my %h = a => 1, k => 2; f(|%h)		X::AdHoc	Unexpected named argument 'k' passed
+ok	sub f(:$a) { $a }; my $h = {a => 1}; say f(|$h)	1\n
+ok	sub f(:$a) { $a }; say f(|(a => 1))	1\n
+ok	sub f(*@a) { @a.elems }; say f(|(a => 1, b => 2))	2\n
+ok	sub f(*@a) { @a.elems }; my %h = a => 1; say f(|%h.kv)	2\n
+ok	sub f(*@a) { @a.elems }; my @a = (1, 2), 3; say f(|@a)	2\n
+ok	sub f($x) { $x }; my @a = [1, 2],; say f(|@a)	[1 2]\n
+ok	sub f($x) { $x }; my $s = 5; say f(|$s)	5\n
+ok	sub f(:$a) { $a }; my %h = a => 1; say f(|%h, :a(2)); say f(:a(0), |%h)	2\n1\n
+err	sub f($x) { $x = 1 }; my @a = 1; f(|@a)		X::AdHoc	Cannot assign to a readonly variable or a value
+ok	sub f($x is copy) { $x = 5; $x }; my $v = 1; say f($v); say $v	5\n1\n
+ok	sub f($x is copy) { $x++; $x }; say f(1)	2\n
+ok	sub f($x is copy) { $x }; say f(Nil).WHAT	(Any)\n
+ok	sub f(@a is copy) { @a.push(9); @a.elems }; my @b = 1, 2; say f(@b); say @b.elems	3\n2\n
+ok	sub f(%h is copy) { %h<z> = 3; %h.elems }; my %g = a => 1; say f(%g); say %g.elems	2\n1\n
+ok	sub f(@a) { @a.push(9) }; my @b = 1, 2; f(@b); say @b.elems	3\n
+ok	sub f(%h) { %h<z> = 3 }; my %g = a => 1; f(%g); say %g.elems	2\n
+err	sub f($x) { $x = 5 }; f(1)		X::AdHoc	Cannot assign to a readonly variable or a value
+err	sub f($x) { $x += 1 }; my $v = 1; f($v)		X::AdHoc	Cannot assign to a readonly variable or a value
+err	sub f($x) { $x := 5 }; f(1)		X::Bind::Rebind	Cannot bind to '$x' because it was bound in a signature and variables
+ok	sub f($x is copy) { $x := 5; $x }; say f(1)	5\n
+errp	sub f(Int $x is copy) { $x = 'a' }; f(1)		X::TypeCheck::Assignment	Type check failed in assignment to $x; expected Int but got Str ("a")
+ok	my $c = -> $x is copy { $x++; $x }; say $c(1)	2\n
+ok	for 1, 2 -> $x is copy { $x++; say $x }	2\n3\n
+ok	sub f(:$y is copy = 3) { $y++; $y }; say f()	4\n
+err	sub f($x) { }; my $v = 1; f($v, $v)		X::AdHoc	Too many positionals passed; expected 1 argument but got 2
+err	sub f($x, $y) { }; my $v = 1; f($v)		X::AdHoc	Too few positionals passed; expected 2 arguments but got 1
+err	sub f($x, $y?) { }; my $v = 1; f($v, $v, $v)		X::AdHoc	Too many positionals passed; expected 1 or 2 arguments but got 3
+err	sub f($x, $y?) { }; my @e; f(|@e)		X::AdHoc	Too few positionals passed; expected 1 or 2 arguments but got 0
+err	sub f($x, $y?, $z?) { }; my $v = 1; f($v, $v, $v, $v)		X::AdHoc	Too many positionals passed; expected 1 to 3 arguments but got 4
+err	sub f($x = 1) { }; my $v = 1; f($v, $v)		X::AdHoc	Too many positionals passed; expected 0 or 1 arguments but got 2
+err	sub f($x, $y = 5) { }; f(1, 2, 3)		X::AdHoc	Too many positionals passed; expected 1 or 2 arguments but got 3
+errp	sub f() { }; my $v = 1; f($v)		X::AdHoc	Too many positionals passed; expected 0 arguments but got 1
+err	sub f(:$y) { }; my $v = 1; f($v)		X::AdHoc	Too many positionals passed; expected 0 arguments but got 1
+err	sub f($x, :$y) { }; my $v = 1; f($v, $v)		X::AdHoc	Too many positionals passed; expected 1 argument but got 2
+err	sub f($x) { }; my $v = 1; say 'reached'; f($v, $v); say 'never'	reached\n	X::AdHoc	Too many positionals passed; expected 1 argument but got 2
+ok	sub f($x) { }; my $v = 1; say try { f($v, $v) }; say $!.WHAT	Nil\n(AdHoc)\n
+err	sub f($x) { }; f(1, 2)		X::TypeCheck::Argument	Calling f(Int, Int) will never work with declared signature ($x)
+err	sub f($x, $y) { }; f(1)		X::TypeCheck::Argument	Calling f(Int) will never work with declared signature ($x, $y)
+err	sub f($x, $y?) { }; f(1, 2, 3)		X::TypeCheck::Argument	Calling f(Int, Int, Int) will never work with declared signature ($x, $y?)
+err	sub f($x, $y = 5) { }; f()		X::TypeCheck::Argument	Calling f() will never work with declared signature ($x, $y = 5)
+err	sub f($x, *@r) { }; f()		X::TypeCheck::Argument	Calling f() will never work with declared signature ($x, *@r)
+err	sub f() { }; f(1)		X::TypeCheck::Argument	Calling f(Int) will never work with declared signature ()
+err	sub f(:$y!) { }; f()		X::TypeCheck::Argument	Calling f() will never work with declared signature (:$y!)
+err	sub f($x, :$y!) { }; f(1)		X::TypeCheck::Argument	Calling f(Int) will never work with declared signature ($x, :$y!)
+err	sub f(Int $x) { }; f('a')		X::TypeCheck::Argument	Calling f(Str) will never work with declared signature (Int $x)
+err	sub f(Int $x) { }; f(1.5)		X::TypeCheck::Argument	Calling f(Rat) will never work with declared signature (Int $x)
+err	sub f(Int $x) { }; f(Nil)		X::TypeCheck::Argument	Calling f(Nil) will never work with declared signature (Int $x)
+err	sub f(Int $x) { }; my @a; f(@a)		X::TypeCheck::Argument	Calling f(Positional) will never work with declared signature (Int $x)
+err	sub f($x) { }; f(1, 2) if 0		X::TypeCheck::Argument	Calling f(Int, Int) will never work with declared signature ($x)
+err	sub f($x) { }; say 'first'; say try { f(1, 2) }		X::TypeCheck::Argument	Calling f(Int, Int) will never work with declared signature ($x)
+err	sub f($x) { }; sub g { f(1, 2) }; say 'defined'		X::TypeCheck::Argument	Calling f(Int, Int) will never work with declared signature ($x)
+err	sub f(Int $x) { $x }; my $s = 'a'; f($s)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Str ("a")
+err	sub f(Int $x) { $x }; f(Any)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Any (Any)
+err	sub f(Int $x) { $x }; my $u; f($u)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Any (Any)
+err	sub f(Int $x) { }; my $n = 1.5e0; f($n)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Num (1.5e0)
+err	sub f(Int $x) { }; my $n = 2.5; f($n)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Rat (2.5)
+err	sub f(Str $x) { }; my $b = True; f($b)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Str but got Bool (Bool::True)
+err	sub f(Int $x, Str $y) { }; my $b = 2; f(1, $b)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$y'; expected Str but got Int (2)
+err	sub f(&c) { c() }; f(5)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '&c'; expected Callable but got Int (5)
+ok	sub f(&c) { c() }; sub g { 'called' }; say f(&g)	called\n
+ok	sub f(Int $x) { $x }; say f(True)	True\n
+ok	sub f(Int $x) { $x }; my $v = 'a'; say try { f($v) }; say $!.WHAT	Nil\n(Parameter)\n
+err	sub f(Int $x) { $x }; say f(1); my $s = 'a'; say 'reached'; f($s)	1\nreached\n	X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Str ("a")
+err	sub f(Numeric $x) { $x }; say f(1); say f(1.5); my $s = 'a'; f($s)	1\n1.5\n	X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Numeric but got Str ("a")
+err	sub f(Str $x) { $x }; say f('a'); my $i = 1; f($i)	a\n	X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Str but got Int (1)
+err	sub f(Positional $x) { $x.elems }; say f([1, 2]); my $i = 1; f($i)	2\n	X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Positional but got Int (1)
+err	sub f($x?, $y) { }		X::Parameter::WrongOrder	Cannot put required parameter $y after optional parameters
+err	sub f($x = 1, $y) { }		X::Parameter::WrongOrder	Cannot put required parameter $y after optional parameters
+err	sub f($a, :$y, $b) { }		X::Parameter::WrongOrder	Cannot put required parameter $b after named parameters
+err	sub f($x! = 1) { }		X::Parameter::Default	Cannot put default on required parameter $x
+err	exit(1, 2)		X::TypeCheck::Argument	Calling exit(Int, Int) will never work with signature of the proto ($?, *%)
+err	say 'first'; exit(1, 2)		X::TypeCheck::Argument	Calling exit(Int, Int) will never work with signature of the proto ($?, *%)
+err	say 'first'; defined()		X::TypeCheck::Argument	Calling defined() will never work with signature of the proto (Mu, *%)
+err	say 'first'; defined(1, 2)		X::TypeCheck::Argument	Calling defined(Int, Int) will never work with signature of the proto (Mu, *%)
+ok	my $f = sub ($x, $y = 2) { $x + $y }; say $f(1); say $f(1, 5)	3\n6\n
+ok	my $f = sub (:$n) { $n }; say $f(:n(4))	4\n
+ok	my $f = sub (*@a) { @a.elems }; say $f(1, 2, 3)	3\n
+err	my $f = sub ($x) { $x }; my $v = 1; $f($v, $v)		X::AdHoc	Too many positionals passed; expected 1 argument but got 2
+ok	sub f(Numeric $x) { 'n' }; say f(1); say f(1.5); say f(1e0)	n\nn\nn\n
+ok	sub f(Real $x) { 'r' }; say f(1); say f(1.5); say f(1e0)	r\nr\nr\n
+ok	sub f(Stringy $x) { 's' }; say f('a')	s\n
+ok	sub f(Positional $x) { 'p' }; say f([1]); say f((1, 2))	p\np\n
+ok	sub f(Associative $x) { 'a' }; my %h; say f(%h); say f({a => 1})	a\na\n
+ok	sub f(Callable $x) { 'c' }; sub g { 1 }; say f({ 1 }); say f(&g); say f(-> $x { $x })	c\nc\nc\n
+err	sub f(Numeric $x) { 'n' }; my $s = 'a'; f($s)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Numeric but got Str ("a")
+err	sub f(Real $x) { 'r' }; my $s = 'a'; f($s)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Real but got Str ("a")
+err	sub f(Stringy $x) { 's' }; my $s = 1; f($s)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Stringy but got Int (1)
+err	sub f(Positional $x) { 'p' }; my $s = 1; f($s)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Positional but got Int (1)
+err	sub f(Associative $x) { 'a' }; my $s = 1; f($s)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Associative but got Int
+err	sub f(Callable $x) { 'c' }; my $s = 1; f($s)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Callable but got Int (1)
+err	sub f(Numeric $x) { 'n' }; f('a')		X::TypeCheck::Argument	Calling f(Str) will never work with declared signature (Numeric $x)
+err	sub f(Positional $x) { 'p' }; f(1)		X::TypeCheck::Argument	Calling f(Int) will never work with declared signature (Positional $x)
+ok	multi f(Numeric $x) { 'n' }; multi f(Stringy $x) { 's' }; say f(1); say f('a'); say f(2.5)	n\ns\nn\n
+ok	multi f(Positional $x) { 'p' }; multi f(Associative $x) { 'a' }; my %h; say f([1]); say f(%h)	p\na\n
+ok	multi f(Int $x) { 'int' }; multi f(Numeric $x) { 'numeric' }; say f(1); say f(1.5)	int\nnumeric\n
+ok	multi f(Numeric $x) { 'numeric' }; multi f(Any $x) { 'any' }; say f(1); say f('a')	numeric\nany\n
+err	sub f(Int $x) { }; my $a = [1, 2]; f($a)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Array ([1, 2])
+err	sub f(Int $x) { }; my $h = {a => 1}; f($h)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Hash ({:a(1)})
+err	sub f(Int $x) { }; my $r = 1/3; f($r)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Rat (<1/3>)
+err	sub f(Int $x) { }; my $n = 1e0; f($n)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Num (1e0)
+err	sub f(Int $x) { }; my $n = -2.5e0; f($n)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Num (-2.5e0)
+err	sub f(Str $x) { }; my $n = 12; f($n)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Str but got Int (12)
+err	sub f(Str $x) { }; my $b = False; f($b)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Str but got Bool (Bool::False)
+err	sub f(Int $x) { }; my $s = "a\\nb"; f($s)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Str ("a\\nb")
+err	sub f(Int $x) { }; my $s = "q\\"q"; f($s)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Str ("q\\"q")
+err	sub f(Int $x) { }; my $l = (1, 2); f($l)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got List ((1, 2))
+err	sub f(Int $x) { }; f(Str)		X::TypeCheck::Argument	Calling f(Str) will never work with declared signature (Int $x)
+err	sub f(Int $x) { }; f(Nil)		X::TypeCheck::Argument	Calling f(Nil) will never work with declared signature (Int $x)
+ok	sub f { return :a }; say f()	a => True\n
+ok	sub f { return :a(5) }; say f()	a => 5\n
+ok	sub f { return :!a }; say f()	a => False\n
+ok	sub f { return a => 1, b => 2 }; say f()	(a => 1 b => 2)\n
+ok	sub f { return (a => 1) }; say f()	a => 1\n
+ok	sub f(:$a) { $a }; say f(a => 1); say f(:a(2))	1\n2\n
+ok	sub f(*%h) { %h.elems }; say f(a => 1, b => 2)	2\n
+ok	sub f { return 1, :a(2) }; say f()	(1 a => 2)\n
+ok	sub f($x is rw) { $x = 5 }; my $v = 1; f($v); say $v	5\n
+ok	sub f($x is rw) { $x++ }; my $v = 1; f($v); f($v); say $v	3\n
+ok	sub f($x is rw) { $x }; my $v = 7; say f($v)	7\n
+err	sub f(:$y is rw) { $y = 3 }; my $v = 1; f(:y($v)); say $v		X::Trait::Invalid	Cannot use 'is rw' on optional parameter '$y'.
+ok	my $c = -> $x is rw { $x = 9 }; my $v = 1; $c($v); say $v	9\n
+ok	my @a = 1, 2; for @a -> $x is rw { $x *= 10 }; say @a	[10 20]\n
+ok	sub f($x is raw) { $x }; my $v = 1; say f($v)	1\n
+ok	sub f($x is raw) { $x = 5 }; my $v = 1; f($v); say $v	5\n
+ok	sub f($x is raw) { $x }; say f(3)	3\n
+ok	sub f($x is rw) { $x = 5 }; my $a = 1; my $b = 2; f($a); f($b); say $a + $b	10\n
+errp	sub f($x = 1 is copy) { }		X::Parameter::AfterDefault	The trait 'is copy' came after the default value. Did you mean: ...is
+err	sub f($x? is rw) { 1 }; say 1		X::Trait::Invalid	Cannot use 'is rw' on optional parameter '$x'.
+err	sub f($x is rw = 5) { 1 }; say 1		X::Trait::Invalid	Cannot use 'is rw' on optional parameter '$x'.
+err	sub f(:y($z) is rw) { 1 }; say 1		X::Trait::Invalid	Cannot use 'is rw' on optional parameter '$z'.
+err	sub f($ is rw = 1) { 1 }; say 1		X::Trait::Invalid	Cannot use 'is rw' on an anonymous optional parameter.
+err	my $b = -> $x? is rw { 1 }; say 1		X::Trait::Invalid	Cannot use 'is rw' on optional parameter '$x'.
+ok	sub f(:$y! is rw) { $y = 3 }; my $a = 1; f(:y($a)); say $a	3\n
+errp	sub f(:$y is rw, :$z is rw) { 1 }; say 1		X::Comp::Group	Cannot use 'is rw' on optional parameter '$y'.
+errp	sub f(:$y is rw) { 1 }; sub g($a?, $b) { 1 }		X::Comp::Group	Cannot use 'is rw' on optional parameter '$y'.
+errp	sub f(*@a is rw) { 1 }; say 1		X::AdHoc	For parameter '@a', '@' sigil containers don't need 'is rw' to be writable
+ok	sub f(:$y is raw) { 1 }; say 1	1\n
+ok	sub f(:$y is copy) { $y = 3; $y }; say f()	3\n
+errp	sub f(:$y = 1 is copy) { }		X::Parameter::AfterDefault	The trait 'is copy' came after the default value. Did you mean: ...is

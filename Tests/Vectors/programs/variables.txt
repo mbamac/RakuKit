@@ -1,0 +1,160 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/variables.programs
+ok	my $*x = 1; sub f { $*x }; say f()	1\n
+ok	my $*x = 1; sub g { $*x }; sub f { g() }; say f()	1\n
+ok	my $*x = 1; sub g { $*x }; sub f { my $*x = 2; g() }; say f(); say g()	2\n1\n
+ok	my $*x = 1; sub f { my $*x = 5; $*x }; say f(); say $*x	5\n1\n
+ok	my $*x = 1; { my $*x = 2; say $*x }; say $*x	2\n1\n
+ok	my $*x = 1; sub w { $*x = 7 }; w(); say $*x	7\n
+ok	my $*x = 1; sub g { $*x }; sub f { my $*x = 2; die 'boom' }; try f(); say g()	1\n
+ok	my $*x = 1; sub g { $*x }; sub f { my $*x = 2; g() }; try { f() }; say g()	1\n
+ok	my $*x = 1; sub f { $*x++; $*x }; say f(); say f(); say $*x	2\n3\n3\n
+ok	my $*a = 1; sub f { my $*b = $*a + 1; g() }; sub g { $*a + $*b }; say f()	3\n
+ok	my $*x = 'outer'; sub f { say $*x; { my $*x = 'inner'; say $*x }; say $*x }; f()	outer\ninner\nouter\n
+ok	sub g { $*x }; sub f { my $*x = 2; g() }; say f()	2\n
+ok	my $*x; say $*x.defined	False\n
+ok	my $*x = 1; sub f { my $*x; $*x.defined }; say f()	False\n
+ok	my @*a = 1, 2; sub f { @*a.push(3) }; f(); say @*a.elems	3\n
+ok	my %*h = a => 1; sub f { %*h<b> = 2 }; f(); say %*h.elems	2\n
+ok	$GLOBAL::z = 4; sub f { $*z }; say f()	4\n
+ok	our $*x = 3; sub f { $*x }; say f()	3\n
+ok	my $*x = 1; my $c = { $*x }; sub run($c) { my $*x = 'caller'; $c() }; say run($c)	caller\n
+ok	my $*x = 1; sub f { my $*x = $*x + 1; $*x }; say f(); say $*x	1\n1\n
+err	say $*nope		X::Dynamic::NotFound	Dynamic variable $*nope not found
+err	$*nope + 1		X::Dynamic::NotFound	Dynamic variable $*nope not found
+err	$*nope = 5		X::Dynamic::NotFound	Dynamic variable $*nope not found
+ok	my $r = try $*nope; say $r.defined; say $!.WHAT	False\n(NotFound)\n
+ok	try $*nope; say $!.message	Dynamic variable $*nope not found\n
+err	say 'before'; say $*nope	before\n	X::Dynamic::NotFound	Dynamic variable $*nope not found
+err	sub f { $*nope }; f()		X::Dynamic::NotFound	Dynamic variable $*nope not found
+err	my $c; sub mk { my $*d = 'in'; $c = { $*d } }; mk(); say $c()		X::Dynamic::NotFound	Dynamic variable $*d not found
+ok	sub f($*sig) { g() }; sub g { $*sig }; say f(5)	5\n
+ok	sub f($*sig = 'default') { g() }; sub g { $*sig }; say f(); say f(1)	default\n1\n
+ok	sub f(:$*sig) { g() }; sub g { $*sig }; say f(:sig(3))	3\n
+err	sub f($*sig) { $*sig = 5 }; f(1)		X::AdHoc	Cannot assign to a readonly variable or a value
+ok	sub f($*sig is copy) { $*sig = 5; g() }; sub g { $*sig }; say f(1)	5\n
+ok	our $x = 5; say $GLOBAL::x	5\n
+ok	$GLOBAL::x = 1; our $x; say $x	1\n
+ok	our $x; $GLOBAL::x = 1; say $x	1\n
+ok	$GLOBAL::x = 3; say $GLOBAL::x	3\n
+ok	say $A::b.defined	False\n
+ok	$A::b = 2; say $A::b	2\n
+ok	$A::b::c = 1; say $A::b::c	1\n
+ok	$X::y++; say $X::y	1\n
+ok	$ABC::def = 2; module ABC { our $def; say $def }	2\n
+ok	@XYZ::ghi[0] = 3; module XYZ { our @ghi; say @ghi[0] }	3\n
+ok	module M { our $v = 1 }; say $M::v	1\n
+ok	module M { our $v = 1 }; module N { our $w = 2 }; say $N::w + $M::v	3\n
+ok	our @a = 1, 2; say @GLOBAL::a.elems	2\n
+ok	our %h = a => 1; say %GLOBAL::h<a>	1\n
+ok	@X::y[0] = 3; say @X::y[0]; say @X::y.elems	3\n1\n
+ok	%X::h<k> = 1; say %X::h<k>; say %X::h.elems	1\n1\n
+ok	@X::y.push(1); say @X::y.elems	1\n
+ok	say @X::y.elems	0\n
+ok	say %X::h.elems	0\n
+ok	our $x = 1; sub f { $x = 2 }; f(); say $GLOBAL::x	2\n
+ok	our $x = 1; { our $x; $x = 3 }; say $x	3\n
+ok	our $v = 1; sub inc { $v++ }; inc(); inc(); say $GLOBAL::v	3\n
+ok	our $x = 5; say $MAIN::x.defined	False\n
+ok	my $x = 5; say $GLOBAL::x.defined	False\n
+err	$GLOBAL::y = 1; say $y		X::Undeclared	Variable '$y' is not declared. Perhaps you forgot a 'sub' if this was
+err	our $x = 1; $GLOBAL::x := 2		X::Bind	Cannot use bind operator with this left-hand side
+ok	our @a = 1, 2, 3; sub f { @a.push(4) }; f(); say @GLOBAL::a.elems	4\n
+ok	my int $x; say $x; say $x.WHAT	0\n(Int)\n
+ok	my num $x; say $x; say $x.WHAT	0\n(Num)\n
+ok	my str $x; say "[$x]"; say $x.WHAT	[]\n(Str)\n
+ok	my int $x = 5; $x++; say $x	6\n
+ok	my int $x = 5; $x += 2; $x *= 3; say $x	21\n
+ok	my num $n = 1e0; $n += 0.5e0; say $n	1.5\n
+ok	my str $s = 'a'; $s ~= 'b'; say $s	ab\n
+ok	my int $x = True; say $x	1\n
+err	my int $x = 'a'		X::AdHoc	This type cannot unbox to a native integer: P6opaque, Str
+err	my int $x = '12'		X::AdHoc	This type cannot unbox to a native integer: P6opaque, Str
+errp	my int $x = 1.5		X::Syntax::Number::LiteralType	Cannot assign a literal of type Rat (1.5) to a native variable ($x) of
+errp	my int $x = 3e0		X::Syntax::Number::LiteralType	Cannot assign a literal of type Num (3e0) to a native variable ($x) of
+errp	my num $x = 1		X::Syntax::Number::LiteralType	Cannot assign a literal of type Int (1) to a native variable ($x) of
+errp	my num $x = 1.5		X::Syntax::Number::LiteralType	Cannot assign a literal of type Rat (1.5) to a native variable ($x) of
+err	my num $x = 'a'		X::AdHoc	This type cannot unbox to a native number: P6opaque, Str
+err	my str $x = 1		X::AdHoc	This type cannot unbox to a native string: P6opaque, Int
+err	my Int $y = 1; my num $x = $y		X::AdHoc	This type cannot unbox to a native number: P6opaque, Int
+err	my $r = 1.5; my int $x = $r		X::AdHoc	This type cannot unbox to a native integer: P6opaque, Rat
+err	my Int $y = 1; my str $x = $y		X::AdHoc	This type cannot unbox to a native string: P6opaque, Int
+err	my int $x = Int		X::AdHoc	Cannot unbox a type object (Int) to int.
+err	my int $x = Nil		X::AdHoc	Cannot unbox a type object (Nil) to int.
+err	my num $x = Nil		X::AdHoc	Cannot unbox a type object (Nil) to a num.
+err	my str $x = Nil		X::AdHoc	Cannot unbox a type object (Nil) to a str.
+err	my int $x := 42		X::Bind::NativeType	Cannot bind to natively typed variable '$x'; use assignment instead
+err	my num $x := 4e0		X::Bind::NativeType	Cannot bind to natively typed variable '$x'; use assignment instead
+err	my str $x := 'a'		X::Bind::NativeType	Cannot bind to natively typed variable '$x'; use assignment instead
+err	my $y = 1; my int $x := $y		X::Bind::NativeType	Cannot bind to natively typed variable '$x'; use assignment instead
+errp	my int $x; $x := 42		X::Bind	Cannot use bind operator with this left-hand side
+ok	my int $i = 1; my $alias := $i; $alias++; say $i; $alias = 5; say $i	2\n5\n
+ok	my int $x = 1; my $f = { $x++ }; $f(); $f(); say $x	3\n
+ok	my int $x = 1; sub inc { $x++ }; inc(); say $x	2\n
+ok	my int $x = 9223372036854775807; say $x	9223372036854775807\n
+err	my int $x = 9223372036854775808		X::AdHoc	Cannot unbox 64 bit wide bigint into native integer. Did you mix int and Int or literals?
+err	my int $x = 99999999999999999999		X::AdHoc	Cannot unbox 67 bit wide bigint into native integer. Did you mix int and Int or literals?
+ok	my int $x = 5; my $y = 1; say $x + $y	6\n
+ok	my int $x = 9223372036854775807; my Int $y = 1; my $z = $x + $y; say $z	9223372036854775808\n
+err	my int $x = 9223372036854775807; my Int $y = 1; $x = $x + $y		X::AdHoc	Cannot unbox 64 bit wide bigint into native integer. Did you mix int and Int or literals?
+ok	my int $x = 1; $x = $x + 1; say $x	2\n
+ok	my int $x = 1; my Int $y = $x; say $y.WHAT	(Int)\n
+ok	my int $x = 4; say $x == 4; say $x < 5; say $x ~ 'a'	True\nTrue\n4a\n
+ok	sub f(int $x) { $x * 2 }; say f(21)	42\n
+err	sub f(int $x) { $x }; my $s = 'foo'; f($s)		X::AdHoc	This type cannot unbox to a native integer: P6opaque, Str
+err	sub f(int $x) { $x }; f('foo')		X::TypeCheck::Argument	Calling f(Str) will never work with declared signature (int $x)
+err	sub f(int $x) { $x }; f(123.3)		X::AdHoc	This type cannot unbox to a native integer: P6opaque, Rat
+err	sub f(int $x) { $x }; my $r = 1.5; f($r)		X::AdHoc	This type cannot unbox to a native integer: P6opaque, Rat
+err	sub f(int $x) { $x }; f(Int)		X::AdHoc	Cannot unbox a type object (Int) to int.
+err	sub f(num $x) { $x }; f(123)		X::TypeCheck::Argument	Calling f(Int) will never work with declared signature (num $x)
+err	sub f(num $x) { $x }; my $i = 123; f($i)		X::AdHoc	This type cannot unbox to a native number: P6opaque, Int
+err	sub f(num $x) { $x }; f(123.1)		X::AdHoc	This type cannot unbox to a native number: P6opaque, Rat
+ok	sub f(num $x) { $x }; say f(123.1e0)	123.1\n
+ok	sub f(str $x) { $x }; say f('a')	a\n
+err	sub f(str $x) { $x }; f(123)		X::TypeCheck::Argument	Calling f(Int) will never work with declared signature (str $x)
+err	sub f(str $x) { $x }; my $i = 1; f($i)		X::AdHoc	This type cannot unbox to a native string: P6opaque, Int
+ok	sub f(int :$arg) { $arg }; say f(); say f(:arg(5))	0\n5\n
+ok	sub f(num :$arg) { $arg }; say f()	0\n
+ok	sub f(str :$arg) { "[$arg]" }; say f()	[]\n
+err	sub f(int :$arg) { $arg }; f(:arg('x'))		X::AdHoc	This type cannot unbox to a native integer: P6opaque, Str
+err	sub f(int :$arg) { $arg }; f(:arg(1.5))		X::AdHoc	This type cannot unbox to a native integer: P6opaque, Rat
+ok	sub f(int $d = 77) { $d }; say f(); say f(3)	77\n3\n
+ok	sub f(int $x is copy) { $x = 5; $x }; say f(1)	5\n
+ok	sub f(Int $x) { $x }; my int $i = 3; say f($i)	3\n
+ok	sub f(int $x) { $x }; my Int $i = 3; say f($i)	3\n
+ok	sub f(int $x?) { $x }; say f()	0\n
+err	sub f(int $x) { $x }; f()		X::TypeCheck::Argument	Calling f() will never work with declared signature (int $x)
+err	sub f(int $x) { $x }; sub g { f(99999999999999999999) }; g()		X::AdHoc	Cannot unbox 67 bit wide bigint into native integer. Did you mix int and Int or literals?
+ok	my int $x = 9223372036854775807; say $x + 1	-9223372036854775808\n
+ok	my int $x = 9223372036854775807; say 1 + $x	-9223372036854775808\n
+ok	my int $x = 9223372036854775807; say $x * 2	-2\n
+ok	my int $x = 9223372036854775807; say $x * $x	1\n
+ok	my int $x = 9223372036854775807; say $x + 1 + 1	-9223372036854775807\n
+ok	my int $x = 9223372036854775807; my $y = 1; say $x + 1 + $y	-9223372036854775807\n
+ok	my int $x = 9223372036854775807; my $y = 1; say $y + $x + 1	9223372036854775809\n
+ok	my int $x = 9223372036854775807; my $y = 1; say $x + $y	9223372036854775808\n
+ok	my int $x = 9223372036854775807; say ($x + 1) * 2	0\n
+ok	my int $x = 9223372036854775807; say $x + (1)	-9223372036854775808\n
+ok	my int $x = 9223372036854775807; say $x + True	9223372036854775808\n
+ok	my int $x = 9223372036854775807; say $x + 1.5	9223372036854775808.5\n
+ok	my int $x = 9223372036854775807; say $x + 9223372036854775808	18446744073709551615\n
+ok	my int $x = 9223372036854775807; my int $y = 2; say $x ** $y	1\n
+ok	my int $x = 2; $x **= 70; say $x	0\n
+ok	my int $x = -9223372036854775808; say $x - 1; say -$x	9223372036854775807\n-9223372036854775808\n
+ok	my int $x = 9223372036854775807; $x++; say $x	-9223372036854775808\n
+ok	my int $x = -9223372036854775808; $x--; say $x	9223372036854775807\n
+ok	my int $x = 9223372036854775807; $x += 1; say $x	-9223372036854775808\n
+ok	my int $x = 9223372036854775807; $x -= -1; say $x; $x *= 3; say $x	-9223372036854775808\n-9223372036854775808\n
+ok	my int $x = 9223372036854775807; my $z = $x + 1; say $z	-9223372036854775808\n
+ok	my int $x = 9223372036854775807; say ($x + 1).WHAT	(Int)\n
+ok	my int $x = 9223372036854775807; my $c = { $x + 1 }; say $c()	-9223372036854775808\n
+ok	sub f(int $a) { $a + 1 }; say f(9223372036854775807)	-9223372036854775808\n
+err	my int $x = 9223372036854775807; my $y = 1; $x = $x + $y		X::AdHoc	Cannot unbox 64 bit wide bigint into native integer. Did you mix int and Int or literals?
+err	my int $x = 9223372036854775807; my $y = 1; $x += $y		X::AdHoc	Cannot unbox 64 bit wide bigint into native integer. Did you mix int and Int or literals?
+ok	my int $x = 5; say $x + 1	6\n
+ok	my int $x = 9223372036854775807; my Int $y = 1; say $x + $y	9223372036854775808\n
+ok	my $x = 9223372036854775807; say $x + 1	9223372036854775808\n
+ok	my int $x = 9223372036854775807; $x = $x + 1; say $x	-9223372036854775808\n
+ok	my int $x = 9223372036854775807; my int $y = 1; my int $z = $x + $y; say $z	-9223372036854775808\n
+ok	my int $x = 4611686018427387904; say $x * 2; say $x * 4	-9223372036854775808\n0\n
+ok	my int $x = 9223372036854775807; say -($x + 1)	-9223372036854775808\n
+ok	my int $x = 9223372036854775807; my $y = $x + 1; $y = $y + 1; say $y	-9223372036854775807\n

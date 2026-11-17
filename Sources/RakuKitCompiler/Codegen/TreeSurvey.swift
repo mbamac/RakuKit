@@ -20,6 +20,11 @@ enum TreeSurvey {
 		/// used as values and blocks that run at the end of the program,
 		/// which get frames of their own, are not.
 		case frame
+		/// Everything a `return` in the surveyed statements would return
+		/// from the same routine as they do: blocks used as values and
+		/// blocks that run at the end of the program are entered, nested
+		/// routines are not.
+		case routine
 		/// Everything, the bodies of nested routines and blocks included.
 		case unit
 	}
@@ -68,6 +73,38 @@ enum TreeSurvey {
 			}
 		}
 		return touches
+	}
+
+	/// The types the variables of a scope are declared with, by the name
+	/// of the variable with its sigil. The type of a declaration is written
+	/// in the tree only, and the storage of a variable is made when its
+	/// scope is entered, before the declaration is reached.
+	static func declaredTypes(in statements: [Statement]) -> [String: TypeConstraint] {
+		var found: [String: TypeConstraint] = [:]
+		visit(statements, reach: .scope) { expression in
+			if case .declaration(let declaration) = expression.kind, let type = declaration.type {
+				found[declaration.variable.text] = type
+			}
+		}
+		return found
+	}
+
+	/// Tells whether a `return` stands in a block nested in the routine
+	/// whose body the statements are: a block used as a value, which runs
+	/// in a frame of its own. Such a `return` has to find the frame of the
+	/// routine, which then keeps a token for it.
+	static func returnsFromNestedBlock(_ statements: [Statement]) -> Bool {
+		func count(_ reach: Reach) -> Int {
+			var found = 0
+			visit(statements, reach: reach) { expression in
+				if case .call(let call) = expression.kind, call.name.text == "return" {
+					found += 1
+				}
+			}
+			return found
+		}
+		// What the frame of the routine does not account for is nested.
+		return count(.routine) > count(.frame)
 	}
 
 	/// The names, with sigil, of the variables the statements bind with
@@ -130,6 +167,11 @@ enum TreeSurvey {
 		case .forLoop(let loop):
 			visit(loop.source, reach: reach, body)
 			if reach != .scope {
+				// The default values of the block's parameters run in the
+				// frame of the loop.
+				if let signature = loop.signature {
+					visit(signature, reach: reach, body)
+				}
 				visit(loop.body.statements, reach: reach, body)
 			}
 		case .modified(let modified):
@@ -147,11 +189,22 @@ enum TreeSurvey {
 		}
 	}
 
+	// The default values of the parameters of a signature.
+	static func visit(_ signature: Signature, reach: Reach, _ body: (Expr) -> Void) {
+		for parameter in signature.parameters {
+			if let value = parameter.defaultValue {
+				visit(value, reach: reach, body)
+			}
+		}
+	}
+
 	static func visit(_ arguments: ArgumentList, reach: Reach, _ body: (Expr) -> Void) {
 		for argument in arguments.arguments {
 			switch argument {
-			case .positional(let expression):
+			case .positional(let expression), .flattened(let expression):
 				visit(expression, reach: reach, body)
+			case .named(let named):
+				visit(named.value, reach: reach, body)
 			}
 		}
 	}
@@ -229,6 +282,9 @@ enum TreeSurvey {
 			if let index = subscripted.index {
 				visit(index, reach: reach, body)
 			}
+			for adverb in subscripted.adverbs {
+				visit(adverb.value, reach: reach, body)
+			}
 		case .invocation(let invocation):
 			visit(invocation.callee, reach: reach, body)
 			visit(invocation.arguments, reach: reach, body)
@@ -236,7 +292,7 @@ enum TreeSurvey {
 			// What `END` governs runs in a frame of its own. What `try`
 			// governs runs where it stands: a statement in the scope
 			// around it, a block in a scope of its own.
-			guard prefix.keyword == .try || reach == .unit else {
+			guard prefix.keyword == .try || reach == .unit || reach == .routine else {
 				break
 			}
 			switch prefix.body {
@@ -249,14 +305,32 @@ enum TreeSurvey {
 			}
 		case .block(let block):
 			// A frame of its own.
-			if reach == .unit {
+			if reach == .unit || reach == .routine {
 				visit(block.statements, reach: reach, body)
 			}
 		case .routine(let declaration):
 			if reach == .unit {
+				if let signature = declaration.signature {
+					visit(signature, reach: reach, body)
+				}
 				visit(declaration.body.statements, reach: reach, body)
 			}
-		case .regex:
+		case .arrowBlock(let block):
+			// A frame of its own.
+			if reach == .unit || reach == .routine {
+				visit(block.signature, reach: reach, body)
+				visit(block.body.statements, reach: reach, body)
+			}
+		case .indirectMethodCall(let call):
+			visit(call.name, reach: reach, body)
+			visit(call.invocant, reach: reach, body)
+			visit(call.arguments, reach: reach, body)
+		case .package(let package):
+			// The block of a package runs where it stands, in a scope of its own.
+			if reach != .scope {
+				visit(package.body.statements, reach: reach, body)
+			}
+		case .regex, .protoDispatch:
 			break
 		}
 	}

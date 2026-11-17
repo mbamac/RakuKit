@@ -32,4 +32,6 @@ public func installBuiltins(into runtime: inout Runtime) {
 	RationalParts.install(into: &runtime)
 	Allomorphs.install(into: &runtime)
 	StringMethods.install(into: &runtime)
+	ArrayMutation.install(into: &runtime)
+	FileInput.install(into: &runtime)
 }

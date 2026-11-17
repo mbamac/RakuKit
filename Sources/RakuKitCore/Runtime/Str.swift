@@ -16,7 +16,7 @@ extension Heap {
 
 	/// Tells whether a value is a defined string. A container reference is
 	/// not; read its content first.
-	@inlinable
+	@inlinable @inline(__always)
 	public func isStr(_ value: Value) -> Bool {
 		guard value.isObject || value.isNativeStr else {
 			return false
@@ -27,6 +27,7 @@ extension Heap {
 	/// The text of a string object.
 	///
 	/// - Parameter value: A value for which ``isStr(_:)`` is true.
+	@inline(__always)
 	public func string(of value: Value) -> String {
 		precondition(isStr(value), "string(of:) called on a value that is not a string")
 		return payload(of: value.ref, as: StrPayload.self).pointee.string

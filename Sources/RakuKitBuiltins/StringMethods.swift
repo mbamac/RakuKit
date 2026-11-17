@@ -9,9 +9,57 @@ enum StringMethods {
 		runtime.addMethod("words", to: .cool, coolWords)
 		runtime.addMethod("raku", to: .str, strRaku)
 		runtime.addMethod("raku", to: .mu, muRaku)
+		runtime.addMethod("chars", to: .cool, coolChars)
+		runtime.addMethod("substr", to: .cool, coolSubstr)
 	}
 
 	// MARK: Methods
+
+	// `.chars`: the number of characters (extended grapheme clusters) of
+	// the text.
+	static func coolChars(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count != 1 {
+			throw runtime.fail(.wrongArgumentCount, "chars takes no arguments, but got \(arguments.count - 1)")
+		}
+		return .int(Int64(try runtime.stringify(arguments[0]).count))
+	}
+
+	// `.substr(START)` and `.substr(START, LENGTH)`: the characters from
+	// START, up to LENGTH of them. A start beyond the end, a negative start
+	// and a negative length are out of range; a length that runs past the
+	// end is cut.
+	static func coolSubstr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count < 2 || arguments.count > 3 {
+			throw runtime.fail(.wrongArgumentCount, "substr takes 1 or 2 arguments, but got \(arguments.count - 1)")
+		}
+		let text = Array(try runtime.stringify(arguments[0]))
+		let start = try wholeNumber(&runtime, arguments[1])
+		if start < 0 || start > text.count {
+			throw runtime.raise(.outOfRange, "Start argument to substr out of range. Is: \(start), should be in 0..\(text.count); \(start < -text.count ? "" : "use *-\(abs(start)) if you want to index relative to the end")")
+		}
+		var length = text.count - start
+		if arguments.count == 3 {
+			let wanted = try wholeNumber(&runtime, arguments[2])
+			if wanted < 0 {
+				throw runtime.raise(.outOfRange, "Number of characters argument to substr out of range. Is: \(wanted), should be in 0..^Inf; use *-\(abs(wanted)) if you want to index relative to the end")
+			}
+			length = min(wanted, length)
+		}
+		return runtime.heap.makeStr(String(text[start..<(start + length)]))
+	}
+
+	// An argument as a whole number, cut towards zero.
+	private static func wholeNumber(_ runtime: inout Runtime, _ argument: Value) throws(Raise) -> Int {
+		let number = try runtime.numify(runtime.heap.decont(argument))
+		if number.isInt {
+			return Int(clamping: number.intValue)
+		}
+		if number.isNum, number.numValue.isFinite {
+			let whole = number.numValue.rounded(.towardZero)
+			return Int(clamping: Int64(exactly: whole) ?? (whole < 0 ? Int64.min : Int64.max))
+		}
+		throw runtime.raise(.numericCannotConvert, "Cannot convert \(try runtime.stringify(number)) to Int")
+	}
 
 	// `.split(SEPARATOR)`: the pieces of the text between the occurrences of
 	// a non-empty string separator. Neighbouring separators and separators

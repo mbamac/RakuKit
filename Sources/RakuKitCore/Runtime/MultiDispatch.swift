@@ -13,11 +13,17 @@
 // 3. The answer is remembered under the types of the arguments, so that the
 //    next call with arguments of the same types is one table probe.
 //
-// What a later signature can add fits into these layers without changing
-// them: a candidate whose choice depends on more than the types (a `where`
-// constraint, named arguments) is found by layer 2 every time and never
-// entered in layer 3; an explicit `proto` is a closure the dispatcher calls
-// first, which reaches layer 2 from its body.
+// Named arguments take no part in the order of layer 1, except that of two
+// candidates that are otherwise tied the one with named parameters comes
+// first. In layer 2 they filter: a candidate does not accept a call that
+// passes a name it has no parameter for, or leaves out a named parameter it
+// requires. A call that passes named arguments is found by layer 2 every
+// time and never entered in layer 3.
+//
+// An explicit `proto` is a closure the dispatcher holds. When its body is
+// `{*}` alone, the dispatcher checks the call against its signature and goes
+// on to layer 2; otherwise the dispatcher runs it, and its `{*}` reaches
+// layer 2 with the arguments the `proto` was called with.
 
 // The table of remembered choices: a storage cell without traced fields.
 // Every slot is 40 bytes:
@@ -143,7 +149,8 @@ extension Runtime {
 			heap.protect(argument)
 		}
 		let base = UnsafePointer(heap.scopedRootPointer(first)) + 1
-		return .object(try chooseCandidate(target.ref, base, arguments.count))
+		let call = CallArguments(positional: base, positionalCount: arguments.count, names: nil, named: nil, namedCount: 0)
+		return .object(try chooseCandidate(target.ref, call))
 	}
 
 	// MARK: The choice
@@ -161,10 +168,14 @@ extension Runtime {
 
 	// The candidate for a call. The dispatcher and the arguments are rooted
 	// by the caller.
-	mutating func chooseCandidate(_ dispatcher: ObjRef, _ arguments: UnsafePointer<Value>, _ count: Int) throws(Raise) -> ObjRef {
+	mutating func chooseCandidate(_ dispatcher: ObjRef, _ call: CallArguments) throws(Raise) -> ObjRef {
 		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
-		guard count <= MultiCache.maximumArity else {
-			let index = try walkCandidates(dispatcher, arguments, count)
+		let arguments = call.positional
+		let count = call.positionalCount
+		// A choice is remembered by the types of the positional arguments;
+		// one that also depends on the names passed is made anew.
+		guard count <= MultiCache.maximumArity && call.namedCount == 0 else {
+			let index = try walkCandidates(dispatcher, call)
 			return heap.listSlot(candidates, Int64(index)).ref
 		}
 
@@ -200,9 +211,10 @@ extension Runtime {
 		}
 
 		vmStatistics.multiCacheMisses += 1
-		let index = try walkCandidates(dispatcher, arguments, count)
-		// Every choice made so far depends on types alone. A candidate
-		// whose acceptance depends on more must not get here.
+		let index = try walkCandidates(dispatcher, call)
+		// Without named arguments the choice depends on the types alone,
+		// also among candidates with named parameters: which of them a
+		// call without names satisfies is the same every time.
 		var table = heap.field(dispatcher, DispatcherLayout.cache)
 		if !table.isObject {
 			let cell = heap.allocate(type: .storage, payloadBytes: MultiCache.slotCount * MultiCache.slotBytes)
@@ -221,54 +233,126 @@ extension Runtime {
 		return heap.listSlot(candidates, Int64(index)).ref
 	}
 
-	// Tells whether a candidate accepts the arguments: their number fits and
-	// each is of the type its parameter asks for. A type object passes as
-	// its type.
-	func accepts(_ candidate: ObjRef, _ arguments: UnsafePointer<Value>, _ count: Int) -> Bool {
+	// Tells whether a candidate accepts a call: the number of positional
+	// arguments fits, each is of the type its parameter asks for, every
+	// named parameter the candidate requires is passed, and no name is
+	// passed that the candidate has no use for. A type object passes as its
+	// type.
+	func accepts(_ candidate: ObjRef, _ call: CallArguments) -> Bool {
 		let code = heap.codeObject(of: candidate)
-		if count > heap.parameterCount(of: code) || count < heap.requiredParameterCount(of: code) {
+		let info = heap.codePayload(code)
+		let flags = SignatureFlags(rawValue: info.pointee.signatureFlags)
+		let count = call.positionalCount
+		let most = Int(info.pointee.positionalCount)
+		if count < Int(info.pointee.requiredParameterCount) {
 			return false
 		}
-		let parameters = heap.parameters(of: code)
+		if count > most && !flags.contains(.slurpyPositional) && !flags.contains(.capture) {
+			return false
+		}
+		// The positional parameters are the first ones of the signature.
+		// Read from the table of plain numbers, as the binding reads them.
+		let table = UnsafePointer(info.pointee.bindings)
 		var position = 0
-		while position < count {
-			let type = heap.typeID(of: heap.decont(arguments[position]))
-			if type == .null || !types.isSubtype(type, of: parameters[position].type) {
+		while position < count && position < most {
+			let type = heap.typeID(of: heap.decont(call.positional[position]))
+			let wanted = table[position].type
+			if type == .null || (type.raw != wanted && !typeConforms(type, to: TypeID(raw: wanted))) {
 				return false
 			}
 			position += 1
 		}
+		if !flags.contains(.binds) {
+			return call.namedCount == 0
+		}
+		var slot = 0
+		while slot < Int(info.pointee.slotCount) {
+			let parameter = table + slot
+			if parameter.pointee.kind == ParameterInfo.Kind.named.rawValue
+				&& parameter.pointee.flags & ParameterBinding.optional == 0
+				&& namedArgument(for: parameter, info, call) < 0
+			{
+				return false
+			}
+			slot += 1
+		}
+		if call.namedCount > 0 && !flags.contains(.slurpyNamed) && !flags.contains(.capture) {
+			var index = 0
+			while index < call.namedCount {
+				if !isDeclaredName(call, index, info) {
+					return false
+				}
+				index += 1
+			}
+		}
 		return true
 	}
 
+	// Tells whether a candidate takes exactly as many positional arguments
+	// as a call passes, with no parameter that could be left out or could
+	// take more.
+	func hasExactArity(_ candidate: ObjRef, _ count: Int) -> Bool {
+		let info = heap.codePayload(heap.codeObject(of: candidate))
+		let flags = SignatureFlags(rawValue: info.pointee.signatureFlags)
+		return Int(info.pointee.positionalCount) == count
+			&& Int(info.pointee.requiredParameterCount) == count
+			&& !flags.contains(.slurpyPositional)
+			&& !flags.contains(.capture)
+	}
+
 	// The slow way to a candidate: the first group, narrowest first, with a
-	// candidate that accepts the arguments. Returns the index of the
-	// candidate.
-	mutating func walkCandidates(_ dispatcher: ObjRef, _ arguments: UnsafePointer<Value>, _ count: Int) throws(Raise) -> Int {
+	// candidate that accepts the call. Returns the index of the candidate.
+	//
+	// Within a group the candidates are tried in the order they were
+	// declared, and a candidate with named parameters that accepts the
+	// call ends the group: the ones after it are not looked at. Of several
+	// that are left, the one whose arity is exactly the number of
+	// arguments wins over those that only reach it through optional
+	// parameters; without such a one the call is ambiguous.
+	mutating func walkCandidates(_ dispatcher: ObjRef, _ call: CallArguments) throws(Raise) -> Int {
 		let order = candidateOrder(dispatcher)
 		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
 		let memory = heap.payloadPointer(order)
 		let itemCount = Int(memory.load(as: Int32.self))
 		var accepted: [Int] = []
+		var groupDecided = false
 		var position = 0
 		while position < itemCount {
 			let item = Int(memory.load(fromByteOffset: 4 + 4 * position, as: Int32.self))
 			position += 1
 			if item >= 0 {
-				if accepts(heap.listSlot(candidates, Int64(item)).ref, arguments, count) {
+				if groupDecided {
+					continue
+				}
+				let candidate = heap.listSlot(candidates, Int64(item)).ref
+				if accepts(candidate, call) {
 					accepted.append(item)
+					let flags = SignatureFlags(rawValue: heap.codePayload(heap.codeObject(of: candidate)).pointee.signatureFlags)
+					if flags.contains(.named) {
+						groupDecided = true
+					}
 				}
 				continue
 			}
 			// The end of a group.
+			groupDecided = false
 			if accepted.count == 1 {
 				return accepted[0]
 			}
 			if accepted.count > 1 {
-				throw ambiguousCall(dispatcher, accepted, arguments, count)
+				var exact = -1
+				var exactCount = 0
+				for index in accepted where hasExactArity(heap.listSlot(candidates, Int64(index)).ref, call.positionalCount) {
+					exact = index
+					exactCount += 1
+				}
+				if exactCount == 1 {
+					return exact
+				}
+				throw ambiguousCall(dispatcher, accepted, call)
 			}
 		}
-		throw noMatchingCandidate(dispatcher, arguments, count)
+		throw noMatchingCandidate(dispatcher, call)
 	}
 
 	// MARK: The sorted order
@@ -300,39 +384,88 @@ extension Runtime {
 		return cell
 	}
 
-	// Tells whether one row of parameters is narrower than another of the
-	// same length: each type is the other's or derived from it, and at
-	// least one differs.
-	func isNarrower(_ narrow: [ParameterInfo], than wide: [ParameterInfo]) -> Bool {
-		guard narrow.count == wide.count else {
-			return false
-		}
-		var differs = false
-		for position in 0..<narrow.count {
-			if !types.isSubtype(narrow[position].type, of: wide[position].type) {
-				return false
-			}
-			if narrow[position].type != wide[position].type {
-				differs = true
-			}
-		}
-		return differs
+	// What the order of the candidates looks at in one signature.
+	struct CandidateShape {
+		// The types of the positional parameters, in order.
+		var types: [TypeID]
+		// The fewest positional arguments the candidate takes.
+		var required: Int
+		// Whether a parameter takes whatever positional arguments are left.
+		var takesRest: Bool
+		var hasNamed: Bool
 	}
 
-	// Sorts the candidates into groups. A candidate is narrower than
-	// another when both take the same numbers of arguments and its
-	// parameters are narrower. A group is everything not yet placed that
-	// has nothing narrower left unplaced.
+	func candidateShape(_ candidate: ObjRef) -> CandidateShape {
+		let code = heap.codeObject(of: candidate)
+		let info = heap.codePayload(code)
+		let flags = SignatureFlags(rawValue: info.pointee.signatureFlags)
+		var positional: [TypeID] = []
+		for parameter in info.pointee.owner.parameters.prefix(Int(info.pointee.positionalCount)) {
+			positional.append(parameter.type)
+		}
+		return CandidateShape(
+			types: positional,
+			required: Int(info.pointee.requiredParameterCount),
+			takesRest: flags.contains(.slurpyPositional) || flags.contains(.capture),
+			hasNamed: flags.contains(.named)
+		)
+	}
+
+	// Tells whether one signature is narrower than another.
+	//
+	// The positional parameters both have are compared one by one; two
+	// signatures with different numbers of them are compared only when
+	// they require equally many arguments. A type is narrower than one it
+	// is derived from, and two types neither of which is derived from the
+	// other are tied. A signature is narrower when no parameter of it is
+	// wider and at least one is narrower. Signatures tied in every
+	// parameter are told apart by what else they take: one without a
+	// parameter for the rest is narrower than one with it, and, between
+	// two that agree in that, one with named parameters is narrower than
+	// one without.
+	func isNarrower(_ narrow: CandidateShape, than wide: CandidateShape) -> Bool {
+		var compared = narrow.types.count
+		if narrow.types.count != wide.types.count {
+			if narrow.required != wide.required {
+				return !narrow.takesRest && wide.takesRest
+			}
+			compared = min(narrow.types.count, wide.types.count)
+		}
+		var narrower = 0
+		var tied = 0
+		for position in 0..<compared {
+			let own = narrow.types[position]
+			let other = wide.types[position]
+			if own == other {
+				tied += 1
+			} else if other == .mu || typeConforms(own, to: other) {
+				narrower += 1
+			} else if own != .mu && !typeConforms(other, to: own) {
+				tied += 1
+			}
+		}
+		if narrower > 0 && narrower + tied == compared {
+			return true
+		}
+		if tied != compared {
+			return false
+		}
+		if narrow.takesRest != wide.takesRest {
+			return !narrow.takesRest
+		}
+		return narrow.hasNamed && !wide.hasNamed
+	}
+
+	// Sorts the candidates into groups. A group is everything not yet
+	// placed that has nothing narrower left unplaced; within a group the
+	// candidates keep the order they were declared in.
 	func sortCandidates(_ dispatcher: ObjRef) -> [[Int]] {
 		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
 		let total = heap.listCount(candidates)
-		var signatures: [[ParameterInfo]] = []
-		var required: [Int] = []
+		var shapes: [CandidateShape] = []
 		var index = 0
 		while index < total {
-			let code = heap.codeObject(of: heap.listSlot(candidates, Int64(index)).ref)
-			signatures.append(heap.parameters(of: code))
-			required.append(heap.requiredParameterCount(of: code))
+			shapes.append(candidateShape(heap.listSlot(candidates, Int64(index)).ref))
 			index += 1
 		}
 
@@ -344,7 +477,7 @@ extension Runtime {
 			for candidate in 0..<total where !placed[candidate] {
 				var blocked = false
 				for other in 0..<total where !placed[other] && other != candidate {
-					if required[other] == required[candidate] && isNarrower(signatures[other], than: signatures[candidate]) {
+					if isNarrower(shapes[other], than: shapes[candidate]) {
 						blocked = true
 						break
 					}
@@ -376,7 +509,13 @@ extension Runtime {
 	func describeSignature(_ candidate: ObjRef) -> String {
 		var parts: [String] = []
 		for parameter in heap.parameters(of: heap.codeObject(of: candidate)) {
-			if parameter.type == .any {
+			if parameter.kind == .arguments {
+				// Not written in the signature.
+				continue
+			}
+			if !parameter.shown.isEmpty {
+				parts.append(parameter.shown)
+			} else if parameter.type == .any {
 				parts.append(parameter.name)
 			} else if parameter.name.isEmpty {
 				parts.append(types.name(of: parameter.type))
@@ -387,32 +526,67 @@ extension Runtime {
 		return "(" + parts.joined(separator: ", ") + ")"
 	}
 
+	// The named arguments of a call as the failures of a dispatch show
+	// them: `:name(Type)`, and a `Bool` as the pair that passes it.
+	func describeNamedArguments(_ call: CallArguments) -> [String] {
+		var shown: [String] = []
+		guard let names = call.names, let named = call.named else {
+			return shown
+		}
+		var index = 0
+		while index < call.namedCount {
+			let name = symbols.name(of: Symbol(id: names[index]))
+			let value = heap.decont(named[index])
+			if value.isBool {
+				shown.append(value.boolValue ? ":\(name)" : ":!\(name)")
+			} else {
+				shown.append(":\(name)(\(typeName(of: value)))")
+			}
+			index += 1
+		}
+		return shown
+	}
+
 	@inline(never)
-	mutating func noMatchingCandidate(_ dispatcher: ObjRef, _ arguments: UnsafePointer<Value>, _ count: Int) -> Raise {
+	mutating func noMatchingCandidate(_ dispatcher: ObjRef, _ call: CallArguments) -> Raise {
 		var shown: [String] = []
 		var position = 0
-		while position < count {
-			let value = heap.decont(arguments[position])
+		while position < call.positionalCount {
+			let value = heap.decont(call.positional[position])
 			let isTypeObject = value.isObject && heap.header(of: value.ref).isTypeObject
 			shown.append(typeName(of: value) + (isTypeObject ? ":U" : ":D"))
 			position += 1
 		}
+		shown += describeNamedArguments(call)
 		let name = heap.string(of: heap.field(dispatcher, DispatcherLayout.name))
-		var message = "Cannot resolve caller \(name)(\(shown.joined(separator: ", "))); none of these signatures matches:"
-		for candidate in candidates(of: .object(dispatcher)) {
+		// A call without arguments is shown with an ellipsis in their place.
+		let passed = shown.isEmpty ? "..." : shown.joined(separator: ", ")
+		let all = candidates(of: .object(dispatcher))
+		// A `proto` nobody has declared a candidate for says so. A
+		// dispatcher without one cannot come out of a program; made by
+		// other means, it lists the candidates it has: none.
+		if all.isEmpty && heap.field(dispatcher, DispatcherLayout.proto).isObject {
+			return raise(
+				.multiNoMatch,
+				"Cannot resolve caller \(name)(\(passed)); Routine does not have any candidates.  Is only the proto defined?"
+			)
+		}
+		var message = "Cannot resolve caller \(name)(\(passed)); none of these signatures matches:"
+		for candidate in all {
 			message += "\n    " + describeSignature(candidate.ref)
 		}
 		return raise(.multiNoMatch, message)
 	}
 
 	@inline(never)
-	mutating func ambiguousCall(_ dispatcher: ObjRef, _ accepted: [Int], _ arguments: UnsafePointer<Value>, _ count: Int) -> Raise {
+	mutating func ambiguousCall(_ dispatcher: ObjRef, _ accepted: [Int], _ call: CallArguments) -> Raise {
 		var shown: [String] = []
 		var position = 0
-		while position < count {
-			shown.append(typeName(of: arguments[position]))
+		while position < call.positionalCount {
+			shown.append(typeName(of: call.positional[position]))
 			position += 1
 		}
+		shown += describeNamedArguments(call)
 		let name = heap.string(of: heap.field(dispatcher, DispatcherLayout.name))
 		let all = candidates(of: .object(dispatcher))
 		var message = "Ambiguous call to '\(name)(\(shown.joined(separator: ", ")))'; these signatures all match:"

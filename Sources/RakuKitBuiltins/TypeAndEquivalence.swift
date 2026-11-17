@@ -12,6 +12,7 @@ enum TypeAndEquivalence {
 	static func install(into runtime: inout Runtime) {
 		runtime.registerRoutine("infix:<eqv>", infixEquivalent)
 		runtime.registerRoutine("defined", routineDefined)
+		runtime.declareSignature(of: "defined", RoutineSignature("(Mu, *%)", required: 1, most: 1))
 		runtime.addMethod("isa", to: .mu, muIsa)
 		// A defined invocant of `Mu` is accepted only by being the same
 		// thing; the types with their own idea of a match override it.

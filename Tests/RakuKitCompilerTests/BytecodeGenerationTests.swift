@@ -707,8 +707,11 @@ struct RoutineListingTests {
 	func multiDispatcher() throws {
 		let lines = try disassembly(of: "multi f($a) { 1 }; multi f($a, $b) { 2 }")
 		#expect(lines.count(of: "closure") == 2, "\(lines)")
-		// One call makes the dispatcher, one adds each candidate.
-		#expect(lines.count(of: "callNative") == 3, "\(lines)")
+		// One call makes the dispatcher, one adds each candidate, and one
+		// hands the name to the runtime so that the next unit sees it.
+		#expect(lines.count(of: "callNative") == 4, "\(lines)")
+		#expect(lines.filter { $0.hasSuffix("add-candidate") }.count == 2, "\(lines)")
+		#expect(lines.filter { $0.hasSuffix("export-routine") }.count == 1, "\(lines)")
 	}
 
 	@Test("a variable of the unit that a routine names is handed to the closure, not loaded in the routine's code")

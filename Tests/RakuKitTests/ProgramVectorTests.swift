@@ -18,7 +18,7 @@ import RakuKit
 import Testing
 
 struct ProgramVectorTests {
-	static let groups = ["subs", "multi", "lists", "values", "exceptions", "regex", "control", "hashes", "binding", "quoting"]
+	static let groups = ["subs", "multi", "lists", "values", "exceptions", "regex", "control", "hashes", "binding", "quoting", "signatures", "dispatch", "arrows", "variables", "elements"]
 
 	@Test("every program prints the expected output, or fails with its class and message", arguments: ProgramVectorTests.groups)
 	func programs(_ group: String) throws {
@@ -31,7 +31,7 @@ struct ProgramVectorTests {
 			let result = host.run(vector.program)
 			if let reason = problem(of: result, against: vector) {
 				failed += 1
-				if failures.count < 15 {
+				if failures.count < 120 {
 					failures.append("line \(vector.line): \(vector.program.debugDescription): \(reason)")
 				}
 			}
@@ -43,8 +43,9 @@ struct ProgramVectorTests {
 
 	// Literal arguments that fit no signature are found when compiling, and
 	// the type of a parameter of a single routine is checked when the call
-	// is bound. Neither is done yet, so this group has its own test.
-	@Test("literal arguments that can never work are a compile error, and a typed parameter is checked", .disabled("The compiler does not check the arguments of a call against the signature, nor the type of a parameter of a single routine"))
+	// is bound. This group has its own test so that a missing check fails
+	// here and not in the group of its neighbours.
+	@Test("literal arguments that can never work are a compile error, and a typed parameter is checked")
 	func deferredFeatures() throws {
 		let vectors = loadClassifiedVectors("deferred")
 		#expect(vectors.count >= 10, "deferred has only \(vectors.count) programs")

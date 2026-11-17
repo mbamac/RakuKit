@@ -390,9 +390,10 @@ struct RoutineErrorTests {
 	}
 
 	@Test("signatures and traits outside the supported subset are not yet implemented", arguments: [
-		"sub f(:$a) { }", "sub f(*@a) { }", "sub f($a?) { }", "sub f($a = 1) { }", "sub f($a is copy) { }",
 		"sub f(Int:D $a) { }", "sub f(--> Int) { }", "sub f(5) { }", "sub f is export { }",
-		"sub infix:<+>($a, $b) { }", "multi method m { }", "proto f { }",
+		"sub infix:<+>($a, $b) { }", "multi method m { }",
+		"sub f($a where 1) { }", "sub f(|c) { }", "sub f(\\a) { }", "sub f(:$) { }", "sub f(($a, $b)) { }",
+		"<-> $a { }", "class A { }", "unit module M", "my ($a, $b)", "module { }",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)

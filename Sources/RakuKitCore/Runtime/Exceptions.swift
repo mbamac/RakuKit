@@ -477,6 +477,12 @@ extension Runtime {
 
 	// MARK: Handlers
 
+	// What `findHandler` answers when the loop that asks has no frame left
+	// to run: an address no instruction has.
+	static var loopEnded: UnsafePointer<UInt64> {
+		UnsafePointer<UInt64>(bitPattern: 8).unsafelyUnwrapped
+	}
+
 	// Looks for the handler of the pending failure among the frames of one
 	// interpreter loop: from the topmost frame down to `floor`, the frame
 	// the loop was entered for. `pc` is the loop's program counter, just
@@ -485,9 +491,31 @@ extension Runtime {
 	// When a handler takes the failure, its action is carried out and the
 	// result is the instruction to continue at, in what is then the topmost
 	// frame. Otherwise nothing has changed and the result is nil.
+	//
+	// A third outcome is ``loopEnded``: the frame the loop was entered for
+	// has been ended by a `return` from further up, and the loop has
+	// nothing to go on with. It is told by the result, so that the loop
+	// reads no state of the runtime to find out.
 	@inline(never)
 	mutating func findHandler(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>, floor: Int) -> UnsafePointer<UInt64>? {
+		if returnEndedLoop {
+			// A control instruction ended the frame and threw to say so;
+			// no failure is pending.
+			returnEndedLoop = false
+			return Runtime.loopEnded
+		}
 		noteFaultLocation(task, pc)
+		// A `return` on its way to its routine is not an exception either:
+		// it ends at the frame of that routine, wherever that is, and no
+		// handler in between takes it.
+		if returning {
+			let next = finishPendingReturn(task, floor: floor)
+			if returnEndedLoop {
+				returnEndedLoop = false
+				return Runtime.loopEnded
+			}
+			return next
+		}
 		// An `exit` on its way out is not an exception: nothing takes it.
 		guard pendingFault != nil, !exiting else {
 			return nil

@@ -1,20 +1,154 @@
 // The code object: a heap object whose traced fields are the constant pool
 // and whose payload points at the instructions.
 
-/// One positional parameter of a code object, as dispatch and messages see
-/// it.
+/// One parameter of a code object: what the binding of a call, the choice
+/// among `multi` candidates and messages know about it.
+///
+/// The parameters of a code object are data, in the order of the signature.
+/// Parameter `i` lives in register `i` of the frame: that is where a call
+/// puts what it bound to the parameter, whatever the kind of the parameter.
+/// The positional parameters come first.
+///
+/// What is done to a bound argument afterwards is not described here but
+/// compiled into the code: taking it as an item, copying it into a container
+/// of its own (`is copy`), computing a default value. A parameter left out
+/// that has a default value arrives as ``Value/absent``, and the code tests
+/// for that; one without a default arrives as what such a parameter holds
+/// (the type object of ``absentType``, an empty array, an empty hash).
 public struct ParameterInfo: Sendable, Equatable {
+	/// How a parameter receives its argument.
+	public enum Kind: UInt8, Sendable {
+		/// By position.
+		case positional
+		/// By one of its ``ParameterInfo/names``.
+		case named
+		/// All the positional arguments that are left, flattened into a new
+		/// array (`*@a`).
+		case slurpyPositional
+		/// All the named arguments no parameter asked for, in a new hash
+		/// (`*%h`).
+		case slurpyNamed
+		/// Whatever is left, positional and named, without keeping it (`|`).
+		case capture
+		/// Not written in the signature: the register gets a record of all
+		/// the arguments of the call, for the `{*}` of a `proto`. It takes
+		/// part in no check.
+		case arguments
+	}
+
+	/// What the sigil of the parameter's variable asks of an argument.
+	public enum Sigil: UInt8, Sendable {
+		/// `$`: any value of the parameter's type.
+		case scalar
+		/// `@`: a positional object.
+		case array
+		/// `%`: an associative object.
+		case hash
+		/// `&`: something callable.
+		case code
+	}
+
+	/// The native type of a parameter declared with one.
+	public enum Native: UInt8, Sendable {
+		/// Not native.
+		case none
+		/// `int`.
+		case int
+		/// `num`.
+		case num
+		/// `str`.
+		case str
+	}
+
 	/// The name with its sigil, for example `$a`; empty when unknown.
 	public var name: String
 	/// The type an argument has to have. `Any` for a parameter declared
 	/// without a type.
 	public var type: TypeID
+	/// How the parameter receives its argument.
+	public var kind: Kind
+	/// What the sigil asks of an argument.
+	public var sigil: Sigil
+	/// Whether a call may leave the argument out.
+	public var isOptional: Bool
+	/// Whether the code computes a value for the parameter when the
+	/// argument was left out; the register is then absent at entry.
+	public var hasDefault: Bool
+	/// The names a named parameter is passed under.
+	public var names: [Symbol]
+	/// The type whose type object a scalar parameter holds when its
+	/// argument was left out and it has no default value.
+	public var absentType: TypeID
+	/// The native type of the parameter.
+	public var native: Native
+	/// Whether the parameter is a dynamic variable of its routine
+	/// (`$*x`).
+	public var isDynamic: Bool
+	/// The parameter as messages show it, for example `:$y!` or
+	/// `Int $x = 5`. Empty for a parameter that is shown as its type and
+	/// name.
+	public var shown: String
 
-	/// Describes a parameter.
+	/// Describes a required positional parameter.
 	public init(name: String = "", type: TypeID = .any) {
 		self.name = name
 		self.type = type
+		kind = .positional
+		sigil = .scalar
+		isOptional = false
+		hasDefault = false
+		names = []
+		absentType = .any
+		native = .none
+		isDynamic = false
+		shown = ""
 	}
+}
+
+// A parameter as the binding of a call reads it: the part of `ParameterInfo`
+// that is plain numbers, in a table of the code object. Binding walks this
+// table and never touches the descriptions themselves, whose strings and
+// arrays would be copied and counted for every parameter of every call;
+// those are read only to word a failure.
+struct ParameterBinding: BitwiseCopyable {
+	// The raw values of `ParameterInfo.Kind`, `.Sigil` and `.Native`.
+	var kind: UInt8
+	var sigil: UInt8
+	var native: UInt8
+	// Bit 0: optional. Bit 1: has a default value.
+	var flags: UInt8
+	// The numbers of the parameter's type and of the type of what it
+	// holds when it is left out.
+	var type: UInt32
+	var absentType: UInt32
+	// Where the symbols of its names lie in the table of names, and how
+	// many they are.
+	var nameStart: UInt32
+	var nameCount: UInt32
+
+	static let optional: UInt8 = 1
+	static let hasDefault: UInt8 = 2
+}
+
+// What the code object says about its signature as a whole, so that a call
+// does not have to walk the parameters to find out.
+struct SignatureFlags: OptionSet, BitwiseCopyable {
+	var rawValue: UInt32
+
+	// A call binds the arguments to the parameters one by one; without
+	// this the signature is a row of positionals, taken as they lie.
+	static let binds = SignatureFlags(rawValue: 1 << 0)
+	static let slurpyPositional = SignatureFlags(rawValue: 1 << 1)
+	static let slurpyNamed = SignatureFlags(rawValue: 1 << 2)
+	static let named = SignatureFlags(rawValue: 1 << 3)
+	static let capture = SignatureFlags(rawValue: 1 << 4)
+	// The code is a `proto` whose body is `{*}` alone: its dispatcher
+	// checks the arguments against the signature and never runs the body.
+	static let onlyStar = SignatureFlags(rawValue: 1 << 5)
+	// Every parameter is a positional scalar that is neither native nor
+	// dynamic: a call with positional arguments alone is bound in place,
+	// from the table of `quickParameters`, without the general binding.
+	static let quick = SignatureFlags(rawValue: 1 << 6)
 }
 
 /// The kinds of exceptions a handler can ask for, as a set.
@@ -99,6 +233,31 @@ public struct HandlerInfo: BitwiseCopyable, Sendable, Equatable {
 	}
 }
 
+/// One dynamic variable of a code object: a variable with the twigil `*`
+/// that the code declares, and where a frame of the code keeps it.
+///
+/// Like handlers, dynamic variables are data of the code: declaring one
+/// costs nothing at run time, and a program without them pays nothing. A
+/// routine that reads `$*x` without declaring it walks the frames of its
+/// callers and asks the code of each whether a variable of that name is in
+/// scope at the position the frame is at.
+public struct DynamicInfo: BitwiseCopyable, Sendable, Equatable {
+	/// Index of the first instruction word of the variable's scope.
+	public var start: UInt32
+	/// Index of the first instruction word after the scope.
+	public var end: UInt32
+	/// The symbol of the name with sigil and twigil, for example `$*x`.
+	public var name: UInt32
+	/// The register that holds the variable.
+	public var register: UInt16
+	/// 1 when the register holds a cell around the variable (a variable
+	/// the program binds), 0 otherwise.
+	public var isBoxed: UInt8
+	/// 1 when the variable is in scope for the whole run of the code (a
+	/// parameter), whatever `start` and `end` say.
+	public var isAlways: UInt8
+}
+
 // Owns the instruction buffer and the data nobody reads while running. A
 // class, so that the buffers are freed exactly when the payload of the code
 // object is deinitialized; the loop never touches it.
@@ -114,8 +273,16 @@ final class CodeOwner {
 	let parameters: [ParameterInfo]
 	let captureSources: UnsafeMutablePointer<UInt32>
 	let handlers: UnsafeMutablePointer<HandlerInfo>
+	let dynamics: UnsafeMutablePointer<DynamicInfo>
+	let quickParameters: UnsafeMutablePointer<UInt32>
+	let bindings: UnsafeMutablePointer<ParameterBinding>
+	let bindingNames: UnsafeMutablePointer<UInt32>
 
 	init(
+		bindings: UnsafeMutablePointer<ParameterBinding>,
+		bindingNames: UnsafeMutablePointer<UInt32>,
+		dynamics: UnsafeMutablePointer<DynamicInfo>,
+		quickParameters: UnsafeMutablePointer<UInt32>,
 		instructions: UnsafeMutablePointer<UInt64>,
 		instructionCount: Int,
 		name: String,
@@ -133,12 +300,20 @@ final class CodeOwner {
 		self.parameters = parameters
 		self.captureSources = captureSources
 		self.handlers = handlers
+		self.dynamics = dynamics
+		self.quickParameters = quickParameters
+		self.bindings = bindings
+		self.bindingNames = bindingNames
 	}
 
 	deinit {
 		instructions.deallocate()
 		captureSources.deallocate()
 		handlers.deallocate()
+		dynamics.deallocate()
+		quickParameters.deallocate()
+		bindings.deallocate()
+		bindingNames.deallocate()
 	}
 }
 
@@ -163,7 +338,7 @@ struct CodeEntry: BitwiseCopyable {
 	var registerCount: Int32
 	// The number of positional arguments a call has to pass to take the
 	// short way in. A signature that is not "exactly this many positionals"
-	// will store a count no call can pass, and bind in the slow path.
+	// stores -1, a count no call can pass, and is bound on the long way.
 	var parameterCount: Int32
 
 	// The first instruction of the code.
@@ -207,10 +382,32 @@ struct CodeEntry: BitwiseCopyable {
 struct CodePayload {
 	var entry: CodeEntry
 	let instructionCount: Int32
-	// The fewest arguments a call may pass; the most is the parameter count
-	// of the entry. The parameters in between are optional: a call that
-	// leaves them out finds their registers absent.
+	// The fewest positional arguments a call may pass, and the most, when
+	// the signature has nothing that takes the rest. The parameters in
+	// between are optional.
 	let requiredParameterCount: Int32
+	let positionalCount: Int32
+	// Number of parameters of any kind: the registers a call fills.
+	let slotCount: Int32
+	// `SignatureFlags`.
+	let signatureFlags: UInt32
+	// The register that holds the activation token of a routine out of
+	// whose nested blocks a `return` can come, or -1. The token is made
+	// anew for every call; the frame that holds it is the one such a
+	// `return` ends.
+	let returnRegister: Int32
+	let dynamicCount: Int32
+	let dynamics: UnsafeMutablePointer<DynamicInfo>
+	// For a signature of scalar positional parameters only
+	// (`SignatureFlags.quick`): two words per parameter, the number of the
+	// type an argument has to have (0 for none to check) and the number of
+	// the type whose type object the parameter holds when it is left out
+	// (0 when the code computes a default, and the register stays absent).
+	let quickParameters: UnsafeMutablePointer<UInt32>
+	// One entry per parameter, and the symbols of the names of the named
+	// ones.
+	let bindings: UnsafeMutablePointer<ParameterBinding>
+	let bindingNames: UnsafeMutablePointer<UInt32>
 	// Where the maker of a closure finds each captured value: bit 16 set
 	// for a capture of the running closure, clear for a register of the
 	// running frame; the low 16 bits are the index.
@@ -286,15 +483,31 @@ extension Heap {
 		Int(codePayload(code).pointee.entry.registerCount)
 	}
 
-	/// The largest number of arguments the code object takes. They arrive
-	/// in registers `0 ..< parameterCount`.
+	/// The largest number of positional arguments the parameters of the
+	/// code object take one by one. They arrive in registers
+	/// `0 ..< parameterCount`. A signature with a parameter that collects
+	/// the rest takes more.
 	public func parameterCount(of code: ObjRef) -> Int {
-		Int(codePayload(code).pointee.entry.parameterCount)
+		Int(codePayload(code).pointee.positionalCount)
 	}
 
-	/// The smallest number of arguments the code object takes.
+	/// The smallest number of positional arguments the code object takes.
 	public func requiredParameterCount(of code: ObjRef) -> Int {
 		Int(codePayload(code).pointee.requiredParameterCount)
+	}
+
+	/// Tells whether a call of the code object binds its arguments to the
+	/// parameters one by one, as opposed to taking a row of positional
+	/// arguments as they lie.
+	public func bindsSignature(of code: ObjRef) -> Bool {
+		SignatureFlags(rawValue: codePayload(code).pointee.signatureFlags).contains(.binds)
+	}
+
+	/// The register that holds the activation token of the code object's
+	/// frames; `nil` when no `return` can come out of a nested block.
+	public func returnRegister(of code: ObjRef) -> Int? {
+		let register = codePayload(code).pointee.returnRegister
+		return register < 0 ? nil : Int(register)
 	}
 
 	/// The parameters of the code object, in order.

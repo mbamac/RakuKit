@@ -32,6 +32,41 @@ public struct Constant: Hashable, Sendable {
 	public let index: Int
 }
 
+/// One argument register of a call site, see
+/// ``CodeBuilder/constant(callSite:)``.
+public enum CallSiteArgument: Equatable, Sendable {
+	/// A positional argument.
+	case positional
+	/// An argument passed under a name.
+	case named(Symbol)
+	/// An argument written with `|`: a positional object gives its elements
+	/// as positional arguments, a hash or a pair its entries as named ones,
+	/// anything else is one positional argument.
+	case flattened
+}
+
+// The layout of a call site constant: 32-bit words.
+//
+//   word 0   flags: `flattens`
+//
+// without `flattens`:
+//   word 1   number of positional argument registers; they come first
+//   word 2   number of named argument registers, which follow them
+//   word 3…  the symbol of the name of each named argument
+//
+// with `flattens`:
+//   word 1   number of argument registers
+//   word 2   0
+//   word 3…  two words per register: its kind and, for a named argument,
+//            the symbol of its name
+enum CallSite {
+	static let flattens: UInt32 = 1
+
+	static let positional: UInt32 = 0
+	static let named: UInt32 = 1
+	static let flattened: UInt32 = 2
+}
+
 /// A block that cannot be encoded.
 public enum CodeBuilderError: Error, Sendable, Equatable {
 	/// The block uses more registers than an operand can number.
@@ -71,6 +106,16 @@ public struct CodeBuilder {
 		case integer(digits: [UInt8], radix: Int, negative: Bool)
 		case rational(numerator: [UInt8], denominator: [UInt8], radix: Int, negative: Bool)
 		case bytes([UInt8])
+		case nativeDescriptor(native: ParameterInfo.Native, name: String)
+	}
+
+	struct PendingDynamic {
+		var name: UInt32
+		var register: UInt16
+		// Labels; -1 for a variable that is in scope everywhere.
+		var start: Int
+		var end: Int
+		var isBoxed: Bool
 	}
 
 	struct PendingInstruction {
@@ -104,6 +149,7 @@ public struct CodeBuilder {
 	var parameters: [ParameterInfo]
 	var captureSources: [UInt32] = []
 	var handlers: [PendingHandler] = []
+	var dynamics: [PendingDynamic] = []
 
 	/// Number of parameters, counted from the last, that a call may leave
 	/// out. The register of a parameter that was left out is absent when
@@ -125,6 +171,29 @@ public struct CodeBuilder {
 	/// the compiler gave it: what a program is told when it asks where it
 	/// was called from. Empty when there is none.
 	public var sourceName = ""
+
+	/// Whether a call binds its arguments to the parameters one by one, as
+	/// ``declareParameter(_:_:)`` describes them: by position and by name,
+	/// with optional parameters, parameters that collect the rest and a
+	/// check of every type. Such code is never entered the short way.
+	///
+	/// Left false, the code takes a row of positional arguments as they
+	/// lie, of which the last ``optionalParameterCount`` may be left out;
+	/// the types of the parameters then only serve the choice among `multi`
+	/// candidates.
+	public var bindsSignature = false
+
+	/// The register that holds the activation token of a routine: a
+	/// container made anew at every entry, before the first call the code
+	/// makes. A `return` in a block nested in the routine names the token,
+	/// and ends the frame that holds it (``emitReturnFrom(_:token:)``).
+	/// `nil` for code out of whose nested blocks nothing returns.
+	public var returnRegister: Register?
+
+	/// True for a `proto` whose body is `{*}` alone. The dispatcher it is
+	/// given to checks the arguments of a call against its signature and
+	/// goes on to the candidates without running it.
+	public var isOnlyStar = false
 
 	var instructions: [PendingInstruction] = []
 	// For each label, the index of the instruction it stands in front of,
@@ -166,6 +235,20 @@ public struct CodeBuilder {
 	public mutating func declareParameter(_ index: Int, name: String, type: TypeID = .any) {
 		precondition(index >= 0 && index < parameterCount, "no such parameter")
 		parameters[index] = ParameterInfo(name: name, type: type)
+	}
+
+	/// Describes a parameter in full. What the description says beyond the
+	/// name and the type takes effect only in code that binds its
+	/// signature (``bindsSignature``).
+	///
+	/// - Parameters:
+	///   - index: The position of the parameter in the signature, which is
+	///     also the register a call puts its argument in. The positional
+	///     parameters come first.
+	///   - info: The description.
+	public mutating func declareParameter(_ index: Int, _ info: ParameterInfo) {
+		precondition(index >= 0 && index < parameterCount, "no such parameter")
+		parameters[index] = info
 	}
 
 	/// Declares that a closure of this code captures a register of the
@@ -226,6 +309,30 @@ public struct CodeBuilder {
 			register: register.index,
 			action: .unwindAndStore
 		))
+	}
+
+	// MARK: Dynamic variables
+
+	/// Declares that a register of this code holds a dynamic variable
+	/// while the frame is inside a range of instructions: the code that
+	/// runs from there, in whatever frame, finds the variable by its name.
+	///
+	/// - Parameters:
+	///   - name: The symbol of the name with sigil and twigil (`$*x`).
+	///   - register: The register that holds the variable for the whole
+	///     range.
+	///   - start: The first instruction of the variable's scope.
+	///   - end: The first instruction after it.
+	///   - isBoxed: Whether the register holds a cell around the variable,
+	///     as it does for a variable the program binds.
+	public mutating func addDynamicVariable(_ name: Symbol, in register: Register, from start: Label, to end: Label, isBoxed: Bool = false) {
+		dynamics.append(PendingDynamic(name: name.id, register: register.index, start: start.id, end: end.id, isBoxed: isBoxed))
+	}
+
+	/// Declares that a register of this code holds a dynamic variable for
+	/// the whole run of the code: a parameter with the twigil `*`.
+	public mutating func addDynamicVariable(_ name: Symbol, in register: Register) {
+		dynamics.append(PendingDynamic(name: name.id, register: register.index, start: -1, end: -1, isBoxed: false))
 	}
 
 	// MARK: Registers
@@ -375,6 +482,19 @@ public struct CodeBuilder {
 	///   - isRW: Whether the containers can be assigned to.
 	public mutating func constant(descriptorWithConstraint constraint: TypeID, defaultType: TypeID, name: String, isRW: Bool = true) -> Constant {
 		addConstant(.descriptor(constraint: constraint, defaultType: defaultType, name: name, isRW: isRW))
+	}
+
+	/// The descriptor of the containers of a natively typed variable
+	/// (`my int $x`). Such a container starts with the zero of its type
+	/// (`0`, `0e0`, the empty string) and takes only values of exactly
+	/// that kind; see ``DescriptorFlags/nativeInt``.
+	///
+	/// - Parameters:
+	///   - native: The native type; `.none` is not one.
+	///   - name: The name of the variable, for messages.
+	public mutating func constant(nativeDescriptor native: ParameterInfo.Native, name: String) -> Constant {
+		precondition(native != .none, "a native descriptor needs a native type")
+		return addConstant(.nativeDescriptor(native: native, name: name))
 	}
 
 	/// A value that already exists: another code object, a container of a
@@ -528,6 +648,97 @@ public struct CodeBuilder {
 		append(.callMethod, a: base.index, b: UInt16(argumentCount), wide: Int32(name.index))
 	}
 
+	// MARK: Control instructions
+
+	/// A call site, for ``emitCallWith(_:argumentCount:callSite:)``: how
+	/// the argument registers of one call are to be read.
+	///
+	/// Without flattened arguments the positional ones come first, in
+	/// order, and the named ones after them; the names are in the constant.
+	/// With a flattened argument every register is described on its own,
+	/// in the order the arguments are written, because where a flattened
+	/// hash stands among the named arguments decides which of two equal
+	/// names wins.
+	///
+	/// - Parameter arguments: One entry per argument register.
+	public mutating func constant(callSite arguments: [CallSiteArgument]) -> Constant {
+		var words: [UInt32] = []
+		let flattens = arguments.contains { $0 == .flattened }
+		if flattens {
+			words = [CallSite.flattens, UInt32(arguments.count), 0]
+			for argument in arguments {
+				switch argument {
+				case .positional:
+					words += [CallSite.positional, 0]
+				case .named(let name):
+					words += [CallSite.named, name.id]
+				case .flattened:
+					words += [CallSite.flattened, 0]
+				}
+			}
+		} else {
+			var names: [UInt32] = []
+			for argument in arguments {
+				if case .named(let name) = argument {
+					names.append(name.id)
+				}
+			}
+			words = [0, UInt32(arguments.count - names.count), UInt32(names.count)] + names
+		}
+		var bytes: [UInt8] = []
+		bytes.reserveCapacity(words.count * 4)
+		for word in words {
+			// In the byte order of the machine: the call reads the words
+			// back in place.
+			withUnsafeBytes(of: word) { bytes.append(contentsOf: $0) }
+		}
+		return constant(bytes: bytes)
+	}
+
+	/// Emits a call whose arguments are more than a row of positional
+	/// values: some are passed by name, some are flattened.
+	///
+	/// - Parameters:
+	///   - base: The register that holds the callee and receives the result.
+	///     The arguments are in the registers right after it, laid out as
+	///     ``constant(callSite:)`` says; registers above them are
+	///     overwritten by the call.
+	///   - argumentCount: Number of argument registers.
+	///   - callSite: The description of the arguments.
+	public mutating func emitCallWith(_ base: Register, argumentCount: Int, callSite: Constant) {
+		precondition(argumentCount >= 0 && argumentCount <= Int(UInt16.max), "argument count out of range")
+		// The count is kept for the check of the operands only; the call
+		// reads it from the call site.
+		append(.control, sub: ControlOpcode.callWith.rawValue, a: base.index, b: UInt16(argumentCount), wide: Int32(callSite.index))
+	}
+
+	/// Emits a `return` out of a block nested in its routine.
+	///
+	/// - Parameters:
+	///   - value: The register of the value to return.
+	///   - token: A register that holds the activation token of the
+	///     routine, see ``returnRegister``.
+	public mutating func emitReturnFrom(_ value: Register, token: Register) {
+		append(.control, sub: ControlOpcode.returnFrom.rawValue, a: value.index, b: token.index)
+	}
+
+	/// Emits the `{*}` of a `proto`.
+	///
+	/// - Parameters:
+	///   - base: The register that receives the result; registers above it
+	///     are overwritten by the call of the candidate.
+	///   - arguments: The register of the parameter of kind
+	///     ``ParameterInfo/Kind/arguments``.
+	public mutating func emitDispatch(_ base: Register, arguments: Register) {
+		append(.control, sub: ControlOpcode.dispatch.rawValue, a: base.index, b: arguments.index)
+	}
+
+	/// Emits a jump taken when a register holds a value: when the argument
+	/// of the parameter that lives in it was passed.
+	public mutating func emitJumpIfPresent(_ a: Register, to label: Label) {
+		append(.control, sub: ControlOpcode.jumpIfPresent.rawValue, a: a.index, label: label.id)
+	}
+
 	// MARK: Regex instructions
 
 	// A regex instruction names no registers, so its operand `a` is any
@@ -609,6 +820,16 @@ public struct CodeBuilder {
 				if RegexOpcode(rawValue: instruction.sub)?.shape == .constant {
 					precondition(Int(instruction.wide) < constants.count, "instruction \(position) (regex) names a constant outside the pool")
 				}
+			case .control:
+				switch ControlOpcode(rawValue: instruction.sub) {
+				case .callWith?:
+					reach = a + 1 + b
+					precondition(Int(instruction.wide) < constants.count, "instruction \(position) (callWith) names a constant outside the pool")
+				case .returnFrom?, .dispatch?:
+					reach = max(reach, b + 1)
+				case .jumpIfPresent?, nil:
+					break
+				}
 			}
 			if instruction.opcode.shape != .jump {
 				precondition(reach <= registerCount, "instruction \(position) (\(instruction.opcode)) uses a register outside the frame of \(registerCount)")
@@ -622,6 +843,9 @@ public struct CodeBuilder {
 		}
 		if let matchRegister {
 			precondition(Int(matchRegister.index) < registerCount, "the register of $/ lies outside the frame of \(registerCount)")
+		}
+		if let returnRegister {
+			precondition(Int(returnRegister.index) < registerCount, "the register of the activation token lies outside the frame of \(registerCount)")
 		}
 		precondition(optionalParameterCount >= 0 && optionalParameterCount <= parameterCount, "more optional parameters than parameters")
 	}
@@ -718,6 +942,16 @@ public struct CodeBuilder {
 					let target = addresses[labelPositions[instruction.label]]
 					words[address] = Instruction.encodeRegex(instruction.sub, a: instruction.a, wide: Int32(target - (address + 1)))
 				}
+			case .control:
+				switch ControlOpcode(rawValue: instruction.sub)?.shape ?? .registerPair {
+				case .registerConstant:
+					words[address] = Instruction.encodeControl(instruction.sub, a: instruction.a, wide: instruction.wide)
+				case .registerPair:
+					words[address] = Instruction.encodeControl(instruction.sub, a: instruction.a, b: instruction.b)
+				case .registerJump:
+					let target = addresses[labelPositions[instruction.label]]
+					words[address] = Instruction.encodeControl(instruction.sub, a: instruction.a, wide: Int32(target - (address + 1)))
+				}
 			}
 		}
 		if let failure {
@@ -745,9 +979,103 @@ public struct CodeBuilder {
 			)
 		}
 
+		// What a call needs to know about the signature as a whole.
+		var flags: SignatureFlags = []
+		var positionalCount = parameterCount
+		var requiredCount = parameterCount - optionalParameterCount
+		if bindsSignature {
+			flags.insert(.binds)
+			positionalCount = 0
+			requiredCount = 0
+			for parameter in parameters {
+				switch parameter.kind {
+				case .positional:
+					positionalCount += 1
+					if !parameter.isOptional {
+						requiredCount += 1
+					}
+				case .named:
+					flags.insert(.named)
+				case .slurpyPositional:
+					flags.insert(.slurpyPositional)
+				case .slurpyNamed:
+					flags.insert(.slurpyNamed)
+				case .capture:
+					flags.insert(.capture)
+				case .arguments:
+					break
+				}
+			}
+		}
+		if isOnlyStar {
+			flags.insert(.onlyStar)
+		}
+		// The table a call binds scalar positional parameters from, in
+		// place. At least one element, so that the pointer is always valid
+		// to deallocate.
+		let quick = UnsafeMutablePointer<UInt32>.allocate(capacity: max(parameters.count * 2, 1))
+		var isQuick = bindsSignature && !parameters.isEmpty
+		for (index, parameter) in parameters.enumerated() {
+			if parameter.kind != .positional || parameter.sigil != .scalar || parameter.native != .none {
+				isQuick = false
+			}
+			// `Mu` and `Any` take whatever a program can pass.
+			let unchecked = parameter.type == .mu || parameter.type == .any
+			quick[2 * index] = unchecked ? 0 : parameter.type.raw
+			quick[2 * index + 1] = parameter.hasDefault ? 0 : parameter.absentType.raw
+		}
+		if isQuick {
+			flags.insert(.quick)
+		}
+		let dynamicTable = UnsafeMutablePointer<DynamicInfo>.allocate(capacity: max(dynamics.count, 1))
+		for (index, dynamic) in dynamics.enumerated() {
+			dynamicTable[index] = DynamicInfo(
+				start: dynamic.start < 0 ? 0 : UInt32(addresses[labelPositions[dynamic.start]]),
+				end: dynamic.end < 0 ? 0 : UInt32(addresses[labelPositions[dynamic.end]]),
+				name: dynamic.name,
+				register: dynamic.register,
+				isBoxed: dynamic.isBoxed ? 1 : 0,
+				isAlways: dynamic.start < 0 ? 1 : 0
+			)
+		}
 		// From here on the buffers belong to the owner, and through the
 		// payload to the code object.
+		// The parameters as plain numbers, for the binding of calls.
+		var nameCount = 0
+		for parameter in parameters {
+			nameCount += parameter.names.count
+		}
+		let bindingTable = UnsafeMutablePointer<ParameterBinding>.allocate(capacity: max(parameters.count, 1))
+		let bindingNames = UnsafeMutablePointer<UInt32>.allocate(capacity: max(nameCount, 1))
+		var nextName = 0
+		for (index, parameter) in parameters.enumerated() {
+			var bits: UInt8 = 0
+			if parameter.isOptional {
+				bits |= ParameterBinding.optional
+			}
+			if parameter.hasDefault {
+				bits |= ParameterBinding.hasDefault
+			}
+			bindingTable[index] = ParameterBinding(
+				kind: parameter.kind.rawValue,
+				sigil: parameter.sigil.rawValue,
+				native: parameter.native.rawValue,
+				flags: bits,
+				type: parameter.type.raw,
+				absentType: parameter.absentType.raw,
+				nameStart: UInt32(nextName),
+				nameCount: UInt32(parameter.names.count)
+			)
+			for name in parameter.names {
+				bindingNames[nextName] = name.id
+				nextName += 1
+			}
+		}
 		let owner = CodeOwner(
+			bindings: bindingTable,
+			bindingNames: bindingNames,
+			dynamics: dynamicTable,
+			quickParameters: quick,
 			instructions: words,
 			instructionCount: wordCount,
 			name: name,
@@ -764,10 +1092,21 @@ public struct CodeBuilder {
 				// does not exist yet; the real address is filled in below.
 				constants: UnsafeRawPointer(words).assumingMemoryBound(to: Value.self),
 				registerCount: Int32(registerCount),
-				parameterCount: Int32(parameterCount)
+				// A signature that is bound stores a count no call passes,
+				// which sends every call the long way.
+				parameterCount: bindsSignature ? -1 : Int32(parameterCount)
 			),
 			instructionCount: Int32(wordCount),
-			requiredParameterCount: Int32(parameterCount - optionalParameterCount),
+			requiredParameterCount: Int32(requiredCount),
+			positionalCount: Int32(positionalCount),
+			slotCount: Int32(parameterCount),
+			signatureFlags: flags.rawValue,
+			returnRegister: returnRegister.map { Int32($0.index) } ?? -1,
+			dynamicCount: Int32(dynamics.count),
+			dynamics: dynamicTable,
+			quickParameters: quick,
+			bindings: bindingTable,
+			bindingNames: bindingNames,
 			captureCount: Int32(captureSources.count),
 			captureSources: sources,
 			handlerCount: Int32(handlers.count),
@@ -810,6 +1149,8 @@ public struct CodeBuilder {
 				runtime.heap.closeScope(parts)
 			case .bytes(let bytes):
 				value = .object(runtime.heap.makeBytes(bytes))
+			case .nativeDescriptor(let native, let name):
+				value = .object(runtime.makeNativeDescriptor(native, name: name))
 			}
 			runtime.heap.setField(code, index, value)
 		}

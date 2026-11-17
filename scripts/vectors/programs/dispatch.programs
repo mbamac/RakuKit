@@ -1,0 +1,80 @@
+# Prototypes and the choice among candidates: the dispatch term in an expression, the
+# signature of a prototype, candidates that differ in number, type and named
+# parameters. Each line is a program; see scripts/vectors/program-vectors.pl.
+# Where the order of the named arguments in a message is not fixed, the line
+# is given by hand with the start of the message.
+
+# A prototype that passes the call on
+proto foo($a, $b?) { * }; multi foo($a) { 1 }; multi foo($a, $b) { 2 }; say foo(1); say foo(1, 2)
+proto bar($a?) { 'omg' ~ {*} ~ 'bbq' }; multi bar() { 'wtf' }; multi bar($a) { 'lol' }; say bar(); say bar(1)
+proto f(|) {*}; multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; say f(1); say f('a')
+proto f($x) { {*} + 1 }; multi f(Int $x) { $x * 2 }; say f(5)
+proto f($x) { my $r = {*}; "<$r>" }; multi f($x) { $x }; say f(5)
+proto f($x) { {*} ~ {*} }; multi f($x) { say 'cand'; $x }; say f(1)
+proto f($x) { 'body' }; multi f($x) { 'cand' }; say f(1)
+proto f($x, $y) { {*} }; multi f($x, $y) { $x + $y }; say f(1, 2)
+proto f(|) {*}; multi f(:$a!) { 'a' }; multi f(:$b!) { 'b' }; say f(:a(1)); say f(:b(1))
+proto f($x) {*}; multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; my $n = 1; my $s = 'a'; say f($n); say f($s)
+proto f($x) {*}; multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; my $r = 1.5; f($r)	!! X::Multi::NoMatch	Cannot resolve caller f(Rat:D); none of these signatures matches:
+proto f($x) {*}; multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; f(1.5)
+# The signature of a prototype is checked
+proto f(Int $x) {*}; multi f($x) { 'any' }; f('foo')
+proto f(Int $x) {*}; multi f($x) { 'any' }; my $s = 'foo'; say f($s)	!! X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Str
+proto f(Int $x) { {*} }; multi f($x) { 'any' }; my $s = 'foo'; say f($s)
+proto f($x) {*}; multi f($x) { 'one' }; my $v = 1; f($v, $v)	!! X::AdHoc	Too many positionals passed; expected 1 argument but got 2
+proto f($x) {*}; my $v = 1; f($v)	!! X::Multi::NoMatch	Cannot resolve caller f(Int:D); Routine does not have any candidates.
+
+# Candidates that differ in the number of parameters
+multi f($x) { 'one' }; multi f($x, $y) { 'two' }; multi f($x, $y, $z) { 'three' }; say f(1); say f(1, 2); say f(1, 2, 3)
+multi f() { 'none' }; multi f($x?) { 'opt' }; say f(); say f(1)
+multi f($x) { 'x' }; multi f(*@a) { 'slurpy' }; say f(1); say f(1, 2); say f()
+multi f($x) { 'x' }; multi f($x, $y = 5) { 'default' }; say f(1); say f(1, 2)
+multi f($x) { 'one' }; multi f($x, $y) { 'two' }; f(1, 2, 3)
+multi f($x) { 'one' }; multi f($x, $y) { 'two' }; my $v = 1; f($v, $v, $v)	!! X::Multi::NoMatch	Cannot resolve caller f(Int:D, Int:D, Int:D); none of these signatures matches:
+multi f($x) { 'one' }; multi f($x, $y) { 'two' }; my @e; f(|@e)	!! X::Multi::NoMatch	Cannot resolve caller f(...); none of these signatures matches:
+
+# Candidates that differ in the type of a parameter
+multi f(Int $x) { 'Int' }; multi f(Numeric $x) { 'Numeric' }; say f(1); say f(1.5)
+multi f(Any $x) { 'any' }; multi f(Int $x) { 'int' }; say f(1); say f('a')
+multi f(Mu $x) { 'mu' }; multi f(Any $x) { 'any' }; say f(1); say f(Mu)
+multi f(Str $x) { 'Str' }; multi f(Int $x) { 'Int' }; say f(<1>)	!! X::Multi::Ambiguous	Ambiguous call to 'f(IntStr)'; these signatures all match:
+multi f(Bool $x) { 'Bool' }; multi f(Int $x) { 'Int' }; say f(True); say f(1)
+multi f(Int $a) { 'a' }; multi f(Int $a) { 'b' }; f(1)	!! X::Multi::Ambiguous	Ambiguous call to 'f(Int)'; these signatures all match:
+multi f(Int $a, Any $b) { 1 }; multi f(Any $a, Int $b) { 2 }; f(1, 2)	!! X::Multi::Ambiguous	Ambiguous call to 'f(Int, Int)'; these signatures all match:
+multi f(Int $a, Any $b) { 1 }; multi f(Any $a, Int $b) { 2 }; say f(1, 'x'); say f('x', 1)
+multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; say f(Int); say f(Str)
+
+# Candidates that differ in the named parameters: named arguments only filter
+multi f($a, :$n) { 'a-n' }; multi f($a, :$m) { 'a-m' }; say f(1, :m(2)); say f(1, :n(2))
+multi f($a) { 'plain' }; multi f($a, :$n!) { 'named' }; say f(1); say f(1, :n(2))
+multi f($a, :$n!) { 'named' }; multi f($a) { 'plain' }; say f(1); say f(1, :n(2))
+multi f(Int $a) { 'int' }; multi f($a, :$n!) { 'named' }; say f(1, :n(2)); say f(1)
+multi f(:$named) { 'named' }; multi f(:$x!) { 'x' }; say f(:x(1)); say f()
+multi f(:$x!) { 'x' }; multi f(:$y!) { 'y' }; f(:x(1), :y(2))	!! X::Multi::NoMatch	Cannot resolve caller f(:
+multi f($a) { 'a' }; f(1, :z(2))	!! X::Multi::NoMatch	Cannot resolve caller f(Int:D, :z(Int)); none of these signatures matches:
+multi f($a) { 'a' }; my $v = 1; f($v, :z($v))	!! X::Multi::NoMatch	Cannot resolve caller f(Int:D, :z(Int)); none of these signatures matches:
+multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; f(1, :n(2))	!! X::Multi::NoMatch	Cannot resolve caller f(Int:D, :n(Int)); none of these signatures matches:
+
+# The order of candidates that differ in named and collecting parameters
+multi f($a) { 'plain' }; multi f($a, :$n) { 'named' }; say f(1)
+multi f($a, :$n) { 'named' }; multi f($a) { 'plain' }; say f(1)
+multi f() { 'none' }; multi f(*@a) { 'slurpy' }; say f()
+multi f(*@a) { 'slurpy' }; multi f() { 'none' }; say f()
+multi f($a, $b?) { 'opt' }; multi f($a, *@r) { 'slurpy' }; say f(1)
+multi f($a, *@r) { 'slurpy' }; multi f($a, $b?) { 'opt' }; say f(1)
+multi f($a, :$n) { 'a-n' }; multi f($a, :$m) { 'a-m' }; say f(1)
+multi f($a, :$m) { 'a-m' }; multi f($a, :$n) { 'a-n' }; say f(1)
+multi f($a, :$n) { 'a-n' }; multi f($a, :$m) { 'a-m' }; say f(1, :m(2))
+multi f($a, :$n) { 'a-n' }; multi f($a, :$m) { 'a-m' }; say f(1, :n(2))
+
+# A multi in an inner scope adds a candidate there only
+multi f(Int $a) { 'Int' }; { multi f(Str $a) { 'Str' }; say f(1); say f('a') }; say f(1)
+multi f(Int $a) { 'Int' }; { multi f(Str $a) { 'Str' }; }; f('a')
+multi f(Int $a) { 'Int' }; sub g { multi f(Str $a) { 'Str' }; f('a') }; say g(); say f(1)
+
+# Dispatch outside a prototype
+sub f { {*} }; f()	!! X::NoDispatcher	f is not in the dynamic scope of a dispatcher
+
+# A prototype given the arguments of the call, however they are written
+proto f(|) {*}; multi f(Int $x, Int $y) { $x + $y }; multi f(Str $x, Str $y) { $x ~ $y }; say f(1, 2); say f('a', 'b')
+proto f(|) {*}; multi f($x, :$n) { $n }; say f(1, :n(5))

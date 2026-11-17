@@ -178,13 +178,13 @@ extension Heap {
 
 	/// Tells whether a value is an array: a positional object whose
 	/// elements are containers.
-	@inlinable
+	@inlinable @inline(__always)
 	public func isArray(_ value: Value) -> Bool {
 		isList(value) && header(of: value.ref).aux & ListFlags.array.rawValue != 0
 	}
 
 	/// Tells whether a value is a `Slip` outside of a container.
-	@inlinable
+	@inlinable @inline(__always)
 	public func isSlip(_ value: Value) -> Bool {
 		isList(value) && header(of: value.ref).aux & ListFlags.slip.rawValue != 0
 	}

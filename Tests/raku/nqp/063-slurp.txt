@@ -1,0 +1,5 @@
+This file is read by 063-slurp.t as a whole.
+Its length is part of the test, so please do not change it.
+Every line ends with a newline character.
+Padding, padding padding padding padding padding padding padding padding.
+End of data.

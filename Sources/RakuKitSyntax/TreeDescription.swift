@@ -140,7 +140,12 @@ extension Expr {
 					parts.append("(:= \(value.treeDescription))")
 				}
 			}
-			return TreeText.list("\(declaration.scope.rawValue) \(declaration.variable.text)", parts)
+			var head = [declaration.scope.rawValue]
+			if let type = declaration.type {
+				head.append(type.name.text)
+			}
+			head.append(declaration.variable.text)
+			return TreeText.list(head.joined(separator: " "), parts)
 		case .wordList(let list):
 			return TreeText.list("words", list.words.map { TreeText.quoted($0) })
 		case .arrayComposer(let statements):
@@ -152,6 +157,9 @@ extension Expr {
 			if let index = node.index {
 				parts.append(index.treeDescription)
 			}
+			for adverb in node.adverbs {
+				parts.append("(adverb \(adverb.key) \(adverb.value.treeDescription))")
+			}
 			return TreeText.list(node.kind == .positional ? "index" : "key", parts)
 		case .invocation(let invocation):
 			return TreeText.list(
@@ -162,8 +170,8 @@ extension Expr {
 			if let scope = routine.scope {
 				head.append(scope.rawValue)
 			}
-			if routine.multiplicity == .multi {
-				head.append("multi")
+			if routine.multiplicity != .single {
+				head.append(routine.multiplicity.rawValue)
 			}
 			head.append("sub")
 			if let name = routine.name {
@@ -190,12 +198,35 @@ extension Expr {
 			return "(pair \(pair.key) \(pair.value.treeDescription))"
 		case .hashComposer(let composer):
 			return TreeText.list("hash", composer.content.map { [$0.treeDescription] } ?? [])
+		case .arrowBlock(let block):
+			return "(arrow \(block.signature.treeDescription) \(block.body.treeDescription))"
+		case .protoDispatch:
+			return "(dispatch)"
+		case .indirectMethodCall(let call):
+			return TreeText.list(
+				"method-named",
+				[call.name.treeDescription, call.invocant.treeDescription] + TreeText.arguments(call.arguments))
+		case .package(let package):
+			var head: [String] = []
+			if let scope = package.scope {
+				head.append(scope.rawValue)
+			}
+			head.append(package.keyword.rawValue)
+			head.append(package.name.text)
+			return "(\(head.joined(separator: " ")) \(package.body.treeDescription))"
 		}
 	}
 }
 
 extension Signature {
 	/// The signature in parenthesized prefix form: `(sig (param $a) (param Int $b))`.
+	///
+	/// A parameter lists, in this order: its type; the names it is passed
+	/// under, each after a colon; the variable, with `*`, `**`, `+` or `|`
+	/// in front for a parameter that collects arguments and `?` or `!` after
+	/// it when that mark is written; its traits, each after `is`; and its
+	/// default value as `(= value)`. A parameter without a variable shows as
+	/// `anonymous`. Example: `(param Int :y $z! is copy)`.
 	public var treeDescription: String {
 		var parts: [String] = []
 		for parameter in parameters {
@@ -203,7 +234,24 @@ extension Signature {
 			if let type = parameter.type {
 				words.append(type.name.text)
 			}
-			words.append(parameter.variable?.text ?? "anonymous")
+			var prefix = ""
+			switch parameter.kind {
+			case .positional:
+				break
+			case .named(let names):
+				words += names.map { ":" + $0 }
+			case .slurpy(let slurpy):
+				prefix = slurpy.rawValue
+			case .capture:
+				prefix = "|"
+			}
+			words.append(prefix + (parameter.variable?.text ?? "anonymous") + (parameter.mark?.rawValue ?? ""))
+			for trait in parameter.traits {
+				words.append("is \(trait.rawValue)")
+			}
+			if let defaultValue = parameter.defaultValue {
+				words.append("(= \(defaultValue.treeDescription))")
+			}
 			parts.append("(\(words.joined(separator: " ")))")
 		}
 		return TreeText.list("sig", parts)
@@ -350,6 +398,10 @@ enum TreeText {
 			switch argument {
 			case .positional(let expression):
 				parts.append(expression.treeDescription)
+			case .named(let named):
+				parts.append("(named \(named.name) \(named.value.treeDescription))")
+			case .flattened(let expression):
+				parts.append("(flat \(expression.treeDescription))")
 			}
 		}
 		return parts

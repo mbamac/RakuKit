@@ -14,6 +14,7 @@ enum HashMethods {
 		runtime.addMethod("gist", to: .hash, hashGist)
 		runtime.addMethod("gist", to: .pair, pairGist)
 		runtime.addMethod("Str", to: .pair, pairStr)
+		runtime.addMethod("kv", to: .pair, pairKV)
 	}
 
 	/// Number of pairs `.gist` of a hash shows before it ends with `...`.
@@ -197,6 +198,21 @@ enum HashMethods {
 		}
 		let body = try gistBody(&runtime, invocant)
 		return runtime.heap.makeStr(runtime.typeName(of: invocant) + ".new((" + body + "))")
+	}
+
+	// `Pair.kv`: the key and the value, as a list of two. The value is
+	// kept as the pair holds it, so a container stays one.
+	static func pairKV(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		guard runtime.heap.isPair(invocant) else {
+			return result
+		}
+		runtime.listPush(result, runtime.heap.pairKey(invocant.ref))
+		runtime.listPush(result, runtime.heap.pairValue(invocant.ref))
+		return result
 	}
 
 	// `Pair.gist`: the gist of the key, an arrow and the gist of the value.

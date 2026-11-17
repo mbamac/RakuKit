@@ -32,6 +32,7 @@ extension Heap {
 	/// The bytes of a cell made by ``makeBytes(_:)``.
 	///
 	/// - Returns: The bytes in place; valid as long as the object is alive.
+	@inlinable @inline(__always)
 	public func bytes(of cell: ObjRef) -> UnsafeRawBufferPointer {
 		let memory = payloadPointer(cell)
 		return UnsafeRawBufferPointer(start: UnsafeRawPointer(memory + 8), count: memory.load(as: Int.self))

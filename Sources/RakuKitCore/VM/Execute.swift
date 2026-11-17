@@ -81,15 +81,16 @@ extension Runtime {
 
 	// Calls anything callable. The callee is rooted by the caller.
 	mutating func callValue(_ callee: Value, _ argumentBase: UnsafePointer<Value>, _ argumentCount: Int) throws(Raise) -> Value {
-		var target = callee
-		if !heap.isInvocable(target) {
-			target = try resolveCallee(target, argumentBase, argumentCount)
+		// A value that is no object has no reference to hand on; whether an
+		// object can be called is found out where its frame is made.
+		guard callee.isObject else {
+			throw notCallable(callee)
 		}
-		return try callCode(target.ref, argumentBase, argumentCount)
+		return try callCode(callee.ref, argumentBase, argumentCount)
 	}
 
-	// Runs a closure or a code object to completion on top of the current
-	// frames.
+	// Runs a closure, a code object or a dispatcher to completion on top of
+	// the current frames.
 	mutating func callCode(_ callee: ObjRef, _ argumentBase: UnsafePointer<Value>, _ argumentCount: Int) throws(Raise) -> Value {
 		let task = self.task
 		let savedTop = task.pointee.top
@@ -186,10 +187,12 @@ extension Runtime {
 
 	// A call on its long way: everything that is not "a closure or a code
 	// object called with exactly as many arguments as it has parameters".
-	// A dispatcher chooses its candidate here, a call that leaves out
-	// optional parameters is accepted here, and every call that cannot be
-	// made is described here. Returns the first instruction of the new
-	// frame; the loop reads the rest of what it needs from the frame record.
+	// The positional arguments lie in the registers from `base` on. A
+	// dispatcher chooses its candidate, a signature is bound, a call that
+	// leaves out optional parameters is accepted, and every call that
+	// cannot be made is described, in `enterFrameBinding`. Returns the
+	// first instruction of the new frame; the loop reads the rest of what
+	// it needs from the frame record.
 	@inline(never)
 	mutating func enterFrame(
 		_ task: UnsafeMutablePointer<VMTask>,
@@ -199,36 +202,86 @@ extension Runtime {
 		resultSlot: Int,
 		returnPC: UnsafePointer<UInt64>?
 	) throws(Raise) -> UnsafePointer<UInt64> {
-		var target = callee
-		if !heap.isInvocable(target) {
-			// The candidate is kept alive by its dispatcher, which lies in
-			// a register of the caller.
-			target = try resolveCallee(target, UnsafePointer(task.pointee.registers + base), argumentCount)
+		// The middle way: a signature of scalar positional parameters,
+		// some of them typed or optional, called with positional arguments.
+		// The arguments are checked where they lie, against a table of
+		// plain numbers; the parameters left out are filled in; nothing is
+		// allocated and nothing is copied. A call that does not fit goes on
+		// to the general binding below, which describes what is wrong.
+		if heap.isInvocable(callee) {
+			let info = heap.codePayload(heap.codeObject(of: callee.ref))
+			let most = Int(info.pointee.positionalCount)
+			if info.pointee.signatureFlags & SignatureFlags.quick.rawValue != 0
+				&& argumentCount >= Int(info.pointee.requiredParameterCount) && argumentCount <= most
+				&& base + Int(info.pointee.entry.registerCount) <= task.pointee.registerCapacity
+			{
+				let registers = task.pointee.registers
+				let table = info.pointee.quickParameters
+				var index = 0
+				var fits = true
+				while index < argumentCount {
+					let wanted = table[2 * index]
+					if wanted != 0 {
+						let type = heap.typeID(of: heap.decont(registers[base + index]))
+						if type.raw != wanted && (type.raw == 0 || !types.isSubtype(type, of: TypeID(raw: wanted))) {
+							fits = false
+							break
+						}
+					}
+					index += 1
+				}
+				if fits {
+					while index < most {
+						let absent = table[2 * index + 1]
+						registers[base + index] = absent == 0 ? .absent : .object(types.typeObject(of: TypeID(raw: absent)))
+						index += 1
+					}
+					return try pushFrame(
+						task,
+						callee: callee.ref,
+						entry: heap.payloadPointer(callee.ref),
+						base: base,
+						argumentCount: most,
+						resultSlot: resultSlot,
+						returnPC: returnPC
+					)
+				}
+			}
 		}
-		try checkArgumentCount(target.ref, argumentCount)
-		return try pushFrame(
-			task,
-			callee: target.ref,
-			entry: heap.payloadPointer(target.ref),
-			base: base,
-			argumentCount: argumentCount,
-			resultSlot: resultSlot,
-			returnPC: returnPC
+		let arguments = CallArguments(
+			positional: UnsafePointer(task.pointee.registers + base),
+			positionalCount: argumentCount,
+			names: nil,
+			named: nil,
+			namedCount: 0
 		)
+		return try enterFrameBinding(task, callee, arguments, base: base, resultSlot: resultSlot, returnPC: returnPC)
 	}
 
-	// The argument count test in full: accepts a call that leaves out
-	// optional parameters and describes every mismatch. This is where the
-	// binding of a signature that is more than a row of positionals will
-	// start.
+	// The argument count test of code that takes a row of positional
+	// arguments as they lie: accepts a call that leaves out optional
+	// parameters and describes every mismatch.
 	mutating func checkArgumentCount(_ callee: ObjRef, _ argumentCount: Int) throws(Raise) {
-		let code = heap.codeObject(of: callee)
-		let most = heap.parameterCount(of: code)
-		let fewest = heap.requiredParameterCount(of: code)
+		// Read from the payload in place: the accessors of the heap that
+		// are ordinary functions are handed a copy of the heap structure.
+		let info = heap.codePayload(heap.codeObject(of: callee))
+		let most = Int(info.pointee.positionalCount)
+		let fewest = Int(info.pointee.requiredParameterCount)
 		if argumentCount >= fewest && argumentCount <= most {
 			return
 		}
-		let problem = argumentCount < fewest ? "Too few" : "Too many"
+		throw wrongPositionalCount(argumentCount, fewest: fewest, most: most, takesRest: false)
+	}
+
+	// The failure of a call that passes a number of positional arguments
+	// the signature does not take. `takesRest` says that the signature has
+	// no upper limit, so the call passed too few.
+	@inline(never)
+	mutating func wrongPositionalCount(_ passed: Int, fewest: Int, most: Int, takesRest: Bool) -> Raise {
+		if takesRest {
+			return fail(.wrongArgumentCount, "Too few positionals passed; expected at least \(fewest) arguments but got only \(passed)")
+		}
+		let problem = passed < fewest ? "Too few" : "Too many"
 		let expected: String
 		if fewest == most {
 			expected = most == 1 ? "1 argument" : "\(most) arguments"
@@ -237,7 +290,7 @@ extension Runtime {
 		} else {
 			expected = "\(fewest) to \(most) arguments"
 		}
-		throw fail(.wrongArgumentCount, "\(problem) positionals passed; expected \(expected) but got \(argumentCount)")
+		return fail(.wrongArgumentCount, "\(problem) positionals passed; expected \(expected) but got \(passed)")
 	}
 
 	@inline(never)
@@ -772,9 +825,31 @@ extension Runtime {
 						continue
 					}
 					regs[a] = makeItem(source, holding: value)
+
+				case .control:
+					// Whatever the instruction did, it may have entered or
+					// left frames: the loop goes on in the frame that is
+					// the topmost now. The case has the shape of the long
+					// way of `call` and nothing more: one call, one way
+					// out. An instruction that ends the frame the loop was
+					// entered for says so by throwing with
+					// `returnEndedLoop` set, which keeps a second exit and
+					// a second safepoint out of the loop's hot code.
+					// It is handed nothing the loop would have to keep in
+					// a register for it: what it needs beyond the position
+					// it reads from the task.
+					pc = try executeControl(task, pc)
+					let record = frames[task.pointee.frameCount - 1]
+					regs = registers + Int(record.base)
+					consts = record.constants
 				}
 			} catch {
 				if let handler = findHandler(task, pc, floor: floor) {
+					if handler == Runtime.loopEnded {
+						// A `return` has ended the frame this loop was
+						// entered for.
+						return
+					}
 					// Every frame above the handler's is gone; the loop goes
 					// on in that frame, at the handler's target.
 					let record = frames[task.pointee.frameCount - 1]

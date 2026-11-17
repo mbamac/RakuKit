@@ -32,9 +32,16 @@ public protocol CompilationEnvironment: AnyObject {
 
 	/// Tells whether a variable may be used at this point of the program.
 	///
-	/// The parser asks for every variable it meets, the special ones
-	/// included: `$_`, `$/` and `$!` exist without a declaration, and it is
-	/// the environment that knows which scope each of them belongs to.
+	/// The parser asks for every variable it meets that is looked up
+	/// lexically, the special ones included: `$_`, `$/` and `$!` exist
+	/// without a declaration, and it is the environment that knows which
+	/// scope each of them belongs to.
+	///
+	/// For two kinds of variables the parser asks only to let the environment
+	/// know of the use, and goes on whatever the answer: a dynamic variable
+	/// (`$*x`) may be declared by any caller, and a routine named with its
+	/// sigil (`&f`) may be declared further down or be a built-in one. A
+	/// variable with a package in its name (`$A::b`) is never asked about.
 	func isDeclared(_ variable: Variable) -> Bool
 
 	/// Tells what a bare name stands for at this point of the program.
@@ -92,6 +99,11 @@ public enum ScopeKind: Equatable, Sendable {
 	case routine
 	/// A regex.
 	case regex
+	/// The block of a package declaration such as `module M { … }`; the
+	/// payload is the name as written. The scope is a block like any other,
+	/// and `our` declarations in it belong to the package. From here on the
+	/// name stands for the package.
+	case package(Name)
 }
 
 /// Something a program declares.
@@ -117,7 +129,9 @@ public struct RoutineSymbol: Equatable, Sendable {
 	/// what a declaration without a declarator means; `our` for one that
 	/// belongs to the current package as well.
 	public var scope: DeclarationScope
-	/// Whether the declaration adds a candidate to the name or claims it alone.
+	/// Whether the declaration adds a candidate to the name or claims it
+	/// alone. A `proto` routine is reported as `multi` here: it shares its
+	/// name with the candidates. The node in the syntax tree tells the two apart.
 	public var multiplicity: RoutineMultiplicity
 
 	/// Creates a routine symbol.

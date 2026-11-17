@@ -1,0 +1,59 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/dispatch.programs
+ok	proto foo($a, $b?) { * }; multi foo($a) { 1 }; multi foo($a, $b) { 2 }; say foo(1); say foo(1, 2)	1\n2\n
+ok	proto bar($a?) { 'omg' ~ {*} ~ 'bbq' }; multi bar() { 'wtf' }; multi bar($a) { 'lol' }; say bar(); say bar(1)	omgwtfbbq\nomglolbbq\n
+ok	proto f(|) {*}; multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; say f(1); say f('a')	Int\nStr\n
+ok	proto f($x) { {*} + 1 }; multi f(Int $x) { $x * 2 }; say f(5)	11\n
+ok	proto f($x) { my $r = {*}; "<$r>" }; multi f($x) { $x }; say f(5)	<5>\n
+ok	proto f($x) { {*} ~ {*} }; multi f($x) { say 'cand'; $x }; say f(1)	cand\ncand\n11\n
+ok	proto f($x) { 'body' }; multi f($x) { 'cand' }; say f(1)	body\n
+ok	proto f($x, $y) { {*} }; multi f($x, $y) { $x + $y }; say f(1, 2)	3\n
+ok	proto f(|) {*}; multi f(:$a!) { 'a' }; multi f(:$b!) { 'b' }; say f(:a(1)); say f(:b(1))	a\nb\n
+ok	proto f($x) {*}; multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; my $n = 1; my $s = 'a'; say f($n); say f($s)	Int\nStr\n
+errp	proto f($x) {*}; multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; my $r = 1.5; f($r)		X::Multi::NoMatch	Cannot resolve caller f(Rat:D); none of these signatures matches:
+err	proto f($x) {*}; multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; f(1.5)		X::TypeCheck::Argument	Calling f(Rat) will never work with any of these multi signatures:
+err	proto f(Int $x) {*}; multi f($x) { 'any' }; f('foo')		X::TypeCheck::Argument	Calling f(Str) will never work with signature of the proto (Int $x)
+errp	proto f(Int $x) {*}; multi f($x) { 'any' }; my $s = 'foo'; say f($s)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Str
+err	proto f(Int $x) { {*} }; multi f($x) { 'any' }; my $s = 'foo'; say f($s)		X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Str ("foo")
+errp	proto f($x) {*}; multi f($x) { 'one' }; my $v = 1; f($v, $v)		X::AdHoc	Too many positionals passed; expected 1 argument but got 2
+errp	proto f($x) {*}; my $v = 1; f($v)		X::Multi::NoMatch	Cannot resolve caller f(Int:D); Routine does not have any candidates.
+ok	multi f($x) { 'one' }; multi f($x, $y) { 'two' }; multi f($x, $y, $z) { 'three' }; say f(1); say f(1, 2); say f(1, 2, 3)	one\ntwo\nthree\n
+ok	multi f() { 'none' }; multi f($x?) { 'opt' }; say f(); say f(1)	none\nopt\n
+ok	multi f($x) { 'x' }; multi f(*@a) { 'slurpy' }; say f(1); say f(1, 2); say f()	x\nslurpy\nslurpy\n
+ok	multi f($x) { 'x' }; multi f($x, $y = 5) { 'default' }; say f(1); say f(1, 2)	x\ndefault\n
+err	multi f($x) { 'one' }; multi f($x, $y) { 'two' }; f(1, 2, 3)		X::TypeCheck::Argument	Calling f(Int, Int, Int) will never work with any of these multi signatures:
+errp	multi f($x) { 'one' }; multi f($x, $y) { 'two' }; my $v = 1; f($v, $v, $v)		X::Multi::NoMatch	Cannot resolve caller f(Int:D, Int:D, Int:D); none of these signatures matches:
+errp	multi f($x) { 'one' }; multi f($x, $y) { 'two' }; my @e; f(|@e)		X::Multi::NoMatch	Cannot resolve caller f(...); none of these signatures matches:
+ok	multi f(Int $x) { 'Int' }; multi f(Numeric $x) { 'Numeric' }; say f(1); say f(1.5)	Int\nNumeric\n
+ok	multi f(Any $x) { 'any' }; multi f(Int $x) { 'int' }; say f(1); say f('a')	int\nany\n
+ok	multi f(Mu $x) { 'mu' }; multi f(Any $x) { 'any' }; say f(1); say f(Mu)	any\nmu\n
+errp	multi f(Str $x) { 'Str' }; multi f(Int $x) { 'Int' }; say f(<1>)		X::Multi::Ambiguous	Ambiguous call to 'f(IntStr)'; these signatures all match:
+ok	multi f(Bool $x) { 'Bool' }; multi f(Int $x) { 'Int' }; say f(True); say f(1)	Bool\nInt\n
+errp	multi f(Int $a) { 'a' }; multi f(Int $a) { 'b' }; f(1)		X::Multi::Ambiguous	Ambiguous call to 'f(Int)'; these signatures all match:
+errp	multi f(Int $a, Any $b) { 1 }; multi f(Any $a, Int $b) { 2 }; f(1, 2)		X::Multi::Ambiguous	Ambiguous call to 'f(Int, Int)'; these signatures all match:
+ok	multi f(Int $a, Any $b) { 1 }; multi f(Any $a, Int $b) { 2 }; say f(1, 'x'); say f('x', 1)	1\n2\n
+ok	multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; say f(Int); say f(Str)	Int\nStr\n
+ok	multi f($a, :$n) { 'a-n' }; multi f($a, :$m) { 'a-m' }; say f(1, :m(2)); say f(1, :n(2))	a-m\na-n\n
+ok	multi f($a) { 'plain' }; multi f($a, :$n!) { 'named' }; say f(1); say f(1, :n(2))	plain\nnamed\n
+ok	multi f($a, :$n!) { 'named' }; multi f($a) { 'plain' }; say f(1); say f(1, :n(2))	plain\nnamed\n
+ok	multi f(Int $a) { 'int' }; multi f($a, :$n!) { 'named' }; say f(1, :n(2)); say f(1)	named\nint\n
+ok	multi f(:$named) { 'named' }; multi f(:$x!) { 'x' }; say f(:x(1)); say f()	x\nnamed\n
+errp	multi f(:$x!) { 'x' }; multi f(:$y!) { 'y' }; f(:x(1), :y(2))		X::Multi::NoMatch	Cannot resolve caller f(:
+errp	multi f($a) { 'a' }; f(1, :z(2))		X::Multi::NoMatch	Cannot resolve caller f(Int:D, :z(Int)); none of these signatures matches:
+errp	multi f($a) { 'a' }; my $v = 1; f($v, :z($v))		X::Multi::NoMatch	Cannot resolve caller f(Int:D, :z(Int)); none of these signatures matches:
+errp	multi f(Int $x) { 'Int' }; multi f(Str $x) { 'Str' }; f(1, :n(2))		X::Multi::NoMatch	Cannot resolve caller f(Int:D, :n(Int)); none of these signatures matches:
+ok	multi f($a) { 'plain' }; multi f($a, :$n) { 'named' }; say f(1)	named\n
+ok	multi f($a, :$n) { 'named' }; multi f($a) { 'plain' }; say f(1)	named\n
+ok	multi f() { 'none' }; multi f(*@a) { 'slurpy' }; say f()	none\n
+ok	multi f(*@a) { 'slurpy' }; multi f() { 'none' }; say f()	none\n
+ok	multi f($a, $b?) { 'opt' }; multi f($a, *@r) { 'slurpy' }; say f(1)	opt\n
+ok	multi f($a, *@r) { 'slurpy' }; multi f($a, $b?) { 'opt' }; say f(1)	opt\n
+ok	multi f($a, :$n) { 'a-n' }; multi f($a, :$m) { 'a-m' }; say f(1)	a-n\n
+ok	multi f($a, :$m) { 'a-m' }; multi f($a, :$n) { 'a-n' }; say f(1)	a-m\n
+ok	multi f($a, :$n) { 'a-n' }; multi f($a, :$m) { 'a-m' }; say f(1, :m(2))	a-m\n
+ok	multi f($a, :$n) { 'a-n' }; multi f($a, :$m) { 'a-m' }; say f(1, :n(2))	a-n\n
+ok	multi f(Int $a) { 'Int' }; { multi f(Str $a) { 'Str' }; say f(1); say f('a') }; say f(1)	Int\nStr\nInt\n
+err	multi f(Int $a) { 'Int' }; { multi f(Str $a) { 'Str' }; }; f('a')		X::TypeCheck::Argument	Calling f(Str) will never work with any of these multi signatures:
+ok	multi f(Int $a) { 'Int' }; sub g { multi f(Str $a) { 'Str' }; f('a') }; say g(); say f(1)	Str\nInt\n
+errp	sub f { {*} }; f()		X::NoDispatcher	f is not in the dynamic scope of a dispatcher
+ok	proto f(|) {*}; multi f(Int $x, Int $y) { $x + $y }; multi f(Str $x, Str $y) { $x ~ $y }; say f(1, 2); say f('a', 'b')	3\nab\n
+ok	proto f(|) {*}; multi f($x, :$n) { $n }; say f(1, :n(5))	5\n

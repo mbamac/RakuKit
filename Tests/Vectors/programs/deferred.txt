@@ -13,3 +13,15 @@ err	say defined()		X::TypeCheck::Argument	Calling defined() will never work with
 err	say defined 1, 2		X::TypeCheck::Argument	Calling defined(Int, Int) will never work with signature of the proto (Mu, *%)
 ok	sub foo(Int $x) { $x }; my $v = 'a'; try foo($v); say $!.WHAT; say $!.message	(Parameter)\nType check failed in binding to parameter '$x'; expected Int but got Str ("a")\n
 err	sub foo(Int $x) { $x }; my $v = 'a'; say 'reached'; foo($v)	reached\n	X::TypeCheck::Binding::Parameter	Type check failed in binding to parameter '$x'; expected Int but got Str ("a")
+err	sub foo(:$y!) { $y }; say foo()		X::TypeCheck::Argument	Calling foo() will never work with declared signature (:$y!)
+err	sub foo($x, :$y!) { $x }; say foo(1)		X::TypeCheck::Argument	Calling foo(Int) will never work with declared signature ($x, :$y!)
+err	sub foo(:$y!) { $y }; say foo(:z(1))		X::AdHoc	Required named parameter 'y' not passed
+err	sub foo(:$y) { $y }; say foo(:y(1), :z(2))		X::AdHoc	Unexpected named argument 'z' passed
+err	sub foo(:$y) { $y }; say foo(:z(1), :w(2))		X::AdHoc	Unexpected named argument 'z' passed
+err	sub foo() { 1 }; say foo(:a(1))		X::AdHoc	Unexpected named argument 'a' passed
+err	sub foo(*@a) { @a.elems }; say foo(a => 1)		X::AdHoc	Unexpected named argument 'a' passed
+err	sub foo($x, *@a) { $x }; say foo()		X::TypeCheck::Argument	Calling foo() will never work with declared signature ($x, *@a)
+err	sub foo($a, $b, *@r) { 1 }; my $v = 1; say foo($v)		X::AdHoc	Too few positionals passed; expected at least 2 arguments but got only 1
+err	sub foo(:$y!) { $y }; my $v = 1; say foo($v)		X::AdHoc	Too many positionals passed; expected 0 arguments but got 1
+err	sub foo($x, $y = 5) { $x }; say foo(1, 2, 3)		X::AdHoc	Too many positionals passed; expected 1 or 2 arguments but got 3
+err	sub foo($x, $y?) { $x }; say foo(1, 2, 3)		X::TypeCheck::Argument	Calling foo(Int, Int, Int) will never work with declared signature ($x, $y?)

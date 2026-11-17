@@ -128,15 +128,32 @@ struct SubroutineErrorTests {
 	}
 
 	static let notImplemented: [String] = [
-		"return 1",
-		"sub f { my $g = { return 1 }; $g() }",
-		"sub f($x?) { 1 }",
-		"sub f(:$x) { 1 }",
-		"sub f(*@x) { 1 }",
-		"sub f($x = 1) { 1 }",
 		"END say 1",
-		"our @a",
+		"sub f(**@x) { 1 }",
+		"sub f(+@x) { 1 }",
+		"say(a => 1)",
+		"say(|(1, 2))",
+		"my %h; %h<a>:delete",
+		"my %h; for %h { .key }",
+		"my $x = &say",
+		"my Int @a",
 	]
+
+	@Test("a return outside of any routine is an error of the running program, with the line of the return")
+	func returnOutsideRoutine() throws {
+		let host = try CollectedInterpreter()
+		let error = try raisedError(host.interpreter, "1;\n2;\nreturn 1")
+		#expect(error.typeName == "X::ControlFlow::Return", "\(error)")
+		#expect(error.message == "Attempt to return outside of any Routine", "\(error.message)")
+		#expect(error.line == 3, "\(error)")
+	}
+
+	@Test("a return outside of any routine runs what came before it")
+	func returnOutsideRoutineAfterOutput() throws {
+		let host = try CollectedInterpreter()
+		_ = try raisedError(host.interpreter, "say 'before'; return 1; say 'after'")
+		#expect(host.output.text == "before\n")
+	}
 
 	@Test("a multi without a name is an error of the declaration")
 	func multiWithoutName() throws {
@@ -205,11 +222,11 @@ struct SubroutineErrorTests {
 	}
 }
 
-// What the compiler does not check yet: literal arguments that cannot fit a
-// signature are an error of the compilation, and the type of a parameter of
-// a single routine is checked when the call binds it. Kept in a suite of
-// their own so that the missing checks fail here and nowhere else.
-@Suite("Procedures: checks of a call that are not made yet", .disabled("The compiler does not check the arguments of a call against the signature, nor the type of a parameter of a single routine"))
+// Literal arguments that cannot fit a signature are an error of the
+// compilation, and the type of a parameter of a single routine is checked
+// when the call binds it. Kept in a suite of their own so that a missing
+// check fails here and nowhere else.
+@Suite("Procedures: checks of a call against the signature")
 struct SubroutineDeferredChecksTests {
 	static let compileErrors: [SyntaxErrorCase] = [
 		SyntaxErrorCase("1;\n2;\nsub f($x) { $x }; f(1, 2)", "X::TypeCheck::Argument", line: 3),

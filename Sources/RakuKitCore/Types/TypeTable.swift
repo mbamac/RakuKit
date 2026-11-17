@@ -99,6 +99,29 @@ struct TypeTableStorage {
 	// Bumped whenever a method is added; a cache from an older epoch is
 	// discarded on its next use.
 	var epoch: UInt64
+	// Where the fields that subtype tests and method lookups need lie in
+	// a record. Those paths read the fields at these places: reading them
+	// through the record as a value copies the whole record, strings and
+	// tables included. The numbers are kept here, as plain fields beside
+	// the pointer to the records, so that reading one is a load and not a
+	// lazily initialized global. They are computed once, when the table is
+	// created; a field whose place cannot be told stops the process there,
+	// because a read at a made-up place would return another field.
+	var mroOffset = TypeTableStorage.place(of: \TypeRecord.mro, "mro")
+	var mroCountOffset = TypeTableStorage.place(of: \TypeRecord.mroCount, "mroCount")
+	var typeObjectOffset = TypeTableStorage.place(of: \TypeRecord.typeObject, "typeObject")
+	var cacheOffset = TypeTableStorage.place(of: \TypeRecord.cache, "cache")
+	var cacheCapacityOffset = TypeTableStorage.place(of: \TypeRecord.cacheCapacity, "cacheCapacity")
+	var cacheEpochOffset = TypeTableStorage.place(of: \TypeRecord.cacheEpoch, "cacheEpoch")
+
+	// The place of a stored field in a type record, in bytes from its
+	// start.
+	static func place(of field: PartialKeyPath<TypeRecord>, _ name: String) -> Int {
+		guard let offset = MemoryLayout<TypeRecord>.offset(of: field) else {
+			fatalError("RakuKit: the field '\(name)' of a type record has no fixed place")
+		}
+		return offset
+	}
 }
 
 /// The internal types of one interpreter.
@@ -303,7 +326,31 @@ public struct TypeTable: ~Copyable {
 
 	/// The type object of a type: its undefined instance.
 	public func typeObject(of type: TypeID) -> ObjRef {
-		record(type).pointee.typeObject
+		// Read at its place, for the reason given in `isSubtype`.
+		UnsafeRawPointer(record(type)).load(fromByteOffset: storage.pointee.typeObjectOffset, as: ObjRef.self)
+	}
+
+	/// Tells whether the fields of a type's record that subtype tests and
+	/// method lookups read at their places in memory are the fields the
+	/// record has there: the linearization and its length, the type
+	/// object, and the method cache with its capacity and its epoch.
+	///
+	/// The answer is always true in a correct build; the function exists
+	/// so that a test can ask it for types in every state a record goes
+	/// through (just defined, with methods, with a filled cache, with a
+	/// cache from an older epoch).
+	///
+	/// - Parameter type: A defined type.
+	public func recordFieldsAreInPlace(_ type: TypeID) -> Bool {
+		let table = storage.pointee
+		let entry = table.records + Int(type.raw)
+		let raw = UnsafeRawPointer(entry)
+		return raw.load(fromByteOffset: table.mroOffset, as: UnsafeMutablePointer<TypeID>.self) == entry.pointee.mro
+			&& raw.load(fromByteOffset: table.mroCountOffset, as: Int.self) == entry.pointee.mroCount
+			&& raw.load(fromByteOffset: table.typeObjectOffset, as: ObjRef.self) == entry.pointee.typeObject
+			&& raw.load(fromByteOffset: table.cacheOffset, as: UnsafeMutablePointer<MethodCacheSlot>?.self) == entry.pointee.cache
+			&& raw.load(fromByteOffset: table.cacheCapacityOffset, as: Int.self) == entry.pointee.cacheCapacity
+			&& raw.load(fromByteOffset: table.cacheEpochOffset, as: UInt64.self) == entry.pointee.cacheEpoch
 	}
 
 	/// Tells whether `type` is `ancestor` or inherits from it.
@@ -311,9 +358,12 @@ public struct TypeTable: ~Copyable {
 		if type.raw == ancestor.raw {
 			return true
 		}
-		let entry = storage.pointee.records + Int(type.raw)
-		let mro = entry.pointee.mro
-		let count = entry.pointee.mroCount
+		// The two fields are read at their places in the record. Reading
+		// them through the record as a value makes a copy of the whole
+		// record, strings and tables included, for every test.
+		let entry = UnsafeRawPointer(storage.pointee.records + Int(type.raw))
+		let mro = entry.load(fromByteOffset: storage.pointee.mroOffset, as: UnsafeMutablePointer<TypeID>.self)
+		let count = entry.load(fromByteOffset: storage.pointee.mroCountOffset, as: Int.self)
 		var index = 1
 		while index < count {
 			if mro[index].raw == ancestor.raw {
@@ -387,9 +437,14 @@ public struct TypeTable: ~Copyable {
 	public func findMethod(_ name: Symbol, in type: TypeID) -> MethodEntry {
 		let table = storage.pointee
 		assert(type.raw != 0 && Int(type.raw) < table.count, "type identifier out of range")
-		let entry = table.records + Int(type.raw)
-		if entry.pointee.cacheEpoch == table.epoch, let cache = entry.pointee.cache {
-			let mask = entry.pointee.cacheCapacity - 1
+		// The three fields of the record the lookup needs are read at their
+		// places. Reading them through the record as a value copies the
+		// whole record for every method call.
+		let entry = UnsafeRawPointer(table.records + Int(type.raw))
+		if entry.load(fromByteOffset: table.cacheEpochOffset, as: UInt64.self) == table.epoch,
+			let cache = entry.load(fromByteOffset: table.cacheOffset, as: UnsafeMutablePointer<MethodCacheSlot>?.self)
+		{
+			let mask = entry.load(fromByteOffset: table.cacheCapacityOffset, as: Int.self) - 1
 			var slot = Int(name.id) & mask
 			while true {
 				let candidate = cache[slot]

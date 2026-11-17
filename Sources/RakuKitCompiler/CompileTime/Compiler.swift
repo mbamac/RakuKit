@@ -89,6 +89,11 @@ public enum Compiler {
 		// runtime in between: the caller has handed it over exclusively.
 		return try withUnsafeMutablePointer(to: &runtime) { (live: UnsafeMutablePointer<Runtime>) throws -> CompiledUnit in
 			let environment = CompilerEnvironment(source: source, liveRuntime: live, modules: modules)
+			if module == nil {
+				// A unit of a program sees the routines the units before
+				// it declared; a module starts from nothing.
+				environment.importSessionRoutines(from: Compiler.sessionModule)
+			}
 			var parser = Parser(source: source, environment: environment)
 			let program = try parser.parseProgram()
 			let worries = parser.worries + environment.worries
@@ -106,6 +111,11 @@ public enum Compiler {
 			}
 		}
 	}
+
+	// The name under which a runtime keeps the named routines of the
+	// program units compiled for it, so that a later unit can call what an
+	// earlier one declared. No module of a program can have this name.
+	static let sessionModule = "RakuKit session"
 
 	static func describe(_ error: CodeBuilderError) -> String {
 		switch error {

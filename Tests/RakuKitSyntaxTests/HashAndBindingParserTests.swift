@@ -169,16 +169,56 @@ struct PairParserTests {
 		#expect(pair.keyRange == SourceRange(0, 3))
 	}
 
-	@Test("a pair that is an argument by name is not handled yet", arguments: ["say a => 1", "f(a => 1)", "f 1, a => 2"])
-	func namedArguments(code: String) {
-		let rejected = failure(of: code)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	@Test("a pair that stands in an argument list is an argument by name", arguments: [
+		TreeCase("say a => 1", "(call say (named a (int 1)))"),
+		TreeCase("f(a => 1)", "(call f (named a (int 1)))"),
+		TreeCase("f 1, a => 2", "(call f (int 1) (named a (int 2)))"),
+		TreeCase("f(:y(1))", "(call f (named y (group (int 1))))"),
+		TreeCase("f(:y)", "(call f (named y (name True)))"),
+		TreeCase("f(:!y)", "(call f (named y (name False)))"),
+		TreeCase("f(:$x)", "(call f (named x (var $x)))"),
+		TreeCase("say :a", "(call say (named a (name True)))"),
+	])
+	func namedArguments(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
 	}
 
-	@Test("a pair written with a colon is not handled yet", arguments: [":a", ":a(1)", "say :a"])
-	func colonPairs(code: String) {
+	@Test("a pair in parentheses of its own is a positional argument", arguments: [
+		TreeCase("f((:y(1)))", "(call f (group (pair y (group (int 1)))))"),
+		TreeCase("f('y' => 1)", #"(call f (infix => (str "y") (int 1)))"#),
+	])
+	func positionalPairs(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a pair written with a colon is a pair, whatever follows the name", arguments: [
+		TreeCase(":a", "(pair a (name True))"),
+		TreeCase(":!a", "(pair a (name False))"),
+		TreeCase(":a(1)", "(pair a (group (int 1)))"),
+		TreeCase(":a<x>", #"(pair a (words "x"))"#),
+		TreeCase(":a[1]", "(pair a (array (int 1)))"),
+		TreeCase(":$x", "(pair x (var $x))"),
+	])
+	func colonPairs(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a pair written with a colon and a bang takes no argument", arguments: ["say :!a(1)", ":!a(1)"])
+	func negatedPairWithArgument(code: String) {
 		let rejected = failure(of: code)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+		#expect(rejected?.typeName == "X::Syntax::NegatedPair", "parsing \(code)")
+		#expect(rejected?.primary.message == "Argument not allowed on negated pair with key 'a'", "parsing \(code)")
+	}
+
+	@Test("an argument that is flattened is marked in the argument list", arguments: [
+		TreeCase("f(|@a)", "(call f (flat (var @a)))"),
+		TreeCase("f(|%h)", "(call f (flat (var %h)))"),
+		TreeCase("f(|$x)", "(call f (flat (var $x)))"),
+		TreeCase("f(|(1, 2))", "(call f (flat (group (list , (int 1) (int 2)))))"),
+		TreeCase("f(:y(1), |@a)", "(call f (named y (group (int 1))) (flat (var @a)))"),
+	])
+	func flattenedArguments(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
 	}
 }
 

@@ -99,7 +99,7 @@ extension Heap {
 	///   - type: The payload type; checked against the registered kind in
 	///     debug builds only.
 	/// - Returns: A pointer that stays valid as long as the object is alive.
-	@inlinable
+	@inlinable @inline(__always)
 	public func payload<T>(of ref: ObjRef, as type: T.Type) -> UnsafeMutablePointer<T> {
 		#if DEBUG
 		checkPayload(ref, stride: MemoryLayout<T>.stride)

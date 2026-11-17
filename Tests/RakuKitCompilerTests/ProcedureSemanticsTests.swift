@@ -228,14 +228,15 @@ struct ProcedureErrorTests {
 	}
 
 	static let notImplemented: [String] = [
-		"return 1",
-		"sub f { my $g = { return 1 }; $g() }",
-		"sub f($x?) { 1 }",
-		"sub f(:$x) { 1 }",
-		"sub f(*@x) { 1 }",
-		"sub f($x = 1) { 1 }",
 		"END say 1",
-		"our @a",
+		"sub f(**@x) { 1 }",
+		"sub f(+@x) { 1 }",
+		"say(a => 1)",
+		"say(|(1, 2))",
+		"my %h; %h<a>:delete",
+		"my %h; for %h { .key }",
+		"my $x = &say",
+		"my Int @a",
 	]
 
 	@Test("what the compiler does not do yet is an X::NYI error with the line of the construct", arguments: ProcedureErrorTests.notImplemented)
@@ -255,6 +256,9 @@ struct ProcedureErrorTests {
 		RuntimeErrorCase("sub g($a) { $a = 1 }; g([1,2])", "X::AdHoc", "Cannot assign to a readonly variable or a value"),
 		RuntimeErrorCase("sub f($x) { $x }; f(1)(2)","X::Method::NotFound", "No such method 'CALL-ME' for invocant of type 'Int'"),
 		RuntimeErrorCase("my $c = { 42 }; my $v = 1; $c($v, $v)", "X::AdHoc", "Too many positionals passed; expected 0 or 1 arguments but got 2"),
+		RuntimeErrorCase("return 1", "X::ControlFlow::Return", "Attempt to return outside of any Routine"),
+		RuntimeErrorCase("my $c = { return 5 }; $c()", "X::ControlFlow::Return", "Attempt to return outside of any Routine"),
+		RuntimeErrorCase("my $c = -> $x { return $x }; $c(1)", "X::ControlFlow::Return", "Attempt to return outside of any Routine"),
 	]
 
 	@Test("a call whose arguments are not literals fails while running, with the class and message of the language", arguments: HeapMode.allCases, ProcedureErrorTests.runtimeErrors)
@@ -288,9 +292,10 @@ struct ProcedureErrorTests {
 	}
 }
 
-// What the compiler does not check yet. Kept in a suite of its own so that
-// the missing checks fail here and nowhere else.
-@Suite("Compiled programs: checks of a call that are not made yet", .disabled("The compiler does not check the arguments of a call against the signature, nor the type of a parameter of a single routine"))
+// Checks of a call against a signature: a call whose literal arguments can
+// never work is an error found when compiling. Kept in a suite of its own so
+// that a missing check fails here and nowhere else.
+@Suite("Compiled programs: checks of a call against the signature")
 struct DeferredCallCheckTests {
 	static let compileErrors: [CompileErrorCase] = [
 		CompileErrorCase("1;\n2;\nsub f($x) { $x }; f(1, 2)", "X::TypeCheck::Argument", line: 3),

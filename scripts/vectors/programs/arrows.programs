@@ -1,0 +1,95 @@
+# Blocks with a signature and loops over several values at a time, and `return`
+# from a block nested in a routine. Each line is a program; see
+# scripts/vectors/program-vectors.pl.
+
+# A loop that takes several values at a time
+for 1, 2, 3, 4 -> $x, $y { say "$x $y" }
+for 1, 2, 3 -> $x, $y { say "$x $y" }
+for 1, 2, 3, 4, 5, 6 -> $a, $b, $c { say "$a$b$c" }
+for 1, 2, 3 -> $x, $y? { say $y.defined ?? "$x $y" !! "$x -" }
+for 1, 2, 3 -> $x, $y = 5 { say "$x $y" }
+my @a = 1, 2, 3, 4; for @a -> $x, $y { say "$x-$y" }
+my @a = 1, 2, 3, 4, 5; for @a -> $x, $y { say "$x-$y" }
+my @a = 1, 2; for @a -> { say 'x' }
+for () -> { say 'x' }; say 'done'
+for 1, 2 -> { say 'x' }
+for (1, 2), (3, 4) -> $x { say $x.elems }
+for 1, 'a' -> Int $x { say $x }
+for 1, 2, 3 -> Int $x { say $x }
+for 1, 2, 3, 4 -> $x, $y { say $x + $y }
+my %h = a => 1; for %h.kv -> $k, $v { say "$k=$v" }
+my @a = 1, 2, 3; for @a -> $x { $x = 0 }
+my @a = 1, 2, 3; for @a { $_ = 0 }; say @a
+for 1, 2 -> $x { say $x }; say 'after'
+my $x = 5; for 1, 2 -> $x { say $x }; say $x
+for 1, 2, 3, 4 -> $x, $y, $z { say 'one' }
+for 1, 2, 3 -> $a, $b?, $c? { say $c.defined ?? 'c' !! 'no c' }
+
+# A block with a signature used as a value
+my $b = -> $x, $y { $x + $y }; say $b(1, 2)
+my $b = -> $x, $y { $x + $y }; $b(1)
+my $b = -> $x, $y { $x + $y }; $b(1, 2, 3)
+my $b = -> { 1 }; $b(1)
+my $b = -> { 1 }; say $b()
+my $b = { $_ }; $b(1, 2)
+my $b = -> $x? { $x.WHAT }; say $b()
+my $b = -> Int $x? { $x.WHAT }; say $b()
+my $b = -> $x, $y = 5 { $x + $y }; say $b(1); say $b(1, 2)
+my $b = -> $x { $x = 5 }; $b(1)
+my $b = -> $x { $x * 2 }; say $b(4); say $b(5)
+my $x = 1; my $b = -> $x { $x + 1 }; say $b(10); say $x
+my $b = -> $x, :$n { $x + $n }; say $b(1, :n(2))
+my $b = -> *@a { @a.elems }; say $b(); say $b(1, 2)
+my $b = -> Int $x { $x }; my $s = 'a'; $b($s)
+my $b = -> Int $x { $x }; say $b(3)
+sub run($b) { $b(1, 2) }; say run(-> $x, $y { $x - $y })
+sub twice($b) { $b(); $b() }; my $n = 0; twice({ $n++ }); say $n
+my @b; for 1, 2, 3 -> $i { @b.push(-> { $i * 10 }) }; say @b[0](); say @b[2]()
+my @b; for 1, 2 -> $i, $j { @b.push(-> { $i + $j }) }; say @b[0]()
+
+# Closures are separate for every call and every pass of a loop
+sub mk($n) { -> $x { $x + $n } }; my $a = mk(1); my $b = mk(10); say $a(1); say $b(1)
+sub mk { my $i = 0; -> { $i++ } }; my $a = mk(); my $b = mk(); $a(); $a(); say $a() + $b()
+my @f; for 1, 2, 3 { my $v = $_; @f.push({ $v }) }; say @f[0](); say @f[1](); say @f[2]()
+sub counter { my $c = 0; return { $c++ } }; my $x = counter(); $x(); $x(); say $x()
+
+# `return` from a block nested in a routine
+sub f { if 1 { return 'a' }; 'b' }; say f()
+sub f { for 1, 2, 3 { return $_ if $_ == 2 }; 'none' }; say f()
+sub f { my $i = 0; while True { $i++; return $i if $i > 3 } }; say f()
+sub f { my $b = { return 'from block' }; $b(); 'after' }; say f()
+sub f { my $b = -> $x { return $x * 2 }; $b(4); 'after' }; say f()
+sub f { { return 'inner' }; 'after' }; say f()
+sub g($b) { $b(); 'g after' }; sub f { g({ return 'from-f' }); 'f after' }; say f()
+sub f { try { return 'try' }; 'after' }; say f()
+sub outer { sub inner { return 'inner' }; inner(); 'outer' }; say outer()
+sub f { my $b = { return 'x' }; for 1, 2 { $b() }; 'after' }; say f()
+sub f { my $n = 0; my $b = { $n++; return $n }; $b(); $b(); 'end' }; say f()
+sub f($n) { my $c = { return $n }; if $n > 0 { $c() }; 'end' }; say f(0); say f(5)
+sub rec($n) { my $c = { return "from $n" }; if $n < 2 { rec($n + 1); return "outer $n" }; $c(); "not reached" }; say rec(0)
+sub fact($n) { return 1 if $n <= 1; return $n * fact($n - 1) }; say fact(10)
+sub f { my @r; for 1, 2, 3 { @r.push($_); return @r if $_ == 2 }; 'none' }; say f()
+sub f { my $b = { return 1 }; $b() + 100 }; say f()
+
+# `return` that finds no routine
+sub mk { return { return 1 } }; my $c = mk(); $c()
+return 1
+say 'a'; return 1; say 'b'
+my $c = { return 5 }; $c()
+my $c = -> $x { return $x }; $c(1)
+my $c = -> $x { return $x * 2 }; sub f($c) { $c(2) }; f($c)
+sub mk { my $c = { return 'x' }; $c }; my $b = mk(); say 'before'; $b()
+
+# What `return` gives back
+sub f { return }; say f().WHAT
+sub f { return Nil }; say f()
+sub f { return 1, 2 }; say f()
+sub f { return (1, 2) }; say f()
+sub f { return 1, a => 2 }; say f()
+sub f { return a => 1 }; say f()
+my @a = 1, 2; sub f { return @a }; say f()
+sub f { (return 1) + 2 }; say f()
+sub f { my $x = return 4; 5 }; say f()
+sub f { for 1, 2 { 1 } }; say f()
+sub f { 1, 2 }; say f()
+sub f { return; 5 }; say f()

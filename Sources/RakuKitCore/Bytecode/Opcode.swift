@@ -46,6 +46,62 @@ public enum OperandShape: Sendable, Equatable {
 	/// A regex instruction: which one is told by bits 8 ... 15 of the word,
 	/// and how it uses `a`, `b` and `c` by ``RegexOpcode/shape``.
 	case regex
+	/// A control instruction: which one is told by bits 8 ... 15 of the
+	/// word, and how it uses `a`, `b` and `c` by ``ControlOpcode/shape``.
+	case control
+}
+
+/// How a control instruction uses its operands.
+public enum ControlOperandShape: Sendable, Equatable {
+	/// A register and a constant index: `a`, `bc`.
+	case registerConstant
+	/// Two registers: `a`, `b`.
+	case registerPair
+	/// A register and a signed 32-bit jump offset: `a`, `bc`.
+	case registerJump
+}
+
+/// The instructions that share the opcode ``Opcode/control``: everything a
+/// call or a return does beyond the short way, which is never where a
+/// program spends its time.
+///
+/// The raw value is what bits 8 ... 15 of the instruction word hold.
+public enum ControlOpcode: UInt8, CaseIterable, Sendable {
+	/// calls `r[a]` with the arguments in the registers right after it, as
+	/// the call site `constant[bc]` describes them: which are positional,
+	/// which are passed by name and under which names, which are to be
+	/// flattened; `r[a] =` the result. Registers above the arguments do not
+	/// survive.
+	case callWith
+	/// returns `r[a]` from the routine whose activation token is `r[b]`:
+	/// every frame above the frame of that routine is given up, and the
+	/// caller of the routine goes on. Fails when no frame alive holds the
+	/// token.
+	case returnFrom
+	/// `{*}`: calls the candidate the dispatcher of the running `proto`
+	/// chooses for the arguments the `proto` was called with, recorded in
+	/// `r[b]`; `r[a] =` the result. Registers above `a` do not survive.
+	case dispatch
+	/// jumps by `bc` when `r[a]` holds a value: when the argument of a
+	/// parameter was passed
+	case jumpIfPresent
+
+	/// How the instruction uses its operands.
+	public var shape: ControlOperandShape {
+		switch self {
+		case .callWith:
+			return .registerConstant
+		case .returnFrom, .dispatch:
+			return .registerPair
+		case .jumpIfPresent:
+			return .registerJump
+		}
+	}
+
+	/// The name of the instruction in disassembled code.
+	public var mnemonic: String {
+		String(describing: self)
+	}
 }
 
 /// How a regex instruction uses its operands. A regex instruction names no
@@ -252,6 +308,20 @@ public enum Opcode: UInt8, CaseIterable, Sendable {
 	/// `r[b]` held it in a container already (a routine gives back an item
 	/// as an item).
 	case item
+
+	// MARK: Calls and returns beyond the short way
+
+	/// a control instruction. All of them share this one opcode; bits
+	/// 8 ... 15 of the word say which (``ControlOpcode``). They are the
+	/// steps of a call or a return that are more than "a frame for exactly
+	/// these positional arguments": arguments passed by name or flattened,
+	/// a return from a block nested in its routine, the dispatch of a
+	/// `proto`. One function that is not inlined carries all of them out
+	/// and gives back where the loop goes on, in whatever frame is then the
+	/// topmost.
+	///
+	/// One opcode for the whole set, for the reason given at ``regex``.
+	case control
 }
 
 extension Opcode {
@@ -286,6 +356,8 @@ extension Opcode {
 			return .methodCall
 		case .regex:
 			return .regex
+		case .control:
+			return .control
 		}
 	}
 
@@ -350,6 +422,25 @@ enum Instruction {
 	@inline(__always)
 	static func encodeRegex(_ sub: UInt8, a: UInt16, wide: Int32) -> UInt64 {
 		UInt64(Opcode.regex.rawValue) | (UInt64(sub) << 8) | (UInt64(a) << 16) | (UInt64(UInt32(bitPattern: wide)) << 32)
+	}
+
+	// A control instruction with two register operands.
+	@inline(__always)
+	static func encodeControl(_ sub: UInt8, a: UInt16, b: UInt16) -> UInt64 {
+		UInt64(Opcode.control.rawValue) | (UInt64(sub) << 8) | (UInt64(a) << 16) | (UInt64(b) << 32)
+	}
+
+	// A control instruction with one 16-bit and one 32-bit operand.
+	@inline(__always)
+	static func encodeControl(_ sub: UInt8, a: UInt16, wide: Int32) -> UInt64 {
+		UInt64(Opcode.control.rawValue) | (UInt64(sub) << 8) | (UInt64(a) << 16) | (UInt64(UInt32(bitPattern: wide)) << 32)
+	}
+
+	// Bits 8 ... 15: which control instruction a word with the opcode
+	// `control` is. The raw value of a `ControlOpcode`.
+	@inline(__always)
+	static func controlOpcode(_ word: UInt64) -> UInt8 {
+		UInt8(truncatingIfNeeded: word &>> 8)
 	}
 
 	// Tells whether a word is a regex instruction.

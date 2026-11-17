@@ -78,9 +78,13 @@ let coreExceptionClassCases: [ExceptionClassCase] = [
 	ExceptionClassCase(name: "X::Hash::Store::OddNumber", parent: "Exception"),
 ]
 
-/// The number of types a new runtime starts with: the fixed ones and the
-/// exception classes the core defines after them.
-let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count
+/// The names that stand for roles until roles exist: types of their own,
+/// directly under `Any`, defined after the exception classes in this order.
+let coreRoleNames: [String] = ["Numeric", "Real", "Stringy", "Positional", "Associative", "Callable"]
+
+/// The number of types a new runtime starts with: the fixed ones, the
+/// exception classes the core defines after them and the names of roles.
+let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count
 
 struct SubtypeCase: Sendable {
 	let type: TypeID
@@ -107,6 +111,13 @@ private func makeRootedScalar(_ runtime: inout Runtime, descriptor: ObjRef) -> V
 	return scalar
 }
 
+/// Whether the fields of the record of a type read at their offsets agree
+/// with the record; a local, because the table of types cannot be copied
+/// into an expectation.
+private func recordInPlace(_ runtime: borrowing Runtime, _ type: TypeID) -> Bool {
+	runtime.types.recordFieldsAreInPlace(type)
+}
+
 @Suite("Core types")
 struct CoreTypesTests {
 	// MARK: Definition
@@ -122,6 +133,22 @@ struct CoreTypesTests {
 			#expect(testCase.id.raw == testCase.raw, "\(testCase.name)")
 			#expect(name == testCase.name)
 			#expect(valid, "\(testCase.name)")
+		}
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func roleNamesAreTypesUnderAnyWithFixedNumbers(mode: HeapMode) throws {
+		let runtime = try makeRuntime(mode)
+		let first = coreTypeCases.count + coreExceptionClassCases.count + 1
+		for (index, name) in coreRoleNames.enumerated() {
+			let found = runtime.findType(named: name)
+			let id = try #require(found, "\(name)")
+			let parents = runtime.types.parents(of: id)
+			let mro = runtime.types.mro(of: id)
+			#expect(id.raw == UInt32(first + index), "\(name)")
+			#expect(runtime.types.name(of: id) == name)
+			#expect(parents == [.any], "\(name)")
+			#expect(mro == [id, .any, .mu], "\(name)")
 		}
 	}
 
@@ -316,6 +343,83 @@ struct CoreTypesTests {
 	}
 
 	// MARK: Methods
+
+	@Test("the fields of a type record read at their offsets agree with the record, through every change of the type", arguments: HeapMode.allCases)
+	func recordFieldsStayInPlace(mode: HeapMode) throws {
+		var runtime = try makeRuntime(mode)
+		let user = try runtime.defineType(name: "Placed", parents: [.cool])
+		let types: [TypeID] = [.mu, .int, .str, .list, .hash, user]
+		for type in types {
+			let inPlace = recordInPlace(runtime, type)
+			#expect(inPlace, "after the definition of \(type.raw)")
+		}
+		_ = runtime.addMethod("placedFirst", to: user) { _, _ in Value.int(1) }
+		_ = runtime.addMethod("placedInt", to: .int) { _, _ in Value.int(2) }
+		for type in types {
+			let inPlace = recordInPlace(runtime, type)
+			#expect(inPlace, "after a method was added to \(type.raw)")
+		}
+		// Calling a method fills the cache of the type it is looked up on.
+		let first = runtime.symbols.intern("placedFirst")
+		let onInt = runtime.symbols.intern("placedInt")
+		let object = Value.object(runtime.types.typeObject(of: user))
+		_ = runtime.findMethod(first, on: object)
+		_ = runtime.findMethod(onInt, on: .int(1))
+		let nothing = runtime.symbols.intern("noSuchPlaced")
+		_ = runtime.findMethod(nothing, on: .int(1))
+		for type in types {
+			let inPlace = recordInPlace(runtime, type)
+			#expect(inPlace, "after a lookup on \(type.raw)")
+		}
+		// A method added now makes the cache of the old epoch stale.
+		_ = runtime.addMethod("placedSecond", to: user) { _, _ in Value.int(3) }
+		_ = runtime.addMethod("placedMore", to: .mu) { _, _ in Value.int(4) }
+		for type in types {
+			let inPlace = recordInPlace(runtime, type)
+			#expect(inPlace, "after a second method was added to \(type.raw)")
+		}
+		let second = runtime.symbols.intern("placedSecond")
+		let found = runtime.findMethod(second, on: object)
+		#expect(found.isPresent)
+		for type in types {
+			let inPlace = recordInPlace(runtime, type)
+			#expect(inPlace, "after the cache was filled again for \(type.raw)")
+		}
+	}
+
+	@Test("a type with many methods finds every one of them, and still misses the names it does not have", arguments: HeapMode.allCases)
+	func cacheGrowsWithManyMethods(mode: HeapMode) throws {
+		var runtime = try makeRuntime(mode)
+		let count = 300
+		var index = 0
+		while index < count {
+			let value = Int64(index)
+			_ = runtime.addMethod("grown\(index)", to: .int) { _, _ in Value.int(value) }
+			index += 1
+		}
+		// Look up every name twice, the second time from the cache, and a
+		// name that is not there each time round.
+		for round in 0..<2 {
+			index = 0
+			while index < count {
+				let symbol = runtime.symbols.intern("grown\(index)")
+				let found = runtime.findMethod(symbol, on: .int(1))
+				#expect(found.isPresent, "round \(round): grown\(index)")
+				let missing = runtime.symbols.intern("absent\(index)")
+				let notFound = runtime.findMethod(missing, on: .int(1))
+				#expect(!notFound.isPresent, "round \(round): absent\(index)")
+				index += 1
+			}
+		}
+		let intInPlace = recordInPlace(runtime, .int)
+		#expect(intInPlace)
+		// The methods give their own values back when called.
+		for probe in [0, 1, 149, 299] {
+			let symbol = runtime.symbols.intern("grown\(probe)")
+			let result = try? runtime.callMethod(symbol, on: .int(1))
+			#expect(result == .int(Int64(probe)), "grown\(probe)")
+		}
+	}
 
 	@Test func builtInMethodsAreFoundThroughTheOrder() throws {
 		var runtime = try makeRuntime(.plain)

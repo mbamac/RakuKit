@@ -24,3 +24,17 @@ say defined 1, 2
 # The type of a parameter of a single routine
 sub foo(Int $x) { $x }; my $v = 'a'; try foo($v); say $!.WHAT; say $!.message
 sub foo(Int $x) { $x }; my $v = 'a'; say 'reached'; foo($v)
+
+# Named parameters and parameters that collect the rest
+sub foo(:$y!) { $y }; say foo()
+sub foo($x, :$y!) { $x }; say foo(1)
+sub foo(:$y!) { $y }; say foo(:z(1))
+sub foo(:$y) { $y }; say foo(:y(1), :z(2))
+sub foo(:$y) { $y }; say foo(:z(1), :w(2))
+sub foo() { 1 }; say foo(:a(1))
+sub foo(*@a) { @a.elems }; say foo(a => 1)
+sub foo($x, *@a) { $x }; say foo()
+sub foo($a, $b, *@r) { 1 }; my $v = 1; say foo($v)
+sub foo(:$y!) { $y }; my $v = 1; say foo($v)
+sub foo($x, $y = 5) { $x }; say foo(1, 2, 3)
+sub foo($x, $y?) { $x }; say foo(1, 2, 3)

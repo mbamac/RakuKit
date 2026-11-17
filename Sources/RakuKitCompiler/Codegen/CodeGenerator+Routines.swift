@@ -40,24 +40,60 @@ extension CodeGenerator {
 		}
 	}
 
+	/// What a routine is to the set of routines that share its name.
+	enum RoutineRole {
+		/// A routine alone under its name, or without a name.
+		case single
+		/// A `multi` candidate: entered only through its dispatcher, which
+		/// has checked the types of the arguments.
+		case candidate
+		/// A `proto`.
+		case proto
+	}
+
+	// Tells whether the body of a `proto` is `{*}` and nothing else: such
+	// a `proto` is never run, its dispatcher goes on to the candidates by
+	// itself.
+	func isOnlyStar(_ body: Block) -> Bool {
+		guard body.statements.count == 1, case .expression(let expression) = body.statements[0].kind else {
+			return false
+		}
+		if case .protoDispatch = expression.kind {
+			return true
+		}
+		return false
+	}
+
 	// Generates a nested function to its end and takes the function around
 	// it up again.
+	//
+	// A routine takes what its signature says, and so does a block written
+	// with an arrow, which is a block with a signature. A block without
+	// one takes its topic, and may be called without it.
 	mutating func compileFunction(
 		kind: FunctionKind,
 		name: String,
 		body: Block,
 		signature: Signature?,
 		closureType: TypeID,
+		role: RoutineRole = .single,
 		_ runtime: inout Runtime
 	) throws -> CompiledFunction {
 		let position = body.range.lowerBound
-		// A block takes its topic, and may be called without one. Other
-		// functions take what their signature says.
+		let takesTopic = kind == .block && signature == nil
+		let onlyStar = role == .proto && isOnlyStar(body)
+		// The body of a `proto` reaches the candidates through a record of
+		// the arguments, kept in a parameter of its own after the written
+		// ones.
+		let recordsArguments = role == .proto && !onlyStar
 		var parameterCount = 0
-		if kind == .block {
+		if takesTopic {
 			parameterCount = 1
-		} else if kind == .routine, let signature {
+		} else if kind == .routine || kind == .block, let signature {
 			parameterCount = signature.parameters.count
+		}
+		if recordsArguments {
+			parameterCount += 1
 		}
 
 		enclosing.append(FunctionState(
@@ -68,7 +104,9 @@ extension CodeGenerator {
 			kind: functionKind,
 			captureIndices: captureIndices,
 			captureNames: captureNames,
-			hiddenError: hiddenError
+			hiddenError: hiddenError,
+			argumentsRegister: argumentsRegister,
+			functionName: functionName
 		))
 		builder = CodeBuilder(name: name, parameterCount: parameterCount)
 		builder.closureType = closureType
@@ -81,6 +119,8 @@ extension CodeGenerator {
 		captureIndices = [:]
 		captureNames = []
 		hiddenError = nil
+		argumentsRegister = nil
+		functionName = name
 		defer {
 			if let outer = enclosing.popLast() {
 				builder = outer.builder
@@ -91,42 +131,14 @@ extension CodeGenerator {
 				captureIndices = outer.captureIndices
 				captureNames = outer.captureNames
 				hiddenError = outer.hiddenError
+				argumentsRegister = outer.argumentsRegister
+				functionName = outer.functionName
 			}
 		}
 
 		// Names the scope of the function starts out with.
-		var placed: [String: Register] = [:]
-		if kind == .routine, let signature {
-			for (index, parameter) in signature.parameters.enumerated() {
-				guard parameter.kind == .positional, !parameter.isOptional, parameter.defaultValue == nil, parameter.traits.isEmpty else {
-					throw notYetImplemented("Parameters other than required positional ones", at: parameter.range.lowerBound)
-				}
-				var type = TypeID.any
-				if let constraint = parameter.type {
-					guard let found = typeID(named: constraint.name.text, runtime) else {
-						throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
-					}
-					type = found
-				}
-				builder.declareParameter(index, name: parameter.variable?.text ?? "", type: type)
-				// A parameter is the value that was passed, not the
-				// caller's variable: the register holds the content, which
-				// cannot be assigned to. An array parameter is the array
-				// itself. A scalar parameter takes its argument as one
-				// item: a list passed to it stays one thing where a list
-				// would otherwise give its elements.
-				let register = Register(index)
-				if parameter.variable?.sigil == .array {
-					builder.emit(.decont, register, register)
-				} else {
-					builder.emit(.item, register, register, immediate: 0)
-				}
-				if let variable = parameter.variable {
-					placed[variable.text] = register
-				}
-			}
-		}
-		if kind == .block {
+		if takesTopic {
+			var placed: [String: Register] = [:]
 			builder.optionalParameterCount = 1
 			builder.declareParameter(0, name: "$_")
 			if environment.usesOuter("$_", in: body.scope), let outerTopic = locateRoutineVariable("$_") {
@@ -140,10 +152,42 @@ extension CodeGenerator {
 				release(to: Int(window.index) + 1)
 				placed["$_"] = window
 			}
+			variableRegisters[body.scope] = placed
+		} else if kind == .routine || kind == .block {
+			// A routine declared without a signature takes nothing.
+			let written = signature ?? Signature(parameters: [], range: body.range)
+			try emitSignature(
+				written,
+				scope: body.scope,
+				ofBlock: kind == .block,
+				isCandidate: role == .candidate,
+				recordsArguments: recordsArguments,
+				&runtime
+			)
 		}
-		variableRegisters[body.scope] = placed
 
 		let result = try allocate(at: position)
+		if onlyStar {
+			// Never run: the dispatcher uses the signature and nothing else.
+			builder.isOnlyStar = true
+			builder.emit(.loadNil, result)
+			builder.emit(.ret, result)
+			let code = try builder.finish(&runtime)
+			runtime.heap.protect(.object(code))
+			return CompiledFunction(code: code, captureNames: captureNames)
+		}
+		if kind == .routine && TreeSurvey.returnsFromNestedBlock(body.statements) {
+			// A `return` in a block nested in this routine has to end this
+			// very call of it, however many calls of the routine are
+			// running. Every call makes a token, a container nothing else
+			// holds; the nested blocks capture it like a variable, and the
+			// frame that holds it is the one to end.
+			let token = try allocate(at: position)
+			let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: "")
+			builder.emit(.newScalar, token, descriptor)
+			builder.returnRegister = token
+			variableRegisters[body.scope, default: [:]][CodeGenerator.returnTokenName] = token
+		}
 		try emitFunctionEntry(body.statements, scope: body.scope, at: position, &runtime)
 		builder.emit(.loadNil, result)
 		try emitStatements(body.statements, into: result, &runtime)
@@ -215,6 +259,9 @@ extension CodeGenerator {
 			return
 		}
 		var homes: [String: Register] = [:]
+		// Known before any body is compiled: a call in one routine of the
+		// scope is checked against the signature of another.
+		var byName: [String: [RoutineDeclaration]] = [:]
 		for declaration in declarations {
 			guard let name = declaration.name?.text else {
 				continue
@@ -223,10 +270,13 @@ extension CodeGenerator {
 				throw internalError("Routine '\(name)' has no storage", at: declaration.body.range.lowerBound)
 			}
 			homes[name] = home
+			byName[name, default: []].append(declaration)
 		}
+		routineDeclarations[scope] = byName
 
+		// A `proto` and its candidates share one dispatcher.
 		var dispatchers: Set<String> = []
-		for declaration in declarations where declaration.multiplicity == .multi {
+		for declaration in declarations where declaration.multiplicity != .single {
 			guard let name = declaration.name?.text, let home = homes[name], !dispatchers.contains(name) else {
 				continue
 			}
@@ -276,7 +326,9 @@ extension CodeGenerator {
 			}
 		}
 
-		for declaration in declarations where declaration.multiplicity == .multi {
+		// The `proto` of a name goes to the dispatcher, and so do the
+		// candidates.
+		for declaration in declarations where declaration.multiplicity != .single {
 			guard let name = declaration.name?.text, let home = homes[name] else {
 				continue
 			}
@@ -285,18 +337,29 @@ extension CodeGenerator {
 			let window = try allocate(2, at: position)
 			builder.emit(.move, window, home)
 			emitClosure(function, into: window.advanced(by: 1))
-			builder.emitCallNative(runtime.intrinsics.addCandidate, window, argumentCount: 2)
+			let native = declaration.multiplicity == .proto ? runtime.intrinsics.setProto : runtime.intrinsics.addCandidate
+			builder.emitCallNative(native, window, argumentCount: 2)
 			release(to: mark)
 		}
 	}
 
 	mutating func compileRoutine(_ declaration: RoutineDeclaration, _ runtime: inout Runtime) throws -> CompiledFunction {
-		try compileFunction(
+		let role: RoutineRole
+		switch declaration.multiplicity {
+		case .single:
+			role = .single
+		case .multi:
+			role = .candidate
+		case .proto:
+			role = .proto
+		}
+		return try compileFunction(
 			kind: .routine,
 			name: declaration.name?.text ?? "",
 			body: declaration.body,
 			signature: declaration.signature,
 			closureType: .sub,
+			role: role,
 			&runtime
 		)
 	}
@@ -392,34 +455,97 @@ extension CodeGenerator {
 
 	// MARK: Calls
 
+	/// Where the callee of a call comes from.
+	enum Callee {
+		/// A variable or a routine found by name.
+		case located(Location)
+		/// The value of an expression.
+		case value(Expr)
+	}
+
 	// A call of a callable value: the callee and the arguments, as they
 	// are, in one window; the result comes back in its first register.
-	mutating func emitCall(of callee: Location, _ arguments: [Expr], at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+	//
+	// Positional arguments alone are the plain call instruction. With an
+	// argument passed by name or flattened, the call goes with a
+	// description of its arguments. Without flattening the window holds
+	// the positional arguments first and the named ones after them,
+	// whatever order they are written in; each is still computed where it
+	// is written, so the order of evaluation is the order of the source.
+	// With flattening the window keeps the written order, because where a
+	// flattened hash stands among named arguments decides which of two
+	// equal names is the last.
+	mutating func emitCall(_ callee: Callee, _ list: ArgumentList, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let arguments = list.arguments
 		let mark = nextRegister
 		let window = try allocate(arguments.count + 1, at: position)
-		emitLoad(callee, into: window)
-		for (index, argument) in arguments.enumerated() {
-			try emitExpression(argument, into: window.advanced(by: index + 1), &runtime)
+		switch callee {
+		case .located(let location):
+			emitLoad(location, into: window)
+		case .value(let expression):
+			try emitExpression(expression, into: window, &runtime)
 		}
+		var positionalCount = 0
+		var flattens = false
+		for argument in arguments {
+			switch argument {
+			case .positional:
+				positionalCount += 1
+			case .named:
+				break
+			case .flattened:
+				flattens = true
+			}
+		}
+		if positionalCount == arguments.count {
+			for (index, argument) in arguments.enumerated() {
+				if case .positional(let expression) = argument {
+					try emitExpression(expression, into: window.advanced(by: index + 1), &runtime)
+				}
+			}
+			setLine(position)
+			builder.emitCall(window, argumentCount: arguments.count)
+			builder.emit(.move, target, window)
+			release(to: mark)
+			return
+		}
+
+		var site: [CallSiteArgument] = []
+		var names: [CallSiteArgument] = []
+		var nextPositional = 0
+		var nextNamed = 0
+		for (index, argument) in arguments.enumerated() {
+			switch argument {
+			case .positional(let expression):
+				let place = flattens ? index : nextPositional
+				nextPositional += 1
+				try emitExpression(expression, into: window.advanced(by: place + 1), &runtime)
+				site.append(.positional)
+			case .named(let named):
+				let place = flattens ? index : positionalCount + nextNamed
+				nextNamed += 1
+				try emitExpression(named.value, into: window.advanced(by: place + 1), &runtime)
+				let name = CallSiteArgument.named(runtime.symbols.intern(named.name))
+				if flattens {
+					site.append(name)
+				} else {
+					names.append(name)
+				}
+			case .flattened(let expression):
+				try emitExpression(expression, into: window.advanced(by: index + 1), &runtime)
+				site.append(.flattened)
+			}
+		}
+		let described = builder.constant(callSite: site + names)
 		setLine(position)
-		builder.emitCall(window, argumentCount: arguments.count)
+		builder.emitCallWith(window, argumentCount: arguments.count, callSite: described)
 		builder.emit(.move, target, window)
 		release(to: mark)
 	}
 
 	// A call of the value of an expression.
 	mutating func emitInvocation(_ invocation: Invocation, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
-		let arguments = positionalArguments(invocation.arguments)
-		let mark = nextRegister
-		let window = try allocate(arguments.count + 1, at: position)
-		try emitExpression(invocation.callee, into: window, &runtime)
-		for (index, argument) in arguments.enumerated() {
-			try emitExpression(argument, into: window.advanced(by: index + 1), &runtime)
-		}
-		setLine(position)
-		builder.emitCall(window, argumentCount: arguments.count)
-		builder.emit(.move, target, window)
-		release(to: mark)
+		try emitCall(.value(invocation.callee), invocation.arguments, at: position, into: target, &runtime)
 	}
 
 	// A call of a routine by name. A routine of the program hides a
@@ -427,11 +553,14 @@ extension CodeGenerator {
 	// are not calls at all.
 	mutating func emitNamedCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		let name = call.name.text
-		let arguments = positionalArguments(call.arguments)
 		if let routine = locate("&" + name) {
-			try emitCall(of: routine, arguments, at: position, into: target, &runtime)
+			try checkCall(of: name, call.arguments, at: position, runtime)
+			try emitCall(.located(routine), call.arguments, at: position, into: target, &runtime)
 			return
 		}
+		// A built-in is a native function, which takes positional
+		// arguments only.
+		let arguments = try positionalArguments(call.arguments)
 		if name == "return" {
 			try emitReturn(arguments, at: position, into: target, &runtime)
 			return
@@ -443,21 +572,73 @@ extension CodeGenerator {
 		guard let native = runtime.findRoutine(name) else {
 			throw undeclaredName(name, hasArguments: !arguments.isEmpty, at: call.nameRange.lowerBound)
 		}
+		try checkBuiltinCall(of: name, native, arguments, at: position, runtime)
 		try emitRoutineCall(native, arguments, at: position, into: target, &runtime)
 	}
 
-	// `return` in the body of a routine: the frame of the routine is the
-	// frame that is running, so the instruction that ends it is all it
-	// takes, wherever in the body it stands.
-	mutating func emitReturn(_ arguments: [Expr], at position: Int, into target: Register, _ runtime: inout Runtime) throws {
-		switch functionKind {
-		case .routine:
-			break
-		case .unit:
-			throw notYetImplemented("return outside of a routine", at: position)
-		case .block, .phaser:
-			throw notYetImplemented("return from a block nested in a routine", at: position)
+	// Checks a call of a built-in routine that was registered with a
+	// description of its parameters. When every argument is one whose type
+	// is known while compiling, and their number is one the routine never
+	// takes, the program does not compile.
+	func checkBuiltinCall(of name: String, _ native: NativeID, _ arguments: [Expr], at position: Int, _ runtime: borrowing Runtime) throws {
+		guard let signature = runtime.signature(ofRoutine: native) else {
+			return
 		}
+		var shown: [String] = []
+		for argument in arguments {
+			guard let known = knownArgument(argument, runtime) else {
+				return
+			}
+			shown.append(known.shown)
+		}
+		var fits = arguments.count >= signature.required
+		if let most = signature.most, arguments.count > most {
+			fits = false
+		}
+		if !fits {
+			throw callNeverWorks(
+				name,
+				"Calling \(name)(\(shown.joined(separator: ", "))) will never work with signature of the proto \(signature.shown)",
+				at: position
+			)
+		}
+	}
+
+	// Tells whether the function being generated, a block, stands in a
+	// routine: whether a `return` in it has a routine to return from.
+	func isNestedInRoutine() -> Bool {
+		var level = enclosing.count - 1
+		while level >= 0 {
+			switch enclosing[level].kind {
+			case .routine:
+				return true
+			case .unit:
+				return false
+			case .block, .phaser:
+				level -= 1
+			}
+		}
+		return false
+	}
+
+	// `return` returns from the routine it is written in.
+	//
+	// In the body of the routine, the frame of the routine is the frame
+	// that is running, so the instruction that ends it is all it takes,
+	// wherever in the body it stands: blocks of conditionals and loops run
+	// in that frame too.
+	//
+	// In a block that is a value, another frame is running, possibly many
+	// calls away from the routine's. The block has captured the activation
+	// token of the routine it is written in; the machine finds the frame
+	// that holds the token, gives up every frame above it and lets the
+	// caller of the routine go on. That is the shape of a control
+	// exception: thrown here, taken by one frame further down, and what
+	// lies in between unwound through the one place where frames end
+	// without returning.
+	//
+	// Where no routine is around, the `return` fails when it is reached.
+	mutating func emitReturn(_ arguments: [Expr], at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		if arguments.isEmpty {
 			builder.emit(.loadNil, target)
 		} else if arguments.count == 1 {
@@ -469,9 +650,24 @@ extension CodeGenerator {
 			try emitRoutineCall(list, arguments, at: position, into: target, &runtime)
 		}
 		setLine(position)
-		// As at the end of the body: a value, and an item as an item.
+		if functionKind == .routine {
+			// As at the end of the body: a value, and an item as an item.
+			builder.emit(.item, target, target, immediate: 1)
+			builder.emit(.ret, target)
+			return
+		}
+		guard functionKind != .unit, isNestedInRoutine() else {
+			builder.emitCallNative(runtime.intrinsics.returnOutside, target, argumentCount: 0)
+			return
+		}
+		guard let token = locate(CodeGenerator.returnTokenName) else {
+			throw internalError("The routine around a return keeps no activation token", at: position)
+		}
 		builder.emit(.item, target, target, immediate: 1)
-		builder.emit(.ret, target)
+		let mark = nextRegister
+		let holder = try materialize(token, at: position)
+		builder.emitReturnFrom(target, token: holder)
+		release(to: mark)
 	}
 
 	// `die` without arguments: what `$!` holds is thrown again, and when

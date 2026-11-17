@@ -58,6 +58,10 @@ public struct Runtime: ~Copyable {
 	// The depth of the frame the pending failure was thrown in; -1 until
 	// the failure has reached an interpreter loop.
 	var pendingThrowDepth: Int
+	// Set when a `return` that travelled through native code has ended the
+	// frame an interpreter loop was entered for: the loop has nothing to
+	// go on with, and leaves as if that frame had returned by itself.
+	var returnEndedLoop: Bool
 	/// The native functions compiled code calls for steps that have no
 	/// instruction.
 	public internal(set) var intrinsics: CoreIntrinsics
@@ -101,6 +105,10 @@ public struct Runtime: ~Copyable {
 	public internal(set) var noZeroArgumentMeaning: NativeID
 	// The containers of package variables, each in a permanent root slot.
 	var globals: [Symbol: RootIndex]
+	// What the compiler is told about the parameters of built-in routines.
+	var routineSignatures: [NativeID: RoutineSignature]
+	// The types that stand for built-in roles, by type number.
+	var builtinRoles: [UInt32: BuiltinRole]
 	// Types by name, for code that names a type instead of holding it: the
 	// classes of exceptions, a type name given as a string.
 	var typeNames: [Symbol: TypeID]
@@ -179,6 +187,7 @@ public struct Runtime: ~Copyable {
 		core = CoreObjects()
 		pendingFault = nil
 		pendingThrowDepth = -1
+		returnEndedLoop = false
 		intrinsics = CoreIntrinsics()
 		typeNames = [:]
 		endPhasers = []
@@ -194,14 +203,18 @@ public struct Runtime: ~Copyable {
 		// Replaced by `installCoreOperators` below.
 		noZeroArgumentMeaning = NativeID(raw: 0)
 		globals = [:]
+		routineSignatures = [:]
+		builtinRoles = [:]
 		defineCoreTypes()
 		installCoreMethods()
 		installCoreOperators()
 		installCoreCallables()
+		installCoreControl()
 		installCoreLists()
 		installCoreExceptions()
 		installCoreHashes()
 		installCoreProgram()
+		installCoreVariables()
 		installCoreRegexes()
 	}
 
@@ -316,7 +329,16 @@ public struct Runtime: ~Copyable {
 		defer { heap.closeScope(scope) }
 		let descriptor = makeDescriptor(constraint: .mu, defaultValue: .object(core.anyObject), name: name)
 		heap.protect(.object(descriptor))
-		let container = makeScalar(descriptor: descriptor)
+		// The sigil decides what the variable is: an array, a hash, or a
+		// container for one value.
+		let container: Value
+		if name.hasPrefix("@") {
+			container = makeArray(descriptor: descriptor)
+		} else if name.hasPrefix("%") {
+			container = makeHash(descriptor: descriptor)
+		} else {
+			container = makeScalar(descriptor: descriptor)
+		}
 		globals[symbol] = heap.addPermanentRoot(container)
 		return container
 	}
@@ -645,6 +667,20 @@ public struct Runtime: ~Copyable {
 		let container = target.ref
 		var descriptor = heap.field(container, ScalarLayout.descriptor).ref
 		var flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
+		// The common stores into a natively typed variable, first: a small
+		// `Int` into an `int`, a `Num` into a `num`. The inline path of the
+		// instruction passes such a variable by, so this is its short way.
+		if flags.rawValue == DescriptorFlags.rw.rawValue | DescriptorFlags.nativeInt.rawValue {
+			if value.isInt {
+				heap.setField(container, ScalarLayout.value, value)
+				return
+			}
+		} else if flags.rawValue == DescriptorFlags.rw.rawValue | DescriptorFlags.nativeNum.rawValue {
+			if value.isNum {
+				heap.setField(container, ScalarLayout.value, value)
+				return
+			}
+		}
 		// A container that stands for an element that does not exist yet is
 		// checked against the element descriptor of its owner, the one it
 		// will have as the element. It is put into the owner only once the
@@ -658,6 +694,13 @@ public struct Runtime: ~Copyable {
 		guard flags.contains(.rw) else {
 			throw raise(.adHoc, "Cannot assign to a readonly variable or a value")
 		}
+		if !flags.isDisjoint(with: .native) {
+			// A natively typed variable takes a value of exactly its kind,
+			// and has no default to go back to.
+			let unboxed = try unbox(heap.decont(value), as: nativeType(of: flags))
+			heap.setField(container, ScalarLayout.value, unboxed)
+			return
+		}
 		var stored = heap.decont(value)
 		if stored == nilValue {
 			stored = heap.field(descriptor, DescriptorLayout.defaultValue)
@@ -665,9 +708,12 @@ public struct Runtime: ~Copyable {
 			let constraint = heap.typeID(of: heap.field(descriptor, DescriptorLayout.constraint))
 			if !types.isSubtype(heap.typeID(of: stored), of: constraint) {
 				let name = heap.string(of: heap.field(descriptor, DescriptorLayout.name))
+				// The value is the content of what was assigned, which the
+				// caller keeps alive.
+				let shown = describeAsWritten(stored, expected: constraint)
 				throw fail(
 					.typeCheckFailed,
-					"Type check failed in assignment to \(name); expected \(types.name(of: constraint)) but got \(typeName(of: stored))"
+					"Type check failed in assignment to \(name); expected \(types.name(of: constraint)) but got \(shown)"
 				)
 			}
 		}

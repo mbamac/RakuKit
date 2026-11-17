@@ -9,8 +9,86 @@ import RakuKitCore
 import RakuKitSyntax
 
 extension CodeGenerator {
+	// The methods that make an array of a variable that holds nothing yet.
+	static let vivifyingMethods: Set<String> = ["push", "append", "unshift", "prepend"]
+
 	mutating func setLine(_ position: Int) {
 		builder.currentLine = source.line(at: position)
+	}
+
+	// MARK: Native integers
+
+	// The operators whose result on native integers is brought back into
+	// 64 bits.
+	static let wrappingOperators: Set<String> = ["+", "-", "*", "**"]
+
+	// Tells whether an expression is an integer literal that fits a
+	// machine integer, parentheses around it included.
+	func isSmallIntegerLiteral(_ expression: Expr) -> Bool {
+		switch expression.kind {
+		case .integer(let literal):
+			return literal.value != nil
+		case .prefix(let reference, let operand):
+			// A literal with its sign.
+			return reference.canonicalSymbol == "-" && isSmallIntegerLiteral(operand)
+		case .parentheses(let statements):
+			if statements.count == 1, case .expression(let inner) = statements[0].kind {
+				return isSmallIntegerLiteral(inner)
+			}
+			return false
+		default:
+			return false
+		}
+	}
+
+	// Tells whether an expression is, by the way it is written, a native
+	// integer: a variable or parameter declared `int`, or arithmetic whose
+	// operands are all native integers or integer literals, with at least
+	// one native integer among them. What it computes wraps around at 64
+	// bits. An operand that is anything else, a variable holding an `Int`
+	// included, makes the operation an ordinary one, which does not wrap.
+	func isNativeInteger(_ expression: Expr) -> Bool {
+		switch expression.kind {
+		case .variable(let variable):
+			guard variable.sigil == .scalar, variable.twigil == nil, !variable.isQualified,
+				let scope = innermostProgramScope,
+				let declaring = environment.declaringScope(of: variable.text, from: scope)
+			else {
+				return false
+			}
+			return nativeIntVariables[declaring]?.contains(variable.text) ?? false
+		case .parentheses(let statements):
+			if statements.count == 1, case .expression(let inner) = statements[0].kind {
+				return isNativeInteger(inner)
+			}
+			return false
+		case .infix(let reference, let left, let right):
+			return CodeGenerator.wrappingOperators.contains(reference.canonicalSymbol)
+				&& wrapsTogether(left, right)
+		case .prefix(let reference, let operand):
+			let symbol = reference.canonicalSymbol
+			return (symbol == "-" || symbol == "++" || symbol == "--") && isNativeInteger(operand)
+		case .postfix(let reference, let operand):
+			let symbol = reference.canonicalSymbol
+			return (symbol == "++" || symbol == "--") && isNativeInteger(operand)
+		default:
+			return false
+		}
+	}
+
+	// Tells whether two operands make an operation one on native integers.
+	func wrapsTogether(_ left: Expr, _ right: Expr) -> Bool {
+		let leftNative = isNativeInteger(left)
+		let rightNative = isNativeInteger(right)
+		return (leftNative || rightNative)
+			&& (leftNative || isSmallIntegerLiteral(left))
+			&& (rightNative || isSmallIntegerLiteral(right))
+	}
+
+	// Brings the result of an operation on native integers, in `register`,
+	// back into 64 bits.
+	mutating func emitWrap(_ register: Register, _ runtime: inout Runtime) {
+		builder.emitCallNative(runtime.intrinsics.wrapInt, register, argumentCount: 1)
 	}
 
 	// MARK: Values and containers
@@ -29,17 +107,17 @@ extension CodeGenerator {
 		}
 	}
 
-	// Tells whether an expression names a parameter of a routine. A
-	// parameter is a value without a container, so an assignment to it
-	// could not tell at run time what it is failing on; the generator
-	// knows, and emits the failure of an assignment to something
-	// read-only. An array parameter is the caller's array and can be
-	// assigned to.
+	// Tells whether an expression names a parameter that is a value. Such
+	// a parameter has no container, so an assignment to it could not tell
+	// at run time what it is failing on; the generator knows, and emits
+	// the failure of an assignment to something read-only. An array
+	// parameter is the caller's array and can be assigned to, and so can a
+	// parameter declared `is copy` or `is rw`.
 	func isReadonlyTarget(_ expression: Expr) -> Bool {
-		guard case .variable(let variable) = expression.kind, variable.sigil == .scalar, let scope = innermostProgramScope else {
+		guard case .variable(let variable) = expression.kind, variable.sigil == .scalar else {
 			return false
 		}
-		return environment.role(of: variable.text, from: scope) == .parameter
+		return isReadonlyParameter(variable.text)
 	}
 
 	// Compiles an expression for its value: a container it may yield is
@@ -92,7 +170,41 @@ extension CodeGenerator {
 			try emitInterpolation(segments, at: position, into: target, &runtime)
 
 		case .variable(let variable):
+			if variable.isQualified {
+				guard variable.twigil == nil else {
+					throw notYetImplemented("Package-qualified names with a twigil", at: position)
+				}
+				// A variable of a package needs no declaration: it exists
+				// from the first time it is named, as what its sigil says.
+				let container = runtime.globalVariable(packageVariableKey(variable))
+				let pooled = builder.constant(rooted: container)
+				builder.emit(.loadConst, target, pooled)
+				break
+			}
+			if let twigil = variable.twigil {
+				guard twigil == .dynamic else {
+					throw notYetImplemented("Variables with the twigil '\(twigil.rawValue)'", at: position)
+				}
+				// A dynamic variable this very frame declares, and that is
+				// in scope here, is read from its register. Any other is
+				// looked for when the code runs: among the callers, not
+				// among the scopes the code is written in.
+				if let home = CodeGenerator.localRegister(variable.text, scopeChain, variableRegisters) {
+					emitLoadVariable(variable.text, .register(home), into: target)
+				} else {
+					let mark = nextRegister
+					let window = try allocate(at: position)
+					builder.emitLoadInt(window, Int64(runtime.symbols.intern(variable.text).id))
+					builder.emitCallNative(runtime.intrinsics.dynamicVariable, window, argumentCount: 1)
+					builder.emit(.move, target, window)
+					release(to: mark)
+				}
+				break
+			}
 			guard let location = locate(variable.text) else {
+				if variable.sigil == .code {
+					throw notYetImplemented("The routine '\(variable.name)' as a value", at: position)
+				}
 				throw internalError("Variable '\(variable.text)' has no storage", at: position)
 			}
 			emitLoadVariable(variable.text, location, into: target)
@@ -190,11 +302,28 @@ extension CodeGenerator {
 			try emitNamedCall(call, at: position, into: target, &runtime)
 
 		case .methodCall(let call):
-			let arguments = positionalArguments(call.arguments)
+			let arguments = try positionalArguments(call.arguments)
 			let mark = nextRegister
 			// The invocant, then the arguments, in one window.
 			let window = try allocate(arguments.count + 1, at: position)
 			try emitExpression(call.invocant, into: window, &runtime)
+			var mayBeEmptyVariable = false
+			switch call.invocant.kind {
+			case .variable(let variable):
+				// An array or hash variable is never empty in that sense.
+				mayBeEmptyVariable = variable.sigil == .scalar
+			case .subscripted:
+				mayBeEmptyVariable = true
+			default:
+				break
+			}
+			if mayBeEmptyVariable && CodeGenerator.vivifyingMethods.contains(call.name) {
+				// A method gets its invocant without the container, so a
+				// variable that holds nothing yet could never become an
+				// array through one. For the methods that add elements
+				// the variable is given its array first.
+				builder.emitCallNative(runtime.intrinsics.vivifyArray, window, argumentCount: 1)
+			}
 			for (index, argument) in arguments.enumerated() {
 				try emitExpression(argument, into: window.advanced(by: index + 1), &runtime)
 			}
@@ -206,6 +335,12 @@ extension CodeGenerator {
 			release(to: mark)
 
 		case .declaration(let declaration):
+			if let twigil = declaration.variable.twigil, twigil != .dynamic {
+				throw notYetImplemented("Variables with the twigil '\(twigil.rawValue)'", at: position)
+			}
+			if let native = declaration.type?.native, let initializer = declaration.initializer {
+				try checkNativeInitializer(native, declaration.variable, initializer, at: position)
+			}
 			// The container was made when the scope was entered; the
 			// declaration only names it and runs the initializer.
 			let home = try register(of: declaration.variable)
@@ -270,6 +405,10 @@ extension CodeGenerator {
 			emitClosure(function, into: target)
 
 		case .subscripted(let subscripted):
+			if let adverb = subscripted.adverbs.first {
+				try emitExists(subscripted, adverb, at: position, into: target, &runtime)
+				break
+			}
 			switch subscripted.kind {
 			case .positional:
 				try emitExpression(subscripted.base, into: target, &runtime)
@@ -366,7 +505,142 @@ extension CodeGenerator {
 			builder.emitCallNative(runtime.intrinsics.hashLiteral, window, argumentCount: composer.content == nil ? 0 : 1)
 			builder.emit(.move, target, window)
 			release(to: mark)
+
+		case .arrowBlock(let arrow):
+			// A block with a signature: it takes what the signature says,
+			// and has no topic of its own.
+			let function = try compileFunction(
+				kind: .block,
+				name: "",
+				body: arrow.body,
+				signature: arrow.signature,
+				closureType: .block,
+				&runtime
+			)
+			setLine(position)
+			emitClosure(function, into: target)
+
+		case .protoDispatch:
+			// The call of the candidate needs registers nothing else
+			// uses: its frame starts right above the one it is given.
+			let mark = nextRegister
+			let window = try allocate(at: position)
+			setLine(position)
+			if let arguments = argumentsRegister {
+				builder.emitDispatch(window, arguments: arguments)
+			} else {
+				// No `proto` is running here: the failure names the
+				// routine the `{*}` stands in.
+				let name = builder.constant(string: functionName.isEmpty ? "{*}" : functionName)
+				builder.emit(.loadConst, window, name)
+				builder.emitCallNative(runtime.intrinsics.noDispatcher, window, argumentCount: 1)
+			}
+			builder.emit(.move, target, window)
+			release(to: mark)
+
+		case .indirectMethodCall(let call):
+			// The name is a value like the others: it goes in front of
+			// the invocant, and the method is found when the call runs.
+			let arguments = try positionalArguments(call.arguments)
+			let mark = nextRegister
+			let window = try allocate(arguments.count + 2, at: position)
+			try emitValue(call.name, into: window, &runtime)
+			try emitExpression(call.invocant, into: window.advanced(by: 1), &runtime)
+			for (index, argument) in arguments.enumerated() {
+				try emitExpression(argument, into: window.advanced(by: index + 2), &runtime)
+			}
+			setLine(position)
+			builder.emitCallNative(runtime.intrinsics.callMethodNamed, window, argumentCount: arguments.count + 2)
+			builder.emit(.move, target, window)
+			release(to: mark)
+
+		case .package(let package):
+			// The block of a package runs once, where it stands. What it
+			// declares with `our` belongs to the package, which the scope
+			// of the block knows.
+			try emitBlock(package.body, into: target, &runtime)
 		}
+	}
+
+	// `target[index]:exists` and `target{key}:exists`, and their negation
+	// `:!exists`. No other adverb is known yet, and none is combined.
+	mutating func emitExists(_ subscripted: Subscript, _ adverb: PairLiteral, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		guard adverb.key == "exists", subscripted.adverbs.count == 1, let index = subscripted.index,
+			case .termName(let flag) = adverb.value.kind, flag.text == "True" || flag.text == "False"
+		else {
+			throw notYetImplemented("The adverb '\(adverb.key)' on a subscript", at: adverb.keyRange.lowerBound)
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		try emitExpression(subscripted.base, into: window, &runtime)
+		try emitValue(index, into: window.advanced(by: 1), &runtime)
+		setLine(subscripted.bracketRange.lowerBound)
+		let native = subscripted.kind == .positional ? runtime.intrinsics.existsPosition : runtime.intrinsics.existsKey
+		builder.emitCallNative(native, window, argumentCount: 2)
+		if flag.text == "True" {
+			builder.emit(.move, target, window)
+		} else {
+			builder.emit(.not, target, window)
+		}
+		release(to: mark)
+	}
+
+	// A literal that can never be the value of a natively typed variable
+	// is refused where the variable is declared; so is binding such a
+	// variable.
+	func checkNativeInitializer(_ native: NativeType, _ variable: Variable, _ initializer: Initializer, at position: Int) throws {
+		let value: Expr
+		switch initializer {
+		case .bind:
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Bind::NativeType",
+					fields: [SyntaxError.Field("name", .string(variable.text))],
+					message: "Cannot bind to natively typed variable '\(variable.text)'; use assignment instead"
+				),
+				at: position,
+				in: source
+			)
+		case .assign(let assigned):
+			value = assigned
+		}
+		let literalType: String
+		var whole = ""
+		switch (native, value.kind) {
+		case (.int, .decimal(let literal)):
+			literalType = "Rat"
+			whole = literal.integerDigits.isEmpty ? "0" : literal.integerDigits
+		case (.int, .floating(let literal)):
+			literalType = "Num"
+			if let truncated = Int64(exactly: literal.value.rounded(.towardZero)) {
+				whole = String(truncated)
+			}
+		case (.num, .integer):
+			literalType = "Int"
+		case (.num, .decimal):
+			literalType = "Rat"
+		default:
+			return
+		}
+		let text = source.text(in: value.range)
+		var message = "Cannot assign a literal of type \(literalType) (\(text)) to a native variable (\(variable.text)) of\n"
+		if native == .int {
+			message += "type int. You can declare the variable to be of type Real, or try to\n"
+			message += "coerce the value with \(text).Int or Int(\(text))"
+			message += whole.isEmpty ? "." : ", or just write the value as \(whole)."
+		} else {
+			message += "type num. You can declare the variable to be of type Real, or try to\n"
+			message += "coerce the value with \(text).Num or Num(\(text))."
+		}
+		throw SyntaxError(
+			.custom(
+				typeName: "X::Syntax::Number::LiteralType",
+				fields: [SyntaxError.Field("vartype", .string(native.rawValue))],
+				message: message
+			),
+			at: value.range.lowerBound,
+			in: source
+		)
 	}
 
 	// `target := value`: the variable stands for what the right side gives
@@ -379,8 +653,43 @@ extension CodeGenerator {
 	// `$/`, `$!`).
 	mutating func emitBinding(_ binding: Binding, into target: Register, _ runtime: inout Runtime) throws {
 		let position = binding.operatorRange.lowerBound
+		if case .subscripted(let subscripted) = binding.target.kind, let index = subscripted.index, subscripted.adverbs.isEmpty {
+			// An element: its slot in the array or the hash becomes what
+			// the right side gives, as it is.
+			let mark = nextRegister
+			let window = try allocate(3, at: position)
+			try emitExpression(subscripted.base, into: window, &runtime)
+			try emitValue(index, into: window.advanced(by: 1), &runtime)
+			try emitExpression(binding.value, into: window.advanced(by: 2), &runtime)
+			setLine(position)
+			let native = subscripted.kind == .positional ? runtime.intrinsics.bindPosition : runtime.intrinsics.bindKey
+			builder.emitCallNative(native, window, argumentCount: 3)
+			builder.emit(.move, target, window)
+			release(to: mark)
+			return
+		}
 		guard case .variable(let variable) = binding.target.kind else {
-			throw notYetImplemented("Binding to anything but a variable", at: position)
+			throw notYetImplemented("Binding to anything but a variable or an element", at: position)
+		}
+		if let scope = innermostProgramScope, let declaring = environment.declaringScope(of: variable.text, from: scope),
+			nativeVariables[declaring]?.contains(variable.text) ?? false
+		{
+			throw SyntaxError(
+				.custom(typeName: "X::Bind", fields: [], message: "Cannot use bind operator with this left-hand side"),
+				at: position,
+				in: source
+			)
+		}
+		if isReadonlyParameter(variable.text) {
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Bind::Rebind",
+					fields: [SyntaxError.Field("target", .string(variable.text))],
+					message: "Cannot bind to '\(variable.text)' because it was bound in a signature and variables\nbound in signatures cannot be rebound unless they were declared with the\n'is rw' or 'is copy' traits"
+				),
+				at: position,
+				in: source
+			)
 		}
 		guard isBoxed(variable.text), let location = locate(variable.text) else {
 			throw notYetImplemented("Binding to the variable '\(variable.text)'", at: position)
@@ -509,6 +818,12 @@ extension CodeGenerator {
 		} else if let native {
 			builder.emitCallNative(native, left, argumentCount: 2)
 		}
+		if CodeGenerator.wrappingOperators.contains(symbol) && wrapsTogether(compound.target, compound.value) {
+			// A native integer updated with a native integer or a literal
+			// wraps around; with anything else the result is the exact
+			// one, which the store refuses when it does not fit.
+			emitWrap(left, &runtime)
+		}
 		try emitStore(left, into: target, of: compound.target, at: position, &runtime)
 		release(to: mark)
 	}
@@ -554,12 +869,16 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
-	func positionalArguments(_ list: ArgumentList) -> [Expr] {
+	func positionalArguments(_ list: ArgumentList) throws -> [Expr] {
 		var expressions: [Expr] = []
 		for argument in list.arguments {
 			switch argument {
 			case .positional(let expression):
 				expressions.append(expression)
+			case .named(let named):
+				throw notYetImplemented("Arguments passed by name", at: named.nameRange.lowerBound)
+			case .flattened(let expression):
+				throw notYetImplemented("Arguments flattened with |", at: expression.range.lowerBound)
 			}
 		}
 		return expressions
@@ -604,6 +923,10 @@ extension CodeGenerator {
 				try emitValue(operand, into: target, &runtime)
 				setLine(position)
 				builder.emit(opcode, target, target)
+				if reference.canonicalSymbol == "-" && isNativeInteger(operand) {
+					// The negation of the smallest native integer is itself.
+					emitWrap(target, &runtime)
+				}
 			case .containerInstruction(let opcode):
 				let mark = nextRegister
 				let container = try allocate(at: position)
@@ -622,6 +945,10 @@ extension CodeGenerator {
 
 	mutating func emitInfix(_ reference: OperatorReference, _ left: Expr, _ right: Expr, into target: Register, _ runtime: inout Runtime) throws {
 		let position = reference.range.lowerBound
+		// Arithmetic on native integers wraps around at 64 bits: the
+		// operation is the ordinary one, and its exact result is cut off
+		// afterwards.
+		let wraps = CodeGenerator.wrappingOperators.contains(reference.canonicalSymbol) && wrapsTogether(left, right)
 		if let row = OperatorLowering.infix[reference.canonicalSymbol] {
 			switch row {
 			case .instruction(let opcode):
@@ -632,6 +959,9 @@ extension CodeGenerator {
 				setLine(position)
 				builder.emit(opcode, target, target, operand)
 				release(to: mark)
+				if wraps {
+					emitWrap(target, &runtime)
+				}
 			case .and, .or:
 				// The result is the operand itself, not its truth, so the
 				// left operand stays in the target unless the right one
@@ -659,6 +989,9 @@ extension CodeGenerator {
 			throw unknownOperator(reference)
 		}
 		try emitRoutineCall(native, [left, right], at: position, into: target, &runtime)
+		if wraps {
+			emitWrap(target, &runtime)
+		}
 	}
 
 	mutating func emitListInfix(_ reference: OperatorReference, _ operands: [Expr], into target: Register, _ runtime: inout Runtime) throws {

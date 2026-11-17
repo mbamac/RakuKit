@@ -1,0 +1,504 @@
+// Variables beyond the lexical ones: dynamic variables, package variables,
+// natively typed variables, and what compiled code calls to bind an element,
+// to ask whether one exists, and to call a method by a name computed at run
+// time. The signatures of built-in routines, for the checks the compiler
+// makes on calls, are here too.
+//
+// Dynamic variables. A variable with the twigil `*` is a lexical variable of
+// the code that declares it, in a register like any other; that code reads
+// and writes it without any search. In addition the code object lists it
+// (`DynamicInfo`): its name, its register and the range of instructions of
+// its scope. Code that names a dynamic variable it does not declare itself
+// asks the runtime, which walks the frames of the callers, nearest first,
+// and takes the first variable of that name that is in scope at the position
+// its frame is at. Nothing is pushed or popped when a scope is entered or
+// left, so a scope that is left by an exception needs no cleaning up, and a
+// program without dynamic variables pays nothing. After the frames come the
+// variables of the package `GLOBAL` under the name without the twigil.
+//
+// The position of a frame is known from the return address of the frame
+// above it. A frame that waits in a native function has none written down;
+// for such a frame the register is trusted when it holds a variable declared
+// under the name asked for.
+//
+// Natively typed variables. `my int $x` is a container like that of any
+// variable, with a descriptor that says so: it starts with the zero of its
+// type and takes only a value of exactly that kind, which every assignment
+// checks. The value in it is an ordinary `Int`, `Num` or `Str`. Closures
+// therefore capture such a variable like any other, and every operator works
+// on its content unchanged. What this representation does not give is
+// arithmetic that wraps at 64 bits: a result that does not fit fails when it
+// is assigned back.
+
+extension DescriptorFlags {
+	/// The container belongs to a variable declared `int`: it takes an
+	/// `Int` that fits in 64 bits, and nothing else.
+	public static let nativeInt = DescriptorFlags(rawValue: 1 << 3)
+	/// The container belongs to a variable declared `num`: it takes a
+	/// `Num`, and nothing else.
+	public static let nativeNum = DescriptorFlags(rawValue: 1 << 4)
+	/// The container belongs to a variable declared `str`: it takes a
+	/// string, and nothing else.
+	public static let nativeStr = DescriptorFlags(rawValue: 1 << 5)
+
+	// Any of the three.
+	static let native: DescriptorFlags = [.nativeInt, .nativeNum, .nativeStr]
+}
+
+extension ExceptionName {
+	/// `X::Dynamic::NotFound`.
+	public static let dynamicNotFound = ExceptionName("X::Dynamic::NotFound")
+	/// `X::Bind`.
+	public static let bind = ExceptionName("X::Bind")
+}
+
+/// What the compiler knows about the parameters of a built-in routine: just
+/// enough to tell, while compiling, that a call can never work.
+///
+/// A built-in is a native function and binds no signature; the description
+/// is data given beside its registration, and optional: the calls of a
+/// routine without one are not checked while compiling.
+///
+/// ```swift
+/// runtime.registerRoutine("defined", defined)
+/// runtime.declareSignature(of: "defined", RoutineSignature("(Mu, *%)", required: 1, most: 1))
+/// ```
+public struct RoutineSignature: Sendable, Equatable {
+	/// The signature as the failure of a call shows it, parentheses
+	/// included: `(Mu, *%)`.
+	public var shown: String
+	/// The fewest positional arguments the routine takes.
+	public var required: Int
+	/// The most positional arguments it takes; `nil` for no limit.
+	public var most: Int?
+
+	/// Describes the parameters of a built-in routine.
+	public init(_ shown: String, required: Int, most: Int?) {
+		self.shown = shown
+		self.required = required
+		self.most = most
+	}
+}
+
+// The built-in roles that stand in as types, see `Runtime.typeConforms`.
+enum BuiltinRole {
+	case numeric
+	case real
+	case stringy
+	case positional
+	case associative
+	case callable
+}
+
+/// The native functions compiled code calls for variables and elements.
+enum CoreVariables {
+	// Gives a variable that holds nothing yet an array to hold, before a
+	// method that adds elements is called on it. One argument, as it is;
+	// returns it. Anything but a container with undefined content is left
+	// alone.
+	static func vivifyArray(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, "vivify-array", &runtime)
+		let target = arguments[0]
+		if target.isContainer {
+			let content = runtime.heap.decont(target)
+			if !runtime.heap.isDefined(content) && content != runtime.nilValue {
+				let array = runtime.makeArray()
+				try runtime.assign(array, to: target)
+			}
+		}
+		return target
+	}
+
+	// The result of arithmetic on native integers, brought back into 64
+	// bits: what is left of the exact result when everything above bit 63
+	// is cut off. One argument, the exact result; any value that is not an
+	// `Int` too long for 64 bits is returned as it is.
+	//
+	// Addition, subtraction, multiplication and powers of integers all
+	// give, cut off like this, what the same operation gives on machine
+	// integers that wrap around.
+	static func wrapInt(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, "wrap-int", &runtime)
+		let value = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isBigInt(value) else {
+			return value
+		}
+		let view = runtime.heap.bigIntView(value)
+		let low = view.count > 0 ? view.limbs[0] : 0
+		// The limbs are the magnitude; a number below zero is the two's
+		// complement of it.
+		return .int(Int64(bitPattern: view.isNegative ? 0 &- low : low))
+	}
+
+	// Finds a dynamic variable the running code does not declare itself.
+	// One argument: the symbol of the name with sigil and twigil, as an
+	// `Int`. Returns what the variable stands for, as it is.
+	static func dynamicVariable(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 1, arguments[0].isInt, let name = UInt32(exactly: arguments[0].intValue) else {
+			throw runtime.fail(.invalidOperand, "dynamic-variable needs the symbol of a name")
+		}
+		let found = runtime.findDynamicVariable(name)
+		if !found.isAbsent {
+			return found
+		}
+		// A variable of the package `GLOBAL`, under the name without the
+		// twigil. Looking does not create it.
+		let text = runtime.symbols.name(of: Symbol(id: name))
+		var plain = text
+		if plain.count >= 2 {
+			plain.remove(at: plain.index(after: plain.startIndex))
+		}
+		if let global = runtime.existingGlobalVariable(plain) {
+			return global
+		}
+		throw runtime.raise(.dynamicNotFound, "Dynamic variable \(text) not found")
+	}
+
+	// `target[index] := value`. Three arguments, as they are. The slot of
+	// the element becomes the value itself: a container makes the element
+	// that variable, anything else an element that cannot be assigned to.
+	static func bindPosition(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(3, arguments, "bind-position", &runtime)
+		let position = try runtime.elementIndex(arguments[1])
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var object = runtime.heap.decont(arguments[0])
+		if arguments[0].isContainer && !runtime.heap.isDefined(object) && object != runtime.nilValue {
+			// A variable that holds nothing yet gets an array to hold the
+			// element.
+			object = runtime.heap.keep(runtime.makeArray())
+			try runtime.assign(object, to: arguments[0])
+		}
+		guard runtime.heap.isArray(object) else {
+			throw runtime.raise(.bind, "Cannot use bind operator with this left-hand side")
+		}
+		let array = object.ref
+		let count = runtime.heap.listCount(array)
+		runtime.reserveList(array, position + 1)
+		let storage = runtime.heap.field(array, ListLayout.storage).ref
+		// Whatever an earlier, longer life of the array left beyond its
+		// end is not an element.
+		var gap = count
+		while gap < position {
+			runtime.heap.setField(storage, gap, .absent)
+			gap += 1
+		}
+		runtime.heap.setField(storage, position, arguments[2])
+		if position >= count {
+			runtime.heap.setField(array, ListLayout.count, .int(Int64(position + 1)))
+		}
+		return arguments[2]
+	}
+
+	// `target{key} := value`. Three arguments, as they are.
+	static func bindKey(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(3, arguments, "bind-key", &runtime)
+		let key = try runtime.hashKey(arguments[1])
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var object = runtime.heap.decont(arguments[0])
+		if arguments[0].isContainer && !runtime.heap.isDefined(object) && object != runtime.nilValue {
+			object = runtime.heap.keep(runtime.makeHash())
+			try runtime.assign(object, to: arguments[0])
+		}
+		guard runtime.heap.isHash(object) else {
+			throw runtime.raise(.bind, "Cannot use bind operator with this left-hand side")
+		}
+		runtime.hashBind(object.ref, key: key, arguments[2])
+		return arguments[2]
+	}
+
+	// `target[index]:exists`. Two arguments. An element of an array exists
+	// once it has been assigned or bound; a value that is not positional
+	// is a list of itself.
+	static func existsPosition(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, "exists-position", &runtime)
+		let position = try runtime.elementIndex(arguments[1])
+		let object = runtime.heap.decont(arguments[0])
+		if runtime.heap.isList(object) {
+			return .bool(!runtime.heap.listSlot(object.ref, Int64(position)).isAbsent)
+		}
+		return .bool(position == 0 && runtime.heap.isDefined(object))
+	}
+
+	// `target{key}:exists`. Two arguments.
+	static func existsKey(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, "exists-key", &runtime)
+		let key = try runtime.hashKey(arguments[1])
+		let object = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isHash(object) else {
+			return .bool(false)
+		}
+		return .bool(!runtime.hashFind(object.ref, key).isAbsent)
+	}
+
+	// A call of a method whose name is computed when the call runs. The
+	// arguments: the name, the invocant, then the arguments of the method.
+	static func callMethodNamed(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count >= 2 else {
+			throw runtime.fail(.invalidOperand, "call-method-named needs a name and an invocant")
+		}
+		let text = try runtime.stringify(arguments[0])
+		let name = runtime.symbols.intern(text)
+		// A method gets its invocant without a container.
+		let invocant = runtime.heap.decont(arguments[1])
+		arguments.base[1] = invocant
+		let entry = runtime.findMethod(name, on: invocant)
+		guard entry.isPresent else {
+			throw runtime.methodNotFound(name, invocant)
+		}
+		return try runtime.invoke(entry, Arguments(base: arguments.base + 1, count: arguments.count - 1))
+	}
+}
+
+extension Runtime {
+	// MARK: Dynamic variables
+
+	// Tells whether a register content is a variable declared under a
+	// name: a container, an array or a hash whose descriptor carries it.
+	func isVariable(_ value: Value, named name: String) -> Bool {
+		guard value.isContainer || heap.isList(value) || heap.isHash(value) else {
+			return false
+		}
+		// The descriptor has the same field in all three.
+		let descriptor = heap.field(value.ref, ScalarLayout.descriptor)
+		guard descriptor.isObject, heap.typeID(of: descriptor) == .containerDescriptor else {
+			return false
+		}
+		let stored = heap.field(descriptor.ref, DescriptorLayout.name)
+		return heap.isStr(stored) && heap.string(of: stored) == name
+	}
+
+	// The dynamic variable of a name that is in scope in one of the frames
+	// that called the running one, nearest first; absent when there is
+	// none. Nothing is allocated.
+	func findDynamicVariable(_ name: UInt32) -> Value {
+		let frames = task.pointee.frames
+		var depth = task.pointee.frameCount - 2
+		while depth >= 0 {
+			let record = frames[depth]
+			let info = heap.codePayload(heap.codeObject(of: record.callee))
+			let count = Int(info.pointee.dynamicCount)
+			var index = 0
+			// The variables of an inner scope are listed before those of
+			// the scopes around it, so the first one in scope is the
+			// nearest.
+			while index < count {
+				let entry = info.pointee.dynamics[index]
+				index += 1
+				if entry.name != name {
+					continue
+				}
+				var value = task.pointee.registers[Int(record.base) + Int(entry.register)]
+				if entry.isBoxed != 0 {
+					value = heap.decont(value)
+				}
+				var inScope = entry.isAlways != 0
+				if !inScope {
+					if let returnPC = frames[depth + 1].returnPC {
+						// The frame waits in the call in front of the
+						// address the frame above it returns to.
+						let at = (returnPC - UnsafePointer(info.pointee.entry.instructions)) - 1
+						inScope = at >= Int(entry.start) && at < Int(entry.end)
+					} else {
+						inScope = isVariable(value, named: symbols.name(of: Symbol(id: name)))
+					}
+				}
+				if inScope && !value.isAbsent {
+					return value
+				}
+			}
+			depth -= 1
+		}
+		return .absent
+	}
+
+	// MARK: Package variables
+
+	/// The variable of a package under a name, if something has created
+	/// it; `nil` otherwise. Unlike ``globalVariable(_:)`` this creates
+	/// nothing.
+	public func existingGlobalVariable(_ name: String) -> Value? {
+		guard let symbol = symbols.lookup(name), let slot = globals[symbol] else {
+			return nil
+		}
+		return heap.permanentRoot(slot)
+	}
+
+	// MARK: Natively typed variables
+
+	/// Creates the descriptor of the containers of a natively typed
+	/// variable.
+	///
+	/// - Parameters:
+	///   - native: The native type; `.none` gives an ordinary untyped
+	///     descriptor.
+	///   - name: The name of the variable, for messages.
+	/// - Returns: The descriptor; the caller roots it.
+	public mutating func makeNativeDescriptor(_ native: ParameterInfo.Native, name: String) -> ObjRef {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let constraint: TypeID
+		let zero: Value
+		let flag: DescriptorFlags
+		switch native {
+		case .none:
+			return makeDescriptor(constraint: .mu, defaultValue: .object(core.anyObject), name: name)
+		case .int:
+			constraint = .int
+			zero = .int(0)
+			flag = .nativeInt
+		case .num:
+			constraint = .num
+			zero = .num(0)
+			flag = .nativeNum
+		case .str:
+			constraint = .str
+			zero = heap.keep(heap.makeStr(""))
+			flag = .nativeStr
+		}
+		let descriptor = makeDescriptor(constraint: constraint, defaultValue: zero, name: name)
+		heap.setAux(of: descriptor, to: DescriptorFlags([.rw, flag]).rawValue)
+		return descriptor
+	}
+
+	// What a natively typed variable or parameter holds after it is given
+	// a value: the value, when it is of exactly the kind the native type
+	// takes. `value` is without a container.
+	mutating func unbox(_ value: Value, as native: ParameterInfo.Native) throws(Raise) -> Value {
+		let kind: String
+		let short: String
+		switch native {
+		case .none:
+			return value
+		case .int:
+			if value.isInt {
+				return value
+			}
+			if value.isBool {
+				return .int(value.boolValue ? 1 : 0)
+			}
+			if heap.isBigInt(value) {
+				throw cannotUnbox(value)
+			}
+			kind = "integer"
+			short = "int"
+		case .num:
+			if value.isNum {
+				return value
+			}
+			kind = "number"
+			short = "a num"
+		case .str:
+			if heap.isStr(value) {
+				return value
+			}
+			kind = "string"
+			short = "a str"
+		}
+		let name = typeName(of: value)
+		if value.isObject && heap.header(of: value.ref).isTypeObject {
+			throw raise(.adHoc, "Cannot unbox a type object (\(name)) to \(short).")
+		}
+		throw raise(.adHoc, "This type cannot unbox to a native \(kind): P6opaque, \(name)")
+	}
+
+	// The native type the containers of a descriptor are declared with.
+	func nativeType(of flags: DescriptorFlags) -> ParameterInfo.Native {
+		if flags.contains(.nativeInt) {
+			return .int
+		}
+		if flags.contains(.nativeNum) {
+			return .num
+		}
+		if flags.contains(.nativeStr) {
+			return .str
+		}
+		return .none
+	}
+
+	// MARK: Built-in roles as types
+
+	/// Tells whether a value of one type can be bound where another type
+	/// is asked for: the type is the other, or derived from it, or the
+	/// other is one of the built-in roles and the type is one the role
+	/// stands for.
+	///
+	/// Roles are not part of the type hierarchy yet. Until they are, the
+	/// names `Numeric`, `Real`, `Stringy`, `Positional`, `Associative` and
+	/// `Callable` are types of their own, and what does them is decided
+	/// here, by the built-in types each of them covers. The binding of
+	/// parameters and the choice among `multi` candidates ask this
+	/// function; a smartmatch against one of the names does not.
+	public func typeConforms(_ type: TypeID, to wanted: TypeID) -> Bool {
+		if types.isSubtype(type, of: wanted) {
+			return true
+		}
+		guard let role = builtinRoles[wanted.raw] else {
+			return false
+		}
+		switch role {
+		case .numeric, .real:
+			return types.isSubtype(type, of: .int) || types.isSubtype(type, of: .num)
+				|| types.isSubtype(type, of: .rat) || types.isSubtype(type, of: .fatRat)
+		case .stringy:
+			return types.isSubtype(type, of: .str)
+		case .positional:
+			return types.isSubtype(type, of: .list)
+		case .associative:
+			return types.isSubtype(type, of: .map)
+		case .callable:
+			return types.isSubtype(type, of: .code)
+		}
+	}
+
+	mutating func defineBuiltinRoles() {
+		let roles: [(String, BuiltinRole)] = [
+			("Numeric", .numeric), ("Real", .real), ("Stringy", .stringy),
+			("Positional", .positional), ("Associative", .associative), ("Callable", .callable),
+		]
+		for (name, role) in roles {
+			guard let type = try? defineType(name: name, parents: [.any]) else {
+				fatalError("RakuKit: the built-in role \(name) cannot be defined")
+			}
+			builtinRoles[type.raw] = role
+		}
+	}
+
+	// MARK: Signatures of built-in routines
+
+	/// Describes the parameters of a built-in routine, for the check of
+	/// its calls while a program is compiled. See ``RoutineSignature``.
+	///
+	/// - Parameters:
+	///   - name: The name the routine is registered under.
+	///   - signature: The description.
+	public mutating func declareSignature(of name: String, _ signature: RoutineSignature) {
+		guard let native = findRoutine(name) else {
+			preconditionFailure("routine \(name) is given a signature before it is registered")
+		}
+		routineSignatures[native] = signature
+	}
+
+	/// The description of a built-in routine's parameters, if it was given
+	/// one.
+	public func signature(ofRoutine native: NativeID) -> RoutineSignature? {
+		routineSignatures[native]
+	}
+
+	/// Installs the native functions of this file. Called once, when the
+	/// runtime is created.
+	mutating func installCoreVariables() {
+		intrinsics.dynamicVariable = natives.register(name: "dynamic-variable", CoreVariables.dynamicVariable)
+		intrinsics.bindPosition = natives.register(name: "bind-position", CoreVariables.bindPosition)
+		intrinsics.bindKey = natives.register(name: "bind-key", CoreVariables.bindKey)
+		intrinsics.existsPosition = natives.register(name: "exists-position", CoreVariables.existsPosition)
+		intrinsics.existsKey = natives.register(name: "exists-key", CoreVariables.existsKey)
+		intrinsics.callMethodNamed = natives.register(name: "call-method-named", CoreVariables.callMethodNamed)
+		intrinsics.vivifyArray = natives.register(name: "vivify-array", CoreVariables.vivifyArray)
+		intrinsics.wrapInt = natives.register(name: "wrap-int", CoreVariables.wrapInt)
+		defineBuiltinRoles()
+		// What the failure of a call shows for `exit`.
+		declareSignature(of: "exit", RoutineSignature("($?, *%)", required: 0, most: 1))
+	}
+}

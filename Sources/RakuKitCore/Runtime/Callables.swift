@@ -215,17 +215,6 @@ extension Runtime {
 		return .object(closure)
 	}
 
-	// What a call does with a callee that cannot be given a frame as it is:
-	// a dispatcher chooses one of its candidates; anything else is not
-	// callable. The arguments are rooted by the caller.
-	@inline(never)
-	mutating func resolveCallee(_ callee: Value, _ arguments: UnsafePointer<Value>, _ count: Int) throws(Raise) -> Value {
-		if heap.isDispatcher(callee) {
-			return .object(try chooseCandidate(callee.ref, arguments, count))
-		}
-		throw notCallable(callee)
-	}
-
 	/// Stores the result of a match into the `$/` of the code that called
 	/// the native function that is running.
 	///

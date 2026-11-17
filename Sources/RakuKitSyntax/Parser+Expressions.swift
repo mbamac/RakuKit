@@ -56,15 +56,18 @@ extension Parser {
 	enum PostfixOperation {
 		case symbol(OperatorEntry, SourceRange)
 		case methodCall(MethodCallSuffix)
-		/// A subscript; the range covers the brackets.
-		case subscripted(kind: SubscriptKind, index: Expr?, range: SourceRange)
+		/// A subscript; the range covers the brackets and the adverbs after them.
+		case subscripted(kind: SubscriptKind, index: Expr?, range: SourceRange, adverbs: [PairLiteral] = [])
 		/// A call of the term's value; the range covers the argument list.
 		case invocation(ArgumentList, range: SourceRange)
+		/// A call of a method named by a quoted string; the range runs from
+		/// the dot to the end of the arguments.
+		case indirectMethodCall(name: Expr, arguments: ArgumentList, range: SourceRange)
 
 		var precedence: Precedence {
 			switch self {
 			case .symbol(let entry, _): return entry.precedence
-			case .methodCall, .subscripted, .invocation: return .methodCall
+			case .methodCall, .subscripted, .invocation, .indirectMethodCall: return .methodCall
 			}
 		}
 
@@ -72,8 +75,9 @@ extension Parser {
 			switch self {
 			case .symbol(let entry, _): return entry.symbol
 			case .methodCall(let suffix): return "." + suffix.name
-			case .subscripted(let kind, _, _): return kind == .positional ? "[ ]" : "{ }"
+			case .subscripted(let kind, _, _, _): return kind == .positional ? "[ ]" : "{ }"
 			case .invocation: return "( )"
+			case .indirectMethodCall: return ".\"\""
 			}
 		}
 	}
@@ -224,6 +228,17 @@ extension Parser {
 					pending.append(.infix(infix))
 					continue parsing
 				case .binding:
+					if let target = operands.last?.expression, case .variable(let variable) = target.kind,
+						variable.isQualified
+					{
+						// The variable of a package has one container for
+						// everyone who names it; it cannot be made to mean another.
+						throw makeError(
+							.custom(
+								typeName: "X::Bind", fields: [SyntaxError.Field("target", .undefined)],
+								message: "Cannot use bind operator with this left-hand side"),
+							at: infixStart)
+					}
 					var infix = PendingInfix(
 						entry: entry, range: range, comparisonPrecedence: entry.precedence,
 						conditionalMiddle: nil, assignmentKind: nil)
@@ -294,7 +309,23 @@ extension Parser {
 		}
 		var postfixes: [PostfixOperation] = []
 		if term.acceptsPostfix {
-			while let postfix = try parsePostfix(afterNumber: term.isNumber && postfixes.isEmpty) {
+			while true {
+				// An adverb after a subscript, with or without space in
+				// front of it, changes what the subscript does.
+				var probe = lexer
+				try probe.skipWhitespace()
+				if adverbFollows(at: probe.position),
+					case .subscripted(let kind, let index, let range, var adverbs)? = postfixes.last
+				{
+					lexer.position = probe.position
+					adverbs.append(try parseColonPair())
+					let extended = SourceRange(range.lowerBound, lexer.position)
+					postfixes[postfixes.count - 1] = .subscripted(kind: kind, index: index, range: extended, adverbs: adverbs)
+					continue
+				}
+				guard let postfix = try parsePostfix(afterNumber: term.isNumber && postfixes.isEmpty) else {
+					break
+				}
 				postfixes.append(postfix)
 			}
 		}
@@ -342,8 +373,12 @@ extension Parser {
 	/// Reads a prefix operator at the cursor, if one starts there.
 	mutating func matchPrefix() throws -> PendingPrefix? {
 		let start = lexer.position
-		if lexer.matches("->") || lexer.matches("<->") {
-			throw notYetImplemented("Pointy blocks", at: start)
+		if lexer.matches("<->") {
+			throw notYetImplemented("Blocks with read-write parameters", at: start)
+		}
+		if lexer.matches("->") {
+			// The arrow of a block with parameters, which is a term; not a negation.
+			return nil
 		}
 		guard let match = operators.longestMatch(.prefix, in: lexer.scalars, at: start) else {
 			return nil
@@ -412,6 +447,13 @@ extension Parser {
 		// parameters, as in `if $x -> $v { }`, and ends the expression; in
 		// front of `>>` it is the operand of a hyper operator.
 		if entry.symbol == "-" && lexer.scalar(at: position + 1) == ">" && lexer.scalar(at: position + 2) != ">" {
+			return nil
+		}
+		// `<->` is the arrow of a block that may write to its parameters,
+		// not a comparison with a negated block.
+		if lexer.scalar(at: position) == "<" && lexer.scalar(at: position + 1) == "-"
+			&& lexer.scalar(at: position + 2) == ">"
+		{
 			return nil
 		}
 		// The symbols that only begin like an assignment operator (`==`, `<=`,
@@ -594,12 +636,15 @@ extension Parser {
 			let call = MethodCall(
 				invocant: expression, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
 			return Expr(kind: .methodCall(call), range: expression.range.union(suffix.range))
-		case .subscripted(let kind, let index, let range):
-			let node = Subscript(base: expression, kind: kind, index: index, bracketRange: range)
+		case .subscripted(let kind, let index, let range, let adverbs):
+			let node = Subscript(base: expression, kind: kind, index: index, bracketRange: range, adverbs: adverbs)
 			return Expr(kind: .subscripted(node), range: expression.range.union(range))
 		case .invocation(let arguments, let range):
 			let node = Invocation(callee: expression, arguments: arguments)
 			return Expr(kind: .invocation(node), range: expression.range.union(range))
+		case .indirectMethodCall(let name, let arguments, let range):
+			let node = IndirectMethodCall(invocant: expression, name: name, arguments: arguments)
+			return Expr(kind: .indirectMethodCall(node), range: expression.range.union(range))
 		}
 	}
 }

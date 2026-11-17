@@ -1,0 +1,176 @@
+# Dynamic variables, variables of packages and variables of native types. Each
+# line is a program; see scripts/vectors/program-vectors.pl. A line with
+# the start of a message is given by hand where the language is not decisive.
+
+# Dynamic variables are seen by every routine that is called
+my $*x = 1; sub f { $*x }; say f()
+my $*x = 1; sub g { $*x }; sub f { g() }; say f()
+my $*x = 1; sub g { $*x }; sub f { my $*x = 2; g() }; say f(); say g()
+my $*x = 1; sub f { my $*x = 5; $*x }; say f(); say $*x
+my $*x = 1; { my $*x = 2; say $*x }; say $*x
+my $*x = 1; sub w { $*x = 7 }; w(); say $*x
+my $*x = 1; sub g { $*x }; sub f { my $*x = 2; die 'boom' }; try f(); say g()
+my $*x = 1; sub g { $*x }; sub f { my $*x = 2; g() }; try { f() }; say g()
+my $*x = 1; sub f { $*x++; $*x }; say f(); say f(); say $*x
+my $*a = 1; sub f { my $*b = $*a + 1; g() }; sub g { $*a + $*b }; say f()
+my $*x = 'outer'; sub f { say $*x; { my $*x = 'inner'; say $*x }; say $*x }; f()
+sub g { $*x }; sub f { my $*x = 2; g() }; say f()
+my $*x; say $*x.defined
+my $*x = 1; sub f { my $*x; $*x.defined }; say f()
+my @*a = 1, 2; sub f { @*a.push(3) }; f(); say @*a.elems
+my %*h = a => 1; sub f { %*h<b> = 2 }; f(); say %*h.elems
+$GLOBAL::z = 4; sub f { $*z }; say f()
+our $*x = 3; sub f { $*x }; say f()
+my $*x = 1; my $c = { $*x }; sub run($c) { my $*x = 'caller'; $c() }; say run($c)
+my $*x = 1; sub f { my $*x = $*x + 1; $*x }; say f(); say $*x
+
+# A dynamic variable that is not there
+say $*nope
+$*nope + 1
+$*nope = 5
+my $r = try $*nope; say $r.defined; say $!.WHAT
+try $*nope; say $!.message
+say 'before'; say $*nope
+sub f { $*nope }; f()
+my $c; sub mk { my $*d = 'in'; $c = { $*d } }; mk(); say $c()
+
+# A parameter that is a dynamic variable
+sub f($*sig) { g() }; sub g { $*sig }; say f(5)
+sub f($*sig = 'default') { g() }; sub g { $*sig }; say f(); say f(1)
+sub f(:$*sig) { g() }; sub g { $*sig }; say f(:sig(3))
+sub f($*sig) { $*sig = 5 }; f(1)
+sub f($*sig is copy) { $*sig = 5; g() }; sub g { $*sig }; say f(1)
+
+# Variables of packages
+our $x = 5; say $GLOBAL::x
+$GLOBAL::x = 1; our $x; say $x
+our $x; $GLOBAL::x = 1; say $x
+$GLOBAL::x = 3; say $GLOBAL::x
+say $A::b.defined
+$A::b = 2; say $A::b
+$A::b::c = 1; say $A::b::c
+$X::y++; say $X::y
+$ABC::def = 2; module ABC { our $def; say $def }
+@XYZ::ghi[0] = 3; module XYZ { our @ghi; say @ghi[0] }
+module M { our $v = 1 }; say $M::v
+module M { our $v = 1 }; module N { our $w = 2 }; say $N::w + $M::v
+our @a = 1, 2; say @GLOBAL::a.elems
+our %h = a => 1; say %GLOBAL::h<a>
+@X::y[0] = 3; say @X::y[0]; say @X::y.elems
+%X::h<k> = 1; say %X::h<k>; say %X::h.elems
+@X::y.push(1); say @X::y.elems
+say @X::y.elems	=> 0\n
+say %X::h.elems	=> 0\n
+our $x = 1; sub f { $x = 2 }; f(); say $GLOBAL::x
+our $x = 1; { our $x; $x = 3 }; say $x
+our $v = 1; sub inc { $v++ }; inc(); inc(); say $GLOBAL::v
+our $x = 5; say $MAIN::x.defined
+my $x = 5; say $GLOBAL::x.defined
+$GLOBAL::y = 1; say $y
+our $x = 1; $GLOBAL::x := 2
+our @a = 1, 2, 3; sub f { @a.push(4) }; f(); say @GLOBAL::a.elems
+
+# Variables of native types
+my int $x; say $x; say $x.WHAT
+my num $x; say $x; say $x.WHAT
+my str $x; say "[$x]"; say $x.WHAT
+my int $x = 5; $x++; say $x
+my int $x = 5; $x += 2; $x *= 3; say $x
+my num $n = 1e0; $n += 0.5e0; say $n
+my str $s = 'a'; $s ~= 'b'; say $s
+my int $x = True; say $x
+my int $x = 'a'
+my int $x = '12'
+my int $x = 1.5	!! X::Syntax::Number::LiteralType	Cannot assign a literal of type Rat (1.5) to a native variable ($x) of
+my int $x = 3e0	!! X::Syntax::Number::LiteralType	Cannot assign a literal of type Num (3e0) to a native variable ($x) of
+my num $x = 1	!! X::Syntax::Number::LiteralType	Cannot assign a literal of type Int (1) to a native variable ($x) of
+my num $x = 1.5	!! X::Syntax::Number::LiteralType	Cannot assign a literal of type Rat (1.5) to a native variable ($x) of
+my num $x = 'a'
+my str $x = 1
+my Int $y = 1; my num $x = $y
+my $r = 1.5; my int $x = $r
+my Int $y = 1; my str $x = $y
+my int $x = Int
+my int $x = Nil
+my num $x = Nil
+my str $x = Nil
+my int $x := 42
+my num $x := 4e0
+my str $x := 'a'
+my $y = 1; my int $x := $y
+my int $x; $x := 42	!! X::Bind	Cannot use bind operator with this left-hand side
+my int $i = 1; my $alias := $i; $alias++; say $i; $alias = 5; say $i
+my int $x = 1; my $f = { $x++ }; $f(); $f(); say $x
+my int $x = 1; sub inc { $x++ }; inc(); say $x
+my int $x = 9223372036854775807; say $x
+my int $x = 9223372036854775808
+my int $x = 99999999999999999999
+my int $x = 5; my $y = 1; say $x + $y
+my int $x = 9223372036854775807; my Int $y = 1; my $z = $x + $y; say $z
+my int $x = 9223372036854775807; my Int $y = 1; $x = $x + $y
+my int $x = 1; $x = $x + 1; say $x
+my int $x = 1; my Int $y = $x; say $y.WHAT
+my int $x = 4; say $x == 4; say $x < 5; say $x ~ 'a'
+
+# Parameters of native types
+sub f(int $x) { $x * 2 }; say f(21)
+sub f(int $x) { $x }; my $s = 'foo'; f($s)
+sub f(int $x) { $x }; f('foo')
+sub f(int $x) { $x }; f(123.3)
+sub f(int $x) { $x }; my $r = 1.5; f($r)
+sub f(int $x) { $x }; f(Int)
+sub f(num $x) { $x }; f(123)
+sub f(num $x) { $x }; my $i = 123; f($i)
+sub f(num $x) { $x }; f(123.1)
+sub f(num $x) { $x }; say f(123.1e0)
+sub f(str $x) { $x }; say f('a')
+sub f(str $x) { $x }; f(123)
+sub f(str $x) { $x }; my $i = 1; f($i)
+sub f(int :$arg) { $arg }; say f(); say f(:arg(5))
+sub f(num :$arg) { $arg }; say f()
+sub f(str :$arg) { "[$arg]" }; say f()
+sub f(int :$arg) { $arg }; f(:arg('x'))
+sub f(int :$arg) { $arg }; f(:arg(1.5))
+sub f(int $d = 77) { $d }; say f(); say f(3)
+sub f(int $x is copy) { $x = 5; $x }; say f(1)
+sub f(Int $x) { $x }; my int $i = 3; say f($i)
+sub f(int $x) { $x }; my Int $i = 3; say f($i)
+sub f(int $x?) { $x }; say f()
+sub f(int $x) { $x }; f()
+sub f(int $x) { $x }; sub g { f(99999999999999999999) }; g()
+
+# A native integer wraps around at 64 bits, where the text of the operation says so
+my int $x = 9223372036854775807; say $x + 1
+my int $x = 9223372036854775807; say 1 + $x
+my int $x = 9223372036854775807; say $x * 2
+my int $x = 9223372036854775807; say $x * $x
+my int $x = 9223372036854775807; say $x + 1 + 1
+my int $x = 9223372036854775807; my $y = 1; say $x + 1 + $y
+my int $x = 9223372036854775807; my $y = 1; say $y + $x + 1
+my int $x = 9223372036854775807; my $y = 1; say $x + $y
+my int $x = 9223372036854775807; say ($x + 1) * 2
+my int $x = 9223372036854775807; say $x + (1)
+my int $x = 9223372036854775807; say $x + True
+my int $x = 9223372036854775807; say $x + 1.5
+my int $x = 9223372036854775807; say $x + 9223372036854775808
+my int $x = 9223372036854775807; my int $y = 2; say $x ** $y
+my int $x = 2; $x **= 70; say $x
+my int $x = -9223372036854775808; say $x - 1; say -$x
+my int $x = 9223372036854775807; $x++; say $x
+my int $x = -9223372036854775808; $x--; say $x
+my int $x = 9223372036854775807; $x += 1; say $x
+my int $x = 9223372036854775807; $x -= -1; say $x; $x *= 3; say $x
+my int $x = 9223372036854775807; my $z = $x + 1; say $z
+my int $x = 9223372036854775807; say ($x + 1).WHAT
+my int $x = 9223372036854775807; my $c = { $x + 1 }; say $c()
+sub f(int $a) { $a + 1 }; say f(9223372036854775807)
+my int $x = 9223372036854775807; my $y = 1; $x = $x + $y
+my int $x = 9223372036854775807; my $y = 1; $x += $y
+my int $x = 5; say $x + 1
+my int $x = 9223372036854775807; my Int $y = 1; say $x + $y
+my $x = 9223372036854775807; say $x + 1
+my int $x = 9223372036854775807; $x = $x + 1; say $x
+my int $x = 9223372036854775807; my int $y = 1; my int $z = $x + $y; say $z
+my int $x = 4611686018427387904; say $x * 2; say $x * 4
+my int $x = 9223372036854775807; say -($x + 1)
+my int $x = 9223372036854775807; my $y = $x + 1; $y = $y + 1; say $y

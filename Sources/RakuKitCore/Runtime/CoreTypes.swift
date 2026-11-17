@@ -393,7 +393,8 @@ public enum DispatcherLayout {
 	@inlinable @inline(__always)
 	public static var cache: Int { 2 }
 
-	/// Reserved for the closure of an explicit `proto`.
+	/// The closure of an explicit `proto`; absent when the candidates were
+	/// declared without one.
 	@inlinable @inline(__always)
 	public static var proto: Int { 3 }
 
@@ -505,9 +506,66 @@ public struct CoreIntrinsics: BitwiseCopyable, Sendable {
 	/// arguments: what the variable stands for, and the value. Assigning
 	/// to a value fails as an assignment to a name does. Returns the first.
 	public var assignVariable: NativeID
+	/// Gives a dispatcher its `proto`. Two arguments: the dispatcher and
+	/// the closure of the `proto`. Returns the dispatcher.
+	public var setProto: NativeID
+	/// What compiled code calls for a `{*}` that stands where no `proto`
+	/// is being dispatched. One argument: the name the failure mentions, a
+	/// string. Always fails.
+	public var noDispatcher: NativeID
+	/// What compiled code calls for a `return` that has no routine around
+	/// it. No arguments. Always fails.
+	public var returnOutside: NativeID
+	/// The failure of a loop that cannot give its block as many elements
+	/// as the block takes. Three arguments: the fewest and the most the
+	/// block takes, and the number there is. Always fails.
+	public var wrongElementCount: NativeID
+	/// Checks the type of a parameter that compiled code binds itself.
+	/// Three arguments: the value, the type object of the parameter's
+	/// type, the name of the parameter. Returns the value.
+	public var checkParameterType: NativeID
+	/// Finds a dynamic variable the running code does not declare itself,
+	/// among the frames of its callers and then in the package `GLOBAL`.
+	/// One argument: the symbol of the name with sigil and twigil, as an
+	/// `Int`. Fails when there is no such variable.
+	public var dynamicVariable: NativeID
+	/// `target[index] := value`. Three arguments, as they are. Returns the
+	/// value.
+	public var bindPosition: NativeID
+	/// `target{key} := value`. Three arguments, as they are. Returns the
+	/// value.
+	public var bindKey: NativeID
+	/// `target[index]:exists`. Two arguments. Returns a `Bool`.
+	public var existsPosition: NativeID
+	/// `target{key}:exists`. Two arguments. Returns a `Bool`.
+	public var existsKey: NativeID
+	/// Calls a method by a name computed at run time. The arguments: the
+	/// name, the invocant, then the arguments of the method.
+	public var callMethodNamed: NativeID
+	/// Gives a variable that holds nothing yet an array, before a method
+	/// that adds elements is called on it. One argument: the invocant as
+	/// it is. Returns it.
+	public var vivifyArray: NativeID
+	/// Brings the result of arithmetic on native integers back into 64
+	/// bits. One argument: the exact result. Returns it cut off above bit
+	/// 63; a value that is not a long `Int` comes back as it is.
+	public var wrapInt: NativeID
 
 	/// Creates a set of zero identifiers; `Runtime.init` fills them in.
 	public init() {
+		wrapInt = NativeID(raw: 0)
+		vivifyArray = NativeID(raw: 0)
+		dynamicVariable = NativeID(raw: 0)
+		bindPosition = NativeID(raw: 0)
+		bindKey = NativeID(raw: 0)
+		existsPosition = NativeID(raw: 0)
+		existsKey = NativeID(raw: 0)
+		callMethodNamed = NativeID(raw: 0)
+		setProto = NativeID(raw: 0)
+		noDispatcher = NativeID(raw: 0)
+		returnOutside = NativeID(raw: 0)
+		wrongElementCount = NativeID(raw: 0)
+		checkParameterType = NativeID(raw: 0)
 		assignVariable = NativeID(raw: 0)
 		exportRoutine = NativeID(raw: 0)
 		newHash = NativeID(raw: 0)

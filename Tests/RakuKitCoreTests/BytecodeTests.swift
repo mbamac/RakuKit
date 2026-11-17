@@ -111,6 +111,7 @@ struct BytecodeTests {
 			(.nativeCall, [.callNative]),
 			(.methodCall, [.callMethod]),
 			(.regex, [.regex]),
+			(.control, [.control]),
 		]
 		var covered: [Opcode] = []
 		for (shape, opcodes) in groups {
@@ -353,9 +354,14 @@ struct BytecodeTests {
 		for opcode in fusedJumpOpcodes {
 			builder.emitJump(opcode, p0, p1, to: end)
 		}
+		builder.emitJumpIfPresent(p0, to: end)
 		builder.emitCall(t0, argumentCount: 1)
 		builder.emitCallNative(plus, t0, argumentCount: 2)
 		builder.emitCallMethod(method, t0, argumentCount: 1)
+		let callSite = builder.constant(callSite: [.positional, .named(strName)])
+		builder.emitCallWith(t0, argumentCount: 2, callSite: callSite)
+		builder.emitReturnFrom(p0, token: p1)
+		builder.emitDispatch(t2, arguments: p1)
 		// The nested code of a closure is a constant of the enclosing code, a
 		// value that exists before the enclosing code is finished.
 		var nested = CodeBuilder(name: "nested", parameterCount: 0)
@@ -426,12 +432,16 @@ struct BytecodeTests {
 			"jumpIfNotGt r0, r1,",
 			"jumpIfGe r0, r1,",
 			"jumpIfNotGe r0, r1,",
+			"jumpIfPresent r0,",
 		]
 		let tail: [String] = [
 			"call r2, 1",
 			"callNative r2, 2, infix:<+>",
 			"callMethod r2, 1, .Str",
-			"closure r2, k6 (<Code>)",
+			"callWith r2, k6 (16 bytes)",
+			"returnFrom r0, r1",
+			"dispatch r4, r1",
+			"closure r2, k7 (<Code>)",
 			"loadCapture r2, 0",
 			"newArray r2, k3 (<ContainerDescriptor>)",
 			"atPos r2, r0, r1",
@@ -456,7 +466,9 @@ struct BytecodeTests {
 		})
 		// A regex instruction is shown under the name of the regex
 		// instruction, never as `regex`; `RegexInstructionTests` lists them.
-		let all = Set(Opcode.allCases.map(\.mnemonic)).subtracting(["regex"])
+		// A control instruction is shown under its own name, never as
+		// `control`; every one of them has a line above.
+		let all = Set(Opcode.allCases.map(\.mnemonic)).subtracting(["regex", "control"]).union(ControlOpcode.allCases.map(\.mnemonic))
 		#expect(shown == all)
 	}
 

@@ -383,6 +383,28 @@ enum CoreOperators {
 				"Cannot resolve caller \(routine)(\(operand)); the following candidates\nmatch the type but require mutable arguments:\n    (Mu:D $a is rw)"
 			)
 		}
+		// A natively typed variable is not a plain scalar to the inline
+		// path of the instruction, which sends it here; its content is
+		// always a number of its kind, so the step is done in place. An
+		// `int` that would leave 64 bits goes on to the general way, which
+		// reports it.
+		let native = runtime.heap.aux(of: runtime.heap.field(target.ref, ScalarLayout.descriptor).ref)
+		if native == DescriptorFlags.rw.rawValue | DescriptorFlags.nativeInt.rawValue {
+			let old = runtime.heap.field(target.ref, ScalarLayout.value)
+			if old.isInt {
+				// Native integers wrap around at 64 bits.
+				let updated = Value.int(old.intValue &+ delta)
+				runtime.heap.setField(target.ref, ScalarLayout.value, updated)
+				return returningOld ? old : updated
+			}
+		} else if native == DescriptorFlags.rw.rawValue | DescriptorFlags.nativeNum.rawValue {
+			let old = runtime.heap.field(target.ref, ScalarLayout.value)
+			if old.isNum {
+				let updated = Value.num(old.numValue + Double(delta))
+				runtime.heap.setField(target.ref, ScalarLayout.value, updated)
+				return returningOld ? old : updated
+			}
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		var old = runtime.heap.decont(target)

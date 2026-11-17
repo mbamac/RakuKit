@@ -209,6 +209,10 @@ extension CodeGenerator {
 	// the element itself, which an assignment changes. With an arrow the
 	// parameter gets the value, which cannot be assigned to.
 	mutating func emitForLoop(_ loop: ForLoop, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if let signature = loop.signature, !isSinglePlainParameter(signature) {
+			try emitForLoopBinding(loop, signature, at: position, into: target, &runtime)
+			return
+		}
 		let state = try emitForHead(loop.source, at: position, &runtime)
 		let scratch = try allocate(at: position)
 		if let signature = loop.signature {
@@ -219,6 +223,139 @@ extension CodeGenerator {
 			popTopic()
 		}
 		emitForTail(state, into: target)
+	}
+
+	// Tells whether the signature after an arrow is one variable and
+	// nothing else: the case a loop handles with one instruction per turn.
+	func isSinglePlainParameter(_ signature: Signature) -> Bool {
+		guard signature.parameters.count == 1, let parameter = signature.parameters.first else {
+			return false
+		}
+		return parameter.kind == .positional && !parameter.isOptional && parameter.defaultValue == nil
+			&& parameter.traits.isEmpty && parameter.type == nil && parameter.variable != nil
+			&& parameter.variable?.twigil == nil
+	}
+
+	// `for` with a block that takes several elements a turn, or whose
+	// parameters are more than plain variables.
+	//
+	// The block still runs in the frame of the loop: a turn takes as many
+	// slots as the block has parameters and puts each into the register
+	// of its parameter, by the rules of a routine's parameters. When the
+	// elements run out in the middle of a turn, a parameter that may be
+	// left out gets its default, and one that may not ends the loop with
+	// the failure of a call with too few arguments. A block that takes
+	// nothing cannot be given an element at all.
+	mutating func emitForLoopBinding(_ loop: ForLoop, _ signature: Signature, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let parameters = signature.parameters
+		var required = 0
+		for parameter in parameters {
+			guard parameter.kind == .positional, parameter.variable?.twigil == nil else {
+				throw notYetImplemented("Parameters of a loop's block other than positional ones", at: parameter.range.lowerBound)
+			}
+			if !parameter.isOptional {
+				required += 1
+			}
+		}
+		let mark = nextRegister
+		let list = try allocate(at: position)
+		let count = try allocate(at: position)
+		let index = try allocate(at: position)
+		try emitExpression(loop.source, into: list, &runtime)
+		setLine(position)
+		builder.emitCallNative(runtime.intrinsics.forSource, list, argumentCount: 1)
+		builder.emit(.move, count, list)
+		builder.emitCallNative(runtime.intrinsics.forCount, count, argumentCount: 1)
+		builder.emitLoadInt(index, 0)
+
+		if parameters.isEmpty {
+			let done = builder.newLabel()
+			builder.emitJump(.jumpIfNotLt, index, count, to: done)
+			try emitWrongElementCount(fewest: 0, most: 0, got: 1, at: position, &runtime)
+			builder.bind(done)
+			builder.emit(.loadNil, target)
+			release(to: mark)
+			return
+		}
+
+		// The registers of the parameters live as long as the loop.
+		let homes = try allocate(parameters.count, at: position)
+		let place = try allocate(at: position)
+		let element = try allocate(at: position)
+		let body = builder.newLabel()
+		let test = builder.newLabel()
+		builder.emitJump(to: test)
+		builder.bind(body)
+
+		// The parameters become names of the block's scope one by one, so
+		// that a default value sees the ones in front of it.
+		let scope = loop.body.scope
+		scopeChain.append(scope)
+		variableRegisters[scope] = [:]
+		for (offset, parameter) in parameters.enumerated() {
+			let home = homes.advanced(by: offset)
+			setLine(parameter.range.lowerBound)
+			if offset == 0 {
+				// The test of the loop has made sure there is one.
+				builder.emit(.atPos, element, list, index)
+			} else {
+				let present = builder.newLabel()
+				let bind = builder.newLabel()
+				builder.emit(.addImm, place, index, immediate: offset)
+				builder.emitJump(.jumpIfLt, place, count, to: present)
+				if let value = parameter.defaultValue {
+					try emitExpression(value, into: element, &runtime)
+				} else if parameter.isOptional {
+					let type = try parameterType(parameter, runtime) ?? .mu
+					let undefined = builder.constant(typeObject: type)
+					builder.emit(.loadConst, element, undefined)
+				} else {
+					try emitWrongElementCount(fewest: required, most: parameters.count, got: offset, at: parameter.range.lowerBound, &runtime)
+				}
+				builder.emitJump(to: bind)
+				builder.bind(present)
+				builder.emit(.atPos, element, list, place)
+				builder.bind(bind)
+			}
+			if let type = try parameterType(parameter, runtime) {
+				let inner = nextRegister
+				let window = try allocate(3, at: parameter.range.lowerBound)
+				builder.emit(.move, window, element)
+				let wanted = builder.constant(typeObject: type)
+				builder.emit(.loadConst, window.advanced(by: 1), wanted)
+				let name = builder.constant(string: parameter.variable?.text ?? "")
+				builder.emit(.loadConst, window.advanced(by: 2), name)
+				builder.emitCallNative(runtime.intrinsics.checkParameterType, window, argumentCount: 3)
+				release(to: inner)
+			}
+			try emitParameterValue(parameter, from: element, into: home, scope: scope, &runtime)
+			if let variable = parameter.variable {
+				variableRegisters[scope]?[variable.text] = home
+			}
+		}
+		let placed = variableRegisters[scope] ?? [:]
+		scopeChain.removeLast()
+
+		let scratch = try allocate(at: position)
+		try emitBlock(loop.body, placing: placed, into: scratch, &runtime)
+
+		builder.emit(.addImm, index, index, immediate: parameters.count)
+		builder.bind(test)
+		builder.emitJump(.jumpIfLt, index, count, to: body)
+		builder.emit(.loadNil, target)
+		release(to: mark)
+	}
+
+	// Emits the failure of a turn that cannot give the block of a loop the
+	// elements it takes.
+	mutating func emitWrongElementCount(fewest: Int, most: Int, got: Int, at position: Int, _ runtime: inout Runtime) throws {
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		builder.emitLoadInt(window, Int64(fewest))
+		builder.emitLoadInt(window.advanced(by: 1), Int64(most))
+		builder.emitLoadInt(window.advanced(by: 2), Int64(got))
+		builder.emitCallNative(runtime.intrinsics.wrongElementCount, window, argumentCount: 3)
+		release(to: mark)
 	}
 
 	// MARK: Statement modifiers

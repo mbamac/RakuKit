@@ -672,7 +672,9 @@ public struct Heap: ~Copyable {
 	/// For a container reference this is the type of the container itself;
 	/// use ``decont(_:)`` first to ask about the content. ``Value/absent``
 	/// has the type `.null`.
-	@inlinable
+	// Always inlined: called as an ordinary function on the heap of a
+	// runtime, it is handed a copy of the whole heap structure.
+	@inlinable @inline(__always)
 	public func typeID(of value: Value) -> TypeID {
 		if value.isInt {
 			return .int
@@ -707,7 +709,7 @@ public struct Heap: ~Copyable {
 
 	/// Tells whether a value is defined: anything but a type object and
 	/// ``Value/absent``. A container is asked about its content.
-	@inlinable
+	@inlinable @inline(__always)
 	public func isDefined(_ value: Value) -> Bool {
 		let content = decont(value)
 		if content.isObject {

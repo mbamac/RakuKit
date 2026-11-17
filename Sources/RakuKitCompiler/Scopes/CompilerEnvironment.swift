@@ -69,6 +69,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	let modules: ModuleProvider?
 	var scopes: [ScopeRecord]
 	var current = 0
+	// The routines of the unit scope that earlier units of the same
+	// runtime left behind, by name, until this unit declares its own.
+	var sessionRoutines: Set<String> = []
 
 	/// Warnings about declarations, in source order.
 	public private(set) var worries: [SyntaxError] = []
@@ -188,6 +191,15 @@ public final class CompilerEnvironment: CompilationEnvironment {
 
 		case .routine(let symbol):
 			let name = symbol.name.text
+			if current == 0 && sessionRoutines.contains(name) {
+				// A routine an earlier unit left behind gives way to one
+				// this unit declares under its name. The name keeps its
+				// place among the declarations of the scope.
+				sessionRoutines.remove(name)
+				scopes[0].imports.removeAll { $0.name == name }
+				scopes[0].routines[name] = symbol.multiplicity
+				return
+			}
 			if let existing = scopes[current].routines[name] {
 				// Candidates of one name add up; anything else claims the
 				// name alone.
@@ -359,6 +371,31 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		}
 	}
 
+	/// Brings the routines earlier units left in the runtime into the
+	/// scope of this unit: the named routines every unit declares in its
+	/// outermost scope stay callable in the units compiled after it. Of
+	/// several routines left under one name the latest counts, and a
+	/// routine this unit declares under the name replaces it.
+	///
+	/// - Parameter module: The name the runtime keeps those routines
+	///   under.
+	func importSessionRoutines(from module: String) {
+		guard let runtime else {
+			return
+		}
+		for export in runtime.pointee.exports(ofModule: module).reversed() where scopes[0].routines[export.name] == nil {
+			scopes[0].routines[export.name] = .single
+			scopes[0].variables.append(DeclaredVariable(
+				name: "&" + export.name,
+				scope: .my,
+				range: SourceRange(0, 0),
+				role: .routine
+			))
+			scopes[0].imports.append((name: export.name, routine: export.routine))
+			sessionRoutines.insert(export.name)
+		}
+	}
+
 	func indexOfVariable(_ name: String, in scope: Int) -> Int? {
 		scopes[scope].variables.firstIndex { $0.name == name }
 	}
@@ -436,6 +473,24 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		while next >= 0 {
 			if let index = indexOfVariable(name, in: next) {
 				return scopes[next].variables[index].role
+			}
+			next = scopes[next].parent
+		}
+		return nil
+	}
+
+	/// The scope whose declaration a name means when it is used in a scope:
+	/// the nearest one, from the scope outwards, that declares the name.
+	/// `nil` when no scope does.
+	///
+	/// - Parameters:
+	///   - name: The name with its sigil; a routine is `&` and its name.
+	///   - scope: The scope the name is used in.
+	public func declaringScope(of name: String, from scope: ScopeID) -> ScopeID? {
+		var next = scope.rawValue
+		while next >= 0 {
+			if indexOfVariable(name, in: next) != nil {
+				return ScopeID(next)
 			}
 			next = scopes[next].parent
 		}

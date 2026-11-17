@@ -497,7 +497,7 @@ struct StringTests {
 	}
 
 	@Test("forms of interpolation that are not handled yet are reported as such", arguments: [
-		#""$0""#, #""$*OUT""#, #""$(1)""#, #""$@a""#, #""&a()""#, #"'a\q[x]b'"#,
+		#""$0""#, #""$(1)""#, #""$@a""#, #""&a()""#, #"'a\q[x]b'"#,
 	])
 	func interpolationNotYetImplemented(code: String) {
 		let rejected = failure(of: code)
@@ -924,11 +924,11 @@ struct ErrorTests {
 	}
 
 	@Test("constructs that are outside the supported language are reported as not yet implemented", arguments: [
-		"my ($a, $b) = 1, 2", "my Int $y", "my $y is rw", "my $y ::= 1",
+		"my ($a, $b) = 1, 2", "my Int:D $y", "my $y is rw", "my $y ::= 1",
 		"$x .= foo", "loop { }",
-		"-> $y { }", "1 R- 2", "$*OUT", "$0", "class A { }",
-		":a", "do { }", "qw<a b>", "m/x/", "q:to/END/", "«a b»",
-		"$x.^name", "&f", "1 Z+ 2", "4 !eq 5",
+		"1 R- 2", "$0", "class A { }",
+		"do { }", "qw<a b>", "m/x/", "q:to/END/", "«a b»",
+		"$x.^name", "&infix:<+>", "1 Z+ 2", "4 !eq 5",
 		"given 1 { }", "with 1 { }", "constant X = 1", "BEGIN { }", "‘x’",
 		"@(1)", "%(a => 1)", "Foo::Bar", "no strict",
 	])

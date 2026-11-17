@@ -1,0 +1,264 @@
+# Signatures: optional and default parameters, parameters passed by name, parameters that
+# collect arguments, arguments that are flattened, copies of parameters, the number and
+# the type of the arguments of a call. Each line is a program; see
+# scripts/vectors/program-vectors.pl.
+
+# Optional parameters
+sub f($x?) { $x.defined }; say f(); say f(1)
+sub f($x?) { say $x.WHAT }; f(); f(1)
+sub f(Int $x?) { say $x.WHAT }; f(); f(2)
+sub f(Str $x?) { say $x.WHAT }; f()
+sub f(@a?) { say @a.elems }; f(); f([1, 2])
+sub f(%h?) { say %h.elems }; f(); f({a => 1})
+sub f($x, $y?) { $y.defined ?? "$x $y" !! $x }; say f(1); say f(1, 2)
+sub f($x?, $y?) { say $x.defined; say $y.defined }; f(); f(1); f(1, 2)
+sub f($x = 1, $y?) { say $x }; f(); f(5)
+sub f($x?) { $x = 5 }; my $v = 1; f($v)
+sub f($x? is copy) { $x = 5; $x }; say f()
+sub f($x?, $y?) { say $x.defined }; f(1); f(Any)
+
+# Default values
+my $n = 0; sub f($x = ++$n) { $x }; say f(); say f(); say f(10); say f()
+sub f($x, $y = $x * 2) { "$x $y" }; say f(1); say f(1, 5)
+sub f($x = 1, $y = $x + 1, $z = $y + 1) { "$x $y $z" }; say f(); say f(5); say f(5, 7)
+my $z = 8; sub f($x = $z) { $x }; say f(); $z = 9; say f()
+sub f($x = 5) { $x.defined }; say f(Any); say f()
+sub f($x = 5) { $x.WHAT }; say f(Any); my $u; say f($u)
+sub f($x = 5) { $x }; say f(Nil)
+sub f($x = 5) { $x }; say f(0)
+sub f($x = []) { $x.push(1); $x.elems }; say f(); say f()
+sub f($x = 5) { $x = 6 }; f()
+sub f($x is copy = 5) { $x = 6; $x }; say f(); say f(1)
+sub f($x = die 'boom') { $x }; say f(1); f()
+sub f(:$y = 5) { $y }; say f(); say f(:y(0)); say f(:y(1))
+sub f(:$y = 1, :$z = $y + 1) { "$y $z" }; say f(); say f(:y(5)); say f(:z(0))
+sub f(@a = (1, 2)) { @a.elems }; say f(); say f([1, 2, 3])
+sub f($x = 1, $y) { }
+
+# Named parameters
+sub f(:$y) { $y }; say f(); say f(:y(1)); say f(y => 2); say f(:y); say f(:!y); my $y = 7; say f(:$y)
+sub f(:$y) { $y.defined }; say f(); say f(:y(Any))
+sub f(:y($z)) { $z }; say f(:y(3)); say f(y => 4)
+sub f(:y($z)) { $z }; f(:z(3))
+sub f(:y(:$z)) { $z }; say f(:y(1)); say f(:z(2))
+sub f($x, :$y) { "$x $y" }; say f(1, :y(2)); say f(:y(2), 1)
+sub f($x, :$y, :$z) { "$x $y $z" }; say f(:z(2), -3, :y(1))
+sub f(:$y) { $y }; say f(:y(1), :y(2))
+sub f(:$y) { $y }; say f(:y(1), y => 2, :y(3))
+sub f(*%h) { %h.elems }; say f(:y(1), y => 2)
+sub f(:$y) { $y }; my %h = y => 9; say f(|%h); say f(:y(1), |%h); say f(|%h, :y(1))
+sub f(:$y!) { $y }; say f(:y(1)); say f(:y(Any)).defined
+sub f(:$y!) { $y }; f()
+sub f(:$y!) { $y }; f(:z(1))
+sub f(:$y!) { $y }; my $a = 1; f($a)
+sub f($x, :$y!) { $x }; f(1)
+sub f(:$y) { $y }; f(:y(1), :z(2))
+sub f(:$y) { 1 }; f(:z(1), :w(2))
+sub f() { 1 }; f(:a(1))
+sub f($x) { $x }; f(y => 1)
+sub f($x) { $x }; say f('y' => 1)
+sub f($x) { $x }; my $p = y => 1; say f($p)
+sub f(:$y) { $y }; my $p = y => 1; f($p)
+sub f(:$y) { $y }; my $p = y => 1; say f(|$p)
+sub f(Int :$y) { $y.WHAT }; say f()
+sub f(Int :$y) { $y }; f(:y('a'))
+sub f(:$y is copy) { $y = 3; $y }; say f(); say f(:y(1))
+sub f(:$y) { $y = 3 }; f()
+sub f(:$y = 5) { $y }; say f(:y)
+sub f(:$y, :$z) { "$y $z" }; say f(:z(1), :y(2)); say f(y => 3, z => 4)
+
+# Parameters that collect the rest
+sub f(*@a) { @a.elems }; say f(); say f(1); say f(1, 2, 3)
+sub f(*@a) { @a.join('|') }; say f((1, 2), [3, 4], 5)
+sub f(*@a) { @a.elems }; my @b = 1, 2; say f(@b, 3)
+sub f(*@a) { @a.elems }; say f(1, (2, 3), ((4, 5), 6))
+sub f(*@a) { @a.elems }; my $l = (1, 2); say f($l, 3)
+sub f(*@a) { @a.elems }; say f(Empty); say f(()); say f(Nil); say f(Any)
+sub f(*@a) { @a.push(9); @a.elems }; my @b = 1, 2; say f(@b); say @b.elems
+sub f(*@a) { @a[0] = 9 }; my $x = 1; f($x); say $x
+sub f($x, *@a, :$n, *%h) { $x ~ '|' ~ @a.join(',') ~ '|' ~ $n ~ '|' ~ %h.elems }; say f(1, 2, 3, :n(4), :m(5))
+sub f(*@a) { 1 }; f(a => 1)
+sub f(*%h) { %h.elems }; say f(); say f(:a(1), :b(2))
+sub f(*%h) { %h<a> = 2 }; my $v = 1; f(:a($v)); say $v
+sub f(*%h) { %h<a> = 2 }; my %g = a => 1; f(|%g); say %g<a>
+sub f($x, *@a) { $x }; f()
+sub f($x, *@a) { $x }; my @e; f(|@e)
+sub f($a, $b, *@r) { 1 }; my $v = 1; f($v)
+sub f($x, *@a) { @a.elems }; my @b = 1, 2, 3; say f(@b); say f(|@b)
+sub f($x?, *@a) { @a.elems }; say f(); say f(1); say f(1, 2, 3)
+sub f(*@a, *%h) { @a.elems ~ ' ' ~ %h.elems }; say f(1, 2, :a(3))
+sub f(*@a, $x) { }
+sub f(*@a, $x?) { }
+
+# Arguments that are flattened
+sub f($a, $b) { "$a$b" }; my @a = 1, 2; say f(|@a)
+sub f($a, $b) { "$a$b" }; my $l = (1, 2); say f(|$l)
+sub f($a, $b) { "$a$b" }; say f(|(1, 2))
+sub f(*@a) { @a.join('-') }; my @bc = 'b', 'c'; say f('a', |@bc, 'd')
+sub f(*@a) { @a.elems }; my @e; say f(|@e); say f(1, |@e, 2); say f(|())
+sub f($x) { $x }; my @e; f(|@e)
+sub f(:$a, :$b) { "$a$b" }; my %h = a => 1, b => 2; say f(|%h)
+sub f(:$a) { $a }; my %h = a => 1, k => 2; f(|%h)
+sub f(:$a) { $a }; my $h = {a => 1}; say f(|$h)
+sub f(:$a) { $a }; say f(|(a => 1))
+sub f(*@a) { @a.elems }; say f(|(a => 1, b => 2))
+sub f(*@a) { @a.elems }; my %h = a => 1; say f(|%h.kv)
+sub f(*@a) { @a.elems }; my @a = (1, 2), 3; say f(|@a)
+sub f($x) { $x }; my @a = [1, 2],; say f(|@a)
+sub f($x) { $x }; my $s = 5; say f(|$s)
+sub f(:$a) { $a }; my %h = a => 1; say f(|%h, :a(2)); say f(:a(0), |%h)
+sub f($x) { $x = 1 }; my @a = 1; f(|@a)
+
+# Copies and aliases of parameters
+sub f($x is copy) { $x = 5; $x }; my $v = 1; say f($v); say $v
+sub f($x is copy) { $x++; $x }; say f(1)
+sub f($x is copy) { $x }; say f(Nil).WHAT
+sub f(@a is copy) { @a.push(9); @a.elems }; my @b = 1, 2; say f(@b); say @b.elems
+sub f(%h is copy) { %h<z> = 3; %h.elems }; my %g = a => 1; say f(%g); say %g.elems
+sub f(@a) { @a.push(9) }; my @b = 1, 2; f(@b); say @b.elems
+sub f(%h) { %h<z> = 3 }; my %g = a => 1; f(%g); say %g.elems
+sub f($x) { $x = 5 }; f(1)
+sub f($x) { $x += 1 }; my $v = 1; f($v)
+sub f($x) { $x := 5 }; f(1)
+sub f($x is copy) { $x := 5; $x }; say f(1)
+sub f(Int $x is copy) { $x = 'a' }; f(1)	!! X::TypeCheck::Assignment	Type check failed in assignment to $x; expected Int but got Str ("a")
+my $c = -> $x is copy { $x++; $x }; say $c(1)
+for 1, 2 -> $x is copy { $x++; say $x }
+sub f(:$y is copy = 3) { $y++; $y }; say f()
+
+# The number of the arguments of a call that cannot be seen when compiling
+sub f($x) { }; my $v = 1; f($v, $v)
+sub f($x, $y) { }; my $v = 1; f($v)
+sub f($x, $y?) { }; my $v = 1; f($v, $v, $v)
+sub f($x, $y?) { }; my @e; f(|@e)
+sub f($x, $y?, $z?) { }; my $v = 1; f($v, $v, $v, $v)
+sub f($x = 1) { }; my $v = 1; f($v, $v)
+sub f($x, $y = 5) { }; f(1, 2, 3)
+sub f() { }; my $v = 1; f($v)	!! X::AdHoc	Too many positionals passed; expected 0 arguments but got 1
+sub f(:$y) { }; my $v = 1; f($v)
+sub f($x, :$y) { }; my $v = 1; f($v, $v)
+sub f($x) { }; my $v = 1; say 'reached'; f($v, $v); say 'never'
+sub f($x) { }; my $v = 1; say try { f($v, $v) }; say $!.WHAT
+
+# The number of the arguments of a call that is found when compiling
+sub f($x) { }; f(1, 2)
+sub f($x, $y) { }; f(1)
+sub f($x, $y?) { }; f(1, 2, 3)
+sub f($x, $y = 5) { }; f()
+sub f($x, *@r) { }; f()
+sub f() { }; f(1)
+sub f(:$y!) { }; f()
+sub f($x, :$y!) { }; f(1)
+sub f(Int $x) { }; f('a')
+sub f(Int $x) { }; f(1.5)
+sub f(Int $x) { }; f(Nil)
+sub f(Int $x) { }; my @a; f(@a)
+sub f($x) { }; f(1, 2) if 0
+sub f($x) { }; say 'first'; say try { f(1, 2) }
+sub f($x) { }; sub g { f(1, 2) }; say 'defined'
+
+# The type of an argument
+sub f(Int $x) { $x }; my $s = 'a'; f($s)
+sub f(Int $x) { $x }; f(Any)
+sub f(Int $x) { $x }; my $u; f($u)
+sub f(Int $x) { }; my $n = 1.5e0; f($n)
+sub f(Int $x) { }; my $n = 2.5; f($n)
+sub f(Str $x) { }; my $b = True; f($b)
+sub f(Int $x, Str $y) { }; my $b = 2; f(1, $b)
+sub f(&c) { c() }; f(5)
+sub f(&c) { c() }; sub g { 'called' }; say f(&g)
+sub f(Int $x) { $x }; say f(True)
+sub f(Int $x) { $x }; my $v = 'a'; say try { f($v) }; say $!.WHAT
+sub f(Int $x) { $x }; say f(1); my $s = 'a'; say 'reached'; f($s)
+sub f(Numeric $x) { $x }; say f(1); say f(1.5); my $s = 'a'; f($s)
+sub f(Str $x) { $x }; say f('a'); my $i = 1; f($i)
+sub f(Positional $x) { $x.elems }; say f([1, 2]); my $i = 1; f($i)
+
+# Parameters in the wrong order
+sub f($x?, $y) { }
+sub f($x = 1, $y) { }
+sub f($a, :$y, $b) { }
+sub f($x! = 1) { }
+
+# A call of a built-in routine that cannot work
+exit(1, 2)
+say 'first'; exit(1, 2)
+say 'first'; defined()
+say 'first'; defined(1, 2)
+
+# Anonymous routines
+my $f = sub ($x, $y = 2) { $x + $y }; say $f(1); say $f(1, 5)
+my $f = sub (:$n) { $n }; say $f(:n(4))
+my $f = sub (*@a) { @a.elems }; say $f(1, 2, 3)
+my $f = sub ($x) { $x }; my $v = 1; $f($v, $v)
+
+# Names that stand for roles as the type of a parameter
+sub f(Numeric $x) { 'n' }; say f(1); say f(1.5); say f(1e0)
+sub f(Real $x) { 'r' }; say f(1); say f(1.5); say f(1e0)
+sub f(Stringy $x) { 's' }; say f('a')
+sub f(Positional $x) { 'p' }; say f([1]); say f((1, 2))
+sub f(Associative $x) { 'a' }; my %h; say f(%h); say f({a => 1})
+sub f(Callable $x) { 'c' }; sub g { 1 }; say f({ 1 }); say f(&g); say f(-> $x { $x })
+sub f(Numeric $x) { 'n' }; my $s = 'a'; f($s)
+sub f(Real $x) { 'r' }; my $s = 'a'; f($s)
+sub f(Stringy $x) { 's' }; my $s = 1; f($s)
+sub f(Positional $x) { 'p' }; my $s = 1; f($s)
+sub f(Associative $x) { 'a' }; my $s = 1; f($s)
+sub f(Callable $x) { 'c' }; my $s = 1; f($s)
+sub f(Numeric $x) { 'n' }; f('a')
+sub f(Positional $x) { 'p' }; f(1)
+multi f(Numeric $x) { 'n' }; multi f(Stringy $x) { 's' }; say f(1); say f('a'); say f(2.5)
+multi f(Positional $x) { 'p' }; multi f(Associative $x) { 'a' }; my %h; say f([1]); say f(%h)
+multi f(Int $x) { 'int' }; multi f(Numeric $x) { 'numeric' }; say f(1); say f(1.5)
+multi f(Numeric $x) { 'numeric' }; multi f(Any $x) { 'any' }; say f(1); say f('a')
+
+# What the value is shown as in an error of the type of an argument
+sub f(Int $x) { }; my $a = [1, 2]; f($a)
+sub f(Int $x) { }; my $h = {a => 1}; f($h)
+sub f(Int $x) { }; my $r = 1/3; f($r)
+sub f(Int $x) { }; my $n = 1e0; f($n)
+sub f(Int $x) { }; my $n = -2.5e0; f($n)
+sub f(Str $x) { }; my $n = 12; f($n)
+sub f(Str $x) { }; my $b = False; f($b)
+sub f(Int $x) { }; my $s = "a\nb"; f($s)
+sub f(Int $x) { }; my $s = "q\"q"; f($s)
+sub f(Int $x) { }; my $l = (1, 2); f($l)
+sub f(Int $x) { }; f(Str)
+sub f(Int $x) { }; f(Nil)
+
+# `return` with a pair gives the pair, and a call still takes a pair as a named argument
+sub f { return :a }; say f()
+sub f { return :a(5) }; say f()
+sub f { return :!a }; say f()
+sub f { return a => 1, b => 2 }; say f()
+sub f { return (a => 1) }; say f()
+sub f(:$a) { $a }; say f(a => 1); say f(:a(2))
+sub f(*%h) { %h.elems }; say f(a => 1, b => 2)
+sub f { return 1, :a(2) }; say f()
+
+# Parameters that are written through, and parameters bound as they are
+sub f($x is rw) { $x = 5 }; my $v = 1; f($v); say $v
+sub f($x is rw) { $x++ }; my $v = 1; f($v); f($v); say $v
+sub f($x is rw) { $x }; my $v = 7; say f($v)
+sub f(:$y is rw) { $y = 3 }; my $v = 1; f(:y($v)); say $v
+my $c = -> $x is rw { $x = 9 }; my $v = 1; $c($v); say $v
+my @a = 1, 2; for @a -> $x is rw { $x *= 10 }; say @a
+sub f($x is raw) { $x }; my $v = 1; say f($v)
+sub f($x is raw) { $x = 5 }; my $v = 1; f($v); say $v
+sub f($x is raw) { $x }; say f(3)
+sub f($x is rw) { $x = 5 }; my $a = 1; my $b = 2; f($a); f($b); say $a + $b
+
+# A trait written after the default value
+sub f($x = 1 is copy) { }	!! X::Parameter::AfterDefault	The trait 'is copy' came after the default value. Did you mean: ...is
+sub f($x? is rw) { 1 }; say 1
+sub f($x is rw = 5) { 1 }; say 1
+sub f(:y($z) is rw) { 1 }; say 1
+sub f($ is rw = 1) { 1 }; say 1
+my $b = -> $x? is rw { 1 }; say 1
+sub f(:$y! is rw) { $y = 3 }; my $a = 1; f(:y($a)); say $a
+sub f(:$y is rw, :$z is rw) { 1 }; say 1	!! X::Comp::Group	Cannot use 'is rw' on optional parameter '$y'.
+sub f(:$y is rw) { 1 }; sub g($a?, $b) { 1 }	!! X::Comp::Group	Cannot use 'is rw' on optional parameter '$y'.
+sub f(*@a is rw) { 1 }; say 1	!! X::AdHoc	For parameter '@a', '@' sigil containers don't need 'is rw' to be writable
+sub f(:$y is raw) { 1 }; say 1
+sub f(:$y is copy) { $y = 3; $y }; say f()
+sub f(:$y = 1 is copy) { }	!!X::Parameter::AfterDefault	The trait 'is copy' came after the default value. Did you mean: ...is

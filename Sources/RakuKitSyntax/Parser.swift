@@ -274,7 +274,8 @@ public struct Parser {
 
 	mutating func parseStatement() throws -> Statement {
 		let start = lexer.position
-		if lexer.peek() == "{" {
+		// `{*}` is a term of its own, not a block that holds a star.
+		if lexer.peek() == "{" && !lexer.matches("{*}") {
 			// Braces at the start of a statement are a block that runs where
 			// it stands, unless they compose a hash or the statement goes
 			// on: then they are the first term of an expression.
@@ -485,11 +486,14 @@ public struct Parser {
 		let signatureStart = lexer.position
 		var signatureEnd = signatureStart
 		var parameters: [Parameter] = []
+		var zone = ParameterZone.required
 		while lexer.peek() != "{" {
 			if lexer.isAtEnd {
 				throw makeError(.missing(what: "block"), at: signatureEnd)
 			}
-			parameters.append(try parseParameter())
+			let parameter = try parseParameter()
+			try checkOrder(of: parameter, zone: &zone)
+			parameters.append(parameter)
 			signatureEnd = lexer.position
 			try lexer.skipWhitespace()
 			if lexer.peek() == "," {

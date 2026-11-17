@@ -102,6 +102,22 @@ extension Runtime {
 				case .immediate:
 					line = "\(regex.mnemonic) \(a), \(Instruction.signedWide(word))"
 				}
+			case .control:
+				// Shown under the name of the control instruction.
+				let sub = Instruction.controlOpcode(word)
+				guard let control = ControlOpcode(rawValue: sub) else {
+					line = "<invalid control instruction \(sub)>"
+					break
+				}
+				switch control.shape {
+				case .registerConstant:
+					let constant = Instruction.wide(word)
+					line = "\(control.mnemonic) r\(a), k\(constant) (\(describeConstant(constant, of: code)))"
+				case .registerPair:
+					line = "\(control.mnemonic) r\(a), r\(b)"
+				case .registerJump:
+					line = "\(control.mnemonic) r\(a), @\(index + 1 + Instruction.signedWide(word))"
+				}
 			}
 			lines.append(line)
 			index += 1

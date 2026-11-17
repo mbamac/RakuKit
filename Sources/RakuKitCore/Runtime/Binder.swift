@@ -1,0 +1,1120 @@
+// Binding: what a call does when it is more than "a frame for exactly these
+// positional arguments", and the control instructions that go with it.
+//
+// A call takes one of two ways. The short way is in the loop: a closure or a
+// code object whose signature is a row of positionals, called with exactly
+// that many. Everything else comes here:
+//
+// - a dispatcher, which first chooses a candidate, or runs its `proto`;
+// - code whose signature has to be bound (`bindsSignature`): parameters that
+//   are optional, named, typed, or collect the rest;
+// - a call that passes arguments by name or flattens some (`callWith`);
+// - a call of plain code with the wrong number of arguments, and of code
+//   with optional parameters at its end.
+//
+// The arguments of a call are described by `CallArguments`: a row of
+// positional values and a row of named ones with their names, wherever in
+// rooted memory they lie. For an ordinary call that is the registers of the
+// caller; for a call with flattened arguments and for the `{*}` of a `proto`
+// it is the storage of lists made for the purpose.
+//
+// Binding writes one value per parameter, in the order of the signature,
+// into a row of scoped roots, and only when the whole signature is bound
+// copies the row into the registers the new frame starts with: parameter
+// `i` is register `i`. The arguments are therefore never overwritten while
+// they are still being read, and a call that fails has changed nothing.
+//
+// What binding decides: which argument belongs to which parameter, whether
+// the numbers fit, whether every argument has the type its parameter asks
+// for, what a parameter gets that was left out, and what the collecting
+// parameters hold. What it leaves to the code of the callee, which the
+// compiler emits at its start: taking a scalar argument as an item, the
+// container of an `is copy` parameter, and the default values, which are
+// expressions of the callee. A parameter with a default value that was left
+// out is absent in its register, and the code tests for that
+// (`jumpIfPresent`).
+
+/// The arguments of one call, wherever they lie. The memory is rooted by
+/// whoever describes the call.
+struct CallArguments {
+	// The positional arguments, as they were passed: containers included.
+	var positional: UnsafePointer<Value>
+	var positionalCount: Int
+	// The symbol of the name of each named argument; nil when there are
+	// none.
+	var names: UnsafePointer<UInt32>?
+	// The named arguments, as they were passed.
+	var named: UnsafePointer<Value>?
+	var namedCount: Int
+}
+
+/// Field indices of the record of a call's arguments: what the hidden
+/// parameter of a `proto` with a body holds, and what `{*}` dispatches on.
+/// A cell of the runtime's own; no program sees one.
+enum CallRecordLayout {
+	// A list of the positional arguments, as passed.
+	static let positional = 0
+	// A list of the named arguments, as passed.
+	static let named = 1
+	// A cell of bytes: the symbol of each named argument's name, 32 bits
+	// each.
+	static let names = 2
+	// The dispatcher the `proto` was run by; absent when the `proto` was
+	// called by other means, which leaves `{*}` nothing to dispatch to.
+	static let dispatcher = 3
+
+	static let fieldCount = 4
+}
+
+extension ExceptionName {
+	/// `X::ControlFlow::Return`.
+	public static let controlFlowReturn = ExceptionName("X::ControlFlow::Return")
+	/// `X::NoDispatcher`.
+	public static let noDispatcher = ExceptionName("X::NoDispatcher")
+}
+
+/// The native functions compiled code calls around calls and returns.
+///
+/// **Named arguments and native functions.** A native function takes
+/// positional arguments only: the registers of the call. A call of a
+/// built-in routine or method that passes an argument by name or flattens
+/// one is refused by the compiler with `X::NYI`. A built-in that needs
+/// named arguments is written in Raku in the prelude, where the signature
+/// is bound like that of any routine.
+enum CoreControl {
+	// The class name of the failure a `return` travels as while it crosses
+	// native code on its way to its routine. No type has it.
+	static let returnTypeName = "RakuKit::Return"
+
+	// Gives a dispatcher its `proto`. Two arguments: the dispatcher and the
+	// closure of the `proto`. Returns the dispatcher.
+	static func setProto(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, "set-proto", &runtime)
+		let dispatcher = runtime.heap.decont(arguments[0])
+		let proto = runtime.heap.decont(arguments[1])
+		guard runtime.heap.isDispatcher(dispatcher), runtime.heap.isInvocable(proto) else {
+			throw runtime.fail(.invalidOperand, "set-proto needs a dispatcher and a routine")
+		}
+		runtime.heap.setField(dispatcher.ref, DispatcherLayout.proto, proto)
+		return dispatcher
+	}
+
+	// `{*}` where no dispatcher is at work. One argument: the name the
+	// failure mentions.
+	static func noDispatcher(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		var name = "{*}"
+		if arguments.count > 0, runtime.heap.isStr(runtime.heap.decont(arguments[0])) {
+			name = runtime.heap.string(of: runtime.heap.decont(arguments[0]))
+		}
+		throw runtime.noDispatcher(name)
+	}
+
+	// `return` written where no routine is around it.
+	static func returnOutside(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		throw runtime.raise(.controlFlowReturn, "Attempt to return outside of any Routine")
+	}
+
+	// The failure of a turn of a loop whose block takes a number of
+	// elements the loop cannot give it. Three arguments: the fewest and
+	// the most the block takes, and the number there is.
+	static func wrongElementCount(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(3, arguments, "wrong-element-count", &runtime)
+		guard arguments[0].isInt, arguments[1].isInt, arguments[2].isInt else {
+			throw runtime.fail(.invalidOperand, "wrong-element-count needs three numbers")
+		}
+		throw runtime.wrongPositionalCount(
+			Int(arguments[2].intValue),
+			fewest: Int(arguments[0].intValue),
+			most: Int(arguments[1].intValue),
+			takesRest: false
+		)
+	}
+
+	// The type check of a parameter that is bound by compiled code, not by
+	// a call: the parameter of a block that a loop runs in its own frame.
+	// Three arguments: the value, the type object of the parameter's type,
+	// the name of the parameter. Returns the value.
+	static func checkParameterType(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(3, arguments, "check-parameter-type", &runtime)
+		let value = runtime.heap.decont(arguments[0])
+		let expected = runtime.heap.typeID(of: arguments[1])
+		let actual = runtime.heap.typeID(of: value)
+		if actual == .null || !runtime.typeConforms(actual, to: expected) {
+			let name = runtime.heap.isStr(arguments[2]) ? runtime.heap.string(of: arguments[2]) : ""
+			throw runtime.bindingTypeFailure(name, expected: runtime.types.name(of: expected), type: expected, value)
+		}
+		return arguments[0]
+	}
+}
+
+extension Runtime {
+	// MARK: Entering a frame
+
+	// Makes a frame for `callee`, called with `arguments`, whose registers
+	// start at slot `base`. The callee is a closure, a code object or a
+	// dispatcher, rooted by the caller, as the arguments are. Returns the
+	// first instruction of the new frame.
+	@inline(never)
+	mutating func enterFrameBinding(
+		_ task: UnsafeMutablePointer<VMTask>,
+		_ callee: Value,
+		_ arguments: CallArguments,
+		base: Int,
+		resultSlot: Int,
+		returnPC: UnsafePointer<UInt64>?
+	) throws(Raise) -> UnsafePointer<UInt64> {
+		var target = callee
+		// The dispatcher, when what runs is its `proto`: the body of the
+		// `proto` dispatches through it.
+		var dispatcher = Value.absent
+		if !heap.isInvocable(target) {
+			guard heap.isDispatcher(target) else {
+				throw notCallable(target)
+			}
+			// A candidate is kept alive by its dispatcher, which the caller
+			// has rooted.
+			let chosen = try resolveDispatcher(target.ref, arguments)
+			if chosen.runsProto {
+				dispatcher = target
+			}
+			target = .object(chosen.callee)
+		}
+		let code = heap.codeObject(of: target.ref)
+		let info = heap.codePayload(code)
+		let registers = task.pointee.registers
+
+		if !SignatureFlags(rawValue: info.pointee.signatureFlags).contains(.binds) {
+			// A row of positionals, taken as they lie.
+			// The number of positional arguments is judged first, as in a
+			// signature that is bound.
+			try checkArgumentCount(target.ref, arguments.positionalCount)
+			if arguments.namedCount > 0 {
+				throw unexpectedNamedArgument(arguments, 0)
+			}
+			if base + arguments.positionalCount > task.pointee.registerCapacity {
+				throw stackExhausted()
+			}
+			if arguments.positional != UnsafePointer(registers + base) {
+				var index = 0
+				while index < arguments.positionalCount {
+					registers[base + index] = arguments.positional[index]
+					index += 1
+				}
+			}
+			return try pushFrame(
+				task,
+				callee: target.ref,
+				entry: heap.payloadPointer(target.ref),
+				base: base,
+				argumentCount: arguments.positionalCount,
+				resultSlot: resultSlot,
+				returnPC: returnPC
+			)
+		}
+
+		let slots = Int(info.pointee.slotCount)
+		if base + Int(info.pointee.entry.registerCount) > task.pointee.registerCapacity {
+			throw stackExhausted()
+		}
+		// One scoped root per parameter. Roots protected in a row are
+		// adjacent, so they serve as the row the binding writes into; it is
+		// copied into the registers only when the whole signature is bound,
+		// because the arguments may lie in those very registers.
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let first = heap.protect(.absent)
+		var slot = 1
+		while slot < slots {
+			heap.protect(.absent)
+			slot += 1
+		}
+		let bound = heap.scopedRootPointer(first)
+		try bindSignature(code, arguments, into: bound, dispatcher: dispatcher)
+		slot = 0
+		while slot < slots {
+			registers[base + slot] = bound[slot]
+			slot += 1
+		}
+		// Nothing allocates between the copy and the frame, which makes
+		// the registers roots.
+		return try pushFrame(
+			task,
+			callee: target.ref,
+			entry: heap.payloadPointer(target.ref),
+			base: base,
+			argumentCount: slots,
+			resultSlot: resultSlot,
+			returnPC: returnPC
+		)
+	}
+
+	// What a call of a dispatcher runs: the candidate chosen for the
+	// arguments, or the `proto` when it has a body of its own, which then
+	// reaches the candidates through `{*}`. A `proto` whose body is `{*}`
+	// alone is not run, but its signature is checked all the same: a call
+	// the `proto` does not take never reaches a candidate.
+	mutating func resolveDispatcher(_ dispatcher: ObjRef, _ arguments: CallArguments) throws(Raise) -> (callee: ObjRef, runsProto: Bool) {
+		let proto = heap.field(dispatcher, DispatcherLayout.proto)
+		if proto.isObject {
+			let code = heap.codeObject(of: proto.ref)
+			let flags = SignatureFlags(rawValue: heap.codePayload(code).pointee.signatureFlags)
+			if !flags.contains(.onlyStar) {
+				return (callee: proto.ref, runsProto: true)
+			}
+			if flags.contains(.binds) {
+				try bindSignature(code, arguments, into: nil, dispatcher: .absent)
+			} else {
+				try checkArgumentCount(proto.ref, arguments.positionalCount)
+				if arguments.namedCount > 0 {
+					throw unexpectedNamedArgument(arguments, 0)
+				}
+			}
+		}
+		let candidate = try chooseCandidate(dispatcher, arguments)
+		return (callee: candidate, runsProto: false)
+	}
+
+	// MARK: Binding a signature
+
+	// Binds the arguments of a call to the parameters of `code`.
+	//
+	// With `bound`, a row of rooted slots, one per parameter, each slot
+	// gets what its parameter holds at the start of the frame. Without it
+	// nothing is made and nothing is stored: the call is only checked,
+	// which is what a dispatcher does with the signature of a `proto` it
+	// does not run.
+	//
+	// The order of the checks is the order in which a failed call is
+	// described: first the number of positional arguments, then the
+	// parameters from left to right (a type that does not fit, a required
+	// named argument that is missing), then named arguments nobody asked
+	// for.
+	mutating func bindSignature(
+		_ code: ObjRef,
+		_ arguments: CallArguments,
+		into bound: UnsafeMutablePointer<Value>?,
+		dispatcher: Value
+	) throws(Raise) {
+		// The parameters are read as plain numbers, from the table of the
+		// code object: nothing is copied and nothing is counted on the way.
+		// The descriptions with their names are looked at only to word a
+		// failure.
+		let info = heap.codePayload(code)
+		let table = UnsafePointer(info.pointee.bindings)
+		let count = Int(info.pointee.slotCount)
+		let flags = SignatureFlags(rawValue: info.pointee.signatureFlags)
+		let most = Int(info.pointee.positionalCount)
+		let fewest = Int(info.pointee.requiredParameterCount)
+		let takesRest = flags.contains(.slurpyPositional) || flags.contains(.capture)
+		let passed = arguments.positionalCount
+		if passed < fewest || (passed > most && !takesRest) {
+			throw wrongPositionalCount(passed, fewest: fewest, most: most, takesRest: takesRest)
+		}
+
+		var position = 0
+		var slot = 0
+		while slot < count {
+			let parameter = table + slot
+			let kind = parameter.pointee.kind
+			if kind == ParameterInfo.Kind.positional.rawValue {
+				if position < passed {
+					let argument = arguments.positional[position]
+					try checkArgument(argument, parameter, code, slot)
+					bound?[slot] = argument
+				} else if let bound {
+					bound[slot] = missingArgument(parameter)
+				}
+				position += 1
+			} else if kind == ParameterInfo.Kind.named.rawValue {
+				let found = namedArgument(for: parameter, info, arguments)
+				if found >= 0, let named = arguments.named {
+					try checkArgument(named[found], parameter, code, slot)
+					bound?[slot] = named[found]
+				} else if parameter.pointee.flags & ParameterBinding.optional == 0 {
+					throw missingNamedArgument(code, slot)
+				} else if let bound {
+					bound[slot] = missingArgument(parameter)
+				}
+			} else if let bound {
+				if kind == ParameterInfo.Kind.slurpyPositional.rawValue {
+					bound[slot] = slurpPositionals(arguments, from: most)
+				} else if kind == ParameterInfo.Kind.slurpyNamed.rawValue {
+					bound[slot] = slurpNamed(arguments, declaredBy: info)
+				} else if kind == ParameterInfo.Kind.arguments.rawValue {
+					bound[slot] = makeCallRecord(arguments, dispatcher: dispatcher)
+				} else {
+					// `|` keeps nothing.
+					bound[slot] = nilValue
+				}
+			}
+			slot += 1
+		}
+
+		if arguments.namedCount > 0 && !flags.contains(.slurpyNamed) && !flags.contains(.capture) {
+			// The first one passed that nobody asked for is the one named
+			// in the failure.
+			var index = 0
+			while index < arguments.namedCount {
+				if !isDeclaredName(arguments, index, info) {
+					throw unexpectedNamedArgument(arguments, index)
+				}
+				index += 1
+			}
+		}
+	}
+
+	// The index of the named argument a parameter takes, or -1. Of several
+	// arguments passed under one name the last one counts. Names are
+	// compared as the numbers of their symbols.
+	func namedArgument(for parameter: UnsafePointer<ParameterBinding>, _ info: UnsafeMutablePointer<CodePayload>, _ arguments: CallArguments) -> Int {
+		guard let names = arguments.names else {
+			return -1
+		}
+		let own = info.pointee.bindingNames + Int(parameter.pointee.nameStart)
+		let ownCount = Int(parameter.pointee.nameCount)
+		var index = arguments.namedCount - 1
+		while index >= 0 {
+			let passed = names[index]
+			var candidate = 0
+			while candidate < ownCount {
+				if own[candidate] == passed {
+					return index
+				}
+				candidate += 1
+			}
+			index -= 1
+		}
+		return -1
+	}
+
+	// Tells whether some named parameter of the code takes the named
+	// argument at `index`. Every name in the table of names belongs to a
+	// named parameter.
+	func isDeclaredName(_ arguments: CallArguments, _ index: Int, _ info: UnsafeMutablePointer<CodePayload>) -> Bool {
+		guard let names = arguments.names else {
+			return false
+		}
+		let wanted = names[index]
+		let table = info.pointee.bindings
+		let count = Int(info.pointee.slotCount)
+		var slot = 0
+		while slot < count {
+			if table[slot].kind == ParameterInfo.Kind.named.rawValue {
+				let own = info.pointee.bindingNames + Int(table[slot].nameStart)
+				var candidate = 0
+				while candidate < Int(table[slot].nameCount) {
+					if own[candidate] == wanted {
+						return true
+					}
+					candidate += 1
+				}
+			}
+			slot += 1
+		}
+		return false
+	}
+
+	// The failure of a call that leaves out a named parameter it has to
+	// pass.
+	@inline(never)
+	mutating func missingNamedArgument(_ code: ObjRef, _ slot: Int) -> Raise {
+		let parameter = heap.codePayload(code).pointee.owner.parameters[slot]
+		var name = parameter.name
+		if let first = parameter.names.first {
+			name = symbols.name(of: first)
+		}
+		return raise(.adHoc, "Required named parameter '\(name)' not passed")
+	}
+
+	@inline(never)
+	mutating func unexpectedNamedArgument(_ arguments: CallArguments, _ index: Int) -> Raise {
+		var name = ""
+		if let names = arguments.names {
+			name = symbols.name(of: Symbol(id: names[index]))
+		}
+		return raise(.adHoc, "Unexpected named argument '\(name)' passed")
+	}
+
+	// Checks an argument against what its parameter asks for: the sigil
+	// first, then the type.
+	//
+	// The parameter is the entry of the code's table of plain numbers;
+	// `code` and `slot` say which parameter it is, for the failure, which
+	// alone reads its name.
+	mutating func checkArgument(_ argument: Value, _ parameter: UnsafePointer<ParameterBinding>, _ code: ObjRef, _ slot: Int) throws(Raise) {
+		let value = heap.decont(argument)
+		let native = parameter.pointee.native
+		if native != ParameterInfo.Native.none.rawValue {
+			// A native parameter takes a value of exactly its kind.
+			_ = try unbox(value, as: ParameterInfo.Native(rawValue: native) ?? .none)
+			return
+		}
+		let sigil = parameter.pointee.sigil
+		if sigil == ParameterInfo.Sigil.scalar.rawValue {
+			let wanted = parameter.pointee.type
+			if wanted == TypeID.mu.raw {
+				return
+			}
+			let type = heap.typeID(of: value)
+			// The same type is the common case, and needs no look at the
+			// hierarchy.
+			if type.raw == wanted {
+				return
+			}
+			// A number or a truth value held in the value itself is `Any`
+			// without a look at the table of types.
+			if wanted == TypeID.any.raw && (value.isInt || value.isNum || value.isBool) {
+				return
+			}
+			if type == .null || !typeConforms(type, to: TypeID(raw: wanted)) {
+				throw argumentTypeFailure(code, slot, expected: nil, type: TypeID(raw: wanted), value)
+			}
+		} else if sigil == ParameterInfo.Sigil.array.rawValue {
+			if !heap.isList(value) {
+				throw argumentTypeFailure(code, slot, expected: "Positional", type: nil, value)
+			}
+		} else if sigil == ParameterInfo.Sigil.hash.rawValue {
+			if !heap.isHash(value) {
+				throw argumentTypeFailure(code, slot, expected: "Associative", type: .map, value)
+			}
+		} else if !heap.isInvocable(value) && !heap.isDispatcher(value) {
+			throw argumentTypeFailure(code, slot, expected: "Callable", type: nil, value)
+		}
+	}
+
+	// The failure of an argument that does not fit parameter `slot` of
+	// `code`. `expected` names what a sigil asks for; without it the type
+	// is named.
+	@inline(never)
+	mutating func argumentTypeFailure(_ code: ObjRef, _ slot: Int, expected: String?, type: TypeID?, _ value: Value) -> Raise {
+		let name = heap.codePayload(code).pointee.owner.parameters[slot].name
+		let wanted = expected ?? types.name(of: type ?? .any)
+		return bindingTypeFailure(name, expected: wanted, type: type, value)
+	}
+
+	// A value as the failures of type checks show it: the name of its
+	// type and, in parentheses, the value the way a program would write
+	// it. `value` is without a container and lies in rooted memory.
+	//
+	// The forms the core knows itself are made here; any other value is
+	// asked for its `raku` method, and one without it for its `gist`.
+	//
+	// A type that is asked for as something associative gets the name of
+	// the type alone: `expected` is then `Associative`, `Map` or a type
+	// derived from them. Nil stands for a check by sigil or by a type
+	// without that property.
+	mutating func describeAsWritten(_ value: Value, expected: TypeID? = nil) -> String {
+		let name = typeName(of: value)
+		if let expected, typeConforms(expected, to: .map) || builtinRoles[expected.raw] == .associative {
+			return name
+		}
+		return "\(name) (\(writtenForm(of: value, depth: 0)))"
+	}
+
+	/// A value the way a program would write it: what the failures of type
+	/// checks show in parentheses, and the text a `raku` method of the
+	/// types handled here would give.
+	///
+	/// The core writes what it knows the structure of: type objects,
+	/// `Bool`, small `Int`, `Num`, and, element by element, `Array`,
+	/// `List`, `Hash` and `Pair`. Every other value is asked for its `raku`
+	/// method (a string is quoted there), and one without the method for
+	/// its text.
+	///
+	/// - Parameters:
+	///   - value: A value in rooted memory; a container is read first.
+	///   - depth: How deep in a structure the value lies; structures
+	///     nested deeper than a few levels are cut short, which also ends
+	///     a structure that holds itself.
+	public mutating func writtenForm(of value: Value, depth: Int = 0) -> String {
+		let value = heap.decont(value)
+		if value.isObject && heap.header(of: value.ref).isTypeObject {
+			return typeName(of: value)
+		}
+		if value.isBool {
+			return value.boolValue ? "Bool::True" : "Bool::False"
+		}
+		if value.isInt {
+			return String(value.intValue)
+		}
+		if value.isNum {
+			// A `Num` is written with an exponent, which tells it from a
+			// rational.
+			guard var text = try? stringify(value) else {
+				clearPendingFailure()
+				return typeName(of: value)
+			}
+			if !text.contains("e") && !text.contains("Inf") && !text.contains("NaN") {
+				text += "e0"
+			}
+			return text
+		}
+		if depth > 8 {
+			return "..."
+		}
+		if heap.isList(value) {
+			var parts: [String] = []
+			var index = 0
+			// Read again on every turn: writing an element can call
+			// methods.
+			while heap.isList(value) && index < heap.listCount(value.ref) {
+				let slot = heap.listSlot(value.ref, Int64(index))
+				parts.append(writtenForm(of: slot.isAbsent ? .object(core.anyObject) : slot, depth: depth + 1))
+				index += 1
+			}
+			if heap.isArray(value) {
+				return "[" + parts.joined(separator: ", ") + "]"
+			}
+			// A list of one element is told from a value in parentheses
+			// by its comma.
+			return parts.count == 1 ? "(\(parts[0]),)" : "(" + parts.joined(separator: ", ") + ")"
+		}
+		if heap.isPair(value) {
+			return writtenPair(key: heap.pairKey(value.ref), value: heap.pairValue(value.ref), depth: depth)
+		}
+		if heap.isHash(value) {
+			// By key, as every text of a hash is.
+			var entries: [(key: String, text: String)] = []
+			var entry = 0
+			while heap.isHash(value) && entry < heap.hashEntryCount(value.ref) {
+				let key = heap.hashEntryKey(value.ref, entry)
+				if !key.isAbsent {
+					let text = writtenPair(key: key, value: heap.hashEntrySlot(value.ref, entry), depth: depth)
+					entries.append((key: heap.string(of: key), text: text))
+				}
+				entry += 1
+			}
+			entries.sort { $0.key < $1.key }
+			var parts: [String] = []
+			for item in entries {
+				parts.append(item.text)
+			}
+			return "{" + parts.joined(separator: ", ") + "}"
+		}
+		let raku = symbols.intern("raku")
+		if findMethod(raku, on: value).isPresent {
+			if let answer = try? callMethod(raku, on: value) {
+				let text = heap.decont(answer)
+				if heap.isStr(text) {
+					return heap.string(of: text)
+				}
+			} else {
+				// A failed `raku` must not replace the failure being
+				// reported.
+				clearPendingFailure()
+			}
+		}
+		if heap.isStr(value) {
+			// Without the method, as on a runtime that has no library: the
+			// quotes and what would end them.
+			var quoted = ""
+			for character in heap.string(of: value) {
+				if character == "\"" || character == "\\" {
+					quoted.append("\\")
+				}
+				quoted.append(character)
+			}
+			return "\"\(quoted)\""
+		}
+		guard let text = try? stringify(value) else {
+			clearPendingFailure()
+			return typeName(of: value)
+		}
+		return text
+	}
+
+	// A pair as a program would write it: `:key(value)` for a key that is
+	// a word, with the short forms for `True` and `False`, and
+	// `"key" => value` for any other key.
+	mutating func writtenPair(key: Value, value: Value, depth: Int) -> String {
+		let content = heap.decont(value)
+		let keyValue = heap.decont(key)
+		var isWord = false
+		var word = ""
+		if heap.isStr(keyValue) && heap.typeID(of: keyValue) == .str {
+			word = heap.string(of: keyValue)
+			isWord = !word.isEmpty && (word.first?.isLetter ?? false || word.first == "_")
+			for character in word where !(character.isLetter || character.isNumber || character == "_" || character == "-") {
+				isWord = false
+			}
+		}
+		if !isWord {
+			return writtenForm(of: keyValue, depth: depth + 1) + " => " + writtenForm(of: content, depth: depth + 1)
+		}
+		if content.isBool {
+			return content.boolValue ? ":\(word)" : ":!\(word)"
+		}
+		return ":\(word)(\(writtenForm(of: content, depth: depth + 1)))"
+	}
+
+	// The failure of an argument that does not have the type of its
+	// parameter. The value is shown as its type and, in parentheses, the
+	// way it would be written. `value` lies in rooted memory.
+	@inline(never)
+	mutating func bindingTypeFailure(_ parameter: String, expected: String, type: TypeID? = nil, _ value: Value) -> Raise {
+		let shown = describeAsWritten(value, expected: type)
+		return raise(
+			.typeCheckBindingParameter,
+			"Type check failed in binding to parameter '\(parameter)'; expected \(expected) but got \(shown)"
+		)
+	}
+
+	// What the register of a parameter holds when its argument was left
+	// out: nothing when the code of the callee computes a default value,
+	// otherwise what such a variable holds without ever being assigned.
+	mutating func missingArgument(_ parameter: UnsafePointer<ParameterBinding>) -> Value {
+		let binding = parameter.pointee
+		if binding.flags & ParameterBinding.hasDefault != 0 {
+			return .absent
+		}
+		if binding.native == ParameterInfo.Native.int.rawValue {
+			return .int(0)
+		}
+		if binding.native == ParameterInfo.Native.num.rawValue {
+			return .num(0)
+		}
+		if binding.native == ParameterInfo.Native.str.rawValue {
+			return heap.makeStr("")
+		}
+		if binding.sigil == ParameterInfo.Sigil.array.rawValue {
+			return makeArray()
+		}
+		if binding.sigil == ParameterInfo.Sigil.hash.rawValue {
+			return makeHash()
+		}
+		return .object(types.typeObject(of: TypeID(raw: binding.absentType)))
+	}
+
+	// MARK: Collecting parameters
+
+	// `*@a`: a new array of the positional arguments from `start` on,
+	// flattened. Every element gets a container of its own, so nothing the
+	// callee does to the array reaches the caller's variables.
+	mutating func slurpPositionals(_ arguments: CallArguments, from start: Int) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let array = heap.keep(makeArray())
+		var index = start
+		while index < arguments.positionalCount {
+			slurp(arguments.positional[index], into: array)
+			index += 1
+		}
+		return array
+	}
+
+	// Adds an argument to a slurpy array. A positional value outside of a
+	// container gives its elements, each by the same rule; a hash outside
+	// of a container gives its pairs; everything else, a list held in a
+	// container included, is one element. `argument` lies in rooted
+	// memory, `array` too.
+	mutating func slurp(_ argument: Value, into array: Value) {
+		if !argument.isContainer && heap.isList(argument) {
+			var index = 0
+			while index < heap.listCount(argument.ref) {
+				let element = heap.listSlot(argument.ref, Int64(index))
+				slurp(element.isAbsent ? .object(core.anyObject) : element, into: array)
+				index += 1
+			}
+			return
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		if !argument.isContainer && heap.isHash(argument) {
+			let pairs = heap.keep(hashPairs(argument.ref))
+			var index = 0
+			while index < heap.listCount(pairs.ref) {
+				let holder = heap.keep(makeItemHolder(heap.listSlot(pairs.ref, Int64(index))))
+				listPush(array, holder)
+				index += 1
+			}
+			return
+		}
+		let holder = heap.keep(makeItemHolder(argument))
+		listPush(array, holder)
+	}
+
+	// A plain container holding a value, for a value that has to pass as
+	// one element where a bare one would be taken apart. `value` lies in
+	// rooted memory.
+	mutating func makeItemHolder(_ value: Value) -> Value {
+		let container = makeScalar(descriptor: core.defaultDescriptor)
+		heap.setField(container.ref, ScalarLayout.value, heap.decont(value))
+		return container
+	}
+
+	// `*%h`: a new hash of the named arguments no parameter asked for. An
+	// argument passed in a container keeps it: the hash shares the element
+	// with whoever passed it.
+	mutating func slurpNamed(_ arguments: CallArguments, declaredBy info: UnsafeMutablePointer<CodePayload>) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let hash = heap.keep(makeHash())
+		guard let names = arguments.names, let named = arguments.named else {
+			return hash
+		}
+		var index = 0
+		while index < arguments.namedCount {
+			if !isDeclaredName(arguments, index, info) {
+				var element = named[index]
+				if !element.isContainer {
+					element = heap.keep(makeItemHolder(element))
+				}
+				// A name passed twice replaces the element: the last wins.
+				hashBind(hash.ref, key: symbols.name(of: Symbol(id: names[index])), element)
+			}
+			index += 1
+		}
+		return hash
+	}
+
+	// MARK: The record of a call
+
+	// Records the arguments of a call, for the `{*}` of the `proto` that
+	// is about to run.
+	mutating func makeCallRecord(_ arguments: CallArguments, dispatcher: Value) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(dispatcher)
+		let record = heap.allocate(type: .storage, fieldCount: CallRecordLayout.fieldCount)
+		heap.protect(.object(record))
+		heap.setField(record, CallRecordLayout.dispatcher, dispatcher)
+
+		let positional = makeEmptyList(type: .list, capacity: arguments.positionalCount)
+		heap.setField(record, CallRecordLayout.positional, positional)
+		var index = 0
+		while index < arguments.positionalCount {
+			listPush(positional, arguments.positional[index])
+			index += 1
+		}
+
+		let named = makeEmptyList(type: .list, capacity: arguments.namedCount)
+		heap.setField(record, CallRecordLayout.named, named)
+		var bytes: [UInt8] = []
+		if let names = arguments.names, let values = arguments.named {
+			index = 0
+			while index < arguments.namedCount {
+				listPush(named, values[index])
+				withUnsafeBytes(of: names[index]) { bytes.append(contentsOf: $0) }
+				index += 1
+			}
+		}
+		let cell = heap.makeBytes(bytes)
+		heap.setField(record, CallRecordLayout.names, .object(cell))
+		return .object(record)
+	}
+
+	// The slots of a list as a row of values. A list that never held an
+	// element has no storage; its row is empty, and the pointer is only
+	// there to be one.
+	func listElements(_ list: ObjRef) -> UnsafePointer<Value> {
+		let storage = heap.field(list, ListLayout.storage)
+		return storage.isObject ? heap.fields(of: storage.ref) : UnsafePointer(task.pointee.registers)
+	}
+
+	// The arguments a record holds. They stay valid as long as the record
+	// is alive and nothing is added to its lists, which nothing ever is.
+	func callArguments(of record: ObjRef) -> CallArguments {
+		let positional = heap.field(record, CallRecordLayout.positional).ref
+		let named = heap.field(record, CallRecordLayout.named).ref
+		let names = heap.bytes(of: heap.field(record, CallRecordLayout.names).ref)
+		return CallArguments(
+			positional: listElements(positional),
+			positionalCount: heap.listCount(positional),
+			names: names.baseAddress?.assumingMemoryBound(to: UInt32.self),
+			named: listElements(named),
+			namedCount: heap.listCount(named)
+		)
+	}
+
+	@inline(never)
+	mutating func noDispatcher(_ name: String) -> Raise {
+		raise(.noDispatcher, "\(name) is not in the dynamic scope of a dispatcher")
+	}
+
+	// MARK: Control instructions
+
+	// Carries out the control instruction in front of `pc`, in the topmost
+	// frame, whose registers start at `regs`. `floor` is the frame the
+	// loop was entered for.
+	//
+	// Returns the instruction the loop goes on with, in the frame that is
+	// the topmost afterwards. When the frame the loop was entered for has
+	// returned, there is none: `returnEndedLoop` is set and the function
+	// throws, with no failure pending.
+	@inline(never)
+	mutating func executeControl(
+		_ task: UnsafeMutablePointer<VMTask>,
+		_ pc: UnsafePointer<UInt64>
+	) throws(Raise) -> UnsafePointer<UInt64> {
+		// The registers of the running frame, and the frame the loop was
+		// entered for, are found here rather than handed in: the loop then
+		// keeps nothing alive for this function.
+		let top = task.pointee.frameCount - 1
+		let regs = task.pointee.registers + Int(task.pointee.frames[top].base)
+		let word = (pc - 1).pointee
+		let a = Instruction.a(word)
+		guard let operation = ControlOpcode(rawValue: Instruction.controlOpcode(word)) else {
+			throw fail(.invalidOperand, "The code holds a control instruction that does not exist")
+		}
+		switch operation {
+		case .jumpIfPresent:
+			return regs[a].isAbsent ? pc : pc + Instruction.signedWide(word)
+
+		case .callWith:
+			let record = task.pointee.frames[task.pointee.frameCount - 1]
+			let site = record.constants[Instruction.wide(word)]
+			return try callWith(task, base: (regs - task.pointee.registers) + a + 1, site: site.ref, returnPC: pc)
+
+		case .dispatch:
+			let record = regs[Instruction.b(word)]
+			let running = task.pointee.frames[task.pointee.frameCount - 1].callee
+			guard record.isObject, heap.typeID(of: record) == .storage,
+				Int(heap.header(of: record.ref).fieldCount) == CallRecordLayout.fieldCount,
+				heap.isDispatcher(heap.field(record.ref, CallRecordLayout.dispatcher))
+			else {
+				throw noDispatcher(heap.name(ofCode: heap.codeObject(of: running)))
+			}
+			// The record lies in a register of the running frame, so the
+			// dispatcher, its candidates and the arguments stay alive.
+			let dispatcher = heap.field(record.ref, CallRecordLayout.dispatcher).ref
+			let arguments = callArguments(of: record.ref)
+			let candidate = try chooseCandidate(dispatcher, arguments)
+			let base = (regs - task.pointee.registers) + a + 1
+			return try enterFrameBinding(task, .object(candidate), arguments, base: base, resultSlot: base - 1, returnPC: pc)
+
+		case .returnFrom:
+			// The frame a loop was entered for is the nearest one, from
+			// the top down, that has no address to return to.
+			var floor = top
+			while floor > 0 && task.pointee.frames[floor].returnPC != nil {
+				floor -= 1
+			}
+			guard let next = try returnFrom(task, token: regs[Instruction.b(word)], value: regs[a], floor: floor) else {
+				returnEndedLoop = true
+				throw Raise()
+			}
+			return next
+		}
+	}
+
+	// A call with arguments passed by name or flattened. The callee is in
+	// the register in front of `base`, the argument registers follow, and
+	// `site` says how to read them.
+	mutating func callWith(
+		_ task: UnsafeMutablePointer<VMTask>,
+		base: Int,
+		site: ObjRef,
+		returnPC: UnsafePointer<UInt64>
+	) throws(Raise) -> UnsafePointer<UInt64> {
+		let registers = task.pointee.registers
+		let callee = heap.decont(registers[base - 1])
+		guard let words = heap.bytes(of: site).baseAddress?.assumingMemoryBound(to: UInt32.self) else {
+			throw fail(.invalidOperand, "A call site without a description")
+		}
+		if words[0] & CallSite.flattens == 0 {
+			// The arguments are read where they lie: the positional ones
+			// first, the named ones after them.
+			let positionalCount = Int(words[1])
+			let arguments = CallArguments(
+				positional: UnsafePointer(registers + base),
+				positionalCount: positionalCount,
+				names: words + 3,
+				named: UnsafePointer(registers + base + positionalCount),
+				namedCount: Int(words[2])
+			)
+			return try enterFrameBinding(task, callee, arguments, base: base, resultSlot: base - 1, returnPC: returnPC)
+		}
+
+		// How many arguments there are is known only now. They are
+		// gathered in two lists, which keep them alive and give them a
+		// place to be read from while the registers are being filled.
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let count = Int(words[1])
+		let positional = heap.keep(makeEmptyList(type: .list, capacity: count))
+		let named = heap.keep(makeEmptyList(type: .list, capacity: 4))
+		var names: [UInt32] = []
+		var slot = 0
+		while slot < count {
+			let argument = registers[base + slot]
+			let kind = words[3 + 2 * slot]
+			if kind == CallSite.positional {
+				listPush(positional, argument)
+			} else if kind == CallSite.named {
+				names.append(words[4 + 2 * slot])
+				listPush(named, argument)
+			} else {
+				try flatten(argument, positional, named, &names)
+			}
+			slot += 1
+		}
+		let nameMemory = UnsafeMutablePointer<UInt32>.allocate(capacity: max(names.count, 1))
+		defer { nameMemory.deallocate() }
+		for (index, name) in names.enumerated() {
+			nameMemory[index] = name
+		}
+		let arguments = CallArguments(
+			positional: listElements(positional.ref),
+			positionalCount: heap.listCount(positional.ref),
+			names: UnsafePointer(nameMemory),
+			named: listElements(named.ref),
+			namedCount: names.count
+		)
+		return try enterFrameBinding(task, callee, arguments, base: base, resultSlot: base - 1, returnPC: returnPC)
+	}
+
+	// An argument written with `|`: a positional object gives its elements
+	// as positional arguments, as they are, without looking into them; a
+	// hash gives its entries, and a pair itself, as named arguments;
+	// anything else is one positional argument. A container is read first,
+	// so a list held in a scalar is taken apart too.
+	mutating func flatten(_ argument: Value, _ positional: Value, _ named: Value, _ names: inout [UInt32]) throws(Raise) {
+		let value = heap.decont(argument)
+		if heap.isList(value) {
+			var index = 0
+			while index < heap.listCount(value.ref) {
+				let element = heap.listSlot(value.ref, Int64(index))
+				listPush(positional, element.isAbsent ? .object(core.anyObject) : element)
+				index += 1
+			}
+			return
+		}
+		if heap.isHash(value) {
+			var entry = 0
+			while entry < heap.hashEntryCount(value.ref) {
+				let key = heap.hashEntryKey(value.ref, entry)
+				if !key.isAbsent {
+					names.append(symbols.intern(heap.string(of: key)).id)
+					listPush(named, heap.hashEntrySlot(value.ref, entry))
+				}
+				entry += 1
+			}
+			return
+		}
+		if heap.isPair(value) {
+			let key = try hashKey(heap.pairKey(value.ref))
+			names.append(symbols.intern(key).id)
+			listPush(named, heap.pairValue(value.ref))
+			return
+		}
+		listPush(positional, value)
+	}
+
+	// MARK: return from a nested block
+
+	// Tells whether the frame at `depth` is the activation a token stands
+	// for: whether its code keeps a token, and the one in its register is
+	// this one.
+	func frameHolds(_ token: Value, _ task: UnsafeMutablePointer<VMTask>, at depth: Int) -> Bool {
+		let record = task.pointee.frames[depth]
+		let register = heap.codePayload(heap.codeObject(of: record.callee)).pointee.returnRegister
+		return register >= 0 && task.pointee.registers[Int(record.base) + Int(register)] == token
+	}
+
+	// `return` in a block nested in its routine: ends the frame of the
+	// routine, which is the frame that holds the token the block captured,
+	// together with every frame above it.
+	//
+	// The frame is looked for among all the frames alive. When it is one
+	// of the frames of the running loop, it is ended here. When it lies
+	// further down, native code is in between; the return then travels the
+	// way a failure does, as a `Raise` that no handler takes, and every
+	// loop on the way looks for the frame among its own (`findHandler`).
+	// When no frame holds the token, the routine has returned already, and
+	// that is the failure.
+	mutating func returnFrom(
+		_ task: UnsafeMutablePointer<VMTask>,
+		token: Value,
+		value: Value,
+		floor: Int
+	) throws(Raise) -> UnsafePointer<UInt64>? {
+		var target = -1
+		if token.isContainer {
+			var depth = task.pointee.frameCount - 1
+			while depth >= 0 {
+				if frameHolds(token, task, at: depth) {
+					target = depth
+					break
+				}
+				depth -= 1
+			}
+		}
+		if target < 0 {
+			throw raise(
+				.controlFlowReturn,
+				"Attempt to return outside of immediately-enclosing Routine (i.e. `return` execution is outside the dynamic scope of the Routine where `return` was used)"
+			)
+		}
+		if target >= floor {
+			return completeReturn(task, to: target, value, floor: floor)
+		}
+		// The token and the value travel in the slot of the pending
+		// exception, in a cell of their own; both lie in registers until
+		// the cell holds them.
+		let cell = heap.allocate(type: .storage, fieldCount: 2)
+		heap.setField(cell, 0, token)
+		heap.setField(cell, 1, value)
+		pendingFault = InternalFault(code: .exception, message: "A return is on its way to its routine", typeName: CoreControl.returnTypeName)
+		pendingThrowDepth = -1
+		heap.setPermanentRoot(core.pendingException, to: .object(cell))
+		throw Raise()
+	}
+
+	// Ends the frame at `depth`, which belongs to the running loop, with a
+	// value: what `ret` does in that frame, wherever the loop is. Returns
+	// where the caller of the frame goes on; nil when the frame is the one
+	// the loop was entered for, whose caller is not in the loop.
+	mutating func completeReturn(_ task: UnsafeMutablePointer<VMTask>, to depth: Int, _ value: Value, floor: Int) -> UnsafePointer<UInt64>? {
+		let record = task.pointee.frames[depth]
+		task.pointee.registers[Int(record.resultSlot)] = value
+		unwindFrames(task, to: depth)
+		guard depth > floor, let returnPC = record.returnPC else {
+			return nil
+		}
+		task.pointee.top = Int(task.pointee.frames[depth - 1].limit)
+		return returnPC
+	}
+
+	// True while a `return` is on its way out through native code: the
+	// pending failure is then no exception, and no handler takes it.
+	var returning: Bool {
+		pendingFault?.typeName == CoreControl.returnTypeName
+	}
+
+	// A loop that was left with a `Raise` asks whether a return on its way
+	// ends at one of its frames. If so the return is carried out: the
+	// result is where the loop goes on, or nil with `returnEndedLoop` set
+	// when the frame is the one the loop was entered for. Otherwise
+	// nothing has changed, and the return travels on.
+	mutating func finishPendingReturn(_ task: UnsafeMutablePointer<VMTask>, floor: Int) -> UnsafePointer<UInt64>? {
+		let cell = heap.permanentRoot(core.pendingException)
+		guard cell.isObject, heap.typeID(of: cell) == .storage else {
+			return nil
+		}
+		let token = heap.field(cell.ref, 0)
+		var depth = task.pointee.frameCount - 1
+		while depth >= floor {
+			if frameHolds(token, task, at: depth) {
+				let value = heap.field(cell.ref, 1)
+				clearPendingFailure()
+				if let next = completeReturn(task, to: depth, value, floor: floor) {
+					return next
+				}
+				returnEndedLoop = true
+				return nil
+			}
+			depth -= 1
+		}
+		return nil
+	}
+
+	/// Installs the native functions compiled code calls around calls and
+	/// returns. Called once, when the runtime is created.
+	mutating func installCoreControl() {
+		intrinsics.setProto = natives.register(name: "set-proto", CoreControl.setProto)
+		intrinsics.noDispatcher = natives.register(name: "no-dispatcher", CoreControl.noDispatcher)
+		intrinsics.returnOutside = natives.register(name: "return-outside", CoreControl.returnOutside)
+		intrinsics.wrongElementCount = natives.register(name: "wrong-element-count", CoreControl.wrongElementCount)
+		intrinsics.checkParameterType = natives.register(name: "check-parameter-type", CoreControl.checkParameterType)
+	}
+}
