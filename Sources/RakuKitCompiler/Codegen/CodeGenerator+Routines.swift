@@ -140,10 +140,13 @@ extension CodeGenerator {
 		signature: Signature?,
 		closureType: TypeID,
 		role: RoutineRole = .single,
+		isMethod: Bool = false,
 		_ runtime: inout Runtime
 	) throws -> CompiledFunction {
 		let position = body.range.lowerBound
 		let takesTopic = kind == .block && signature == nil
+		// A method takes its invocant in front of what its signature says.
+		let offset = isMethod ? 1 : 0
 		let onlyStar = role == .proto && isOnlyStar(body)
 		// The body of a `proto` reaches the candidates through a record of
 		// the arguments, kept in a parameter of its own after the written
@@ -158,6 +161,7 @@ extension CodeGenerator {
 		if recordsArguments {
 			parameterCount += 1
 		}
+		parameterCount += offset
 
 		beginFunction(kind: kind, name: name, parameterCount: parameterCount, closureType: closureType, at: position)
 		defer { endFunction() }
@@ -182,12 +186,18 @@ extension CodeGenerator {
 		} else if kind == .routine || kind == .block {
 			// A routine declared without a signature takes nothing.
 			let written = signature ?? Signature(parameters: [], range: body.range)
+			var bindsInvocant = false
+			if isMethod {
+				bindsInvocant = try emitInvocant(written.invocant, scope: body.scope, isCandidate: role == .candidate, at: position, &runtime)
+			}
 			try emitSignature(
 				written,
 				scope: body.scope,
 				ofBlock: kind == .block,
 				isCandidate: role == .candidate,
 				recordsArguments: recordsArguments,
+				offset: offset,
+				bindsInvocant: bindsInvocant,
 				&runtime
 			)
 		}
@@ -650,6 +660,13 @@ extension CodeGenerator {
 		case located(Location)
 		/// The value of an expression.
 		case value(Expr)
+		/// A method, looked up by name on the value of an expression when
+		/// the call runs; that value is the first argument of the call.
+		case method(invocant: Expr, name: String)
+		/// A routine a package holds under its name: the content of the
+		/// variable of the package, which may still be empty when the
+		/// call runs.
+		case packageRoutine(container: Value, name: String, package: String)
 	}
 
 	// A call of a callable value: the callee and the arguments, as they
@@ -667,12 +684,48 @@ extension CodeGenerator {
 	mutating func emitCall(_ callee: Callee, _ list: ArgumentList, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		let arguments = list.arguments
 		let mark = nextRegister
-		let window = try allocate(arguments.count + 1, at: position)
+		// The invocant of a method is one more argument, in front of the
+		// written ones.
+		var lead = 0
+		if case .method = callee {
+			lead = 1
+		}
+		let window = try allocate(arguments.count + 1 + lead, at: position)
 		switch callee {
 		case .located(let location):
 			emitLoad(location, into: window)
 		case .value(let expression):
 			try emitExpression(expression, into: window, &runtime)
+		case .method(let invocant, let name):
+			// The invocant goes without its container. The lookup takes
+			// two registers above the window, free again before the
+			// arguments are computed.
+			try emitValue(invocant, into: window.advanced(by: 1), &runtime)
+			builder.emit(.decont, window.advanced(by: 1), window.advanced(by: 1))
+			let lookupMark = nextRegister
+			let lookup = try allocate(2, at: position)
+			builder.emit(.move, lookup, window.advanced(by: 1))
+			builder.emitLoadInt(lookup.advanced(by: 1), Int64(runtime.symbols.intern(name).id))
+			setLine(position)
+			builder.emitCallNative(runtime.classIntrinsics.methodForCall, lookup, argumentCount: 2)
+			builder.emit(.move, window, lookup)
+			release(to: lookupMark)
+		case .packageRoutine(let container, let name, let package):
+			let pooled = builder.constant(rooted: container)
+			builder.emit(.loadConst, window, pooled)
+			builder.emit(.decont, window, window)
+			let found = builder.newLabel()
+			builder.emitJump(.jumpIfDefined, window, to: found)
+			let failureMark = nextRegister
+			let failure = try allocate(2, at: position)
+			let routineName = builder.constant(string: name)
+			builder.emit(.loadConst, failure, routineName)
+			let packageName = builder.constant(string: package)
+			builder.emit(.loadConst, failure.advanced(by: 1), packageName)
+			setLine(position)
+			builder.emitCallNative(runtime.classIntrinsics.missingSymbol, failure, argumentCount: 2)
+			release(to: failureMark)
+			builder.bind(found)
 		}
 		var positionalCount = 0
 		var flattens = false
@@ -689,17 +742,19 @@ extension CodeGenerator {
 		if positionalCount == arguments.count {
 			for (index, argument) in arguments.enumerated() {
 				if case .positional(let expression) = argument {
-					try emitExpression(expression, into: window.advanced(by: index + 1), &runtime)
+					try emitExpression(expression, into: window.advanced(by: index + 1 + lead), &runtime)
 				}
 			}
 			setLine(position)
-			builder.emitCall(window, argumentCount: arguments.count)
+			builder.emitCall(window, argumentCount: arguments.count + lead)
 			builder.emit(.move, target, window)
 			release(to: mark)
 			return
 		}
 
-		var site: [CallSiteArgument] = []
+		// The invocant of a method is described as the first positional
+		// argument.
+		var site: [CallSiteArgument] = lead == 1 ? [.positional] : []
 		var names: [CallSiteArgument] = []
 		var nextPositional = 0
 		var nextNamed = 0
@@ -708,12 +763,12 @@ extension CodeGenerator {
 			case .positional(let expression):
 				let place = flattens ? index : nextPositional
 				nextPositional += 1
-				try emitExpression(expression, into: window.advanced(by: place + 1), &runtime)
+				try emitExpression(expression, into: window.advanced(by: place + 1 + lead), &runtime)
 				site.append(.positional)
 			case .named(let named):
 				let place = flattens ? index : positionalCount + nextNamed
 				nextNamed += 1
-				try emitExpression(named.value, into: window.advanced(by: place + 1), &runtime)
+				try emitExpression(named.value, into: window.advanced(by: place + 1 + lead), &runtime)
 				let name = CallSiteArgument.named(runtime.symbols.intern(named.name))
 				if flattens {
 					site.append(name)
@@ -721,13 +776,13 @@ extension CodeGenerator {
 					names.append(name)
 				}
 			case .flattened(let expression):
-				try emitExpression(expression, into: window.advanced(by: index + 1), &runtime)
+				try emitExpression(expression, into: window.advanced(by: index + 1 + lead), &runtime)
 				site.append(.flattened)
 			}
 		}
 		let described = builder.constant(callSite: site + names)
 		setLine(position)
-		builder.emitCallWith(window, argumentCount: arguments.count, callSite: described)
+		builder.emitCallWith(window, argumentCount: arguments.count + lead, callSite: described)
 		builder.emit(.move, target, window)
 		release(to: mark)
 	}
@@ -745,6 +800,27 @@ extension CodeGenerator {
 		if let routine = locate("&" + name) {
 			try checkCall(of: name, call.arguments, at: position, runtime)
 			try emitCall(.located(routine), call.arguments, at: position, into: target, &runtime)
+			return
+		}
+		if call.name.parts.count > 1 {
+			// A routine named with its package: what the package holds
+			// under the name when the call runs. The package may be
+			// declared further down; its routines are known under its
+			// name from the entry of the scope it is declared in.
+			var parts = call.name.parts
+			if parts[0] == "GLOBAL" && parts.count > 2 {
+				parts.removeFirst()
+			}
+			let routineName = parts.removeLast()
+			let package = parts.joined(separator: "::")
+			let container = runtime.globalVariable("&" + package + "::" + routineName)
+			try emitCall(
+				.packageRoutine(container: container, name: routineName, package: package),
+				call.arguments,
+				at: position,
+				into: target,
+				&runtime
+			)
 			return
 		}
 		if let scope = compileTimeScope, environment.role(of: "&" + name, from: scope) == .routine {

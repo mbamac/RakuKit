@@ -31,6 +31,15 @@ final class TestEnvironment: CompilationEnvironment {
 	/// The labels declared so far, in order, with the depth of the scope each was declared in.
 	private(set) var declaredLabels: [(label: StatementLabel, depth: Int)] = []
 
+	/// The types declared so far, in order, with the depth of the scope each was declared in.
+	private(set) var declaredTypes: [(symbol: TypeSymbol, depth: Int)] = []
+
+	/// The attributes declared so far, in order, with the depth of the scope each was declared in.
+	private(set) var declaredAttributes: [(variable: Variable, depth: Int)] = []
+
+	/// The invocants declared so far, in order.
+	private(set) var declaredInvocants: [Variable] = []
+
 	/// The number of scopes left open, the outermost one included.
 	var depth: Int {
 		return scopes.count
@@ -79,6 +88,25 @@ final class TestEnvironment: CompilationEnvironment {
 			}
 			scopes[scopes.count - 1].insert(key)
 			declaredLabels.append((label, scopes.count))
+		case .type(let symbol):
+			// The prefix keeps types apart from everything else; a second
+			// type of the name in the same scope is a redeclaration.
+			let key = "type:" + symbol.name.text
+			if scopes[scopes.count - 1].contains(key) {
+				throw SyntaxError(
+					.custom(
+						typeName: "X::Redeclaration",
+						fields: [SyntaxError.Field("symbol", .string(symbol.name.text))],
+						message: "Redeclaration of symbol '\(symbol.name.text)'."),
+					at: symbol.nameRange.upperBound, in: Source(""))
+			}
+			scopes[scopes.count - 1].insert(key)
+			declaredTypes.append((symbol, scopes.count))
+		case .attribute(let variable):
+			declaredAttributes.append((variable, scopes.count))
+		case .invocant(let variable):
+			scopes[scopes.count - 1].insert(variable.text)
+			declaredInvocants.append(variable)
 		}
 	}
 
@@ -119,6 +147,10 @@ final class TestEnvironment: CompilationEnvironment {
 		// A label of an open scope hides a routine or a type of its name.
 		if scopes.contains(where: { $0.contains("label:" + name.text) }) {
 			return .label
+		}
+		// A class of the program, from its declaration to the end of the scope around it.
+		if scopes.contains(where: { $0.contains("type:" + name.text) }) {
+			return .type
 		}
 		// The exception classes, which are written with their packages.
 		if name.text.contains("::") && (name.text.hasPrefix("X::") || name.text.hasPrefix("CX::")) && !name.text.hasSuffix("::") {

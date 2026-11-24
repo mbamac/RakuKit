@@ -1,0 +1,21 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/classes-uncaught.cli
+cli	class A { }; say 'out'; A.new.zzzqqq	out\n	No such method 'zzzqqq' for invocant of type 'A'	1
+cli	class A { }; A.zzzqqq		No such method 'zzzqqq' for invocant of type 'A'	1
+cli	class A { }; my $n = 'zzzqqq'; say 'before'; A.new."$n"()	before\n	No such method 'zzzqqq' for invocant of type 'A'	1
+cli	class A { has $!x; method x { $!x } }; A.x		Cannot look up attributes in a A type object. Did you forget a '.new'?	1
+cli	class A { has $.x }; say 'before'; A.x	before\n	Cannot look up attributes in a A type object. Did you forget a '.new'?	1
+cli	class A { has $.x }; my $a = A.new(x => 1); $a.x = 2		Cannot modify an immutable Int (1)	1
+cli	class A { }; say 'a'; class B is A { }; say 'b'	a\nb\n		0
+cli	class ABC { }; say ABC + 0	0\n	Use of uninitialized value of type ABC in numeric context	0
+cli	class ABC { }; say ABC * 2	0\n	Use of uninitialized value of type ABC in numeric context	0
+cli	class ABC { has $.x }; say ABC.new(x => 1) + 0		Cannot resolve caller Numeric(ABC:D: ); none of these signatures matches:	1
+cli	class A { has $.x }; say A.new(x => 1); say A.new	A.new(x => 1)\nA.new(x => Any)\n		0
+cli	class A { method gist { 'custom' } }; say A.new	custom\n		0
+cli	class A { }; note 'to stderr'; say 'to stdout'	to stdout\n	to stderr	0
+cli	class A { method m { die 'inside' } }; say 'before'; A.new.m	before\n	inside	1
+cli	class A { submethod BUILD { die 'in build' } }; say 'before'; A.new	before\n	in build	1
+cli	class A { submethod TWEAK { die 'in tweak' } }; say 'before'; A.new	before\n	in tweak	1
+cli	class A { method m(Int $x) { $x } }; A.new.m('a')		Type check failed in binding to parameter '$x'; expected Int but got Str ("a")	1
+cli	class A { method m { 1 } }; END { say 'end' }; A.new.zzzqqq	end\n	No such method 'zzzqqq' for invocant of type 'A'	1
+cli	class A { }; say A.new.WHAT; say A.WHAT.raku	(A)\nA\n		0
+cli	class A { }; say 'ok'	ok\n		0

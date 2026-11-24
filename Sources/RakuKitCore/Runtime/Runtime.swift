@@ -161,6 +161,12 @@ public struct Runtime: ~Copyable {
 	// each routine and the permanent root slot of its closure. A module
 	// that exports nothing has an empty list.
 	var moduleExports: [String: [(name: String, root: RootIndex)]]
+	// The two below are the last fields on purpose: what the interpreter
+	// loop reads of the runtime keeps its place.
+	/// The native functions compiled code calls for classes.
+	public internal(set) var classIntrinsics: ClassIntrinsics
+	// The names and the type the runtime keeps at hand for classes.
+	var classSupport: ClassSupport
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.
@@ -233,6 +239,8 @@ public struct Runtime: ~Copyable {
 		resumeRecord = -1
 		controlSupport = ControlSupport()
 		intrinsics = CoreIntrinsics()
+		classIntrinsics = ClassIntrinsics()
+		classSupport = ClassSupport()
 		typeNames = [:]
 		endPhasers = []
 		exitStatus = nil
@@ -262,6 +270,7 @@ public struct Runtime: ~Copyable {
 		installCoreVariables()
 		installCoreRegexes()
 		installCorePhasers()
+		installCoreClasses()
 	}
 
 	deinit {
@@ -740,6 +749,16 @@ public struct Runtime: ~Copyable {
 			descriptor = vivifierDescriptor(container)
 			flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
 		}
+		// The container of an attribute that has never been given a value
+		// carries a descriptor that says so. The assignment is judged by
+		// the descriptor the attribute was declared with, which the
+		// container takes once the value has been accepted.
+		var settled = ObjRef.null
+		if flags.contains(.uninitialized) {
+			settled = heap.field(descriptor, DescriptorLayout.settled).ref
+			descriptor = settled
+			flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
+		}
 		guard flags.contains(.rw) else {
 			throw raise(.adHoc, "Cannot assign to a readonly variable or a value")
 		}
@@ -768,6 +787,9 @@ public struct Runtime: ~Copyable {
 		}
 		if isVivifying {
 			try attachVivifier(container, keeping: stored)
+		}
+		if !settled.isNull {
+			heap.setField(container, ScalarLayout.descriptor, .object(settled))
 		}
 		heap.setField(container, ScalarLayout.value, stored)
 	}

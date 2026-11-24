@@ -63,6 +63,11 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// variables of this scope, by name with sigil: the container of
 		// each, which the environment keeps alive.
 		var compileTimeStorage: [String: Value] = [:]
+		// The classes declared here, by name as written. The type of each
+		// is filled in when the generator declares the class in the
+		// runtime; until then the name is known and the type is not.
+		var classes: [String: TypeID] = [:]
+		var classNames: Set<String> = []
 	}
 
 	let source: Source
@@ -237,6 +242,38 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				throw redeclaration("Redeclaration of symbol '\(label.name)'.", symbol: label.name, at: label.range.upperBound)
 			}
 			scopes[current].labels.append(label)
+
+		case .type(let symbol):
+			let name = symbol.name.text
+			if scopes[current].classNames.contains(name) {
+				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
+			}
+			scopes[current].classNames.insert(name)
+
+		case .attribute:
+			// The parser keeps track of the attributes of a class itself,
+			// and the generator declares them from the syntax tree.
+			break
+
+		case .invocant(let variable):
+			// A name of the method's scope like its parameters, in a
+			// register the call fills.
+			let name = variable.text
+			if indexOfVariable(name, in: current) != nil {
+				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: variable.range.upperBound)
+			}
+			scopes[current].variables.append(DeclaredVariable(name: name, scope: .my, range: variable.range, role: .parameter))
+		}
+	}
+
+	// Tells whether a scope is the outermost one of a routine in the wide
+	// sense: what has `$_`, `$/` and `$!` of its own.
+	func isRoutineScope(_ scope: Int) -> Bool {
+		switch scopes[scope].kind {
+		case .routine?, .handler?, .method?, .attributeDefault?:
+			return true
+		default:
+			return false
 		}
 	}
 
@@ -248,7 +285,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		switch name {
 		case "$_", "$/", "$!":
 			var scope = current
-			while scope > 0 && scopes[scope].kind != .routine && scopes[scope].kind != .handler {
+			while scope > 0 && !isRoutineScope(scope) {
 				scope = scopes[scope].parent
 			}
 			return scope
@@ -297,6 +334,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			}
 			if scopes[scope].routines[text] != nil {
 				return .routine
+			}
+			if scopes[scope].classNames.contains(text) {
+				return .type
 			}
 			scope = scopes[scope].parent
 		}
@@ -612,8 +652,11 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		var names: [String] = []
 		var next = scope.rawValue
 		while next >= 0 {
-			if case .package(let name)? = scopes[next].kind {
+			switch scopes[next].kind {
+			case .package(let name)?, .classBody(let name)?:
 				names.insert(name.text, at: 0)
+			default:
+				break
 			}
 			next = scopes[next].parent
 		}
@@ -622,6 +665,34 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			prefix += name + "::"
 		}
 		return prefix
+	}
+
+	// MARK: Classes
+
+	/// Records the type the runtime gave a class a scope declares.
+	///
+	/// - Parameters:
+	///   - type: The type.
+	///   - name: The name of the class as written in its declaration.
+	///   - scope: The scope the declaration stands in.
+	public func setClass(_ type: TypeID, named name: String, in scope: ScopeID) {
+		scopes[scope.rawValue].classes[name] = type
+		scopes[scope.rawValue].classNames.insert(name)
+	}
+
+	/// The type of the class a name means when it is used in a scope: that
+	/// of the nearest scope, from the scope outwards, that declares a class
+	/// of the name. `nil` when no scope does, and for a class the runtime
+	/// has not been told about yet.
+	public func declaredClass(named name: String, from scope: ScopeID) -> TypeID? {
+		var next = scope.rawValue
+		while next >= 0 {
+			if scopes[next].classNames.contains(name) {
+				return scopes[next].classes[name]
+			}
+			next = scopes[next].parent
+		}
+		return nil
 	}
 
 	// MARK: Labels

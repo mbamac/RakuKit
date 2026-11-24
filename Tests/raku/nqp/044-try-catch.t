@@ -2,7 +2,7 @@
 # License: Artistic 2.0
 # Expected values come from running the language.
 # Omitted (NQP- or VM-specific, no Raku counterpart; the source plans 62
-#   assertions, 26 are rewritten below):
+#   assertions, 28 are rewritten below):
 #   - nqp::newexception/setmessage/setpayload/getpayload/throw on bare
 #     exception objects: 'nqp::setmessage/nqp::getmessage',
 #     'nqp::setpayload/nqp::getpayload', 'payload is null when not set',
@@ -24,21 +24,23 @@
 #     counterpart of "no value" is covered by the `Any`-typed assertion;
 #   - 'CATCH and CONTROL interaction' (1 assertion): it relies on a TAKE
 #     control exception and on where NQP runs a handler that itself dies;
-#   - the custom exception class (`class Foo is Exception` with its own
-#     methods, 2 assertions: 'calling method on custom exception' and
-#     '.message on custom exception'): classes are not part of the language
-#     yet at this stage; the assertions return with them;
 #   - nqp::die_s is not a separate operation in Raku; its assertion uses
 #     plain `die` and is kept.
 # Changed: `:=` became `=`; nqp::die became `die`; nqp::getmessage($_)
 #   became `$_.message`; nqp::rethrow became `.rethrow`; nqp::resume became
 #   `.resume`; CATCH blocks use `default`; NQPMu checks became `Nil`/undefined
 #   checks; THROW-based CONTROL tests use `warn` (CX::Warn) with `.resume`.
+#   The custom exception class (`class Foo is VMException` in the source)
+#   is `class Foo is Exception` with its own `custom_stuff` method and a
+#   `message` method; the two assertions 'calling method on custom
+#   exception' and '.message on custom exception' are kept (the setmessage,
+#   setpayload and getpayload assertions of that block are in the omitted
+#   list above).
 #   The plan is adjusted to the number of remaining assertions.
 
 use Test;
 
-plan(26);
+plan(28);
 
 sub oops($msg = "oops!") { # throw an exception
 	die $msg;
@@ -140,6 +142,23 @@ is($ok, "oops!", "combination of both try and CATCH");
 }
 is($ok, "oops_s!", "die with a string, second form");
 
+
+{
+	class Foo is Exception {
+		has $.custom_attr;
+		method custom_stuff() { "cool stuff" }
+		method message() { "a custom exception" }
+	}
+
+	my $exception = Foo.new(custom_attr => 'custom');
+	$exception.throw;
+	CATCH {
+		default {
+			is($_.custom_stuff, "cool stuff", "calling method on custom exception");
+			is($_.message, "a custom exception", ".message on custom exception");
+		}
+	}
+}
 
 my $log = '';
 

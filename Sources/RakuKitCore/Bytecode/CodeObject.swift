@@ -60,6 +60,16 @@ public struct ParameterInfo: Sendable, Equatable {
 		case str
 	}
 
+	/// What a parameter asks about its argument being defined.
+	public enum Definedness: UInt8, Sendable {
+		/// Nothing: an instance and a type object are both taken.
+		case any
+		/// Only an instance (`:D`).
+		case defined
+		/// Only a type object (`:U`).
+		case undefined
+	}
+
 	/// The name with its sigil, for example `$a`; empty when unknown.
 	public var name: String
 	/// The type an argument has to have. `Any` for a parameter declared
@@ -88,6 +98,14 @@ public struct ParameterInfo: Sendable, Equatable {
 	/// `Int $x = 5`. Empty for a parameter that is shown as its type and
 	/// name.
 	public var shown: String
+	/// What the parameter asks about its argument being defined. It is
+	/// checked by the binding of a call and by the choice among `multi`
+	/// candidates; code that takes its arguments as they lie checks
+	/// nothing.
+	public var definedness = Definedness.any
+	/// Whether the parameter is the invocant of a method: the failure of
+	/// a check names it so.
+	public var isInvocant = false
 
 	/// Describes a required positional parameter.
 	public init(name: String = "", type: TypeID = .any) {
@@ -128,6 +146,12 @@ struct ParameterBinding: BitwiseCopyable {
 
 	static let optional: UInt8 = 1
 	static let hasDefault: UInt8 = 2
+	// Bits 2 and 3: the argument has to be an instance, a type object.
+	// Bit 4: the parameter is the invocant of a method.
+	static let wantsDefined: UInt8 = 4
+	static let wantsUndefined: UInt8 = 8
+	static let invocant: UInt8 = 16
+	static let definedness: UInt8 = 12
 }
 
 // What the code object says about its signature as a whole, so that a call
@@ -149,6 +173,10 @@ struct SignatureFlags: OptionSet, BitwiseCopyable {
 	// dynamic: a call with positional arguments alone is bound in place,
 	// from the table of `quickParameters`, without the general binding.
 	static let quick = SignatureFlags(rawValue: 1 << 6)
+	// Named arguments no parameter asks for are passed over instead of
+	// refused, and nothing is made to hold them: what a method does with
+	// them when its body never looks at `%_`.
+	static let ignoresNamed = SignatureFlags(rawValue: 1 << 7)
 }
 
 /// The kinds of exceptions a handler can ask for, as a set.

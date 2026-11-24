@@ -314,13 +314,16 @@ struct ToolFailureTests {
 }
 
 // Expected values come from running the language: the vectors are written
-// by `scripts/vectors/program-vectors.pl` from `scripts/vectors/programs/uncaught.cli`.
+// by `scripts/vectors/program-vectors.pl` from `scripts/vectors/programs/uncaught.cli`
+// and `scripts/vectors/programs/classes-uncaught.cli` (programs about classes: missing
+// methods, attributes of a type object, the warning of a type object used as
+// a number, errors in construction).
 @Suite("The command-line tool: programs that die")
 struct ToolDeathTests {
-	@Test("what the program printed, the first line of the report and the exit code are the language's")
-	func vectors() throws {
-		let vectors = loadCommandLineVectors("uncaught")
-		#expect(vectors.count >= 20, "uncaught has only \(vectors.count) programs")
+	@Test("what the program printed, the first line of the report and the exit code are the language's", arguments: ["uncaught", "classes-uncaught"])
+	func vectors(_ name: String) throws {
+		let vectors = loadCommandLineVectors(name)
+		#expect(vectors.count >= 15, "\(name) has only \(vectors.count) programs")
 		var failures: [String] = []
 		var failed = 0
 		for vector in vectors {

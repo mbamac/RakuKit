@@ -42,11 +42,13 @@ enum TextForms {
 			return try RationalText.string(&runtime, value)
 		}
 		let answer = try runtime.callMethod(runtime.names.gist, on: value)
+		// A `gist` that answers something else than a `Str` is taken
+		// through its `.Str`, as the list forms do.
 		let text = runtime.heap.decont(answer)
-		guard runtime.heap.isStr(text) else {
-			throw runtime.fail(.invalidOperand, "gist of \(runtime.typeName(of: value)) returned \(runtime.typeName(of: text)) instead of a Str")
+		if runtime.heap.isStr(text) {
+			return runtime.heap.string(of: text)
 		}
-		return runtime.heap.string(of: text)
+		return try runtime.stringify(text)
 	}
 
 	/// What `.Str` of a type object does: a warning and the empty string.
@@ -64,6 +66,9 @@ enum TextForms {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
 			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
+		}
+		if runtime.types.isClass(runtime.heap.typeID(of: runtime.heap.decont(invocant))) {
+			return runtime.heap.makeStr(try ObjectForms.instanceForm(&runtime, invocant))
 		}
 		return runtime.heap.makeStr("\(runtime.typeName(of: invocant)).new")
 	}

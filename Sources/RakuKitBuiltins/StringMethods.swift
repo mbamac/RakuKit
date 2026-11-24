@@ -142,11 +142,16 @@ enum StringMethods {
 		guard runtime.heap.isStr(invocant) else {
 			return runtime.heap.makeStr(runtime.typeName(of: invocant))
 		}
+		return runtime.heap.makeStr(quoted(runtime.heap.string(of: invocant)))
+	}
+
+	/// The `.raku` form of a text: the escaped text between double quotes.
+	static func quoted(_ text: String) -> String {
 		var result = "\""
 		// True at the start of the text and after an escaped scalar: a
 		// combining mark there has nothing to attach to.
 		var bare = true
-		for scalar in runtime.heap.string(of: invocant).unicodeScalars {
+		for scalar in text.unicodeScalars {
 			var escaped: String?
 			switch scalar {
 			case "\\", "\"", "$", "@", "%", "&", "{":
@@ -175,7 +180,7 @@ enum StringMethods {
 			}
 		}
 		result += "\""
-		return runtime.heap.makeStr(result)
+		return result
 	}
 
 	// `Mu.raku`: the full name of a type object, which is all a program can
@@ -183,6 +188,9 @@ enum StringMethods {
 	// value without a `.raku` of its own has no such method yet.
 	static func muRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
+		if runtime.types.isClass(runtime.heap.typeID(of: runtime.heap.decont(invocant))) && !Support.isTypeObject(runtime, invocant) {
+			return runtime.heap.makeStr(try ObjectForms.instanceForm(&runtime, invocant))
+		}
 		guard Support.isTypeObject(runtime, invocant) else {
 			throw runtime.fail(.methodNotFound, "No such method 'raku' for invocant of type '\(runtime.typeName(of: invocant))'")
 		}

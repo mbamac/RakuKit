@@ -1,0 +1,90 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/classes.programs
+ok	class A { method m { 'A' } }; class B { method m { 'B' } }; class C is A is B { }; say C.new.m	A\n
+ok	class A { method m { 'A' } }; class B { method m { 'B' } }; class C is B is A { }; say C.new.m	B\n
+ok	class A { method m { 'A' } }; class B is A { method m { 'B' } }; class C is A { }; class D is B is C { }; say D.new.m	B\n
+ok	class A { method m { 'A' } }; class B is A { }; class C is A { }; class D is B is C { }; say D.new.m	A\n
+ok	class A { }; class B is A { }; class C is A { }; class D is B is C { }; say D.^mro.gist	((D) (B) (C) (A) (Any) (Mu))\n
+ok	class A { }; class B { }; class C is A is B { }; say C.^mro.gist	((C) (A) (B) (Any) (Mu))\n
+err	class A { }; class B is A { }; class C is A is B { }		X::Comp::AdHoc	Could not build C3 linearization: ambiguous hierarchy
+ok	my @l; class A { submethod BUILD { @l.push('A.BUILD') }; submethod TWEAK { @l.push('A.TWEAK') } }; class B is A { submethod BUILD { @l.push('B.BUILD') }; submethod TWEAK { @l.push('B.TWEAK') } }; B.new; say @l.join(' ')	A.BUILD A.TWEAK B.BUILD B.TWEAK\n
+ok	my @l; class A { submethod BUILD { @l.push('A.BUILD') }; submethod TWEAK { @l.push('A.TWEAK') } }; class B { submethod BUILD { @l.push('B.BUILD') }; submethod TWEAK { @l.push('B.TWEAK') } }; class C is A is B { submethod BUILD { @l.push('C.BUILD') }; submethod TWEAK { @l.push('C.TWEAK') } }; C.new; say @l.join(' ')	B.BUILD B.TWEAK A.BUILD A.TWEAK C.BUILD C.TWEAK\n
+ok	my @l; class A { submethod BUILD { @l.push('A') } }; class B is A { }; class C is B { submethod BUILD { @l.push('C') } }; B.new; C.new; say @l.join(' ')	A A C\n
+ok	class A { has $.x; has $.y; submethod BUILD(:$x) { $!x = $x * 2 }; submethod TWEAK(:$x) { $!y = $!x + $x } }; my $a = A.new(x => 5); say $a.x, ' ', $a.y	10 15\n
+ok	class A { has $.x = 5; submethod BUILD { }; }; say A.new(x => 1).x	5\n
+ok	class A { has $.x }; say A.new(x => 5).x	5\n
+ok	class A { has $.x = 7 }; say A.new.x	7\n
+ok	class A { has $.x = 5 }; say A.new(x => 1).x ~ A.new.x	15\n
+err	class A { has $.x }; my $a = A.new(x => 1); $a.x = 2		X::Assignment::RO	Cannot modify an immutable Int (1)
+ok	class A { has $.x; method set($v) { $!x = $v } }; my $a = A.new(x => 1); $a.set(2); say $a.x	2\n
+ok	class A { has @.a }; say A.new(a => (1, 2, 3)).a.join(',')	1,2,3\n
+ok	class A { has %.h }; say A.new(h => {k => 2}).h.keys.join(',')	k\n
+ok	class P { has $.x = 1 }; class C is P { }; say C.new.x	1\n
+ok	class P { has $.x }; class C is P { has $.x }; say C.new(x => 9).x	9\n
+ok	class A { has $.x }; say A.new.x.defined	False\n
+ok	class A { has int $.i; has num $.n }; say A.new.i; say A.new.n	0\n0\n
+ok	class A { has $.x; method me { self } }; my $a = A.new(x => 4); say $a.me === $a	True\n
+ok	class A { has $.x; has $.y }; say A.new(x => 1, z => 3).y.defined	False\n
+ok	class A { has $!x; method x { $!x } }; say A.new(x => 1).x.defined	False\n
+ok	class A { has $!x = 3; method x { $!x } }; say A.new(x => 9).x	3\n
+ok	class A { has $!x; method set($v) { $!x = $v; self }; method x { $!x } }; my $a = A.new; my $b = A.new; $a.set(1); $b.set(2); say $a.x, $b.x	12\n
+err	class A { has $!x; method x { $!x } }; A.x		X::AdHoc	Cannot look up attributes in a A type object. Did you forget a '.new'?
+err	class A { has $.x }; A.x		X::AdHoc	Cannot look up attributes in a A type object. Did you forget a '.new'?
+ok	class Foo::Bar { }; say Foo::Bar.new.^name; say Foo::Bar.^name	Foo::Bar\nFoo::Bar\n
+ok	class A { }; say A.new.WHAT; say A.WHAT.raku	(A)\nA\n
+ok	class A { }; say A.new.WHAT === A	True\n
+ok	class A { }; say A.HOW.^name	Perl6::Metamodel::ClassHOW\n
+ok	class A { }; say A.new.HOW === A.HOW	True\n
+ok	class A { }; say A.new	A.new\n
+ok	class A { }; say A.new.raku; say A.raku	A.new\nA\n
+ok	class A { has $.x; has @.a }; say A.new(x => 1, a => [1, 2])	A.new(x => 1, a => [1, 2])\n
+ok	class A { has $.x; has $!y = 2 }; say A.new(x => 1)	A.new(x => 1)\n
+ok	class P { has $.p }; class C is P { has $.c }; say C.new(c => 3, p => 1)	C.new(c => 3, p => 1)\n
+ok	class A { }; say A; say A.gist	(A)\n(A)\n
+ok	class Foo::Bar { }; say Foo::Bar	(Bar)\n
+ok	class A { method gist { 'custom' } }; say A.new	custom\n
+ok	class A { method m { 'ok' } }; my $n = 'm'; say A.new."$n"()	ok\n
+err	class A { }; my $n = 'zzzqqq'; A.new."$n"()		X::Method::NotFound	No such method 'zzzqqq' for invocant of type 'A'
+err	class A { }; A.new.zzzqqq		X::Method::NotFound	No such method 'zzzqqq' for invocant of type 'A'
+err	class A { }; A.zzzqqq		X::Method::NotFound	No such method 'zzzqqq' for invocant of type 'A'
+errp	class A { submethod s { 1 } }; class B is A { }; say A.new.s; say B.new.s	1\n	X::Method::NotFound	No such method 's' for invocant of type 'B'
+ok	class A { }; say A.new.defined; say A.defined; say ?A.new; say ?A	True\nFalse\nTrue\nFalse\n
+ok	class A { method defined { False } }; say A.new.defined; say A.new.DEFINITE	False\nTrue\n
+ok	class A { }; say A.new.DEFINITE; say A.DEFINITE	True\nFalse\n
+ok	class A { }; class B is A { }; say B ~~ A; say A ~~ B; say B.new ~~ A; say A.new ~~ B	True\nFalse\nTrue\nFalse\n
+ok	class A { }; say A ~~ Any; say A ~~ Mu; say A.new ~~ Mu; say A ~~ Int; say Int ~~ A	True\nTrue\nTrue\nFalse\nFalse\n
+ok	class A { }; multi sub f(A:D $x) { 'defined' }; multi sub f(A:U $x) { 'undefined' }; say f(A.new); say f(A)	defined\nundefined\n
+ok	class A { }; my $a = A.new; say $a ~~ $a; say A.new ~~ A.new	True\nFalse\n
+ok	class A { }; class B is A { }; say B.new.isa(A); say A.new.isa(B)	True\nFalse\n
+ok	class A { my $c = 0; method inc { ++$c } }; my $x = A.new; my $y = A.new; $x.inc; $y.inc; say $x.inc	3\n
+ok	class A { my sub helper($n) { $n * 2 }; method m($n) { helper($n) } }; say A.new.m(21)	42\n
+ok	class A { say 'body' }; say 'after'	body\nafter\n
+ok	class A { method m(:$k) { $k } }; say A.new.m(k => 5)	5\n
+ok	class A { method m(:$k) { $k } }; say A.new.m(z => 1).defined	False\n
+ok	class A { method m($x, :$k = 'd') { "$x$k" } }; say A.new.m(1); say A.new.m(1, k => 2)	1d\n12\n
+ok	class ABC { }; say ABC + 0	0\n
+ok	class ABC { }; say +ABC	0\n
+errp	class ABC { }; say ABC.new + 0		X::Multi::NoMatch	Cannot resolve caller Numeric(ABC:D: ); none of these signatures matches:
+ok	class Foo { proto method bar($x?) {*}; multi method bar() { 42 }; multi method bar($x) { 2 * $x } }; class Baz is Foo { multi method bar() { 37 } }; say Foo.new.bar; say Baz.new.bar; say Baz.new.bar(5)	42\n37\n10\n
+ok	class Foo { multi method bar() { 42 }; multi method bar(Int $x) { 2 * $x } }; class Baz is Foo { multi method bar(Str $s) { $s ~ '!' } }; say Baz.new.bar(4); say Baz.new.bar('a'); say Baz.new.bar	8\na!\n42\n
+ok	class A { has $.x }; say A.bless(x => 3).x	3\n
+ok	class A { has $.x }; class B is A { }; say B.bless(x => 3).^name	B\n
+ok	class A { has $.x }; my $a = A.new(x => 1); my $b = $a.clone(x => 2); say $a.x, $b.x; say $a === $b	12\nFalse\n
+ok	class A { has $.x }; say A.clone === A	True\n
+ok	class A { has $.x; has @.list; method set($v) { $!x = $v } }; my $a = A.new(x => 1, list => [1]); my $b = $a.clone; $b.set(5); $b.list.push(2); say $a.x, ' ', $a.list.join(',')	1 1,2\n
+ok	class A { has $.x }; my $a = A.new(x => 1); say $a.clone.WHICH ne $a.WHICH	True\n
+ok	class A { has $.x }; my $i = 0; my $s = 0; while $i < 1000 { $s += A.new(x => $i).x; $i++ }; say $s	499500\n
+ok	class A { has $.x }; my @a; my $i = 0; while $i < 200 { @a.push(A.new(x => $i)); $i++ }; say @a[199].x + @a[0].x	199\n
+ok	class A { }; my $a = A.new; my $b = A.new; say $a.WHICH eq $a.WHICH; say $a.WHICH ne $b.WHICH	True\nTrue\n
+ok	class A { }; my $a = A.new; my $b = A.new; say $a.WHERE ~~ Int; say $a.WHERE != $b.WHERE	True\nTrue\n
+ok	class A { }; say A.new.REPR; say A.REPR	P6opaque\nP6opaque\n
+ok	class A { method m { } }; say A.^can('m').WHAT	(Bool)\n
+errp	class A { }; say A.^find_method('defined').WHAT		X::NYI	The built-in method 'defined' as a value not yet implemented
+ok	class A { method foo:bar<baz>() { 'ok' } }; say A.new.foo:bar<baz>()	ok\n
+ok	class A { method foo:bar<baz>() { 'ok' } }; my $n = 'foo:bar<baz>'; say A.new."$n"()	ok\n
+ok	class A { method gist { 42 } }; say A.new	42\n
+ok	class A { method gist { 42 } }; A.new.say	42\n
+ok	class A { method gist { 42 } }; say [A.new]	[42]\n
+ok	class A { method gist { 42 } }; say (A.new, 1)	(42 1)\n
+ok	class A { has str $.s }; say A.new.s.chars	0\n
+ok	class A { has str $.s }; say A.new.s eq ''	True\n
+ok	class A { has str $.s }; say A.new(s => 'x').s	x\n

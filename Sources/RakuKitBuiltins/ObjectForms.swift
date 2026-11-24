@@ -1,0 +1,216 @@
+// What every object answers: `DEFINITE`, the `.gist` and `.raku` of an
+// instance of a class as the call that makes it, and `clone` of the
+// positional and associative types.
+
+import RakuKitCore
+
+enum ObjectForms {
+	static func install(into runtime: inout Runtime) {
+		runtime.addMethod("DEFINITE", to: .mu, muDefinite)
+		runtime.addMethod("clone", to: .list, listClone)
+		runtime.addMethod("clone", to: .map, hashClone)
+		runtime.addMethod("clone", to: .hash, hashClone)
+	}
+
+	// MARK: DEFINITE
+
+	// `Mu.DEFINITE`: whether the invocant is an instance and not a type
+	// object. It does not ask the `defined` method, which a class may
+	// override.
+	static func muDefinite(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		.bool(runtime.heap.isDefined(arguments[0]))
+	}
+
+	// MARK: Clone
+
+	// `.clone` of a `List` or an `Array`: a new object of the same type
+	// with the same elements. An array gets new containers, so assigning
+	// to an element of the copy leaves the original alone; the elements
+	// themselves are shared.
+	static func listClone(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let source = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isList(source) else {
+			return source
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(source)
+		let count = runtime.heap.listCount(source.ref)
+		let type = runtime.heap.typeID(of: source)
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: type, capacity: count))
+		let isArray = runtime.heap.isArray(source)
+		var index = 0
+		while index < count {
+			if isArray {
+				try runtime.arrayPush(result, runtime.listValue(source.ref, index))
+			} else {
+				runtime.listPush(result, runtime.heap.listSlot(source.ref, Int64(index)))
+			}
+			index += 1
+		}
+		return result
+	}
+
+	// `.clone` of a `Map` or a `Hash`: a new object of the same type with
+	// the same keys and new containers for the same values.
+	static func hashClone(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let source = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isHash(source) else {
+			return source
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(source)
+		let result = runtime.heap.keep(runtime.makeHash(type: runtime.heap.typeID(of: source)))
+		var entry = 0
+		while entry < runtime.heap.hashEntryCount(source.ref) {
+			let key = runtime.heap.hashEntryKey(source.ref, entry)
+			if !key.isAbsent {
+				let value = runtime.heap.decont(runtime.heap.hashEntrySlot(source.ref, entry))
+				try runtime.hashStore(result.ref, key: runtime.heap.string(of: key), value)
+			}
+			entry += 1
+		}
+		return result
+	}
+
+	// MARK: Forms of an instance
+
+	/// The text an instance of a class shows for `.gist` and `.raku`: the
+	/// call that makes it, with its public attributes as named arguments.
+	/// The attributes of the class come first, then those of its parents.
+	static func instanceForm(_ runtime: inout Runtime, _ invocant: Value) throws(Raise) -> String {
+		let name = runtime.typeName(of: invocant)
+		let attributes = runtime.publicAttributes(of: invocant)
+		if attributes.isEmpty {
+			return "\(name).new"
+		}
+		// An array or hash attribute nobody touched has no value yet; its
+		// sigil says which empty form it shows as.
+		var sigils: [String: ParameterInfo.Sigil] = [:]
+		for member in runtime.types.mro(of: runtime.heap.typeID(of: runtime.heap.decont(invocant))) {
+			for declaration in runtime.types.attributes(of: member) where sigils[declaration.name] == nil {
+				sigils[declaration.name] = declaration.sigil
+			}
+		}
+		var parts: [String] = []
+		for attribute in attributes {
+			var text: String
+			if attribute.value.isAbsent {
+				switch sigils[attribute.name] {
+				case .array:
+					text = "[]"
+				case .hash:
+					text = "{}"
+				default:
+					text = "Any"
+				}
+			} else {
+				text = try rakuText(&runtime, attribute.value, itemized: false)
+			}
+			parts.append("\(attribute.name) => \(text)")
+		}
+		return "\(name).new(" + parts.joined(separator: ", ") + ")"
+	}
+
+	/// The `.raku` form of a value that has no method of that name yet:
+	/// the forms of the core types, and a call of `.raku` for anything
+	/// else.
+	///
+	/// - Parameter itemized: Whether the value is the value of a hash
+	///   entry, where an array shows with a `$` in front.
+	static func rakuText(_ runtime: inout Runtime, _ operand: Value, itemized: Bool) throws(Raise) -> String {
+		let value = runtime.heap.decont(operand)
+		if value.isAbsent {
+			return "Any"
+		}
+		if Support.isTypeObject(runtime, value) {
+			return runtime.typeName(of: value)
+		}
+		if value.isInt || value.isNativeInt {
+			return String(value.intValue)
+		}
+		if value.isBool {
+			return value.boolValue ? "Bool::True" : "Bool::False"
+		}
+		if value.isNum || value.isNativeNum {
+			let text = NumText.format(value.numValue)
+			let plain = value.numValue.isFinite && !text.contains("e")
+			return plain ? text + "e0" : text
+		}
+		if runtime.heap.isStr(value) && runtime.heap.typeID(of: value) == .str {
+			return StringMethods.quoted(runtime.heap.string(of: value))
+		}
+		if runtime.heap.isBigInt(value) && runtime.heap.typeID(of: value) == .int {
+			return runtime.intDecimalString(value)
+		}
+		if runtime.heap.isPair(value) {
+			return try pairText(&runtime, value)
+		}
+		if runtime.heap.isList(value) {
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			runtime.heap.protect(value)
+			var parts: [String] = []
+			var index = 0
+			while index < runtime.heap.listCount(value.ref) {
+				let element = runtime.listValue(value.ref, index)
+				parts.append(try rakuText(&runtime, element, itemized: false))
+				index += 1
+			}
+			let body = parts.joined(separator: ", ")
+			if runtime.heap.isArray(value) {
+				return (itemized ? "$[" : "[") + body + "]"
+			}
+			return parts.count == 1 ? "(" + body + ",)" : "(" + body + ")"
+		}
+		if runtime.heap.isHash(value) {
+			let result = try HashMethods.sortedTexts(&runtime, value, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
+				try entryText(&runtime, key, runtime.heap.decont(slot))
+			}
+			return "{" + result.texts.joined(separator: ", ") + "}"
+		}
+		let answer = try runtime.callMethod(runtime.symbols.intern("raku"), on: value)
+		let text = runtime.heap.decont(answer)
+		guard runtime.heap.isStr(text) else {
+			throw runtime.fail(.invalidOperand, "raku of \(runtime.typeName(of: value)) returned \(runtime.typeName(of: text)) instead of a Str")
+		}
+		return runtime.heap.string(of: text)
+	}
+
+	// A pair as `.raku` shows it: `:key(value)` for a key that is a name,
+	// `"key" => value` otherwise.
+	static func pairText(_ runtime: inout Runtime, _ pair: Value) throws(Raise) -> String {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(pair)
+		let key = runtime.heap.decont(runtime.heap.pairKey(pair.ref))
+		let content = runtime.heap.decont(runtime.heap.pairValue(pair.ref))
+		if runtime.heap.isStr(key) {
+			let keyName = runtime.heap.string(of: key)
+			return try entryText(&runtime, keyName, content)
+		}
+		let keyText = try rakuText(&runtime, key, itemized: false)
+		return keyText + " => " + (try rakuText(&runtime, content, itemized: true))
+	}
+
+	// One key and value as a pair shows them.
+	static func entryText(_ runtime: inout Runtime, _ key: String, _ value: Value) throws(Raise) -> String {
+		let valueText = try rakuText(&runtime, value, itemized: true)
+		if isName(key) {
+			return ":\(key)(\(valueText))"
+		}
+		return StringMethods.quoted(key) + " => " + valueText
+	}
+
+	// Whether a key can follow the colon of a pair literal.
+	static func isName(_ key: String) -> Bool {
+		guard let first = key.unicodeScalars.first, first == "_" || first.properties.isAlphabetic else {
+			return false
+		}
+		for scalar in key.unicodeScalars where !(scalar == "_" || scalar == "-" || scalar.properties.isAlphabetic || scalar.properties.numericType != nil) {
+			return false
+		}
+		return true
+	}
+}

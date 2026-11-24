@@ -87,6 +87,14 @@ struct TypeRecord {
 	var cacheCapacity: Int
 	var cacheCount: Int
 	var cacheEpoch: UInt64
+	// What a class declared by a program has beyond a type of the runtime:
+	// attributes, submethods, the layout of its instances and the plan of
+	// their construction. Nil for every other type, so that the root scan
+	// and the method lookup pass those by with one test.
+	var classInfo: UnsafeMutablePointer<ClassRecord>?
+	// The metaobject, made the first time a program asks for it; null
+	// until then.
+	var metaObject: ObjRef
 }
 
 // The table proper lives at a fixed address, because the collector reaches it
@@ -99,6 +107,10 @@ struct TypeTableStorage {
 	// Bumped whenever a method is added; a cache from an older epoch is
 	// discarded on its next use.
 	var epoch: UInt64
+	// Bumped whenever a class changes in a way that moves attribute slots
+	// or changes how instances are constructed; the layouts and the plans
+	// the classes remember are computed again on their next use.
+	var classEpoch: UInt64 = 1
 	// Where the fields that subtype tests and method lookups need lie in
 	// a record. Those paths read the fields at these places: reading them
 	// through the record as a value copies the whole record, strings and
@@ -152,6 +164,10 @@ public struct TypeTable: ~Copyable {
 		while index < table.count {
 			table.records[index].mro.deallocate()
 			table.records[index].cache?.deallocate()
+			if let info = table.records[index].classInfo {
+				info.deinitialize(count: 1)
+				info.deallocate()
+			}
 			index += 1
 		}
 		table.records.deinitialize(count: table.count)
@@ -181,7 +197,9 @@ public struct TypeTable: ~Copyable {
 			cache: nil,
 			cacheCapacity: 0,
 			cacheCount: 0,
-			cacheEpoch: 0
+			cacheEpoch: 0,
+			classInfo: nil,
+			metaObject: .null
 		)
 	}
 
@@ -478,6 +496,12 @@ public struct TypeTable: ~Copyable {
 
 		var found = MethodEntry.absent
 		var index = 0
+		// A submethod answers for its own class alone: it is looked for in
+		// the type asked, never in the types it inherits from.
+		if let info = entry.pointee.classInfo, let submethod = info.pointee.submethods[name] {
+			found = submethod
+			index = entry.pointee.mroCount
+		}
 		while index < entry.pointee.mroCount {
 			let owner = entry.pointee.mro[index]
 			if let declared = table.records[Int(owner.raw)].ownMethods[name] {
@@ -562,6 +586,12 @@ public struct TypeTable: ~Copyable {
 				for method in entry.pointee.ownMethods.values where method.kind == .code {
 					heap.markRoot(.object(method.code))
 				}
+			}
+			if !entry.pointee.metaObject.isNull {
+				heap.markRoot(.object(entry.pointee.metaObject))
+			}
+			if let info = entry.pointee.classInfo {
+				ClassRecord.scanRoots(info, &heap)
 			}
 			index += 1
 		}

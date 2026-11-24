@@ -233,6 +233,61 @@ extension Expr {
 			head.append(package.keyword.rawValue)
 			head.append(package.name.text)
 			return "(\(head.joined(separator: " ")) \(package.body.treeDescription))"
+		case .classDeclaration(let declaration):
+			// The head lists what was written: a declarator, `class`, the
+			// name and every parent after `is`.
+			var head: [String] = []
+			if let scope = declaration.scope {
+				head.append(scope.rawValue)
+			}
+			head.append("class")
+			head.append(declaration.name.text)
+			for parent in declaration.parents {
+				head.append("is \(parent.text)")
+			}
+			return "(\(head.joined(separator: " ")) \(declaration.body.treeDescription))"
+		case .attributeDeclaration(let attribute):
+			var head = ["has"]
+			if let type = attribute.type {
+				head.append(type.text)
+			}
+			head.append(attribute.variable.text)
+			var parts: [String] = []
+			if let defaultValue = attribute.defaultValue {
+				parts.append("(= \(defaultValue.expression.treeDescription))")
+			}
+			return TreeText.list(head.joined(separator: " "), parts)
+		case .method(let method):
+			// The head lists what was written: a declarator, `multi` or
+			// `proto`, the keyword and the name.
+			var head: [String] = []
+			if let scope = method.scope {
+				head.append(scope.rawValue)
+			}
+			if method.multiplicity != .single {
+				head.append(method.multiplicity.rawValue)
+			}
+			head.append(method.keyword.rawValue)
+			if let name = method.name {
+				head.append(name)
+			}
+			var parts: [String] = []
+			if let signature = method.signature {
+				parts.append(signature.treeDescription)
+			}
+			parts.append(method.body.treeDescription)
+			return TreeText.list(head.joined(separator: " "), parts)
+		case .selfReference:
+			return "(self)"
+		case .attributeVariable(let variable):
+			return "(attr \(variable.text))"
+		case .currentClass(let name):
+			return "(current-class \(name.text))"
+		case .metaMethodCall(let call):
+			return TreeText.list(
+				"meta-method \(call.name)", [call.invocant.treeDescription] + TreeText.arguments(call.arguments))
+		case .contextualizer(let node):
+			return "(context \(node.sigil.rawValue) \(node.content.treeDescription))"
 		}
 	}
 }
@@ -245,13 +300,22 @@ extension Signature {
 	/// in front for a parameter that collects arguments and `?` or `!` after
 	/// it when that mark is written; its traits, each after `is`; and its
 	/// default value as `(= value)`. A parameter without a variable shows as
-	/// `anonymous`. Example: `(param Int :y $z! is copy)`.
+	/// `anonymous`. Example: `(param Int :y $z! is copy)`. A type shows
+	/// with what is written after it about definedness (`Foo:D`). The
+	/// invocant comes first, with the head `invocant` instead of `param`.
 	public var treeDescription: String {
 		var parts: [String] = []
+		var listed: [(head: String, parameter: Parameter)] = []
+		if let invocant {
+			listed.append(("invocant", invocant))
+		}
 		for parameter in parameters {
-			var words = ["param"]
+			listed.append(("param", parameter))
+		}
+		for (head, parameter) in listed {
+			var words = [head]
 			if let type = parameter.type {
-				words.append(type.name.text)
+				words.append(type.text)
 			}
 			var prefix = ""
 			switch parameter.kind {

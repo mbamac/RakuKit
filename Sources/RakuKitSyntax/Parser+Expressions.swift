@@ -56,6 +56,8 @@ extension Parser {
 	enum PostfixOperation {
 		case symbol(OperatorEntry, SourceRange)
 		case methodCall(MethodCallSuffix)
+		/// A call of a method of the metaobject, written with `.^`.
+		case metaMethodCall(MethodCallSuffix)
 		/// A subscript; the range covers the brackets and the adverbs after them.
 		case subscripted(kind: SubscriptKind, index: Expr?, range: SourceRange, adverbs: [PairLiteral] = [])
 		/// A call of the term's value; the range covers the argument list.
@@ -67,7 +69,7 @@ extension Parser {
 		var precedence: Precedence {
 			switch self {
 			case .symbol(let entry, _): return entry.precedence
-			case .methodCall, .subscripted, .invocation, .indirectMethodCall: return .methodCall
+			case .methodCall, .metaMethodCall, .subscripted, .invocation, .indirectMethodCall: return .methodCall
 			}
 		}
 
@@ -75,6 +77,7 @@ extension Parser {
 			switch self {
 			case .symbol(let entry, _): return entry.symbol
 			case .methodCall(let suffix): return "." + suffix.name
+			case .metaMethodCall(let suffix): return ".^" + suffix.name
 			case .subscripted(let kind, _, _, _): return kind == .positional ? "[ ]" : "{ }"
 			case .invocation: return "( )"
 			case .indirectMethodCall: return ".\"\""
@@ -636,6 +639,10 @@ extension Parser {
 			let call = MethodCall(
 				invocant: expression, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
 			return Expr(kind: .methodCall(call), range: expression.range.union(suffix.range))
+		case .metaMethodCall(let suffix):
+			let call = MethodCall(
+				invocant: expression, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
+			return Expr(kind: .metaMethodCall(call), range: expression.range.union(suffix.range))
 		case .subscripted(let kind, let index, let range, let adverbs):
 			let node = Subscript(base: expression, kind: kind, index: index, bracketRange: range, adverbs: adverbs)
 			return Expr(kind: .subscripted(node), range: expression.range.union(range))

@@ -209,14 +209,14 @@ extension Parser {
 					guard let variable = lexer.scanVariable() else {
 						throw dollarError(at: position)
 					}
-					let reference = try variableReference(variable)
+					let reference = try interpolatedReference(variable)
 					interpolated = .expression(try parseInterpolationPostfixes(on: reference))
 				case "@", "%":
 					// These sigils interpolate only together with a subscript or a call.
 					var probe = lexer
 					if let variable = probe.scanVariable(), interpolationPostfixFollows(at: probe.position) {
 						lexer.position = probe.position
-						let reference = try variableReference(variable)
+						let reference = try interpolatedReference(variable)
 						interpolated = .expression(try parseInterpolationPostfixes(on: reference))
 					} else {
 						text.append(scalar)
@@ -295,6 +295,18 @@ extension Parser {
 			}
 			expression = Parser.apply(operation, to: expression)
 		}
+	}
+
+	/// Builds the node for a variable in a string; the cursor is just past it.
+	///
+	/// Parentheses directly after a variable with the twigil `.` hold the
+	/// arguments of the method it calls; they do not call what it gives.
+	mutating func interpolatedReference(_ variable: Variable) throws -> Expr {
+		if variable.twigil == .accessor && !variable.isQualified && lexer.peek() == "(" {
+			let arguments = try parseParenthesizedArguments()
+			return try accessorCall(variable, arguments: arguments)
+		}
+		return try variableReference(variable)
 	}
 
 	/// True when the text at `index`, directly after a variable in a string,

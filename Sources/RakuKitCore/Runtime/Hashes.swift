@@ -731,6 +731,8 @@ extension Runtime {
 		heap.setField(hash, HashLayout.index, heap.field(fresh.ref, HashLayout.index))
 		heap.setField(hash, HashLayout.used, heap.field(fresh.ref, HashLayout.used))
 		heap.setField(hash, HashLayout.count, heap.field(fresh.ref, HashLayout.count))
+		// The hash of an attribute has been given a value.
+		heap.setAux(of: hash, to: heap.aux(of: hash) & ~AttributeMark.unassigned)
 	}
 
 	/// Installs the types' methods and the native functions compiled code

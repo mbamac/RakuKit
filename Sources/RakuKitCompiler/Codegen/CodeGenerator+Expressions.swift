@@ -97,7 +97,8 @@ extension CodeGenerator {
 	// register: a variable, or something that hands one of its operands on.
 	func mayYieldContainer(_ expression: Expr) -> Bool {
 		switch expression.kind {
-		case .variable, .declaration, .assignment, .compoundAssignment, .parentheses, .ternary, .listInfix, .subscripted, .statementPrefix, .binding:
+		case .variable, .declaration, .assignment, .compoundAssignment, .parentheses, .ternary, .listInfix, .subscripted, .statementPrefix, .binding,
+			.attributeVariable, .contextualizer:
 			return true
 		case .infix(let reference, _, _):
 			let row = OperatorLowering.infix[reference.canonicalSymbol]
@@ -124,6 +125,13 @@ extension CodeGenerator {
 	// read, so that instructions find their operands in the form their
 	// inline paths handle.
 	mutating func emitValue(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		if case .attributeVariable(let variable) = expression.kind {
+			// Read without making the container of an attribute nobody
+			// has touched.
+			setLine(expression.range.lowerBound)
+			try emitAttribute(variable, asValue: true, into: target, &runtime)
+			return
+		}
 		try emitExpression(expression, into: target, &runtime)
 		if mayYieldContainer(expression) {
 			builder.emit(.decont, target, target)
@@ -302,6 +310,27 @@ extension CodeGenerator {
 			try emitNamedCall(call, at: position, into: target, &runtime)
 
 		case .methodCall(let call):
+			if (call.name == "WHAT" || call.name == "HOW") && call.arguments.arguments.isEmpty {
+				// Not method calls: a class cannot give these words another
+				// meaning.
+				try emitValue(call.invocant, into: target, &runtime)
+				builder.emit(.decont, target, target)
+				setLine(call.nameRange.lowerBound)
+				let native = call.name == "WHAT" ? runtime.classIntrinsics.what : runtime.classIntrinsics.how
+				builder.emitCallNative(native, target, argumentCount: 1)
+				break
+			}
+			if call.arguments.arguments.contains(where: { argument in
+				if case .positional = argument {
+					return false
+				}
+				return true
+			}) {
+				// Arguments passed by name or flattened: the method is
+				// looked up first, and called like any code.
+				try emitCall(.method(invocant: call.invocant, name: call.name), call.arguments, at: call.nameRange.lowerBound, into: target, &runtime)
+				break
+			}
 			let arguments = try positionalArguments(call.arguments)
 			let mark = nextRegister
 			// The invocant, then the arguments, in one window.
@@ -574,26 +603,47 @@ extension CodeGenerator {
 			release(to: mark)
 
 		case .indirectMethodCall(let call):
-			// The name is a value like the others: it goes in front of
-			// the invocant, and the method is found when the call runs.
-			let arguments = try positionalArguments(call.arguments)
-			let mark = nextRegister
-			let window = try allocate(arguments.count + 2, at: position)
-			try emitValue(call.name, into: window, &runtime)
-			try emitExpression(call.invocant, into: window.advanced(by: 1), &runtime)
-			for (index, argument) in arguments.enumerated() {
-				try emitExpression(argument, into: window.advanced(by: index + 2), &runtime)
-			}
-			setLine(position)
-			builder.emitCallNative(runtime.intrinsics.callMethodNamed, window, argumentCount: arguments.count + 2)
-			builder.emit(.move, target, window)
-			release(to: mark)
+			try emitIndirectMethodCall(call, at: position, into: target, &runtime)
 
 		case .package(let package):
 			// The block of a package runs once, where it stands. What it
 			// declares with `our` belongs to the package, which the scope
-			// of the block knows.
+			// of the block knows. Its variables and routines were made at
+			// the entry of the scope around it; when nothing has entered
+			// that scope in the usual way, they are made now.
+			try preEnterPackage(package.body, &runtime)
 			try emitBlock(package.body, into: target, &runtime)
+
+		case .classDeclaration(let declaration):
+			try emitClassDeclaration(declaration, into: target, &runtime)
+
+		case .attributeDeclaration:
+			// The attribute was declared with its class, and its default
+			// value given to the class at the entry of the scope around
+			// it; where the declaration stands it has no effect.
+			builder.emit(.loadNil, target)
+
+		case .method(let declaration):
+			try emitMethodValue(declaration, at: position, into: target, &runtime)
+
+		case .selfReference:
+			try emitSelf(at: position, into: target)
+
+		case .attributeVariable(let variable):
+			try emitAttribute(variable, asValue: false, into: target, &runtime)
+
+		case .currentClass(let name):
+			guard let type = currentClass else {
+				throw internalError("'\(name.text)' is used outside of a class", at: position)
+			}
+			let pooled = builder.constant(typeObject: type)
+			builder.emit(.loadConst, target, pooled)
+
+		case .metaMethodCall(let call):
+			try emitMetaMethodCall(call, at: position, into: target, &runtime)
+
+		case .contextualizer(let contextualizer):
+			try emitContextualizer(contextualizer, at: position, into: target, &runtime)
 		}
 	}
 
@@ -701,6 +751,10 @@ extension CodeGenerator {
 			builder.emitCallNative(native, window, argumentCount: 3)
 			builder.emit(.move, target, window)
 			release(to: mark)
+			return
+		}
+		if case .attributeVariable(let attribute) = binding.target.kind {
+			try emitAttributeBinding(attribute, binding.value, at: position, into: target, &runtime)
 			return
 		}
 		guard case .variable(let variable) = binding.target.kind else {

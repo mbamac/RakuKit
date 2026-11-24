@@ -557,6 +557,8 @@ extension Runtime {
 		}
 		heap.setField(array, ListLayout.storage, heap.field(fresh.ref, ListLayout.storage))
 		heap.setField(array, ListLayout.count, .int(Int64(count)))
+		// The array of an attribute has been given a value.
+		heap.setAux(of: array, to: heap.aux(of: array) & ~AttributeMark.unassigned)
 	}
 
 	// `(…) = …`: the targets take the elements of the right side in order.

@@ -10,6 +10,8 @@ enum ListOrdering {
 		runtime.addMethod("sort", to: .any, anySort)
 		runtime.addMethod("reverse", to: .any, anyReverse)
 		runtime.addMethod("join", to: .any, anyJoin)
+		runtime.registerRoutine("join", joinRoutine)
+		runtime.declareSignature(of: "join", RoutineSignature("($, *@)", required: 1, most: nil))
 	}
 
 	// MARK: Elements
@@ -89,6 +91,27 @@ enum ListOrdering {
 			separator = try runtime.stringify(arguments[1])
 		}
 		let source = runtime.heap.keep(elements(&runtime, arguments[0]))
+		return try joinText(&runtime, source, separator)
+	}
+
+	// `join(separator, *@list)`: the arguments after the separator, a
+	// positional one giving its elements, joined as `.join` does.
+	static func joinRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let separator = try runtime.stringify(arguments[0])
+		let source = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		var index = 1
+		while index < arguments.count {
+			ListMethods.flatten(&runtime, arguments[index], into: source)
+			index += 1
+		}
+		return try joinText(&runtime, source, separator)
+	}
+
+	// The texts of the elements of a rooted list with the separator between
+	// them.
+	static func joinText(_ runtime: inout Runtime, _ source: Value, _ separator: String) throws(Raise) -> Value {
 		var parts: [String] = []
 		var index = 0
 		// The count is read again on every turn: `.Str` of an element is a

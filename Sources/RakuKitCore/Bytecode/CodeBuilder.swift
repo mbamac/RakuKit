@@ -208,6 +208,13 @@ public struct CodeBuilder {
 	/// goes on to the candidates without running it.
 	public var isOnlyStar = false
 
+	/// Whether a call may pass named arguments the signature has no
+	/// parameter for: they are passed over, and nothing is made to hold
+	/// them. A method that never reads its `%_` sets this instead of
+	/// declaring a parameter that collects them, and so keeps the short
+	/// way in for a call without named arguments.
+	public var ignoresUnexpectedNamed = false
+
 	var instructions: [PendingInstruction] = []
 	// For each label, the index of the instruction it stands in front of,
 	// or -1 while it is not bound.
@@ -1209,13 +1216,17 @@ public struct CodeBuilder {
 		if isOnlyStar {
 			flags.insert(.onlyStar)
 		}
+		if ignoresUnexpectedNamed {
+			flags.insert(.ignoresNamed)
+		}
 		// The table a call binds scalar positional parameters from, in
 		// place. At least one element, so that the pointer is always valid
 		// to deallocate.
 		let quick = UnsafeMutablePointer<UInt32>.allocate(capacity: max(parameters.count * 2, 1))
 		var isQuick = bindsSignature && !parameters.isEmpty
 		for (index, parameter) in parameters.enumerated() {
-			if parameter.kind != .positional || parameter.sigil != .scalar || parameter.native != .none {
+			// The table says nothing about an argument being defined.
+			if parameter.kind != .positional || parameter.sigil != .scalar || parameter.native != .none || parameter.definedness != .any {
 				isQuick = false
 			}
 			// `Mu` and `Any` take whatever a program can pass.
@@ -1254,6 +1265,14 @@ public struct CodeBuilder {
 			}
 			if parameter.hasDefault {
 				bits |= ParameterBinding.hasDefault
+			}
+			if parameter.definedness == .defined {
+				bits |= ParameterBinding.wantsDefined
+			} else if parameter.definedness == .undefined {
+				bits |= ParameterBinding.wantsUndefined
+			}
+			if parameter.isInvocant {
+				bits |= ParameterBinding.invocant
 			}
 			bindingTable[index] = ParameterBinding(
 				kind: parameter.kind.rawValue,

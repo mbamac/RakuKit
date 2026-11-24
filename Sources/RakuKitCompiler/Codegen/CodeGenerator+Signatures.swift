@@ -35,8 +35,8 @@ extension CodeGenerator {
 	// A parameter as messages show it.
 	func parameterGist(_ parameter: Parameter) -> String {
 		var text = ""
-		if let type = parameter.type, type.name.text != "Any" {
-			text = type.name.text + " "
+		if let type = parameter.type, type.text != "Any" {
+			text = type.text + " "
 		}
 		let variable = parameter.variable?.text ?? ""
 		switch parameter.kind {
@@ -119,6 +119,19 @@ extension CodeGenerator {
 		return found
 	}
 
+	// What a type constraint says about the value being defined, as the
+	// binding of a call checks it.
+	func definedness(of constraint: TypeConstraint?) -> ParameterInfo.Definedness {
+		switch constraint?.definedness {
+		case .defined?:
+			return .defined
+		case .undefined?:
+			return .undefined
+		case .any?, nil:
+			return .any
+		}
+	}
+
 	// What a call has to know about a parameter. The parameters of a block
 	// take `Mu` where those of a routine take `Any`.
 	func parameterInfo(_ parameter: Parameter, ofBlock: Bool, _ runtime: inout Runtime) throws -> ParameterInfo {
@@ -145,6 +158,7 @@ extension CodeGenerator {
 				info.native = .str
 			}
 		}
+		info.definedness = definedness(of: parameter.type)
 		switch parameter.variable?.sigil ?? .scalar {
 		case .scalar:
 			info.sigil = .scalar
@@ -186,6 +200,11 @@ extension CodeGenerator {
 		if parameter.type != nil && !typesAreChecked {
 			return false
 		}
+		// Whether the argument is defined is checked by the binding, and
+		// by the dispatcher for the positional parameters of a candidate.
+		if definedness(of: parameter.type) != .any && !typesAreChecked {
+			return false
+		}
 		// A native parameter takes less than its type does, which only
 		// the binding checks.
 		if parameter.type?.native != nil {
@@ -211,12 +230,18 @@ extension CodeGenerator {
 		ofBlock: Bool,
 		isCandidate: Bool,
 		recordsArguments: Bool,
+		offset: Int = 0,
+		bindsInvocant: Bool = false,
 		_ runtime: inout Runtime
 	) throws {
-		var binds = recordsArguments
+		// `offset` is 1 in a method: the invocant, which the caller of this
+		// function has declared, takes the first register, and the written
+		// parameters follow it. `bindsInvocant` says that the invocant
+		// asks for more than a call checks on its short way in.
+		var binds = recordsArguments || bindsInvocant
 		for (index, parameter) in signature.parameters.enumerated() {
 			let info = try parameterInfo(parameter, ofBlock: ofBlock, &runtime)
-			builder.declareParameter(index, info)
+			builder.declareParameter(index + offset, info)
 			if !isPlain(parameter, typesAreChecked: isCandidate) {
 				binds = true
 			}
@@ -224,8 +249,8 @@ extension CodeGenerator {
 		if recordsArguments {
 			var record = ParameterInfo()
 			record.kind = .arguments
-			builder.declareParameter(signature.parameters.count, record)
-			argumentsRegister = Register(signature.parameters.count)
+			builder.declareParameter(signature.parameters.count + offset, record)
+			argumentsRegister = Register(signature.parameters.count + offset)
 		}
 		builder.bindsSignature = binds
 
@@ -233,9 +258,12 @@ extension CodeGenerator {
 		// on; the scope itself is entered, with everything it declares,
 		// after the last parameter is in place.
 		scopeChain.append(scope)
-		variableRegisters[scope] = [:]
+		if variableRegisters[scope] == nil {
+			variableRegisters[scope] = [:]
+		}
 		defer { scopeChain.removeLast() }
-		for (index, parameter) in signature.parameters.enumerated() {
+		for (position, parameter) in signature.parameters.enumerated() {
+			let index = position + offset
 			let register = Register(index)
 			let position = parameter.range.lowerBound
 			setLine(position)

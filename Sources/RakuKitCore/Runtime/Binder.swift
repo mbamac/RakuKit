@@ -66,6 +66,18 @@ enum CallRecordLayout {
 	static let fieldCount = 4
 }
 
+/// Field indices of the failure of a type check, after the fields of every
+/// exception.
+enum TypeCheckLayout {
+	// The type object of the type that was asked for; absent when the
+	// check was not one of a type.
+	static let expected = ExceptionLayout.fieldCount
+	// What was passed.
+	static let got = ExceptionLayout.fieldCount + 1
+
+	static let fieldCount = ExceptionLayout.fieldCount + 2
+}
+
 extension ExceptionName {
 	/// `X::ControlFlow::Return`.
 	public static let controlFlowReturn = ExceptionName("X::ControlFlow::Return")
@@ -85,6 +97,26 @@ enum CoreControl {
 	// The class name of the failure a `return` travels as while it crosses
 	// native code on its way to its routine. No type has it.
 	static let returnTypeName = "RakuKit::Return"
+
+	// The methods `expected` and `got` of the failure of a type check: the
+	// fields `raiseTypeCheck` filled, `Nil` in an exception made without
+	// them.
+	static func typeCheckField(_ runtime: inout Runtime, _ arguments: Arguments, _ field: Int) -> Value {
+		let invocant = arguments[0]
+		guard invocant.isObject, Int(runtime.heap.header(of: invocant.ref).fieldCount) >= TypeCheckLayout.fieldCount else {
+			return runtime.nilValue
+		}
+		let value = runtime.heap.field(invocant.ref, field)
+		return value.isAbsent ? runtime.nilValue : value
+	}
+
+	static func typeCheckExpected(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		typeCheckField(&runtime, arguments, TypeCheckLayout.expected)
+	}
+
+	static func typeCheckGot(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		typeCheckField(&runtime, arguments, TypeCheckLayout.got)
+	}
 
 	// Gives a dispatcher its `proto`. Two arguments: the dispatcher and the
 	// closure of the `proto`. Returns the dispatcher.
@@ -188,7 +220,7 @@ extension Runtime {
 			// The number of positional arguments is judged first, as in a
 			// signature that is bound.
 			try checkArgumentCount(target.ref, arguments.positionalCount)
-			if arguments.namedCount > 0 {
+			if arguments.namedCount > 0 && info.pointee.signatureFlags & SignatureFlags.ignoresNamed.rawValue == 0 {
 				throw unexpectedNamedArgument(arguments, 0)
 			}
 			if base + arguments.positionalCount > task.pointee.registerCapacity {
@@ -265,7 +297,7 @@ extension Runtime {
 				try bindSignature(code, arguments, into: nil, dispatcher: .absent)
 			} else {
 				try checkArgumentCount(proto.ref, arguments.positionalCount)
-				if arguments.namedCount > 0 {
+				if arguments.namedCount > 0 && !flags.contains(.ignoresNamed) {
 					throw unexpectedNamedArgument(arguments, 0)
 				}
 			}
@@ -350,7 +382,7 @@ extension Runtime {
 			slot += 1
 		}
 
-		if arguments.namedCount > 0 && !flags.contains(.slurpyNamed) && !flags.contains(.capture) {
+		if arguments.namedCount > 0 && !flags.contains(.slurpyNamed) && !flags.contains(.capture) && !flags.contains(.ignoresNamed) {
 			// The first one passed that nobody asked for is the one named
 			// in the failure.
 			var index = 0
@@ -452,22 +484,34 @@ extension Runtime {
 		let sigil = parameter.pointee.sigil
 		if sigil == ParameterInfo.Sigil.scalar.rawValue {
 			let wanted = parameter.pointee.type
-			if wanted == TypeID.mu.raw {
+			// Nearly no parameter asks about its argument being defined;
+			// one that does is judged by its type first, like the others.
+			let asksDefinedness = parameter.pointee.flags & ParameterBinding.definedness != 0
+			if wanted == TypeID.mu.raw && !asksDefinedness {
 				return
 			}
 			let type = heap.typeID(of: value)
 			// The same type is the common case, and needs no look at the
 			// hierarchy.
-			if type.raw == wanted {
+			if type.raw == wanted && !asksDefinedness {
 				return
 			}
 			// A number or a truth value held in the value itself is `Any`
 			// without a look at the table of types.
 			if wanted == TypeID.any.raw && (value.isInt || value.isNum || value.isBool) {
+				if parameter.pointee.flags & ParameterBinding.wantsUndefined != 0 {
+					throw concretenessFailure(code, slot, value)
+				}
 				return
 			}
-			if type == .null || !typeConforms(type, to: TypeID(raw: wanted)) {
+			if wanted != TypeID.mu.raw && type.raw != wanted && (type == .null || !typeConforms(type, to: TypeID(raw: wanted))) {
 				throw argumentTypeFailure(code, slot, expected: nil, type: TypeID(raw: wanted), value)
+			}
+			if asksDefinedness {
+				let wantsDefined = parameter.pointee.flags & ParameterBinding.wantsDefined != 0
+				if heap.isDefined(value) != wantsDefined {
+					throw concretenessFailure(code, slot, value)
+				}
 			}
 		} else if sigil == ParameterInfo.Sigil.array.rawValue {
 			if !heap.isList(value) {
@@ -490,6 +534,54 @@ extension Runtime {
 		let name = heap.codePayload(code).pointee.owner.parameters[slot].name
 		let wanted = expected ?? types.name(of: type ?? .any)
 		return bindingTypeFailure(name, expected: wanted, type: type, value)
+	}
+
+	// The failure of an argument of the right type that is a type object
+	// where the parameter asks for an instance, or the other way round.
+	// The message is one sentence broken into lines at the spaces between
+	// its words, so where the breaks fall depends on the names in it.
+	@inline(never)
+	mutating func concretenessFailure(_ code: ObjRef, _ slot: Int, _ value: Value) -> Raise {
+		let parameter = heap.codePayload(code).pointee.owner.parameters[slot]
+		let routine = heap.name(ofCode: code)
+		let wanted = types.name(of: parameter.type)
+		let got = typeName(of: value)
+		// One whole sentence for each of the four cases, so that each can
+		// be worded, and translated, on its own.
+		let sentence: String
+		switch (parameter.isInvocant, parameter.definedness == .defined) {
+		case (true, true):
+			sentence = "Invocant of method '\(routine)' must be an object instance of type '\(wanted)', not a type object of type '\(got)'. Did you forget a '.new'?"
+		case (true, false):
+			sentence = "Invocant of method '\(routine)' must be a type object of type '\(wanted)', not an object instance of type '\(got)'. Did you forget a 'multi'?"
+		case (false, true):
+			sentence = "Parameter '\(parameter.name)' of routine '\(routine)' must be an object instance of type '\(wanted)', not a type object of type '\(got)'. Did you forget a '.new'?"
+		case (false, false):
+			sentence = "Parameter '\(parameter.name)' of routine '\(routine)' must be a type object of type '\(wanted)', not an object instance of type '\(got)'. Did you forget a 'multi'?"
+		}
+		return raiseTypeCheck(.invalidConcreteness, Runtime.wrapWords(sentence), expected: parameter.type, got: value)
+	}
+
+	// Breaks a finished message into lines at the spaces between its
+	// words: a word that would bring a line to `width` characters starts
+	// the next one. Where the breaks fall depends on the names in the
+	// message, which is why this is a step of its own after the wording.
+	static func wrapWords(_ sentence: String, width: Int = 72) -> String {
+		var text = ""
+		var lineLength = 0
+		for word in sentence.split(separator: " ") {
+			if lineLength == 0 {
+				text += word
+				lineLength = word.count
+			} else if lineLength + 1 + word.count >= width {
+				text += "\n" + word
+				lineLength = word.count
+			} else {
+				text += " " + word
+				lineLength += 1 + word.count
+			}
+		}
+		return text
 	}
 
 	// A value as the failures of type checks show it: the name of its
@@ -653,10 +745,32 @@ extension Runtime {
 	@inline(never)
 	mutating func bindingTypeFailure(_ parameter: String, expected: String, type: TypeID? = nil, _ value: Value) -> Raise {
 		let shown = describeAsWritten(value, expected: type)
-		return raise(
+		return raiseTypeCheck(
 			.typeCheckBindingParameter,
-			"Type check failed in binding to parameter '\(parameter)'; expected \(expected) but got \(shown)"
+			"Type check failed in binding to parameter '\(parameter)'; expected \(expected) but got \(shown)",
+			expected: type,
+			got: value
 		)
+	}
+
+	// Throws the failure of a check of an argument as an object that
+	// holds, after the fields of every exception, what was expected and
+	// what was passed: the methods `expected` and `got` read them. The
+	// object is made at once; such a failure is not on any path that has
+	// to be cheap. `got` lies in rooted memory.
+	mutating func raiseTypeCheck(_ name: ExceptionName, _ message: String, expected: TypeID?, got: Value) -> Raise {
+		let type = defineExceptionType(name)
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(got)
+		let text = heap.keep(heap.makeStr(message))
+		let exception = heap.allocate(type: type, fieldCount: TypeCheckLayout.fieldCount)
+		heap.setField(exception, ExceptionLayout.payload, text)
+		if let expected {
+			heap.setField(exception, TypeCheckLayout.expected, .object(types.typeObject(of: expected)))
+		}
+		heap.setField(exception, TypeCheckLayout.got, heap.decont(got))
+		return raise(exception: .object(exception))
 	}
 
 	// What the register of a parameter holds when its argument was left
@@ -1198,6 +1312,14 @@ extension Runtime {
 	/// Installs the native functions compiled code calls around calls and
 	/// returns. Called once, when the runtime is created.
 	mutating func installCoreControl() {
+		// The classes are defined here, ahead of the other exception
+		// classes, because their methods are.
+		let typeCheck = defineExceptionType(.typeCheck)
+		addMethod("expected", to: typeCheck, CoreControl.typeCheckExpected)
+		addMethod("got", to: typeCheck, CoreControl.typeCheckGot)
+		let concreteness = defineExceptionType(.invalidConcreteness)
+		addMethod("expected", to: concreteness, CoreControl.typeCheckExpected)
+		addMethod("got", to: concreteness, CoreControl.typeCheckGot)
 		intrinsics.setProto = natives.register(name: "set-proto", CoreControl.setProto)
 		intrinsics.noDispatcher = natives.register(name: "no-dispatcher", CoreControl.noDispatcher)
 		intrinsics.returnOutside = natives.register(name: "return-outside", CoreControl.returnOutside)

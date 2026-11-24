@@ -18,12 +18,12 @@ extension Parser {
 	/// Words that introduce constructs the parser does not handle yet. Meeting
 	/// one is reported as such instead of reading the word as a routine call.
 	static let unsupportedKeywords: Set<String> = [
-		"only", "method", "submethod", "macro", "regex", "token", "rule",
-		"class", "role", "grammar", "unit", "enum", "subset", "constant", "also",
+		"only", "macro", "regex", "token", "rule",
+		"role", "grammar", "unit", "enum", "subset", "constant", "also",
 		"use", "no", "need", "import", "require",
 		"while", "until", "for", "loop", "repeat", "given", "with", "without", "orwith",
 		"whenever", "react", "supply", "gather", "start", "do", "quietly", "eager", "lazy", "hyper",
-		"race", "sink", "once", "state", "has", "anon", "augment", "supersede",
+		"race", "sink", "once", "state", "anon", "augment", "supersede",
 		"CHECK", "ENTER", "LEAVE", "KEEP", "UNDO", "FIRST", "NEXT", "LAST", "PRE",
 		"POST", "QUIT", "CLOSE", "DOC",
 	]
@@ -37,7 +37,7 @@ extension Parser {
 	]
 
 	/// Kinds of routines that `multi` can stand in front of and that are not handled yet.
-	static let unsupportedRoutineKeywords: Set<String> = ["method", "submethod", "macro", "regex", "token", "rule"]
+	static let unsupportedRoutineKeywords: Set<String> = ["macro", "regex", "token", "rule"]
 
 	/// Words that open a quoting construct when a delimiter follows them.
 	static let quoteKeywords: Set<String> = [
@@ -102,6 +102,11 @@ extension Parser {
 		}
 		if lexer.matches("{*}") {
 			return try parseDispatchTerm()
+		}
+		if lexer.matches("::?CLASS") && !CharacterClass.isWord(lexer.peek(8)) {
+			lexer.advance(8)
+			let range = SourceRange(start, lexer.position)
+			return TermResult(expression: try currentClassReference(written: "::?CLASS", range: range))
 		}
 		if let match = operators.longestMatch(.term, in: lexer.scalars, at: start) {
 			lexer.advance(match.length)
@@ -189,15 +194,107 @@ extension Parser {
 
 	mutating func parseVariableTerm() throws -> TermResult {
 		let start = lexer.position
+		if lexer.peek(1) == "(", let sigil = Sigil(scalar: lexer.peek()), sigil != .code {
+			// A sigil directly in front of parentheses says how to take what they give.
+			lexer.advance()
+			let content = try parseParenthesizedTerm().expression
+			let node = Contextualizer(sigil: sigil, content: content)
+			return TermResult(expression: Expr(kind: .contextualizer(node), range: SourceRange(start, lexer.position)))
+		}
 		guard let variable = lexer.scanVariable() else {
 			throw notYetImplemented("Special variables and contextualizers", at: start)
+		}
+		if variable.twigil == .accessor && !variable.isQualified {
+			// `$.x` calls the method `x` on the invocant; arguments may follow.
+			var arguments: ArgumentList? = nil
+			if lexer.peek() == "(" {
+				arguments = try parseParenthesizedArguments()
+			} else if lexer.peek() == ":" && CharacterClass.isWhitespace(lexer.peek(1)) {
+				lexer.advance()
+				try lexer.skipWhitespace()
+				let expression = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
+				arguments = ArgumentList(arguments: try self.arguments(from: expression), range: expression.range)
+			}
+			let call = try accessorCall(variable, arguments: arguments)
+			return TermResult(expression: call, isItemTarget: variable.sigil == .scalar && arguments == nil)
 		}
 		let expression = try variableReference(variable)
 		return TermResult(expression: expression, isItemTarget: variable.sigil == .scalar)
 	}
 
+	/// The error for a variable that needs an invocant where there is none.
+	func noSelfError(_ variable: Variable) -> SyntaxError {
+		return makeError(
+			.custom(
+				typeName: "X::Syntax::NoSelf",
+				fields: [SyntaxError.Field("variable", .string(variable.text))],
+				message: "Variable \(variable.text) used where no 'self' is available"),
+			at: variable.range.lowerBound)
+	}
+
+	/// Builds the node for an attribute read or written directly, as in `$!x`.
+	///
+	/// The attribute may be declared further down in the class, so the use
+	/// is only recorded here; the class checks it when its body closes.
+	mutating func attributeReference(_ variable: Variable) throws -> Expr {
+		guard selfDepth > 0 else {
+			throw noSelfError(variable)
+		}
+		if !classContexts.isEmpty {
+			classContexts[classContexts.count - 1].attributeUses.append(variable)
+		}
+		return Expr(kind: .attributeVariable(variable), range: variable.range)
+	}
+
+	/// Builds the node for a variable with the twigil `.`: a call of the
+	/// method of that name on the invocant, taken the way the sigil says.
+	/// - Parameter arguments: The arguments written after the variable, or nil without any.
+	func accessorCall(_ variable: Variable, arguments: ArgumentList?) throws -> Expr {
+		guard selfDepth > 0 else {
+			throw noSelfError(variable)
+		}
+		if variable.sigil == .code {
+			throw notYetImplemented("Variables with the twigil . and the sigil &", at: variable.range.lowerBound)
+		}
+		let start = variable.range.lowerBound
+		let end = variable.range.upperBound
+		// The invocant is not written: it has no width.
+		let invocant = Expr(kind: .selfReference, range: SourceRange(start, start))
+		let call = MethodCall(
+			invocant: invocant, name: variable.name, nameRange: SourceRange(start + 2, end),
+			arguments: arguments ?? ArgumentList(arguments: [], range: SourceRange(end, end)))
+		let range = SourceRange(start, max(end, arguments?.range.upperBound ?? end))
+		let expression = Expr(kind: .methodCall(call), range: range)
+		if variable.sigil == .scalar {
+			return expression
+		}
+		return Expr(kind: .contextualizer(Contextualizer(sigil: variable.sigil, content: expression)), range: range)
+	}
+
+	/// Builds the node for `$?CLASS` or `::?CLASS`.
+	func currentClassReference(written: String, range: SourceRange) throws -> Expr {
+		guard let context = classContexts.last else {
+			throw makeError(.undeclared(what: "Variable", symbol: written), at: range.lowerBound)
+		}
+		return Expr(kind: .currentClass(context.name), range: range)
+	}
+
 	/// Builds the node for a use of a variable, after checking that it may be used here.
 	mutating func variableReference(_ variable: Variable) throws -> Expr {
+		if !variable.isQualified, let twigil = variable.twigil {
+			// These are not looked up as variables: they name a part of the
+			// object the method was called on, or the class around the use.
+			switch twigil {
+			case .attribute:
+				return try attributeReference(variable)
+			case .accessor:
+				return try accessorCall(variable, arguments: nil)
+			case .compileTime where variable.sigil == .scalar && variable.name == "CLASS":
+				return try currentClassReference(written: variable.text, range: variable.range)
+			default:
+				break
+			}
+		}
 		try requireSupported(variable, as: .reference)
 		// A dynamic variable may stand in its own initializer: the name is
 		// looked up when the program runs, so nothing is circular in the text.
@@ -275,9 +372,10 @@ extension Parser {
 		let next = lexer.scalar(at: end)
 
 		if next == ":" && lexer.scalar(at: end + 1) == ":" {
-			// A name with packages in front of it. Only one that names a
-			// type is a term so far; the routines and values of a package
-			// are not reached this way yet.
+			// A name with packages in front of it: a type, or a routine of
+			// a package called with parentheses. The package may be declared
+			// further down, so the call is not checked here. Variables of
+			// a package are not reached this way.
 			var parts = [word.text]
 			var nameEnd = end
 			while lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":",
@@ -288,7 +386,14 @@ extension Parser {
 			}
 			let qualified = Name(parts: parts)
 			let endsName = !(lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":")
-			guard endsName, environment.classify(qualified) == .type else {
+			let isType = endsName && environment.classify(qualified) == .type
+			if endsName && !isType && lexer.scalar(at: nameEnd) == "(" {
+				lexer.position = nameEnd
+				let arguments = try parseParenthesizedArguments()
+				let call = Call(name: qualified, nameRange: SourceRange(start, nameEnd), arguments: arguments)
+				return TermResult(expression: Expr(kind: .call(call), range: SourceRange(start, lexer.position)))
+			}
+			guard isType else {
 				throw notYetImplemented("Package-qualified names", at: start)
 			}
 			lexer.position = nameEnd
@@ -317,6 +422,17 @@ extension Parser {
 			lexer.position = end
 			return try parseDeclaration(scope: word.text == "my" ? .my : .our, start: start)
 		}
+		if word.text == "self" && isKeywordEnd(at: end) {
+			guard selfDepth > 0 else {
+				throw makeError(
+					.custom(
+						typeName: "X::Syntax::Self::WithoutObject", fields: [],
+						message: "'self' used where no object is available"),
+					at: start)
+			}
+			lexer.position = end
+			return TermResult(expression: Expr(kind: .selfReference, range: range))
+		}
 		if next == "(" {
 			lexer.position = end
 			let arguments = try parseParenthesizedArguments(
@@ -339,6 +455,16 @@ extension Parser {
 				lexer.position = end
 				return try parsePackageDeclaration(
 					keyword: word.text == "module" ? .module : .package, start: start, scope: nil)
+			case "class":
+				lexer.position = end
+				return try parseClassDeclaration(start: start, scope: nil)
+			case "method", "submethod":
+				lexer.position = end
+				return try parseMethodDeclaration(
+					start: start, keyword: word.text == "method" ? .method : .submethod, scope: nil, multiplicity: .single)
+			case "has":
+				lexer.position = end
+				return try parseAttributeDeclaration(start: start)
 			case "try":
 				lexer.position = end
 				return try parseStatementPrefix(.`try`, start: start)
@@ -667,7 +793,15 @@ extension Parser {
 			if after == "=" {
 				throw notYetImplemented("The .= operator", at: start)
 			}
-			if CharacterClass.isOne(after, of: "^?+*&!") {
+			if after == "^" {
+				// A method of the metaobject; the name follows the caret directly.
+				guard CharacterClass.isIdentifierStart(lexer.peek(2)) else {
+					throw makeError(.malformed(what: "postfix call"), at: start + 1)
+				}
+				lexer.advance(2)
+				return .metaMethodCall(try parseMethodCallSuffix(dotStart: start))
+			}
+			if CharacterClass.isOne(after, of: "?+*&!") {
 				throw notYetImplemented("The method call form .\(after)", at: start)
 			}
 			if after == "(" {
@@ -729,6 +863,11 @@ extension Parser {
 				throw notYetImplemented("Adverbs", at: start)
 			}
 			return nil
+		case "!":
+			// A name directly after the mark calls a private method.
+			if CharacterClass.isIdentifierStart(lexer.peek(1)) {
+				throw notYetImplemented("Calls of private methods", at: start)
+			}
 		default:
 			break
 		}
@@ -749,13 +888,21 @@ extension Parser {
 		guard let word = lexer.peekIdentifier() else {
 			throw makeError(.malformed(what: "postfix call"), at: nameStart)
 		}
-		lexer.position = word.end
-		let nameRange = SourceRange(nameStart, word.end)
+		var nameEnd = word.end
+		lexer.position = nameEnd
 		if lexer.peek() == ":" && lexer.peek(1) == ":" {
 			throw notYetImplemented("Package-qualified method names", at: nameStart)
 		}
+		// `a:b<c>` is one long name, the same text a declaration of the
+		// method gives it; the call looks for the method of exactly that name.
+		if let extended = nameExtensionEnd(from: nameEnd) {
+			nameEnd = extended
+			lexer.position = nameEnd
+		}
+		let nameRange = SourceRange(nameStart, nameEnd)
+		let name = lexer.source.text(in: nameStart..<nameEnd)
 
-		var arguments = ArgumentList(arguments: [], range: SourceRange(word.end, word.end))
+		var arguments = ArgumentList(arguments: [], range: SourceRange(nameEnd, nameEnd))
 		if lexer.peek() == "(" {
 			arguments = try parseParenthesizedArguments()
 		} else if lexer.peek() == ":" && CharacterClass.isWhitespace(lexer.peek(1)) {
@@ -765,7 +912,7 @@ extension Parser {
 			arguments = ArgumentList(arguments: try self.arguments(from: expression), range: expression.range)
 		}
 		return MethodCallSuffix(
-			name: word.text, nameRange: nameRange, arguments: arguments,
+			name: name, nameRange: nameRange, arguments: arguments,
 			range: SourceRange(dotStart, lexer.position))
 	}
 
@@ -964,6 +1111,14 @@ extension Parser {
 					lexer.position = word.end
 					return try parsePackageDeclaration(
 						keyword: word.text == "module" ? .module : .package, start: start, scope: scope)
+				case "class":
+					lexer.position = word.end
+					return try parseClassDeclaration(start: start, scope: scope)
+				case "method", "submethod":
+					lexer.position = word.end
+					return try parseMethodDeclaration(
+						start: start, keyword: word.text == "method" ? .method : .submethod, scope: scope,
+						multiplicity: .single)
 				default:
 					break
 				}

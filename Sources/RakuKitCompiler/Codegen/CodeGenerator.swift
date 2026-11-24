@@ -213,6 +213,23 @@ struct CodeGenerator {
 	// from there; see `compileTimeLocation`. Nil in the generator of a
 	// unit.
 	var compileTimeScope: ScopeID?
+	// The class whose body, methods or default values are being generated;
+	// nil outside of any class. It follows the text, not the frames: a
+	// block or a routine nested in a method still belongs to the class.
+	var currentClass: TypeID?
+	// The types the runtime gave the classes of the unit, by the position
+	// of each name in its declaration. They are declared before any code
+	// is generated; see `declareClasses`.
+	var classTypes: [Int: TypeID] = [:]
+	// The scopes of packages and classes whose variables, routines and
+	// methods were made at the entry of the scope around them, and whose
+	// statements are still to come. See `preEnterPackages`.
+	var preEntered: Set<ScopeID> = []
+
+	// The name `self` is found under, like a variable: a register of the
+	// method, and a capture of the blocks nested in it. No variable of a
+	// program can have this name.
+	static let selfName = "self"
 
 	init(source: Source, environment: CompilerEnvironment) {
 		self.source = source
@@ -236,7 +253,17 @@ struct CodeGenerator {
 	// The type a name stands for. The generator asks the runtime it was
 	// handed, not the environment: while code is generated the runtime is
 	// the generator's to use, and nobody else's.
+	//
+	// A class of the unit is found by the scopes first, as a name is: the
+	// runtime knows it under its name with the packages around it.
 	func typeID(named name: String, _ runtime: borrowing Runtime) -> TypeID? {
+		typeID(named: name, from: lexicalScope, runtime)
+	}
+
+	func typeID(named name: String, from scope: ScopeID, _ runtime: borrowing Runtime) -> TypeID? {
+		if let declared = environment.declaredClass(named: name, from: scope) {
+			return declared
+		}
 		let type = runtime.findType(named: name)
 		// The type of the runtime's own data cells has a name, but not one
 		// a program can use.
@@ -544,6 +571,11 @@ struct CodeGenerator {
 	// declaration.
 	mutating func enterScope(_ scope: ScopeID, _ statements: [Statement], at position: Int, _ runtime: inout Runtime) throws {
 		scopeChain.append(scope)
+		if preEntered.remove(scope) != nil {
+			// The block of a package or a class: everything below was done
+			// at the entry of the scope around it.
+			return
+		}
 		// The function prologue may have placed names already: parameters,
 		// the topic of a block.
 		var registers = variableRegisters[scope] ?? [:]
@@ -603,6 +635,7 @@ struct CodeGenerator {
 		try emitRoutines(of: scope, statements, at: position, &runtime)
 		try emitEndPhasers(statements, at: position, &runtime)
 		try emitInitPhasers(statements, &runtime)
+		try preEnterPackages(statements, &runtime)
 	}
 
 	// Tells whether a name with its sigil has the twigil of a dynamic
@@ -779,6 +812,7 @@ struct CodeGenerator {
 		let roots = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(roots) }
 		functionKind = .unit
+		try declareClasses(program.statements, &runtime)
 		boundNames = TreeSurvey.boundVariables(in: program.statements)
 		let start = program.range.lowerBound
 		let result = try allocate(at: start)

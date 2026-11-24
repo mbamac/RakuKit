@@ -452,6 +452,46 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// argument of `next`, `last` and `redo`, which are ordinary calls, and
 	/// a value like any other elsewhere.
 	case label(Name)
+	/// A class declared with its block, such as `class A is B { … }`.
+	case classDeclaration(ClassDeclaration)
+	/// An attribute declared with `has`.
+	case attributeDeclaration(AttributeDeclaration)
+	/// A method declared with `method` or `submethod`; its value is the method.
+	case method(MethodDeclaration)
+	/// `self`: the object the enclosing method was called on.
+	case selfReference
+	/// An attribute of the object the enclosing method was called on, read
+	/// or written directly: `$!x`, `@!x`, `%!x`. The twigil of the variable
+	/// is ``Twigil/attribute``. The attribute belongs to the innermost class
+	/// around the use, also when a parent has one of the same name.
+	case attributeVariable(Variable)
+	/// `$?CLASS` or `::?CLASS`: the type object of the innermost class
+	/// around the term; the payload is the name of that class as declared.
+	case currentClass(Name)
+	/// A call of a method of the metaobject, as in `$x.^name`: the method is
+	/// looked up on what `.HOW` gives for the invocant, and the invocant is
+	/// passed in front of the arguments written.
+	case metaMethodCall(MethodCall)
+	/// A sigil directly in front of parentheses, as in `@( … )`.
+	case contextualizer(Contextualizer)
+}
+
+/// A sigil applied to an expression: what the expression gives is taken as
+/// a single item (`$`), as something positional (`@`) or as something
+/// associative (`%`).
+public struct Contextualizer: Equatable, Sendable {
+	/// The sigil; never ``Sigil/code``.
+	public var sigil: Sigil
+	/// What the sigil is applied to. For `@( … )` this is the
+	/// ``ExprKind/parentheses(_:)`` node; for `@.x` and `%.x` it is the call
+	/// of the method `x` on ``ExprKind/selfReference``.
+	public var content: Expr
+
+	/// Creates a contextualizer node.
+	public init(sigil: Sigil, content: Expr) {
+		self.sigil = sigil
+		self.content = content
+	}
 }
 
 /// An integer literal: digits in a radix, of any length.
@@ -1010,6 +1050,154 @@ public struct PackageDeclaration: Equatable, Sendable {
 	}
 }
 
+// MARK: - Classes
+
+/// A class declared with the block that is its body.
+///
+/// The name is declared in the scope around the class as soon as it has
+/// been read (``Declaration/type(_:)``), so the parents and the body can
+/// name the class. The body is a block that runs once, where the
+/// declaration stands; its scope is opened with ``ScopeKind/classBody(_:)``.
+/// Among its statements, ``ExprKind/attributeDeclaration(_:)`` and
+/// ``ExprKind/method(_:)`` without a declarator add to the class; every
+/// other statement is ordinary code of the block (`my`, `my sub`, `our`).
+/// The value of the term is the type object.
+public struct ClassDeclaration: Equatable, Sendable {
+	/// The declarator written in front of `class`, or nil when there is
+	/// none; the class is then visible like an `our` declaration.
+	public var scope: DeclarationScope?
+	/// The name.
+	public var name: Name
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+	/// The parents written with `is`, in source order. Each names a type
+	/// known where the class is declared, never the class itself, and none
+	/// is listed twice. Empty for a class without `is`.
+	public var parents: [TypeConstraint]
+	/// The body.
+	public var body: Block
+
+	/// Creates a class declaration node.
+	public init(scope: DeclarationScope?, name: Name, nameRange: SourceRange, parents: [TypeConstraint], body: Block) {
+		self.scope = scope
+		self.name = name
+		self.nameRange = nameRange
+		self.parents = parents
+		self.body = body
+	}
+}
+
+/// The value an attribute starts with, written after `=` in its declaration.
+///
+/// The expression runs once for every object that is built without a value
+/// for the attribute, with that object as `self`; it sees the attributes
+/// declared in front of it. It has a scope of its own, opened with
+/// ``ScopeKind/attributeDefault``.
+public struct AttributeDefault: Equatable, Sendable {
+	/// The expression.
+	public var expression: Expr
+	/// The scope the environment opened for the expression.
+	public var scope: ScopeID
+
+	/// Creates a default value node.
+	public init(expression: Expr, scope: ScopeID) {
+		self.expression = expression
+		self.scope = scope
+	}
+}
+
+/// An attribute declared with `has` in the body of a class.
+///
+/// The attribute is reported to the environment (``Declaration/attribute(_:)``)
+/// in the scope of the class body, before the default value is read.
+public struct AttributeDeclaration: Equatable, Sendable {
+	/// The type written between `has` and the variable, if any, as in `has int $!x`.
+	public var type: TypeConstraint?
+	/// The variable as written. Its twigil is ``Twigil/attribute`` for
+	/// `$!x` and ``Twigil/accessor`` for `$.x`; either way the attribute
+	/// itself is `$!x` (see ``storageName``).
+	public var variable: Variable
+	/// The default value, if one is written.
+	public var defaultValue: AttributeDefault?
+
+	/// Creates an attribute declaration node.
+	public init(type: TypeConstraint?, variable: Variable, defaultValue: AttributeDefault?) {
+		self.type = type
+		self.variable = variable
+		self.defaultValue = defaultValue
+	}
+
+	/// True for an attribute declared with a dot: the class gets a method
+	/// of the attribute's name that gives its value.
+	public var hasAccessor: Bool {
+		return variable.twigil == .accessor
+	}
+
+	/// The attribute as methods of the class name it: sigil, `!` and name,
+	/// whichever twigil the declaration used.
+	public var storageName: String {
+		return variable.sigil.rawValue + Twigil.attribute.rawValue + variable.name
+	}
+}
+
+/// The keywords that declare a method.
+public enum MethodKeyword: String, Equatable, Sendable {
+	/// A method that the children of the class inherit.
+	case method
+	/// A method of this class alone: children do not inherit it.
+	case submethod
+}
+
+/// A method declared with `method` or `submethod`, also after `multi` or `proto`.
+///
+/// The invocant, the parameters and the statements of the body share one
+/// lexical scope, the one stored in ``body``, opened with
+/// ``ScopeKind/method``. Inside it ``ExprKind/selfReference`` is the object
+/// the method was called on. The body of a `proto` method written as `{*}`
+/// is a block whose only statement is ``ExprKind/protoDispatch``.
+public struct MethodDeclaration: Equatable, Sendable {
+	/// `method` or `submethod`.
+	public var keyword: MethodKeyword
+	/// The declarator written in front, or nil when there is none. Without
+	/// one, a named method is added to the class whose body it stands in.
+	/// With `my` or `our` it is not added to any class: its name is declared
+	/// like that of a routine (``Declaration/routine(_:)``) and it is called
+	/// like one, with the invocant as the first argument.
+	public var scope: DeclarationScope?
+	/// Whether the method was declared with `multi` or `proto`.
+	public var multiplicity: RoutineMultiplicity
+	/// The name, or nil for an anonymous method. A long name such as
+	/// `foo:bar<baz>` is one name, kept as written.
+	public var name: String?
+	/// The source covered by the name.
+	public var nameRange: SourceRange?
+	/// The signature, or nil when none is written. An invocant written in
+	/// it is in ``Signature/invocant``, not among the parameters.
+	public var signature: Signature?
+	/// The body. Its scope was opened in front of the signature and holds
+	/// the invocant and the parameters as well.
+	public var body: Block
+
+	/// Creates a method declaration node.
+	public init(
+		keyword: MethodKeyword,
+		scope: DeclarationScope?,
+		multiplicity: RoutineMultiplicity,
+		name: String?,
+		nameRange: SourceRange?,
+		signature: Signature?,
+		body: Block
+	) {
+		self.keyword = keyword
+		self.scope = scope
+		self.multiplicity = multiplicity
+		self.name = name
+		self.nameRange = nameRange
+		self.signature = signature
+		self.body = body
+	}
+}
+
 // MARK: - Lists, subscripts and invocations
 
 /// A list of words in angle brackets.
@@ -1149,15 +1337,22 @@ public struct RoutineDeclaration: Equatable, Sendable {
 
 /// The parameters of a routine.
 public struct Signature: Equatable, Sendable {
-	/// The parameters in source order.
+	/// The parameters in source order, without the invocant.
 	public var parameters: [Parameter]
+	/// The parameter written in front of a colon at the start of the
+	/// signature of a method, as in `(Foo:D $self: $x)`: it receives the
+	/// object the method is called on, and its type has to accept that
+	/// object. It may lack a variable (`(Foo:D: $x)`). Nil when no invocant
+	/// is written, and always nil outside of a method.
+	public var invocant: Parameter?
 	/// The source covered by the signature, parentheses included; for the
 	/// parameters after an arrow, which have none, the parameters alone.
 	public var range: SourceRange
 
 	/// Creates a signature node.
-	public init(parameters: [Parameter], range: SourceRange) {
+	public init(parameters: [Parameter], invocant: Parameter? = nil, range: SourceRange) {
 		self.parameters = parameters
+		self.invocant = invocant
 		self.range = range
 	}
 }
@@ -1216,17 +1411,37 @@ public enum ParameterTrait: String, Equatable, Sendable {
 	case readonly
 }
 
+/// What a type constraint says about the value being defined, written
+/// after the name of the type and a colon.
+public enum TypeDefinedness: String, Equatable, Sendable {
+	/// `:D`: only an instance, never a type object.
+	case defined = "D"
+	/// `:U`: only a type object.
+	case undefined = "U"
+	/// `:_`: either; the same as writing nothing.
+	case any = "_"
+}
+
 /// A type a value has to be of.
 public struct TypeConstraint: Equatable, Sendable {
 	/// The name of the type.
 	public var name: Name
-	/// The source covered by the name.
+	/// What is written after the name about the value being defined, as in
+	/// `Foo:D`; nil when nothing is written.
+	public var definedness: TypeDefinedness?
+	/// The source covered by the name and what is written after it.
 	public var range: SourceRange
 
 	/// Creates a type constraint node.
-	public init(name: Name, range: SourceRange) {
+	public init(name: Name, definedness: TypeDefinedness? = nil, range: SourceRange) {
 		self.name = name
+		self.definedness = definedness
 		self.range = range
+	}
+
+	/// The constraint as written: the name, then a colon and the letter when one is written.
+	public var text: String {
+		return name.text + (definedness.map { ":" + $0.rawValue } ?? "")
 	}
 
 	/// The native type the name stands for, or nil for a type of objects.

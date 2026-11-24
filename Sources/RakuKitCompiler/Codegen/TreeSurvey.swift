@@ -42,6 +42,58 @@ enum TreeSurvey {
 		return found
 	}
 
+	/// The blocks of packages and classes written directly in a scope, in
+	/// source order: blocks that run where they stand, and whose routines
+	/// and methods exist from the entry of the scope around them.
+	static func packageBlocks(in statements: [Statement]) -> [Expr] {
+		var found: [Expr] = []
+		visit(statements, reach: .scope) { expression in
+			switch expression.kind {
+			case .package, .classDeclaration:
+				found.append(expression)
+			default:
+				break
+			}
+		}
+		return found
+	}
+
+	/// The classes declared anywhere in the statements, in source order,
+	/// a class before the classes declared in its body.
+	static func classes(in statements: [Statement]) -> [ClassDeclaration] {
+		var found: [ClassDeclaration] = []
+		visit(statements, reach: .unit) { expression in
+			if case .classDeclaration(let declaration) = expression.kind {
+				found.append(declaration)
+			}
+		}
+		return found
+	}
+
+	/// The attributes declared directly in the body of a class, in source
+	/// order.
+	static func attributes(in statements: [Statement]) -> [AttributeDeclaration] {
+		var found: [AttributeDeclaration] = []
+		visit(statements, reach: .scope) { expression in
+			if case .attributeDeclaration(let declaration) = expression.kind {
+				found.append(declaration)
+			}
+		}
+		return found
+	}
+
+	/// The methods declared directly in the body of a class, in source
+	/// order, anonymous ones left out.
+	static func methods(in statements: [Statement]) -> [MethodDeclaration] {
+		var found: [MethodDeclaration] = []
+		visit(statements, reach: .scope) { expression in
+			if case .method(let declaration) = expression.kind, declaration.name != nil {
+				found.append(declaration)
+			}
+		}
+		return found
+	}
+
 	/// The `END` blocks written directly in a scope, in source order.
 	static func endPhasers(in statements: [Statement]) -> [StatementPrefix] {
 		var found: [StatementPrefix] = []
@@ -432,8 +484,30 @@ enum TreeSurvey {
 			if reach != .scope {
 				visit(package.body.statements, reach: reach, body, each: each)
 			}
-		case .regex, .protoDispatch:
+		case .regex, .protoDispatch, .selfReference, .attributeVariable, .currentClass:
 			break
+		case .classDeclaration(let declaration):
+			// The body of a class runs where it stands, in a scope of its own.
+			if reach != .scope {
+				visit(declaration.body.statements, reach: reach, body, each: each)
+			}
+		case .attributeDeclaration(let declaration):
+			// A default value is a frame of its own, like a method.
+			if reach == .unit, let value = declaration.defaultValue {
+				visit(value.expression, reach: reach, body, each: each)
+			}
+		case .method(let declaration):
+			if reach == .unit {
+				if let signature = declaration.signature {
+					visit(signature, reach: reach, body, each: each)
+				}
+				visit(declaration.body.statements, reach: reach, body, each: each)
+			}
+		case .metaMethodCall(let call):
+			visit(call.invocant, reach: reach, body, each: each)
+			visit(call.arguments, reach: reach, body, each: each)
+		case .contextualizer(let contextualizer):
+			visit(contextualizer.content, reach: reach, body, each: each)
 		}
 	}
 }

@@ -1,0 +1,26 @@
+# What the command-line tool does with programs about classes: the standard
+# output, the first line of the standard error and the exit code. The warning a
+# type object gives when it is used as a number goes to the standard error
+# while the program finishes with 0. Each line is a program; see
+# scripts/vectors/program-vectors.pl.
+
+class A { }; say 'out'; A.new.zzzqqq
+class A { }; A.zzzqqq
+class A { }; my $n = 'zzzqqq'; say 'before'; A.new."$n"()
+class A { has $!x; method x { $!x } }; A.x
+class A { has $.x }; say 'before'; A.x
+class A { has $.x }; my $a = A.new(x => 1); $a.x = 2
+class A { }; say 'a'; class B is A { }; say 'b'
+class ABC { }; say ABC + 0
+class ABC { }; say ABC * 2
+class ABC { has $.x }; say ABC.new(x => 1) + 0
+class A { has $.x }; say A.new(x => 1); say A.new
+class A { method gist { 'custom' } }; say A.new
+class A { }; note 'to stderr'; say 'to stdout'
+class A { method m { die 'inside' } }; say 'before'; A.new.m
+class A { submethod BUILD { die 'in build' } }; say 'before'; A.new
+class A { submethod TWEAK { die 'in tweak' } }; say 'before'; A.new
+class A { method m(Int $x) { $x } }; A.new.m('a')
+class A { method m { 1 } }; END { say 'end' }; A.new.zzzqqq
+class A { }; say A.new.WHAT; say A.WHAT.raku
+class A { }; say 'ok'

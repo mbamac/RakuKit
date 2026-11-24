@@ -92,8 +92,9 @@ let coreExceptionClassCases: [ExceptionClassCase] = [
 let coreRoleNames: [String] = ["Numeric", "Real", "Stringy", "Positional", "Associative", "Callable"]
 
 /// The number of types a new runtime starts with: the fixed ones, the
-/// exception classes the core defines after them and the names of roles.
-let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count
+/// exception classes the core defines after them, the names of roles and, last,
+/// the type of metaobjects (`Perl6::Metamodel::ClassHOW`).
+let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1
 
 struct SubtypeCase: Sendable {
 	let type: TypeID
@@ -522,15 +523,19 @@ struct CoreTypesTests {
 
 	@Test func ownMethodNamesListDeclarationOrder() throws {
 		var runtime = try makeRuntime(.plain)
-		let defined = runtime.symbols.intern("defined")
-		let what = runtime.symbols.intern("WHAT")
+		// The methods every object has, in the order the runtime installs
+		// them: first the two of the core methods, then those of classes.
+		var builtIn: [Symbol] = []
+		for name in ["defined", "WHAT", "CREATE", "new", "bless", "clone", "list", "hash", "HOW", "WHERE", "WHICH", "REPR"] {
+			builtIn.append(runtime.symbols.intern(name))
+		}
 		let one = runtime.symbols.intern("one")
 		let two = runtime.symbols.intern("two")
 		runtime.addMethod("one", to: .mu) { _, _ in Value.int(1) }
 		runtime.addMethod("two", to: .mu) { _, _ in Value.int(2) }
 		let names = runtime.types.ownMethodNames(of: .mu)
 		let none = runtime.types.ownMethodNames(of: .any)
-		#expect(names == [defined, what, one, two])
+		#expect(names == builtIn + [one, two])
 		#expect(none.isEmpty)
 	}
 

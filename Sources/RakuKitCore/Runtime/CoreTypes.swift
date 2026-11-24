@@ -120,8 +120,9 @@ extension PayloadKind {
 	@inlinable @inline(__always)
 	public static var closure: PayloadKind { PayloadKind(raw: 5) }
 
-	/// The dispatcher of `multi` candidates. The kind only names the
-	/// representation; the cell has no untraced bytes.
+	/// The dispatcher of `multi` candidates. The kind names the
+	/// representation; the untraced bytes of the cell are a stand-in for
+	/// the entry of code that says "not to be entered as it is".
 	@inlinable @inline(__always)
 	public static var dispatcher: PayloadKind { PayloadKind(raw: 6) }
 

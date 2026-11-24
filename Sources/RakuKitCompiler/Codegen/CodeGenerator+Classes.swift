@@ -1,0 +1,651 @@
+// The code generator: classes, and what packages share with them.
+//
+// A class comes into being in three steps.
+//
+// Before any code is generated, every class of the unit is declared in the
+// runtime with its parents and its attributes (`declareClasses`): the code
+// of the whole unit can then name the type and the place of every attribute,
+// wherever the declaration stands.
+//
+// At the entry of the scope a class is declared in, the class is given what
+// only exists while the program runs: the closures of its methods and of the
+// default values of its attributes (`preEnterClass`). The variables and the
+// routines its body declares are made at that moment too, so that the
+// methods capture them. A method can therefore be called from anywhere in
+// that scope, in front of the declaration as well, as a routine can.
+//
+// Where the declaration stands, the statements of its body run, once, in the
+// frame of the code around it.
+//
+// The block of a package (`module M { … }`) is treated the same way, for the
+// same reason: the routines it declares with `our` are known under the name
+// of the package from the entry of the scope around it, and its statements
+// run where it stands.
+//
+// A method is a routine whose first parameter, in register 0, is the
+// invocant. `self` is that register, found by name like a variable, so a
+// block nested in the method captures it. An attribute is reached through
+// `self`, by the class that declares it and its index in that class.
+
+import RakuKitCore
+import RakuKitSyntax
+
+extension CodeGenerator {
+	// MARK: Declaring the classes of a unit
+
+	// Declares every class of the unit in the runtime, in source order: a
+	// class after its parents, which have to be declared in front of it,
+	// and in front of the classes declared in its body.
+	mutating func declareClasses(_ statements: [Statement], _ runtime: inout Runtime) throws {
+		for declaration in TreeSurvey.classes(in: statements) {
+			let position = declaration.nameRange.lowerBound
+			guard let outer = environment.parent(of: declaration.body.scope) else {
+				throw internalError("The class '\(declaration.name.text)' stands in no scope", at: position)
+			}
+			var parents: [TypeID] = []
+			for parent in declaration.parents {
+				guard let type = typeID(named: parent.name.text, from: outer, runtime) else {
+					throw notYetImplemented("The type '\(parent.name.text)'", at: parent.range.lowerBound)
+				}
+				parents.append(type)
+			}
+			// The runtime knows a class under its name with the packages
+			// around it; the scope knows it as written.
+			let fullName = environment.packagePrefix(of: outer) + declaration.name.text
+			let type: TypeID
+			do {
+				type = try runtime.declareClass(name: fullName, parents: parents)
+			} catch {
+				throw SyntaxError(
+					.custom(
+						typeName: "X::Comp::AdHoc",
+						fields: [],
+						message: "Could not build C3 linearization: ambiguous hierarchy"
+					),
+					at: position,
+					in: source
+				)
+			}
+			environment.setClass(type, named: declaration.name.text, in: outer)
+			classTypes[position] = type
+			for attribute in TreeSurvey.attributes(in: declaration.body.statements) {
+				try declareAttribute(attribute, of: type, named: fullName, scope: declaration.body.scope, &runtime)
+			}
+		}
+	}
+
+	func coreSigil(_ sigil: Sigil) -> ParameterInfo.Sigil {
+		switch sigil {
+		case .scalar:
+			return .scalar
+		case .array:
+			return .array
+		case .hash:
+			return .hash
+		case .code:
+			return .code
+		}
+	}
+
+	mutating func declareAttribute(
+		_ attribute: RakuKitSyntax.AttributeDeclaration,
+		of type: TypeID,
+		named className: String,
+		scope: ScopeID,
+		_ runtime: inout Runtime
+	) throws {
+		var declared = RakuKitCore.AttributeDeclaration(name: attribute.variable.name, sigil: coreSigil(attribute.variable.sigil))
+		declared.isPublic = attribute.hasAccessor
+		if let constraint = attribute.type {
+			if let native = constraint.native {
+				guard attribute.variable.sigil == .scalar else {
+					throw notYetImplemented("Attributes of this kind declared with the type '\(constraint.name.text)'", at: constraint.range.lowerBound)
+				}
+				switch native {
+				case .int:
+					declared.native = .int
+					declared.type = .int
+				case .num:
+					declared.native = .num
+					declared.type = .num
+				case .str:
+					declared.native = .str
+					declared.type = .str
+				}
+			} else {
+				guard let found = typeID(named: constraint.name.text, from: scope, runtime) else {
+					throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
+				}
+				declared.type = found
+			}
+		}
+		if runtime.declareAttribute(declared, in: type) == nil {
+			throw internalError(
+				"Package '\(className)' already has an attribute named '\(attribute.storageName)'",
+				at: attribute.variable.range.lowerBound
+			)
+		}
+	}
+
+	// The place of an attribute named in the body of the class being
+	// generated: the key the runtime finds it by.
+	func attributeKey(_ variable: Variable, _ runtime: borrowing Runtime) throws -> Int64 {
+		let position = variable.range.lowerBound
+		guard let type = currentClass else {
+			throw internalError("The attribute '\(variable.text)' is used outside of a class", at: position)
+		}
+		guard let index = runtime.types.attributeIndex(named: variable.name, sigil: coreSigil(variable.sigil), in: type) else {
+			throw internalError("The class has no attribute '\(variable.text)'", at: position)
+		}
+		return Runtime.attributeKey(declaredBy: type, index: index)
+	}
+
+	// MARK: The entry of the scope around a package or a class
+
+	// Makes, at the entry of a scope, what the packages and classes
+	// declared in it need to exist before their statements run.
+	mutating func preEnterPackages(_ statements: [Statement], _ runtime: inout Runtime) throws {
+		for expression in TreeSurvey.packageBlocks(in: statements) {
+			switch expression.kind {
+			case .package(let package):
+				try preEnterPackage(package.body, &runtime)
+			case .classDeclaration(let declaration):
+				try preEnterClass(declaration, &runtime)
+			default:
+				break
+			}
+		}
+	}
+
+	// The variables and routines of the block of a package. The registers
+	// they take are those of the scope around the block, and stay taken
+	// until that scope is left; the names are out of reach again until the
+	// block itself is entered.
+	mutating func preEnterPackage(_ block: Block, _ runtime: inout Runtime) throws {
+		guard !preEntered.contains(block.scope) else {
+			return
+		}
+		let position = block.range.lowerBound
+		try enterScope(block.scope, block.statements, at: position, &runtime)
+		try emitPackageRoutines(of: block.scope, block.statements, at: position, &runtime)
+		scopeChain.removeLast()
+		preEntered.insert(block.scope)
+	}
+
+	// The routines a package or a class declares with `our` are known under
+	// its name: each goes into the variable of the package that a call
+	// written with the package (`M::f(…)`) reads.
+	mutating func emitPackageRoutines(of scope: ScopeID, _ statements: [Statement], at position: Int, _ runtime: inout Runtime) throws {
+		let prefix = packagePrefix(of: scope)
+		guard !prefix.isEmpty else {
+			return
+		}
+		var stored: Set<String> = []
+		for declaration in TreeSurvey.routines(in: statements) where declaration.scope == .our {
+			guard let name = declaration.name?.text, !stored.contains(name), let home = variableRegisters[scope]?["&" + name] else {
+				continue
+			}
+			stored.insert(name)
+			let container = runtime.globalVariable("&" + prefix + name)
+			let mark = nextRegister
+			let holder = try allocate(at: position)
+			let pooled = builder.constant(rooted: container)
+			builder.emit(.loadConst, holder, pooled)
+			builder.emit(.assign, holder, home)
+			release(to: mark)
+		}
+	}
+
+	// Gives a class its methods and the default values of its attributes,
+	// and makes the variables and routines of its body.
+	mutating func preEnterClass(_ declaration: ClassDeclaration, _ runtime: inout Runtime) throws {
+		let block = declaration.body
+		guard !preEntered.contains(block.scope) else {
+			return
+		}
+		let position = declaration.nameRange.lowerBound
+		guard let type = classTypes[position] else {
+			throw notYetImplemented("A class declared in code that runs while the program is read", at: position)
+		}
+		let outerClass = currentClass
+		currentClass = type
+		defer { currentClass = outerClass }
+
+		setLine(position)
+		try emitClassCall(runtime.classIntrinsics.beginClass, type, at: position)
+		try enterScope(block.scope, block.statements, at: block.range.lowerBound, &runtime)
+		try emitPackageRoutines(of: block.scope, block.statements, at: position, &runtime)
+		try emitClassMembers(declaration, type, &runtime)
+		setLine(position)
+		try emitClassCall(runtime.classIntrinsics.composeClass, type, at: position)
+		scopeChain.removeLast()
+		preEntered.insert(block.scope)
+	}
+
+	// A call of one of the natives that build a class: the class, then a
+	// name or an index, then a closure, as far as they are given.
+	mutating func emitClassCall(
+		_ native: NativeID,
+		_ type: TypeID,
+		name: String? = nil,
+		index: Int? = nil,
+		function: CompiledFunction? = nil,
+		at position: Int
+	) throws {
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		let pooled = builder.constant(typeObject: type)
+		builder.emit(.loadConst, window, pooled)
+		var count = 1
+		if let name {
+			let text = builder.constant(string: name)
+			builder.emit(.loadConst, window.advanced(by: 1), text)
+			count = 2
+		} else if let index {
+			builder.emitLoadInt(window.advanced(by: 1), Int64(index))
+			count = 2
+		}
+		if let function {
+			emitClosure(function, into: window.advanced(by: count))
+			count += 1
+		}
+		builder.emitCallNative(native, window, argumentCount: count)
+		release(to: mark)
+	}
+
+	// The members of a class, in an order that lets each find what it
+	// needs: the methods declared with `my` or `our`, which are routines of
+	// the body; the `proto` methods, whose dispatchers the candidates then
+	// join; the other methods; the accessors and the default values of the
+	// attributes.
+	mutating func emitClassMembers(_ declaration: ClassDeclaration, _ type: TypeID, _ runtime: inout Runtime) throws {
+		let scope = declaration.body.scope
+		let methods = TreeSurvey.methods(in: declaration.body.statements)
+		var declaredNames: Set<String> = []
+		var singles: Set<String> = []
+
+		for method in methods where method.scope != nil {
+			guard let name = method.name else {
+				continue
+			}
+			let position = method.nameRange?.lowerBound ?? method.body.range.lowerBound
+			guard method.multiplicity == .single else {
+				throw notYetImplemented("A multi method declared with 'my' or 'our'", at: position)
+			}
+			guard let home = variableRegisters[scope]?["&" + name] else {
+				throw internalError("Method '\(name)' has no storage", at: position)
+			}
+			let function = try compileMethod(method, &runtime)
+			setLine(position)
+			emitClosure(function, into: home)
+		}
+
+		for method in methods where method.scope == nil && method.multiplicity == .proto {
+			guard let name = method.name else {
+				continue
+			}
+			let position = method.nameRange?.lowerBound ?? method.body.range.lowerBound
+			guard method.keyword == .method else {
+				throw notYetImplemented("A proto submethod", at: position)
+			}
+			declaredNames.insert(name)
+			let function = try compileMethod(method, &runtime)
+			setLine(position)
+			let mark = nextRegister
+			let window = try allocate(2, at: position)
+			let pooled = builder.constant(typeObject: type)
+			builder.emit(.loadConst, window, pooled)
+			let text = builder.constant(string: name)
+			builder.emit(.loadConst, window.advanced(by: 1), text)
+			builder.emitCallNative(runtime.classIntrinsics.methodDispatcher, window, argumentCount: 2)
+			emitClosure(function, into: window.advanced(by: 1))
+			builder.emitCallNative(runtime.intrinsics.setProto, window, argumentCount: 2)
+			release(to: mark)
+		}
+
+		for method in methods where method.scope == nil && method.multiplicity != .proto {
+			guard let name = method.name else {
+				continue
+			}
+			let position = method.nameRange?.lowerBound ?? method.body.range.lowerBound
+			declaredNames.insert(name)
+			let native: NativeID
+			if method.multiplicity == .multi {
+				guard method.keyword == .method else {
+					throw notYetImplemented("A multi submethod", at: position)
+				}
+				native = runtime.classIntrinsics.addMultiMethod
+			} else {
+				let key = method.keyword.rawValue + " " + name
+				if singles.contains(key) {
+					throw SyntaxError(
+						.custom(
+							typeName: "X::Method::Duplicate",
+							fields: [SyntaxError.Field("method", .string(name))],
+							message: "Package '\(runtime.types.name(of: type))' already has a \(method.keyword.rawValue) '\(name)' (did you mean to declare a multi method?)"
+						),
+						at: position,
+						in: source
+					)
+				}
+				singles.insert(key)
+				native = method.keyword == .submethod ? runtime.classIntrinsics.addSubmethod : runtime.classIntrinsics.addMethod
+			}
+			let function = try compileMethod(method, &runtime)
+			setLine(position)
+			try emitClassCall(native, type, name: name, function: function, at: position)
+		}
+
+		for attribute in TreeSurvey.attributes(in: declaration.body.statements) {
+			let position = attribute.variable.range.lowerBound
+			guard let index = runtime.types.attributeIndex(named: attribute.variable.name, sigil: coreSigil(attribute.variable.sigil), in: type) else {
+				throw internalError("The class has no attribute '\(attribute.storageName)'", at: position)
+			}
+			// A method the class declares under the name takes the place
+			// of the accessor.
+			if attribute.hasAccessor && !declaredNames.contains(attribute.variable.name) {
+				declaredNames.insert(attribute.variable.name)
+				let function = try compileAccessor(attribute, type, index, &runtime)
+				setLine(position)
+				try emitClassCall(runtime.classIntrinsics.addMethod, type, name: attribute.variable.name, function: function, at: position)
+			}
+			if let value = attribute.defaultValue {
+				let function = try compileAttributeDefault(value, name: attribute.storageName, &runtime)
+				setLine(position)
+				try emitClassCall(runtime.classIntrinsics.setAttributeDefault, type, index: index, function: function, at: position)
+			}
+		}
+	}
+
+	// MARK: Methods
+
+	mutating func compileMethod(_ declaration: MethodDeclaration, _ runtime: inout Runtime) throws -> CompiledFunction {
+		let role: RoutineRole
+		switch declaration.multiplicity {
+		case .single:
+			role = .single
+		case .multi:
+			role = .candidate
+		case .proto:
+			role = .proto
+		}
+		return try compileFunction(
+			kind: .routine,
+			name: declaration.name ?? "",
+			body: declaration.body,
+			signature: declaration.signature,
+			closureType: .method,
+			role: role,
+			isMethod: true,
+			&runtime
+		)
+	}
+
+	// Declares the invocant of the method being generated, in register 0,
+	// and makes `self` and the invocant's own variable names for it.
+	//
+	// The invocant has the type of the class, which is what orders `multi`
+	// candidates of a class and of its parents. A method call has found the
+	// method by the type of the invocant, so nothing is checked on the way
+	// in, and a method whose signature needs no binding keeps the short
+	// way; only an invocant that has to be an instance, or a type object,
+	// asks for the binding.
+	//
+	// Returns whether it does.
+	mutating func emitInvocant(_ invocant: Parameter?, scope: ScopeID, isCandidate: Bool, at position: Int, _ runtime: inout Runtime) throws -> Bool {
+		var info = ParameterInfo(name: invocant?.variable?.text ?? "", type: currentClass ?? .mu)
+		info.isInvocant = true
+		var binds = false
+		if let invocant {
+			if let type = try parameterType(invocant, runtime) {
+				info.type = type
+			}
+			info.definedness = definedness(of: invocant.type)
+			if info.definedness != .any && !isCandidate {
+				binds = true
+			}
+		}
+		info.absentType = info.type
+		builder.declareParameter(0, info)
+		// A method takes any named argument: the ones it has no parameter
+		// for are passed over.
+		builder.ignoresUnexpectedNamed = true
+		var names = variableRegisters[scope] ?? [:]
+		names[CodeGenerator.selfName] = Register(0)
+		if let variable = invocant?.variable {
+			names[variable.text] = Register(0)
+		}
+		variableRegisters[scope] = names
+		// A method call passes the invocant without its container; a call
+		// of the method as a routine may not.
+		setLine(position)
+		builder.emit(.decont, Register(0), Register(0))
+		return binds
+	}
+
+	// The accessor of an attribute declared with a dot: a method of the
+	// attribute's name that gives its value, or, for an array or a hash,
+	// the attribute itself.
+	mutating func compileAccessor(
+		_ attribute: RakuKitSyntax.AttributeDeclaration,
+		_ type: TypeID,
+		_ index: Int,
+		_ runtime: inout Runtime
+	) throws -> CompiledFunction {
+		let position = attribute.variable.range.lowerBound
+		beginFunction(kind: .routine, name: attribute.variable.name, parameterCount: 1, closureType: .method, at: position)
+		defer { endFunction() }
+		var info = ParameterInfo(name: "", type: type)
+		info.isInvocant = true
+		info.absentType = type
+		builder.declareParameter(0, info)
+		builder.ignoresUnexpectedNamed = true
+		let window = try allocate(2, at: position)
+		builder.emit(.decont, window, Register(0))
+		builder.emitLoadInt(window.advanced(by: 1), Runtime.attributeKey(declaredBy: type, index: index))
+		let native = attribute.variable.sigil == .scalar ? runtime.classIntrinsics.attributeValue : runtime.classIntrinsics.attribute
+		builder.emitCallNative(native, window, argumentCount: 2)
+		builder.emit(.ret, window)
+		let code = try builder.finish(&runtime)
+		runtime.heap.protect(.object(code))
+		return CompiledFunction(code: code, captureNames: captureNames)
+	}
+
+	// The default value of an attribute: a function of the object being
+	// constructed, which is `self` in the expression, that returns what the
+	// expression gives. The runtime assigns it to the attribute.
+	mutating func compileAttributeDefault(_ value: AttributeDefault, name: String, _ runtime: inout Runtime) throws -> CompiledFunction {
+		let position = value.expression.range.lowerBound
+		beginFunction(kind: .routine, name: name, parameterCount: 1, closureType: .block, at: position)
+		defer { endFunction() }
+		var info = ParameterInfo(name: "", type: currentClass ?? .mu)
+		info.isInvocant = true
+		info.absentType = info.type
+		builder.declareParameter(0, info)
+		variableRegisters[value.scope] = [CodeGenerator.selfName: Register(0)]
+		let statement = Statement(kind: .expression(value.expression), range: value.expression.range)
+		let result = try allocate(at: position)
+		try emitFunctionEntry([statement], scope: value.scope, at: position, &runtime)
+		try emitExpression(value.expression, into: result, &runtime)
+		leaveScope()
+		builder.emit(.ret, result)
+		let code = try builder.finish(&runtime)
+		runtime.heap.protect(.object(code))
+		return CompiledFunction(code: code, captureNames: captureNames)
+	}
+
+	// MARK: Declarations where they stand
+
+	// A class declaration where it stands: the statements of its body run,
+	// and the value is the type object.
+	mutating func emitClassDeclaration(_ declaration: ClassDeclaration, into target: Register, _ runtime: inout Runtime) throws {
+		let position = declaration.nameRange.lowerBound
+		// Nothing has entered the scope around the declaration in the usual
+		// way when this is still to do.
+		try preEnterClass(declaration, &runtime)
+		guard let type = classTypes[position] else {
+			throw internalError("The class '\(declaration.name.text)' was not declared", at: position)
+		}
+		let outerClass = currentClass
+		currentClass = type
+		defer { currentClass = outerClass }
+		let mark = nextRegister
+		let scratch = try allocate(at: position)
+		try emitBlock(declaration.body, into: scratch, &runtime)
+		release(to: mark)
+		let pooled = builder.constant(typeObject: type)
+		builder.emit(.loadConst, target, pooled)
+	}
+
+	// A method declaration where it stands. A named method of a class was
+	// added to the class at the entry of the scope around the class; one
+	// declared with `my` or `our` is a routine of the body. An anonymous
+	// method is made here.
+	mutating func emitMethodValue(_ declaration: MethodDeclaration, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		guard let name = declaration.name else {
+			guard declaration.multiplicity == .single else {
+				throw notYetImplemented("A multi method without a name", at: position)
+			}
+			let function = try compileMethod(declaration, &runtime)
+			setLine(position)
+			emitClosure(function, into: target)
+			return
+		}
+		if declaration.scope != nil, let location = locate("&" + name) {
+			emitLoad(location, into: target)
+			return
+		}
+		builder.emit(.loadNil, target)
+	}
+
+	// MARK: self and attributes
+
+	mutating func emitSelf(at position: Int, into target: Register) throws {
+		guard let location = locate(CodeGenerator.selfName) else {
+			throw internalError("'self' is used where there is no invocant", at: position)
+		}
+		emitLoad(location, into: target)
+	}
+
+	// An attribute of `self`: as it is (the container, the array, the
+	// hash), or its value.
+	mutating func emitAttribute(_ variable: Variable, asValue: Bool, into target: Register, _ runtime: inout Runtime) throws {
+		let position = variable.range.lowerBound
+		let key = try attributeKey(variable, runtime)
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		try emitSelf(at: position, into: window)
+		builder.emitLoadInt(window.advanced(by: 1), key)
+		setLine(position)
+		let native = asValue ? runtime.classIntrinsics.attributeValue : runtime.classIntrinsics.attribute
+		builder.emitCallNative(native, window, argumentCount: 2)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// `$!x := value`: the attribute stands for what the right side gives
+	// from now on. The result is what was bound.
+	mutating func emitAttributeBinding(_ variable: Variable, _ value: Expr, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let key = try attributeKey(variable, runtime)
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		try emitSelf(at: position, into: window)
+		builder.emitLoadInt(window.advanced(by: 1), key)
+		if variable.sigil == .scalar {
+			try emitExpression(value, into: window.advanced(by: 2), &runtime)
+		} else {
+			// An array or a hash attribute is bound to the object itself.
+			try emitValue(value, into: window.advanced(by: 2), &runtime)
+			builder.emit(.decont, window.advanced(by: 2), window.advanced(by: 2))
+		}
+		setLine(position)
+		builder.emitCallNative(runtime.classIntrinsics.bindAttribute, window, argumentCount: 3)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// MARK: Calls
+
+	// `.^name(args)`: the method of the metaobject, called with the
+	// invocant in front of the arguments.
+	mutating func emitMetaMethodCall(_ call: MethodCall, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let arguments = try positionalArguments(call.arguments)
+		let mark = nextRegister
+		let window = try allocate(arguments.count + 2, at: position)
+		try emitValue(call.invocant, into: window.advanced(by: 1), &runtime)
+		builder.emit(.decont, window.advanced(by: 1), window.advanced(by: 1))
+		builder.emit(.move, window, window.advanced(by: 1))
+		setLine(position)
+		builder.emitCallNative(runtime.classIntrinsics.how, window, argumentCount: 1)
+		for (index, argument) in arguments.enumerated() {
+			try emitExpression(argument, into: window.advanced(by: index + 2), &runtime)
+		}
+		setLine(call.nameRange.lowerBound)
+		let name = builder.constant(symbol: runtime.symbols.intern(call.name))
+		builder.emitCallMethod(name, window, argumentCount: arguments.count + 2)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// `."$name"(args)`: the method is found when the call runs. A method
+	// written in the language is called like any code, in a frame of its
+	// own; a built-in one, and a name no method has, go to the native that
+	// calls a method by name, which also words the failure.
+	mutating func emitIndirectMethodCall(_ call: IndirectMethodCall, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let arguments = try positionalArguments(call.arguments)
+		let mark = nextRegister
+		// The name or the callee, the invocant, the arguments; and above
+		// them the two registers of the lookup.
+		let window = try allocate(arguments.count + 2, at: position)
+		let lookup = try allocate(2, at: position)
+		try emitValue(call.name, into: window, &runtime)
+		try emitValue(call.invocant, into: window.advanced(by: 1), &runtime)
+		builder.emit(.decont, window.advanced(by: 1), window.advanced(by: 1))
+		builder.emit(.move, lookup, window.advanced(by: 1))
+		builder.emit(.move, lookup.advanced(by: 1), window)
+		setLine(position)
+		builder.emitCallNative(runtime.classIntrinsics.methodCallable, lookup, argumentCount: 2)
+		// The lookup is kept below the arguments while they are computed:
+		// they may use every register above the window.
+		let viaCall = builder.newLabel()
+		let done = builder.newLabel()
+		for (index, argument) in arguments.enumerated() {
+			try emitExpression(argument, into: window.advanced(by: index + 2), &runtime)
+		}
+		setLine(position)
+		builder.emitJumpIfPresent(lookup, to: viaCall)
+		builder.emitCallNative(runtime.intrinsics.callMethodNamed, window, argumentCount: arguments.count + 2)
+		builder.emitJump(to: done)
+		builder.bind(viaCall)
+		builder.emit(.move, window, lookup)
+		builder.emitCall(window, argumentCount: arguments.count + 1)
+		builder.bind(done)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// `@( … )`, `$( … )`, `%( … )`: what the parentheses give, taken as a
+	// list, as one item, as a hash. The list and the hash are what the
+	// methods `list` and `hash` of the value make of it.
+	mutating func emitContextualizer(_ contextualizer: Contextualizer, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		switch contextualizer.sigil {
+		case .scalar:
+			try emitExpression(contextualizer.content, into: target, &runtime)
+			setLine(position)
+			builder.emit(.item, target, target, immediate: 0)
+		case .array, .hash:
+			let mark = nextRegister
+			let window = try allocate(at: position)
+			try emitValue(contextualizer.content, into: window, &runtime)
+			builder.emit(.decont, window, window)
+			setLine(position)
+			let method = contextualizer.sigil == .array ? "list" : "hash"
+			let name = builder.constant(symbol: runtime.symbols.intern(method))
+			builder.emitCallMethod(name, window, argumentCount: 1)
+			builder.emit(.move, target, window)
+			release(to: mark)
+		case .code:
+			throw notYetImplemented("The contextualizer &( )", at: position)
+		}
+	}
+}

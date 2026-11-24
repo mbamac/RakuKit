@@ -64,7 +64,18 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		let nameValue = heap.keep(heap.makeStr(name))
 		let candidates = heap.keep(makeEmptyList(type: .list))
-		let dispatcher = heap.allocate(type: .sub, fieldCount: DispatcherLayout.fieldCount, payloadKind: .dispatcher)
+		// The untraced bytes have the shape of the entry of code, with a
+		// parameter count no call can pass. A method call reads the entry
+		// of what the method table holds before it knows what that is; a
+		// dispatcher found there then fails the test for the short way
+		// and is called the long way, where it chooses its candidate.
+		let dispatcher = heap.allocate(
+			type: .sub,
+			fieldCount: DispatcherLayout.fieldCount,
+			payloadBytes: MemoryLayout<CodeEntry>.stride,
+			payloadKind: .dispatcher
+		)
+		heap.payloadPointer(dispatcher).storeBytes(of: Int32(-1), toByteOffset: 20, as: Int32.self)
 		heap.setField(dispatcher, DispatcherLayout.candidates, candidates)
 		heap.setField(dispatcher, DispatcherLayout.name, nameValue)
 		return .object(dispatcher)
@@ -260,10 +271,14 @@ extension Runtime {
 			if type == .null || (type.raw != wanted && !typeConforms(type, to: TypeID(raw: wanted))) {
 				return false
 			}
+			let asked = table[position].flags & ParameterBinding.definedness
+			if asked != 0 && heap.isDefined(call.positional[position]) != (asked == ParameterBinding.wantsDefined) {
+				return false
+			}
 			position += 1
 		}
 		if !flags.contains(.binds) {
-			return call.namedCount == 0
+			return call.namedCount == 0 || flags.contains(.ignoresNamed)
 		}
 		var slot = 0
 		while slot < Int(info.pointee.slotCount) {
@@ -276,7 +291,7 @@ extension Runtime {
 			}
 			slot += 1
 		}
-		if call.namedCount > 0 && !flags.contains(.slurpyNamed) && !flags.contains(.capture) {
+		if call.namedCount > 0 && !flags.contains(.slurpyNamed) && !flags.contains(.capture) && !flags.contains(.ignoresNamed) {
 			var index = 0
 			while index < call.namedCount {
 				if !isDeclaredName(call, index, info) {

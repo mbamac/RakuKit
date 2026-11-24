@@ -146,6 +146,21 @@ public enum ScopeKind: Equatable, Sendable {
 	/// variable with the code around it: it has its own, and its topic is
 	/// what was thrown.
 	case handler
+	/// The block of a class declaration; the payload is the name as
+	/// written. The scope is a block like any other, `our` declarations in
+	/// it belong to the class as a package, and the attributes declared in
+	/// it (``Declaration/attribute(_:)``) belong to the class.
+	case classBody(Name)
+	/// A method. Like ``routine``, the scope opens in front of the
+	/// signature and holds the parameters and the statements of the body;
+	/// in addition it holds the invocant, and `self` stands for it in this
+	/// scope and in every scope nested in it.
+	case method
+	/// The default value of an attribute, as in `has $.x = 1 + 1`. The
+	/// expression runs like the body of a method without parameters: once
+	/// for every object built without a value for the attribute, with that
+	/// object as `self`.
+	case attributeDefault
 }
 
 /// Something a program declares.
@@ -166,6 +181,41 @@ public enum Declaration: Equatable, Sendable {
 	/// a redeclaration, reported just past the colon (the end of
 	/// ``StatementLabel/range``), while a nested scope may hide the outer label.
 	case label(StatementLabel)
+	/// A class. It is declared in the scope that encloses the class as soon
+	/// as its name has been read, before its parents and its body, so that
+	/// both can name it; from here on ``CompilationEnvironment/classify(_:)``
+	/// answers ``NameKind/type`` for the name. A second type of the name in
+	/// the same scope is a redeclaration, reported just past the name.
+	case type(TypeSymbol)
+	/// An attribute of the class whose body is the current scope. It is
+	/// declared before its default value is read. The variable is given as
+	/// written: with the twigil `.` when the declaration asks for an
+	/// accessor, although the attribute itself is always named with `!`.
+	case attribute(Variable)
+	/// The invocant of the method whose scope is current, when the
+	/// signature names it: the variable in front of the colon. It is
+	/// declared before every parameter. It is not counted among the
+	/// arguments written in a call: it is the object the method is called on.
+	case invocant(Variable)
+}
+
+/// The name a type is declared under.
+public struct TypeSymbol: Equatable, Sendable {
+	/// The name.
+	public var name: Name
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+	/// `my` for a type visible in the enclosing block only; `our`, which is
+	/// also what a declaration without a declarator means, for one that
+	/// belongs to the current package as well.
+	public var scope: DeclarationScope
+
+	/// Creates a type symbol.
+	public init(name: Name, nameRange: SourceRange, scope: DeclarationScope) {
+		self.name = name
+		self.nameRange = nameRange
+		self.scope = scope
+	}
 }
 
 /// The name a routine is declared under.

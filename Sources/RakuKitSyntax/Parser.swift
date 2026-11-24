@@ -36,6 +36,26 @@ public struct Parser {
 	/// known when the braces close.
 	var scopeFacts: [ScopeFacts] = [ScopeFacts()]
 
+	/// The classes whose bodies are being parsed, innermost last.
+	var classContexts: [ClassContext] = []
+
+	/// How many methods and attribute default values enclose the cursor.
+	/// Above zero, `self` and the attributes of the object are available;
+	/// blocks and routines nested in a method see them too.
+	var selfDepth = 0
+
+	/// What the parser knows of a class while it reads the body.
+	struct ClassContext {
+		/// The name as declared.
+		var name: Name
+		/// The attributes declared so far, each as sigil and name without twigil.
+		var attributes: Set<String> = []
+		/// The attributes used directly (`$!x`), in source order. A use may
+		/// stand in front of the declaration, so they are checked when the
+		/// body closes.
+		var attributeUses: [Variable] = []
+	}
+
 	/// What happened directly in a scope, not counting the scopes nested in it.
 	struct ScopeFacts {
 		/// Something was declared in the scope.
@@ -537,10 +557,14 @@ public struct Parser {
 			if lexer.isAtEnd {
 				throw makeError(.missing(what: "block"), at: signatureEnd)
 			}
-			let parameter = try parseParameter()
+			let (parameter, hasInvocantMarker) = try parseParameter()
 			try checkOrder(of: parameter, zone: &zone)
 			parameters.append(parameter)
 			signatureEnd = lexer.position
+			if hasInvocantMarker {
+				// Only a method has an object to receive.
+				throw makeError(invocantNotAllowed, at: signatureEnd)
+			}
 			try lexer.skipWhitespace()
 			if lexer.peek() == "," {
 				lexer.advance()
