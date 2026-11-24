@@ -11,6 +11,18 @@ enum StringMethods {
 		runtime.addMethod("raku", to: .mu, muRaku)
 		runtime.addMethod("chars", to: .cool, coolChars)
 		runtime.addMethod("substr", to: .cool, coolSubstr)
+		runtime.addMethod("comb", to: .cool, coolComb)
+	}
+
+	// `.comb` without arguments: a list of the characters (extended
+	// grapheme clusters) of the text, one string each. The forms with a
+	// matcher, a string or a count are not yet implemented.
+	static func coolComb(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count != 1 {
+			throw runtime.raise(.notYetImplemented, "comb with arguments is not yet implemented.")
+		}
+		let text = try runtime.stringify(arguments[0])
+		return makeStrList(&runtime, text.map { String($0) })
 	}
 
 	// MARK: Methods

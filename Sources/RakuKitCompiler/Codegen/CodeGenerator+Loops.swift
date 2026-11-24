@@ -105,10 +105,11 @@ extension CodeGenerator {
 
 	// A loop is a statement without a value of its own: as the last
 	// statement of a routine it gives `Nil`.
-	mutating func emitWhileLoop(_ loop: WhileLoop, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+	mutating func emitWhileLoop(_ loop: WhileLoop, label: Value? = nil, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		let mark = nextRegister
 		let body = builder.newLabel()
 		let test = builder.newLabel()
+		let done = builder.newLabel()
 		// The truth of the condition that keeps the loop going.
 		let goesOn = loop.keyword == .while
 
@@ -129,6 +130,9 @@ extension CodeGenerator {
 		}
 
 		builder.bind(body)
+		// `redo` starts the turn again without asking the condition,
+		// `next` goes on to the condition, `last` past it.
+		enterLoop(label: label, redo: body, next: test, last: done)
 		let inner = nextRegister
 		let scratch = try allocate(at: position)
 		var placed: [String: Register] = [:]
@@ -139,6 +143,7 @@ extension CodeGenerator {
 		release(to: inner)
 
 		builder.bind(test)
+		leaveLoop(from: body, to: test)
 		setLine(loop.condition.range.lowerBound)
 		if let parameter {
 			let value = try allocate(at: position)
@@ -148,8 +153,86 @@ extension CodeGenerator {
 		} else {
 			try emitBranch(on: loop.condition, to: body, when: goesOn, &runtime)
 		}
+		builder.bind(done)
 		builder.emit(.loadNil, target)
 		release(to: mark)
+	}
+
+	// MARK: Loop control
+
+	// Makes a loop the innermost one for the code generated until
+	// `leaveLoop`: its body. The labels are the three places loop control
+	// continues at.
+	mutating func enterLoop(label: Value?, redo: Label, next: Label, last: Label) {
+		loops.append(LoopContext(label: label, redo: redo, next: next, last: last, controlHandlers: openControlHandlers))
+	}
+
+	// Ends the body of the innermost loop and gives the range of its
+	// instructions the handlers of the loop: a `next`, `last` or `redo`
+	// thrown from a frame further in, or from under a `CONTROL` block of
+	// this frame that let it pass, continues where a jump from the body
+	// would have gone. The entries are data of the code object: a loop
+	// nobody throws to never looks at them.
+	mutating func leaveLoop(from start: Label, to end: Label) {
+		guard let loop = loops.popLast() else {
+			return
+		}
+		var label: Constant?
+		if let object = loop.label {
+			label = builder.constant(rooted: object)
+		}
+		builder.addLoopHandler(from: start, to: end, target: loop.next, categories: .next, label: label)
+		builder.addLoopHandler(from: start, to: end, target: loop.last, categories: .last, label: label)
+		builder.addLoopHandler(from: start, to: end, target: loop.redo, categories: .redo, label: label)
+	}
+
+	// `next`, `last` and `redo` written in the body of a loop that runs in
+	// the same frame are jumps: nothing is thrown and nothing is looked
+	// for. The loop meant is the innermost one or, with a label, the one
+	// the label names.
+	//
+	// Returns false, having emitted nothing, when the jump has to be
+	// thrown instead, by a call of the routine: the loop is not in this
+	// frame (the code is a block used as a value, a routine called from
+	// the loop, a handler block), there is none at all, a `CONTROL` block
+	// between here and the loop has to see the jump, or the argument is
+	// not a label known while compiling.
+	mutating func emitLoopJump(_ name: String, _ arguments: [Expr], at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		var wanted: Value?
+		if arguments.count == 1 {
+			guard case .label(let labelName) = arguments[0].kind,
+				let object = labelObject(labelName.text, usedAt: arguments[0].range.lowerBound, &runtime)
+			else {
+				return false
+			}
+			wanted = object
+		} else if !arguments.isEmpty {
+			return false
+		}
+		var found: LoopContext?
+		var index = loops.count - 1
+		while index >= 0 {
+			if wanted == nil || loops[index].label == wanted {
+				found = loops[index]
+				break
+			}
+			index -= 1
+		}
+		guard let loop = found, loop.controlHandlers == openControlHandlers else {
+			return false
+		}
+		setLine(position)
+		switch name {
+		case "next":
+			builder.emitJump(to: loop.next)
+		case "last":
+			builder.emitJump(to: loop.last)
+		default:
+			builder.emitJump(to: loop.redo)
+		}
+		// Never reached; the register has a value for whatever reads it.
+		builder.emit(.loadNil, target)
+		return true
 	}
 
 	// MARK: for
@@ -168,6 +251,10 @@ extension CodeGenerator {
 		let element: Register
 		let body: Label
 		let test: Label
+		// The step to the next element, where a turn that ends early goes
+		// on, and the first instruction after the loop.
+		let step: Label
+		let done: Label
 	}
 
 	// The head of a `for` loop: everything up to the point where the slot
@@ -176,7 +263,10 @@ extension CodeGenerator {
 	// The loop walks a positional object by index, with the instructions
 	// of any other code: no closure is made and nothing is called per
 	// turn. The number of turns is read once, before the first.
-	mutating func emitForHead(_ source: Expr, at position: Int, _ runtime: inout Runtime) throws -> ForLoopState {
+	//
+	// From the head to the tail the loop is the innermost one. A turn
+	// that starts again reads its slot again, which is the same slot.
+	mutating func emitForHead(_ source: Expr, label: Value? = nil, at position: Int, _ runtime: inout Runtime) throws -> ForLoopState {
 		let mark = nextRegister
 		let list = try allocate(at: position)
 		let count = try allocate(at: position)
@@ -191,16 +281,22 @@ extension CodeGenerator {
 		builder.emitLoadInt(index, 0)
 		let body = builder.newLabel()
 		let test = builder.newLabel()
+		let step = builder.newLabel()
+		let done = builder.newLabel()
 		builder.emitJump(to: test)
 		builder.bind(body)
 		builder.emit(.atPos, element, list, index)
-		return ForLoopState(mark: mark, list: list, count: count, index: index, element: element, body: body, test: test)
+		enterLoop(label: label, redo: body, next: step, last: done)
+		return ForLoopState(mark: mark, list: list, count: count, index: index, element: element, body: body, test: test, step: step, done: done)
 	}
 
 	mutating func emitForTail(_ state: ForLoopState, into target: Register) {
+		builder.bind(state.step)
+		leaveLoop(from: state.body, to: state.step)
 		builder.emit(.addImm, state.index, state.index, immediate: 1)
 		builder.bind(state.test)
 		builder.emitJump(.jumpIfLt, state.index, state.count, to: state.body)
+		builder.bind(state.done)
 		builder.emit(.loadNil, target)
 		release(to: state.mark)
 	}
@@ -208,12 +304,12 @@ extension CodeGenerator {
 	// `for`. Without an arrow the slot of the turn is `$_` in the body:
 	// the element itself, which an assignment changes. With an arrow the
 	// parameter gets the value, which cannot be assigned to.
-	mutating func emitForLoop(_ loop: ForLoop, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+	mutating func emitForLoop(_ loop: ForLoop, label: Value? = nil, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		if let signature = loop.signature, !isSinglePlainParameter(signature) {
-			try emitForLoopBinding(loop, signature, at: position, into: target, &runtime)
+			try emitForLoopBinding(loop, signature, label: label, at: position, into: target, &runtime)
 			return
 		}
-		let state = try emitForHead(loop.source, at: position, &runtime)
+		let state = try emitForHead(loop.source, label: label, at: position, &runtime)
 		let scratch = try allocate(at: position)
 		if let signature = loop.signature {
 			try emitArrowBlock(loop.body, signature: signature, argument: state.element, into: scratch, &runtime)
@@ -246,7 +342,9 @@ extension CodeGenerator {
 	// left out gets its default, and one that may not ends the loop with
 	// the failure of a call with too few arguments. A block that takes
 	// nothing cannot be given an element at all.
-	mutating func emitForLoopBinding(_ loop: ForLoop, _ signature: Signature, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+	//
+	// A turn that starts again keeps what its parameters were bound to.
+	mutating func emitForLoopBinding(_ loop: ForLoop, _ signature: Signature, label: Value? = nil, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		let parameters = signature.parameters
 		var required = 0
 		for parameter in parameters {
@@ -336,12 +434,20 @@ extension CodeGenerator {
 		let placed = variableRegisters[scope] ?? [:]
 		scopeChain.removeLast()
 
+		let again = builder.newLabel()
+		let step = builder.newLabel()
+		let done = builder.newLabel()
+		builder.bind(again)
+		enterLoop(label: label, redo: again, next: step, last: done)
 		let scratch = try allocate(at: position)
 		try emitBlock(loop.body, placing: placed, into: scratch, &runtime)
 
+		builder.bind(step)
+		leaveLoop(from: again, to: step)
 		builder.emit(.addImm, index, index, immediate: parameters.count)
 		builder.bind(test)
 		builder.emitJump(.jumpIfLt, index, count, to: body)
+		builder.bind(done)
 		builder.emit(.loadNil, target)
 		release(to: mark)
 	}
@@ -409,11 +515,15 @@ extension CodeGenerator {
 		case .while, .until:
 			let body = builder.newLabel()
 			let test = builder.newLabel()
+			let done = builder.newLabel()
 			builder.emitJump(to: test)
 			builder.bind(body)
+			enterLoop(label: nil, redo: body, next: test, last: done)
 			try emitGuardedStatement(modified, &runtime)
 			builder.bind(test)
+			leaveLoop(from: body, to: test)
 			try emitBranch(on: loop.expression, to: body, when: loop.keyword == .while, &runtime)
+			builder.bind(done)
 			builder.emit(.loadNil, target)
 		case .if, .unless:
 			throw internalError("A condition in the place of a loop modifier", at: position)

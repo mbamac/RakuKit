@@ -59,6 +59,27 @@ public protocol CompilationEnvironment: AnyObject {
 	/// - Throws: An error when the module or the version is not available.
 	func use(_ statement: UseStatement) throws
 
+	/// Runs a `BEGIN` construct.
+	///
+	/// The parser calls this as soon as the block or the statement after
+	/// the keyword has been read, before it reads on: what the code does is
+	/// done before the rest of the text is looked at, even when that text
+	/// turns out to be wrong. The scope of a block body is closed by then;
+	/// the scopes around the construct are still open, and the code sees
+	/// what they have declared so far. A statement body has no scope of its
+	/// own: what it declares belongs to the scope the construct stands in.
+	///
+	/// The node is in the syntax tree as well, at its place, with the
+	/// answer of this method in ``StatementPrefix/compileTimeValue``; the
+	/// value of the term is the value the code gave here.
+	/// - Parameters:
+	///   - phaser: The construct; its keyword is ``StatementPrefixKeyword/begin``.
+	///   - range: The source covered by the construct, keyword included.
+	/// - Returns: A name for the value the code gave, or nil from an
+	///   environment that runs no code.
+	/// - Throws: An error when the code does not compile or throws.
+	func evaluateAtCompileTime(_ phaser: StatementPrefix, range: SourceRange) throws -> CompileTimeValueID?
+
 	/// Finds a character by its Unicode name, as written in `\c[…]`.
 	/// - Parameter name: The name as written, without the surrounding space;
 	///   letter case and the amount of space between its words do not matter.
@@ -71,6 +92,11 @@ extension CompilationEnvironment {
 	public func use(_ statement: UseStatement) throws {
 	}
 
+	/// Runs nothing: an environment that only records what is parsed has no value to give.
+	public func evaluateAtCompileTime(_ phaser: StatementPrefix, range: SourceRange) throws -> CompileTimeValueID? {
+		return nil
+	}
+
 	/// Looks the name up in the character names the standard library knows.
 	public func unicodeScalar(named name: String) -> Unicode.Scalar? {
 		return UnicodeNames.scalar(named: name)
@@ -79,6 +105,17 @@ extension CompilationEnvironment {
 
 /// Identifies a lexical scope opened by a ``CompilationEnvironment``.
 public struct ScopeID: Hashable, Sendable {
+	/// The value chosen by the environment.
+	public var rawValue: Int
+
+	/// Creates an identifier.
+	public init(_ rawValue: Int) {
+		self.rawValue = rawValue
+	}
+}
+
+/// Identifies a value a ``CompilationEnvironment`` computed while the program was being parsed.
+public struct CompileTimeValueID: Hashable, Sendable {
 	/// The value chosen by the environment.
 	public var rawValue: Int
 
@@ -104,6 +141,11 @@ public enum ScopeKind: Equatable, Sendable {
 	/// and `our` declarations in it belong to the package. From here on the
 	/// name stands for the package.
 	case package(Name)
+	/// The block of a `CATCH` or `CONTROL` handler. Unlike any other block
+	/// it does not share the topic, the exception variable and the match
+	/// variable with the code around it: it has its own, and its topic is
+	/// what was thrown.
+	case handler
 }
 
 /// Something a program declares.
@@ -117,6 +159,13 @@ public enum Declaration: Equatable, Sendable {
 	/// routine, before the scope of the routine opens, so that the routine
 	/// can call itself.
 	case routine(RoutineSymbol)
+	/// A label in front of a statement. It is declared in the scope the
+	/// statement stands in, before the statement is read, so that the
+	/// statement can name it. A label does not clash with a variable or a
+	/// routine of its name; a second label of the name in the same scope is
+	/// a redeclaration, reported just past the colon (the end of
+	/// ``StatementLabel/range``), while a nested scope may hide the outer label.
+	case label(StatementLabel)
 }
 
 /// The name a routine is declared under.
@@ -153,4 +202,7 @@ public enum NameKind: Equatable, Sendable {
 	case type
 	/// A value: an enumeration value, a constant or a variable without sigil.
 	case term
+	/// A label declared in a scope that is still open. From its declaration
+	/// to the end of that scope a label hides a routine or a type of its name.
+	case label
 }

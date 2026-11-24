@@ -1,0 +1,34 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/phasers.programs
+ok	say 0; BEGIN say 1	1\n0\n
+ok	BEGIN { say "b" }; say "m"	b\nm\n
+ok	say 0; INIT say 1	1\n0\n
+ok	END { say "e1" }; END { say "e2" }; say "m"	m\ne2\ne1\n
+ok	BEGIN say "b1"; BEGIN say "b2"; INIT say "i1"; INIT say "i2"; say "main"; END { say "e1" }; END { say "e2" }	b1\nb2\ni1\ni2\nmain\ne2\ne1\n
+ok	BEGIN { say "a" }; BEGIN { say "b" }; say "c"	a\nb\nc\n
+ok	say "main"; INIT { say "i" }; BEGIN { say "b" }; END { say "e" }	b\ni\nmain\ne\n
+ok	my $x = BEGIN 5; say $x	5\n
+ok	say BEGIN 5	5\n
+ok	say (BEGIN { 5 })	5\n
+ok	sub f { say BEGIN 5 }; f(); f()	5\n5\n
+ok	my $v = INIT 5; say $v	5\n
+ok	sub f { BEGIN say "b" }; f(); f()	b\n
+ok	for 1, 2 { BEGIN say "b" }	b\n
+ok	for 1, 2 { INIT { say "i" }; say $_ }	i\n1\n2\n
+ok	sub f { INIT say "i" }; f(); f(); say "m"	i\nm\n
+ok	my $x; BEGIN { $x = 7 }; say $x	7\n
+ok	my $x = 5; BEGIN { $x = 7 }; say $x	5\n
+ok	my $c = 0; BEGIN { $c++ }; say $c	0\n
+ok	my @a; BEGIN { @a.push(1) }; say @a	[1]\n
+ok	my $x = 5; BEGIN { say $x.WHAT }	(Any)\n
+ok	my $c; INIT { $c = 5 }; say $c	5\n
+ok	my $c = 1; INIT { $c = 5 }; say $c	1\n
+ok	BEGIN { try die "x"; say $!.message }	x\n
+errp	BEGIN { die "x" }		X::Comp::BeginTime	An exception X::AdHoc
+errp	say "a"; BEGIN { die "x" }; say "b"		X::Comp::BeginTime	An exception X::AdHoc
+err	INIT { die "boom" }; say "main"		X::AdHoc	boom
+errp	END { say "end" }; INIT { die "boom" }		X::AdHoc	boom
+err	END { say "end" }; die "x"	end\n	X::AdHoc	x
+err	BEGIN say "b"; )	b\n	X::Syntax::Confused	Unexpected closing bracket
+err	say "main"; die "x"; END { say "end" }	main\nend\n	X::AdHoc	x
+ok	use Test; INIT plan 1; ok 1	1..1\nok 1 - \n
+ok	use Test; BEGIN say "b"; plan 1; ok 1	b\n1..1\nok 1 - \n

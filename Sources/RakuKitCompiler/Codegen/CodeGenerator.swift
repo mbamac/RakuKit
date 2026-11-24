@@ -28,8 +28,13 @@ struct CodeGenerator {
 		case routine
 		/// A block used as a value.
 		case block
-		/// A block that runs at the end of the program.
+		/// A block or statement that runs at a moment of the program's
+		/// life instead of where it stands: `END`, `INIT`, `BEGIN`.
 		case phaser
+		/// A `CATCH` or `CONTROL` block: it takes what was thrown as its
+		/// one argument and as its topic, has a `$!` and a `$/` of its
+		/// own, and ends by telling whether it has dealt with it.
+		case handler
 	}
 
 	/// Where the function being generated finds a variable.
@@ -38,6 +43,48 @@ struct CodeGenerator {
 		case register(Register)
 		/// Among the values its closure captured.
 		case capture(Int)
+		/// An object that exists while the code is generated: the storage
+		/// a variable of the program was given for code that runs while
+		/// the program is read.
+		case constant(Value)
+	}
+
+	/// A loop around the code being generated, in the same frame.
+	struct LoopContext {
+		/// The label that names the loop; nil for a loop without one.
+		let label: Value?
+		/// Where a turn starts again, ends early, and where the loop is
+		/// left.
+		let redo: Label
+		let next: Label
+		let last: Label
+		/// Number of `CONTROL` blocks whose scope was open, in this frame,
+		/// where the loop starts. A jump from under one more has to be
+		/// thrown, so that the block sees it.
+		let controlHandlers: Int
+	}
+
+	/// Where a `when` or `default` statement goes once its block has run:
+	/// the end of the block it is a statement of, whose value its own
+	/// block gave.
+	struct SucceedTarget {
+		let label: Label
+		let register: Register
+	}
+
+	/// An `INIT` construct after its code has been generated.
+	struct InitPhaser {
+		/// Where its keyword stands.
+		let position: Int
+		/// The closure, made while compiling, with stand-ins for what the
+		/// construct uses of the code around it.
+		let closure: Value
+		/// The cell its value is kept in for the code that reads it.
+		let cell: Value
+		/// The names of what it captured, in capture order.
+		let captureNames: [String]
+		/// The scope it stands in; nil when that is not known.
+		let scope: ScopeID?
 	}
 
 	// Everything that belongs to one function being generated. The fields
@@ -54,6 +101,11 @@ struct CodeGenerator {
 		var hiddenError: Register?
 		var argumentsRegister: Register?
 		var functionName: String
+		var loops: [LoopContext]
+		var openControlHandlers: Int
+		var succeedTargets: [SucceedTarget]
+		var handlerGroupCount: Int
+		var returnsThroughToken: Bool
 	}
 
 	// The name under which the activation token of a routine is found by
@@ -129,6 +181,38 @@ struct CodeGenerator {
 	// unit of a program. The unit of a module hands the routines it
 	// exports to the runtime at its entry.
 	var exportingModule: String?
+	// The loops around the code being generated that run in the frame of
+	// the function being generated, innermost last.
+	var loops: [LoopContext] = []
+	// Number of scopes with a `CONTROL` block that are open in the
+	// function being generated.
+	var openControlHandlers = 0
+	// The blocks a `when` or `default` can leave, innermost last, in the
+	// function being generated.
+	var succeedTargets: [SucceedTarget] = []
+	// Number of scopes with handler blocks the function being generated
+	// has had so far: each is a group of handlers in its code.
+	var handlerGroupCount = 0
+	// True in a routine whose `return` has to go the long way, as a
+	// control exception, because a `CONTROL` block of its frame may want
+	// to see it.
+	var returnsThroughToken = false
+	// The label objects made so far, by the scope that declares the label
+	// and its name. A label is one object for the whole program: a jump
+	// names it, and the loop it stands in front of is found by it.
+	var labelObjects: [ScopeID: [String: Value]] = [:]
+	// The `INIT` constructs compiled so far, in the order the generator
+	// reached them; the unit runs them, in source order, before its first
+	// statement.
+	var initPhasers: [InitPhaser] = []
+	// The cell that holds the value of each, by the position of its
+	// keyword.
+	var initCells: [Int: Value] = [:]
+	// In a generator that compiles a `BEGIN` construct: the scope the
+	// construct stands in. The names of the program around it are found
+	// from there; see `compileTimeLocation`. Nil in the generator of a
+	// unit.
+	var compileTimeScope: ScopeID?
 
 	init(source: Source, environment: CompilerEnvironment) {
 		self.source = source
@@ -206,7 +290,7 @@ struct CodeGenerator {
 			return .capture(index)
 		}
 		guard !enclosing.isEmpty, let outer = locateEnclosing(name, level: enclosing.count - 1) else {
-			return nil
+			return compileTimeLocation(name)
 		}
 		let index: Int
 		switch outer {
@@ -214,10 +298,24 @@ struct CodeGenerator {
 			index = builder.capture(register: register)
 		case .capture(let outerIndex):
 			index = builder.capture(outerCapture: outerIndex)
+		case .constant:
+			return outer
 		}
 		captureIndices[name] = index
 		captureNames.append(name)
 		return .capture(index)
+	}
+
+	// In code that runs while the program is read, a name the code does
+	// not declare itself belongs to the program around it, whose frames do
+	// not exist yet. The environment keeps storage for such a variable, an
+	// object every function of that code can hold as a constant, so no
+	// capture is needed to reach it.
+	func compileTimeLocation(_ name: String) -> Location? {
+		guard let scope = compileTimeScope, let storage = environment.compileTimeStorage(of: name, from: scope) else {
+			return nil
+		}
+		return .constant(storage)
 	}
 
 	mutating func locateEnclosing(_ name: String, level: Int) -> Location? {
@@ -236,6 +334,8 @@ struct CodeGenerator {
 			index = enclosing[level].builder.capture(register: register)
 		case .capture(let outerIndex):
 			index = enclosing[level].builder.capture(outerCapture: outerIndex)
+		case .constant:
+			return outer
 		}
 		enclosing[level].captureIndices[name] = index
 		enclosing[level].captureNames.append(name)
@@ -332,6 +432,9 @@ struct CodeGenerator {
 			builder.emit(.move, target, home)
 		case .capture(let index):
 			builder.emitLoadCapture(target, index)
+		case .constant(let value):
+			let pooled = builder.constant(rooted: value)
+			builder.emit(.loadConst, target, pooled)
 		}
 	}
 
@@ -342,9 +445,9 @@ struct CodeGenerator {
 		switch location {
 		case .register(let home):
 			return home
-		case .capture(let index):
+		case .capture, .constant:
 			let register = try allocate(at: position)
-			builder.emitLoadCapture(register, index)
+			emitLoad(location, into: register)
 			return register
 		}
 	}
@@ -353,12 +456,16 @@ struct CodeGenerator {
 	// name one has none, whatever the code around it declares. Blocks share
 	// the variables of the routine or unit they stand in, so the search
 	// goes outwards through blocks and ends at the first routine, or at
-	// the unit.
+	// the unit. The block of a handler ends it too: it has its own.
+	//
+	// Code that runs while the program is read is a block of the program
+	// around it: when the search leaves that code without having ended, it
+	// goes on among the storage kept for the program's variables.
 	mutating func locateRoutineVariable(_ name: String) -> Location? {
 		if let register = CodeGenerator.localRegister(name, scopeChain, variableRegisters) {
 			return .register(register)
 		}
-		if functionKind == .routine || functionKind == .unit {
+		if functionKind == .routine || functionKind == .unit || functionKind == .handler {
 			return nil
 		}
 		var level = enclosing.count - 1
@@ -368,12 +475,53 @@ struct CodeGenerator {
 				// lookup reaches it, and makes the captures on the way.
 				return locate(name)
 			}
-			if enclosing[level].kind == .routine || enclosing[level].kind == .unit {
+			let kind = enclosing[level].kind
+			if kind == .routine || kind == .unit || kind == .handler {
 				return nil
 			}
 			level -= 1
 		}
-		return nil
+		return compileTimeLocation(name)
+	}
+
+	// The scope of the program the code being generated stands in: the
+	// innermost one entered in the function being generated or, for code
+	// that has entered none, in the functions around it.
+	var lexicalScope: ScopeID {
+		if let scope = innermostProgramScope {
+			return scope
+		}
+		var level = enclosing.count - 1
+		while level >= 0 {
+			if let scope = enclosing[level].scopeChain.last(where: { $0.rawValue >= 0 }) {
+				return scope
+			}
+			level -= 1
+		}
+		return compileTimeScope ?? environment.unitScope
+	}
+
+	// MARK: Labels
+
+	// The object of the label a name means where it is used. A label is
+	// made once, when the generator first needs it, whichever comes first:
+	// the loop it names or a jump to it.
+	mutating func labelObject(_ name: String, usedAt position: Int, _ runtime: inout Runtime) -> Value? {
+		guard let scope = environment.labelScope(of: name, from: lexicalScope, before: position) else {
+			return nil
+		}
+		if let made = labelObjects[scope]?[name] {
+			return made
+		}
+		var line = 0
+		if let declared = environment.label(named: name, in: scope) {
+			line = source.line(at: declared.nameRange.lowerBound)
+		}
+		let label = runtime.makeLabel(name: name, file: source.name, line: line)
+		// Held by the scope of roots of the whole generation.
+		runtime.heap.protect(label)
+		labelObjects[scope, default: [:]][name] = label
+		return label
 	}
 
 	// The container exceptions are stored into in the function being
@@ -454,6 +602,7 @@ struct CodeGenerator {
 		}
 		try emitRoutines(of: scope, statements, at: position, &runtime)
 		try emitEndPhasers(statements, at: position, &runtime)
+		try emitInitPhasers(statements, &runtime)
 	}
 
 	// Tells whether a name with its sigil has the twigil of a dynamic
@@ -478,19 +627,7 @@ struct CodeGenerator {
 	// variables: `A::B::`, or nothing outside of any package, where a
 	// variable belongs to `GLOBAL`.
 	func packagePrefix(of scope: ScopeID) -> String {
-		var names: [String] = []
-		var next: ScopeID? = scope
-		while let current = next {
-			if case .package(let name)? = environment.kind(of: current) {
-				names.insert(name.text, at: 0)
-			}
-			next = environment.parent(of: current)
-		}
-		var prefix = ""
-		for name in names {
-			prefix += name + "::"
-		}
-		return prefix
+		environment.packagePrefix(of: scope)
 	}
 
 	// The name a package variable is kept under: the sigil and the name
@@ -507,9 +644,46 @@ struct CodeGenerator {
 		return variable.sigil.rawValue + parts.joined(separator: "::")
 	}
 
-	// The storage a declared variable starts with: a container by its
-	// sigil and, when it was declared with one, its type.
+	// The storage a declared variable starts with.
+	//
+	// Code that ran while the program was read may have used the variable
+	// already, in storage the environment made for it. The scope of the
+	// unit is entered once, so there an untyped variable simply is that
+	// storage. Any other scope makes its variables anew each time it is
+	// entered, and a typed variable needs a container of its type: those
+	// start out with what was left in the storage, if anything was.
 	mutating func emitVariableStorage(_ variable: DeclaredVariable, type: TypeConstraint?, scope: ScopeID, into register: Register, at position: Int, _ runtime: inout Runtime) throws {
+		// `$_`, `$/` and `$!` are not carried over: what such code left in
+		// them is its own business.
+		let isRoutineVariable = variable.name == "$_" || variable.name == "$/" || variable.name == "$!"
+		guard variable.scope == .my, !isRoutineVariable, let prepared = environment.preparedStorage(of: variable.name, in: scope) else {
+			try emitNewVariableStorage(variable, type: type, scope: scope, into: register, at: position, &runtime)
+			return
+		}
+		let isScalar = variable.name.hasPrefix("$")
+		if scope == environment.unitScope && type == nil {
+			let pooled = builder.constant(rooted: prepared)
+			builder.emit(.loadConst, register, pooled)
+			return
+		}
+		try emitNewVariableStorage(variable, type: type, scope: scope, into: register, at: position, &runtime)
+		if isScalar && !runtime.heap.isDefined(prepared) {
+			return
+		}
+		let mark = nextRegister
+		let left = try allocate(at: position)
+		let pooled = builder.constant(rooted: prepared)
+		builder.emit(.loadConst, left, pooled)
+		if isScalar {
+			builder.emit(.decont, left, left)
+		}
+		builder.emit(.assign, register, left)
+		release(to: mark)
+	}
+
+	// New storage for a declared variable: a container by its sigil and,
+	// when it was declared with one, its type.
+	mutating func emitNewVariableStorage(_ variable: DeclaredVariable, type: TypeConstraint?, scope: ScopeID, into register: Register, at position: Int, _ runtime: inout Runtime) throws {
 		let isArray = variable.name.hasPrefix("@")
 		let isHash = variable.name.hasPrefix("%")
 		guard isArray || isHash || variable.name.hasPrefix("$") else {
@@ -616,8 +790,28 @@ struct CodeGenerator {
 			// for the units compiled after this one.
 			try emitExports(of: Compiler.sessionModule, program.statements, onlyOur: false, at: start, &runtime)
 		}
+		// The `INIT` constructs of the unit, wherever they stand, run
+		// before its first statement. Which there are is known only once
+		// everything has been generated, so their calls are emitted behind
+		// the statements, and the unit goes there and back. A unit without
+		// any has neither jump.
+		var initLabels: (section: Label, mainline: Label)?
+		if TreeSurvey.hasInitPhaser(program.statements) {
+			let labels = (section: builder.newLabel(), mainline: builder.newLabel())
+			builder.emitJump(to: labels.section)
+			builder.bind(labels.mainline)
+			initLabels = labels
+		}
 		builder.emit(.loadNil, result)
-		try emitStatements(program.statements, into: result, &runtime)
+		try emitScopeBody(program.statements, into: result, &runtime)
+		if let initLabels {
+			let finish = builder.newLabel()
+			builder.emitJump(to: finish)
+			builder.bind(initLabels.section)
+			try emitInitSection(at: start, &runtime)
+			builder.emitJump(to: initLabels.mainline)
+			builder.bind(finish)
+		}
 		leaveScope()
 		// The caller gets a value, never a variable of a scope that is gone.
 		builder.emit(.decont, result, result)
@@ -628,6 +822,65 @@ struct CodeGenerator {
 		// The runtime runs them last queued first, so queueing them in the
 		// order they are written makes the last one written run first,
 		// however deep in routines or blocks each of them stands.
+		for phaser in endPhasers.sorted(by: { $0.position < $1.position }) {
+			runtime.addEndPhaser(phaser.closure)
+		}
+		return code
+	}
+
+	// Compiles a `BEGIN` construct to a code object that takes no arguments
+	// and returns the value of the construct. The environment calls it at
+	// once, while the parser waits.
+	//
+	// The construct is a function of its own with nothing around it: the
+	// program it stands in has no code yet. What it names of that program
+	// it reaches as constants; see `compileTimeLocation`. A block is
+	// entered as a scope; a statement has no scope of its own.
+	mutating func generateCompileTime(_ prefix: StatementPrefix, _ runtime: inout Runtime) throws -> ObjRef {
+		let roots = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(roots) }
+		let position = prefix.keywordRange.lowerBound
+		builder = CodeBuilder(name: prefix.keyword.rawValue, parameterCount: 0)
+		builder.sourceName = source.name
+		builder.currentLine = source.line(at: position)
+		functionKind = .phaser
+		functionName = prefix.keyword.rawValue
+		let statements: [Statement]
+		switch prefix.body {
+		case .block(let block):
+			statements = block.statements
+		case .statement(let statement):
+			statements = [statement]
+		}
+		// The variables of the program the construct names get their
+		// storage now, while the runtime is at hand: a name is looked up
+		// in places that have no runtime to make anything with. A name
+		// the construct declares itself is found before that storage is
+		// ever asked for. `$_`, `$/` and `$!` can be used without being
+		// written.
+		if let scope = compileTimeScope {
+			for name in TreeSurvey.variableNames(in: statements).union(["$_", "$/", "$!"]) {
+				environment.prepareCompileTimeStorage(of: name, from: scope, &runtime)
+			}
+		}
+		boundNames = TreeSurvey.boundVariables(in: statements)
+		let result = try allocate(at: position)
+		switch prefix.body {
+		case .block(let block):
+			try emitFunctionEntry(block.statements, scope: block.scope, at: position, &runtime)
+			builder.emit(.loadNil, result)
+			try emitScopeBody(block.statements, into: result, &runtime)
+			leaveScope()
+		case .statement(let statement):
+			try emitDetachedEntry([statement], at: position, &runtime)
+			builder.emit(.loadNil, result)
+			try emitStatement(statement, into: result, &runtime)
+		}
+		builder.emit(.decont, result, result)
+		builder.emit(.ret, result)
+		let code = try builder.finish(&runtime)
+		// An `END` block written in the construct belongs to the program
+		// from now on.
 		for phaser in endPhasers.sorted(by: { $0.position < $1.position }) {
 			runtime.addEndPhaser(phaser.closure)
 		}
@@ -686,16 +939,170 @@ struct CodeGenerator {
 		case .conditional(let conditional):
 			try emitConditional(conditional, into: target, &runtime)
 		case .whileLoop(let loop):
-			try emitWhileLoop(loop, at: statement.range.lowerBound, into: target, &runtime)
+			let label = loopLabel(of: statement, &runtime)
+			try emitWhileLoop(loop, label: label, at: statement.range.lowerBound, into: target, &runtime)
 		case .forLoop(let loop):
-			try emitForLoop(loop, at: statement.range.lowerBound, into: target, &runtime)
+			let label = loopLabel(of: statement, &runtime)
+			try emitForLoop(loop, label: label, at: statement.range.lowerBound, into: target, &runtime)
 		case .modified(let modified):
 			try emitModified(modified, at: statement.range.lowerBound, into: target, &runtime)
 		case .use:
 			// The environment acted on the statement while the program was
 			// read; where it stands it has no effect and no value.
 			builder.emit(.loadNil, target)
+		case .handler:
+			// The block was made a handler of the whole scope when the
+			// scope was entered; where it stands it has no effect and no
+			// value.
+			builder.emit(.loadNil, target)
+		case .when(let when):
+			try emitWhen(when, into: target, &runtime)
 		}
+	}
+
+	// The label that names a loop statement: the last one written in
+	// front of it. The labels before that one, and labels in front of any
+	// other statement, are names no jump can reach.
+	mutating func loopLabel(of statement: Statement, _ runtime: inout Runtime) -> Value? {
+		guard let label = statement.labels.last else {
+			return nil
+		}
+		return labelObject(label.name, usedAt: label.range.upperBound, &runtime)
+	}
+
+	// MARK: Scopes with handlers
+
+	// The statements of a scope that has been entered, with what belongs
+	// to the scope as a whole: its `CATCH` and `CONTROL` blocks, and the
+	// place a `when` among its statements leaves it at.
+	//
+	// A handler block is a closure, made here, at the entry of the scope,
+	// and kept in a register for as long as the scope runs; an entry in
+	// the table of handlers of the code names the register and the range
+	// of the statements. Entering the scope costs the closure and nothing
+	// else. When the block has dealt with what was thrown, the frame is
+	// back here with everything above it gone: the scope is over, and its
+	// value is `Nil`.
+	//
+	// A `when` among the statements leaves the scope at its end, with the
+	// value of its block as the value of the scope; `succeedAt` is another
+	// place for that, which the caller binds: the block of a handler ends
+	// differently when a `when` of it ran.
+	//
+	// A scope without handlers and without `when` is its statements.
+	mutating func emitScopeBody(
+		_ statements: [Statement],
+		into target: Register,
+		succeedAt: Label? = nil,
+		_ runtime: inout Runtime
+	) throws {
+		let handlers = TreeSurvey.handlers(in: statements)
+		let succeeds = TreeSurvey.hasWhen(statements)
+		if handlers.isEmpty && !succeeds {
+			try emitStatements(statements, into: target, &runtime)
+			return
+		}
+		var installed: [(kind: HandlerKind, closure: Register)] = []
+		var storage: Register?
+		var hasControl = false
+		for handler in handlers {
+			let position = handler.keywordRange.lowerBound
+			let function = try compileHandler(handler, &runtime)
+			let closure = try allocate(at: position)
+			setLine(position)
+			emitClosure(function, into: closure)
+			installed.append((kind: handler.kind, closure: closure))
+			if handler.kind == .control {
+				hasControl = true
+			}
+		}
+		if let first = handlers.first {
+			// What a handler has dealt with ends up in the `$!` of the
+			// code around the block, when that code has one.
+			if let location = locateRoutineVariable("$!") {
+				storage = try materialize(location, at: first.keywordRange.lowerBound)
+			} else {
+				storage = hiddenError
+			}
+		}
+		let start = builder.newLabel()
+		builder.bind(start)
+		if hasControl {
+			openControlHandlers += 1
+		}
+		var succeed: Label?
+		if succeeds {
+			let label = succeedAt ?? builder.newLabel()
+			succeedTargets.append(SucceedTarget(label: label, register: target))
+			succeed = label
+		}
+		try emitStatements(statements, into: target, &runtime)
+		if let succeed {
+			succeedTargets.removeLast()
+			if succeedAt == nil {
+				builder.bind(succeed)
+			}
+		}
+		if hasControl {
+			openControlHandlers -= 1
+		}
+		guard !installed.isEmpty else {
+			return
+		}
+		let end = builder.newLabel()
+		let caught = builder.newLabel()
+		let done = builder.newLabel()
+		builder.bind(end)
+		builder.emitJump(to: done)
+		builder.bind(caught)
+		builder.emit(.loadNil, target)
+		builder.bind(done)
+		// Added once the statements are complete, so that the handlers of
+		// a scope nested in this one stand in front of these.
+		handlerGroupCount += 1
+		for handler in installed {
+			builder.addBlockHandler(
+				from: start,
+				to: end,
+				target: caught,
+				categories: handler.kind == .catch ? .catch : .control,
+				block: handler.closure,
+				storingInto: storage,
+				group: handlerGroupCount
+			)
+		}
+	}
+
+	// `when` and `default`: when the topic matches, the block runs, its
+	// value becomes the value of the block the statement stands in, and
+	// that block is over. In the block of a handler this is what tells
+	// that the handler has dealt with what was thrown.
+	mutating func emitWhen(_ when: WhenStatement, into target: Register, _ runtime: inout Runtime) throws {
+		let position = when.keywordRange.lowerBound
+		guard let succeed = succeedTargets.last else {
+			throw notYetImplemented("'when' and 'default' outside of the statements of a block", at: position)
+		}
+		let skip = builder.newLabel()
+		if let condition = when.condition {
+			guard let topic = locate("$_") else {
+				throw internalError("A 'when' statement has no topic", at: position)
+			}
+			let mark = nextRegister
+			let left = try allocate(at: position)
+			let right = try allocate(at: position)
+			emitLoadVariable("$_", topic, into: left)
+			builder.emit(.decont, left, left)
+			try emitValue(condition, into: right, &runtime)
+			try emitSmartmatch(negated: false, left, right, at: position, into: right, &runtime)
+			builder.emitJump(.jumpIfFalse, right, to: skip)
+			release(to: mark)
+		}
+		try emitBlock(when.body, into: succeed.register, &runtime)
+		builder.emitJump(to: succeed.label)
+		builder.bind(skip)
+		// The statement did not run: the value is the empty slip.
+		let empty = builder.constant(rooted: runtime.emptyValue)
+		builder.emit(.loadConst, target, empty)
 	}
 
 	// A block used as a statement runs once, where it stands, in the frame
@@ -711,7 +1118,7 @@ struct CodeGenerator {
 		if block.statements.isEmpty {
 			builder.emit(.loadNil, target)
 		}
-		try emitStatements(block.statements, into: target, &runtime)
+		try emitScopeBody(block.statements, into: target, &runtime)
 		leaveScope()
 		release(to: mark)
 	}

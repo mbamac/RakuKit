@@ -107,6 +107,7 @@ public struct CodeBuilder {
 		case rational(numerator: [UInt8], denominator: [UInt8], radix: Int, negative: Bool)
 		case bytes([UInt8])
 		case nativeDescriptor(native: ParameterInfo.Native, name: String)
+		case label(name: String, line: Int)
 	}
 
 	struct PendingDynamic {
@@ -141,6 +142,17 @@ public struct CodeBuilder {
 		var categories: ExceptionCategories
 		var register: UInt16
 		var action: HandlerAction
+		var block: UInt16 = HandlerInfo.noRegister
+		var group: UInt16 = 0
+		// A constant index, or -1.
+		var label: Int = -1
+	}
+
+	struct PendingLeave {
+		// Labels.
+		var start: Int
+		var end: Int
+		var register: UInt16
 	}
 
 	let name: String
@@ -149,6 +161,7 @@ public struct CodeBuilder {
 	var parameters: [ParameterInfo]
 	var captureSources: [UInt32] = []
 	var handlers: [PendingHandler] = []
+	var leaves: [PendingLeave] = []
 	var dynamics: [PendingDynamic] = []
 
 	/// Number of parameters, counted from the last, that a call may leave
@@ -309,6 +322,118 @@ public struct CodeBuilder {
 			register: register.index,
 			action: .unwindAndStore
 		))
+	}
+
+	/// Gives a range of instructions the handler of a loop: a `next`,
+	/// `last` or `redo` thrown from a frame further in while this frame is
+	/// inside the range ends every frame above this one, and this frame
+	/// continues at `target`. Code of the frame itself does not need the
+	/// handler: it jumps.
+	///
+	/// A loop adds one handler for each place it continues at. Handlers
+	/// are tried in the order they were added: the handlers of an inner
+	/// loop come before those of a loop around it.
+	///
+	/// - Parameters:
+	///   - start: The first instruction of the range, the body of the loop.
+	///   - end: The first instruction after the range.
+	///   - target: Where the frame continues.
+	///   - categories: What the handler takes: `.next`, `.last`, `.redo`.
+	///   - label: The label of the loop, a constant of this code
+	///     (``constant(label:line:)`` or ``constant(rooted:)``); `nil` for
+	///     a loop without one. An exception thrown with a label is taken
+	///     only when it is this very object.
+	public mutating func addLoopHandler(from start: Label, to end: Label, target: Label, categories: ExceptionCategories, label: Constant? = nil) {
+		handlers.append(PendingHandler(
+			start: start.id,
+			end: end.id,
+			target: target.id,
+			categories: categories,
+			register: HandlerInfo.noRegister,
+			action: .unwindAndJump,
+			label: label?.index ?? -1
+		))
+	}
+
+	/// Gives a range of instructions a handler that is a block of the
+	/// program: `CATCH` or `CONTROL`.
+	///
+	/// An exception of one of the categories, thrown while the frame is
+	/// inside the range, in this code or in anything it calls, calls the
+	/// closure in `block` with the exception as its one argument. The call
+	/// is made on top of the frames that are alive: the frame that threw
+	/// and everything between it and this frame stay as they are while the
+	/// block runs.
+	///
+	/// The code of the block ends with ``emitEndHandler(_:)`` instead of
+	/// `ret`. When it ends having taken the exception, the frames above
+	/// this one are given up, the exception is stored into the container
+	/// in `register`, and this frame continues at `target`. When it ends
+	/// without, the exception goes on to the next handler. While the block
+	/// runs, no handler of the same group takes what it throws.
+	///
+	/// - Parameters:
+	///   - start: The first protected instruction.
+	///   - end: The first instruction after the range.
+	///   - target: Where the frame continues after the block has taken an
+	///     exception.
+	///   - categories: `.catch` for `CATCH`; `.control` for `CONTROL`.
+	///   - block: The register that holds the closure for the whole range.
+	///   - register: The register that holds the container the exception
+	///     is stored into once it is taken (the `$!` of the code around
+	///     the block); `nil` to store nothing.
+	///   - group: A number other than 0 shared by the handlers of one
+	///     block of the program and by no other handler of this code; 0
+	///     for a handler that stands alone.
+	public mutating func addBlockHandler(
+		from start: Label,
+		to end: Label,
+		target: Label,
+		categories: ExceptionCategories,
+		block: Register,
+		storingInto register: Register? = nil,
+		group: Int = 0
+	) {
+		precondition(group >= 0 && group <= Int(UInt16.max), "handler group out of range")
+		handlers.append(PendingHandler(
+			start: start.id,
+			end: end.id,
+			target: target.id,
+			categories: categories,
+			register: register?.index ?? HandlerInfo.noRegister,
+			action: .invoke,
+			block: block.index,
+			group: UInt16(group)
+		))
+	}
+
+	// MARK: Leave actions
+
+	/// Declares a closure that runs whenever the frame leaves a range of
+	/// instructions: at the end of the scope, by a jump out of it, by a
+	/// return, and when an exception or a control exception ends the scope
+	/// from further in.
+	///
+	/// The machine runs the action when it gives the frame up or cuts it
+	/// back to a handler. Code that leaves the range itself asks for it:
+	/// ``emitLeave(to:)`` in place of the jump out of the range (also
+	/// where the code would simply run past the end of the range), and
+	/// ``emitLeaveReturn(_:)`` in place of `ret`.
+	///
+	/// Actions run in the order they were added: add those of an inner
+	/// range before those of a range around it, and within one range the
+	/// one declared last first. A failure in one of them does not stop the
+	/// others; it is thrown when all have run, in place of whatever was
+	/// ending the scope.
+	///
+	/// - Parameters:
+	///   - start: The first instruction of the range.
+	///   - end: The first instruction after it.
+	///   - register: The register that holds the closure, which takes no
+	///     arguments. A register that holds nothing callable when the range
+	///     is left is passed over.
+	public mutating func addLeaveAction(from start: Label, to end: Label, running register: Register) {
+		leaves.append(PendingLeave(start: start.id, end: end.id, register: register.index))
 	}
 
 	// MARK: Dynamic variables
@@ -505,6 +630,20 @@ public struct CodeBuilder {
 	///   builder holds it in Swift memory, where the collector does not look.
 	public mutating func constant(rooted value: Value) -> Constant {
 		addConstant(.value(value))
+	}
+
+	/// A new `Label`; the object is created by `finish`, with
+	/// ``sourceName`` as its file. Every call makes another label: two
+	/// labels of the same name are two objects, and it is the object a
+	/// `next`, `last` or `redo` is matched by. Code that has to name the
+	/// label of another code object takes it from there, as a captured
+	/// value, or is given the object with ``constant(rooted:)``.
+	///
+	/// - Parameters:
+	///   - name: The name of the label.
+	///   - line: The source line of its declaration; 0 when unknown.
+	public mutating func constant(label name: String, line: Int = 0) -> Constant {
+		addConstant(.label(name: name, line: line))
 	}
 
 	// MARK: Emission
@@ -739,6 +878,34 @@ public struct CodeBuilder {
 		append(.control, sub: ControlOpcode.jumpIfPresent.rawValue, a: a.index, label: label.id)
 	}
 
+	/// Emits the end of a handler block: the instruction the code of a
+	/// `CATCH` or `CONTROL` block ends with on every way out that is not a
+	/// throw, a `return` or a `.resume`.
+	///
+	/// - Parameter handled: A register that holds `True` when the block
+	///   has taken the exception (a `when` or `default` of it ran), and
+	///   anything else when it has not.
+	public mutating func emitEndHandler(_ handled: Register) {
+		append(.control, sub: ControlOpcode.endHandler.rawValue, a: handled.index)
+	}
+
+	/// Emits a jump that leaves scopes with leave actions: the actions
+	/// whose range covers this instruction and does not cover `label` run,
+	/// then the frame continues at `label`. The instruction has to stand
+	/// inside the ranges it leaves; where a scope ends by running off its
+	/// end, it is the last instruction of the range and `label` the first
+	/// one after it.
+	public mutating func emitLeave(to label: Label) {
+		append(.control, sub: ControlOpcode.leaveTo.rawValue, label: label.id)
+	}
+
+	/// Emits a return out of scopes with leave actions: every action whose
+	/// range covers this instruction runs, then the frame returns the
+	/// value as `ret` does.
+	public mutating func emitLeaveReturn(_ value: Register) {
+		append(.control, sub: ControlOpcode.leaveReturn.rawValue, a: value.index)
+	}
+
 	// MARK: Regex instructions
 
 	// A regex instruction names no registers, so its operand `a` is any
@@ -788,7 +955,13 @@ public struct CodeBuilder {
 		// Nothing follows the last instruction in memory, so control must
 		// not get past it.
 		let last = instructions.last?.opcode
-		precondition(last == .ret || last == .jump, "a block has to end with ret or an unconditional jump")
+		var endsBlock = last == .ret || last == .jump
+		if last == .control, let sub = instructions.last?.sub {
+			// The control instructions that never go on to the next one.
+			endsBlock = sub == ControlOpcode.endHandler.rawValue || sub == ControlOpcode.leaveReturn.rawValue
+				|| sub == ControlOpcode.leaveTo.rawValue || sub == ControlOpcode.returnFrom.rawValue
+		}
+		precondition(endsBlock, "a block has to end with ret, an unconditional jump or the end of a handler block")
 		for (position, instruction) in instructions.enumerated() {
 			let a = Int(instruction.a)
 			let b = Int(instruction.b)
@@ -827,7 +1000,10 @@ public struct CodeBuilder {
 					precondition(Int(instruction.wide) < constants.count, "instruction \(position) (callWith) names a constant outside the pool")
 				case .returnFrom?, .dispatch?:
 					reach = max(reach, b + 1)
-				case .jumpIfPresent?, nil:
+				case .leaveTo?:
+					// Names no register.
+					reach = 0
+				case .jumpIfPresent?, .endHandler?, .leaveReturn?, nil:
 					break
 				}
 			}
@@ -839,7 +1015,19 @@ public struct CodeBuilder {
 			}
 		}
 		for handler in handlers {
-			precondition(Int(handler.register) < registerCount, "a handler uses a register outside the frame of \(registerCount)")
+			precondition(
+				handler.register == HandlerInfo.noRegister || Int(handler.register) < registerCount,
+				"a handler uses a register outside the frame of \(registerCount)"
+			)
+			if handler.action == .invoke {
+				precondition(Int(handler.block) < registerCount, "the block of a handler lies outside the frame of \(registerCount)")
+			} else if handler.action == .unwindAndStore {
+				precondition(handler.register != HandlerInfo.noRegister, "a handler that stores the exception needs a register")
+			}
+			precondition(handler.label < constants.count, "a handler names a label outside the pool")
+		}
+		for leave in leaves {
+			precondition(Int(leave.register) < registerCount, "a leave action uses a register outside the frame of \(registerCount)")
 		}
 		if let matchRegister {
 			precondition(Int(matchRegister.index) < registerCount, "the register of $/ lies outside the frame of \(registerCount)")
@@ -975,7 +1163,18 @@ public struct CodeBuilder {
 				target: UInt32(addresses[labelPositions[handler.target]]),
 				categories: handler.categories,
 				register: handler.register,
-				action: handler.action
+				action: handler.action,
+				block: handler.block,
+				group: handler.group,
+				label: handler.label < 0 ? HandlerInfo.noLabel : UInt32(handler.label)
+			)
+		}
+		let leaveTable = UnsafeMutablePointer<LeaveInfo>.allocate(capacity: max(leaves.count, 1))
+		for (index, leave) in leaves.enumerated() {
+			leaveTable[index] = LeaveInfo(
+				start: UInt32(addresses[labelPositions[leave.start]]),
+				end: UInt32(addresses[labelPositions[leave.end]]),
+				register: leave.register
 			)
 		}
 
@@ -1083,7 +1282,8 @@ public struct CodeBuilder {
 			lines: lines,
 			parameters: parameters,
 			captureSources: sources,
-			handlers: handlerTable
+			handlers: handlerTable,
+			leaves: leaveTable
 		)
 		let payload = CodePayload(
 			entry: CodeEntry(
@@ -1111,6 +1311,8 @@ public struct CodeBuilder {
 			captureSources: sources,
 			handlerCount: Int32(handlers.count),
 			handlers: handlerTable,
+			leaveCount: Int32(leaves.count),
+			leaves: leaveTable,
 			closureType: closureType,
 			matchRegister: matchRegister.map { Int32($0.index) } ?? -1,
 			owner: owner
@@ -1151,6 +1353,8 @@ public struct CodeBuilder {
 				value = .object(runtime.heap.makeBytes(bytes))
 			case .nativeDescriptor(let native, let name):
 				value = .object(runtime.makeNativeDescriptor(native, name: name))
+			case .label(let name, let line):
+				value = runtime.makeLabel(name: name, file: sourceName, line: line)
 			}
 			runtime.heap.setField(code, index, value)
 		}

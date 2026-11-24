@@ -163,6 +163,23 @@ struct StringMethodTests {
 		try expectMethod(methodCase, mode)
 	}
 
+	// Expected values come from running the language.
+	@Test("comb without arguments lists the characters of the text", arguments: HeapMode.allCases, [
+		("12345678", "(1 2 3 4 5 6 7 8)", 8),
+		("", "()", 0),
+		("a\u{301}b", "(a\u{301} b)", 2),
+		("abc", "(a b c)", 3),
+	])
+	func comb(_ mode: HeapMode, _ example: (String, String, Int)) throws {
+		let sink = OutputSink()
+		var runtime = try makeBuiltinsRuntime(mode, sink: sink)
+		let text = rootedText(&runtime, example.0)
+		let list = callMethodNamed(&runtime, "comb", on: text).value
+		_ = runtime.heap.addPermanentRoot(list)
+		#expect(callMethodNamed(&runtime, "elems", on: list).matches(.int(Int64(example.2))))
+		#expect(callMethodNamed(&runtime, "gist", on: list).text == example.1)
+	}
+
 	@Test("kv of a pair is a list of its key and its value", arguments: HeapMode.allCases)
 	func pairKV(_ mode: HeapMode) throws {
 		let sink = OutputSink()

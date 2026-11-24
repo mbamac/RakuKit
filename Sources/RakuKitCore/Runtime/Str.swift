@@ -27,8 +27,11 @@ extension Heap {
 	/// The text of a string object.
 	///
 	/// - Parameter value: A value for which ``isStr(_:)`` is true.
-	@inline(__always)
+	@inlinable @inline(__always)
 	public func string(of value: Value) -> String {
+		// Inlinable, so that a caller in another module reads the payload
+		// in place too: as a plain call this method receives a copy of the
+		// whole heap structure.
 		precondition(isStr(value), "string(of:) called on a value that is not a string")
 		return payload(of: value.ref, as: StrPayload.self).pointee.string
 	}

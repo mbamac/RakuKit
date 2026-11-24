@@ -12,7 +12,17 @@ extension Program {
 
 extension Statement {
 	/// The statement in parenthesized prefix form, for example `(call say (int 1))`.
+	/// A label wraps what it stands in front of: `(labeled NAME …)`.
 	public var treeDescription: String {
+		var text = unlabeledDescription
+		for label in labels.reversed() {
+			text = "(labeled \(label.name) \(text))"
+		}
+		return text
+	}
+
+	/// The statement without its labels.
+	private var unlabeledDescription: String {
 		switch kind {
 		case .expression(let expression):
 			return expression.treeDescription
@@ -50,6 +60,13 @@ extension Statement {
 			case .version(let version):
 				return "(use v\(version))"
 			}
+		case .handler(let handler):
+			return "(\(handler.kind.rawValue) \(handler.body.treeDescription))"
+		case .when(let statement):
+			guard let condition = statement.condition else {
+				return "(default \(statement.body.treeDescription))"
+			}
+			return "(when \(condition.treeDescription) \(statement.body.treeDescription))"
 		}
 	}
 }
@@ -202,6 +219,8 @@ extension Expr {
 			return "(arrow \(block.signature.treeDescription) \(block.body.treeDescription))"
 		case .protoDispatch:
 			return "(dispatch)"
+		case .label(let name):
+			return "(label \(name.text))"
 		case .indirectMethodCall(let call):
 			return TreeText.list(
 				"method-named",

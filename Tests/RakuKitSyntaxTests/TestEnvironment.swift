@@ -22,6 +22,15 @@ final class TestEnvironment: CompilationEnvironment {
 	/// The `use` statements the parser reported, in order.
 	private(set) var usedModules: [UseStatement] = []
 
+	/// The `BEGIN` constructs the parser handed over, in order, with the range given.
+	private(set) var compileTimeCalls: [(phaser: StatementPrefix, range: SourceRange)] = []
+
+	/// Whether `evaluateAtCompileTime` answers with a value (the number of the call, from 1) or with nil.
+	var answersCompileTimeCalls = false
+
+	/// The labels declared so far, in order, with the depth of the scope each was declared in.
+	private(set) var declaredLabels: [(label: StatementLabel, depth: Int)] = []
+
 	/// The number of scopes left open, the outermost one included.
 	var depth: Int {
 		return scopes.count
@@ -56,7 +65,26 @@ final class TestEnvironment: CompilationEnvironment {
 			// keeps routine names apart from variables.
 			scopes[scopes.count - 1].insert("&" + symbol.name.text)
 			declaredRoutines.append(symbol)
+		case .label(let label):
+			// The prefix keeps labels apart from variables and routines; a
+			// second label of the name in the same scope is a redeclaration.
+			let key = "label:" + label.name
+			if scopes[scopes.count - 1].contains(key) {
+				throw SyntaxError(
+					.custom(
+						typeName: "X::Redeclaration",
+						fields: [SyntaxError.Field("symbol", .string(label.name))],
+						message: "Redeclaration of symbol '\(label.name)'."),
+					at: label.range.upperBound, in: Source(""))
+			}
+			scopes[scopes.count - 1].insert(key)
+			declaredLabels.append((label, scopes.count))
 		}
+	}
+
+	func evaluateAtCompileTime(_ phaser: StatementPrefix, range: SourceRange) throws -> CompileTimeValueID? {
+		compileTimeCalls.append((phaser, range))
+		return answersCompileTimeCalls ? CompileTimeValueID(compileTimeCalls.count) : nil
 	}
 
 	func use(_ statement: UseStatement) throws {
@@ -88,6 +116,14 @@ final class TestEnvironment: CompilationEnvironment {
 	}
 
 	func classify(_ name: Name) -> NameKind {
+		// A label of an open scope hides a routine or a type of its name.
+		if scopes.contains(where: { $0.contains("label:" + name.text) }) {
+			return .label
+		}
+		// The exception classes, which are written with their packages.
+		if name.text.contains("::") && (name.text.hasPrefix("X::") || name.text.hasPrefix("CX::")) && !name.text.hasSuffix("::") {
+			return .type
+		}
 		switch name.text {
 		case "Mu", "Any", "Cool", "Int", "Num", "Str", "Bool", "Nil":
 			return .type

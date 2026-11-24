@@ -1,0 +1,47 @@
+# BEGIN, INIT and END: the order they run in, values, variables and errors.
+# Each line is a program; see scripts/vectors/program-vectors.pl.
+
+# Order
+say 0; BEGIN say 1
+BEGIN { say "b" }; say "m"
+say 0; INIT say 1
+END { say "e1" }; END { say "e2" }; say "m"
+BEGIN say "b1"; BEGIN say "b2"; INIT say "i1"; INIT say "i2"; say "main"; END { say "e1" }; END { say "e2" }
+BEGIN { say "a" }; BEGIN { say "b" }; say "c"
+say "main"; INIT { say "i" }; BEGIN { say "b" }; END { say "e" }
+
+# Values
+my $x = BEGIN 5; say $x
+say BEGIN 5
+say (BEGIN { 5 })
+sub f { say BEGIN 5 }; f(); f()
+my $v = INIT 5; say $v
+
+# Once, wherever they stand
+sub f { BEGIN say "b" }; f(); f()
+for 1, 2 { BEGIN say "b" }
+for 1, 2 { INIT { say "i" }; say $_ }
+sub f { INIT say "i" }; f(); f(); say "m"
+
+# Variables
+my $x; BEGIN { $x = 7 }; say $x
+my $x = 5; BEGIN { $x = 7 }; say $x
+my $c = 0; BEGIN { $c++ }; say $c
+my @a; BEGIN { @a.push(1) }; say @a
+my $x = 5; BEGIN { say $x.WHAT }
+my $c; INIT { $c = 5 }; say $c
+my $c = 1; INIT { $c = 5 }; say $c
+BEGIN { try die "x"; say $!.message }
+
+# Errors
+BEGIN { die "x" }	!! X::Comp::BeginTime	An exception X::AdHoc
+say "a"; BEGIN { die "x" }; say "b"	!! X::Comp::BeginTime	An exception X::AdHoc
+INIT { die "boom" }; say "main"
+END { say "end" }; INIT { die "boom" }	!! X::AdHoc	boom
+END { say "end" }; die "x"
+BEGIN say "b"; )
+say "main"; die "x"; END { say "end" }
+
+# Together with the test module
+use Test; INIT plan 1; ok 1
+use Test; BEGIN say "b"; plan 1; ok 1

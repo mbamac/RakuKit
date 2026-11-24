@@ -21,11 +21,19 @@ extension Parser {
 		"only", "method", "submethod", "macro", "regex", "token", "rule",
 		"class", "role", "grammar", "unit", "enum", "subset", "constant", "also",
 		"use", "no", "need", "import", "require",
-		"while", "until", "for", "loop", "repeat", "given", "when", "default", "with", "without", "orwith",
+		"while", "until", "for", "loop", "repeat", "given", "with", "without", "orwith",
 		"whenever", "react", "supply", "gather", "start", "do", "quietly", "eager", "lazy", "hyper",
 		"race", "sink", "once", "state", "has", "anon", "augment", "supersede",
-		"BEGIN", "CHECK", "INIT", "ENTER", "LEAVE", "KEEP", "UNDO", "FIRST", "NEXT", "LAST", "PRE",
-		"POST", "CATCH", "CONTROL", "QUIT", "CLOSE", "DOC",
+		"CHECK", "ENTER", "LEAVE", "KEEP", "UNDO", "FIRST", "NEXT", "LAST", "PRE",
+		"POST", "QUIT", "CLOSE", "DOC",
+	]
+
+	/// Names that stand for a package of the language itself wherever they
+	/// are written. A label may carry such a name, but the name never
+	/// stands for the label.
+	static let pseudoPackages: Set<String> = [
+		"MY", "OUR", "CORE", "GLOBAL", "PROCESS", "COMPILING", "CALLER", "CALLERS", "DYNAMIC", "OUTER", "OUTERS",
+		"LEXICAL", "UNIT", "SETTING", "PARENT", "CLIENT",
 	]
 
 	/// Kinds of routines that `multi` can stand in front of and that are not handled yet.
@@ -115,7 +123,15 @@ extension Parser {
 		case "«":
 			throw notYetImplemented("Quoted word lists that interpolate", at: start)
 		case ".":
-			throw notYetImplemented("Method calls on the topic", at: start)
+			// A postfix that starts with a dot and has nothing in front of
+			// it applies to the topic. The term is the topic itself, with
+			// no width; the dot is left for the postfix that follows.
+			let after = lexer.peek(1)
+			guard CharacterClass.isIdentifierStart(after) || CharacterClass.isOne(after, of: "([{<^?+*&!=") else {
+				throw notYetImplemented("Method calls on the topic", at: start)
+			}
+			let topic = Variable(sigil: .scalar, name: "_", range: SourceRange(start, start))
+			return TermResult(expression: try variableReference(topic))
 		case ":":
 			let pair = try parseColonPair()
 			let range = SourceRange(start, lexer.position)
@@ -259,7 +275,24 @@ extension Parser {
 		let next = lexer.scalar(at: end)
 
 		if next == ":" && lexer.scalar(at: end + 1) == ":" {
-			throw notYetImplemented("Package-qualified names", at: start)
+			// A name with packages in front of it. Only one that names a
+			// type is a term so far; the routines and values of a package
+			// are not reached this way yet.
+			var parts = [word.text]
+			var nameEnd = end
+			while lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":",
+				let partEnd = lexer.identifierEnd(from: nameEnd + 2)
+			{
+				parts.append(lexer.source.text(in: (nameEnd + 2)..<partEnd))
+				nameEnd = partEnd
+			}
+			let qualified = Name(parts: parts)
+			let endsName = !(lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":")
+			guard endsName, environment.classify(qualified) == .type else {
+				throw notYetImplemented("Package-qualified names", at: start)
+			}
+			lexer.position = nameEnd
+			return TermResult(expression: Expr(kind: .typeName(qualified), range: SourceRange(start, nameEnd)))
 		}
 		if next == ":", let extended = nameExtensionEnd(from: end), lexer.scalar(at: extended) == "(" {
 			// A routine with a long name, called by all of it.
@@ -312,6 +345,12 @@ extension Parser {
 			case "END":
 				lexer.position = end
 				return try parseStatementPrefix(.end, start: start)
+			case "BEGIN":
+				lexer.position = end
+				return try parseStatementPrefix(.begin, start: start)
+			case "INIT":
+				lexer.position = end
+				return try parseStatementPrefix(.initial, start: start)
 			default:
 				break
 			}
@@ -324,9 +363,15 @@ extension Parser {
 		}
 
 		let name = Name(word.text)
-		let kind = environment.classify(name)
+		var kind = environment.classify(name)
+		if kind == .label && Parser.pseudoPackages.contains(word.text) {
+			// The package wins over a label of its name.
+			kind = .type
+		}
 		lexer.position = end
 		switch kind {
+		case .label:
+			return TermResult(expression: Expr(kind: .label(name), range: range))
 		case .type:
 			return TermResult(expression: Expr(kind: .typeName(name), range: range))
 		case .term:

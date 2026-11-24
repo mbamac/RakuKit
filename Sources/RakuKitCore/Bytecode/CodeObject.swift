@@ -198,6 +198,20 @@ public enum HandlerAction: UInt8, Sendable, BitwiseCopyable {
 	/// exception into the container in the handler's register and continues
 	/// at the handler's target. This is `try`.
 	case unwindAndStore = 0
+	/// Drops every frame above the frame of the handler and continues at
+	/// the handler's target; no exception object is made. This is what a
+	/// loop does with a `next`, `last` or `redo` that comes from a frame
+	/// further in.
+	case unwindAndJump = 1
+	/// Calls the closure in the handler's ``HandlerInfo/block`` register
+	/// with the exception as its one argument, on top of all the frames
+	/// alive: nothing is dropped before the block has decided. The block
+	/// ends with ``ControlOpcode/endHandler``; when it has taken the
+	/// exception, the frames above the handler's frame are dropped, the
+	/// exception is stored into the container in the handler's register,
+	/// if it names one, and the frame continues at the handler's target.
+	/// This is `CATCH` and `CONTROL`.
+	case invoke = 2
 }
 
 /// One handler of a code object: a range of instructions and what happens to
@@ -221,8 +235,29 @@ public struct HandlerInfo: BitwiseCopyable, Sendable, Equatable {
 	public var register: UInt16
 	/// What happens when the handler takes an exception.
 	public var action: HandlerAction
+	/// For ``HandlerAction/invoke``: the register that holds the closure
+	/// of the handler block. ``noRegister`` otherwise.
+	public var block: UInt16
+	/// The handlers of one block share a group, a number other than 0 that
+	/// is theirs alone within the code. While the block of one of them
+	/// runs, none of them takes what is thrown from it. 0 for a handler
+	/// that stands alone.
+	public var group: UInt16
+	/// For a handler of `next`, `last` or `redo`: the index of the
+	/// constant that is the label of its loop, or ``noLabel``. An
+	/// exception thrown with a label is taken only by the handler of the
+	/// loop with that very label object; one thrown without is taken by
+	/// the nearest loop, labelled or not. A handler that calls a block
+	/// takes both.
+	public var label: UInt32
 
-	/// Describes a handler.
+	/// The register number that stands for "no register".
+	public static let noRegister: UInt16 = .max
+	/// The constant index that stands for "no label".
+	public static let noLabel: UInt32 = .max
+
+	/// Describes a handler that calls no block and belongs to no labelled
+	/// loop.
 	public init(start: UInt32, end: UInt32, target: UInt32, categories: ExceptionCategories, register: UInt16, action: HandlerAction) {
 		self.start = start
 		self.end = end
@@ -230,6 +265,63 @@ public struct HandlerInfo: BitwiseCopyable, Sendable, Equatable {
 		self.categories = categories
 		self.register = register
 		self.action = action
+		block = HandlerInfo.noRegister
+		group = 0
+		label = HandlerInfo.noLabel
+	}
+
+	/// Describes a handler.
+	public init(
+		start: UInt32,
+		end: UInt32,
+		target: UInt32,
+		categories: ExceptionCategories,
+		register: UInt16,
+		action: HandlerAction,
+		block: UInt16,
+		group: UInt16,
+		label: UInt32
+	) {
+		self.start = start
+		self.end = end
+		self.target = target
+		self.categories = categories
+		self.register = register
+		self.action = action
+		self.block = block
+		self.group = group
+		self.label = label
+	}
+}
+
+/// One leave action of a code object: a closure that has to run when a
+/// frame of the code leaves a range of instructions, by whatever way.
+///
+/// Like handlers, leave actions are data of the code: entering the range
+/// costs nothing, and a program without them pays nothing. Code that leaves
+/// the range in the ordinary course says so itself
+/// (``ControlOpcode/leaveTo``, ``ControlOpcode/leaveReturn``); when a frame
+/// is given up, or cut back to a handler, the machine runs the actions that
+/// cover the position the frame is at.
+///
+/// The actions of a code object are listed in the order they run: those of
+/// an inner range before those of a range around it, and within one range
+/// the one declared last first.
+public struct LeaveInfo: BitwiseCopyable, Sendable, Equatable {
+	/// Index of the first instruction word of the range.
+	public var start: UInt32
+	/// Index of the first instruction word after the range.
+	public var end: UInt32
+	/// The register that holds the closure to call, without arguments. A
+	/// register that holds nothing callable when the range is left is
+	/// passed over: the scope was left before the closure was made.
+	public var register: UInt16
+
+	/// Describes a leave action.
+	public init(start: UInt32, end: UInt32, register: UInt16) {
+		self.start = start
+		self.end = end
+		self.register = register
 	}
 }
 
@@ -273,6 +365,7 @@ final class CodeOwner {
 	let parameters: [ParameterInfo]
 	let captureSources: UnsafeMutablePointer<UInt32>
 	let handlers: UnsafeMutablePointer<HandlerInfo>
+	let leaves: UnsafeMutablePointer<LeaveInfo>
 	let dynamics: UnsafeMutablePointer<DynamicInfo>
 	let quickParameters: UnsafeMutablePointer<UInt32>
 	let bindings: UnsafeMutablePointer<ParameterBinding>
@@ -290,7 +383,8 @@ final class CodeOwner {
 		lines: [UInt32],
 		parameters: [ParameterInfo],
 		captureSources: UnsafeMutablePointer<UInt32>,
-		handlers: UnsafeMutablePointer<HandlerInfo>
+		handlers: UnsafeMutablePointer<HandlerInfo>,
+		leaves: UnsafeMutablePointer<LeaveInfo>
 	) {
 		self.instructions = instructions
 		self.instructionCount = instructionCount
@@ -300,6 +394,7 @@ final class CodeOwner {
 		self.parameters = parameters
 		self.captureSources = captureSources
 		self.handlers = handlers
+		self.leaves = leaves
 		self.dynamics = dynamics
 		self.quickParameters = quickParameters
 		self.bindings = bindings
@@ -310,6 +405,7 @@ final class CodeOwner {
 		instructions.deallocate()
 		captureSources.deallocate()
 		handlers.deallocate()
+		leaves.deallocate()
 		dynamics.deallocate()
 		quickParameters.deallocate()
 		bindings.deallocate()
@@ -416,6 +512,9 @@ struct CodePayload {
 	// Innermost ranges first.
 	let handlerCount: Int32
 	let handlers: UnsafeMutablePointer<HandlerInfo>
+	// In the order they run.
+	let leaveCount: Int32
+	let leaves: UnsafeMutablePointer<LeaveInfo>
 	// The type of the closures made from the code.
 	let closureType: TypeID
 	// The register that holds the container of `$/` while the code runs, or
@@ -544,6 +643,18 @@ extension Heap {
 		return result
 	}
 
+	/// The leave actions of the code object, in the order they run.
+	public func leaveActions(of code: ObjRef) -> [LeaveInfo] {
+		let info = codePayload(code)
+		var result: [LeaveInfo] = []
+		var index = 0
+		while index < Int(info.pointee.leaveCount) {
+			result.append(info.pointee.leaves[index])
+			index += 1
+		}
+		return result
+	}
+
 	/// Number of instruction words of the code object.
 	public func instructionCount(of code: ObjRef) -> Int {
 		Int(codePayload(code).pointee.instructionCount)
@@ -577,7 +688,10 @@ extension Heap {
 	///   - instruction: Index of the instruction word.
 	///   - code: The code object.
 	/// - Returns: The line, or `nil` when none was recorded.
+	@inline(__always)
 	public func line(ofInstruction instruction: Int, in code: ObjRef) -> Int? {
+		// Always inlined: as a plain call this method receives a copy of
+		// the whole heap structure.
 		let owner = codePayload(code).pointee.owner
 		guard instruction >= 0 && instruction < owner.lines.count else {
 			return nil

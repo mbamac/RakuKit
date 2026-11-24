@@ -11,7 +11,29 @@
 // entry of that scope then gives the closure the real variables
 // (`CoreIntrinsics.setCapture`).
 
+enum CorePhasers {
+	// What a unit calls around the blocks that run before its first
+	// statement. A unit that fails in one of them leaves the mark set,
+	// which the end of the program reads.
+	static func beginInitPhasers(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		runtime.runningInitPhasers = true
+		return runtime.nilValue
+	}
+
+	static func endInitPhasers(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		runtime.runningInitPhasers = false
+		return runtime.nilValue
+	}
+}
+
 extension Runtime {
+	/// Installs the routines of this file. Called once, when the runtime
+	/// is created.
+	mutating func installCorePhasers() {
+		intrinsics.beginInitPhasers = natives.register(name: "begin-init-phasers", CorePhasers.beginInitPhasers)
+		intrinsics.endInitPhasers = natives.register(name: "end-init-phasers", CorePhasers.endInitPhasers)
+	}
+
 	/// Queues a callable to run when the program ends.
 	///
 	/// - Parameter callable: A closure or a code object that takes no
@@ -25,7 +47,9 @@ extension Runtime {
 	public var endPhaserCount: Int { endPhasers.count }
 
 	/// Runs the queued callables, the one queued last first, and empties
-	/// the queue.
+	/// the queue. When the program ended while the blocks that run before
+	/// its first statement were running, the queue is emptied and nothing
+	/// runs.
 	///
 	/// Whoever runs a program calls this when the program has ended, also
 	/// when it ended with an exception nothing caught. A callable queued
@@ -36,6 +60,16 @@ extension Runtime {
 	/// error of the program, after the last callable has run. A callable
 	/// that calls `exit` sets ``exitStatus`` and ends there.
 	public mutating func runEndPhasers() {
+		if runningInitPhasers {
+			// The program ended in one of the blocks that run before its
+			// first statement: it never started, so nothing runs at its
+			// end, and the queue is given up.
+			runningInitPhasers = false
+			while let root = endPhasers.popLast() {
+				heap.removePermanentRoot(root)
+			}
+			return
+		}
 		var failures: [InternalFault] = []
 		while let root = endPhasers.popLast() {
 			let callable = heap.permanentRoot(root)

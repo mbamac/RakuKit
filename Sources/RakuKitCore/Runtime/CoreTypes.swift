@@ -159,6 +159,8 @@ public struct CoreSymbols: BitwiseCopyable, Sendable {
 	public var succ: Symbol
 	/// `pred`.
 	public var pred: Symbol
+	/// `throw`.
+	public var throwMethod: Symbol
 
 	/// Interns the names.
 	public init(interningIn symbols: inout SymbolTable) {
@@ -168,6 +170,7 @@ public struct CoreSymbols: BitwiseCopyable, Sendable {
 		bool = symbols.intern("Bool")
 		succ = symbols.intern("succ")
 		pred = symbols.intern("pred")
+		throwMethod = symbols.intern("throw")
 	}
 }
 
@@ -357,8 +360,11 @@ public enum ExceptionLayout {
 	@inlinable @inline(__always)
 	public static var payload: Int { 0 }
 
-	/// The depth of the frame the exception was thrown in, an `Int`; absent
-	/// until the exception is thrown.
+	/// What the frame the exception was thrown in was running: a closure
+	/// or a code object, from which the name and the source of the code
+	/// are read. Absent until the exception has been thrown and a handler
+	/// of the program has seen it. `die` with an exception and `.throw`
+	/// clear it, so that it tells of the latest throw; `.rethrow` keeps it.
 	@inlinable @inline(__always)
 	public static var frame: Int { 1 }
 
@@ -370,9 +376,16 @@ public enum ExceptionLayout {
 	@inlinable @inline(__always)
 	public static var backtrace: Int { 3 }
 
+	/// What a control exception carries besides its message: the `Label`
+	/// a `next`, `last` or `redo` was written with, absent without one;
+	/// for a `return`, a cell of the runtime's own. Absent in every other
+	/// exception.
+	@inlinable @inline(__always)
+	public static var label: Int { 4 }
+
 	/// Number of fields.
 	@inlinable @inline(__always)
-	public static var fieldCount: Int { 4 }
+	public static var fieldCount: Int { 5 }
 }
 
 /// Field indices of the dispatcher of `multi` candidates: an object of type
@@ -426,6 +439,13 @@ public struct CoreObjects: BitwiseCopyable, Sendable {
 	/// The permanent root that holds the exception on its way to a handler,
 	/// once it exists as an object.
 	public var pendingException: RootIndex
+	/// The permanent root that holds what a control exception on its way
+	/// carries: the label of a `next`, `last` or `redo`, the cell of a
+	/// `return` a `CONTROL` block gets to see. Absent otherwise.
+	public var pendingLabel: RootIndex
+	/// The permanent root that holds what the frame was running in which
+	/// the failure on its way was thrown.
+	public var pendingOrigin: RootIndex
 
 	/// Creates a set of null references; `Runtime.init` fills them in.
 	public init() {
@@ -436,6 +456,8 @@ public struct CoreObjects: BitwiseCopyable, Sendable {
 		itemDescriptor = .null
 		emptySlip = .null
 		pendingException = RootIndex(raw: 0)
+		pendingLabel = RootIndex(raw: 0)
+		pendingOrigin = RootIndex(raw: 0)
 	}
 }
 
@@ -550,9 +572,18 @@ public struct CoreIntrinsics: BitwiseCopyable, Sendable {
 	/// bits. One argument: the exact result. Returns it cut off above bit
 	/// 63; a value that is not a long `Int` comes back as it is.
 	public var wrapInt: NativeID
+	/// What the code of a unit calls before the first of its `INIT`
+	/// blocks. No arguments. While the blocks run, the end of the program
+	/// runs no `END` block; see ``Runtime/runEndPhasers()``.
+	public var beginInitPhasers: NativeID
+	/// What the code of a unit calls after the last of its `INIT` blocks.
+	/// No arguments.
+	public var endInitPhasers: NativeID
 
 	/// Creates a set of zero identifiers; `Runtime.init` fills them in.
 	public init() {
+		beginInitPhasers = NativeID(raw: 0)
+		endInitPhasers = NativeID(raw: 0)
 		wrapInt = NativeID(raw: 0)
 		vivifyArray = NativeID(raw: 0)
 		dynamicVariable = NativeID(raw: 0)

@@ -42,6 +42,8 @@ public struct Parser {
 		var declares = false
 		/// The topic variable was used in the scope.
 		var usesTopic = false
+		/// Where each kind of handler block of the scope starts.
+		var handlers: [HandlerKind: Int] = [:]
 	}
 
 	/// Creates a parser.
@@ -270,9 +272,44 @@ public struct Parser {
 
 	/// Statement keywords that are read as a routine call when a parenthesis
 	/// follows them directly.
-	static let conditionKeywords: Set<String> = ["if", "unless", "while", "until", "for"]
+	static let conditionKeywords: Set<String> = ["if", "unless", "while", "until", "for", "when"]
 
+	/// Parses a statement with the labels in front of it; the cursor is on its first character.
 	mutating func parseStatement() throws -> Statement {
+		let start = lexer.position
+		var labels: [StatementLabel] = []
+		while let label = try parseLabel() {
+			labels.append(label)
+		}
+		var statement = try parseUnlabeledStatement()
+		if !labels.isEmpty {
+			statement.labels = labels
+			statement.range = SourceRange(start, statement.range.upperBound)
+		}
+		return statement
+	}
+
+	/// Parses a label and the space after it, if a label stands at the cursor.
+	///
+	/// A label is a word directly followed by a colon and whitespace; at
+	/// the start of a statement nothing else looks like that. It is
+	/// declared at once: the statement it stands in front of names it.
+	mutating func parseLabel() throws -> StatementLabel? {
+		let start = lexer.position
+		guard let word = lexer.peekIdentifier(), lexer.scalar(at: word.end) == ":",
+			CharacterClass.isWhitespace(lexer.scalar(at: word.end + 1))
+		else {
+			return nil
+		}
+		lexer.position = word.end + 1
+		let label = StatementLabel(
+			name: word.text, nameRange: SourceRange(start, word.end), range: SourceRange(start, word.end + 1))
+		try declare(.label(label))
+		try lexer.skipWhitespace()
+		return label
+	}
+
+	mutating func parseUnlabeledStatement() throws -> Statement {
 		let start = lexer.position
 		// `{*}` is a term of its own, not a block that holds a star.
 		if lexer.peek() == "{" && !lexer.matches("{*}") {
@@ -305,6 +342,15 @@ public struct Parser {
 			case "use":
 				lexer.position = word.end
 				return try parseUse(start: start)
+			case "CATCH", "CONTROL":
+				lexer.position = word.end
+				return try parseHandler(kind: word.text == "CATCH" ? .catch : .control, start: start)
+			case "when":
+				lexer.position = word.end
+				return try parseWhen(start: start)
+			case "default":
+				lexer.position = word.end
+				return try parseDefault(start: start)
 			default:
 				break
 			}
@@ -507,6 +553,73 @@ public struct Parser {
 		let body = try parseBraces(scope: scope)
 		closeScope()
 		return PointyBlock(signature: signature, body: body)
+	}
+
+	// MARK: Handlers, when and default
+
+	/// Requires whitespace after a keyword that takes a block or an
+	/// expression; the cursor is just past the keyword.
+	func requireWhitespace(afterKeyword keyword: String) throws {
+		if !CharacterClass.isWhitespace(lexer.peek()) {
+			throw makeError(.adHoc(payload: "Whitespace required after keyword '\(keyword)'"), at: lexer.position)
+		}
+	}
+
+	/// Parses a `CATCH` or `CONTROL` block; the cursor is just past the keyword.
+	///
+	/// The block belongs to the innermost open scope, which may have one
+	/// handler of each kind.
+	mutating func parseHandler(kind: HandlerKind, start: Int) throws -> Statement {
+		let keywordEnd = lexer.position
+		try requireWhitespace(afterKeyword: kind.rawValue)
+		try lexer.skipWhitespace()
+		guard lexer.peek() == "{" else {
+			throw makeError(.missing(what: "block"), at: keywordEnd)
+		}
+		if let first = scopeFacts[scopeFacts.count - 1].handlers[kind] {
+			throw makeError(
+				.custom(
+					typeName: "X::Phaser::Multiple",
+					fields: [SyntaxError.Field("block", .string(kind.rawValue))],
+					message: "Only one \(kind.rawValue) block is allowed"),
+				at: first)
+		}
+		scopeFacts[scopeFacts.count - 1].handlers[kind] = start
+		let scope = openScope(.handler)
+		let body = try parseBraces(scope: scope)
+		closeScope()
+		let handler = HandlerBlock(kind: kind, body: body, keywordRange: SourceRange(start, keywordEnd))
+		return Statement(kind: .handler(handler), range: SourceRange(start, lexer.position))
+	}
+
+	/// Parses a `when` statement; the cursor is just past the keyword.
+	mutating func parseWhen(start: Int) throws -> Statement {
+		let keywordRange = SourceRange(start, lexer.position)
+		try requireWhitespace(afterKeyword: "when")
+		let condition = try parseExpression()
+		let block = try parsePointyBlock()
+		if let signature = block.signature {
+			throw notYetImplemented("Parameters of a when block", at: signature.range.lowerBound)
+		}
+		// The condition is matched against the topic, which the statement
+		// uses without naming it.
+		scopeFacts[scopeFacts.count - 1].usesTopic = true
+		_ = environment.isDeclared(Variable(sigil: .scalar, name: "_", range: keywordRange))
+		let statement = WhenStatement(condition: condition, body: block.body, keywordRange: keywordRange)
+		return Statement(kind: .when(statement), range: SourceRange(start, lexer.position))
+	}
+
+	/// Parses a `default` statement; the cursor is just past the keyword.
+	mutating func parseDefault(start: Int) throws -> Statement {
+		let keywordEnd = lexer.position
+		try requireWhitespace(afterKeyword: "default")
+		try lexer.skipWhitespace()
+		guard lexer.peek() == "{" else {
+			throw makeError(.missing(what: "block"), at: keywordEnd)
+		}
+		let body = try parseBlock()
+		let statement = WhenStatement(condition: nil, body: body, keywordRange: SourceRange(start, keywordEnd))
+		return Statement(kind: .when(statement), range: SourceRange(start, lexer.position))
 	}
 
 	// MARK: Use

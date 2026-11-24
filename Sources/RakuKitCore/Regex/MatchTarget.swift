@@ -119,7 +119,10 @@ extension Heap {
 	///   - from: The first grapheme.
 	///   - to: The position after the last grapheme. Positions outside the
 	///     text are clamped.
+	@inline(__always)
 	public func text(ofMatchTarget target: ObjRef, from: Int, to: Int) -> String {
+		// Always inlined: as a plain call this method receives a copy of
+		// the whole heap structure.
 		let view = matchTargetView(target)
 		let lower = max(0, min(from, view.count))
 		let upper = max(lower, min(to, view.count))

@@ -343,7 +343,18 @@ extension CodeGenerator {
 			}
 			// The container was made when the scope was entered; the
 			// declaration only names it and runs the initializer.
-			let home = try register(of: declaration.variable)
+			// A statement that runs away from where it stands (`INIT`,
+			// `BEGIN`) declares into the scope around it, which belongs
+			// to another function: the variable is reached like any
+			// other of that scope.
+			let home: Register
+			if CodeGenerator.localRegister(declaration.variable.text, scopeChain, variableRegisters) == nil,
+				let location = locate(declaration.variable.text)
+			{
+				home = try materialize(location, at: position)
+			} else {
+				home = try register(of: declaration.variable)
+			}
 			let boxed = isBoxed(declaration.variable.text)
 			if let initializer = declaration.initializer {
 				let mark = nextRegister
@@ -465,7 +476,31 @@ extension CodeGenerator {
 				// has no effect and no value.
 				try emitEndPhaser(prefix, &runtime)
 				builder.emit(.loadNil, target)
+			case .initial:
+				// The construct was compiled when its scope was entered,
+				// and ran before the first statement of the unit; where it
+				// stands it is the value it gave then.
+				let cell = try emitInitPhaser(prefix, &runtime)
+				let pooled = builder.constant(rooted: cell)
+				builder.emit(.loadConst, target, pooled)
+				builder.emit(.decont, target, target)
+			case .begin:
+				// The construct ran while the program was read; where it
+				// stands it is the value it gave then.
+				guard let id = prefix.compileTimeValue, let value = environment.compileTimeValue(id) else {
+					throw notYetImplemented("BEGIN without a runtime to run it in", at: position)
+				}
+				let pooled = builder.constant(rooted: value)
+				builder.emit(.loadConst, target, pooled)
 			}
+
+		case .label(let name):
+			// The label itself, an object: what a jump to a loop names.
+			guard let label = labelObject(name.text, usedAt: position, &runtime) else {
+				throw undeclaredName(name.text, hasArguments: false, at: position)
+			}
+			let pooled = builder.constant(rooted: label)
+			builder.emit(.loadConst, target, pooled)
 
 		case .regex(let literal):
 			// The regex compiler makes the code; the closure made of it
@@ -841,6 +876,11 @@ extension CodeGenerator {
 			return true
 		}
 		if variable.text == "$_", let scope = CodeGenerator.declaringScope("$_", scopeChain, variableRegisters) {
+			// The topic of a handler block is what was thrown, in the
+			// register of the block's one parameter.
+			if functionKind == .handler, variableRegisters[scope]?["$_"]?.index == 0 {
+				return true
+			}
 			return scope.rawValue < 0
 		}
 		return false

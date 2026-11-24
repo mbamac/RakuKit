@@ -234,7 +234,6 @@ struct ProcedureErrorTests {
 		"say(a => 1)",
 		"say(|(1, 2))",
 		"my %h; %h<a>:delete",
-		"my %h; for %h { .key }",
 		"my $x = &say",
 		"my Int @a",
 	]

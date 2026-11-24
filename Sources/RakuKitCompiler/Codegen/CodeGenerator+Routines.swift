@@ -64,6 +64,69 @@ extension CodeGenerator {
 		return false
 	}
 
+	// Puts the function being generated aside and starts a new one, nested
+	// in it. `endFunction` takes the outer one up again.
+	mutating func beginFunction(kind: FunctionKind, name: String, parameterCount: Int, closureType: TypeID, at position: Int) {
+		enclosing.append(FunctionState(
+			builder: builder,
+			nextRegister: nextRegister,
+			scopeChain: scopeChain,
+			variableRegisters: variableRegisters,
+			kind: functionKind,
+			captureIndices: captureIndices,
+			captureNames: captureNames,
+			hiddenError: hiddenError,
+			argumentsRegister: argumentsRegister,
+			functionName: functionName,
+			loops: loops,
+			openControlHandlers: openControlHandlers,
+			succeedTargets: succeedTargets,
+			handlerGroupCount: handlerGroupCount,
+			returnsThroughToken: returnsThroughToken
+		))
+		builder = CodeBuilder(name: name, parameterCount: parameterCount)
+		builder.closureType = closureType
+		builder.sourceName = source.name
+		builder.currentLine = source.line(at: position)
+		nextRegister = parameterCount
+		scopeChain = []
+		variableRegisters = [:]
+		functionKind = kind
+		captureIndices = [:]
+		captureNames = []
+		hiddenError = nil
+		argumentsRegister = nil
+		functionName = name
+		// A jump cannot leave a frame: the loops, the handlers and the
+		// blocks a `when` leaves are those of one function.
+		loops = []
+		openControlHandlers = 0
+		succeedTargets = []
+		handlerGroupCount = 0
+		returnsThroughToken = false
+	}
+
+	mutating func endFunction() {
+		guard let outer = enclosing.popLast() else {
+			return
+		}
+		builder = outer.builder
+		nextRegister = outer.nextRegister
+		scopeChain = outer.scopeChain
+		variableRegisters = outer.variableRegisters
+		functionKind = outer.kind
+		captureIndices = outer.captureIndices
+		captureNames = outer.captureNames
+		hiddenError = outer.hiddenError
+		argumentsRegister = outer.argumentsRegister
+		functionName = outer.functionName
+		loops = outer.loops
+		openControlHandlers = outer.openControlHandlers
+		succeedTargets = outer.succeedTargets
+		handlerGroupCount = outer.handlerGroupCount
+		returnsThroughToken = outer.returnsThroughToken
+	}
+
 	// Generates a nested function to its end and takes the function around
 	// it up again.
 	//
@@ -96,45 +159,8 @@ extension CodeGenerator {
 			parameterCount += 1
 		}
 
-		enclosing.append(FunctionState(
-			builder: builder,
-			nextRegister: nextRegister,
-			scopeChain: scopeChain,
-			variableRegisters: variableRegisters,
-			kind: functionKind,
-			captureIndices: captureIndices,
-			captureNames: captureNames,
-			hiddenError: hiddenError,
-			argumentsRegister: argumentsRegister,
-			functionName: functionName
-		))
-		builder = CodeBuilder(name: name, parameterCount: parameterCount)
-		builder.closureType = closureType
-		builder.sourceName = source.name
-		builder.currentLine = source.line(at: position)
-		nextRegister = parameterCount
-		scopeChain = []
-		variableRegisters = [:]
-		functionKind = kind
-		captureIndices = [:]
-		captureNames = []
-		hiddenError = nil
-		argumentsRegister = nil
-		functionName = name
-		defer {
-			if let outer = enclosing.popLast() {
-				builder = outer.builder
-				nextRegister = outer.nextRegister
-				scopeChain = outer.scopeChain
-				variableRegisters = outer.variableRegisters
-				functionKind = outer.kind
-				captureIndices = outer.captureIndices
-				captureNames = outer.captureNames
-				hiddenError = outer.hiddenError
-				argumentsRegister = outer.argumentsRegister
-				functionName = outer.functionName
-			}
-		}
+		beginFunction(kind: kind, name: name, parameterCount: parameterCount, closureType: closureType, at: position)
+		defer { endFunction() }
 
 		// Names the scope of the function starts out with.
 		if takesTopic {
@@ -176,7 +202,11 @@ extension CodeGenerator {
 			runtime.heap.protect(.object(code))
 			return CompiledFunction(code: code, captureNames: captureNames)
 		}
-		if kind == .routine && TreeSurvey.returnsFromNestedBlock(body.statements) {
+		// A `CONTROL` block in the frame of the routine is shown every
+		// `return` of that frame: they are thrown, by way of the token,
+		// instead of ending the frame on the spot.
+		returnsThroughToken = kind == .routine && TreeSurvey.hasControlHandler(body.statements)
+		if kind == .routine && (returnsThroughToken || TreeSurvey.returnsFromNestedBlock(body.statements)) {
 			// A `return` in a block nested in this routine has to end this
 			// very call of it, however many calls of the routine are
 			// running. Every call makes a token, a container nothing else
@@ -190,7 +220,7 @@ extension CodeGenerator {
 		}
 		try emitFunctionEntry(body.statements, scope: body.scope, at: position, &runtime)
 		builder.emit(.loadNil, result)
-		try emitStatements(body.statements, into: result, &runtime)
+		try emitScopeBody(body.statements, into: result, &runtime)
 		leaveScope()
 		// A routine gives back a value, not one of its variables; a list
 		// it held as one item stays one item on the way out. A block gives
@@ -410,29 +440,7 @@ extension CodeGenerator {
 		}
 		let function = try compileFunction(kind: .phaser, name: "END", body: block, signature: nil, closureType: .block, &runtime)
 
-		var standIns: [Value] = []
-		for name in function.captureNames {
-			var standIn: Value
-			if name.hasPrefix("$") {
-				standIn = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
-			} else if name.hasPrefix("@") {
-				standIn = runtime.makeArray()
-			} else if name.hasPrefix("%") {
-				standIn = runtime.makeHash()
-			} else {
-				standIn = runtime.nilValue
-			}
-			runtime.heap.protect(standIn)
-			if isBoxed(name) {
-				// The block reads the variable through its cell, so the
-				// stand-in is a cell too.
-				let cell = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
-				runtime.heap.setField(cell.ref, ScalarLayout.value, standIn)
-				runtime.heap.protect(cell)
-				standIn = cell
-			}
-			standIns.append(standIn)
-		}
+		let standIns = makeStandIns(for: function.captureNames, &runtime)
 		let closure = runtime.makeClosure(of: function.code, capturing: standIns)
 		runtime.heap.protect(closure)
 		endPhasers.append((position: position, closure: closure))
@@ -450,6 +458,187 @@ extension CodeGenerator {
 			}
 			try emitSetCapture(.register(holder), index, from: location, at: position, &runtime)
 		}
+		release(to: mark)
+	}
+
+	// Variables of its own for a closure the compiler makes itself, in
+	// place of the ones its code captured: a container by the sigil of
+	// each name, and nothing for a name that is no variable. All of them
+	// are rooted for the rest of the generation.
+	mutating func makeStandIns(for names: [String], _ runtime: inout Runtime) -> [Value] {
+		var standIns: [Value] = []
+		for name in names {
+			var standIn: Value
+			if name.hasPrefix("$") {
+				standIn = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
+			} else if name.hasPrefix("@") {
+				standIn = runtime.makeArray()
+			} else if name.hasPrefix("%") {
+				standIn = runtime.makeHash()
+			} else {
+				standIn = runtime.nilValue
+			}
+			runtime.heap.protect(standIn)
+			if isBoxed(name) {
+				// The code reads the variable through its cell, so the
+				// stand-in is a cell too.
+				let cell = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
+				runtime.heap.setField(cell.ref, ScalarLayout.value, standIn)
+				runtime.heap.protect(cell)
+				standIn = cell
+			}
+			standIns.append(standIn)
+		}
+		return standIns
+	}
+
+	// MARK: Statements that run away from where they stand
+
+	// What a function made of one statement does before it: the register
+	// of `$/` and somewhere to keep an exception, as at the entry of any
+	// function. The statement has no scope of its own: every name in it
+	// belongs to the code around it.
+	mutating func emitDetachedEntry(_ statements: [Statement], at position: Int, _ runtime: inout Runtime) throws {
+		if let location = locateRoutineVariable("$/") {
+			builder.matchRegister = try materialize(location, at: position)
+		}
+		if TreeSurvey.touchesErrorVariable(statements), locateRoutineVariable("$!") == nil {
+			let register = try allocate(at: position)
+			let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .nilType, name: "$!")
+			builder.emit(.newScalar, register, descriptor)
+			hiddenError = register
+		}
+	}
+
+	// Compiles a statement as a function of its own that takes nothing
+	// and returns the value of the statement: the form of `INIT` without
+	// a block.
+	mutating func compileDetachedStatement(_ statement: Statement, name: String, at position: Int, _ runtime: inout Runtime) throws -> CompiledFunction {
+		beginFunction(kind: .phaser, name: name, parameterCount: 0, closureType: .block, at: position)
+		defer { endFunction() }
+		let result = try allocate(at: position)
+		try emitDetachedEntry([statement], at: position, &runtime)
+		builder.emit(.loadNil, result)
+		try emitStatement(statement, into: result, &runtime)
+		builder.emit(.decont, result, result)
+		builder.emit(.ret, result)
+		let code = try builder.finish(&runtime)
+		runtime.heap.protect(.object(code))
+		return CompiledFunction(code: code, captureNames: captureNames)
+	}
+
+	// MARK: Handler blocks
+
+	// Compiles a `CATCH` or `CONTROL` block.
+	//
+	// The block is a function of one parameter, what was thrown, which is
+	// its topic; it has a `$!` and a `$/` of its own. It does not return:
+	// it ends by telling the machine whether it has dealt with what was
+	// thrown, which is so when a `when` or `default` among its statements
+	// ran. A `return` in it returns from the routine around it, and a
+	// method like `.resume` leaves it by throwing.
+	mutating func compileHandler(_ handler: HandlerBlock, _ runtime: inout Runtime) throws -> CompiledFunction {
+		let body = handler.body
+		let position = body.range.lowerBound
+		beginFunction(kind: .handler, name: "", parameterCount: 1, closureType: .block, at: position)
+		defer { endFunction() }
+		builder.declareParameter(0, name: "$_")
+		variableRegisters[body.scope] = ["$_": Register(0)]
+		let flag = try allocate(at: position)
+		let scratch = try allocate(at: position)
+		let handled = builder.newLabel()
+		let end = builder.newLabel()
+		try emitFunctionEntry(body.statements, scope: body.scope, at: position, &runtime)
+		try emitScopeBody(body.statements, into: scratch, succeedAt: handled, &runtime)
+		leaveScope()
+		builder.emitLoadBool(flag, false)
+		builder.emitJump(to: end)
+		builder.bind(handled)
+		builder.emitLoadBool(flag, true)
+		builder.bind(end)
+		builder.emitEndHandler(flag)
+		let code = try builder.finish(&runtime)
+		runtime.heap.protect(.object(code))
+		return CompiledFunction(code: code, captureNames: captureNames)
+	}
+
+	// MARK: INIT
+
+	mutating func emitInitPhasers(_ statements: [Statement], _ runtime: inout Runtime) throws {
+		for prefix in TreeSurvey.initPhasers(in: statements) {
+			_ = try emitInitPhaser(prefix, &runtime)
+		}
+	}
+
+	// Compiles an `INIT` construct and makes its closure now, at compile
+	// time, like the closure of an `END` block: it runs before the first
+	// statement of the unit, when no scope but the unit's has been
+	// entered. The variables of the unit it uses are given to it there;
+	// for every other variable it keeps the stand-in it starts out with,
+	// in which nothing was ever stored.
+	//
+	// Returns the cell the value of the construct is kept in: the code
+	// where the construct stands reads it.
+	mutating func emitInitPhaser(_ prefix: StatementPrefix, _ runtime: inout Runtime) throws -> Value {
+		let position = prefix.keywordRange.lowerBound
+		if let cell = initCells[position] {
+			return cell
+		}
+		guard compileTimeScope == nil else {
+			throw notYetImplemented("INIT inside BEGIN", at: position)
+		}
+		let scope = lexicalScope
+		let function: CompiledFunction
+		switch prefix.body {
+		case .block(let block):
+			function = try compileFunction(kind: .phaser, name: "INIT", body: block, signature: nil, closureType: .block, &runtime)
+		case .statement(let statement):
+			function = try compileDetachedStatement(statement, name: "INIT", at: position, &runtime)
+		}
+		let standIns = makeStandIns(for: function.captureNames, &runtime)
+		let closure = runtime.makeClosure(of: function.code, capturing: standIns)
+		runtime.heap.protect(closure)
+		let cell = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
+		runtime.heap.protect(cell)
+		initCells[position] = cell
+		initPhasers.append(InitPhaser(position: position, closure: closure, cell: cell, captureNames: function.captureNames, scope: scope))
+		return cell
+	}
+
+	// The part of the unit's code that runs the `INIT` constructs, in the
+	// order they are written, each once: the variables of the unit it
+	// captured are put in place of their stand-ins, the closure is called,
+	// and its value goes into the cell the construct is read from.
+	//
+	// The runtime is told when the first starts and when the last is done:
+	// a program that ends in between has not started, and its `END` blocks
+	// do not run.
+	mutating func emitInitSection(at position: Int, _ runtime: inout Runtime) throws {
+		let unit = environment.unitScope
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		builder.emitCallNative(runtime.intrinsics.beginInitPhasers, window, argumentCount: 0)
+		for phaser in initPhasers.sorted(by: { $0.position < $1.position }) {
+			setLine(phaser.position)
+			let closure = builder.constant(rooted: phaser.closure)
+			for (index, name) in phaser.captureNames.enumerated() {
+				guard let scope = phaser.scope, environment.declaringScope(of: name, from: scope) == unit,
+					let home = variableRegisters[unit]?[name]
+				else {
+					continue
+				}
+				builder.emit(.loadConst, window, closure)
+				builder.emitLoadInt(window.advanced(by: 1), Int64(index))
+				builder.emit(.move, window.advanced(by: 2), home)
+				builder.emitCallNative(runtime.intrinsics.setCapture, window, argumentCount: 3)
+			}
+			let cell = builder.constant(rooted: phaser.cell)
+			builder.emit(.loadConst, window, cell)
+			builder.emit(.loadConst, window.advanced(by: 1), closure)
+			builder.emitCall(window.advanced(by: 1), argumentCount: 0)
+			builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+		}
+		builder.emitCallNative(runtime.intrinsics.endInitPhasers, window, argumentCount: 0)
 		release(to: mark)
 	}
 
@@ -558,12 +747,22 @@ extension CodeGenerator {
 			try emitCall(.located(routine), call.arguments, at: position, into: target, &runtime)
 			return
 		}
+		if let scope = compileTimeScope, environment.role(of: "&" + name, from: scope) == .routine {
+			// Code that runs while the program is read: the routines the
+			// program declares have no code yet.
+			throw notYetImplemented("Calling the routine '\(name)' of the program from BEGIN", at: position)
+		}
 		// A built-in is a native function, which takes positional
 		// arguments only.
 		let arguments = try positionalArguments(call.arguments)
 		if name == "return" {
 			try emitReturn(arguments, at: position, into: target, &runtime)
 			return
+		}
+		if name == "next" || name == "last" || name == "redo" {
+			if try emitLoopJump(name, arguments, at: position, into: target, &runtime) {
+				return
+			}
 		}
 		if name == "die" && arguments.isEmpty {
 			try emitDieAgain(at: position, into: target, &runtime)
@@ -614,7 +813,7 @@ extension CodeGenerator {
 				return true
 			case .unit:
 				return false
-			case .block, .phaser:
+			case .block, .phaser, .handler:
 				level -= 1
 			}
 		}
@@ -650,13 +849,16 @@ extension CodeGenerator {
 			try emitRoutineCall(list, arguments, at: position, into: target, &runtime)
 		}
 		setLine(position)
-		if functionKind == .routine {
+		if functionKind == .routine && !returnsThroughToken {
 			// As at the end of the body: a value, and an item as an item.
 			builder.emit(.item, target, target, immediate: 1)
 			builder.emit(.ret, target)
 			return
 		}
-		guard functionKind != .unit, isNestedInRoutine() else {
+		// In a routine with a `CONTROL` block the `return` is thrown from
+		// the routine's own frame, so that the block gets to see it; when
+		// the block lets it pass, the frame ends as it would have.
+		guard functionKind == .routine || (functionKind != .unit && isNestedInRoutine()) else {
 			builder.emitCallNative(runtime.intrinsics.returnOutside, target, argumentCount: 0)
 			return
 		}
@@ -716,8 +918,18 @@ extension CodeGenerator {
 	// An exception thrown in it, or in anything it calls, ends up in `$!`,
 	// and the value of the `try` is `Nil`; without one, `$!` is `Nil`
 	// afterwards and the value is that of the governed code.
+	//
+	// A block with a `CATCH` of its own is not protected by the `try`: the
+	// `CATCH` decides what is caught, what it lets pass goes on outwards,
+	// and `$!` is left as the block leaves it.
 	mutating func emitTry(_ prefix: StatementPrefix, into target: Register, _ runtime: inout Runtime) throws {
 		let position = prefix.keywordRange.lowerBound
+		if case .block(let block) = prefix.body,
+			TreeSurvey.handlers(in: block.statements).contains(where: { $0.kind == .catch })
+		{
+			try emitBlock(block, into: target, &runtime)
+			return
+		}
 		let mark = nextRegister
 		let container = try errorContainer(at: position)
 		let start = builder.newLabel()

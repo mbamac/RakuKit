@@ -1,0 +1,73 @@
+# CATCH, die, .rethrow, .throw, .resume and return through try. Each line is a
+# program; see scripts/vectors/program-vectors.pl.
+
+# The block takes what is thrown, in $_
+{ die "x"; CATCH { default { say "caught: ", .message } } }
+{ die "x"; CATCH { default { say "caught: $_" } } }
+{ die 42; CATCH { default { say .payload } } }
+{ die; CATCH { default { say .message } } }
+{ die "x"; CATCH { default { say $_.WHAT } } }
+try { die "boom"; CATCH { default { say .message } } }; say "after"
+sub f { die "oops"; CATCH { default { say "in f: ", .message } } }; f(); say "done"
+sub f { die "x" }; { f(); CATCH { default { say "caught ", .message } } }
+CATCH { default { say "top: ", .message } }; die "a"; say "never"
+{ say 1; die "x"; say 2; CATCH { default { say "h" } } }; say 3
+{ die "x"; CATCH { default { say "1" } } }; { die "y"; CATCH { default { say "2" } } }
+for 1, 2, 3 { die "x$_"; CATCH { default { say .message } } }
+
+# when and default decide; no match means the exception goes on
+{ die "x"; CATCH { when X::AdHoc { say "adhoc" } } }
+{ die "x"; CATCH { when "x" { say "matched" } } }
+{ die "x"; CATCH { when X::NYI { say 1 }; default { say 2 } } }
+try { { die "x"; CATCH { when X::NYI { say "no" } } }; say "not reached" }; say $!.message
+{ die "x"; CATCH { say "in catch" } }
+try { die "x"; CATCH { when X::NYI { } } }; say "after"
+
+# The value after a handled exception is Nil, unless the handler returns
+sub f { die "x"; CATCH { default { 7 } } }; say f() === Nil
+sub f { die "x"; CATCH { default { return 7 } } }; say f()
+my $f = { die "x"; CATCH { default { 7 } } }; say $f() === Nil
+
+# Inside the handler $! is fresh, and $_ cannot be assigned
+try { die "a" }; { die "b"; CATCH { default { say $!.WHAT } } }
+{ die "x"; CATCH { default { try { $_ = 5 }; say $!.message } } }
+{ die "x"; CATCH { default { } } }; say $!.message	=> x\n
+sub f { die "x"; CATCH { default { } } }; f(); say $!.WHAT
+
+# A second exception in the handler, and nested handlers
+try { { die "x"; CATCH { default { say "inner"; die "y" } } }; CATCH { default { say "outer: ", .message } } }
+sub f { die "x"; CATCH { default { say "caught"; die "again" } } }; try f(); say $!.message
+{ { die "x"; CATCH { default { { die "y"; CATCH { default { say "innermost: ", .message } } } } } }; say "back" }
+
+# .rethrow, .throw and die with the exception
+{ { die "x"; CATCH { default { .rethrow } } }; CATCH { default { say "outer ", .message } } }
+{ { die "x"; CATCH { default { .throw } } }; CATCH { default { say "outer ", .message } } }
+{ { die "x"; CATCH { default { die $_ } } }; CATCH { default { say "outer ", .message } } }
+try { die "x" }; try $!.rethrow; say $!.message
+try { die "x" }; try die $!; say $!.message
+
+# .resume
+{ die "x"; say "after die"; CATCH { default { .resume } } }
+my $ok = 1; for 1, 2, 3, 4 { $ok *= 2; die; CATCH { default { .resume } } }; say $ok
+{ say 1; die "x"; say 2; CATCH { default { say "h"; .resume; say "no" } } }
+my $e; try { die "x"; CATCH { default { $e = $_ } } }; try $e.resume; say $!.message
+
+# return goes through try, and CATCH does not see it
+sub f { try { return 5 }; 6 }; say f()
+sub f { my $c = { return 5 }; try { $c() }; 6 }; say f()
+sub f { my $c = -> $x { return $x }; try { $c(8) }; 6 }; say f()
+my $ok = 1; sub bar { CATCH { default { $ok = 0 } }; return 1 }; bar(); say $ok
+
+# Handler errors in the program text
+{ CATCH { default { } }; CATCH { default { } } }
+
+# The methods of an exception called on a type object
+X::NYI.throw
+try X::NYI.throw; say $!.message
+try X::NYI.rethrow; say $!.WHAT
+
+# A native variable cannot take what a failed try gives
+my int $x = try { die 'x' }; say 'no'
+my num $x = try { die 'x' }; say 'no'
+my str $x = try { die 'x' }; say 'no'
+my Int $x = try { die 'x' }; say $x.WHAT

@@ -889,7 +889,21 @@ extension Runtime {
 			while floor > 0 && task.pointee.frames[floor].returnPC != nil {
 				floor -= 1
 			}
-			guard let next = try returnFrom(task, token: regs[Instruction.b(word)], value: regs[a], floor: floor) else {
+			guard let next = try returnFrom(task, token: regs[Instruction.b(word)], value: regs[a], floor: floor, pc) else {
+				returnEndedLoop = true
+				throw Raise()
+			}
+			return next
+
+		case .endHandler:
+			return try endHandler(task, handled: regs[a] == .bool(true), pc)
+
+		case .leaveTo:
+			return try leaveScopes(task, pc, to: pc + Instruction.signedWide(word))
+
+		case .leaveReturn:
+			// What `ret` does, after the leave actions of the frame.
+			guard let next = try completeReturn(task, to: top, regs[a], floor: loopFloor(task), pc) else {
 				returnEndedLoop = true
 				throw Raise()
 			}
@@ -1022,11 +1036,48 @@ extension Runtime {
 	// loop on the way looks for the frame among its own (`findHandler`).
 	// When no frame holds the token, the routine has returned already, and
 	// that is the failure.
+	//
+	// A handler block that takes control exceptions (`CONTROL`), in a
+	// frame of the running loop between here and the routine, sees the
+	// return first: the return is then thrown as a control exception, and
+	// goes on to its routine when no such block takes it
+	// (`carryOnReturn`). `pc` is the position of the topmost frame.
 	mutating func returnFrom(
 		_ task: UnsafeMutablePointer<VMTask>,
 		token: Value,
 		value: Value,
-		floor: Int
+		floor: Int,
+		_ pc: UnsafePointer<UInt64>
+	) throws(Raise) -> UnsafePointer<UInt64>? {
+		if token.isContainer
+			&& searchHandlers(
+				task,
+				pc,
+				floor: floor,
+				from: task.pointee.frameCount - 1,
+				0,
+				category: ExceptionCategories.return.rawValue,
+				label: .absent,
+				stoppingAt: token
+			) != nil
+		{
+			// Both lie in registers until the cell holds them, and the
+			// cell is rooted as soon as it exists.
+			let cell = heap.allocate(type: .storage, fieldCount: 2)
+			heap.setField(cell, 0, token)
+			heap.setField(cell, 1, value)
+			throw raiseControl(.return, payload: .object(cell))
+		}
+		return try performReturn(task, token: token, value: value, floor: floor, pc)
+	}
+
+	// The return itself, see `returnFrom`.
+	mutating func performReturn(
+		_ task: UnsafeMutablePointer<VMTask>,
+		token: Value,
+		value: Value,
+		floor: Int,
+		_ pc: UnsafePointer<UInt64>
 	) throws(Raise) -> UnsafePointer<UInt64>? {
 		var target = -1
 		if token.isContainer {
@@ -1046,33 +1097,63 @@ extension Runtime {
 			)
 		}
 		if target >= floor {
-			return completeReturn(task, to: target, value, floor: floor)
+			return try completeReturn(task, to: target, value, floor: floor, pc)
 		}
 		// The token and the value travel in the slot of the pending
-		// exception, in a cell of their own; both lie in registers until
-		// the cell holds them.
+		// exception, in a cell of their own; both lie in rooted memory
+		// until the cell holds them.
 		let cell = heap.allocate(type: .storage, fieldCount: 2)
 		heap.setField(cell, 0, token)
 		heap.setField(cell, 1, value)
+		clearPendingFailure()
 		pendingFault = InternalFault(code: .exception, message: "A return is on its way to its routine", typeName: CoreControl.returnTypeName)
-		pendingThrowDepth = -1
 		heap.setPermanentRoot(core.pendingException, to: .object(cell))
 		throw Raise()
 	}
 
 	// Ends the frame at `depth`, which belongs to the running loop, with a
-	// value: what `ret` does in that frame, wherever the loop is. Returns
+	// value: what `ret` does in that frame, wherever the loop is. The
+	// frames from the topmost down to that one are left first, each with
+	// its leave actions; `pc` is the position of the topmost. Returns
 	// where the caller of the frame goes on; nil when the frame is the one
 	// the loop was entered for, whose caller is not in the loop.
-	mutating func completeReturn(_ task: UnsafeMutablePointer<VMTask>, to depth: Int, _ value: Value, floor: Int) -> UnsafePointer<UInt64>? {
+	//
+	// When a leave action failed, that failure is thrown in place of the
+	// return, at the caller: `throwPCOverride` tells the loop where the
+	// topmost frame is now. When the caller is not in the loop, the loop
+	// is told to give up (`searchIsOver`).
+	mutating func completeReturn(
+		_ task: UnsafeMutablePointer<VMTask>,
+		to depth: Int,
+		_ value: Value,
+		floor: Int,
+		_ pc: UnsafePointer<UInt64>
+	) throws(Raise) -> UnsafePointer<UInt64>? {
 		let record = task.pointee.frames[depth]
+		// The slot belongs to the caller, so the value is rooted there
+		// while the leave actions run.
 		task.pointee.registers[Int(record.resultSlot)] = value
-		unwindFrames(task, to: depth)
-		guard depth > floor, let returnPC = record.returnPC else {
-			return nil
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		var failures = LeaveFailures(first: heap.protect(.absent))
+		dropFrames(task, to: depth, from: pc, &failures)
+		var caller: UnsafePointer<UInt64>? = nil
+		if depth > floor {
+			caller = record.returnPC
 		}
-		task.pointee.top = Int(task.pointee.frames[depth - 1].limit)
-		return returnPC
+		if caller != nil {
+			task.pointee.top = Int(task.pointee.frames[depth - 1].limit)
+		}
+		if failures.any {
+			raiseLeaveFailures(failures)
+			if let caller {
+				throwPCOverride = caller
+			} else {
+				searchIsOver = true
+			}
+			throw Raise()
+		}
+		return caller
 	}
 
 	// True while a `return` is on its way out through native code: the
@@ -1085,8 +1166,14 @@ extension Runtime {
 	// ends at one of its frames. If so the return is carried out: the
 	// result is where the loop goes on, or nil with `returnEndedLoop` set
 	// when the frame is the one the loop was entered for. Otherwise
-	// nothing has changed, and the return travels on.
-	mutating func finishPendingReturn(_ task: UnsafeMutablePointer<VMTask>, floor: Int) -> UnsafePointer<UInt64>? {
+	// nothing has changed, and the return travels on. `pc` is the position
+	// of the topmost frame of the loop. Throws when a leave action of the
+	// frames the return ends has failed, see `completeReturn`.
+	mutating func finishPendingReturn(
+		_ task: UnsafeMutablePointer<VMTask>,
+		floor: Int,
+		_ pc: UnsafePointer<UInt64>
+	) throws(Raise) -> UnsafePointer<UInt64>? {
 		let cell = heap.permanentRoot(core.pendingException)
 		guard cell.isObject, heap.typeID(of: cell) == .storage else {
 			return nil
@@ -1097,7 +1184,7 @@ extension Runtime {
 			if frameHolds(token, task, at: depth) {
 				let value = heap.field(cell.ref, 1)
 				clearPendingFailure()
-				if let next = completeReturn(task, to: depth, value, floor: floor) {
+				if let next = try completeReturn(task, to: depth, value, floor: floor, pc) {
 					return next
 				}
 				returnEndedLoop = true

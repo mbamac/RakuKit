@@ -109,7 +109,7 @@ private func assembleCatchingLoop(_ runtime: inout Runtime) throws -> Value {
 }
 
 // `try { die "x" }; try { die($!) }`, with both `$!` returned in a list.
-private func assembleRethrow(_ runtime: inout Runtime) throws -> Value {
+private func assembleRethrow(_ runtime: inout Runtime, usingMethod: Bool = false) throws -> Value {
 	let die = try dieRoutine(&runtime)
 	let found = runtime.findRoutine("infix:<,>")
 	let list = try #require(found, "routine infix:<,>")
@@ -132,10 +132,16 @@ private func assembleRethrow(_ runtime: inout Runtime) throws -> Value {
 	builder.emitCallNative(die, window, argumentCount: 1)
 	builder.bind(firstEnd)
 	builder.bind(secondStart)
-	// The container itself is the argument; `die` reads the exception out of it.
-	builder.emit(.move, window, firstError)
 	builder.currentLine = 4
-	builder.emitCallNative(die, window, argumentCount: 1)
+	if usingMethod {
+		let method = builder.constant(symbol: runtime.symbols.intern("rethrow"))
+		builder.emit(.decont, window, firstError)
+		builder.emitCallMethod(method, window, argumentCount: 1)
+	} else {
+		// The container itself is the argument; `die` reads the exception out of it.
+		builder.emit(.move, window, firstError)
+		builder.emitCallNative(die, window, argumentCount: 1)
+	}
 	builder.bind(secondEnd)
 	builder.bind(done)
 	builder.emit(.decont, window, firstError)
@@ -217,7 +223,8 @@ struct VMHandlerTests {
 		#expect(isException)
 		#expect(name == "X::AdHoc")
 		#expect(message == "boom")
-		#expect(frame == .int(0))
+		// The field holds what the throwing frame was running, not its depth.
+		#expect(frame == code)
 		#expect(line == .int(7))
 		#expect(pending == nil)
 		#expect(depth == 0)
@@ -274,7 +281,7 @@ struct VMHandlerTests {
 		let depth = runtime.frameDepth
 		let top = runtime.registerTop
 		#expect(message == "deep")
-		#expect(frame == .int(1))
+		#expect(frame == thrower)
 		#expect(line == .int(20))
 		#expect(depth == 0)
 		#expect(top == 0)
@@ -293,7 +300,7 @@ struct VMHandlerTests {
 		let message = runtime.exceptionMessage(of: exception)
 		let frame = runtime.heap.field(exception.ref, ExceptionLayout.frame)
 		#expect(message == "deeper")
-		#expect(frame == .int(2))
+		#expect(frame == thrower)
 	}
 
 	@Test(arguments: HeapMode.allCases)
@@ -370,7 +377,7 @@ struct VMHandlerTests {
 		let top = runtime.registerTop
 		let pending = runtime.takeFault()
 		#expect(message == "through native")
-		#expect(frame == .int(1))
+		#expect(frame == thrower)
 		#expect(depth == 0)
 		#expect(top == 0)
 		#expect(pending == nil)
@@ -443,9 +450,25 @@ struct VMHandlerTests {
 	// MARK: Rethrowing
 
 	@Test(arguments: HeapMode.allCases)
-	func dieOfAnExceptionThrowsTheSameObjectAndKeepsItsOrigin(mode: HeapMode) throws {
+	func dieOfAnExceptionThrowsTheSameObjectFromTheNewPlace(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
 		let code = try assembleRethrow(&runtime)
+		let outcome = runCodeKeepingResult(&runtime, code)
+		let list = try #require(outcome.returned)
+		let first = runtime.listValue(list.ref, 0)
+		let second = runtime.listValue(list.ref, 1)
+		let line = runtime.heap.field(second.ref, ExceptionLayout.line)
+		let message = runtime.exceptionMessage(of: second)
+		#expect(first == second)
+		// A new throw: the origin is the place of the second `die`.
+		#expect(line == .int(4))
+		#expect(message == "x")
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func rethrowThrowsTheSameObjectAndKeepsItsOrigin(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let code = try assembleRethrow(&runtime, usingMethod: true)
 		let outcome = runCodeKeepingResult(&runtime, code)
 		let list = try #require(outcome.returned)
 		let first = runtime.listValue(list.ref, 0)

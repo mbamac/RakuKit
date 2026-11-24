@@ -621,16 +621,27 @@ extension Parser {
 
 		if lexer.peek() == "{" {
 			let block = try parseBlock()
-			let prefix = StatementPrefix(keyword: keyword, body: .block(block), keywordRange: keywordRange)
+			var prefix = StatementPrefix(keyword: keyword, body: .block(block), keywordRange: keywordRange)
 			let range = SourceRange(start, lexer.position)
+			try runAtCompileTime(&prefix, range: range)
 			return TermResult(expression: Expr(kind: .statementPrefix(prefix), range: range))
 		}
 		if isAtListEnd() {
 			throw makeError(.missing(what: "block or statement"), at: lexer.position)
 		}
 		let statement = try parseStatement()
-		let prefix = StatementPrefix(keyword: keyword, body: .statement(statement), keywordRange: keywordRange)
+		var prefix = StatementPrefix(keyword: keyword, body: .statement(statement), keywordRange: keywordRange)
 		let range = SourceRange(start, lexer.position)
+		try runAtCompileTime(&prefix, range: range)
 		return TermResult(expression: Expr(kind: .statementPrefix(prefix), range: range), acceptsPostfix: false)
+	}
+
+	/// Hands a `BEGIN` construct to the compilation environment, which runs
+	/// it before the parser reads on, and stores the answer in the node.
+	/// Any other statement prefix runs when the program does.
+	func runAtCompileTime(_ prefix: inout StatementPrefix, range: SourceRange) throws {
+		if prefix.keyword == .begin {
+			prefix.compileTimeValue = try environment.evaluateAtCompileTime(prefix, range: range)
+		}
 	}
 }

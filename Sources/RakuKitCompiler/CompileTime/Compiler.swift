@@ -39,6 +39,18 @@ public struct ModuleSource: Sendable {
 /// strings.
 public typealias ModuleProvider = (_ name: String) -> ModuleSource?
 
+/// Thrown out of a compilation when code that runs while the unit is being
+/// read (`BEGIN`) calls `exit`.
+///
+/// It is no failure of the program: the status is in the runtime
+/// (`Runtime.exitStatus`), and nothing of the unit has been compiled.
+/// Whoever runs programs ends the program with that status.
+public struct CompileTimeExit: Error, Sendable {
+	/// Creates the error.
+	public init() {
+	}
+}
+
 /// Compiles Raku source for a runtime.
 public enum Compiler {
 	/// Compiles one unit.
@@ -61,7 +73,8 @@ public enum Compiler {
 	/// - Throws: ``ParseFailure`` for every error in the program: a syntax
 	///   error, an undeclared name, a construct that is not implemented yet,
 	///   a program beyond the limits of the instruction format, a module
-	///   that cannot be loaded.
+	///   that cannot be loaded, a `BEGIN` that throws. ``CompileTimeExit``
+	///   when a `BEGIN` calls `exit`.
 	public static func compile(
 		_ text: String,
 		name: String = "-e",
@@ -89,6 +102,10 @@ public enum Compiler {
 		// runtime in between: the caller has handed it over exclusively.
 		return try withUnsafeMutablePointer(to: &runtime) { (live: UnsafeMutablePointer<Runtime>) throws -> CompiledUnit in
 			let environment = CompilerEnvironment(source: source, liveRuntime: live, modules: modules)
+			// What ran while the unit was read left values the environment
+			// keeps alive; once the unit has its code, the code holds what
+			// it uses.
+			defer { environment.releaseCompileTimeRoots() }
 			if module == nil {
 				// A unit of a program sees the routines the units before
 				// it declared; a module starts from nothing.

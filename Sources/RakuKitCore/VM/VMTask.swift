@@ -23,15 +23,57 @@ public struct TaskConfiguration: Sendable, Equatable {
 	/// only until it is used.
 	public var backtrackCapacity: Int
 
+	/// The largest number of handler blocks (`CATCH`, `CONTROL`) running
+	/// at once, one inside the other. An exception thrown beyond it fails
+	/// with `stackExhausted` instead of running its handler.
+	public var handlerCapacity: Int
+
 	/// The default limits: 64 million registers (1 GiB of address space),
 	/// 4 million frames, a safepoint every 4096 calls and backward jumps,
-	/// 16 million backtracking entries (256 MiB of address space).
+	/// 16 million backtracking entries (256 MiB of address space), 4096
+	/// nested handler blocks.
 	public init() {
 		registerCapacity = 1 << 26
 		frameCapacity = 1 << 22
 		safepointInterval = 4096
 		backtrackCapacity = 1 << 24
+		handlerCapacity = 4096
 	}
+}
+
+// A handler block that is running: the `CATCH` or `CONTROL` of a block,
+// called on top of the frames that were alive when the exception was
+// thrown, none of which has been given up.
+//
+// The record is what the machine knows about the exception while the
+// program decides what to do with it: where the search for a handler goes
+// on when the block does not take the exception, where the frame of the
+// handler's code continues when it does, and where the thrower continues
+// when the exception is resumed.
+struct HandlerActivation: BitwiseCopyable {
+	// The exception the block was called with. A root.
+	var exception: Value
+	// What a control exception carries besides: the label of a `next`,
+	// `last` or `redo`, the cell of a `return`. A root.
+	var payload: Value
+	// Where the frame that threw goes on when the exception is resumed:
+	// the instruction after the one that threw. It is also the address the
+	// frame of the block returns to, so that the position of the thrower
+	// reads the same as that of any frame waiting in a call.
+	var resumePC: UnsafePointer<UInt64>
+	// The frame whose code has the handler, and the handler's place in the
+	// table of that code.
+	var ownerDepth: Int32
+	var handlerIndex: Int32
+	// The frame of the block. The frame right below it is the thrower.
+	var blockDepth: Int32
+	// `ExceptionCategories` of the exception.
+	var category: UInt32
+	// The group of the handler: the handlers of one block share it, and
+	// none of them takes what is thrown while one of them runs.
+	var group: UInt16
+	// 1 when the thrower can go on after the instruction that threw.
+	var resumable: UInt8
 }
 
 // What the machine remembers about one frame. The registers of the frame
@@ -106,11 +148,18 @@ struct VMTask: ~Copyable {
 	var backtrack: UnsafeMutableRawPointer
 	var backtrackCapacity: Int
 	var backtrackByteCount: Int
+	// The handler blocks that are running, the outermost first. A record
+	// belongs to the frame of its block and goes when that frame does
+	// (`dropFrames`).
+	var activations: UnsafeMutablePointer<HandlerActivation>
+	var activationCapacity: Int
+	var activationCount: Int
 
 	deinit {
 		munmap(UnsafeMutableRawPointer(registers), registerByteCount)
 		munmap(UnsafeMutableRawPointer(frames), frameByteCount)
 		munmap(backtrack, backtrackByteCount)
+		activations.deallocate()
 	}
 
 	// The size of one entry of the backtracking stack.
@@ -139,6 +188,7 @@ struct VMTask: ~Copyable {
 			munmap(frameRange, frameBytes)
 			return nil
 		}
+		let activationSlots = max(configuration.handlerCapacity, 4)
 		let task = UnsafeMutablePointer<VMTask>.allocate(capacity: 1)
 		task.initialize(to: VMTask(
 			registers: registerRange.bindMemory(to: Value.self, capacity: registerSlots),
@@ -152,7 +202,10 @@ struct VMTask: ~Copyable {
 			rootSource: RootSourceID(raw: -1),
 			backtrack: backtrackRange,
 			backtrackCapacity: backtrackSlots,
-			backtrackByteCount: backtrackBytes
+			backtrackByteCount: backtrackBytes,
+			activations: UnsafeMutablePointer<HandlerActivation>.allocate(capacity: activationSlots),
+			activationCapacity: activationSlots,
+			activationCount: 0
 		))
 		task.pointee.rootSource = heap.addRootSource(context: UnsafeMutableRawPointer(task), scan: VMTask.scanRoots)
 		return task
@@ -189,5 +242,14 @@ struct VMTask: ~Copyable {
 			index += 1
 		}
 		heap.markRoots(UnsafePointer(task.pointee.registers), count: extent)
+		// The exception of a running handler block is also in the register
+		// of the block's parameter; the record keeps it whatever the block
+		// does with that register.
+		index = 0
+		while index < task.pointee.activationCount {
+			heap.markRoot(task.pointee.activations[index].exception)
+			heap.markRoot(task.pointee.activations[index].payload)
+			index += 1
+		}
 	}
 }

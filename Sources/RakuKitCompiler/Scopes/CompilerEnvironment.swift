@@ -57,6 +57,12 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// without `&`, and the routines themselves, which the runtime
 		// keeps alive.
 		var imports: [(name: String, routine: Value)] = []
+		// The labels declared here, in source order.
+		var labels: [StatementLabel] = []
+		// The storage code run while the unit was read was given for the
+		// variables of this scope, by name with sigil: the container of
+		// each, which the environment keeps alive.
+		var compileTimeStorage: [String: Value] = [:]
 	}
 
 	let source: Source
@@ -72,6 +78,14 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// The routines of the unit scope that earlier units of the same
 	// runtime left behind, by name, until this unit declares its own.
 	var sessionRoutines: Set<String> = []
+	// The values `BEGIN` constructs gave, in the order they ran, each
+	// kept alive by a permanent root. A `CompileTimeValueID` is an index
+	// here. The values are kept as they are, next to their roots, because
+	// the generator asks for them while it has the runtime to itself.
+	var compileTimeValues: [Value] = []
+	// Every permanent root slot this environment took, until the
+	// compilation is over.
+	var compileTimeRoots: [RootIndex] = []
 
 	/// Warnings about declarations, in source order.
 	public private(set) var worries: [SyntaxError] = []
@@ -155,12 +169,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	/// Declaring a variable twice in one scope is a warning, and both
 	/// declarations mean the same variable. A parameter named twice and a
 	/// routine declared twice are errors, except that any number of `multi`
-	/// routines may share a name.
+	/// routines may share a name. A label clashes only with another label
+	/// of the same scope.
 	///
 	/// - Throws: ``SyntaxError`` of class `X::Redeclaration::Outer` when the
 	///   scope has already used the name with its outer meaning, and of
-	///   class `X::Redeclaration` for a second parameter or routine of a
-	///   name.
+	///   class `X::Redeclaration` for a second parameter, routine or label
+	///   of a name.
 	public func declare(_ declaration: Declaration) throws {
 		switch declaration {
 		case .variable(let scope, let variable):
@@ -214,18 +229,26 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			}
 			scopes[current].routines[name] = symbol.multiplicity
 			scopes[current].variables.append(DeclaredVariable(name: "&" + name, scope: symbol.scope, range: symbol.nameRange, role: .routine))
+
+		case .label(let label):
+			// A label shares its name with nothing but another label of
+			// the same scope.
+			if scopes[current].labels.contains(where: { $0.name == label.name }) {
+				throw redeclaration("Redeclaration of symbol '\(label.name)'.", symbol: label.name, at: label.range.upperBound)
+			}
+			scopes[current].labels.append(label)
 		}
 	}
 
 	// The scope a variable that exists without a declaration belongs to:
 	// `$_`, `$/` and `$!` are variables of the routine they are used in,
 	// or of the unit outside of any routine. Blocks share them with the
-	// code around.
+	// code around, except the block of a handler, which has its own.
 	func homeOfImplicitVariable(_ name: String) -> Int? {
 		switch name {
 		case "$_", "$/", "$!":
 			var scope = current
-			while scope > 0 && scopes[scope].kind != .routine {
+			while scope > 0 && scopes[scope].kind != .routine && scopes[scope].kind != .handler {
 				scope = scopes[scope].parent
 			}
 			return scope
@@ -265,9 +288,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	/// Tells what a bare name stands for.
 	public func classify(_ name: Name) -> NameKind {
 		let text = name.text
-		// A routine of the program hides everything of the same name.
+		// A label or a routine of the program hides everything of the same
+		// name further out; in one scope the label goes first.
 		var scope = current
 		while scope >= 0 {
+			if scopes[scope].labels.contains(where: { $0.name == text }) {
+				return .label
+			}
 			if scopes[scope].routines[text] != nil {
 				return .routine
 			}
@@ -316,6 +343,64 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		case .module(let name):
 			try loadModule(name.text, at: statement.targetRange.lowerBound)
 		}
+	}
+
+	/// Runs a `BEGIN` construct, right after the parser has read it and
+	/// before it reads on.
+	///
+	/// The construct is compiled on its own and called at once: the
+	/// runtime is free at this moment, because the parser is waiting for
+	/// this call. The value it gives is kept alive until the compilation
+	/// is over; by then the code that uses it holds it as a constant.
+	///
+	/// The code sees the variables declared so far, as storage made here
+	/// and now, in which no initializer has stored anything; see
+	/// ``compileTimeStorage(of:from:)``.
+	///
+	/// - Returns: The name of the value; `nil` from an environment that
+	///   answers from lists and has no runtime to run code in.
+	/// - Throws: ``SyntaxError`` for code that does not compile, and of
+	///   class `X::Comp::BeginTime` for code that throws;
+	///   ``CompileTimeExit`` for code that calls `exit`.
+	public func evaluateAtCompileTime(_ phaser: StatementPrefix, range: SourceRange) throws -> CompileTimeValueID? {
+		guard let runtime else {
+			return nil
+		}
+		let position = phaser.keywordRange.lowerBound
+		var generator = CodeGenerator(source: source, environment: self)
+		generator.compileTimeScope = ScopeID(current)
+		let code: ObjRef
+		do {
+			code = try generator.generateCompileTime(phaser, &runtime.pointee)
+		} catch let error as CodeBuilderError {
+			throw SyntaxError(.adHoc(payload: Compiler.describe(error)), at: position, in: source)
+		}
+		let value: Value
+		do {
+			// The code object is called before anything else can
+			// allocate, which is all the rooting it needs.
+			value = try runtime.pointee.call(.object(code))
+		} catch {
+			if runtime.pointee.takeExit() {
+				throw CompileTimeExit()
+			}
+			let fault = runtime.pointee.takeFault()
+			let typeName = fault?.typeName ?? "X::AdHoc"
+			let problem = fault?.message ?? "no description"
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Comp::BeginTime",
+					fields: [SyntaxError.Field("use-case", .string("evaluating a BEGIN"))],
+					message: "An exception \(typeName)+{X::Comp} occurred while evaluating a BEGIN:\n\(problem)"
+				),
+				at: position,
+				in: source
+			)
+		}
+		let root = runtime.pointee.heap.addPermanentRoot(value)
+		compileTimeRoots.append(root)
+		compileTimeValues.append(value)
+		return CompileTimeValueID(compileTimeValues.count - 1)
 	}
 
 	// The one place where a module enters a compilation: by the time this
@@ -518,5 +603,179 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// The type of the runtime's own data cells has a name, but not one
 		// a program can use.
 		return type == .storage ? nil : type
+	}
+
+	/// The packages around a scope as the prefix of the names of their
+	/// variables: `A::B::`, or nothing outside of any package, where a
+	/// variable belongs to `GLOBAL`.
+	public func packagePrefix(of scope: ScopeID) -> String {
+		var names: [String] = []
+		var next = scope.rawValue
+		while next >= 0 {
+			if case .package(let name)? = scopes[next].kind {
+				names.insert(name.text, at: 0)
+			}
+			next = scopes[next].parent
+		}
+		var prefix = ""
+		for name in names {
+			prefix += name + "::"
+		}
+		return prefix
+	}
+
+	// MARK: Labels
+
+	/// The scope whose label a name means when it is used in a scope: the
+	/// nearest one, from the scope outwards, that declares a label of the
+	/// name in front of the place of use. `nil` when no scope does.
+	///
+	/// - Parameters:
+	///   - name: The name of the label.
+	///   - scope: The scope the name is used in.
+	///   - position: Where the name is used. A label declared further down
+	///     is not the one meant: when the name was read, it did not exist.
+	public func labelScope(of name: String, from scope: ScopeID, before position: Int) -> ScopeID? {
+		var next = scope.rawValue
+		while next >= 0 {
+			if scopes[next].labels.contains(where: { $0.name == name && $0.range.lowerBound < position }) {
+				return ScopeID(next)
+			}
+			next = scopes[next].parent
+		}
+		return nil
+	}
+
+	/// The label of a name a scope declares itself; `nil` when it declares
+	/// none.
+	public func label(named name: String, in scope: ScopeID) -> StatementLabel? {
+		scopes[scope.rawValue].labels.first { $0.name == name }
+	}
+
+	// MARK: What ran while the unit was read
+
+	/// The value a `BEGIN` construct gave when it ran; `nil` for an
+	/// identifier this environment did not hand out.
+	public func compileTimeValue(_ id: CompileTimeValueID) -> Value? {
+		guard id.rawValue >= 0, id.rawValue < compileTimeValues.count else {
+			return nil
+		}
+		return compileTimeValues[id.rawValue]
+	}
+
+	/// What a name stands for in code that runs while the unit is being
+	/// read, when the name is declared by the program around that code.
+	///
+	/// The variables of the program do not exist yet: their scopes are
+	/// entered when the program runs. A variable such code names gets
+	/// storage of its own for the time being: a container by its sigil,
+	/// in which nothing has been stored. The code generated for the
+	/// scope later starts the variable out with what was left in it; see
+	/// ``preparedStorage(of:in:)``. A variable declared with `our` is the
+	/// package variable itself. A routine is one a `use` brought in; the
+	/// routines the program declares have no code yet.
+	///
+	/// - Parameters:
+	///   - name: The name with its sigil; a routine is `&` and its name.
+	///   - scope: The scope the code stands in.
+	///
+	/// The storage has to have been made before: the generator of such
+	/// code asks while it has the runtime to itself, so nothing can be
+	/// made here. It makes the storage of every name its code uses first,
+	/// with ``prepareCompileTimeStorage(of:from:_:)``.
+	///
+	/// - Returns: The container or the routine; `nil` when no scope
+	///   declares the name, for a routine of the program, and for a
+	///   variable no storage was made for.
+	public func compileTimeStorage(of name: String, from scope: ScopeID) -> Value? {
+		var next = scope.rawValue
+		while next >= 0 {
+			guard let index = indexOfVariable(name, in: next) else {
+				next = scopes[next].parent
+				continue
+			}
+			if scopes[next].variables[index].role == .routine {
+				let bare = String(name.dropFirst())
+				return scopes[next].imports.first(where: { $0.name == bare })?.routine
+			}
+			return scopes[next].compileTimeStorage[name]
+		}
+		return nil
+	}
+
+	/// Makes the storage of a variable for code that runs while the unit
+	/// is being read, unless it exists already or the name is not a
+	/// variable any scope around that code declares.
+	///
+	/// - Parameters:
+	///   - name: The name with its sigil.
+	///   - scope: The scope the code stands in.
+	///   - runtime: The runtime the unit is compiled for, handed over by
+	///     whoever holds it at the moment.
+	public func prepareCompileTimeStorage(of name: String, from scope: ScopeID, _ runtime: inout Runtime) {
+		var next = scope.rawValue
+		while next >= 0 {
+			guard let index = indexOfVariable(name, in: next) else {
+				next = scopes[next].parent
+				continue
+			}
+			let declared = scopes[next].variables[index]
+			if declared.role == .routine || scopes[next].compileTimeStorage[name] != nil {
+				return
+			}
+			if declared.role == .variable && declared.scope == .our {
+				// The package keeps the variable alive.
+				let key = String(name.prefix(1)) + packagePrefix(of: ScopeID(next)) + String(name.dropFirst())
+				scopes[next].compileTimeStorage[name] = runtime.globalVariable(key)
+				return
+			}
+			let storage: Value
+			if name.hasPrefix("@") {
+				storage = runtime.makeArray()
+			} else if name.hasPrefix("%") {
+				storage = runtime.makeHash()
+			} else if name == "$!" || name == "$/" {
+				// These hold `Nil` until something is stored.
+				let descriptor = runtime.makeDescriptor(constraint: .mu, defaultValue: runtime.nilValue, name: name)
+				storage = runtime.makeScalar(descriptor: descriptor)
+			} else if name.hasPrefix("$") {
+				storage = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
+			} else {
+				return
+			}
+			compileTimeRoots.append(runtime.heap.addPermanentRoot(storage))
+			scopes[next].compileTimeStorage[name] = storage
+			return
+		}
+	}
+
+	/// The storage a variable of a scope was given for code that ran while
+	/// the unit was read; `nil` for a variable no such code named.
+	///
+	/// - Parameters:
+	///   - name: The name with its sigil.
+	///   - scope: The scope that declares the variable.
+	public func preparedStorage(of name: String, in scope: ScopeID) -> Value? {
+		scopes[scope.rawValue].compileTimeStorage[name]
+	}
+
+	/// Gives up what this environment kept alive for the compilation: the
+	/// values of `BEGIN` constructs and the storage made for them. The
+	/// compilation driver calls it when the unit has compiled or failed;
+	/// what the code of the unit uses, it holds itself by then.
+	public func releaseCompileTimeRoots() {
+		guard let runtime else {
+			return
+		}
+		for root in compileTimeRoots {
+			runtime.pointee.heap.removePermanentRoot(root)
+		}
+		compileTimeRoots = []
+		compileTimeValues = []
+		var index = 0
+		while index < scopes.count {
+			scopes[index].compileTimeStorage = [:]
+			index += 1
+		}
 	}
 }

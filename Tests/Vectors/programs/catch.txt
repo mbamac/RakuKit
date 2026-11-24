@@ -1,0 +1,50 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/catch.programs
+ok	{ die "x"; CATCH { default { say "caught: ", .message } } }	caught: x\n
+ok	{ die "x"; CATCH { default { say "caught: $_" } } }	caught: x\n
+ok	{ die 42; CATCH { default { say .payload } } }	42\n
+ok	{ die; CATCH { default { say .message } } }	Died\n
+ok	{ die "x"; CATCH { default { say $_.WHAT } } }	(AdHoc)\n
+ok	try { die "boom"; CATCH { default { say .message } } }; say "after"	boom\nafter\n
+ok	sub f { die "oops"; CATCH { default { say "in f: ", .message } } }; f(); say "done"	in f: oops\ndone\n
+ok	sub f { die "x" }; { f(); CATCH { default { say "caught ", .message } } }	caught x\n
+ok	CATCH { default { say "top: ", .message } }; die "a"; say "never"	top: a\n
+ok	{ say 1; die "x"; say 2; CATCH { default { say "h" } } }; say 3	1\nh\n3\n
+ok	{ die "x"; CATCH { default { say "1" } } }; { die "y"; CATCH { default { say "2" } } }	1\n2\n
+ok	for 1, 2, 3 { die "x$_"; CATCH { default { say .message } } }	x1\nx2\nx3\n
+ok	{ die "x"; CATCH { when X::AdHoc { say "adhoc" } } }	adhoc\n
+ok	{ die "x"; CATCH { when "x" { say "matched" } } }	matched\n
+ok	{ die "x"; CATCH { when X::NYI { say 1 }; default { say 2 } } }	2\n
+ok	try { { die "x"; CATCH { when X::NYI { say "no" } } }; say "not reached" }; say $!.message	x\n
+err	{ die "x"; CATCH { say "in catch" } }	in catch\n	X::AdHoc	x
+err	try { die "x"; CATCH { when X::NYI { } } }; say "after"		X::AdHoc	x
+ok	sub f { die "x"; CATCH { default { 7 } } }; say f() === Nil	True\n
+ok	sub f { die "x"; CATCH { default { return 7 } } }; say f()	7\n
+ok	my $f = { die "x"; CATCH { default { 7 } } }; say $f() === Nil	True\n
+ok	try { die "a" }; { die "b"; CATCH { default { say $!.WHAT } } }	Nil\n
+ok	{ die "x"; CATCH { default { try { $_ = 5 }; say $!.message } } }	Cannot assign to an immutable value\n
+ok	{ die "x"; CATCH { default { } } }; say $!.message	x\n
+ok	sub f { die "x"; CATCH { default { } } }; f(); say $!.WHAT	Nil\n
+ok	try { { die "x"; CATCH { default { say "inner"; die "y" } } }; CATCH { default { say "outer: ", .message } } }	inner\nouter: y\n
+ok	sub f { die "x"; CATCH { default { say "caught"; die "again" } } }; try f(); say $!.message	caught\nagain\n
+ok	{ { die "x"; CATCH { default { { die "y"; CATCH { default { say "innermost: ", .message } } } } } }; say "back" }	innermost: y\nback\n
+ok	{ { die "x"; CATCH { default { .rethrow } } }; CATCH { default { say "outer ", .message } } }	outer x\n
+ok	{ { die "x"; CATCH { default { .throw } } }; CATCH { default { say "outer ", .message } } }	outer x\n
+ok	{ { die "x"; CATCH { default { die $_ } } }; CATCH { default { say "outer ", .message } } }	outer x\n
+ok	try { die "x" }; try $!.rethrow; say $!.message	x\n
+ok	try { die "x" }; try die $!; say $!.message	x\n
+ok	{ die "x"; say "after die"; CATCH { default { .resume } } }	after die\n
+ok	my $ok = 1; for 1, 2, 3, 4 { $ok *= 2; die; CATCH { default { .resume } } }; say $ok	16\n
+ok	{ say 1; die "x"; say 2; CATCH { default { say "h"; .resume; say "no" } } }	1\nh\n2\n
+ok	my $e; try { die "x"; CATCH { default { $e = $_ } } }; try $e.resume; say $!.message	Too late to resume this exception\n
+ok	sub f { try { return 5 }; 6 }; say f()	5\n
+ok	sub f { my $c = { return 5 }; try { $c() }; 6 }; say f()	5\n
+ok	sub f { my $c = -> $x { return $x }; try { $c(8) }; 6 }; say f()	8\n
+ok	my $ok = 1; sub bar { CATCH { default { $ok = 0 } }; return 1 }; bar(); say $ok	1\n
+err	{ CATCH { default { } }; CATCH { default { } } }		X::Phaser::Multiple	Only one CATCH block is allowed
+err	X::NYI.throw		X::Parameter::InvalidConcreteness	Invocant of method 'throw' must be an object instance of type
+ok	try X::NYI.throw; say $!.message	Invocant of method 'throw' must be an object instance of type\n'Exception', not a type object of type 'X::NYI'. Did you forget a\n'.new'?\n
+ok	try X::NYI.rethrow; say $!.WHAT	(InvalidConcreteness)\n
+err	my int $x = try { die 'x' }; say 'no'		X::AdHoc	Cannot unbox a type object (Nil) to int.
+err	my num $x = try { die 'x' }; say 'no'		X::AdHoc	Cannot unbox a type object (Nil) to a num.
+err	my str $x = try { die 'x' }; say 'no'		X::AdHoc	Cannot unbox a type object (Nil) to a str.
+ok	my Int $x = try { die 'x' }; say $x.WHAT	(Int)\n

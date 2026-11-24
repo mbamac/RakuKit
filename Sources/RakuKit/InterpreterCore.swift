@@ -267,6 +267,9 @@ final class InterpreterCore: @unchecked Sendable {
 		} catch {
 			if let failure = error as? ParseFailure {
 				outcome.failure = RakuError(failure)
+			} else if error is CompileTimeExit {
+				// Code that ran while the program was read ended it: no
+				// failure, and the status is in the runtime.
 			} else {
 				outcome.failure = RakuError(
 					typeName: RakuError.internalErrorTypeName,

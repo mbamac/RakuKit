@@ -62,6 +62,38 @@ public struct Runtime: ~Copyable {
 	// frame an interpreter loop was entered for: the loop has nothing to
 	// go on with, and leaves as if that frame had returned by itself.
 	var returnEndedLoop: Bool
+	// What kind of thing the pending failure is: the raw value of one
+	// member of `ExceptionCategories`. `catch` unless a control routine
+	// threw it.
+	var pendingCategory: UInt32
+	// Whether the frame that threw the pending failure can go on after the
+	// instruction that threw. Decided when the first loop sees the failure;
+	// a failure that has left the loop it was thrown in has lost the frame.
+	var pendingResumable: Bool
+	// The floor of the loop that has already looked for a handler of the
+	// pending failure among its frames and found none; -1 while no loop
+	// has. Valid only once a loop has seen the failure
+	// (`pendingThrowDepth >= 0`).
+	var pendingSearchedFloor: Int
+	// Where the topmost frame was when the loop that ran it last gave a
+	// failure up: what the leave actions of the frames given up next are
+	// chosen by.
+	var abandonedPC: UnsafePointer<UInt64>?
+	// Set by a slow path that changed the frames and then threw: the
+	// position of what is now the topmost frame, which the loop's own
+	// program counter no longer is.
+	var throwPCOverride: UnsafePointer<UInt64>?
+	// Set by a slow path of the loop that throws although the loop has
+	// nothing to look for: it has already found that no frame of the loop
+	// takes the pending failure, or the frame the loop was entered for has
+	// ended by a failure of its leave actions. The loop then gives up
+	// without looking again.
+	var searchIsOver: Bool
+	// The running handler block whose exception is being resumed, as an
+	// index of the task's records; -1 when none is.
+	var resumeRecord: Int
+	// The types and native functions of control exceptions.
+	var controlSupport: ControlSupport
 	/// The native functions compiled code calls for steps that have no
 	/// instruction.
 	public internal(set) var intrinsics: CoreIntrinsics
@@ -115,6 +147,10 @@ public struct Runtime: ~Copyable {
 	// What runs when the program ends, in queueing order; each callable in
 	// a permanent root slot.
 	var endPhasers: [RootIndex]
+	// True from the moment a unit starts the blocks that run before its
+	// first statement until the last of them is done. A program that ends
+	// in between never started, and runs nothing at its end.
+	var runningInitPhasers = false
 
 	/// The status the program asked to end with by calling `exit`; `nil`
 	/// while it has not. Whoever runs a program clears it before the
@@ -188,6 +224,14 @@ public struct Runtime: ~Copyable {
 		pendingFault = nil
 		pendingThrowDepth = -1
 		returnEndedLoop = false
+		pendingCategory = ExceptionCategories.catch.rawValue
+		pendingResumable = false
+		pendingSearchedFloor = -1
+		abandonedPC = nil
+		throwPCOverride = nil
+		searchIsOver = false
+		resumeRecord = -1
+		controlSupport = ControlSupport()
 		intrinsics = CoreIntrinsics()
 		typeNames = [:]
 		endPhasers = []
@@ -212,10 +256,12 @@ public struct Runtime: ~Copyable {
 		installCoreControl()
 		installCoreLists()
 		installCoreExceptions()
+		installCoreControlExceptions()
 		installCoreHashes()
 		installCoreProgram()
 		installCoreVariables()
 		installCoreRegexes()
+		installCorePhasers()
 	}
 
 	deinit {
@@ -399,6 +445,7 @@ public struct Runtime: ~Copyable {
 		defineCoreType("Hash", parents: [.map], as: .hash)
 		defineCoreType("Pair", parents: [.any], as: .pair)
 		defineCoreType("CallFrame", parents: [.any], as: .callFrame)
+		defineCoreType("Label", parents: [.any], as: .label)
 
 		core.nilObject = types.typeObject(of: .nilType)
 		core.anyObject = types.typeObject(of: .any)
@@ -409,6 +456,8 @@ public struct Runtime: ~Copyable {
 		// The slot exists from the start, so that describing a failure
 		// never has to allocate one.
 		core.pendingException = heap.addPermanentRoot(.absent)
+		core.pendingLabel = heap.addPermanentRoot(.absent)
+		core.pendingOrigin = heap.addPermanentRoot(.absent)
 
 		// Not `unconstrained`, although it accepts everything: that keeps
 		// the inline path of an assignment away from a container that has

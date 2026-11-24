@@ -117,8 +117,10 @@ extension Runtime {
 			// No handler among the frames of this call took the exception.
 			// It goes on to the native code that made the call, across
 			// which nothing can be resumed, so the frames are given up
-			// here; the description of the failure stays pending.
-			unwindFrames(task, to: savedDepth)
+			// here, each after its leave actions; the description of the
+			// failure stays pending, unless one of those actions failed
+			// in its turn.
+			abandonFrames(task, to: savedDepth)
 			task.pointee.top = savedTop
 			throw Raise()
 		}
@@ -128,14 +130,6 @@ extension Runtime {
 	}
 
 	// MARK: Frames
-
-	// Gives up the frames above `depth`. This is the one way frames end
-	// without returning, so whatever a frame has to do on its way out (its
-	// queue of leave actions) will be run from here.
-	@inline(__always)
-	func unwindFrames(_ task: UnsafeMutablePointer<VMTask>, to depth: Int) {
-		task.pointee.frameCount = depth
-	}
 
 	// Makes a frame for `callee`, a closure or a code object, whose
 	// registers start at slot `base`, where the arguments already lie.

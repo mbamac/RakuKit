@@ -85,15 +85,29 @@ public enum ControlOpcode: UInt8, CaseIterable, Sendable {
 	/// jumps by `bc` when `r[a]` holds a value: when the argument of a
 	/// parameter was passed
 	case jumpIfPresent
+	/// ends the handler block the frame is the run of (`CATCH`, `CONTROL`).
+	/// When `r[a]` is `True` the block has taken the exception: every
+	/// frame above the frame of the handler's code is given up, and that
+	/// frame goes on at the handler's target. Otherwise the block is over
+	/// without having taken it, and the search for a handler goes on below
+	/// it. `b` is not used.
+	case endHandler
+	/// leaves the scopes whose leave actions cover this instruction and do
+	/// not cover the target: runs those actions, then jumps by `bc`. `a`
+	/// is not used.
+	case leaveTo
+	/// runs every leave action that covers this instruction, then returns
+	/// `r[a]` as `ret` does. `b` is not used.
+	case leaveReturn
 
 	/// How the instruction uses its operands.
 	public var shape: ControlOperandShape {
 		switch self {
 		case .callWith:
 			return .registerConstant
-		case .returnFrom, .dispatch:
+		case .returnFrom, .dispatch, .endHandler, .leaveReturn:
 			return .registerPair
-		case .jumpIfPresent:
+		case .jumpIfPresent, .leaveTo:
 			return .registerJump
 		}
 	}

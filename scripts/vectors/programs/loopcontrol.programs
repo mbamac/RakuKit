@@ -1,0 +1,69 @@
+# next, last and redo in the loops, labels, CONTROL, warn and when. Each line is
+# a program; see scripts/vectors/program-vectors.pl.
+
+# The loops
+my $i = 0; while $i < 5 { $i++; next if $i == 3; say $i }
+my $i = 0; while $i < 10 { $i++; last if $i == 4; say $i }
+my $i = 0; until $i > 5 { $i++; next if $i == 2; say $i }
+my $i = 0; repeat { $i++; next if $i == 2; say $i } while $i < 4
+my $i = 0; repeat { $i++; last if $i == 3; say $i } while $i < 10
+my $i = 0; while True { $i++; last if $i > 3 }; say $i
+for 1, 2, 3, 4 { next if $_ == 2; say $_ }
+for 1, 2, 3, 4 { last if $_ == 3; say $_ }
+my $n = 0; for 1, 2 { $n++; redo if $n == 1; say "$_:$n" }
+my $c = 0; for 1, 2 { for 1, 2 { $c++; last } }; say $c
+my $i = 0; while $i < 3 { $i++; for 1, 2 { next }; say $i }
+for 1, 2, 3 { if $_ == 2 { next }; say $_ }
+for 1, 2, 3 { { next if $_ == 2 }; say $_ }
+for 1, 2, 3 { try { next if $_ == 2 }; say $_ }
+
+# Labels
+OUT: for 1, 2, 3 { for 4, 5 { next OUT if $_ == 4; say "no" }; say "no2" }; say "end"
+OUT: for 1, 2, 3 { for 4, 5, 6 { last OUT if $_ == 5; say $_ } }
+OUT: for 1, 2 { for 3, 4 { next OUT if $_ == 3; say "x" }; say "y" }
+OUT: for 1, 2 { OUT: for 3, 4 { last OUT }; say "after" }
+A: B: for 1, 2, 3 { last B if $_ == 2; say $_ }
+my $i = 0; LOOP: while $i < 5 { $i++; for 1, 2 { next LOOP if $i < 3 }; say $i }
+
+# next, last and redo reach the loop through calls
+sub f { next }; for 1, 2, 3 { f() if $_ == 2; say $_ }
+sub f { last }; for 1, 2, 3 { f() if $_ == 2; say $_ }
+my $b = { next }; for 1, 2, 3 { $b() if $_ == 2; say $_ }
+OUT: for 1, 2 { my $b = { last OUT }; for 3, 4 { $b(); say "no" }; say "no2" }; say "end"
+my $b; OUT: for 1, 2 { $b = { next OUT } }; for 1 { $b() }
+
+# Outside a loop
+next
+last
+redo
+say "a"; last
+OUT: for 1 { }; sub f { next OUT }; f()
+FOO: { last FOO }
+{ next; CATCH { default { say .message } } }
+try { last }; say "after"
+A: for 1 { }; A: for 1 { }
+
+# CONTROL and warn
+for 1, 2, 3 { last if $_ == 2; say $_; CONTROL { default { say "ctl" } } }
+{ warn "w"; say "after"; CONTROL { default { say "got ", .message; .resume } } }
+{ warn "w"; say "after"; CONTROL { default { say "got" } } }
+warn "x"; say "after"
+sub f { return 5; CONTROL { default { say "ctl" } } }; say f() === Nil
+{ die "x"; CONTROL { default { say "no" } } }
+for 1, 2 { say $_; CONTROL { when X::AdHoc { say "no" } } }
+
+# when and default
+for 1, 2, 3 { when 2 { say "two" }; default { say "other" } }
+for 1, 2, 3 { when 1 { say "one" }; when 2 { say "two" }; say "rest" }
+$_ = 3; when 3 { say "three" }; say "never"
+for 1, 2 { when 5 { say "five" }; say "none" }
+
+# Arrow blocks and repeat with a label
+my $b = -> { next }; for 1, 2, 3 { $b() if $_ == 2; say $_ }
+my $b = -> { last }; for 1, 2, 3 { $b() if $_ == 2; say $_ }
+my $b = -> $x { next if $x == 2 }; for 1, 2, 3 { $b($_); say $_ }
+my $b = -> $x { last if $x == 2 }; for 1, 2, 3 { $b($_); say $_ }
+my $i = 0; L: repeat { $i++; for 1, 2 { next L } } while $i < 3; say $i
+my $i = 0; L: repeat { $i++; for 1, 2 { last L } } while $i < 3; say $i
+my $i = 0; L: repeat { $i++; for 1, 2 { next L } } until $i >= 2; say $i
+my $i = 0; my $n = 0; L: repeat { $i++; $n++; redo L if $n == 1; say "$i:$n" } while $i < 2

@@ -25,12 +25,37 @@ public struct Program: Equatable, Sendable {
 public struct Statement: Equatable, Sendable {
 	/// What the statement is.
 	public var kind: StatementKind
-	/// The source covered by the statement, without its terminator.
+	/// The source covered by the statement, labels included, without its terminator.
 	public var range: SourceRange
+	/// The labels written in front of the statement, in source order. Each
+	/// one is declared in the scope the statement stands in. Only the last
+	/// one stands directly in front of the statement, and only in front of
+	/// a loop statement (``StatementKind/whileLoop(_:)``,
+	/// ``StatementKind/forLoop(_:)``) does it name a loop; any other label
+	/// is a symbol that names nothing a jump could reach.
+	public var labels: [StatementLabel]
 
 	/// Creates a statement node.
-	public init(kind: StatementKind, range: SourceRange) {
+	public init(kind: StatementKind, range: SourceRange, labels: [StatementLabel] = []) {
 		self.kind = kind
+		self.range = range
+		self.labels = labels
+	}
+}
+
+/// A label in front of a statement, as in `OUTER-LOOP: while … { … }`.
+public struct StatementLabel: Equatable, Sendable {
+	/// The name.
+	public var name: String
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+	/// The source covered by the name and the colon after it.
+	public var range: SourceRange
+
+	/// Creates a label.
+	public init(name: String, nameRange: SourceRange, range: SourceRange) {
+		self.name = name
+		self.nameRange = nameRange
 		self.range = range
 	}
 }
@@ -51,6 +76,67 @@ public indirect enum StatementKind: Equatable, Sendable {
 	case modified(ModifiedStatement)
 	/// A `use` statement.
 	case use(UseStatement)
+	/// A `CATCH` or `CONTROL` block. It handles what is thrown while the
+	/// innermost enclosing scope runs, wherever in that scope it stands.
+	case handler(HandlerBlock)
+	/// A `when` or `default` statement.
+	case when(WhenStatement)
+}
+
+/// The two kinds of blocks that handle what a scope throws.
+public enum HandlerKind: String, Hashable, Sendable {
+	/// Handles exceptions.
+	case `catch` = "CATCH"
+	/// Handles control exceptions: loop control, `return`, warnings.
+	case control = "CONTROL"
+}
+
+/// A `CATCH` or `CONTROL` block.
+///
+/// The node stays where it was written in the statement list, but it belongs
+/// to the whole innermost scope around it: the block, routine or unit whose
+/// statements hold it, also when parentheses or brackets stand in between.
+/// A scope has at most one handler of each kind; the parser rejects a second.
+///
+/// The scope of ``body`` is opened with ``ScopeKind/handler``: the handler
+/// has a topic, an exception variable and a match variable of its own, and
+/// the topic is what was thrown.
+public struct HandlerBlock: Equatable, Sendable {
+	/// Which handler this is.
+	public var kind: HandlerKind
+	/// The block that runs when something is thrown.
+	public var body: Block
+	/// The source covered by the keyword.
+	public var keywordRange: SourceRange
+
+	/// Creates a handler node.
+	public init(kind: HandlerKind, body: Block, keywordRange: SourceRange) {
+		self.kind = kind
+		self.body = body
+		self.keywordRange = keywordRange
+	}
+}
+
+/// A `when` or `default` statement.
+///
+/// When the topic matches the condition, the block runs and its value
+/// becomes the value of the enclosing block, which is left at once; a
+/// `default` block always runs. The topic is the one in effect where the
+/// statement stands; the block opens an ordinary scope.
+public struct WhenStatement: Equatable, Sendable {
+	/// What the topic is matched against; nil for `default`.
+	public var condition: Expr?
+	/// The block.
+	public var body: Block
+	/// The source covered by the keyword.
+	public var keywordRange: SourceRange
+
+	/// Creates a `when` or `default` node.
+	public init(condition: Expr?, body: Block, keywordRange: SourceRange) {
+		self.condition = condition
+		self.body = body
+		self.keywordRange = keywordRange
+	}
 }
 
 /// A block: statements in a lexical scope of their own.
@@ -362,6 +448,10 @@ public indirect enum ExprKind: Equatable, Sendable {
 	case indirectMethodCall(IndirectMethodCall)
 	/// A package declared with its block, such as `module M { … }`.
 	case package(PackageDeclaration)
+	/// The name of a label that is in scope, standing for the label: the
+	/// argument of `next`, `last` and `redo`, which are ordinary calls, and
+	/// a value like any other elsewhere.
+	case label(Name)
 }
 
 /// An integer literal: digits in a radix, of any length.
@@ -1222,6 +1312,12 @@ public enum StatementPrefixKeyword: String, Equatable, Sendable {
 	case `try`
 	/// Runs the block when the program ends.
 	case end = "END"
+	/// Runs what follows while the program is being compiled, as soon as
+	/// it has been parsed; the value it gave then is the value of the term.
+	case begin = "BEGIN"
+	/// Runs what follows once, before the first statement of the program;
+	/// the value it gave then is the value of the term.
+	case initial = "INIT"
 }
 
 /// What a statement prefix governs.
@@ -1240,11 +1336,22 @@ public struct StatementPrefix: Equatable, Sendable {
 	public var body: StatementPrefixBody
 	/// The source covered by the keyword.
 	public var keywordRange: SourceRange
+	/// For `BEGIN`: what the compilation environment answered when the
+	/// parser handed it the construct to run. It names the value the term
+	/// stands for. Nil for every other keyword, and for `BEGIN` when the
+	/// environment runs no code.
+	public var compileTimeValue: CompileTimeValueID?
 
 	/// Creates a statement prefix node.
-	public init(keyword: StatementPrefixKeyword, body: StatementPrefixBody, keywordRange: SourceRange) {
+	public init(
+		keyword: StatementPrefixKeyword,
+		body: StatementPrefixBody,
+		keywordRange: SourceRange,
+		compileTimeValue: CompileTimeValueID? = nil
+	) {
 		self.keyword = keyword
 		self.body = body
 		self.keywordRange = keywordRange
+		self.compileTimeValue = compileTimeValue
 	}
 }

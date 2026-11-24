@@ -355,6 +355,7 @@ struct BytecodeTests {
 			builder.emitJump(opcode, p0, p1, to: end)
 		}
 		builder.emitJumpIfPresent(p0, to: end)
+		builder.emitLeave(to: end)
 		builder.emitCall(t0, argumentCount: 1)
 		builder.emitCallNative(plus, t0, argumentCount: 2)
 		builder.emitCallMethod(method, t0, argumentCount: 1)
@@ -362,6 +363,8 @@ struct BytecodeTests {
 		builder.emitCallWith(t0, argumentCount: 2, callSite: callSite)
 		builder.emitReturnFrom(p0, token: p1)
 		builder.emitDispatch(t2, arguments: p1)
+		builder.emitLeaveReturn(p0)
+		builder.emitEndHandler(p0)
 		// The nested code of a closure is a constant of the enclosing code, a
 		// value that exists before the enclosing code is finished.
 		var nested = CodeBuilder(name: "nested", parameterCount: 0)
@@ -433,6 +436,7 @@ struct BytecodeTests {
 			"jumpIfGe r0, r1,",
 			"jumpIfNotGe r0, r1,",
 			"jumpIfPresent r0,",
+			"leaveTo r0,",
 		]
 		let tail: [String] = [
 			"call r2, 1",
@@ -441,6 +445,8 @@ struct BytecodeTests {
 			"callWith r2, k6 (16 bytes)",
 			"returnFrom r0, r1",
 			"dispatch r4, r1",
+			"leaveReturn r0, r0",
+			"endHandler r0, r0",
 			"closure r2, k7 (<Code>)",
 			"loadCapture r2, 0",
 			"newArray r2, k3 (<ContainerDescriptor>)",

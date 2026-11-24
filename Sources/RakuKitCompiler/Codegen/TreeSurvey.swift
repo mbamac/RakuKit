@@ -53,6 +53,89 @@ enum TreeSurvey {
 		return found
 	}
 
+	/// The `INIT` constructs written directly in a scope, in source order.
+	static func initPhasers(in statements: [Statement]) -> [StatementPrefix] {
+		var found: [StatementPrefix] = []
+		visit(statements, reach: .scope) { expression in
+			if case .statementPrefix(let prefix) = expression.kind, prefix.keyword == .initial {
+				found.append(prefix)
+			}
+		}
+		return found
+	}
+
+	/// Tells whether an `INIT` construct stands anywhere in the statements,
+	/// in whatever scope or nested function.
+	static func hasInitPhaser(_ statements: [Statement]) -> Bool {
+		var found = false
+		visit(statements, reach: .unit) { expression in
+			if case .statementPrefix(let prefix) = expression.kind, prefix.keyword == .initial {
+				found = true
+			}
+		}
+		return found
+	}
+
+	/// The `CATCH` and `CONTROL` blocks of a scope, in source order: the
+	/// ones among its statements and the ones parentheses or brackets
+	/// stand around, which open no scope.
+	static func handlers(in statements: [Statement]) -> [HandlerBlock] {
+		var found: [HandlerBlock] = []
+		visit(statements, reach: .scope, { _ in }, each: { statement in
+			if case .handler(let handler) = statement.kind {
+				found.append(handler)
+			}
+		})
+		return found
+	}
+
+	/// Tells whether a `CONTROL` block stands anywhere in the frame of the
+	/// statements: in their scope or in a block that runs where it stands.
+	/// A `return` in such a frame has to be shown to the block.
+	static func hasControlHandler(_ statements: [Statement]) -> Bool {
+		var found = false
+		visit(statements, reach: .frame, { _ in }, each: { statement in
+			if case .handler(let handler) = statement.kind, handler.kind == .control {
+				found = true
+			}
+		})
+		return found
+	}
+
+	/// Tells whether a `when` or `default` statement stands directly among
+	/// the statements: the block they are the statements of is then one
+	/// that can be left early with a value.
+	static func hasWhen(_ statements: [Statement]) -> Bool {
+		statements.contains { statement in
+			if case .when = statement.kind {
+				return true
+			}
+			return false
+		}
+	}
+
+	/// The names, with sigil, of the lexical variables the statements name
+	/// anywhere, in whatever scope or nested function, whether they use or
+	/// declare them.
+	static func variableNames(in statements: [Statement]) -> Set<String> {
+		var names: Set<String> = []
+		visit(statements, reach: .unit) { expression in
+			switch expression.kind {
+			case .variable(let variable):
+				if !variable.isQualified && variable.twigil == nil {
+					names.insert(variable.text)
+				}
+			case .declaration(let declaration):
+				if declaration.variable.twigil == nil {
+					names.insert(declaration.variable.text)
+				}
+			default:
+				break
+			}
+		}
+		return names
+	}
+
 	/// Tells whether the frame of the statements needs the variable `$!`:
 	/// whether it holds a `try`, which stores into it, or a `die` without
 	/// arguments, which reads it.
@@ -134,85 +217,99 @@ enum TreeSurvey {
 
 	/// Calls `body` for every expression of the statements within reach,
 	/// each before the expressions it contains.
-	static func visit(_ statements: [Statement], reach: Reach, _ body: (Expr) -> Void) {
+	static func visit(_ statements: [Statement], reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void = { _ in }) {
 		for statement in statements {
-			visit(statement, reach: reach, body)
+			visit(statement, reach: reach, body, each: each)
 		}
 	}
 
-	static func visit(_ statement: Statement, reach: Reach, _ body: (Expr) -> Void) {
+	static func visit(_ statement: Statement, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void = { _ in }) {
+		each(statement)
 		switch statement.kind {
 		case .expression(let expression):
-			visit(expression, reach: reach, body)
+			visit(expression, reach: reach, body, each: each)
 		case .block(let block):
 			if reach != .scope {
-				visit(block.statements, reach: reach, body)
+				visit(block.statements, reach: reach, body, each: each)
 			}
 		case .conditional(let conditional):
 			for branch in conditional.branches {
 				// A condition belongs to the scope around the statement.
-				visit(branch.condition, reach: reach, body)
+				visit(branch.condition, reach: reach, body, each: each)
 				if reach != .scope {
-					visit(branch.body.statements, reach: reach, body)
+					visit(branch.body.statements, reach: reach, body, each: each)
 				}
 			}
 			if reach != .scope, let elseBlock = conditional.elseBlock {
-				visit(elseBlock.statements, reach: reach, body)
+				visit(elseBlock.statements, reach: reach, body, each: each)
 			}
 		case .whileLoop(let loop):
-			visit(loop.condition, reach: reach, body)
+			visit(loop.condition, reach: reach, body, each: each)
 			if reach != .scope {
-				visit(loop.body.statements, reach: reach, body)
+				visit(loop.body.statements, reach: reach, body, each: each)
 			}
 		case .forLoop(let loop):
-			visit(loop.source, reach: reach, body)
+			visit(loop.source, reach: reach, body, each: each)
 			if reach != .scope {
 				// The default values of the block's parameters run in the
 				// frame of the loop.
 				if let signature = loop.signature {
-					visit(signature, reach: reach, body)
+					visit(signature, reach: reach, body, each: each)
 				}
-				visit(loop.body.statements, reach: reach, body)
+				visit(loop.body.statements, reach: reach, body, each: each)
 			}
 		case .modified(let modified):
 			// A modifier opens no scope: the statement and the expressions
 			// of its modifiers belong to the scope around them.
-			visit(modified.body, reach: reach, body)
+			visit(modified.body, reach: reach, body, each: each)
 			if let condition = modified.condition {
-				visit(condition.expression, reach: reach, body)
+				visit(condition.expression, reach: reach, body, each: each)
 			}
 			if let loop = modified.loop {
-				visit(loop.expression, reach: reach, body)
+				visit(loop.expression, reach: reach, body, each: each)
 			}
 		case .use:
 			break
+		case .handler(let handler):
+			// A frame of its own, which belongs to the routine around it.
+			if reach == .unit || reach == .routine {
+				visit(handler.body.statements, reach: reach, body, each: each)
+			}
+		case .when(let when):
+			// The condition belongs to the scope around the statement.
+			if let condition = when.condition {
+				visit(condition, reach: reach, body, each: each)
+			}
+			if reach != .scope {
+				visit(when.body.statements, reach: reach, body, each: each)
+			}
 		}
 	}
 
 	// The default values of the parameters of a signature.
-	static func visit(_ signature: Signature, reach: Reach, _ body: (Expr) -> Void) {
+	static func visit(_ signature: Signature, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void = { _ in }) {
 		for parameter in signature.parameters {
 			if let value = parameter.defaultValue {
-				visit(value, reach: reach, body)
+				visit(value, reach: reach, body, each: each)
 			}
 		}
 	}
 
-	static func visit(_ arguments: ArgumentList, reach: Reach, _ body: (Expr) -> Void) {
+	static func visit(_ arguments: ArgumentList, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void = { _ in }) {
 		for argument in arguments.arguments {
 			switch argument {
 			case .positional(let expression), .flattened(let expression):
-				visit(expression, reach: reach, body)
+				visit(expression, reach: reach, body, each: each)
 			case .named(let named):
-				visit(named.value, reach: reach, body)
+				visit(named.value, reach: reach, body, each: each)
 			}
 		}
 	}
 
-	static func visit(_ expression: Expr, reach: Reach, _ body: (Expr) -> Void) {
+	static func visit(_ expression: Expr, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void = { _ in }) {
 		body(expression)
 		switch expression.kind {
-		case .integer, .decimal, .floating, .string, .variable, .typeName, .termName, .term, .wordList:
+		case .integer, .decimal, .floating, .string, .variable, .typeName, .termName, .term, .wordList, .label:
 			break
 		case .interpolated(let segments):
 			for segment in segments {
@@ -220,115 +317,120 @@ enum TreeSurvey {
 				case .literal:
 					break
 				case .expression(let inner):
-					visit(inner, reach: reach, body)
+					visit(inner, reach: reach, body, each: each)
 				case .block(let block):
 					// Runs where the string stands, in a scope of its own.
 					if reach != .scope {
-						visit(block.statements, reach: reach, body)
+						visit(block.statements, reach: reach, body, each: each)
 					}
 				}
 			}
 		case .parentheses(let statements), .arrayComposer(let statements):
 			// Parentheses and brackets open no scope.
-			visit(statements, reach: reach, body)
+			visit(statements, reach: reach, body, each: each)
 		case .prefix(_, let operand), .postfix(_, let operand):
-			visit(operand, reach: reach, body)
+			visit(operand, reach: reach, body, each: each)
 		case .infix(_, let left, let right):
-			visit(left, reach: reach, body)
-			visit(right, reach: reach, body)
+			visit(left, reach: reach, body, each: each)
+			visit(right, reach: reach, body, each: each)
 		case .listInfix(_, let operands):
 			for operand in operands {
-				visit(operand, reach: reach, body)
+				visit(operand, reach: reach, body, each: each)
 			}
 		case .chain(let chain):
 			for operand in chain.operands {
-				visit(operand, reach: reach, body)
+				visit(operand, reach: reach, body, each: each)
 			}
 		case .ternary(let ternary):
-			visit(ternary.condition, reach: reach, body)
-			visit(ternary.whenTrue, reach: reach, body)
-			visit(ternary.whenFalse, reach: reach, body)
+			visit(ternary.condition, reach: reach, body, each: each)
+			visit(ternary.whenTrue, reach: reach, body, each: each)
+			visit(ternary.whenFalse, reach: reach, body, each: each)
 		case .assignment(let assignment):
-			visit(assignment.target, reach: reach, body)
-			visit(assignment.value, reach: reach, body)
+			visit(assignment.target, reach: reach, body, each: each)
+			visit(assignment.value, reach: reach, body, each: each)
 		case .compoundAssignment(let compound):
-			visit(compound.target, reach: reach, body)
-			visit(compound.value, reach: reach, body)
+			visit(compound.target, reach: reach, body, each: each)
+			visit(compound.value, reach: reach, body, each: each)
 		case .call(let call):
-			visit(call.arguments, reach: reach, body)
+			visit(call.arguments, reach: reach, body, each: each)
 		case .methodCall(let call):
-			visit(call.invocant, reach: reach, body)
-			visit(call.arguments, reach: reach, body)
+			visit(call.invocant, reach: reach, body, each: each)
+			visit(call.arguments, reach: reach, body, each: each)
 		case .declaration(let declaration):
 			if let initializer = declaration.initializer {
 				switch initializer {
 				case .assign(let initial), .bind(let initial):
-					visit(initial, reach: reach, body)
+					visit(initial, reach: reach, body, each: each)
 				}
 			}
 		case .binding(let binding):
-			visit(binding.target, reach: reach, body)
-			visit(binding.value, reach: reach, body)
+			visit(binding.target, reach: reach, body, each: each)
+			visit(binding.value, reach: reach, body, each: each)
 		case .pair(let pair):
-			visit(pair.value, reach: reach, body)
+			visit(pair.value, reach: reach, body, each: each)
 		case .hashComposer(let composer):
 			// The braces of a hash declare nothing: what stands between
 			// them belongs to the scope around.
 			if let content = composer.content {
-				visit(content, reach: reach, body)
+				visit(content, reach: reach, body, each: each)
 			}
 		case .subscripted(let subscripted):
-			visit(subscripted.base, reach: reach, body)
+			visit(subscripted.base, reach: reach, body, each: each)
 			if let index = subscripted.index {
-				visit(index, reach: reach, body)
+				visit(index, reach: reach, body, each: each)
 			}
 			for adverb in subscripted.adverbs {
-				visit(adverb.value, reach: reach, body)
+				visit(adverb.value, reach: reach, body, each: each)
 			}
 		case .invocation(let invocation):
-			visit(invocation.callee, reach: reach, body)
-			visit(invocation.arguments, reach: reach, body)
+			visit(invocation.callee, reach: reach, body, each: each)
+			visit(invocation.arguments, reach: reach, body, each: each)
 		case .statementPrefix(let prefix):
-			// What `END` governs runs in a frame of its own. What `try`
+			// What `BEGIN` governs ran while the program was read: the
+			// code of the unit has nothing of it but its value. What `END`
+			// and `INIT` govern runs in a frame of its own. What `try`
 			// governs runs where it stands: a statement in the scope
 			// around it, a block in a scope of its own.
+			if prefix.keyword == .begin {
+				break
+			}
 			guard prefix.keyword == .try || reach == .unit || reach == .routine else {
 				break
 			}
 			switch prefix.body {
 			case .statement(let statement):
-				visit(statement, reach: reach, body)
+				visit(statement, reach: reach, body, each: each)
 			case .block(let block):
 				if reach != .scope {
-					visit(block.statements, reach: reach, body)
+					visit(block.statements, reach: reach, body, each: each)
 				}
 			}
 		case .block(let block):
 			// A frame of its own.
 			if reach == .unit || reach == .routine {
-				visit(block.statements, reach: reach, body)
+				visit(block.statements, reach: reach, body, each: each)
 			}
 		case .routine(let declaration):
 			if reach == .unit {
 				if let signature = declaration.signature {
-					visit(signature, reach: reach, body)
+					visit(signature, reach: reach, body, each: each)
 				}
-				visit(declaration.body.statements, reach: reach, body)
+				visit(declaration.body.statements, reach: reach, body, each: each)
 			}
 		case .arrowBlock(let block):
 			// A frame of its own.
 			if reach == .unit || reach == .routine {
-				visit(block.signature, reach: reach, body)
-				visit(block.body.statements, reach: reach, body)
+				visit(block.signature, reach: reach, body, each: each)
+				visit(block.body.statements, reach: reach, body, each: each)
 			}
 		case .indirectMethodCall(let call):
-			visit(call.name, reach: reach, body)
-			visit(call.invocant, reach: reach, body)
-			visit(call.arguments, reach: reach, body)
+			visit(call.name, reach: reach, body, each: each)
+			visit(call.invocant, reach: reach, body, each: each)
+			visit(call.arguments, reach: reach, body, each: each)
 		case .package(let package):
 			// The block of a package runs where it stands, in a scope of its own.
 			if reach != .scope {
-				visit(package.body.statements, reach: reach, body)
+				visit(package.body.statements, reach: reach, body, each: each)
 			}
 		case .regex, .protoDispatch:
 			break

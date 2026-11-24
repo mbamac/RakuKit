@@ -46,6 +46,7 @@ private let coreTypeCases: [CoreTypeCase] = [
 	CoreTypeCase(name: "Hash", id: .hash, raw: 27, parents: [.map], mro: [.hash, .map, .cool, .any, .mu]),
 	CoreTypeCase(name: "Pair", id: .pair, raw: 28, parents: [.any], mro: [.pair, .any, .mu]),
 	CoreTypeCase(name: "CallFrame", id: .callFrame, raw: 29, parents: [.any], mro: [.callFrame, .any, .mu]),
+	CoreTypeCase(name: "Label", id: .label, raw: 30, parents: [.any], mro: [.label, .any, .mu]),
 ]
 
 /// The exception classes the core defines after the fixed types, each with
@@ -75,6 +76,14 @@ let coreExceptionClassCases: [ExceptionClassCase] = [
 	ExceptionClassCase(name: "X::OutOfRange", parent: "Exception"),
 	ExceptionClassCase(name: "X::Parameter::InvalidConcreteness", parent: "Exception"),
 	ExceptionClassCase(name: "RakuKit::InternalError", parent: "Exception"),
+	ExceptionClassCase(name: "X::ControlFlow", parent: "Exception"),
+	ExceptionClassCase(name: "X::ControlFlow::Return", parent: "X::ControlFlow"),
+	ExceptionClassCase(name: "X::PhaserExceptions", parent: "Exception"),
+	ExceptionClassCase(name: "CX::Next", parent: "Exception"),
+	ExceptionClassCase(name: "CX::Last", parent: "Exception"),
+	ExceptionClassCase(name: "CX::Redo", parent: "Exception"),
+	ExceptionClassCase(name: "CX::Return", parent: "Exception"),
+	ExceptionClassCase(name: "CX::Warn", parent: "Exception"),
 	ExceptionClassCase(name: "X::Hash::Store::OddNumber", parent: "Exception"),
 ]
 

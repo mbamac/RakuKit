@@ -12,9 +12,10 @@
 //    code whose range contains the position the frame is at.
 // 3. The handler decides what happens. `try` drops the frames above its own,
 //    stores the exception into the frame's `$!` and continues after the
-//    protected code. A handler that runs a block (`CATCH`, `CONTROL`) will
-//    call that block on top of the frames that are still there, and only
-//    afterwards either drop them or, for `.resume`, return into them.
+//    protected code. A handler that runs a block (`CATCH`, `CONTROL`) calls
+//    that block on top of the frames that are still there, and only
+//    afterwards either drops them or, for `.resume`, returns into them.
+//    How that is done is in `Handlers.swift`.
 // 4. When no frame of the loop has a handler, the loop gives up. If it was
 //    entered from a native function, that function sees a `Raise` in turn,
 //    the frames of the loop are dropped, and the search goes on in the loop
@@ -375,7 +376,9 @@ extension Runtime {
 	public mutating func fail(_ code: InternalFault.Code, _ message: String) -> Raise {
 		pendingFault = InternalFault(code: code, message: message)
 		pendingThrowDepth = -1
+		pendingCategory = ExceptionCategories.catch.rawValue
 		heap.setPermanentRoot(core.pendingException, to: .absent)
+		heap.setPermanentRoot(core.pendingLabel, to: .absent)
 		return Raise()
 	}
 
@@ -396,32 +399,23 @@ extension Runtime {
 	public mutating func raise(_ name: ExceptionName, _ message: String) -> Raise {
 		pendingFault = InternalFault(code: .exception, message: message, typeName: name.name)
 		pendingThrowDepth = -1
+		pendingCategory = ExceptionCategories.catch.rawValue
 		heap.setPermanentRoot(core.pendingException, to: .absent)
+		heap.setPermanentRoot(core.pendingLabel, to: .absent)
 		return Raise()
 	}
 
 	/// Makes an exception object the pending failure and returns the error
-	/// to throw.
+	/// to throw. This is a new throw, as `die` makes it: an object that
+	/// was thrown before tells of this throw from now on, and the object
+	/// of a control exception is thrown as an ordinary exception.
 	///
 	/// - Parameter exception: An exception. It does not have to be rooted
 	///   when it is passed; a value that is not an exception is wrapped in
 	///   an `X::AdHoc`.
 	/// - Returns: The error to throw.
 	public mutating func raise(exception: Value) -> Raise {
-		let scope = heap.openScope()
-		defer { heap.closeScope(scope) }
-		var thrown = heap.keep(heap.decont(exception))
-		if !isException(thrown) {
-			thrown = heap.keep(makeAdHoc(payload: thrown))
-		}
-		// The message is read before the exception becomes pending:
-		// reading it can call methods, and a failure in one of them would
-		// take the place of this one.
-		let message = exceptionMessage(of: thrown)
-		pendingFault = InternalFault(code: .exception, message: message, typeName: typeName(of: thrown))
-		pendingThrowDepth = -1
-		heap.setPermanentRoot(core.pendingException, to: thrown)
-		return Raise()
+		raiseObject(exception, keepingOrigin: false, asControl: false)
 	}
 
 	/// Returns the description of the pending failure and forgets the
@@ -449,7 +443,13 @@ extension Runtime {
 	mutating func clearPendingFailure() {
 		pendingFault = nil
 		pendingThrowDepth = -1
+		pendingCategory = ExceptionCategories.catch.rawValue
+		pendingResumable = false
+		pendingSearchedFloor = -1
+		resumeRecord = -1
 		heap.setPermanentRoot(core.pendingException, to: .absent)
+		heap.setPermanentRoot(core.pendingLabel, to: .absent)
+		heap.setPermanentRoot(core.pendingOrigin, to: .absent)
 	}
 
 	// The pending failure as an object, made now if it was only a
@@ -462,124 +462,24 @@ extension Runtime {
 			exception = makeException(ExceptionName(fault.typeName), message: fault.message)
 			heap.setPermanentRoot(core.pendingException, to: exception)
 		}
-		// Where it was thrown, unless it has been thrown before: an
-		// exception thrown again keeps its origin.
-		if isException(exception) && heap.field(exception.ref, ExceptionLayout.frame).isAbsent {
-			if pendingThrowDepth >= 0 {
-				heap.setField(exception.ref, ExceptionLayout.frame, .int(Int64(pendingThrowDepth)))
+		guard isException(exception) else {
+			return exception
+		}
+		// Where it was thrown, unless it says so already: an exception
+		// thrown again by `.rethrow` keeps its origin.
+		if heap.field(exception.ref, ExceptionLayout.frame).isAbsent {
+			let origin = heap.permanentRoot(core.pendingOrigin)
+			if pendingThrowDepth >= 0 && !origin.isAbsent {
+				heap.setField(exception.ref, ExceptionLayout.frame, origin)
 			}
 			if let line = pendingFault?.line {
 				heap.setField(exception.ref, ExceptionLayout.line, .int(Int64(line)))
 			}
 		}
+		// What a control exception carries.
+		if pendingCategory != ExceptionCategories.catch.rawValue && heap.field(exception.ref, ExceptionLayout.label).isAbsent {
+			heap.setField(exception.ref, ExceptionLayout.label, heap.permanentRoot(core.pendingLabel))
+		}
 		return exception
-	}
-
-	// MARK: Handlers
-
-	// What `findHandler` answers when the loop that asks has no frame left
-	// to run: an address no instruction has.
-	static var loopEnded: UnsafePointer<UInt64> {
-		UnsafePointer<UInt64>(bitPattern: 8).unsafelyUnwrapped
-	}
-
-	// Looks for the handler of the pending failure among the frames of one
-	// interpreter loop: from the topmost frame down to `floor`, the frame
-	// the loop was entered for. `pc` is the loop's program counter, just
-	// past the instruction that failed.
-	//
-	// When a handler takes the failure, its action is carried out and the
-	// result is the instruction to continue at, in what is then the topmost
-	// frame. Otherwise nothing has changed and the result is nil.
-	//
-	// A third outcome is ``loopEnded``: the frame the loop was entered for
-	// has been ended by a `return` from further up, and the loop has
-	// nothing to go on with. It is told by the result, so that the loop
-	// reads no state of the runtime to find out.
-	@inline(never)
-	mutating func findHandler(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>, floor: Int) -> UnsafePointer<UInt64>? {
-		if returnEndedLoop {
-			// A control instruction ended the frame and threw to say so;
-			// no failure is pending.
-			returnEndedLoop = false
-			return Runtime.loopEnded
-		}
-		noteFaultLocation(task, pc)
-		// A `return` on its way to its routine is not an exception either:
-		// it ends at the frame of that routine, wherever that is, and no
-		// handler in between takes it.
-		if returning {
-			let next = finishPendingReturn(task, floor: floor)
-			if returnEndedLoop {
-				returnEndedLoop = false
-				return Runtime.loopEnded
-			}
-			return next
-		}
-		// An `exit` on its way out is not an exception: nothing takes it.
-		guard pendingFault != nil, !exiting else {
-			return nil
-		}
-		// Everything thrown so far is an ordinary exception; control
-		// exceptions will carry their own category.
-		let category = ExceptionCategories.catch.rawValue
-		let frames = task.pointee.frames
-		var depth = task.pointee.frameCount - 1
-		// The position of a frame is the instruction before the one it
-		// would continue with: the failing one, or the call it waits in.
-		var position = pc
-		while depth >= floor {
-			let code = heap.codeObject(of: frames[depth].callee)
-			let info = heap.codePayload(code)
-			let count = Int(info.pointee.handlerCount)
-			if count > 0 {
-				let at = UInt32(truncatingIfNeeded: (position - UnsafePointer(info.pointee.entry.instructions)) - 1)
-				var index = 0
-				while index < count {
-					let handler = info.pointee.handlers[index]
-					if at >= handler.start && at < handler.end && handler.categories.rawValue & category != 0 {
-						return enterHandler(task, depth, handler, UnsafePointer(info.pointee.entry.instructions))
-					}
-					index += 1
-				}
-			}
-			// The frame the loop was entered for has no return address;
-			// the frames above it all have one.
-			guard depth > floor, let returnPC = frames[depth].returnPC else {
-				break
-			}
-			position = returnPC
-			depth -= 1
-		}
-		return nil
-	}
-
-	// Carries out a handler that takes the pending failure, in the frame at
-	// `depth`.
-	mutating func enterHandler(
-		_ task: UnsafeMutablePointer<VMTask>,
-		_ depth: Int,
-		_ handler: HandlerInfo,
-		_ instructions: UnsafePointer<UInt64>
-	) -> UnsafePointer<UInt64> {
-		// The object is made while every frame is still a root.
-		let exception = pendingExceptionObject()
-		switch handler.action {
-		case .unwindAndStore:
-			unwindFrames(task, to: depth + 1)
-			let record = task.pointee.frames[depth]
-			task.pointee.top = Int(record.limit)
-			let slot = task.pointee.registers + Int(record.base) + Int(handler.register)
-			// The exception goes into the variable as it is: what was
-			// thrown is what the program finds there, whatever the
-			// variable would accept in an assignment.
-			if slot.pointee.isContainer {
-				heap.setField(slot.pointee.ref, ScalarLayout.value, exception)
-			} else {
-				slot.pointee = exception
-			}
-		}
-		clearPendingFailure()
-		return instructions + Int(handler.target)
 	}
 }

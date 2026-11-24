@@ -929,7 +929,7 @@ struct ErrorTests {
 		"1 R- 2", "$0", "class A { }",
 		"do { }", "qw<a b>", "m/x/", "q:to/END/", "«a b»",
 		"$x.^name", "&infix:<+>", "1 Z+ 2", "4 !eq 5",
-		"given 1 { }", "with 1 { }", "constant X = 1", "BEGIN { }", "‘x’",
+		"given 1 { }", "with 1 { }", "constant X = 1", "LEAVE { }", "‘x’",
 		"@(1)", "%(a => 1)", "Foo::Bar", "no strict",
 	])
 	func notYetImplemented(code: String) {
