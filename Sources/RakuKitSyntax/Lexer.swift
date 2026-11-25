@@ -397,6 +397,12 @@ public struct Lexer {
 				position = nameStart + 1
 				return Variable(sigil: sigil, name: String(mark), range: SourceRange(start, position))
 			}
+			if sigil == .scalar && twigil == nil && mark == "¢" {
+				// The match in progress, which code inside a regex finds
+				// in `$/`: the two are one variable here.
+				position = nameStart + 1
+				return Variable(sigil: sigil, name: "/", range: SourceRange(start, position))
+			}
 			return nil
 		}
 		while scalar(at: end) == ":" && scalar(at: end + 1) == ":", let next = identifierEnd(from: end + 2) {

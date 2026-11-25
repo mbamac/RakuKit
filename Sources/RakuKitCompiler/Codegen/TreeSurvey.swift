@@ -116,6 +116,18 @@ enum TreeSurvey {
 		return found
 	}
 
+	/// The regexes declared as methods directly in the body of a class or
+	/// a role, in source order.
+	static func regexMethods(in statements: [Statement]) -> [RegexMethodDeclaration] {
+		var found: [RegexMethodDeclaration] = []
+		visit(statements, reach: .scope) { expression in
+			if case .regexMethod(let declaration) = expression.kind {
+				found.append(declaration)
+			}
+		}
+		return found
+	}
+
 	/// The `END` blocks written directly in a scope, in source order.
 	static func endPhasers(in statements: [Statement]) -> [StatementPrefix] {
 		var found: [StatementPrefix] = []
@@ -559,6 +571,23 @@ enum TreeSurvey {
 			// the regex is written, like blocks used as values.
 			for thunk in RegexCompiler.thunks(of: literal) {
 				visit(thunk.expression, reach: reach, body, each: each)
+			}
+		case .regexMethod(let declaration):
+			if let method = declaration.method {
+				// The regex is made in a method of its own, a frame
+				// like that of any method.
+				if reach == .unit {
+					if let signature = method.signature {
+						visit(signature, reach: reach, body, each: each)
+					}
+					visit(method.body.statements, reach: reach, body, each: each)
+				}
+			} else if let literal = declaration.regex {
+				// As for a regex literal: what the pattern needs of the
+				// program is evaluated where the regex is made.
+				for thunk in RegexCompiler.thunks(of: literal) {
+					visit(thunk.expression, reach: reach, body, each: each)
+				}
 			}
 		case .protoDispatch, .selfReference, .attributeVariable, .currentClass, .currentRole, .composingClass, .currentPackage:
 			break

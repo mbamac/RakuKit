@@ -926,7 +926,7 @@ struct ErrorTests {
 	@Test("constructs that are outside the supported language are reported as not yet implemented", arguments: [
 		"my ($a, $b) = 1, 2", "my Int:D $y", "my $y is rw", "my $y ::= 1",
 		"$x .= foo", "loop { }",
-		"1 R- 2", "grammar G { }",
+		"1 R- 2",
 		"do { }", "qw<a b>", "m/x/", "q:to/END/", "«a b»",
 		"$x.?name", "&infix:<+>", "1 Z+ 2", "4 !eq 5",
 		"given 1 { }", "with 1 { }", "constant X = 1", "LEAVE { }", "‘x’",

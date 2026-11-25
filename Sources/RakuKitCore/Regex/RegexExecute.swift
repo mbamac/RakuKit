@@ -91,7 +91,29 @@ extension Runtime {
 
 			switch RegexOpcode.decode(word) {
 			case .rxEnter:
-				let subject = regs[RegexFrame.target]
+				var subject = regs[RegexFrame.target]
+				if heap.isList(subject) {
+					// The registers of a frame that stopped with ways to
+					// match left: this frame takes its place and goes on
+					// with the next way, at its last choice point.
+					let record = task.pointee.frames[task.pointee.frameCount - 1]
+					guard restoreRegexFrame(subject, regs, registerCount: Int(record.limit) - Int(record.base)) else {
+						throw regexCalledWrongly()
+					}
+					text = heap.matchTargetView(regs[RegexFrame.target].ref)
+					pos = Int(regs[RegexFrame.position].intValue)
+					top = Int(regs[RegexFrame.top].intValue)
+					codeBase = pc - 1
+					regs[RegexFrame.codeBase] = .int(Int64(Int(bitPattern: codeBase)))
+					matched = false
+					break
+				}
+				if Instruction.a(word) != 0 {
+					// A method: the match in progress it was called on
+					// gives the text and the position.
+					try enterRegexMethod(regs)
+					subject = regs[RegexFrame.target]
+				}
 				guard heap.isMatchTarget(subject), regs[RegexFrame.position].isInt, regs[RegexFrame.flags].isInt else {
 					throw regexCalledWrongly()
 				}
@@ -269,6 +291,7 @@ extension Runtime {
 						let isList = operand & RegexBindingCode.listFlag != 0
 						entries[top] = .capture(name: Instruction.wide(word) * 2 + (isList ? 1 : 0), from: pos, to: end)
 						top += 1
+						regs[RegexFrame.flags] = .int(regs[RegexFrame.flags].intValue | RegexCallFlags.capturing)
 						pos = end
 					} else {
 						matched = false
@@ -276,20 +299,48 @@ extension Runtime {
 				}
 
 			case .rxPass:
-				let flags = regs[RegexFrame.flags].intValue
-				if flags >> RegexCallFlags.skipShift > 0 {
-					// The caller has seen this way to match already and
-					// asks for the next one.
-					regs[RegexFrame.flags] = .int(flags - (1 << RegexCallFlags.skipShift))
-					matched = false
-					break
-				}
 				let base = Int(regs[RegexFrame.base].intValue)
 				regs[RegexFrame.position] = .int(Int64(pos))
 				regs[RegexFrame.result] = makeMatchResult(
 					regs, consts, entries, base: base, top: top, to: pos, table: Instruction.a(word))
-				// The choice points of a regex that has matched are given up.
-				top = base
+				if regs[RegexFrame.flags].intValue & RegexCallFlags.resumable != 0
+					&& BacktrackEntry.hasChoice(in: entries, above: base, below: top)
+				{
+					// The caller can come back for the other ways to
+					// match: the choice points stay, and the registers
+					// go with the result.
+					regs[RegexFrame.top] = .int(Int64(top))
+					suspendRegexFrame(task, regs)
+				} else {
+					// The choice points of a regex that has matched are given up.
+					top = base
+				}
+
+			case .rxPassResult:
+				let base = Int(regs[RegexFrame.base].intValue)
+				regs[RegexFrame.position] = .int(Int64(pos))
+				regs[RegexFrame.result] = heap.decont(regs[Instruction.a(word)])
+				if Instruction.b(word) != 0 {
+					// The choice among candidates is over with the first
+					// one that matched: the others, which lie right above
+					// the base, are not tried any more. Their entries
+					// stay in place, as entries that are no choice.
+					var index = base + 1
+					while index + 1 < top && entries[index].resume == BacktrackEntry.candidateMark
+						&& entries[index + 1].resume >= 0
+					{
+						entries[index + 1] = .record(BacktrackEntry.candidateMark, pos: 0)
+						index += 2
+					}
+				}
+				if regs[RegexFrame.flags].intValue & RegexCallFlags.resumable != 0
+					&& BacktrackEntry.hasChoice(in: entries, above: base, below: top)
+				{
+					regs[RegexFrame.top] = .int(Int64(top))
+					suspendRegexFrame(task, regs)
+				} else {
+					top = base
+				}
 
 			case .rxJump:
 				let offset = Instruction.signedWide(word)
@@ -347,6 +398,7 @@ extension Runtime {
 				let key = Instruction.wide(word) * 2 + (operand & RegexCaptureEvent.listFlag != 0 ? 1 : 0)
 				entries[top] = .record(kind, pos: pos, caps: key)
 				top += 1
+				regs[RegexFrame.flags] = .int(regs[RegexFrame.flags].intValue | RegexCallFlags.capturing)
 
 			case .rxCaptureTable:
 				// The entry on top is the capture that has just been opened.
@@ -370,6 +422,12 @@ extension Runtime {
 				var read = mark + 1
 				while read < top {
 					let entry = entries[read]
+					if entry.resume == BacktrackEntry.calleeOpenMark {
+						// What a called regex left goes with the choice
+						// point that led back into it.
+						read = Int(entry.pos) + 1
+						continue
+					}
 					if entry.resume < 0 {
 						entries[write] = entry
 						write += 1
@@ -488,34 +546,46 @@ extension Runtime {
 
 			case .rxSubResult:
 				let operand = Instruction.a(word)
-				let value = regs[operand & RegexSubResult.registerMask]
+				let register = operand & RegexSubResult.registerMask
+				// A block that made the call may hand the result on in a
+				// container.
+				var value = heap.decont(regs[register])
+				let cursor = regs[RegexFrame.cursor]
+				if operand & RegexSubResult.resumeFlag != 0 && cursor.isObject
+					&& heap.field(cursor.ref, MatchLayout.link).isBool
+				{
+					// What was called took no notice of the offer to
+					// stop with ways to match left.
+					heap.setField(cursor.ref, MatchLayout.link, .absent)
+				}
 				if !isMatch(value) {
 					matched = false
 				} else {
+					if cursor.isObject && value.ref == cursor.ref {
+						// A method that gave the match in progress back
+						// matched nothing at the position.
+						value = makeMatch(
+							target: regs[RegexFrame.target], from: Int64(pos), to: Int64(pos), type: heap.typeID(of: cursor))
+						regs[register] = value
+					}
+					let end = Int(heap.field(value.ref, MatchLayout.to).intValue)
+					if end < Int(heap.field(value.ref, MatchLayout.from).intValue) {
+						// A match that failed ends before it starts.
+						matched = false
+						break
+					}
 					let before = pos
-					pos = Int(heap.field(value.ref, MatchLayout.to).intValue)
+					pos = end
 					if pos > text.count {
 						pos = text.count
 					}
-					if operand & RegexSubResult.retryFlag != 0 {
-						// A choice point that makes the call again and asks
-						// for the next way to match. The count of tries
-						// lies under it, so that it is still there when
-						// the choice is taken.
-						let data = pc.pointee
-						let id = Instruction.a(data)
-						let again = pc + 1 + Instruction.signedWide(data)
-						let tries = BacktrackEntry.find(BacktrackEntry.loopMark, id, in: entries, below: top)
-						guard tries > 0 else {
-							throw malformedRegexCode()
-						}
-						if top + 2 >= capacity {
-							throw backtrackExhausted()
-						}
-						entries[top] = .record(
-							BacktrackEntry.loopMark, pos: before, count: Int(entries[tries].count) + 1, caps: id)
-						entries[top + 1] = .choice(resume: again - codeBase, pos: before)
-						top += 2
+					if operand & RegexSubResult.resumeFlag != 0 && heap.isList(heap.field(value.ref, MatchLayout.link)) {
+						// The result came with ways to match left: what
+						// the call left on the stack stays, under a
+						// choice point that goes back into the call.
+						let again = pc + 1 + Instruction.signedWide(pc.pointee)
+						top = try adoptCallee(
+							value, regs, entries, top: top, capacity: capacity, position: before, again: again - codeBase)
 					}
 					if operand & RegexSubResult.captureFlag != 0 {
 						if top >= capacity {
@@ -532,18 +602,57 @@ extension Runtime {
 						let key = Instruction.wide(word) * 2 + (operand & RegexSubResult.listFlag != 0 ? 1 : 0)
 						entries[top] = .record(BacktrackEntry.subMatchMark, pos: place, caps: key)
 						top += 1
+						regs[RegexFrame.flags] = .int(regs[RegexFrame.flags].intValue | RegexCallFlags.capturing)
 					}
 				}
 
 			case .rxAt:
 				matched = (pos == Instruction.signedWide(word)) != (Instruction.a(word) != 0)
 
-			case .rxLoadRetry:
-				let tries = BacktrackEntry.find(BacktrackEntry.loopMark, Instruction.a(word), in: entries, below: top)
-				guard tries > 0 else {
-					throw malformedRegexCode()
+			case .rxResume:
+				top = try resumeCallee(regs, entries, top: top, window: Instruction.a(word))
+
+			case .rxLtm:
+				try runAlternationStarts(
+					consts[Instruction.wide(word)], regs, entries, top: top, capacity: capacity, text: text, position: pos)
+
+			case .rxCursor:
+				try prepareCursor(regs, window: Instruction.a(word), position: pos, resumable: Instruction.b(word) & 1 != 0)
+
+			case .rxOverride:
+				let cursor = regs[RegexFrame.cursor]
+				var isDeclared = false
+				if cursor.isObject {
+					let symbol = Symbol(id: UInt32(truncatingIfNeeded: consts[Instruction.wide(word)].intValue))
+					isDeclared = overridesBuiltinRule(symbol, in: heap.typeID(of: cursor))
 				}
-				regs[Instruction.b(word)] = .int(Int64(entries[tries].count) << RegexCallFlags.skipShift)
+				if !isDeclared {
+					// The built-in rule is meant; the next word says
+					// where its code is.
+					pc = pc + 1 + Instruction.signedWide(pc.pointee)
+				}
+
+			case .rxAction:
+				let cursor = regs[RegexFrame.cursor]
+				let symbol = Symbol(id: UInt32(truncatingIfNeeded: consts[Instruction.wide(word)].intValue))
+				if !(cursor.isObject && heap.field(cursor.ref, MatchLayout.actions).isObject
+					&& prepareAction(regs, symbol, window: Instruction.a(word)))
+				{
+					// No action to call; the next word says where the
+					// code goes on.
+					pc = pc + 1 + Instruction.signedWide(pc.pointee)
+				}
+
+			case .rxProto:
+				let symbol = Symbol(id: UInt32(truncatingIfNeeded: consts[Instruction.wide(word)].intValue))
+				let resume = (pc + 1 + Instruction.signedWide(pc.pointee)) - codeBase
+				top = try chooseCandidates(
+					symbol, regs, entries, top: top, capacity: capacity, text: text, position: pos, resume: resume)
+				// Into the best candidate, or out when there is none.
+				matched = false
+
+			case .rxProtoNext:
+				top = try nextCandidate(regs, entries, top: top, window: Instruction.a(word), position: pos)
 
 			case .rxSetMatch:
 				let base = Int(regs[RegexFrame.base].intValue)
@@ -619,8 +728,9 @@ extension Runtime {
 				let start = Int(entries[mark].pos)
 				// The mark and the lengths stay; the choice points go on top
 				// of them, the shortest first, so that the longest is taken
-				// first. Of two branches of the same length the earlier one
-				// comes out on top.
+				// first. Of two branches of the same length the one that
+				// begins with more literal text comes out on top, and of
+				// two that are equal in that too, the earlier one.
 				top = mark + 1 + count
 				if top + count >= capacity {
 					throw backtrackExhausted()
@@ -628,12 +738,15 @@ extension Runtime {
 				while true {
 					var pick = -1
 					var pickLength = Int32.max
+					var pickLiteral = Int32.max
 					var branch = 0
 					while branch < count {
 						let length = entries[mark + 1 + branch].pos
-						if length >= 0 && length <= pickLength {
+						let literal = entries[mark + 1 + branch].count
+						if length >= 0 && (length < pickLength || (length == pickLength && literal <= pickLiteral)) {
 							pick = branch
 							pickLength = length
+							pickLiteral = literal
 						}
 						branch += 1
 					}

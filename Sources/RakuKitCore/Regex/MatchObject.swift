@@ -8,6 +8,24 @@
 //             there are none
 //   field 4   the positional captures as a list indexed by their number;
 //             absent when there are none
+//   field 5   what `make` stored for the match; absent until then
+//   field 6   for a match in progress: the object with the actions of
+//             the parse; absent without one
+//   field 7   for a match in progress: `True` while a regex method that
+//             is called on it may stop with ways to match left. For a
+//             result on its way back from such a call: the saved
+//             registers of the frame that made it, which the caller
+//             takes out; absent at any other time
+//
+// A grammar is a class that inherits from `Match`: its instances start with
+// these fields and have the attributes of the class after them. The result
+// of a regex that is a method of a grammar is an instance of the grammar.
+//
+// A match in progress is what a regex method is called on: an instance of
+// the grammar that holds the text and, in field 2, the position the method
+// is to match at. One such object serves a whole parse: every call of a
+// method sets its position first, and a method reads what it needs of it
+// when it starts.
 //
 // The value of a capture is a `Match`, or, for a capture that can be made
 // more than once (one under a quantifier, or one of several of the same
@@ -26,19 +44,29 @@ enum MatchLayout {
 	static var to: Int { 2 }
 	static var named: Int { 3 }
 	static var positional: Int { 4 }
-	static var fieldCount: Int { 5 }
+	static var made: Int { 5 }
+	static var actions: Int { 6 }
+	static var link: Int { 7 }
+	static var fieldCount: Int { 8 }
 }
 
 extension Runtime {
-	// Makes a `Match` without captures. The target is kept alive by the
-	// caller; nothing else is allocated here.
-	mutating func makeMatch(target: Value, from: Int64, to: Int64) -> Value {
-		let match = heap.allocate(type: .match, fieldCount: MatchLayout.fieldCount)
+	// Makes a `Match` without captures, or an instance of a grammar that
+	// is one. The target is kept alive by the caller; nothing else is
+	// allocated here.
+	mutating func makeMatch(target: Value, from: Int64, to: Int64, type: TypeID = .match) -> Value {
+		// An instance of a grammar has the attributes of its class after
+		// the fields of the match.
+		let fieldCount = type == .match ? MatchLayout.fieldCount : max(types.slotCount(of: type), MatchLayout.fieldCount)
+		let match = heap.allocate(type: type, fieldCount: fieldCount)
 		heap.setField(match, MatchLayout.target, target)
 		heap.setField(match, MatchLayout.from, .int(from))
 		heap.setField(match, MatchLayout.to, .int(to))
 		heap.setField(match, MatchLayout.named, .absent)
 		heap.setField(match, MatchLayout.positional, .absent)
+		heap.setField(match, MatchLayout.made, .absent)
+		heap.setField(match, MatchLayout.actions, .absent)
+		heap.setField(match, MatchLayout.link, .absent)
 		return .object(match)
 	}
 
@@ -198,18 +226,49 @@ extension Runtime {
 		table: Int = 0
 	) -> Value {
 		let target = regs[RegexFrame.target]
-		regs[RegexFrame.captures] = makeEmptyList()
-		regs[RegexFrame.result] = makeMatch(target: target, from: regs[RegexFrame.from].intValue, to: Int64(to))
+		// The list of the match made last for this frame, as code inside
+		// the regex saw it, stays in its register while the new list and
+		// the new match are made: what that code stored with `make`
+		// belongs to the match made now.
+		let earlier = regs[RegexFrame.captures]
+		regs[RegexFrame.result] = makeEmptyList()
+		// The result of a method of a grammar is an instance of the
+		// grammar the match in progress belongs to.
+		var type = TypeID.match
+		let cursor = regs[RegexFrame.cursor]
+		if cursor.isObject {
+			type = heap.typeID(of: cursor)
+		}
+		let whole = makeMatch(target: target, from: regs[RegexFrame.from].intValue, to: Int64(to), type: type)
+		if heap.isList(earlier), heap.listCount(earlier.ref) > 0 {
+			let seen = heap.listSlot(earlier.ref, 0)
+			if isMatch(seen) {
+				heap.setField(whole.ref, MatchLayout.made, heap.field(seen.ref, MatchLayout.made))
+			}
+		}
+		// Nothing is allocated between making the match and storing it.
+		regs[RegexFrame.captures] = regs[RegexFrame.result]
+		regs[RegexFrame.result] = whole
 		listPush(regs[RegexFrame.captures], regs[RegexFrame.result])
 		let open = regs[RegexFrame.captures].ref
 		if table != 0 {
 			prepareListCaptures(of: regs[RegexFrame.result].ref, table: consts[table], consts)
 		}
 
-		var index = base + 1
+		// A frame that has recorded no capture has nothing to collect:
+		// its entries, one per turn of a repetition perhaps, are passed
+		// over as a whole.
+		let hasCaptures = regs[RegexFrame.flags].isInt && regs[RegexFrame.flags].intValue & RegexCallFlags.capturing != 0
+		var index = hasCaptures ? base + 1 : top
 		while index < top {
 			let entry = entries[index]
 			index += 1
+			if entry.resume == BacktrackEntry.calleeOpenMark {
+				// What a called regex left behind is its own; its result
+				// is recorded after it.
+				index = Int(entry.pos) + 1
+				continue
+			}
 			if entry.resume >= 0 || entry.resume < BacktrackEntry.lastCaptureKind {
 				continue
 			}
@@ -240,7 +299,9 @@ extension Runtime {
 				var scan = index
 				while scan < top {
 					let kind = entries[scan].resume
-					if kind == BacktrackEntry.aliasOpenMark {
+					if kind == BacktrackEntry.calleeOpenMark {
+						scan = Int(entries[scan].pos)
+					} else if kind == BacktrackEntry.aliasOpenMark {
 						nesting += 1
 					} else if kind == BacktrackEntry.aliasCloseMark {
 						nesting -= 1
@@ -287,6 +348,10 @@ extension Runtime {
 		let target = heap.field(match.ref, MatchLayout.target).ref
 		let from = Int(heap.field(match.ref, MatchLayout.from).intValue)
 		let to = Int(heap.field(match.ref, MatchLayout.to).intValue)
+		// A parse that failed leaves a match that ends before it starts.
+		guard to >= from else {
+			return ""
+		}
 		return heap.text(ofMatchTarget: target, from: from, to: to)
 	}
 
@@ -428,9 +493,15 @@ enum CoreMatches {
 		return runtime.heap.makeStr(text)
 	}
 
-	// `Match.Bool`: a match is true, the type object is not.
+	// `Match.Bool`: a match is true; the type object is not, and neither
+	// is the match a parse that failed leaves, which ends before it starts.
 	static func matchBool(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		.bool(runtime.isMatch(arguments[0]))
+		let invocant = arguments[0]
+		guard runtime.isMatch(invocant) else {
+			return .bool(false)
+		}
+		let range = runtime.matchRange(of: invocant)
+		return .bool(range.to >= range.from)
 	}
 
 	// `Match.from`: the position of the first matched grapheme.

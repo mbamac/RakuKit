@@ -358,7 +358,7 @@ struct PackageParserTests {
 		#expect(environment.openedKinds == [.package(Name("ABC"))])
 	}
 
-	@Test("a package without a name or a grammar is not handled yet", arguments: ["module { }", "grammar G { }"])
+	@Test("a package without a name is not handled yet", arguments: ["module { }"])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")

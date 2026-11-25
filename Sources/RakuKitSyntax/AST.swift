@@ -458,6 +458,9 @@ public indirect enum ExprKind: Equatable, Sendable {
 	case attributeDeclaration(AttributeDeclaration)
 	/// A method declared with `method` or `submethod`; its value is the method.
 	case method(MethodDeclaration)
+	/// A regex declared as a method in the body of a grammar, a class or a
+	/// role: `token name { … }`, `proto token name {*}`.
+	case regexMethod(RegexMethodDeclaration)
 	/// `self`: the object the enclosing method was called on.
 	case selfReference
 	/// An attribute of the object the enclosing method was called on, read
@@ -1142,6 +1145,9 @@ public struct ClassDeclaration: Equatable, Sendable {
 	public var roles: [TypeConstraint]
 	/// The body.
 	public var body: Block
+	/// True for a class declared with `grammar`: without a parent written
+	/// with `is` it inherits from `Grammar`, not from `Any`.
+	public var isGrammar: Bool
 
 	/// Creates a class declaration node.
 	public init(
@@ -1150,7 +1156,8 @@ public struct ClassDeclaration: Equatable, Sendable {
 		nameRange: SourceRange,
 		parents: [TypeConstraint],
 		roles: [TypeConstraint] = [],
-		body: Block
+		body: Block,
+		isGrammar: Bool = false
 	) {
 		self.scope = scope
 		self.name = name
@@ -1158,6 +1165,7 @@ public struct ClassDeclaration: Equatable, Sendable {
 		self.parents = parents
 		self.roles = roles
 		self.body = body
+		self.isGrammar = isGrammar
 	}
 }
 

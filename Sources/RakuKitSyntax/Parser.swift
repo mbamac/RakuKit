@@ -51,6 +51,21 @@ public struct Parser {
 	/// blocks and routines nested in a method see them too.
 	var selfDepth = 0
 
+	/// For every body of a class or a role being parsed, innermost last:
+	/// how many scopes were open while its statements were read. A regex
+	/// declared there, in the scope of the body itself, is a method.
+	var regexMethodHomes: [Int] = []
+
+	/// The text of `:sym<…>` in the name of the regex whose pattern is
+	/// being parsed, which `<sym>` in the pattern stands for; nil outside
+	/// of such a regex.
+	var regexSymbol: String? = nil
+
+	/// A character that ends the expression being parsed where an infix
+	/// operator could start with it: the `>` that closes `<name: args>` in
+	/// a regex. Inside parentheses and braces it does not count.
+	var expressionStopper: Unicode.Scalar? = nil
+
 	/// What a body that takes attributes and methods belongs to.
 	enum ClassContextKind: String {
 		case `class`
@@ -786,7 +801,10 @@ public struct Parser {
 		let start = lexer.position
 		lexer.advance()
 		let outerOperators = operators
+		let outerStopper = expressionStopper
+		expressionStopper = nil
 		let statements = try parseStatementList()
+		expressionStopper = outerStopper
 		guard lexer.peek() == "}" else {
 			throw makeError(.missing(what: "block"), at: lexer.position)
 		}

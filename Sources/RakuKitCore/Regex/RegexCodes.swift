@@ -32,10 +32,19 @@ public enum RegexFrame {
 	/// The results of the subrules called so far, a list; absent until the
 	/// first one.
 	public static var subMatches: Int { 9 }
+	/// For a regex that is a method: the match in progress it was called
+	/// on, which its own calls of methods are made on in turn. Absent in
+	/// any other regex.
+	public static var cursor: Int { 10 }
 	/// The number of registers a regex frame has at least.
-	public static var count: Int { 10 }
-	/// The number of arguments a regex is called with.
+	public static var count: Int { 11 }
+	/// The number of arguments a regex is called with. Only the first one
+	/// has to be passed: a call that goes back into a match that stopped
+	/// with ways to match left passes the saved registers alone.
 	public static var parameterCount: Int { 3 }
+	/// The number of arguments a regex that is a method is called with:
+	/// the match in progress.
+	public static var methodParameterCount: Int { 1 }
 }
 
 /// The flags a regex is called with, combined by addition.
@@ -43,11 +52,16 @@ public enum RegexCallFlags {
 	/// When the regex does not match at the position it was called with, it
 	/// is tried at every later position in turn.
 	public static var scan: Int64 { 1 }
-	/// The bits from this one up hold a number: that many ways the regex
-	/// could match are passed over before it gives one. A caller that
-	/// comes back to a call for another way to match asks with one more
-	/// each time.
-	public static var skipShift: Int64 { 8 }
+	/// The caller can come back for the next way to match: a match that
+	/// has ways to match left keeps its choice points on the backtracking
+	/// stack and hands the registers of its frame over with the result,
+	/// instead of giving both up.
+	public static var resumable: Int64 { 2 }
+	/// Not a flag of the call: set by the frame itself once it has
+	/// recorded a capture on the backtracking stack. A frame that never
+	/// has makes its match without looking through its entries, however
+	/// many choice points it has left there.
+	public static var capturing: Int64 { 4 }
 }
 
 /// The classes of characters the instructions know by number.

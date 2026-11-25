@@ -629,6 +629,17 @@ extension CodeGenerator {
 		case .method(let declaration):
 			try emitMethodValue(declaration, at: position, into: target, &runtime)
 
+		case .regexMethod(let declaration):
+			if declaration.isBody {
+				// Inside the method made for a regex: the match itself.
+				try emitRegexMethodBody(declaration, at: position, into: target, &runtime)
+			} else {
+				// The regex was given to its class at the entry of the
+				// scope around the class; where the declaration stands
+				// it has no effect.
+				builder.emit(.loadNil, target)
+			}
+
 		case .selfReference:
 			try emitSelf(at: position, into: target)
 

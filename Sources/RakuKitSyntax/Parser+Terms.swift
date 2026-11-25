@@ -19,7 +19,7 @@ extension Parser {
 	/// one is reported as such instead of reading the word as a routine call.
 	static let unsupportedKeywords: Set<String> = [
 		"only", "macro", "regex", "token", "rule",
-		"grammar", "unit", "enum", "constant", "also",
+		"unit", "enum", "constant", "also",
 		"use", "no", "need", "import", "require",
 		"while", "until", "for", "loop", "repeat", "given", "with", "without", "orwith",
 		"whenever", "react", "supply", "gather", "start", "do", "quietly", "eager", "lazy", "hyper",
@@ -380,7 +380,10 @@ extension Parser {
 		let start = lexer.position
 		let line = lexer.source.line(at: start)
 		lexer.advance()
+		let outerStopper = expressionStopper
+		expressionStopper = nil
 		let statements = try parseStatementList()
+		expressionStopper = outerStopper
 		guard lexer.peek() == ")" else {
 			throw makeError(
 				.failGoal(dba: "parenthesized expression", goal: "')'", lineReal: line), at: lexer.position)
@@ -462,6 +465,12 @@ extension Parser {
 			lexer.position = end
 			return TermResult(expression: Expr(kind: .selfReference, range: range))
 		}
+		if word.text == "make" {
+			// The built-in routine stores its argument in the match that
+			// `$/` holds, so the code around the call has to have that
+			// variable even when the program never writes it.
+			noteRegexCode()
+		}
 		if next == "(" {
 			lexer.position = end
 			let arguments = try parseParenthesizedArguments(
@@ -487,6 +496,9 @@ extension Parser {
 			case "class":
 				lexer.position = end
 				return try parseClassDeclaration(start: start, scope: nil)
+			case "grammar":
+				lexer.position = end
+				return try parseClassDeclaration(start: start, scope: nil, isGrammar: true)
 			case "role":
 				lexer.position = end
 				return try parseRoleDeclaration(start: start, scope: nil)
@@ -515,9 +527,13 @@ extension Parser {
 			default:
 				break
 			}
-			if (word.text == "regex" || word.text == "token" || word.text == "rule") && CharacterClass.isWhitespace(next) {
-				// Without a declarator the regex belongs to the block it stands in.
+			if let declarator = RegexDeclarator(rawValue: word.text), CharacterClass.isWhitespace(next) {
 				lexer.position = end
+				if isRegexMethodHome {
+					// In the body of a class or a role the regex is a method.
+					return try parseRegexMethod(declarator, start: start, isProto: false)
+				}
+				// Without a declarator the regex belongs to the block it stands in.
 				return try parseRegexDeclaration(keyword: word.text, start: start, scope: .my)
 			}
 			if Parser.unsupportedKeywords.contains(word.text) {
@@ -757,7 +773,10 @@ extension Parser {
 		try lexer.skipWhitespace()
 		var arguments: [Argument] = []
 		if lexer.peek() != ")" {
+			let outerStopper = expressionStopper
+			expressionStopper = nil
 			let expression = try parseExpression(tighterThan: .listPrefix)
+			expressionStopper = outerStopper
 			arguments = try self.arguments(from: expression, pairsAreValues: pairsAreValues)
 			try lexer.skipWhitespace()
 			if lexer.peek() == ";" {
@@ -1193,6 +1212,9 @@ extension Parser {
 				case "class":
 					lexer.position = word.end
 					return try parseClassDeclaration(start: start, scope: scope)
+				case "grammar":
+					lexer.position = word.end
+					return try parseClassDeclaration(start: start, scope: scope, isGrammar: true)
 				case "role":
 					lexer.position = word.end
 					return try parseRoleDeclaration(start: start, scope: scope)

@@ -108,8 +108,9 @@ let coreRoleExceptionClassNames: [String] = [
 /// The number of types a new runtime starts with: the fixed ones, the
 /// exception classes the core defines after them, the names of roles, the
 /// type of metaobjects (`Perl6::Metamodel::ClassHOW`), the exception classes
-/// of roles and, last, the type of attribute objects (`Attribute`).
-let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreRoleExceptionClassNames.count + 1
+/// of roles, the type of attribute objects (`Attribute`) and, last, the type
+/// of grammars (`Grammar`).
+let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreRoleExceptionClassNames.count + 1 + 1
 
 struct SubtypeCase: Sendable {
 	let type: TypeID

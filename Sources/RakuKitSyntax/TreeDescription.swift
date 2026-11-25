@@ -243,7 +243,7 @@ extension Expr {
 			if let scope = declaration.scope {
 				head.append(scope.rawValue)
 			}
-			head.append("class")
+			head.append(declaration.isGrammar ? "grammar" : "class")
 			head.append(declaration.name.text)
 			for parent in declaration.parents {
 				head.append("is \(parent.text)")
@@ -263,6 +263,14 @@ extension Expr {
 				parts.append("(= \(defaultValue.expression.treeDescription))")
 			}
 			return TreeText.list(head.joined(separator: " "), parts)
+		case .regexMethod(let declaration):
+			// The head lists what was written: `proto`, the declarator
+			// and the name.
+			let head = (declaration.isProto ? "proto " : "") + "\(declaration.declarator.rawValue) \(declaration.name)"
+			guard let literal = declaration.regex else {
+				return "(\(head))"
+			}
+			return "(\(head) \(literal.pattern.treeDescription))"
 		case .method(let method):
 			// The head lists what was written: a declarator, `multi` or
 			// `proto`, the keyword and the name.
@@ -441,14 +449,16 @@ extension RegexNode {
 			return TreeText.list("quant \(TreeText.quantifierSymbol(quantifier))", parts)
 		case .subrule(let subrule):
 			let aliases = subrule.aliases.map { "\($0)=" }.joined()
+			// The arguments of a call are shown as the block that makes it.
+			let call = subrule.call.map { " \($0.treeDescription)" } ?? ""
 			switch subrule.binding {
 			case .capture(let name):
 				let alias = name == subrule.name ? "" : "\(name)="
-				return "(rule \(aliases)\(alias)\(subrule.name))"
+				return "(rule \(aliases)\(alias)\(subrule.name)\(call))"
 			case .nonCapturing:
-				return "(rule \(aliases).\(subrule.name))"
+				return "(rule \(aliases).\(subrule.name)\(call))"
 			case .lookahead(let negated):
-				return "(rule \(negated ? "!" : "?")\(subrule.name))"
+				return "(rule \(negated ? "!" : "?")\(subrule.name)\(call))"
 			}
 		case .group(let node):
 			return "(group \(node.treeDescription))"

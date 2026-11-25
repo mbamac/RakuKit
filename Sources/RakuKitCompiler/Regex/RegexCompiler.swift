@@ -28,12 +28,45 @@
 //   everything left since the mark and goes back to its position;
 // - a repetition that counts its turns keeps the count in entries of its
 //   own, so that going back over a turn also takes the count back;
-// - an alternation of `|` first runs the start of every branch that is
-//   plain text and classes (`RegexAnalysis.declarativePrefix`) in every way
-//   it can match and notes the longest, then tries the branches from the
-//   longest start down. The starts are ordinary regex code here; an
-//   automaton that finds the same lengths in one pass replaces the code
-//   between `rxAltBegin` and `rxAltDispatch` without touching the rest.
+// - an alternation of `|` first finds, for every branch, how much text its
+//   start matches, the start being the part that is plain text and classes
+//   (`RegexEmitter.prefix(of:)`), then tries the branches from the longest
+//   start down. The lengths come from an automaton the runtime puts
+//   together from a description of the starts, a constant made here
+//   (`rxLtm`);
+// - a call of another regex of the program that the match can come back
+//   to is followed by code that goes back into the call (`rxResume`): the
+//   regex that was called goes on where it stopped.
+//
+// A regex declared as a method of a grammar, a class or a role has the same
+// code with another prologue and another end:
+//
+//          rxEnter 1 → failed     the argument is the match in progress
+//          …the pattern…
+//          rxPass
+//          rxAction  → done       the action of the same name, if any
+//          callMethod
+//   done:  ret      result
+//   failed: …
+//
+// In such a regex a name in angle brackets that is no regex in lexical
+// scope is a method called on the match in progress; a name of a built-in
+// rule means the built-in rule unless the grammar declares a method of that
+// name, which is found out when the match runs (`rxOverride`).
+//
+// A `proto` regex is code that chooses among its candidates, the methods
+// whose names start with its name and a colon:
+//
+//          rxEnter 1 → failed
+//          rxProto   → next       a choice point per candidate, the best
+//                                 on top, and a failure into it
+//   again: rxResume, call         back into a candidate that has more ways
+//          rxJump    → result
+//   next:  rxProtoNext, call      the candidate of the choice point taken
+//   result: rxSubResult → again
+//          rxPassResult           the match of the candidate is the result
+//          ret      result
+//   failed: …
 
 import RakuKitCore
 import RakuKitSyntax
@@ -75,31 +108,7 @@ public enum RegexCompiler {
 		_ literal: RegexLiteral, source: Source, captures: [Register] = [], in runtime: inout Runtime
 	) throws -> ObjRef {
 		var emitter = RegexEmitter(source: source)
-		emitter.builder.currentLine = source.line(at: literal.range.lowerBound)
-		// Constant 0: what the regex shows when it is asked for its text.
-		emitter.textConstant = emitter.builder.constant(string: source.text(in: literal.range))
-
-		// What the regex needs of the program around it: a closure of the
-		// code captures the registers the caller has put the values in.
-		let needed = thunks(of: literal)
-		guard captures.count == needed.count else {
-			throw SyntaxError(
-				.notYetImplemented(feature: "Code, variables and named regexes in a regex compiled without its surroundings"),
-				at: literal.range.lowerBound, in: source)
-		}
-		var boundsCount = 0
-		for (offset, thunk) in needed.enumerated() {
-			emitter.captureIndexes[thunk.key] = emitter.builder.capture(register: captures[offset])
-			if thunk.isBounds {
-				boundsCount += 1
-			}
-		}
-		// The registers that keep the counts of quantifiers lie under the
-		// window of calls, which has to be on top: a call does not keep
-		// what lies above its arguments.
-		emitter.window = RegexFrame.count + boundsCount
-		emitter.builder.reserveRegisters(emitter.window + 4)
-		emitter.atomNative = runtime.findRoutine(Runtime.regexAtomRoutineName)
+		try emitter.prepare(literal, captures: captures, &runtime)
 
 		let failed = emitter.builder.newLabel()
 		emitter.builder.emitRegex(.rxEnter, to: failed)
@@ -117,6 +126,93 @@ public enum RegexCompiler {
 		try emitter.emit(literal.pattern)
 		emitter.builder.emitRegex(.rxPass, table?.index ?? 0)
 		let result = Register(RegexFrame.result)
+		emitter.builder.emit(.ret, result)
+		emitter.builder.bind(failed)
+		emitter.builder.emit(.loadNil, result)
+		emitter.builder.emit(.ret, result)
+		return try emitter.builder.finish(&runtime)
+	}
+
+	/// Compiles a regex declared as a method of a grammar, a class or a
+	/// role.
+	///
+	/// The code takes one argument, the match in progress the method is
+	/// called on, and returns a match or `Nil`. The code generator makes a
+	/// closure of it, with the captures ``thunks(of:)`` asks for when the
+	/// method has a pattern, and adds the closure to the type as a method
+	/// of the declared name.
+	///
+	/// - Parameters:
+	///   - declaration: The method as the parser read it.
+	///   - source: The text the method was read from.
+	///   - captures: The registers that hold what the pattern needs of the
+	///     program around it, in the order of ``thunks(of:)``; empty for a
+	///     `proto`.
+	///   - runtime: The runtime the code will run in.
+	/// - Returns: The code object, not rooted.
+	/// - Throws: As ``compile(_:source:captures:in:)``.
+	public static func compileMethod(
+		_ declaration: RegexMethodDeclaration, source: Source, captures: [Register] = [], in runtime: inout Runtime
+	) throws -> ObjRef {
+		var emitter = RegexEmitter(source: source, isMethod: true)
+		emitter.methodName = declaration.name
+		emitter.symbolIDs[declaration.name] = runtime.symbols.intern(declaration.name).id
+		let result = Register(RegexFrame.result)
+		let failed = emitter.builder.newLabel()
+
+		guard let literal = declaration.regex else {
+			// A `proto`: the choice among the candidates.
+			emitter.builder.currentLine = source.line(at: declaration.nameRange.lowerBound)
+			let text = emitter.builder.constant(string: declaration.name)
+			emitter.textConstant = text
+			_ = emitter.builder.constant(bytes: RegexPrefix.constant(.proto, trees: []))
+			emitter.builder.reserveRegisters(emitter.window + 4)
+			let window = emitter.window
+			let next = emitter.builder.newLabel()
+			let again = emitter.builder.newLabel()
+			let taken = emitter.builder.newLabel()
+			let name = try emitter.symbolConstant(declaration.name, at: declaration.nameRange.lowerBound)
+			emitter.builder.emitRegex(.rxEnter, 1, to: failed)
+			emitter.builder.emitRegex(.rxProto, constant: name)
+			emitter.builder.emitRegex(.rxAltBranch, to: next)
+			emitter.builder.bind(again)
+			emitter.builder.emitRegex(.rxResume, window)
+			emitter.builder.emitCall(emitter.windowRegister(0), argumentCount: 1)
+			emitter.builder.emitRegex(.rxJump, to: taken)
+			emitter.builder.bind(next)
+			emitter.builder.emitRegex(.rxProtoNext, window)
+			emitter.builder.emitCall(emitter.windowRegister(0), argumentCount: 1)
+			emitter.builder.bind(taken)
+			emitter.builder.emitRegex(.rxSubResult, window | RegexSubResult.resumeFlag, constant: text)
+			emitter.builder.emitRegex(.rxAltBranch, to: again)
+			// The first candidate that matches is the one: the match can
+			// go back into it, but not on to the candidates after it.
+			emitter.builder.emitRegex(.rxPassResult, window, 1)
+			emitter.builder.emit(.ret, result)
+			emitter.builder.bind(failed)
+			emitter.builder.emit(.loadNil, result)
+			emitter.builder.emit(.ret, result)
+			return try emitter.builder.finish(&runtime)
+		}
+
+		try emitter.prepare(literal, captures: captures, &runtime)
+		// What alternations and `proto` regexes that reach this method by
+		// its name need to know of its start.
+		let start = emitter.prefix(of: literal.pattern).node
+		_ = emitter.builder.constant(bytes: RegexPrefix.constant(.rule, trees: [start]))
+
+		emitter.builder.emitRegex(.rxEnter, 1, to: failed)
+		let table = emitter.enterCaptureScope(of: literal.pattern)
+		emitter.rootTable = table
+		try emitter.emit(literal.pattern)
+		emitter.builder.emitRegex(.rxPass, table?.index ?? 0)
+		// The action of the same name, when the parse has actions.
+		let done = emitter.builder.newLabel()
+		let name = try emitter.symbolConstant(declaration.name, at: declaration.nameRange.lowerBound)
+		emitter.builder.emitRegex(.rxAction, emitter.window, constant: name)
+		emitter.builder.emitRegex(.rxAltBranch, to: done)
+		emitter.builder.emitCallMethod(name, emitter.windowRegister(0), argumentCount: 2)
+		emitter.builder.bind(done)
 		emitter.builder.emit(.ret, result)
 		emitter.builder.bind(failed)
 		emitter.builder.emit(.loadNil, result)
@@ -212,6 +308,11 @@ extension RegexCompiler {
 				if keys.insert(key).inserted {
 					found.append(RegexThunk(key: key, isBounds: false, expression: callee))
 				}
+			} else if let call = subrule.call {
+				// A method called with arguments: the block that makes
+				// the call. The arguments may ask for the match so far.
+				addBlockThunk(call, isBounds: false, &found, &keys)
+				runsCode = true
 			}
 		case .literal, .builtinClass, .characterClass, .anchor, .captureMarker, .backreference, .fail:
 			break
@@ -252,17 +353,93 @@ struct RegexEmitter {
 	var atomNative: NativeID? = nil
 	/// The constant with the list captures of the regex itself.
 	var rootTable: Constant? = nil
-	/// True while the call about to be emitted must not be made again
+	/// True while the call about to be emitted must not be gone back into
 	/// when the match comes back to it.
 	var suppressesRetry = false
+	/// For a regex that is a method: its name. A name in angle brackets
+	/// that is no regex in lexical scope is then a method of the grammar.
+	var methodName: String? = nil
+	/// The numbers of the symbols of the names the pattern calls.
+	var symbolIDs: [String: UInt32] = [:]
+	/// The number of every alternation of the pattern that takes the
+	/// branch with the longest start, by where it is written.
+	var sites: [Int: UInt32] = [:]
 
-	init(source: Source) {
+	/// True for a regex that is a method.
+	var isRule: Bool {
+		methodName != nil
+	}
+
+	init(source: Source, isMethod: Bool = false) {
 		self.source = source
-		builder = CodeBuilder(name: "regex", parameterCount: RegexFrame.parameterCount)
+		if isMethod {
+			builder = CodeBuilder(name: "regex", parameterCount: RegexFrame.methodParameterCount)
+			var invocant = ParameterInfo(name: "", type: .mu)
+			invocant.isInvocant = true
+			invocant.absentType = .mu
+			builder.declareParameter(0, invocant)
+			// A method takes any named argument.
+			builder.ignoresUnexpectedNamed = true
+		} else {
+			builder = CodeBuilder(name: "regex", parameterCount: RegexFrame.parameterCount)
+			// The match target is an object no program sees; it is not an `Any`.
+			builder.declareParameter(RegexFrame.target, name: "", type: .mu)
+			// A call that goes back into a match passes its saved
+			// registers alone.
+			builder.optionalParameterCount = 2
+		}
 		builder.closureType = .regex
-		// The match target is an object no program sees; it is not an `Any`.
-		builder.declareParameter(RegexFrame.target, name: "", type: .mu)
 		builder.reserveRegisters(RegexFrame.count)
+	}
+
+	/// What every regex with a pattern needs before its code is emitted:
+	/// the constant with its text, the captures of its closure, the
+	/// registers under the window of calls, and the numbers the runtime
+	/// gives out.
+	mutating func prepare(_ literal: RegexLiteral, captures: [Register], _ runtime: inout Runtime) throws {
+		builder.currentLine = source.line(at: literal.range.lowerBound)
+		// Constant 0: what the regex shows when it is asked for its text.
+		textConstant = builder.constant(string: source.text(in: literal.range))
+
+		// What the regex needs of the program around it: a closure of the
+		// code captures the registers the caller has put the values in.
+		let needed = RegexCompiler.thunks(of: literal)
+		guard captures.count == needed.count else {
+			throw SyntaxError(
+				.notYetImplemented(feature: "Code, variables and named regexes in a regex compiled without its surroundings"),
+				at: literal.range.lowerBound, in: source)
+		}
+		var boundsCount = 0
+		for (offset, thunk) in needed.enumerated() {
+			captureIndexes[thunk.key] = builder.capture(register: captures[offset])
+			if thunk.isBounds {
+				boundsCount += 1
+			}
+		}
+		// The registers that keep the counts of quantifiers lie under the
+		// window of calls, which has to be on top: a call does not keep
+		// what lies above its arguments.
+		window = RegexFrame.count + boundsCount
+		builder.reserveRegisters(window + 4)
+		atomNative = runtime.findRoutine(Runtime.regexAtomRoutineName)
+
+		var names: Set<String> = []
+		var alternations: [Int] = []
+		RegexAnalysis.survey(literal.pattern, names: &names, alternations: &alternations)
+		for name in names where symbolIDs[name] == nil {
+			symbolIDs[name] = runtime.symbols.intern(name).id
+		}
+		for position in alternations where sites[position] == nil {
+			sites[position] = runtime.newRegexSite()
+		}
+	}
+
+	/// The constant that holds the symbol of a name the pattern calls.
+	mutating func symbolConstant(_ name: String, at position: Int) throws -> Constant {
+		guard let id = symbolIDs[name] else {
+			throw SyntaxError(.notYetImplemented(feature: "The subrule \(name) in this place"), at: position, in: source)
+		}
+		return builder.constant(symbol: Symbol(id: id))
 	}
 
 	// MARK: Errors
@@ -316,11 +493,46 @@ struct RegexEmitter {
 	/// Emits a call of a block written in the regex; the result is in the
 	/// first register of the window. The block finds the match so far in `$/`.
 	mutating func emitBlockCall(_ block: Block, at node: RegexNode) throws {
+		try emitMatchSoFar(for: block, at: node)
+		builder.emitLoadCapture(windowRegister(0), try captureIndex(block.range.lowerBound, at: node))
+		builder.emitCall(windowRegister(0), argumentCount: 0)
+	}
+
+	/// Emits what puts the match so far into `$/` in front of a call of a
+	/// block, when the block can tell: making that match costs as much as
+	/// the regex has captured, so a block that never asks goes without.
+	mutating func emitMatchSoFar(for block: Block, at node: RegexNode) throws {
+		guard RegexEmitter.readsMatch(block) else {
+			return
+		}
 		let match = try captureIndex(RegexCompiler.matchVariableKey, at: node)
 		builder.emitLoadCapture(windowRegister(1), match)
 		builder.emitRegex(.rxSetMatch, window + 1, rootTable?.index ?? 0)
-		builder.emitLoadCapture(windowRegister(0), try captureIndex(block.range.lowerBound, at: node))
-		builder.emitCall(windowRegister(0), argumentCount: 0)
+	}
+
+	/// True when code can read the `$/` it runs with: it names the
+	/// variable, anywhere inside it, or calls `make`, which stores its
+	/// value in the match `$/` holds. `$0`, `$<name>` and `$¢` are `$/` to
+	/// the parser already. Code that does neither cannot reach the
+	/// variable: it is lexical, and what the code calls has a `$/` of its
+	/// own.
+	static func readsMatch(_ block: Block) -> Bool {
+		var reads = false
+		TreeSurvey.visit(block.statements, reach: .unit) { expression in
+			switch expression.kind {
+			case .variable(let variable):
+				if variable.text == "$/" {
+					reads = true
+				}
+			case .call(let call):
+				if call.name.text == "make" {
+					reads = true
+				}
+			default:
+				break
+			}
+		}
+		return reads
 	}
 
 	/// Emits a block whose truth decides whether the match goes on.
@@ -336,12 +548,12 @@ struct RegexEmitter {
 	/// window stands for, at the position; the result, a match or `Nil`,
 	/// is in that register afterwards.
 	///
-	/// - Parameter flags: How a string or a list is turned into a regex,
-	///   see `Runtime.regexAtomRoutineName`.
-	///   - retry: The number of the call when the match can come back to
-	///     it for another way to match; the call then passes over as many
-	///     ways as it has been made again.
-	mutating func emitRegexCall(flags: Int64, retry: Int?, at node: RegexNode) throws {
+	/// - Parameters:
+	///   - flags: How a string or a list is turned into a regex, see
+	///     `Runtime.regexAtomRoutineName`.
+	///   - isResumable: True when the match can come back to the call for
+	///     another way to match.
+	mutating func emitRegexCall(flags: Int64, isResumable: Bool, at node: RegexNode) throws {
 		guard let native = atomNative else {
 			throw notYetImplemented("Variables and named regexes in a regex, in an interpreter without them", at: node)
 		}
@@ -349,46 +561,60 @@ struct RegexEmitter {
 		builder.emitCallNative(native, windowRegister(0), argumentCount: 2)
 		builder.emit(.move, windowRegister(1), Register(RegexFrame.target))
 		builder.emit(.move, windowRegister(2), Register(RegexFrame.position))
-		if let retry {
-			builder.emitRegex(.rxLoadRetry, retry, window + 3)
-		} else {
-			builder.emitLoadInt(windowRegister(3), 0)
-		}
+		builder.emitLoadInt(windowRegister(3), isResumable ? RegexCallFlags.resumable : 0)
 		builder.emitCall(windowRegister(0), argumentCount: 3)
 	}
 
 	// A call the match can come back to:
 	//
-	//           rxLoopInit  n          no tries yet
-	//   again:  …the value, the call…  asks to pass over as many ways to
-	//                                  match as there were tries
-	//           rxSubResult            leaves a choice point at `again`
-	//           rxAltBranch n → again  and one more try under it
+	//           rxJump      → first
+	//   again:  rxResume               the regex that was called and its
+	//           call                   saved registers; it goes on where
+	//           rxJump      → result   it stopped
+	//   first:  …the value, the call…
+	//   result: rxSubResult            takes the result; when the regex
+	//           rxAltBranch → again    stopped with ways to match left,
+	//                                  leaves a choice point at `again`
 	//
-	// The regex that is called starts anew each time and gives its next
-	// way to match; when it has none left, the call fails for good.
+	// A call the match does not come back to is the last two lines without
+	// the word that names `again`.
 
-	/// Starts a call: the number of the call when it can be made again,
-	/// and the label it is made again at.
-	mutating func beginRegexCall(at node: RegexNode) throws -> (retry: Int?, again: Label) {
-		var retry: Int? = nil
-		if suppressesRetry {
-			suppressesRetry = false
-		} else {
-			let number = try newLoop(at: node)
-			builder.emitRegex(.rxLoopInit, immediate: Int32(number))
-			retry = number
+	/// The labels of a call that is being emitted; both nil for a call the
+	/// match does not come back to.
+	struct CallLabels {
+		var again: Label?
+		var result: Label?
+
+		var isResumable: Bool {
+			again != nil
 		}
-		let again = builder.newLabel()
-		builder.bind(again)
-		return (retry, again)
 	}
 
-	/// Ends a call: takes its result.
-	mutating func endRegexCall(operand: Int, name: Constant, retry: Int?, again: Label) {
-		if let retry {
-			builder.emitRegex(.rxSubResult, operand | RegexSubResult.retryFlag, constant: name)
-			builder.emitRegex(.rxAltBranch, retry, to: again)
+	/// Starts a call: emits the code that goes back into it, unless the
+	/// call is one the match must not come back to.
+	mutating func beginRegexCall() -> CallLabels {
+		if suppressesRetry {
+			suppressesRetry = false
+			return CallLabels(again: nil, result: nil)
+		}
+		let first = builder.newLabel()
+		let again = builder.newLabel()
+		let result = builder.newLabel()
+		builder.emitRegex(.rxJump, to: first)
+		builder.bind(again)
+		builder.emitRegex(.rxResume, window)
+		builder.emitCall(windowRegister(0), argumentCount: 1)
+		builder.emitRegex(.rxJump, to: result)
+		builder.bind(first)
+		return CallLabels(again: again, result: result)
+	}
+
+	/// Ends a call: takes its result from the first register of the window.
+	mutating func endRegexCall(_ labels: CallLabels, operand: Int, name: Constant) {
+		if let again = labels.again, let result = labels.result {
+			builder.bind(result)
+			builder.emitRegex(.rxSubResult, operand | RegexSubResult.resumeFlag, constant: name)
+			builder.emitRegex(.rxAltBranch, to: again)
 		} else {
 			builder.emitRegex(.rxSubResult, operand, constant: name)
 		}
@@ -396,7 +622,7 @@ struct RegexEmitter {
 
 	/// Emits a variable or a block whose value is matched.
 	mutating func emitInterpolation(_ interpolation: RegexInterpolation, at node: RegexNode) throws {
-		let call = try beginRegexCall(at: node)
+		let call = beginRegexCall()
 		switch interpolation.source {
 		case .variable(let expression):
 			builder.emitLoadCapture(windowRegister(0), try captureIndex(expression.range.lowerBound, at: node))
@@ -404,9 +630,8 @@ struct RegexEmitter {
 			try emitBlockCall(block, at: node)
 		}
 		let flags: Int64 = (interpolation.isPattern ? 1 : 0) | (interpolation.isSequential ? 2 : 0)
-		try emitRegexCall(flags: flags, retry: call.retry, at: node)
-		endRegexCall(
-			operand: window, name: textConstant ?? builder.constant(string: ""), retry: call.retry, again: call.again)
+		try emitRegexCall(flags: flags, isResumable: call.isResumable, at: node)
+		endRegexCall(call, operand: window, name: textConstant ?? builder.constant(string: ""))
 	}
 
 	/// Emits the call of a regex declared in lexical scope.
@@ -433,9 +658,20 @@ struct RegexEmitter {
 		for alias in subrule.aliases {
 			emitCaptureEvent(.aliasOpen, key: .named(alias))
 		}
-		let call = try beginRegexCall(at: node)
+		let call = beginRegexCall()
 		builder.emitLoadCapture(windowRegister(0), try captureIndex(callee.range.lowerBound, at: node))
-		try emitRegexCall(flags: 0, retry: call.retry, at: node)
+		try emitRegexCall(flags: 0, isResumable: call.isResumable, at: node)
+		let taken = resultOperand(capturedAs: captureName)
+		endRegexCall(call, operand: taken.operand, name: taken.name)
+		for _ in subrule.aliases {
+			emitCaptureEvent(.aliasClose)
+		}
+	}
+
+	/// The operands of `rxSubResult` for a call whose result is in the
+	/// first register of the window and is captured under a name, or not
+	/// captured.
+	mutating func resultOperand(capturedAs captureName: String?) -> (operand: Int, name: Constant) {
 		var operand = window
 		var name = textConstant ?? builder.constant(string: "")
 		if let captureName {
@@ -445,9 +681,77 @@ struct RegexEmitter {
 			}
 			name = builder.constant(string: captureName)
 		}
-		endRegexCall(operand: operand, name: name, retry: call.retry, again: call.again)
+		return (operand, name)
+	}
+
+	// A call of a method of the grammar:
+	//
+	//           rxOverride             only for a name that is also a
+	//           rxAltBranch → builtin  built-in rule
+	//           …a call as above: rxCursor puts the match in progress,
+	//            with the position, where the invocant belongs…
+	//           rxJump      → done
+	//   builtin: rxBuiltinRule
+	//   done:
+	//
+	// With arguments the call is made by a block, which the regex captured
+	// where it was written and which gets the match in progress as its
+	// topic.
+
+	/// Emits the call of a method of the grammar.
+	///
+	/// - Parameter builtin: The built-in rule of the same name, which is
+	///   meant when the grammar declares no such method.
+	mutating func emitMethodSubrule(_ subrule: RegexSubrule, builtin: RegexRuleCode?, at node: RegexNode) throws {
+		var captureName: String? = nil
+		switch subrule.binding {
+		case .lookahead(let negated):
+			// Only whether it would match counts: the call runs as a
+			// pattern looked for in front of the position.
+			var plain = subrule
+			plain.binding = .nonCapturing
+			plain.aliases = []
+			let pattern = RegexNode(kind: .subrule(plain), range: node.range)
+			try emitLookaround(RegexLookaround(isBehind: false, isNegated: negated, pattern: pattern), at: node)
+			return
+		case .capture(let name):
+			captureName = name
+		case .nonCapturing:
+			break
+		}
+		var builtinLabel: Label? = nil
+		if builtin != nil {
+			let label = builder.newLabel()
+			builtinLabel = label
+			builder.emitRegex(.rxOverride, constant: try symbolConstant(subrule.name, at: node.range.lowerBound))
+			builder.emitRegex(.rxAltBranch, to: label)
+		}
+		for alias in subrule.aliases {
+			emitCaptureEvent(.aliasOpen, key: .named(alias))
+		}
+		let call = beginRegexCall()
+		if let block = subrule.call {
+			// The arguments find the match so far in `$/`.
+			try emitMatchSoFar(for: block, at: node)
+			builder.emitLoadCapture(windowRegister(0), try captureIndex(block.range.lowerBound, at: node))
+			builder.emitRegex(.rxCursor, window + 1, call.isResumable ? 1 : 0)
+			builder.emitCall(windowRegister(0), argumentCount: 1)
+		} else {
+			builder.emitRegex(.rxCursor, window, call.isResumable ? 1 : 0)
+			builder.emitCallMethod(
+				try symbolConstant(subrule.name, at: node.range.lowerBound), windowRegister(0), argumentCount: 1)
+		}
+		let taken = resultOperand(capturedAs: captureName)
+		endRegexCall(call, operand: taken.operand, name: taken.name)
 		for _ in subrule.aliases {
 			emitCaptureEvent(.aliasClose)
+		}
+		if let builtin, let builtinLabel {
+			let done = builder.newLabel()
+			builder.emitRegex(.rxJump, to: done)
+			builder.bind(builtinLabel)
+			emitBuiltinSubrule(subrule, builtin)
+			builder.bind(done)
 		}
 	}
 
@@ -563,7 +867,22 @@ struct RegexEmitter {
 		case .builtinClass(let builtin, let negated):
 			builder.emitRegex(.rxClass, Int(RegexEmitter.classCode(builtin).rawValue), negated ? 1 : 0)
 		case .characterClass(let characterClass):
-			try emitCharacterClass(characterClass, ignoresCase: false, at: node)
+			if let method = methodClassTerm(characterClass) {
+				// `<+name>` and `<-name>` with a method of the grammar:
+				// what the method matches, or one character where it
+				// does not match.
+				let call = RegexSubrule(name: method.name, binding: method.isSubtracted ? .lookahead(negated: true) : .nonCapturing)
+				// A class matches in one way: the match does not go back
+				// into the method.
+				suppressesRetry = !method.isSubtracted
+				try emitSubrule(call, at: node)
+				suppressesRetry = false
+				if method.isSubtracted {
+					builder.emitRegex(.rxClass, Int(RegexClassCode.any.rawValue), 0)
+				}
+			} else {
+				try emitCharacterClass(characterClass, ignoresCase: false, at: node)
+			}
 		case .anchor(let anchor):
 			builder.emitRegex(.rxAnchor, Int(RegexEmitter.anchorCode(anchor).rawValue))
 		case .quantified(let quantifier):
@@ -583,13 +902,13 @@ struct RegexEmitter {
 		case .capture(let capture):
 			try emitCapture(capture, at: node)
 		case .cut(let inner):
-			if RegexAnalysis.isCall(inner) {
+			if RegexAnalysis.isCall(inner, inRule: isRule) {
 				// A call that is cut is simply made without the choice
-				// point that would make it again.
+				// point that would go back into it.
 				suppressesRetry = true
 				try emit(inner)
 				suppressesRetry = false
-			} else if RegexAnalysis.leavesChoicePoints(inner) {
+			} else if RegexAnalysis.leavesChoicePoints(inner, inRule: isRule) {
 				let mark = try newMark(at: node)
 				builder.emitRegex(.rxMark, immediate: Int32(mark))
 				try emit(inner)
@@ -629,6 +948,18 @@ struct RegexEmitter {
 		case .interpolation(let interpolation):
 			try emitInterpolation(interpolation, at: node)
 		}
+	}
+
+	/// For a class that is one name which no built-in class has, in a
+	/// regex that is a method: the name, a method of the grammar, and
+	/// whether the class is what the method does not match.
+	func methodClassTerm(_ characterClass: RegexCharacterClass) -> (name: String, isSubtracted: Bool)? {
+		guard isRule, characterClass.terms.count == 1, case .named(let name) = characterClass.terms[0].set,
+			RegexRuleCode(name: name)?.singleCharacterClass == nil
+		else {
+			return nil
+		}
+		return (name, characterClass.terms[0].isSubtracted)
 	}
 
 	static func classCode(_ builtin: RegexBuiltinClass) -> RegexClassCode {
@@ -680,6 +1011,13 @@ struct RegexEmitter {
 	mutating func emitCharacterClass(
 		_ characterClass: RegexCharacterClass, ignoresCase: Bool, ignoresMarks: Bool = false, at node: RegexNode
 	) throws {
+		let bytes = try classProgram(characterClass, ignoresMarks: ignoresMarks, at: node)
+		let constant = builder.constant(bytes: bytes)
+		builder.emitRegex(.rxCharClass, (ignoresCase ? 1 : 0) | (ignoresMarks ? 2 : 0), constant: constant)
+	}
+
+	/// The bytes that describe a class put together from sets.
+	func classProgram(_ characterClass: RegexCharacterClass, ignoresMarks: Bool, at node: RegexNode) throws -> [UInt8] {
 		var program = RegexClassProgram()
 		for term in characterClass.terms {
 			switch term.set {
@@ -752,8 +1090,7 @@ struct RegexEmitter {
 				program.addItems(subtracted: term.isSubtracted, ranges: [], builtins: [(code, false)])
 			}
 		}
-		let constant = builder.constant(bytes: program.bytes)
-		builder.emitRegex(.rxCharClass, (ignoresCase ? 1 : 0) | (ignoresMarks ? 2 : 0), constant: constant)
+		return program.bytes
 	}
 
 	// MARK: Subrules
@@ -801,12 +1138,24 @@ struct RegexEmitter {
 			throw SyntaxError(
 				.adHoc(payload: "The rule \(subrule.name) needs a pattern to look for"), at: node.range.lowerBound, in: source)
 		}
-		guard let rule = RegexRuleCode(name: subrule.name) else {
+		let known = RegexRuleCode(name: subrule.name)
+		if isRule {
+			// A method of the grammar; with arguments it is never the
+			// built-in rule.
+			try emitMethodSubrule(subrule, builtin: subrule.call == nil ? known : nil, at: node)
+			return
+		}
+		guard let rule = known else {
 			throw notYetImplemented("Subrules other than the built-in rules", at: node)
 		}
 		if subrule.arguments != nil {
 			throw notYetImplemented("Arguments of subrules in regexes", at: node)
 		}
+		emitBuiltinSubrule(subrule, rule)
+	}
+
+	/// Emits a built-in rule.
+	mutating func emitBuiltinSubrule(_ subrule: RegexSubrule, _ rule: RegexRuleCode) {
 		let binding: RegexBindingCode
 		// The instruction names a constant whatever the binding; only a
 		// capture reads it.
@@ -865,17 +1214,18 @@ struct RegexEmitter {
 			throw notYetImplemented("Alternations of more than 32767 branches", at: node)
 		}
 		let mark = try newMark(at: node)
-		builder.emitRegex(.rxAltBegin, mark, branches.count)
-		for (offset, branch) in branches.enumerated() {
-			let next = builder.newLabel()
-			builder.emitRegex(.rxSplit, to: next)
-			if let prefix = RegexAnalysis.declarativePrefix(branch).node {
-				// The start holds no captures, so the numbering stays as it is.
-				try emit(prefix)
-			}
-			builder.emitRegex(.rxAltRecord, mark, offset)
-			builder.bind(next)
+		guard let site = sites[node.range.lowerBound] else {
+			throw notYetImplemented("An alternation in this place", at: node)
 		}
+		builder.emitRegex(.rxAltBegin, mark, branches.count)
+		// The starts of the branches, for the automaton that finds how
+		// much text each of them matches.
+		var starts: [RegexPrefixNode] = []
+		for branch in branches {
+			starts.append(prefix(of: branch).node)
+		}
+		let description = builder.constant(bytes: RegexPrefix.constant(.alternation, site: site, trees: starts))
+		builder.emitRegex(.rxLtm, constant: description)
 		builder.emitRegex(.rxAltDispatch, mark, branches.count)
 		var labels: [Label] = []
 		for _ in branches {
@@ -941,7 +1291,7 @@ struct RegexEmitter {
 		}
 		builder.emitRegex(.rxMark, immediate: Int32(mark))
 		if lookaround.isBehind {
-			if let width = RegexAnalysis.fixedWidth(lookaround.pattern), width <= 64 {
+			if let width = RegexAnalysis.fixedWidth(lookaround.pattern, inRule: isRule), width <= 64 {
 				for _ in 0..<width {
 					builder.emitRegex(.rxStepBack)
 				}
@@ -996,7 +1346,8 @@ struct RegexEmitter {
 		}
 		let atom = quantifier.atom
 		let isOptional = quantifier.minimum == 0 && quantifier.maximum == 1
-		let isPlain = quantifier.maximum == nil && quantifier.minimum <= 1 && !RegexAnalysis.canMatchEmpty(atom)
+		let isPlain = quantifier.maximum == nil && quantifier.minimum <= 1
+			&& !RegexAnalysis.canMatchEmpty(atom, inRule: isRule)
 		guard quantifier.bounds == nil && quantifier.separator == nil && (isOptional || isPlain) else {
 			try emitCountedRepetition(quantifier, at: node)
 			return
@@ -1271,7 +1622,11 @@ enum RegexAnalysis {
 
 	/// True for a node that is one call of a regex of the program: a regex
 	/// called by name, a variable or a block whose value is matched.
-	static func isCall(_ node: RegexNode) -> Bool {
+	///
+	/// - Parameter inRule: True in a regex that is a method: a name in
+	///   angle brackets is then a method of the grammar, whatever the
+	///   built-in rules are called.
+	static func isCall(_ node: RegexNode, inRule: Bool = false) -> Bool {
 		switch node.kind {
 		case .interpolation:
 			return true
@@ -1279,9 +1634,9 @@ enum RegexAnalysis {
 			if case .lookahead = subrule.binding {
 				return false
 			}
-			return subrule.callee != nil
+			return subrule.callee != nil || (inRule && subrule.name != "at")
 		case .modified(_, let inner):
-			return isCall(inner)
+			return isCall(inner, inRule: inRule)
 		default:
 			return false
 		}
@@ -1289,27 +1644,27 @@ enum RegexAnalysis {
 
 	/// True when the code of a node can leave choice points behind when it
 	/// has matched. Nodes the compiler does not handle yet are said to.
-	static func leavesChoicePoints(_ node: RegexNode) -> Bool {
+	static func leavesChoicePoints(_ node: RegexNode, inRule: Bool = false) -> Bool {
 		switch node.kind {
 		case .literal, .builtinClass, .characterClass, .anchor, .fail, .captureMarker, .lookaround, .cut, .backreference,
 			.codeBlock, .codeAssertion:
 			return false
 		case .subrule(let subrule):
-			// A call of a regex of the program can be made again for its
-			// next way to match; a built-in rule has one.
-			return subrule.callee != nil
+			// The match can go back into a call of a regex of the
+			// program for its next way to match; a built-in rule has one.
+			return subrule.callee != nil || (inRule && subrule.name != "at")
 		case .interpolation:
 			return true
 		case .modified(_, let inner), .group(let inner):
-			return leavesChoicePoints(inner)
+			return leavesChoicePoints(inner, inRule: inRule)
 		case .capture(let capture):
-			return leavesChoicePoints(capture.pattern)
+			return leavesChoicePoints(capture.pattern, inRule: inRule)
 		case .sequence(let nodes):
-			return nodes.contains { leavesChoicePoints($0) }
+			return nodes.contains { leavesChoicePoints($0, inRule: inRule) }
 		case .quantified(let quantifier):
 			return quantifier.mode != .ratchet
 		case .goal(let goal):
-			return leavesChoicePoints(goal.pattern) || leavesChoicePoints(goal.goal)
+			return leavesChoicePoints(goal.pattern, inRule: inRule) || leavesChoicePoints(goal.goal, inRule: inRule)
 		default:
 			return true
 		}
@@ -1317,7 +1672,7 @@ enum RegexAnalysis {
 
 	/// True when a node can match without taking a character. Nodes the
 	/// compiler does not handle yet are said to, which is the careful answer.
-	static func canMatchEmpty(_ node: RegexNode) -> Bool {
+	static func canMatchEmpty(_ node: RegexNode, inRule: Bool = false) -> Bool {
 		switch node.kind {
 		case .literal(let text):
 			return text.isEmpty
@@ -1326,24 +1681,25 @@ enum RegexAnalysis {
 		case .anchor:
 			return true
 		case .sequence(let nodes):
-			return nodes.allSatisfy { canMatchEmpty($0) }
+			return nodes.allSatisfy { canMatchEmpty($0, inRule: inRule) }
 		case .conjunction(_, let nodes):
-			return nodes.allSatisfy { canMatchEmpty($0) }
+			return nodes.allSatisfy { canMatchEmpty($0, inRule: inRule) }
 		case .alternation(_, let branches):
-			return branches.contains { canMatchEmpty($0) }
+			return branches.contains { canMatchEmpty($0, inRule: inRule) }
 		case .group(let inner), .cut(let inner), .modified(_, let inner):
-			return canMatchEmpty(inner)
+			return canMatchEmpty(inner, inRule: inRule)
 		case .capture(let capture):
-			return canMatchEmpty(capture.pattern)
+			return canMatchEmpty(capture.pattern, inRule: inRule)
 		case .goal(let goal):
-			return canMatchEmpty(goal.pattern) && canMatchEmpty(goal.goal)
+			return canMatchEmpty(goal.pattern, inRule: inRule) && canMatchEmpty(goal.goal, inRule: inRule)
 		case .quantified(let quantifier):
-			return quantifier.bounds != nil || quantifier.minimum == 0 || canMatchEmpty(quantifier.atom)
+			return quantifier.bounds != nil || quantifier.minimum == 0 || canMatchEmpty(quantifier.atom, inRule: inRule)
 		case .subrule(let subrule):
 			if case .lookahead = subrule.binding {
 				return true
 			}
-			if subrule.callee != nil {
+			if subrule.callee != nil || (inRule && subrule.name != "at") {
+				// What a regex of the program matches is not known here.
 				return true
 			}
 			return RegexRuleCode(name: subrule.name)?.canMatchEmpty ?? true
@@ -1354,7 +1710,7 @@ enum RegexAnalysis {
 
 	/// The number of characters a node takes whenever it matches, or nil
 	/// when that depends on the text.
-	static func fixedWidth(_ node: RegexNode) -> Int? {
+	static func fixedWidth(_ node: RegexNode, inRule: Bool = false) -> Int? {
 		switch node.kind {
 		case .literal(let text):
 			return text.count
@@ -1363,37 +1719,37 @@ enum RegexAnalysis {
 		case .anchor, .captureMarker, .lookaround:
 			return 0
 		case .modified(let modifiers, let inner):
-			return modifiers.ignoresMarks ? nil : fixedWidth(inner)
+			return modifiers.ignoresMarks ? nil : fixedWidth(inner, inRule: inRule)
 		case .group(let inner), .cut(let inner):
-			return fixedWidth(inner)
+			return fixedWidth(inner, inRule: inRule)
 		case .capture(let capture):
-			return fixedWidth(capture.pattern)
+			return fixedWidth(capture.pattern, inRule: inRule)
 		case .sequence(let nodes):
 			var total = 0
 			for member in nodes {
-				guard let width = fixedWidth(member) else {
+				guard let width = fixedWidth(member, inRule: inRule) else {
 					return nil
 				}
 				total += width
 			}
 			return total
 		case .alternation(_, let branches):
-			guard let first = branches.first, let width = fixedWidth(first) else {
+			guard let first = branches.first, let width = fixedWidth(first, inRule: inRule) else {
 				return nil
 			}
-			for branch in branches.dropFirst() where fixedWidth(branch) != width {
+			for branch in branches.dropFirst() where fixedWidth(branch, inRule: inRule) != width {
 				return nil
 			}
 			return width
 		case .quantified(let quantifier):
 			guard quantifier.bounds == nil, quantifier.separator == nil, quantifier.maximum == quantifier.minimum,
-				let width = fixedWidth(quantifier.atom)
+				let width = fixedWidth(quantifier.atom, inRule: inRule)
 			else {
 				return nil
 			}
 			return width * quantifier.minimum
 		case .subrule(let subrule):
-			guard subrule.callee == nil, let rule = RegexRuleCode(name: subrule.name) else {
+			guard subrule.callee == nil, !inRule, let rule = RegexRuleCode(name: subrule.name) else {
 				return nil
 			}
 			if case .lookahead = subrule.binding {
@@ -1405,107 +1761,224 @@ enum RegexAnalysis {
 		}
 	}
 
-	/// A node that matches nothing, always.
-	static func nothing(at node: RegexNode) -> RegexNode {
-		RegexNode(kind: .literal(""), range: node.range)
+	/// Collects what the runtime gives numbers to before the code of a
+	/// pattern is emitted: the names the pattern calls, and where its
+	/// alternations of the longest start are written.
+	static func survey(_ node: RegexNode, names: inout Set<String>, alternations: inout [Int]) {
+		switch node.kind {
+		case .sequence(let nodes), .conjunction(_, let nodes):
+			for member in nodes {
+				survey(member, names: &names, alternations: &alternations)
+			}
+		case .alternation(let order, let branches):
+			if order == .longestToken {
+				alternations.append(node.range.lowerBound)
+			}
+			for branch in branches {
+				survey(branch, names: &names, alternations: &alternations)
+			}
+		case .group(let inner), .cut(let inner), .modified(_, let inner):
+			survey(inner, names: &names, alternations: &alternations)
+		case .capture(let capture):
+			survey(capture.pattern, names: &names, alternations: &alternations)
+		case .lookaround(let lookaround):
+			survey(lookaround.pattern, names: &names, alternations: &alternations)
+		case .goal(let goal):
+			survey(goal.goal, names: &names, alternations: &alternations)
+			survey(goal.pattern, names: &names, alternations: &alternations)
+		case .quantified(let quantifier):
+			survey(quantifier.atom, names: &names, alternations: &alternations)
+			if let separator = quantifier.separator {
+				survey(separator.pattern, names: &names, alternations: &alternations)
+			}
+		case .subrule(let subrule):
+			if subrule.callee == nil {
+				names.insert(subrule.name)
+			}
+		case .characterClass(let characterClass):
+			for term in characterClass.terms {
+				if case .named(let name) = term.set {
+					names.insert(name)
+				}
+			}
+		case .literal, .builtinClass, .anchor, .codeBlock, .codeAssertion, .captureMarker, .backreference, .interpolation,
+			.fail:
+			break
+		}
 	}
 
+}
+
+extension RegexEmitter {
+	// MARK: The declarative start
+
 	/// The start of a pattern that decides which branch of an alternation
-	/// is the longest: literals, classes, built-in rules of one character,
-	/// boundaries, and repetitions, groups and alternations of these. Code,
-	/// lookarounds, variables and calls of other regexes end it.
+	/// goes first: text, classes, boundaries, built-in rules, regexes
+	/// called by name in a grammar, and repetitions, groups and
+	/// alternations of these. Code, lookarounds, variables and regexes in
+	/// lexical scope end it.
 	///
-	/// - Returns: The start as a pattern without captures, nil when the
-	///   pattern has no such start; `isComplete` is true when the start is
-	///   the whole pattern.
-	static func declarativePrefix(_ node: RegexNode) -> (node: RegexNode?, isComplete: Bool) {
+	/// - Returns: The description of the start for the automaton, and
+	///   whether any way through it reaches its end: when none does, what
+	///   follows the node in a sequence is not part of the start.
+	func prefix(of node: RegexNode) -> (node: RegexPrefixNode, flows: Bool) {
 		switch node.kind {
-		case .literal, .builtinClass, .characterClass, .anchor, .fail:
-			return (node, true)
-		case .modified(_, let inner):
-			switch inner.kind {
-			case .literal, .characterClass:
-				return (node, true)
-			default:
-				return (nil, false)
+		case .literal(let text):
+			if text.isEmpty {
+				return (.empty, true)
 			}
+			return (RegexEmitter.literalPrefix(text), true)
+		case .builtinClass(let builtin, let negated):
+			return (.builtinClass(RegexEmitter.classCode(builtin), negated: negated), true)
+		case .characterClass(let characterClass):
+			if let method = methodClassTerm(characterClass) {
+				guard !method.isSubtracted, let id = symbolIDs[method.name] else {
+					return (.end, false)
+				}
+				return (.method(symbol: id, fallback: nil), true)
+			}
+			guard let program = try? classProgram(characterClass, ignoresMarks: false, at: node) else {
+				return (.end, false)
+			}
+			return (.classProgram(program, ignoresCase: false, ignoresMarks: false), true)
+		case .anchor(let anchor):
+			return (.anchor(RegexEmitter.anchorCode(anchor)), true)
+		case .fail:
+			return (.fail, false)
 		case .captureMarker:
-			return (nothing(at: node), true)
+			return (.empty, true)
+		case .modified(let modifiers, let inner):
+			switch inner.kind {
+			case .literal(let text):
+				if text.isEmpty {
+					return (.empty, true)
+				}
+				let constant = RegexText.literalConstant(text)
+				return (
+					.foldedLiteral(constant: constant, ignoresCase: modifiers.ignoresCase, ignoresMarks: modifiers.ignoresMarks),
+					true
+				)
+			case .characterClass(let characterClass):
+				guard methodClassTerm(characterClass) == nil,
+					let program = try? classProgram(characterClass, ignoresMarks: modifiers.ignoresMarks, at: node)
+				else {
+					return (.end, false)
+				}
+				return (
+					.classProgram(program, ignoresCase: modifiers.ignoresCase, ignoresMarks: modifiers.ignoresMarks), true
+				)
+			default:
+				return (.end, false)
+			}
 		case .group(let inner), .cut(let inner):
-			return declarativePrefix(inner)
+			return prefix(of: inner)
 		case .capture(let capture):
-			return declarativePrefix(capture.pattern)
+			return prefix(of: capture.pattern)
 		case .sequence(let nodes):
-			var taken: [RegexNode] = []
+			var taken: [RegexPrefixNode] = []
 			for member in nodes {
-				let prefix = declarativePrefix(member)
-				if let start = prefix.node {
-					taken.append(start)
-				}
-				if !prefix.isComplete {
-					return (taken.isEmpty ? nil : RegexNode(kind: .sequence(taken), range: node.range), false)
+				let start = prefix(of: member)
+				taken.append(start.node)
+				if !start.flows {
+					return (.sequence(taken), false)
 				}
 			}
-			return (RegexNode(kind: .sequence(taken), range: node.range), true)
+			return (.sequence(taken), true)
 		case .subrule(let subrule):
-			guard subrule.callee == nil, let rule = RegexRuleCode(name: subrule.name), subrule.arguments == nil else {
-				return (nil, false)
-			}
-			if case .lookahead = subrule.binding {
-				return (node, true)
-			}
-			guard rule.singleCharacterClass != nil || rule == .ident else {
-				return (nil, false)
-			}
-			let plain = RegexSubrule(name: subrule.name, binding: .nonCapturing)
-			return (RegexNode(kind: .subrule(plain), range: node.range), true)
-		case .quantified(var quantifier):
+			return prefix(of: subrule)
+		case .quantified(let quantifier):
 			guard quantifier.bounds == nil else {
-				return (nil, false)
+				return (.end, false)
 			}
-			let prefix = declarativePrefix(quantifier.atom)
-			guard let start = prefix.node else {
-				return (nil, false)
-			}
-			var separator: RegexSeparator? = nil
+			let atom = prefix(of: quantifier.atom)
+			var separator: RegexPrefixNode? = nil
+			var separatorFlows = true
 			if let written = quantifier.separator {
-				let between = declarativePrefix(written.pattern)
-				if let pattern = between.node, between.isComplete {
-					separator = RegexSeparator(pattern: pattern, allowsTrailing: written.allowsTrailing)
-				} else {
-					// One turn is all that is known for sure.
-					return (quantifier.minimum == 0 ? nil : start, false)
+				let between = prefix(of: written.pattern)
+				separator = between.node
+				separatorFlows = between.flows
+			}
+			guard atom.flows && separatorFlows else {
+				// Of the turns only the first is known, and of that one
+				// only its start; no turn at all is a way through.
+				if quantifier.minimum == 0 {
+					return (.alternation([.sequence([atom.node, .end]), .empty]), true)
 				}
+				return (.sequence([atom.node, .end]), false)
 			}
-			guard prefix.isComplete else {
-				return (quantifier.minimum == 0 ? nil : start, false)
-			}
-			quantifier.atom = start
-			quantifier.separator = separator
-			if quantifier.mode == .frugal {
-				quantifier.mode = .greedy
-			}
-			return (RegexNode(kind: .quantified(quantifier), range: node.range), true)
+			return (
+				.repeated(
+					atom.node, minimum: quantifier.minimum, maximum: quantifier.maximum, separator: separator,
+					allowsTrailing: quantifier.separator?.allowsTrailing ?? false),
+				true
+			)
 		case .alternation(let order, let branches):
 			if order == .sequential {
-				// Only the first branch counts.
+				// Only the first branch counts, and nothing after it:
+				// whether the others are reached is not known before the
+				// first one has been tried. The branch around is still
+				// one to try when the first branch does not match.
 				guard let first = branches.first else {
-					return (nil, false)
+					return (.end, false)
 				}
-				return (declarativePrefix(first).node, false)
+				return (.alternation([.sequence([prefix(of: first).node, .end]), .end]), false)
 			}
-			// Every way through every branch is tried when the lengths are
-			// taken, so the order of the branches plays no part here.
-			var starts: [RegexNode] = []
-			var isComplete = true
+			var starts: [RegexPrefixNode] = []
+			var flows = false
 			for branch in branches {
-				let prefix = declarativePrefix(branch)
-				starts.append(prefix.node ?? nothing(at: branch))
-				isComplete = isComplete && prefix.isComplete
+				let start = prefix(of: branch)
+				starts.append(start.node)
+				flows = flows || start.flows
 			}
-			return (RegexNode(kind: .alternation(.sequential, starts), range: node.range), isComplete)
-		default:
-			return (nil, false)
+			return (.alternation(starts), flows)
+		case .conjunction, .lookaround, .goal, .codeBlock, .codeAssertion, .backreference, .interpolation:
+			return (.end, false)
 		}
+	}
+
+	/// The start a call of a regex by name stands for.
+	func prefix(of subrule: RegexSubrule) -> (node: RegexPrefixNode, flows: Bool) {
+		guard subrule.callee == nil, subrule.arguments == nil, subrule.name != "at", subrule.name != "before",
+			subrule.name != "after"
+		else {
+			return (.end, false)
+		}
+		let rule = RegexRuleCode(name: subrule.name)
+		if case .lookahead(let negated) = subrule.binding {
+			// A built-in rule looked for takes no text and is part of the
+			// start; of a method looked for nothing is known.
+			guard let rule, !isRule else {
+				return (.end, false)
+			}
+			return (.rule(rule, mode: negated ? 2 : 1), true)
+		}
+		if isRule {
+			guard let id = symbolIDs[subrule.name] else {
+				return (.end, false)
+			}
+			// A rule of one character or `ident` is itself when the
+			// grammar does not declare a method of its name.
+			var fallback: RegexRuleCode? = nil
+			if let rule, rule.singleCharacterClass != nil || rule == .ident {
+				fallback = rule
+			}
+			return (.method(symbol: id, fallback: fallback), true)
+		}
+		guard let rule, rule.singleCharacterClass != nil || rule == .ident else {
+			return (.end, false)
+		}
+		return (.rule(rule, mode: 0), true)
+	}
+
+	/// The description of text matched as it is.
+	static func literalPrefix(_ text: String) -> RegexPrefixNode {
+		// The constant of a literal is the number of its graphemes in four
+		// bytes, then its text in normal form.
+		let constant = RegexText.literalConstant(text)
+		var graphemes = 0
+		for (offset, byte) in constant.prefix(4).enumerated() {
+			graphemes |= Int(byte) << (8 * offset)
+		}
+		return .literal(bytes: Array(constant.dropFirst(4)), graphemes: graphemes)
 	}
 }

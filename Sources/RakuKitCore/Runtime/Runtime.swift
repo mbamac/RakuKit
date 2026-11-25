@@ -174,6 +174,9 @@ public struct Runtime: ~Copyable {
 	// The named arguments of the native call that is running, see
 	// `callNative(_:with:)`. Behind everything the loop reads too.
 	var nativeNamed = NativeNamedArguments()
+	// What is kept for regexes and grammars: the type `Grammar` and the
+	// automata of alternations. Behind everything the loop reads too.
+	var regexSupport = RegexSupport()
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.

@@ -27,7 +27,7 @@ extension Parser {
 	/// and the body can name the class. The attributes the methods use
 	/// directly may be declared anywhere in the body; they are checked when
 	/// the body closes.
-	mutating func parseClassDeclaration(start: Int, scope: DeclarationScope?) throws -> TermResult {
+	mutating func parseClassDeclaration(start: Int, scope: DeclarationScope?, isGrammar: Bool = false) throws -> TermResult {
 		let keywordEnd = lexer.position
 		try lexer.skipWhitespace()
 		let nameStart = lexer.position
@@ -120,13 +120,16 @@ extension Parser {
 		}
 		let bodyScope = openScope(.classBody(name))
 		classContexts.append(ClassContext(name: name, composedRoles: roles.map { $0.name.text }))
+		regexMethodHomes.append(scopeFacts.count)
 		let body = try parseBraces(scope: bodyScope)
+		regexMethodHomes.removeLast()
 		let context = classContexts.removeLast()
 		closeScope()
 		try checkAttributeUses(of: context)
 
 		let declaration = ClassDeclaration(
-			scope: scope, name: name, nameRange: nameRange, parents: parents, roles: roles, body: body)
+			scope: scope, name: name, nameRange: nameRange, parents: parents, roles: roles, body: body,
+			isGrammar: isGrammar)
 		return TermResult(
 			expression: Expr(kind: .classDeclaration(declaration), range: SourceRange(start, lexer.position)))
 	}
@@ -291,7 +294,9 @@ extension Parser {
 			}
 			throw makeError(.missing(what: "block"), at: signature?.range.upperBound ?? nameEnd)
 		}
+		regexMethodHomes.append(scopeFacts.count)
 		let body = try parseBraces(scope: bodyScope)
+		regexMethodHomes.removeLast()
 		let context = classContexts.removeLast()
 		closeScope()
 		try checkAttributeUses(of: context)

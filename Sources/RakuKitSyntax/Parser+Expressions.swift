@@ -444,6 +444,10 @@ extension Parser {
 	/// the table and, directly after it, the `=` that turns it into an
 	/// assignment operator.
 	func infixOperator(at position: Int) -> InfixMatch? {
+		if let stopper = expressionStopper, lexer.scalar(at: position) == stopper {
+			// The character closes what the expression stands in.
+			return nil
+		}
 		guard let match = operators.longestMatch(.infix, in: lexer.scalars, at: position) else {
 			return nil
 		}

@@ -54,7 +54,14 @@ private let shapeCases: [ShapeCase] = [
 	ShapeCase(.rxSetMatch, .plain),
 	ShapeCase(.rxBoundsFrom, .plain),
 	ShapeCase(.rxAt, .immediate),
-	ShapeCase(.rxLoadRetry, .plain),
+	ShapeCase(.rxResume, .plain),
+	ShapeCase(.rxLtm, .constant),
+	ShapeCase(.rxCursor, .plain),
+	ShapeCase(.rxOverride, .constant),
+	ShapeCase(.rxAction, .constant),
+	ShapeCase(.rxProto, .constant),
+	ShapeCase(.rxProtoNext, .plain),
+	ShapeCase(.rxPassResult, .plain),
 ]
 
 struct LiteralBytesCase: Sendable, CustomTestStringConvertible {
@@ -129,8 +136,8 @@ private func assembleSmartMatch(_ runtime: inout Runtime, declaringMatch: Bool) 
 struct RegexInstructionTests {
 	// MARK: The instruction set
 
-	@Test func thereAreThirtySixInstructionsNumberedFromZero() {
-		#expect(RegexOpcode.allCases.count == 36)
+	@Test func thereAreFortyThreeInstructionsNumberedFromZero() {
+		#expect(RegexOpcode.allCases.count == 43)
 		for (position, opcode) in RegexOpcode.allCases.enumerated() {
 			#expect(Int(opcode.rawValue) == position, "\(opcode)")
 		}
@@ -160,9 +167,12 @@ struct RegexInstructionTests {
 		#expect(RegexFrame.captures == 7)
 		#expect(RegexFrame.result == 8)
 		#expect(RegexFrame.subMatches == 9)
-		#expect(RegexFrame.count == 10)
+		#expect(RegexFrame.cursor == 10)
+		#expect(RegexFrame.count == 11)
 		#expect(RegexFrame.parameterCount == 3)
+		#expect(RegexFrame.methodParameterCount == 1)
 		#expect(RegexCallFlags.scan == 1)
+		#expect(RegexCallFlags.resumable == 2)
 	}
 
 	// MARK: Emission and the text form

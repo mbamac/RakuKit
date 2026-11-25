@@ -5,16 +5,18 @@
 #     NQP match class, with no Raku counterpart. The data driver of the
 #     qregex files (Tests/raku/qregex/) builds the same dump text from
 #     .Str, .from, .list and .hash;
-#   - '.dump works correctly' (on a grammar parse result): .dump is NQP
-#     specific as well, and the grammar form of it comes back with
-#     `.parse` in stage 10.
+#   - the call of the NQP method `.dump` in '.dump works correctly': in Raku
+#     `.dump` is not the NQP method (it fails on a parse result). The
+#     assertion is kept for the grammar, and builds the same text from the
+#     list and the hash of the match, as the qregex driver does.
 # Changed: `:=` became `=`; nqp::existskey($match, 'alpha') became
 #   $match<alpha>:exists; the loops over the list and the hash of the match
-#   are kept, so each runs its assertions once per element.
+#   are kept, so each runs its assertions once per element. The grammar ABC
+#   is a `grammar` again and its result comes from `ABC.parse('ok 123')`.
 
 use Test;
 
-plan(10);
+plan(11);
 my $match = 'abcdef' ~~ / c(.)<alpha> /;
 is( $match, 'cde', "simple match" );
 for $match.list {
@@ -31,3 +33,20 @@ ok( $match.chars == 3, ".chars works");
 
 ok( $match<alpha>:exists, 'existskey on match' );
 ok( !($match<beta>:exists), 'existskey on match with missing key' );
+
+grammar ABC {
+	token TOP { (o)(k) ' ' <integer> }
+	token integer { \d+ }
+}
+
+$match = ABC.parse('ok 123');
+my $dump = '';
+my $index = 0;
+for $match.list -> $value {
+	$dump ~= "- $index: $value\n";
+	$index++;
+}
+for $match.hash {
+	$dump ~= "- " ~ $_.key ~ ": " ~ $_.value ~ "\n";
+}
+is($dump, "- 0: o\n- 1: k\n- integer: 123\n", "the list and the hash of a grammar parse result hold the captures");

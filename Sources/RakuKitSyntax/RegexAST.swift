@@ -292,17 +292,97 @@ public struct RegexSubrule: Equatable, Sendable {
 	/// For a regex declared in lexical scope: the variable that holds it.
 	/// Nil for a name that is a built-in rule or a method of the grammar.
 	public var callee: Expr?
+	/// For a call with arguments: a block that makes the call. Its topic is
+	/// the match in progress, and its one statement calls the method
+	/// ``name`` on the topic with ``arguments``, in a scope of its own
+	/// nested in that of the regex. Kept behind an array so that the node
+	/// stays small.
+	var callStorage: [Block] = []
+
+	/// The block that makes a call with arguments; nil for a call without.
+	public var call: Block? {
+		get { callStorage.first }
+		set { callStorage = newValue.map { [$0] } ?? [] }
+	}
 
 	/// Creates a subrule node.
 	public init(
 		name: String, binding: RegexSubruleBinding, arguments: ArgumentList? = nil, aliases: [String] = [],
-		callee: Expr? = nil
+		callee: Expr? = nil, call: Block? = nil
 	) {
 		self.name = name
 		self.binding = binding
 		self.arguments = arguments
 		self.aliases = aliases
 		self.callee = callee
+		self.callStorage = call.map { [$0] } ?? []
+	}
+}
+
+/// The declarators of a named regex.
+public enum RegexDeclarator: String, Equatable, Sendable {
+	/// `regex`: the pattern backtracks.
+	case regex
+	/// `token`: the pattern does not go back into what has matched.
+	case token
+	/// `rule`: as `token`, and whitespace in the pattern matches whitespace.
+	case rule
+}
+
+/// A regex declared as a method of a grammar, a class or a role:
+/// `token name { … }`, and `proto token name {*}`.
+///
+/// The method is called on a match in progress and gives the match of its
+/// pattern at the position of that match, or `Nil`. A name with `:sym<…>`
+/// makes the method a candidate of the `proto` regex of the name in front
+/// of the colon.
+public struct RegexMethodDeclaration: Equatable, Sendable {
+	/// The declarator.
+	public var declarator: RegexDeclarator
+	/// The name of the method as written, `:sym<…>` included.
+	public var name: String
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+	/// The text between the brackets of `:sym<…>`; nil for a name without.
+	/// Inside the pattern `<sym>` has been replaced by a capture named
+	/// `sym` of this text.
+	public var symbol: String?
+	/// True for a `proto`: the method chooses among the candidates, and
+	/// ``regex`` is nil.
+	public var isProto: Bool
+	/// The pattern; nil for a `proto`.
+	public var regex: RegexLiteral?
+	/// True for the node that stands inside the method of ``method``: an
+	/// expression that matches the pattern on the object the method was
+	/// called on and gives the match or `Nil`. False for the declaration.
+	public var isBody: Bool
+	var methodStorage: [MethodDeclaration] = []
+
+	/// For a regex with parameters, or one whose pattern needs values of
+	/// the program (code, variables, calls with arguments): the method the
+	/// class gets under ``name``. Its scope holds the parameters, `self`
+	/// and a `$/` of its own, which the code inside the pattern sees; its
+	/// body is one statement, this declaration again with ``isBody`` set.
+	/// Nil for a pattern that needs nothing of the program: the regex is
+	/// then the method itself.
+	public var method: MethodDeclaration? {
+		get { methodStorage.first }
+		set { methodStorage = newValue.map { [$0] } ?? [] }
+	}
+
+	/// Creates a regex method node.
+	public init(
+		declarator: RegexDeclarator, name: String, nameRange: SourceRange, symbol: String? = nil, isProto: Bool = false,
+		regex: RegexLiteral?, isBody: Bool = false, method: MethodDeclaration? = nil
+	) {
+		self.declarator = declarator
+		self.name = name
+		self.nameRange = nameRange
+		self.symbol = symbol
+		self.isProto = isProto
+		self.regex = regex
+		self.isBody = isBody
+		self.methodStorage = method.map { [$0] } ?? []
 	}
 }
 

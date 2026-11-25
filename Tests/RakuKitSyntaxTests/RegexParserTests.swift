@@ -172,7 +172,7 @@ struct RegexErrorTests {
 	}
 
 	@Test("regex syntax outside the supported forms is not yet implemented", arguments: [
-		"/<a: 1>/", "/<foo bar>/", "/<|c>/", "/<~~>/", "/@<x>/", "/<%h>/",
+		"/<foo bar>/", "/<|c>/", "/<~~>/", "/@<x>/", "/<%h>/",
 		"/\u{2018}a\u{2019}/",
 	])
 	func notYetImplemented(code: String) {

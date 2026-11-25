@@ -539,7 +539,11 @@ extension Runtime {
 				instantiable = false
 			}
 		}
-		let firstSlot = types.isSubtype(type, of: .exception) ? ExceptionLayout.fieldCount : 0
+		var firstSlot = types.isSubtype(type, of: .exception) ? ExceptionLayout.fieldCount : 0
+		if types.isSubtype(type, of: .match) {
+			// A grammar: its instances are matches.
+			firstSlot = MatchLayout.fieldCount
+		}
 		types.makeClass(type, firstSlot: firstSlot, isInstantiable: instantiable)
 	}
 
@@ -548,6 +552,7 @@ extension Runtime {
 	func hasSlotRepresentation(_ type: TypeID) -> Bool {
 		type == .mu || type == .any || type == .cool
 			|| types.isSubtype(type, of: .exception)
+			|| types.isSubtype(type, of: .match)
 			|| builtinRoles[type.raw] != nil
 	}
 

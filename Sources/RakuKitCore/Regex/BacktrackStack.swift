@@ -87,6 +87,41 @@ struct BacktrackEntry: BitwiseCopyable {
 	// length of the longest text its start matches, negative for none.
 	@inline(__always)
 	static var branchMark: Int32 { -11 }
+	// The first entry of what a regex that was called left behind when it
+	// matched with ways to match left: its choice points and records,
+	// which are its own and mean nothing to the frame that called it.
+	// `pos` is the number of the entry that ends them (`calleeCloseMark`).
+	// The entry stands in the place of the first choice point of the
+	// called frame, which it keeps: `count` is its `resume`, `caps` its
+	// `pos`.
+	@inline(__always)
+	static var calleeOpenMark: Int32 { -12 }
+	// The end of such a stretch: `pos` is the number of its first entry,
+	// `count` the place of the saved registers of the called frame in
+	// the list of results the frame keeps. A choice point that goes back
+	// into the call lies right above it for as long as the stretch is
+	// there.
+	@inline(__always)
+	static var calleeCloseMark: Int32 { -13 }
+	// A candidate of a `proto` regex that is still to be tried: `pos` is
+	// its number among the candidates, `caps` the number of the table
+	// that lists them. The choice point that tries it lies right above.
+	@inline(__always)
+	static var candidateMark: Int32 { -14 }
+
+	// True when a choice point lies between `base` and `top`, both left
+	// out: the match can still go another way.
+	@inline(__always)
+	static func hasChoice(in entries: UnsafeMutablePointer<BacktrackEntry>, above base: Int, below top: Int) -> Bool {
+		var index = top - 1
+		while index > base {
+			if entries[index].resume >= 0 {
+				return true
+			}
+			index -= 1
+		}
+		return false
+	}
 
 	@inline(__always)
 	static func record(_ kind: Int32, pos: Int, count: Int = 0, caps: Int = 0) -> BacktrackEntry {
@@ -113,6 +148,9 @@ struct BacktrackEntry: BitwiseCopyable {
 		while index > base {
 			let entry = entries[index]
 			switch entry.resume {
+			case calleeCloseMark:
+				// What a called regex left is passed over as a whole.
+				index = Int(entry.pos)
 			case captureMark:
 				if depth == 0 && Int(entry.caps) >> 1 == constant {
 					return (Int(entry.pos), Int(entry.count))
@@ -140,7 +178,9 @@ struct BacktrackEntry: BitwiseCopyable {
 					var scan = index + 1
 					while scan < top {
 						let kind = entries[scan].resume
-						if kind == aliasOpenMark {
+						if kind == calleeOpenMark {
+							scan = Int(entries[scan].pos)
+						} else if kind == aliasOpenMark {
 							nesting += 1
 						} else if kind == aliasCloseMark {
 							nesting -= 1
@@ -166,8 +206,14 @@ struct BacktrackEntry: BitwiseCopyable {
 		var index = top - 1
 		let wanted = Int32(truncatingIfNeeded: id)
 		while index > 0 {
-			if entries[index].resume == kind && entries[index].caps == wanted {
+			let found = entries[index].resume
+			if found == kind && entries[index].caps == wanted {
 				return index
+			}
+			if found == calleeCloseMark {
+				// The entries of a called regex carry numbers of its own
+				// code; they are passed over as a whole.
+				index = Int(entries[index].pos)
 			}
 			index -= 1
 		}

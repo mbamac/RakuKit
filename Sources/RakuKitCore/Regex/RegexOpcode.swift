@@ -22,7 +22,10 @@
 public enum RegexOpcode: UInt8, CaseIterable, Sendable {
 	/// the prologue of a regex and the first word of its code: sets up the
 	/// frame for a match at the position it was called with; when nothing
-	/// matches, the code continues at `bc`
+	/// matches, the code continues at `bc`. With `a` 1 the code is a method:
+	/// its one argument is a match in progress, which gives the text and
+	/// the position. Called with the saved registers of a match that
+	/// stopped with ways to match left, it goes on with the next of them
 	case rxEnter
 	/// when the call asked for it, leaves a choice point at `bc`, where the
 	/// match is tried again from the next start position
@@ -50,7 +53,10 @@ public enum RegexOpcode: UInt8, CaseIterable, Sendable {
 	/// recorded under the name `constant[bc]`
 	case rxBuiltinRule
 	/// the match succeeded: makes the result; `constant[a]`, when `a` is
-	/// not 0, lists the captures of the regex that are lists
+	/// not 0, lists the captures of the regex that are lists. When the
+	/// caller asked for it and the match has ways to match left, the
+	/// registers of the frame are saved with the result and the choice
+	/// points stay, so that the caller can come back for the next way
 	case rxPass
 	/// jumps by `bc` without leaving the regex loop
 	case rxJump
@@ -115,7 +121,10 @@ public enum RegexOpcode: UInt8, CaseIterable, Sendable {
 	/// takes the result of a call of another regex from the register in
 	/// the low 12 bits of `a`: `Nil` fails; a match moves the position to
 	/// its end and, when bit 14 of `a` is set, is recorded as a capture
-	/// under the name `constant[bc]`, as a list when bit 15 is set
+	/// under the name `constant[bc]`, as a list when bit 15 is set. With
+	/// bit 13 set, a result that came with ways to match left keeps them:
+	/// a choice point is left at the place the next word (`rxAltBranch`)
+	/// names, where `rxResume` goes on with the call
 	case rxSubResult
 	/// stores the match as far as it has come in the container in register
 	/// `a`, for code inside the regex that looks at `$/`; `constant[b]`,
@@ -126,10 +135,41 @@ public enum RegexOpcode: UInt8, CaseIterable, Sendable {
 	case rxBoundsFrom
 	/// fails unless the position is `bc`; when `a` is 1, fails when it is
 	case rxAt
-	/// puts the number of times the call numbered `a` has been tried
-	/// again, shifted into the place it has in the flags of a call, into
-	/// register `b`
-	case rxLoadRetry
+	/// goes back into the call whose ways to match lie on top of the
+	/// stack: puts the regex that was called into register `a` and its
+	/// saved registers into the register after it, for a call with that
+	/// one argument
+	case rxResume
+	/// finds, for the branches of the alternation begun last, how much
+	/// text the start of each matches, in one pass over the text: the
+	/// description of the starts is `constant[bc]`
+	case rxLtm
+	/// gets the match in progress ready for a call of a method on it: its
+	/// position becomes the current one, and it lands in register `a`.
+	/// Bit 0 of `b` tells the method that the match can come back to it
+	case rxCursor
+	/// jumps to the place the next word (`rxAltBranch`) names unless the
+	/// grammar of the match in progress has a method of the name
+	/// `constant[bc]`, a symbol: the built-in rule of that name is meant
+	case rxOverride
+	/// gets the call of an action ready: the object with the actions
+	/// lands in register `a` and the result in the register after it.
+	/// Without actions, or when they have no method of the name
+	/// `constant[bc]`, a symbol, jumps to the place the next word names
+	case rxAction
+	/// starts the choice among the candidates of the `proto` regex named
+	/// `constant[bc]`, a symbol: a choice point at the place the next
+	/// word names for every candidate whose start matches, the longest
+	/// on top, and a failure into it
+	case rxProto
+	/// puts the candidate the choice point just taken stands for into
+	/// register `a`, and the match in progress into the register after it
+	case rxProtoNext
+	/// the match succeeded with the match in register `a` as its result;
+	/// what `rxPass` says about ways to match left holds here too. With
+	/// `b` 1 the candidates of a `proto` regex that were not tried yet
+	/// are given up first
+	case rxPassResult
 }
 
 /// The parts of operand `a` of `rxSubResult`.
@@ -140,10 +180,10 @@ public enum RegexSubResult {
 	public static var captureFlag: Int { 0x4000 }
 	/// Set when the capture is a list of matches.
 	public static var listFlag: Int { 0x8000 }
-	/// Set when the call can be tried again for its next way to match:
-	/// the word after the instruction (`rxAltBranch`) then holds the number
-	/// of the call in `a` and the place the call starts at.
-	public static var retryFlag: Int { 0x2000 }
+	/// Set when the match can come back to the call for its next way to
+	/// match: the word after the instruction (`rxAltBranch`) then names
+	/// the place where the call is gone back into.
+	public static var resumeFlag: Int { 0x2000 }
 }
 
 extension RegexOpcode {
@@ -151,10 +191,10 @@ extension RegexOpcode {
 	public var shape: RegexOperandShape {
 		switch self {
 		case .rxAdvance, .rxClass, .rxAnchor, .rxFail, .rxLoopCheck, .rxPass, .rxStepBack, .rxBounds, .rxAltBegin,
-			.rxAltRecord, .rxAltDispatch, .rxSetMatch, .rxBoundsFrom, .rxLoadRetry:
+			.rxAltRecord, .rxAltDispatch, .rxSetMatch, .rxBoundsFrom, .rxResume, .rxCursor, .rxProtoNext, .rxPassResult:
 			return .plain
 		case .rxLiteral, .rxBuiltinRule, .rxLiteralFold, .rxCharClass, .rxCapture, .rxCaptureTable, .rxBackref,
-			.rxSubResult:
+			.rxSubResult, .rxLtm, .rxOverride, .rxAction, .rxProto:
 			return .constant
 		case .rxEnter, .rxScan, .rxSplit, .rxJump, .rxLoopTest, .rxLoopNext, .rxAltBranch:
 			return .jump

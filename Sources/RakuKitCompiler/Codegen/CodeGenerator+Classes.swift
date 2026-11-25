@@ -55,6 +55,10 @@ extension CodeGenerator {
 				}
 				parents.append(type)
 			}
+			if parents.isEmpty && declaration.isGrammar {
+				// A grammar that names no parent is a `Grammar`.
+				parents.append(runtime.grammarType)
+			}
 			// The runtime knows a class under its name with the packages
 			// around it; the scope knows it as written.
 			let fullName = environment.packagePrefix(of: outer) + declaration.name.text
@@ -454,6 +458,8 @@ extension CodeGenerator {
 			setLine(position)
 			try emitClassCall(native, type, name: name, function: function, at: position)
 		}
+		// The regexes declared as methods: `token`, `rule`, `regex`.
+		declaredNames.formUnion(try emitRegexMethods(statements, type, &runtime))
 		return declaredNames
 	}
 

@@ -208,6 +208,175 @@ extension Parser {
 		return TermResult(expression: Expr(kind: .declaration(declaration), range: range), acceptsPostfix: false)
 	}
 
+	/// True when the statement being read stands directly in the body of a
+	/// class or a role, where a regex declared without `my` is a method.
+	var isRegexMethodHome: Bool {
+		regexMethodHomes.last == scopeFacts.count
+	}
+
+	/// Reads `:sym<text>` or `:sym«text»` after the name of a regex.
+	/// - Returns: The text between the brackets and the offset just past
+	///   the closing one, or nil when no such extension starts at `index`.
+	func regexSymbolExtension(from index: Int) -> (symbol: String, end: Int)? {
+		guard lexer.scalar(at: index) == ":", lexer.scalar(at: index + 1) == "s", lexer.scalar(at: index + 2) == "y",
+			lexer.scalar(at: index + 3) == "m"
+		else {
+			return nil
+		}
+		let opener = lexer.scalar(at: index + 4)
+		guard opener == "<" || opener == "«" else {
+			return nil
+		}
+		let closer: Unicode.Scalar = opener == "<" ? ">" : "»"
+		// The text may hold the closing bracket itself (`:sym<=>>`): the
+		// bracket that ends it is the last one in front of the space or
+		// the brace that follows the name.
+		var end = index + 5
+		var close = -1
+		while end < lexer.source.count {
+			let scalar = lexer.scalar(at: end)
+			if CharacterClass.isVerticalWhitespace(scalar) || scalar == "{" || scalar == "(" {
+				break
+			}
+			if scalar == closer {
+				close = end
+			} else if CharacterClass.isWhitespace(scalar) && close >= 0 {
+				break
+			}
+			end += 1
+		}
+		guard close > index + 5 else {
+			return nil
+		}
+		return (lexer.source.text(in: (index + 5)..<close), close + 1)
+	}
+
+	/// Parses a regex declared as a method: its name and its pattern in
+	/// braces, or, for a `proto`, braces that hold `*` or `<...>`; the
+	/// cursor is just past the declarator.
+	mutating func parseRegexMethod(_ declarator: RegexDeclarator, start: Int, isProto: Bool) throws -> TermResult {
+		try lexer.skipWhitespace()
+		let nameStart = lexer.position
+		guard var nameEnd = lexer.identifierEnd(from: nameStart) else {
+			throw notYetImplemented("Regexes declared with '\(declarator.rawValue)' without a name", at: lexer.position)
+		}
+		var symbol: String? = nil
+		if lexer.scalar(at: nameEnd) == ":" {
+			guard let found = regexSymbolExtension(from: nameEnd) else {
+				throw notYetImplemented("Regex names with adverbs other than :sym<…>", at: nameEnd)
+			}
+			symbol = found.symbol
+			nameEnd = found.end
+		}
+		let nameRange = SourceRange(nameStart, nameEnd)
+		let name = lexer.source.text(in: nameStart..<nameEnd)
+		lexer.position = nameEnd
+		try lexer.skipWhitespace()
+		guard lexer.peek() == "{" || (lexer.peek() == "(" && !isProto) else {
+			throw notYetImplemented(isProto ? "Signatures and traits of proto regexes" : "Traits of regexes", at: lexer.position)
+		}
+
+		if isProto {
+			if symbol != nil {
+				throw notYetImplemented("A proto regex with :sym<…> in its name", at: nameStart)
+			}
+			// The body says nothing but "choose among the candidates".
+			var probe = lexer
+			probe.advance()
+			try probe.skipWhitespace()
+			if probe.peek() == "*" {
+				probe.advance()
+			} else if probe.matches("<...>") {
+				probe.advance(5)
+			} else {
+				throw notYetImplemented("A proto regex with a pattern of its own", at: probe.position)
+			}
+			try probe.skipWhitespace()
+			guard probe.peek() == "}" else {
+				throw notYetImplemented("A proto regex with a pattern of its own", at: probe.position)
+			}
+			lexer.position = probe.position + 1
+			markStatementEnd()
+			let declaration = RegexMethodDeclaration(
+				declarator: declarator, name: name, nameRange: nameRange, isProto: true, regex: nil)
+			return TermResult(
+				expression: Expr(kind: .regexMethod(declaration), range: SourceRange(start, lexer.position)),
+				acceptsPostfix: false)
+		}
+
+		// One scope for the parameters and the pattern, as a method has
+		// it: the code inside the pattern sees the parameters, `self` and
+		// a `$/` that belongs to this regex.
+		let methodScope = openScope(.method)
+		selfDepth += 1
+		var signature: Signature? = nil
+		if lexer.peek() == "(" {
+			signature = try parseSignature(ofMethod: true)
+			try lexer.skipWhitespace()
+			guard lexer.peek() == "{" else {
+				throw notYetImplemented("Traits of regexes", at: lexer.position)
+			}
+		}
+		let bodyStart = lexer.position
+		lexer.advance()
+		var context = RegexContext(terminator: "}")
+		// A token does not backtrack; a rule also takes its whitespace as significant.
+		context.isRatchet = declarator != .regex
+		context.isSigspace = declarator == .rule
+		let outerSymbol = regexSymbol
+		regexSymbol = symbol
+		defer { regexSymbol = outerSymbol }
+		let body = try parseRegexBody(context, start: bodyStart)
+		selfDepth -= 1
+		closeScope()
+		markStatementEnd()
+		guard case .regex(let literal) = body.expression.kind else {
+			throw notYetImplemented("Regexes of this form", at: bodyStart)
+		}
+		let range = SourceRange(start, lexer.position)
+		var declaration = RegexMethodDeclaration(
+			declarator: declarator, name: name, nameRange: nameRange, symbol: symbol, regex: literal)
+		if signature != nil || Parser.regexNeedsProgram(literal.pattern) {
+			// The class gets a method that makes the regex anew for every
+			// call, over the variables of that call.
+			var inner = declaration
+			inner.isBody = true
+			let statement = Statement(kind: .expression(Expr(kind: .regexMethod(inner), range: literal.range)), range: literal.range)
+			declaration.method = MethodDeclaration(
+				keyword: .method, scope: nil, multiplicity: .single, name: name, nameRange: nameRange, signature: signature,
+				body: Block(statements: [statement], scope: methodScope, range: literal.range))
+		}
+		return TermResult(expression: Expr(kind: .regexMethod(declaration), range: range), acceptsPostfix: false)
+	}
+
+	/// True when a pattern needs values of the program when it runs: code,
+	/// variables, regexes in lexical scope, calls with arguments.
+	static func regexNeedsProgram(_ node: RegexNode) -> Bool {
+		switch node.kind {
+		case .sequence(let nodes), .alternation(_, let nodes), .conjunction(_, let nodes):
+			return nodes.contains { regexNeedsProgram($0) }
+		case .group(let inner), .cut(let inner), .modified(_, let inner):
+			return regexNeedsProgram(inner)
+		case .capture(let capture):
+			return regexNeedsProgram(capture.pattern)
+		case .lookaround(let lookaround):
+			return regexNeedsProgram(lookaround.pattern)
+		case .goal(let goal):
+			return regexNeedsProgram(goal.goal) || regexNeedsProgram(goal.pattern)
+		case .quantified(let quantifier):
+			if quantifier.bounds != nil || regexNeedsProgram(quantifier.atom) {
+				return true
+			}
+			return quantifier.separator.map { regexNeedsProgram($0.pattern) } ?? false
+		case .codeBlock, .codeAssertion, .interpolation:
+			return true
+		case .subrule(let subrule):
+			return subrule.callee != nil || subrule.call != nil
+		case .literal, .builtinClass, .characterClass, .anchor, .captureMarker, .backreference, .fail:
+			return false
+		}
+	}
+
 	/// Parses a pattern and its closing delimiter in a scope of its own; the
 	/// cursor is just past the opening delimiter.
 	mutating func parseRegexBody(_ context: RegexContext, start: Int) throws -> TermResult {
@@ -1336,6 +1505,17 @@ extension Parser {
 					prefixBinding = .nonCapturing
 					nameStart += 1
 				}
+				if CharacterClass.isOne(lexer.scalar(at: nameStart), of: "[+-:") {
+					// `<name=[…]>`, `<name=:Prop>`: the character a class
+					// matches, captured under the names.
+					lexer.position = nameStart
+					let characterClass = try parseRegexCharacterClass(from: start)
+					var node = regexCompared(regexNode(.characterClass(characterClass), from: start), context)
+					for alias in aliases.reversed() {
+						node = regexNode(.capture(RegexCapture(name: alias, pattern: node, holdsCaptures: false)), from: start)
+					}
+					return node
+				}
 				continue
 			}
 			break
@@ -1371,22 +1551,69 @@ extension Parser {
 		}
 
 		var arguments: ArgumentList? = nil
-		if after == "(" {
+		var call: Block? = nil
+		if after == "(" && name == "at" {
 			arguments = try parseParenthesizedArguments()
-		} else if after == ":" {
-			throw notYetImplemented("Arguments of subrules after a colon in regexes", at: start)
+		} else if after == "(" || after == ":" {
+			// The call is made by a block of its own: the arguments are
+			// computed when the match gets here, and the method is called
+			// on the match in progress, which is the topic.
+			let argumentsStart = lexer.position
+			noteRegexCode()
+			let scope = openScope(.block)
+			let topic = try variableReference(
+				Variable(sigil: .scalar, name: "_", range: SourceRange(argumentsStart, argumentsStart)))
+			let list: ArgumentList
+			if after == "(" {
+				list = try parseParenthesizedArguments()
+			} else {
+				// `<name: a, b>`: a list that the closing bracket ends.
+				lexer.advance()
+				try lexer.skipWhitespace()
+				let outerStopper = expressionStopper
+				expressionStopper = ">"
+				let expression = try parseExpression(tighterThan: .listPrefix)
+				expressionStopper = outerStopper
+				try lexer.skipWhitespace()
+				list = ArgumentList(
+					arguments: try self.arguments(from: expression), range: SourceRange(argumentsStart, lexer.position))
+			}
+			closeScope()
+			arguments = list
+			let range = SourceRange(argumentsStart, lexer.position)
+			let method = MethodCall(invocant: topic, name: name, nameRange: SourceRange(nameStart, nameEnd), arguments: list)
+			let statement = Statement(kind: .expression(Expr(kind: .methodCall(method), range: range)), range: range)
+			call = Block(statements: [statement], scope: scope, range: range)
 		}
 		guard lexer.peek() == ">" else {
 			throw regexAssertionUnclosed(from: start, at: lexer.position)
 		}
 		lexer.advance()
+		if name == "sym", let symbol = regexSymbol, arguments == nil {
+			// In a regex named `x:sym<text>` the name stands for the text.
+			var node = regexCompared(regexNode(.literal(symbol), from: start), context)
+			switch binding {
+			case .capture(let captured):
+				node = regexNode(.capture(RegexCapture(name: captured, pattern: node, holdsCaptures: false)), from: start)
+			case .nonCapturing:
+				break
+			case .lookahead(let negated):
+				let lookaround = RegexLookaround(isBehind: false, isNegated: negated, pattern: node)
+				return regexNode(.lookaround(lookaround), from: start)
+			}
+			for alias in aliases.reversed() {
+				node = regexNode(.capture(RegexCapture(name: alias, pattern: node, holdsCaptures: false)), from: start)
+			}
+			return node
+		}
 		// A regex declared in scope under the name is what the name calls;
 		// with a dot in front only the rules every regex has are meant.
 		var callee: Expr? = nil
 		if lexer.scalar(at: nameStart - 1) != "." {
 			callee = regexCallee(named: name, range: SourceRange(start, lexer.position))
 		}
-		let subrule = RegexSubrule(name: name, binding: binding, arguments: arguments, aliases: aliases, callee: callee)
+		let subrule = RegexSubrule(
+			name: name, binding: binding, arguments: arguments, aliases: aliases, callee: callee, call: call)
 		return regexNode(.subrule(subrule), from: start)
 	}
 

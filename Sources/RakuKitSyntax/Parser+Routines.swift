@@ -27,6 +27,11 @@ extension Parser {
 			} else if let keyword = MethodKeyword(rawValue: word.text) {
 				lexer.position = word.end
 				return try parseMethodDeclaration(start: start, keyword: keyword, scope: scope, multiplicity: multiplicity)
+			} else if let declarator = RegexDeclarator(rawValue: word.text), multiplicity == .proto, scope == nil,
+				isRegexMethodHome
+			{
+				lexer.position = word.end
+				return try parseRegexMethod(declarator, start: start, isProto: true)
 			} else if Parser.unsupportedRoutineKeywords.contains(word.text) {
 				throw notYetImplemented("The keyword '\(word.text)'", at: lexer.position)
 			}

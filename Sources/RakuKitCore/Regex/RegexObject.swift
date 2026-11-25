@@ -196,5 +196,6 @@ extension Runtime {
 		addMethod("to", to: .match, CoreMatches.matchTo)
 		addMethod("pos", to: .match, CoreMatches.matchTo)
 		addMethod("orig", to: .match, CoreMatches.matchOrig)
+		installCoreGrammars()
 	}
 }
