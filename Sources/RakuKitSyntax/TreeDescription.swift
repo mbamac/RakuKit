@@ -431,24 +431,63 @@ extension RegexNode {
 		case .anchor(let anchor):
 			return "(anchor \(anchor.rawValue))"
 		case .quantified(let quantifier):
-			return "(quant \(TreeText.quantifierSymbol(quantifier)) \(quantifier.atom.treeDescription))"
+			var parts = [quantifier.atom.treeDescription]
+			if let separator = quantifier.separator {
+				parts.append("(\(separator.allowsTrailing ? "%%" : "%") \(separator.pattern.treeDescription))")
+			}
+			if let bounds = quantifier.bounds {
+				parts.append("(bounds \(bounds.treeDescription))")
+			}
+			return TreeText.list("quant \(TreeText.quantifierSymbol(quantifier))", parts)
 		case .subrule(let subrule):
+			let aliases = subrule.aliases.map { "\($0)=" }.joined()
 			switch subrule.binding {
 			case .capture(let name):
 				let alias = name == subrule.name ? "" : "\(name)="
-				return "(rule \(alias)\(subrule.name))"
+				return "(rule \(aliases)\(alias)\(subrule.name))"
 			case .nonCapturing:
-				return "(rule .\(subrule.name))"
+				return "(rule \(aliases).\(subrule.name))"
 			case .lookahead(let negated):
 				return "(rule \(negated ? "!" : "?")\(subrule.name))"
 			}
 		case .group(let node):
 			return "(group \(node.treeDescription))"
 		case .capture(let capture):
+			let head = capture.holdsCaptures ? "capture" : "alias"
 			if let name = capture.name {
-				return "(capture \(name) \(capture.pattern.treeDescription))"
+				return "(\(head) \(name) \(capture.pattern.treeDescription))"
 			}
-			return "(capture \(capture.pattern.treeDescription))"
+			if let index = capture.index {
+				return "(\(head) \(index) \(capture.pattern.treeDescription))"
+			}
+			return "(\(head) \(capture.pattern.treeDescription))"
+		case .cut(let node):
+			return "(cut \(node.treeDescription))"
+		case .modified(let modifiers, let node):
+			let letters = (modifiers.ignoresCase ? "i" : "") + (modifiers.ignoresMarks ? "m" : "")
+			return "(mod \(letters) \(node.treeDescription))"
+		case .lookaround(let lookaround):
+			let name = lookaround.isBehind ? "after" : "before"
+			return "(\(lookaround.isNegated ? "!" : "?")\(name) \(lookaround.pattern.treeDescription))"
+		case .captureMarker(let isStart):
+			return isStart ? "(from)" : "(to)"
+		case .backreference(let name):
+			switch name {
+			case .positional(let index):
+				return "(backref \(index))"
+			case .named(let word):
+				return "(backref \(word))"
+			}
+		case .interpolation(let interpolation):
+			let head = interpolation.isPattern ? "interpolate-regex" : "interpolate"
+			switch interpolation.source {
+			case .variable(let expression):
+				return "(\(head) \(expression.treeDescription))"
+			case .block(let block):
+				return "(\(head) \(block.treeDescription))"
+			}
+		case .fail:
+			return "(fail)"
 		case .codeBlock(let block):
 			return "(code \(block.treeDescription))"
 		case .codeAssertion(let block, let negated):
@@ -503,6 +542,7 @@ enum TreeText {
 	static func quantifierSymbol(_ quantifier: RegexQuantifier) -> String {
 		var symbol: String
 		switch (quantifier.minimum, quantifier.maximum) {
+		case _ where quantifier.bounds != nil: symbol = "**"
 		case (0, nil): symbol = "*"
 		case (1, nil): symbol = "+"
 		case (0, 1?): symbol = "?"

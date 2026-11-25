@@ -391,7 +391,7 @@ struct RoutineErrorTests {
 
 	@Test("signatures and traits outside the supported subset are not yet implemented", arguments: [
 		"sub f(Int:D() $a) { }", "sub f(--> Int) { }", "sub f(\"a$x\") { }", "sub f is export { }",
-		"sub infix:<+>($a, $b) { }", "multi regex m { }",
+		"sub infix:<+>($a, $b) { }",
 		"sub f($a where * > 0) { }", "sub f(|c) { }", "sub f(\\a) { }", "sub f(:$) { }", "sub f(($a, $b)) { }",
 		"<-> $a { }", "sub f(::T $a) { }", "unit module M", "my ($a, $b)", "module { }",
 	])

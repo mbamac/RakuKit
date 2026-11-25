@@ -329,8 +329,8 @@ extension CodeGenerator {
 				}
 				return true
 			}) {
-				// Arguments passed by name or flattened: the method is
-				// looked up first, and called like any code.
+				// Arguments passed by name or flattened: the call itself
+				// looks the method up, once the arguments are computed.
 				try emitCall(.method(invocant: call.invocant, name: call.name), call.arguments, at: call.nameRange.lowerBound, into: target, &runtime)
 				break
 			}
@@ -540,12 +540,8 @@ extension CodeGenerator {
 
 		case .regex(let literal):
 			// The regex compiler makes the code; the closure made of it
-			// here is the `Regex` the program holds.
-			let code = try RegexCompiler.compile(literal, source: source, in: &runtime)
-			runtime.heap.protect(.object(code))
-			let pooled = builder.constant(rooted: .object(code))
-			setLine(position)
-			builder.emit(.closure, target, pooled)
+			// is the `Regex` the program holds.
+			try emitRegexLiteral(literal, at: position, into: target, &runtime)
 
 		case .binding(let binding):
 			try emitBinding(binding, into: target, &runtime)

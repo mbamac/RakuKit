@@ -200,6 +200,10 @@ extension Parser {
 
 	mutating func parseVariableTerm() throws -> TermResult {
 		let start = lexer.position
+		if let capture = try parseCaptureVariable() {
+			// `$0`, `$<name>`: a capture of the last match.
+			return TermResult(expression: capture)
+		}
 		if lexer.peek(1) == "(", let sigil = Sigil(scalar: lexer.peek()), sigil != .code {
 			// A sigil directly in front of parentheses says how to take what they give.
 			lexer.advance()
@@ -511,8 +515,17 @@ extension Parser {
 			default:
 				break
 			}
+			if (word.text == "regex" || word.text == "token" || word.text == "rule") && CharacterClass.isWhitespace(next) {
+				// Without a declarator the regex belongs to the block it stands in.
+				lexer.position = end
+				return try parseRegexDeclaration(keyword: word.text, start: start, scope: .my)
+			}
 			if Parser.unsupportedKeywords.contains(word.text) {
 				throw notYetImplemented("The keyword '\(word.text)'", at: start)
+			}
+			if word.text == "rx" && startsQuoteDelimiter(next) {
+				lexer.position = end
+				return try parseRegexQuote(start: start)
 			}
 			if Parser.quoteKeywords.contains(word.text) && startsQuoteDelimiter(next) {
 				throw notYetImplemented("The quoting construct '\(word.text)'", at: start)
@@ -1186,6 +1199,9 @@ extension Parser {
 				case "subset":
 					lexer.position = word.end
 					return try parseSubsetDeclaration(start: start, scope: scope)
+				case "regex", "token", "rule":
+					lexer.position = word.end
+					return try parseRegexDeclaration(keyword: word.text, start: start, scope: scope)
 				case "method", "submethod":
 					lexer.position = word.end
 					return try parseMethodDeclaration(

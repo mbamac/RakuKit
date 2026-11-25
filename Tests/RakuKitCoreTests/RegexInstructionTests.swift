@@ -31,6 +31,30 @@ private let shapeCases: [ShapeCase] = [
 	ShapeCase(.rxBuiltinRule, .constant),
 	ShapeCase(.rxPass, .plain),
 	ShapeCase(.rxJump, .jump),
+	ShapeCase(.rxLiteralFold, .constant),
+	ShapeCase(.rxCharClass, .constant),
+	ShapeCase(.rxCapture, .constant),
+	ShapeCase(.rxCaptureTable, .constant),
+	ShapeCase(.rxMark, .immediate),
+	ShapeCase(.rxCommit, .immediate),
+	ShapeCase(.rxRelease, .immediate),
+	ShapeCase(.rxRestorePosition, .immediate),
+	ShapeCase(.rxCheckPosition, .immediate),
+	ShapeCase(.rxStepBack, .plain),
+	ShapeCase(.rxLoopInit, .immediate),
+	ShapeCase(.rxLoopTest, .jump),
+	ShapeCase(.rxLoopNext, .jump),
+	ShapeCase(.rxBounds, .plain),
+	ShapeCase(.rxAltBegin, .plain),
+	ShapeCase(.rxAltRecord, .plain),
+	ShapeCase(.rxAltDispatch, .plain),
+	ShapeCase(.rxAltBranch, .jump),
+	ShapeCase(.rxBackref, .constant),
+	ShapeCase(.rxSubResult, .constant),
+	ShapeCase(.rxSetMatch, .plain),
+	ShapeCase(.rxBoundsFrom, .plain),
+	ShapeCase(.rxAt, .immediate),
+	ShapeCase(.rxLoadRetry, .plain),
 ]
 
 struct LiteralBytesCase: Sendable, CustomTestStringConvertible {
@@ -105,8 +129,8 @@ private func assembleSmartMatch(_ runtime: inout Runtime, declaringMatch: Bool) 
 struct RegexInstructionTests {
 	// MARK: The instruction set
 
-	@Test func thereAreTwelveInstructionsNumberedFromZero() {
-		#expect(RegexOpcode.allCases.count == 12)
+	@Test func thereAreThirtySixInstructionsNumberedFromZero() {
+		#expect(RegexOpcode.allCases.count == 36)
 		for (position, opcode) in RegexOpcode.allCases.enumerated() {
 			#expect(Int(opcode.rawValue) == position, "\(opcode)")
 		}
@@ -135,7 +159,8 @@ struct RegexInstructionTests {
 		#expect(RegexFrame.codeBase == 6)
 		#expect(RegexFrame.captures == 7)
 		#expect(RegexFrame.result == 8)
-		#expect(RegexFrame.count == 9)
+		#expect(RegexFrame.subMatches == 9)
+		#expect(RegexFrame.count == 10)
 		#expect(RegexFrame.parameterCount == 3)
 		#expect(RegexCallFlags.scan == 1)
 	}
@@ -219,8 +244,8 @@ struct RegexInstructionTests {
 
 	@Test func theNumbersTheInstructionsShareAreComplete() {
 		#expect(RegexClassCode.allCases.count == 15)
-		#expect(RegexAnchorCode.allCases.count == 4)
-		#expect(RegexRuleCode.allCases.count == 14)
+		#expect(RegexAnchorCode.allCases.count == 8)
+		#expect(RegexRuleCode.allCases.count == 17)
 		#expect(RegexBindingCode.allCases.count == 4)
 		#expect(RegexClassCode.word.rawValue == 2)
 		#expect(RegexAnchorCode.endOfString.rawValue == 1)
@@ -233,7 +258,39 @@ struct RegexInstructionTests {
 	@Test(arguments: RegexRuleCode.allCases)
 	func aRuleIsFoundByItsName(rule: RegexRuleCode) {
 		#expect(RegexRuleCode(name: rule.name) == rule)
-		#expect(rule.canMatchEmpty == (rule == .ws))
+		#expect(rule.canMatchEmpty == [.ws, .wb, .ww, .same].contains(rule))
+	}
+
+	@Test func theRulesThatTakeNoOrManyCharactersHaveNoSingleCharacterClass() {
+		for rule in RegexRuleCode.allCases {
+			let isSingle = ![.ident, .ws, .wb, .ww, .same].contains(rule)
+			#expect((rule.singleCharacterClass != nil) == isSingle, "\(rule)")
+		}
+		#expect(RegexRuleCode(name: "wb") == .wb)
+		#expect(RegexRuleCode(name: "ww") == .ww)
+		#expect(RegexRuleCode(name: "same") == .same)
+	}
+
+	@Test func theWordBoundaryAnchorsFollowTheLineAnchors() {
+		let codes = RegexAnchorCode.allCases
+		#expect(codes.suffix(4) == [.leftWordBoundary, .rightWordBoundary, .wordBoundary, .notWordBoundary])
+	}
+
+	@Test func aCaptureEventIsTheLowByteOfItsOperandAndAListIsOneBitAbove() {
+		#expect(RegexCaptureEvent.allCases.count == 6)
+		#expect(RegexCaptureEvent.allCases.map(\.rawValue) == [0, 1, 2, 3, 4, 5])
+		#expect(RegexCaptureEvent.listFlag == 0x100)
+		for event in RegexCaptureEvent.allCases {
+			#expect(event.rawValue & RegexCaptureEvent.listFlag == 0)
+		}
+	}
+
+	@Test func theOperandOfARuleCarriesTheListFlagApartFromTheBinding() {
+		let plain = RegexBindingCode.operand(.alpha, .capture)
+		let list = RegexBindingCode.operand(.alpha, .capture, isList: true)
+		#expect(RegexBindingCode.listFlag == 0x8000)
+		#expect(list == plain | 0x8000)
+		#expect(RegexBindingCode.operand(.ident, .nonCapturing, isList: true) == 12 | (1 << 8) | 0x8000)
 	}
 
 	@Test func aNameThatIsNoRuleIsNotFound() {

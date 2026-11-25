@@ -1,7 +1,8 @@
 // Tests of the parser for regex literals: the tree of the pattern, the scope a
 // regex opens, the source text it keeps, the warning about spaces and the
-// errors. Regex syntax the parser does not build a tree for is refused as not
-// yet implemented.
+// errors. The forms of regex syntax that are only refused, as not yet
+// implemented, are listed at the end; the other forms have their own file
+// (`RegexFormsParserTests`).
 
 import RakuKitSyntax
 import Testing
@@ -170,17 +171,16 @@ struct RegexErrorTests {
 		#expect(rejected?.primary.message.contains("Unable to parse regex; couldn't find final '/'") == true)
 	}
 
-	@Test("regex syntax beyond the first subset is not yet implemented", arguments: [
-		"/a|b/", "/a&b/", "/[ab]/", "/(a)/", "/{ 1 }/", "/a ** 2/", "/a+ % ','/", "/a+:/", "/:i a/",
-		"/<[a..z]>/", "/<:L>/", "/<?{ 1 }>/", "/$x/", "/<$x>/", "/<a=b>/", "/<a: 1>/", "/<?before a>/",
-		"/<< a >>/", "/<|w>/", "/\"$a\"/", #"/\T/"#, "/a ~ b c/",
+	@Test("regex syntax outside the supported forms is not yet implemented", arguments: [
+		"/<a: 1>/", "/<foo bar>/", "/<|c>/", "/<~~>/", "/@<x>/", "/<%h>/",
+		"/\u{2018}a\u{2019}/",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
 	}
 
-	@Test("the other quoting forms of a regex are not yet implemented", arguments: ["m/a/", "rx/a/", "s/a/b/"])
+	@Test("the other quoting forms of a regex are not yet implemented", arguments: ["m/a/", "s/a/b/"])
 	func quotingConstructs(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")

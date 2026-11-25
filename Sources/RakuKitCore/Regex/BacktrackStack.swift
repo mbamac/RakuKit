@@ -39,9 +39,140 @@ struct BacktrackEntry: BitwiseCopyable {
 	// For a capture: the constant of the code that holds its name.
 	var caps: Int32
 
-	// `resume` of an entry that records a capture.
+	// `resume` of an entry that records a capture without captures of its
+	// own: `pos` and `count` are its start and end, `caps` its key.
+	//
+	// The key of a capture is twice the number of the constant that holds
+	// its name (a string) or its number (an `Int`), plus one when the
+	// capture is a list of matches.
 	@inline(__always)
 	static var captureMark: Int32 { -1 }
+	// The start of a capture that holds the captures made up to its end:
+	// `pos` is the start, `caps` the key, `count` the constant with the
+	// keys of its list captures, or 0.
+	@inline(__always)
+	static var groupOpenMark: Int32 { -2 }
+	// The end of the innermost open capture, at `pos`.
+	@inline(__always)
+	static var groupCloseMark: Int32 { -3 }
+	// The start of a capture that holds no captures: what is captured
+	// between here and its end belongs to the capture around it.
+	@inline(__always)
+	static var aliasOpenMark: Int32 { -4 }
+	// The end of the innermost open capture of that kind, at `pos`.
+	@inline(__always)
+	static var aliasCloseMark: Int32 { -5 }
+	// The result of a subrule: `pos` is its place in the list of results
+	// the frame keeps, `caps` the key.
+	@inline(__always)
+	static var subMatchMark: Int32 { -6 }
+	// `pos` is where the text of the match starts, whatever was matched before.
+	@inline(__always)
+	static var matchFromMark: Int32 { -7 }
+	// `pos` is where the text of the match ends, whatever is matched after.
+	@inline(__always)
+	static var matchToMark: Int32 { -8 }
+	// The lowest `resume` of an entry that describes captures.
+	@inline(__always)
+	static var lastCaptureKind: Int32 { -8 }
+	// A place the code names by the number in `caps`, with the position
+	// it was left at.
+	@inline(__always)
+	static var positionMark: Int32 { -9 }
+	// A turn of the repetition numbered `caps`: `count` turns are done,
+	// and the last one ended at `pos`.
+	@inline(__always)
+	static var loopMark: Int32 { -10 }
+	// What is known about branch `caps` of an alternation: `pos` is the
+	// length of the longest text its start matches, negative for none.
+	@inline(__always)
+	static var branchMark: Int32 { -11 }
+
+	@inline(__always)
+	static func record(_ kind: Int32, pos: Int, count: Int = 0, caps: Int = 0) -> BacktrackEntry {
+		BacktrackEntry(
+			resume: kind,
+			pos: Int32(truncatingIfNeeded: pos),
+			count: Int32(truncatingIfNeeded: count),
+			caps: Int32(truncatingIfNeeded: caps)
+		)
+	}
+
+	// Where the capture named by a constant matched last, among the
+	// captures of the capture that is open at `top`: the nearest finished
+	// capture of that name going down the stack that is not inside another
+	// finished capture. Negative positions when there is none.
+	static func lastCapture(
+		_ constant: Int, in entries: UnsafeMutablePointer<BacktrackEntry>, from base: Int, below top: Int
+	) -> (from: Int, to: Int) {
+		var index = top - 1
+		// How many finished captures the scan is inside of, and where the
+		// outermost of them ended.
+		var depth = 0
+		var closedAt = 0
+		while index > base {
+			let entry = entries[index]
+			switch entry.resume {
+			case captureMark:
+				if depth == 0 && Int(entry.caps) >> 1 == constant {
+					return (Int(entry.pos), Int(entry.count))
+				}
+			case groupCloseMark:
+				if depth == 0 {
+					closedAt = Int(entry.pos)
+				}
+				depth += 1
+			case groupOpenMark:
+				if depth == 0 {
+					// The capture being matched starts here; what lies
+					// below belongs to the one around it.
+					return (-1, -1)
+				}
+				depth -= 1
+				if depth == 0 && Int(entry.caps) >> 1 == constant {
+					return (Int(entry.pos), closedAt)
+				}
+			case aliasOpenMark:
+				if depth == 0 && Int(entry.caps) >> 1 == constant {
+					// The end is the close of the same nesting further up;
+					// a capture that is still open is none yet.
+					var nesting = 1
+					var scan = index + 1
+					while scan < top {
+						let kind = entries[scan].resume
+						if kind == aliasOpenMark {
+							nesting += 1
+						} else if kind == aliasCloseMark {
+							nesting -= 1
+							if nesting == 0 {
+								return (Int(entry.pos), Int(entries[scan].pos))
+							}
+						}
+						scan += 1
+					}
+				}
+			default:
+				break
+			}
+			index -= 1
+		}
+		return (-1, -1)
+	}
+
+	// The number of the nearest entry of a kind with a number below `top`,
+	// or 0 when there is none: entry 0 belongs to no frame.
+	@inline(__always)
+	static func find(_ kind: Int32, _ id: Int, in entries: UnsafeMutablePointer<BacktrackEntry>, below top: Int) -> Int {
+		var index = top - 1
+		let wanted = Int32(truncatingIfNeeded: id)
+		while index > 0 {
+			if entries[index].resume == kind && entries[index].caps == wanted {
+				return index
+			}
+			index -= 1
+		}
+		return 0
+	}
 
 	@inline(__always)
 	static func choice(resume: Int, pos: Int) -> BacktrackEntry {

@@ -20,6 +20,36 @@ public struct NativeID: BitwiseCopyable, Sendable, Hashable {
 /// of the callee. For a method the invocant is argument 0 and is never a
 /// container reference; the other arguments arrive as the caller passed
 /// them, containers included, and are read with ``Heap/decont(_:)``.
+///
+/// **Arguments passed by name.** These are the positional arguments only.
+/// What the call passed by name (`:g`, `:k`, `key => value`, a flattened
+/// hash) is kept beside them by the runtime, and a function that knows an
+/// adverb asks for it, handing in the arguments it was called with:
+///
+/// ```swift
+/// static func subst(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+/// 	try CoreOperators.expect(3, arguments, "subst", &runtime)
+/// 	// `:g` or its long form; false when neither was passed.
+/// 	let isGlobal = try runtime.namedFlag("g", "global", of: arguments)
+/// 	// A value: absent when it was not passed.
+/// 	let nth = runtime.namedArgument("nth", of: arguments)
+/// 	…
+/// }
+/// ```
+///
+/// The rules that come with it:
+///
+/// - a call without named arguments costs nothing, and a question about
+///   one is then a comparison of two addresses;
+/// - a name the function never asks about is ignored, as a method ignores
+///   a named argument its signature does not list. A routine that has to
+///   refuse them says so with ``Runtime/refuseNamedArguments(of:except:)``;
+/// - of several arguments passed under one name the last one counts;
+/// - the values are as the caller passed them, containers included, and
+///   stay rooted for the whole call;
+/// - the named arguments belong to one call. A function that hands its own
+///   `Arguments` on to another native function hands them on with it; any
+///   other call made from the function starts without them.
 public struct Arguments: BitwiseCopyable {
 	/// The first argument.
 	public let base: UnsafeMutablePointer<Value>

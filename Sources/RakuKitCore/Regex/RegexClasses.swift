@@ -5,6 +5,16 @@
 // property tables of the standard library, on a path of its own.
 
 enum RegexClasses {
+	/// Whether the Mongolian vowel separator (U+180E), which is no
+	/// whitespace any more, still counts as horizontal space.
+	static let horizontalSpaceHoldsVowelSeparator = false
+
+	/// Whether a literal matched with case ignored moves the position by
+	/// its own length instead of by the text it matched. The two differ
+	/// when a ligature stands for several letters: by its own length a
+	/// ligature matched against `st` covers `s` only.
+	static let foldedLiteralAdvancesByOwnLength = false
+
 	/// Tells whether a scalar belongs to a class.
 	@inline(__always)
 	static func contains(_ code: RegexClassCode, _ scalar: UInt32) -> Bool {
@@ -89,7 +99,8 @@ enum RegexClasses {
 		case .space:
 			return properties.isWhitespace
 		case .horizontalSpace:
-			return properties.isWhitespace && !isLineEnd(value)
+			return (properties.isWhitespace && !isLineEnd(value))
+				|| (horizontalSpaceHoldsVowelSeparator && value == 0x180E)
 		case .verticalSpace, .newline:
 			return isLineEnd(value)
 		case .alpha:

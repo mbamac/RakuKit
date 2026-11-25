@@ -171,6 +171,9 @@ public struct Runtime: ~Copyable {
 	/// and the conditions of parameters. Behind everything the loop reads,
 	/// like the two above.
 	public internal(set) var roleIntrinsics: RoleIntrinsics
+	// The named arguments of the native call that is running, see
+	// `callNative(_:with:)`. Behind everything the loop reads too.
+	var nativeNamed = NativeNamedArguments()
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.

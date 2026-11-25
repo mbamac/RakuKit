@@ -58,7 +58,10 @@ private let boundaryCases: [RegexCase] = [
 	RegexCase("c$", [lit("c"), .anchor(.endOfString)], on: "abc", matched(2, 3, "c")),
 	RegexCase("^^b", [.anchor(.startOfLine), lit("b")], on: "a\nb", matched(2, 3, "b")),
 	RegexCase("a\\n^^", [lit("a"), cls(.newline), .anchor(.startOfLine)], on: "a\n", .noMatch),
-	RegexCase("\\n$$", [cls(.newline), .anchor(.endOfLine)], on: "a\n", matched(1, 2, "\n")),
+	// The end of a line is not at the very end of a text that stops after a line end.
+	RegexCase("\\n$$", [cls(.newline), .anchor(.endOfLine)], on: "a\n", .noMatch),
+	RegexCase("$$", [.anchor(.endOfLine)], on: "a\n", matched(1, 1, "")),
+	RegexCase("$$", [.anchor(.endOfLine)], on: "a", matched(1, 1, "")),
 	RegexCase("a$$", [lit("a"), .anchor(.endOfLine)], on: "a\n", matched(0, 1, "a")),
 	RegexCase("a$$", [lit("a"), .anchor(.endOfLine)], on: "ab", .noMatch),
 	RegexCase("^^$$", [.anchor(.startOfLine), .anchor(.endOfLine)], on: "", matched(0, 0, "")),

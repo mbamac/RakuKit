@@ -45,9 +45,26 @@ public enum CallSiteArgument: Equatable, Sendable {
 	case flattened
 }
 
+/// What the register in front of the arguments of a described call holds,
+/// see ``CodeBuilder/constant(callSite:callee:)``.
+public enum CallSiteCallee: Equatable, Sendable {
+	/// Something to call: a closure, a code object, a dispatcher.
+	case value
+	/// The symbol of a method name, as an `Int`. The method is looked up
+	/// when the call runs on the first argument, the invocant, which is
+	/// positional and holds no container. A method written in Swift is
+	/// called with the named arguments beside the positional ones.
+	case methodName
+	/// The number of a native function, as an `Int`: a built-in routine
+	/// called with arguments passed by name or flattened.
+	case native
+}
+
 // The layout of a call site constant: 32-bit words.
 //
-//   word 0   flags: `flattens`
+//   word 0   flags: `flattens`, and what the callee register holds
+//            (`calleeIsMethodName`, `calleeIsNative`; neither for a value
+//            to call)
 //
 // without `flattens`:
 //   word 1   number of positional argument registers; they come first
@@ -61,6 +78,8 @@ public enum CallSiteArgument: Equatable, Sendable {
 //            the symbol of its name
 enum CallSite {
 	static let flattens: UInt32 = 1
+	static let calleeIsMethodName: UInt32 = 2
+	static let calleeIsNative: UInt32 = 4
 
 	static let positional: UInt32 = 0
 	static let named: UInt32 = 1
@@ -810,12 +829,25 @@ public struct CodeBuilder {
 	/// hash stands among the named arguments decides which of two equal
 	/// names wins.
 	///
-	/// - Parameter arguments: One entry per argument register.
-	public mutating func constant(callSite arguments: [CallSiteArgument]) -> Constant {
+	/// - Parameters:
+	///   - arguments: One entry per argument register.
+	///   - callee: What the register in front of the arguments holds; a
+	///     value to call unless said otherwise.
+	public mutating func constant(callSite arguments: [CallSiteArgument], callee: CallSiteCallee = .value) -> Constant {
 		var words: [UInt32] = []
 		let flattens = arguments.contains { $0 == .flattened }
+		var flags: UInt32 = 0
+		switch callee {
+		case .value:
+			break
+		case .methodName:
+			precondition(arguments.first == .positional, "a method call site starts with the invocant")
+			flags = CallSite.calleeIsMethodName
+		case .native:
+			flags = CallSite.calleeIsNative
+		}
 		if flattens {
-			words = [CallSite.flattens, UInt32(arguments.count), 0]
+			words = [CallSite.flattens | flags, UInt32(arguments.count), 0]
 			for argument in arguments {
 				switch argument {
 				case .positional:
@@ -833,7 +865,7 @@ public struct CodeBuilder {
 					names.append(name.id)
 				}
 			}
-			words = [0, UInt32(arguments.count - names.count), UInt32(names.count)] + names
+			words = [flags, UInt32(arguments.count - names.count), UInt32(names.count)] + names
 		}
 		var bytes: [UInt8] = []
 		bytes.reserveCapacity(words.count * 4)

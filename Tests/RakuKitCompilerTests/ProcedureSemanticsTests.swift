@@ -231,12 +231,21 @@ struct ProcedureErrorTests {
 		"END say 1",
 		"sub f(**@x) { 1 }",
 		"sub f(+@x) { 1 }",
-		"say(a => 1)",
-		"say(|(1, 2))",
+		"my $n = 'abs'; 5.\"$n\"(a => 1)",
 		"my %h; %h<a>:delete",
 		"my $x = &say",
 		"my Int @a",
 	]
+
+	@Test("a named argument of a built-in routine is ignored and a flattened list is spread, as in the language", arguments: HeapMode.allCases)
+	func namedAndFlattenedArguments(_ mode: HeapMode) throws {
+		// Expected values come from running the language: `say(a => 1)` prints an empty line, `say(|(1, 2))` prints 12.
+		let named = try runProgram("say(a => 1)", mode)
+		#expect(named.failure == nil && named.fault == nil, "\(named.summary)")
+		let flattened = try runProgram("say(|(1, 2))", mode)
+		#expect(flattened.failure == nil && flattened.fault == nil, "\(flattened.summary)")
+		#expect(flattened.says == [[1, 2]], "\(flattened.summary)")
+	}
 
 	@Test("what the compiler does not do yet is an X::NYI error with the line of the construct", arguments: ProcedureErrorTests.notImplemented)
 	func notYetImplemented(_ source: String) throws {

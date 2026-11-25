@@ -1,0 +1,24 @@
+# Programs of EvalAndSubstTests; see cases.txt for how to print their values.
+# (The caller's variables, the routines of a string and the depth limit differ
+# on purpose; see the comments of the tests.)
+EVAL '1 + 2'
+EVAL 'my $x = 5; $x * 2'
+EVAL 'EVAL "7"'
+my $r = EVAL 'rx/a+/'; 'baab' ~~ $r; ~$/
+my $r = EVAL 'rx/a+/'; $r.WHAT.^name
+sub outer { 5 }; EVAL 'outer() + 1'
+my $ok = 1; try EVAL '1 +'; $!.defined
+sub f($n) { $n == 0 ?? 0 !! EVAL('f(' ~ ($n - 1) ~ ')') }; f(10)
+'abc'.subst(/b/, 'X')
+'abcb'.subst(/b/, 'X')
+'abcb'.subst(/b/, 'X', :g)
+'abcb'.subst(/b/, 'X', :global)
+'abcb'.subst('b', 'X', :g)
+'abcb'.subst('b', 'X')
+'abc'.subst(/x/, 'X')
+'abc'.subst(/x*/, '-', :g)
+'abcb'.subst(/b/, -> $m { "<$m>" })
+'abcb'.subst(/b/, { "[$/]" }, :g)
+'abcb'.subst(/(b)/, { "[$0]" }, :g)
+'abcab'.subst(/(a)(b)/, { $1 ~ $0 }, :g)
+'abc'.uc(:nosuch)

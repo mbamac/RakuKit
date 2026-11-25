@@ -175,7 +175,19 @@ extension Runtime {
 				case .startOfLine:
 					matched = pos == 0 || (pos < text.count && text.isMember(.newline, at: pos - 1))
 				case .endOfLine:
-					matched = pos == text.count || text.isMember(.newline, at: pos)
+					// The end of the text is the end of a line unless a
+					// line end stands right in front of it: that line has
+					// ended already.
+					matched = text.isMember(.newline, at: pos)
+						|| (pos == text.count && !text.isMember(.newline, at: pos - 1))
+				case .leftWordBoundary:
+					matched = !text.isMember(.word, at: pos - 1) && text.isMember(.word, at: pos)
+				case .rightWordBoundary:
+					matched = text.isMember(.word, at: pos - 1) && !text.isMember(.word, at: pos)
+				case .wordBoundary:
+					matched = text.isMember(.word, at: pos - 1) != text.isMember(.word, at: pos)
+				case .notWordBoundary:
+					matched = text.isMember(.word, at: pos - 1) == text.isMember(.word, at: pos)
 				}
 
 			case .rxSplit:
@@ -200,7 +212,7 @@ extension Runtime {
 			case .rxBuiltinRule:
 				let operand = Instruction.a(word)
 				guard let rule = RegexRuleCode(rawValue: UInt8(truncatingIfNeeded: operand)),
-					let binding = RegexBindingCode(rawValue: operand >> 8)
+					let binding = RegexBindingCode(rawValue: (operand >> 8) & 0xF)
 				else {
 					throw malformedRegexCode()
 				}
@@ -220,6 +232,18 @@ extension Runtime {
 						while text.isMember(.space, at: end) {
 							end += 1
 						}
+					}
+				case .wb:
+					if text.isMember(.word, at: pos - 1) != text.isMember(.word, at: pos) {
+						end = pos
+					}
+				case .ww:
+					if text.isMember(.word, at: pos - 1) && text.isMember(.word, at: pos) {
+						end = pos
+					}
+				case .same:
+					if pos > 0 && pos < text.count && text.scalar(at: pos - 1) == text.scalar(at: pos) {
+						end = pos
 					}
 				default:
 					if text.isMember(rule.characterClass, at: pos) {
@@ -242,7 +266,8 @@ extension Runtime {
 						if top >= capacity {
 							throw backtrackExhausted()
 						}
-						entries[top] = .capture(name: Instruction.wide(word), from: pos, to: end)
+						let isList = operand & RegexBindingCode.listFlag != 0
+						entries[top] = .capture(name: Instruction.wide(word) * 2 + (isList ? 1 : 0), from: pos, to: end)
 						top += 1
 						pos = end
 					} else {
@@ -251,9 +276,18 @@ extension Runtime {
 				}
 
 			case .rxPass:
+				let flags = regs[RegexFrame.flags].intValue
+				if flags >> RegexCallFlags.skipShift > 0 {
+					// The caller has seen this way to match already and
+					// asks for the next one.
+					regs[RegexFrame.flags] = .int(flags - (1 << RegexCallFlags.skipShift))
+					matched = false
+					break
+				}
 				let base = Int(regs[RegexFrame.base].intValue)
 				regs[RegexFrame.position] = .int(Int64(pos))
-				regs[RegexFrame.result] = makeMatchResult(regs, consts, entries, base: base, top: top, to: pos)
+				regs[RegexFrame.result] = makeMatchResult(
+					regs, consts, entries, base: base, top: top, to: pos, table: Instruction.a(word))
 				// The choice points of a regex that has matched are given up.
 				top = base
 
@@ -266,6 +300,352 @@ extension Runtime {
 						budget = safepoint()
 					}
 				}
+
+			case .rxLiteralFold:
+				let flags = Instruction.a(word)
+				let end = RegexClasses.foldedEnd(
+					text, at: pos, literal: heap.bytes(of: consts[Instruction.wide(word)].ref),
+					ignoresCase: flags & 1 != 0, ignoresMarks: flags & 2 != 0)
+				if end >= 0 {
+					pos = end
+				} else {
+					matched = false
+				}
+
+			case .rxCharClass:
+				let program = heap.bytes(of: consts[Instruction.wide(word)].ref)
+				let flags = Instruction.a(word)
+				if pos < text.count {
+					let first = text.byteOffset(pos)
+					matched = RegexClasses.programHolds(
+						program, text.bytes + first, text.byteOffset(pos + 1) - first,
+						ignoresCase: flags & 1 != 0, ignoresMarks: flags & 2 != 0)
+					if matched {
+						pos += 1
+					}
+				} else {
+					matched = false
+				}
+
+			case .rxCapture:
+				let operand = Instruction.a(word)
+				guard let event = RegexCaptureEvent(rawValue: operand & 0xFF) else {
+					throw malformedRegexCode()
+				}
+				let kind: Int32
+				switch event {
+				case .groupOpen: kind = BacktrackEntry.groupOpenMark
+				case .groupClose: kind = BacktrackEntry.groupCloseMark
+				case .aliasOpen: kind = BacktrackEntry.aliasOpenMark
+				case .aliasClose: kind = BacktrackEntry.aliasCloseMark
+				case .matchFrom: kind = BacktrackEntry.matchFromMark
+				case .matchTo: kind = BacktrackEntry.matchToMark
+				}
+				if top >= capacity {
+					throw backtrackExhausted()
+				}
+				let key = Instruction.wide(word) * 2 + (operand & RegexCaptureEvent.listFlag != 0 ? 1 : 0)
+				entries[top] = .record(kind, pos: pos, caps: key)
+				top += 1
+
+			case .rxCaptureTable:
+				// The entry on top is the capture that has just been opened.
+				entries[top - 1].count = Int32(truncatingIfNeeded: Instruction.wide(word))
+
+			case .rxMark:
+				if top >= capacity {
+					throw backtrackExhausted()
+				}
+				entries[top] = .record(BacktrackEntry.positionMark, pos: pos, caps: Instruction.signedWide(word))
+				top += 1
+
+			case .rxCommit:
+				let mark = BacktrackEntry.find(BacktrackEntry.positionMark, Instruction.signedWide(word), in: entries, below: top)
+				guard mark > 0 else {
+					throw malformedRegexCode()
+				}
+				// What is no choice point moves down over the choice points;
+				// the order of what stays is kept.
+				var write = Instruction.a(word) & 1 != 0 ? mark : mark + 1
+				var read = mark + 1
+				while read < top {
+					let entry = entries[read]
+					if entry.resume < 0 {
+						entries[write] = entry
+						write += 1
+					}
+					read += 1
+				}
+				top = write
+
+			case .rxRelease:
+				let mark = BacktrackEntry.find(BacktrackEntry.positionMark, Instruction.signedWide(word), in: entries, below: top)
+				guard mark > 0 else {
+					throw malformedRegexCode()
+				}
+				let flags = Instruction.a(word)
+				if flags & 1 != 0 {
+					pos = Int(entries[mark].pos)
+				}
+				if flags & 2 != 0 {
+					// The choice point under the mark leads to where the
+					// pattern not matching is what was asked for; it goes too.
+					top = mark - 1
+					matched = false
+				} else {
+					top = mark
+				}
+
+			case .rxRestorePosition:
+				let mark = BacktrackEntry.find(BacktrackEntry.positionMark, Instruction.signedWide(word), in: entries, below: top)
+				guard mark > 0 else {
+					throw malformedRegexCode()
+				}
+				pos = Int(entries[mark].pos)
+
+			case .rxCheckPosition:
+				let mark = BacktrackEntry.find(BacktrackEntry.positionMark, Instruction.signedWide(word), in: entries, below: top)
+				guard mark > 0 else {
+					throw malformedRegexCode()
+				}
+				matched = Int(entries[mark].pos) == pos
+
+			case .rxStepBack:
+				if pos > 0 {
+					pos -= 1
+				} else {
+					matched = false
+				}
+
+			case .rxLoopInit:
+				if top >= capacity {
+					throw backtrackExhausted()
+				}
+				entries[top] = .record(BacktrackEntry.loopMark, pos: pos, count: 0, caps: Instruction.signedWide(word))
+				top += 1
+
+			case .rxLoopTest:
+				let done = pc + Instruction.signedWide(word)
+				let bounds = pc.pointee
+				pc += 1
+				let operand = Instruction.a(word)
+				let loop = BacktrackEntry.find(BacktrackEntry.loopMark, operand & 0x7FFF, in: entries, below: top)
+				guard loop > 0 else {
+					throw malformedRegexCode()
+				}
+				let turns = Int(entries[loop].count)
+				let range = loopBounds(bounds, regs)
+				guard range.lower >= 0 else {
+					throw quantifierBoundsNotInt()
+				}
+				let limit = range.upper
+				if limit != 0xFFFF && turns >= limit {
+					pc = done
+				} else if turns >= range.lower {
+					if top >= capacity {
+						throw backtrackExhausted()
+					}
+					if operand & 0x8000 != 0 {
+						// Frugal: stop here first; another turn is the choice.
+						entries[top] = .choice(resume: pc - codeBase, pos: pos)
+						pc = done
+					} else {
+						entries[top] = .choice(resume: done - codeBase, pos: pos)
+					}
+					top += 1
+				}
+
+			case .rxLoopNext:
+				let done = pc + Instruction.signedWide(word)
+				let bounds = pc.pointee
+				pc += 1
+				let id = Instruction.a(word)
+				let loop = BacktrackEntry.find(BacktrackEntry.loopMark, id, in: entries, below: top)
+				guard loop > 0 else {
+					throw malformedRegexCode()
+				}
+				if top >= capacity {
+					throw backtrackExhausted()
+				}
+				let turns = Int(entries[loop].count) + 1
+				let moved = Int(entries[loop].pos) != pos
+				entries[top] = .record(BacktrackEntry.loopMark, pos: pos, count: turns, caps: id)
+				top += 1
+				let range = loopBounds(bounds, regs)
+				guard range.lower >= 0 else {
+					throw quantifierBoundsNotInt()
+				}
+				// A turn that took no text is the last one: more of them
+				// would change nothing and never end.
+				if (range.upper != 0xFFFF && turns >= range.upper) || (!moved && turns >= range.lower) {
+					pc = done
+				}
+
+			case .rxBounds, .rxAltBranch, .rxBoundsFrom:
+				// Data of the instruction in front; nothing to do when the
+				// code runs into one.
+				break
+
+			case .rxSubResult:
+				let operand = Instruction.a(word)
+				let value = regs[operand & RegexSubResult.registerMask]
+				if !isMatch(value) {
+					matched = false
+				} else {
+					let before = pos
+					pos = Int(heap.field(value.ref, MatchLayout.to).intValue)
+					if pos > text.count {
+						pos = text.count
+					}
+					if operand & RegexSubResult.retryFlag != 0 {
+						// A choice point that makes the call again and asks
+						// for the next way to match. The count of tries
+						// lies under it, so that it is still there when
+						// the choice is taken.
+						let data = pc.pointee
+						let id = Instruction.a(data)
+						let again = pc + 1 + Instruction.signedWide(data)
+						let tries = BacktrackEntry.find(BacktrackEntry.loopMark, id, in: entries, below: top)
+						guard tries > 0 else {
+							throw malformedRegexCode()
+						}
+						if top + 2 >= capacity {
+							throw backtrackExhausted()
+						}
+						entries[top] = .record(
+							BacktrackEntry.loopMark, pos: before, count: Int(entries[tries].count) + 1, caps: id)
+						entries[top + 1] = .choice(resume: again - codeBase, pos: before)
+						top += 2
+					}
+					if operand & RegexSubResult.captureFlag != 0 {
+						if top >= capacity {
+							throw backtrackExhausted()
+						}
+						// The match stays in its register, a root, while the
+						// list that keeps it for the result is made or grows.
+						if !regs[RegexFrame.subMatches].isObject {
+							regs[RegexFrame.subMatches] = makeEmptyList()
+						}
+						let results = regs[RegexFrame.subMatches]
+						let place = heap.listCount(results.ref)
+						listPush(results, value)
+						let key = Instruction.wide(word) * 2 + (operand & RegexSubResult.listFlag != 0 ? 1 : 0)
+						entries[top] = .record(BacktrackEntry.subMatchMark, pos: place, caps: key)
+						top += 1
+					}
+				}
+
+			case .rxAt:
+				matched = (pos == Instruction.signedWide(word)) != (Instruction.a(word) != 0)
+
+			case .rxLoadRetry:
+				let tries = BacktrackEntry.find(BacktrackEntry.loopMark, Instruction.a(word), in: entries, below: top)
+				guard tries > 0 else {
+					throw malformedRegexCode()
+				}
+				regs[Instruction.b(word)] = .int(Int64(entries[tries].count) << RegexCallFlags.skipShift)
+
+			case .rxSetMatch:
+				let base = Int(regs[RegexFrame.base].intValue)
+				regs[RegexFrame.position] = .int(Int64(pos))
+				let snapshot = makeMatchResult(
+					regs, consts, entries, base: base, top: top, to: pos, table: Instruction.b(word))
+				let container = regs[Instruction.a(word)]
+				if container.isContainer {
+					heap.setField(container.ref, ScalarLayout.value, snapshot)
+				}
+
+			case .rxBackref:
+				let span = BacktrackEntry.lastCapture(
+					Instruction.wide(word), in: entries, from: Int(regs[RegexFrame.base].intValue), below: top)
+				if span.from >= 0 {
+					let length = span.to - span.from
+					let source = text.byteOffset(span.from)
+					let byteLength = text.byteOffset(span.to) - source
+					let first = text.byteOffset(pos)
+					// The text has to end where a character ends.
+					if pos + length > text.count || text.byteOffset(pos + length) != first + byteLength {
+						matched = false
+					} else {
+						var index = 0
+						while index < byteLength {
+							if text.bytes[first + index] != text.bytes[source + index] {
+								matched = false
+								break
+							}
+							index += 1
+						}
+						if matched {
+							pos += length
+						}
+					}
+				} else {
+					// A capture that was not made has no text to match.
+					matched = false
+				}
+
+			case .rxAltBegin:
+				let count = Instruction.b(word)
+				if top + count + 1 >= capacity {
+					throw backtrackExhausted()
+				}
+				entries[top] = .record(BacktrackEntry.positionMark, pos: pos, caps: Instruction.a(word))
+				top += 1
+				var branch = 0
+				while branch < count {
+					entries[top] = .record(BacktrackEntry.branchMark, pos: -1, caps: branch)
+					top += 1
+					branch += 1
+				}
+
+			case .rxAltRecord:
+				let mark = BacktrackEntry.find(BacktrackEntry.positionMark, Instruction.a(word), in: entries, below: top)
+				guard mark > 0 else {
+					throw malformedRegexCode()
+				}
+				let slot = mark + 1 + Instruction.b(word)
+				let length = pos - Int(entries[mark].pos)
+				if Int(entries[slot].pos) < length {
+					entries[slot].pos = Int32(truncatingIfNeeded: length)
+				}
+				matched = false
+
+			case .rxAltDispatch:
+				let count = Instruction.b(word)
+				let mark = BacktrackEntry.find(BacktrackEntry.positionMark, Instruction.a(word), in: entries, below: top)
+				guard mark > 0 else {
+					throw malformedRegexCode()
+				}
+				let start = Int(entries[mark].pos)
+				// The mark and the lengths stay; the choice points go on top
+				// of them, the shortest first, so that the longest is taken
+				// first. Of two branches of the same length the earlier one
+				// comes out on top.
+				top = mark + 1 + count
+				if top + count >= capacity {
+					throw backtrackExhausted()
+				}
+				while true {
+					var pick = -1
+					var pickLength = Int32.max
+					var branch = 0
+					while branch < count {
+						let length = entries[mark + 1 + branch].pos
+						if length >= 0 && length <= pickLength {
+							pick = branch
+							pickLength = length
+						}
+						branch += 1
+					}
+					if pick < 0 {
+						break
+					}
+					entries[mark + 1 + pick].pos = -1
+					let target = pc + pick + 1 + Instruction.signedWide(pc[pick])
+					entries[top] = .choice(resume: target - codeBase, pos: start)
+					top += 1
+				}
+				matched = false
 			}
 
 			if !matched {
@@ -296,6 +676,29 @@ extension Runtime {
 	func regexCodeBase(_ regs: UnsafeMutablePointer<Value>) -> UnsafePointer<UInt64> {
 		// The prologue stored the address of an instruction, which is never null.
 		UnsafePointer<UInt64>(bitPattern: Int(regs[RegexFrame.codeBase].intValue)).unsafelyUnwrapped
+	}
+
+	// The bounds of a counted repetition, from the word after its
+	// instruction: the least and the greatest number of turns, 65535 for
+	// no limit. A negative lower bound says the register that should give
+	// the count holds something else than an `Int`.
+	@inline(__always)
+	func loopBounds(_ word: UInt64, _ regs: UnsafeMutablePointer<Value>) -> (lower: Int, upper: Int) {
+		if RegexOpcode.decode(word) == .rxBoundsFrom {
+			let value = heap.decont(regs[Instruction.a(word)])
+			guard value.isInt else {
+				return (-1, -1)
+			}
+			let count = Int(max(0, min(value.intValue, 0xFFFE)))
+			return (count, count)
+		}
+		return (Instruction.a(word), Instruction.b(word))
+	}
+
+	// The failure of a quantifier whose block gave something else than a number.
+	@inline(never)
+	mutating func quantifierBoundsNotInt() -> Raise {
+		fail(.invalidOperand, "The block of a quantifier has to give an Int: the number of repetitions")
 	}
 
 	// The failure of a match that needs more backtracking entries than the

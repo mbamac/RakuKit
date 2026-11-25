@@ -29,8 +29,11 @@ public enum RegexFrame {
 	public static var captures: Int { 7 }
 	/// The result: the code returns this register.
 	public static var result: Int { 8 }
+	/// The results of the subrules called so far, a list; absent until the
+	/// first one.
+	public static var subMatches: Int { 9 }
 	/// The number of registers a regex frame has at least.
-	public static var count: Int { 9 }
+	public static var count: Int { 10 }
 	/// The number of arguments a regex is called with.
 	public static var parameterCount: Int { 3 }
 }
@@ -40,6 +43,11 @@ public enum RegexCallFlags {
 	/// When the regex does not match at the position it was called with, it
 	/// is tried at every later position in turn.
 	public static var scan: Int64 { 1 }
+	/// The bits from this one up hold a number: that many ways the regex
+	/// could match are passed over before it gives one. A caller that
+	/// comes back to a call for another way to match asks with one more
+	/// each time.
+	public static var skipShift: Int64 { 8 }
 }
 
 /// The classes of characters the instructions know by number.
@@ -87,6 +95,33 @@ public enum RegexAnchorCode: UInt8, CaseIterable, Sendable {
 	case startOfLine
 	/// The end of the text, or the place in front of a line end.
 	case endOfLine
+	/// Between a character that is not of a word and one that is.
+	case leftWordBoundary
+	/// Between a character of a word and one that is not.
+	case rightWordBoundary
+	/// Either of the two.
+	case wordBoundary
+	/// Neither of the two.
+	case notWordBoundary
+}
+
+/// What `rxCapture` records, in the low byte of its operand `a`.
+public enum RegexCaptureEvent: Int, CaseIterable, Sendable {
+	/// The start of a capture that holds the captures made inside it.
+	case groupOpen
+	/// The end of such a capture.
+	case groupClose
+	/// The start of a capture that holds none.
+	case aliasOpen
+	/// The end of such a capture.
+	case aliasClose
+	/// The text of the match starts here.
+	case matchFrom
+	/// The text of the match ends here.
+	case matchTo
+
+	/// Bit of operand `a` that says the capture is a list of matches.
+	public static var listFlag: Int { 0x100 }
 }
 
 /// The built-in rules the instructions know by number.
@@ -119,6 +154,12 @@ public enum RegexRuleCode: UInt8, CaseIterable, Sendable {
 	case ident
 	/// `ws`: the whitespace at the position, possibly none; never between two word characters.
 	case ws
+	/// `wb`: a word boundary; takes no character.
+	case wb
+	/// `ww`: between two word characters; takes no character.
+	case ww
+	/// `same`: between two equal characters; takes no character.
+	case same
 
 	/// The rule a name in angle brackets stands for, or nil when no built-in rule has that name.
 	public init?(name: String) {
@@ -151,13 +192,22 @@ public enum RegexRuleCode: UInt8, CaseIterable, Sendable {
 		case .cntrl: return .control
 		case .graph: return .graph
 		case .print: return .print
-		case .ident, .ws: return .any
+		case .ident, .ws, .wb, .ww, .same: return .any
 		}
 	}
 
 	/// True for a rule that can match without taking a character.
 	public var canMatchEmpty: Bool {
-		self == .ws
+		self == .ws || self == .wb || self == .ww || self == .same
+	}
+
+	/// The class of the one character the rule matches; nil for a rule
+	/// that matches more or less than one character.
+	public var singleCharacterClass: RegexClassCode? {
+		switch self {
+		case .ident, .ws, .wb, .ww, .same: return nil
+		default: return characterClass
+		}
 	}
 }
 
@@ -174,7 +224,13 @@ public enum RegexBindingCode: Int, CaseIterable, Sendable {
 	case negatedLookahead
 
 	/// Operand `a` of `rxBuiltinRule` for a rule and a binding.
-	public static func operand(_ rule: RegexRuleCode, _ binding: RegexBindingCode) -> Int {
-		Int(rule.rawValue) | (binding.rawValue << 8)
+	///
+	/// - Parameter isList: True when the capture is one of several under
+	///   its name and the name holds a list.
+	public static func operand(_ rule: RegexRuleCode, _ binding: RegexBindingCode, isList: Bool = false) -> Int {
+		Int(rule.rawValue) | (binding.rawValue << 8) | (isList ? listFlag : 0)
 	}
+
+	/// Bit of the operand that says the capture is a list of matches.
+	public static var listFlag: Int { 0x8000 }
 }

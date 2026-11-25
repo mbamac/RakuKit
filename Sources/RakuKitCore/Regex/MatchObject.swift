@@ -3,41 +3,190 @@
 //   field 0   the match target: the text that was matched against
 //   field 1   Int   the position of the first matched grapheme
 //   field 2   Int   the position after the last matched grapheme
-//   field 3   the named captures as a list of alternating names and `Match`
-//             objects, in the order they were made; absent when there are
-//             none
+//   field 3   the named captures as a list of alternating names and
+//             values, in the order the names first captured; absent when
+//             there are none
+//   field 4   the positional captures as a list indexed by their number;
+//             absent when there are none
 //
-// A capture that is made more than once (a quantified subrule) appears once
-// per time in the list.
+// The value of a capture is a `Match`, or, for a capture that can be made
+// more than once (one under a quantifier, or one of several of the same
+// name), an `Array` of `Match` objects, empty when it never matched. Which
+// of the two a capture is follows from the pattern alone. A positional
+// capture that took no part in the match is `Nil`.
+//
+// A match is put together when the regex has matched, from what the match
+// recorded on the backtracking stack (`BacktrackStack.swift`): the events of
+// captures lie there in the order they happened, properly nested, and the
+// ones the match went back over are gone.
 
 enum MatchLayout {
 	static var target: Int { 0 }
 	static var from: Int { 1 }
 	static var to: Int { 2 }
-	static var captures: Int { 3 }
-	static var fieldCount: Int { 4 }
+	static var named: Int { 3 }
+	static var positional: Int { 4 }
+	static var fieldCount: Int { 5 }
 }
 
 extension Runtime {
-	// Makes a `Match`. The target and the captures are kept alive by the
+	// Makes a `Match` without captures. The target is kept alive by the
 	// caller; nothing else is allocated here.
-	mutating func makeMatch(target: Value, from: Int64, to: Int64, captures: Value) -> Value {
+	mutating func makeMatch(target: Value, from: Int64, to: Int64) -> Value {
 		let match = heap.allocate(type: .match, fieldCount: MatchLayout.fieldCount)
 		heap.setField(match, MatchLayout.target, target)
 		heap.setField(match, MatchLayout.from, .int(from))
 		heap.setField(match, MatchLayout.to, .int(to))
-		heap.setField(match, MatchLayout.captures, captures)
+		heap.setField(match, MatchLayout.named, .absent)
+		heap.setField(match, MatchLayout.positional, .absent)
 		return .object(match)
 	}
 
-	// Makes the result of a regex frame that has matched: the `Match` for
-	// the whole text and one for every capture recorded between `base` and
-	// `top` of the backtracking stack.
+	// Stores a slot of a list that has it already.
+	@inline(__always)
+	mutating func setListSlot(_ list: ObjRef, _ index: Int, _ value: Value) {
+		heap.setField(heap.field(list, ListLayout.storage).ref, index, value)
+	}
+
+	// Adds a capture to a match.
 	//
-	// Every object made here is held in a register of the frame before the
-	// next one is allocated: the list of captures in `RegexFrame.captures`,
-	// the `Match` of a capture in `RegexFrame.result` until it is in the
-	// list.
+	// - Parameters:
+	//   - parent: The match; rooted by the caller.
+	//   - key: The name, a string constant of the regex, or the number.
+	//   - isList: True when the capture is an array of matches.
+	//   - value: The match to add, rooted by the caller; absent to only
+	//     make the empty array of a list capture.
+	mutating func addCapture(to parent: ObjRef, key: Value, isList: Bool, _ value: Value) {
+		if key.isInt {
+			let index = Int(key.intValue)
+			var list = heap.field(parent, MatchLayout.positional)
+			if !list.isObject {
+				list = makeEmptyList()
+				heap.setField(parent, MatchLayout.positional, list)
+			}
+			while heap.listCount(list.ref) <= index {
+				listPush(list, nilValue)
+			}
+			if isList {
+				var array = heap.listSlot(list.ref, Int64(index))
+				if !heap.isList(array) {
+					array = makeEmptyList(type: .array)
+					setListSlot(list.ref, index, array)
+				}
+				if !value.isAbsent {
+					listPush(array, value)
+				}
+			} else if !value.isAbsent {
+				let earlier = heap.listSlot(list.ref, Int64(index))
+				if isMatch(earlier) {
+					setListSlot(list.ref, index, makeCapturePair(earlier, value))
+				} else if heap.isList(earlier) {
+					listPush(earlier, value)
+				} else {
+					setListSlot(list.ref, index, value)
+				}
+			}
+			return
+		}
+
+		var list = heap.field(parent, MatchLayout.named)
+		if !list.isObject {
+			list = makeEmptyList()
+			heap.setField(parent, MatchLayout.named, list)
+		}
+		// Equal names of one regex are one constant, so the names are
+		// compared as objects.
+		let count = heap.listCount(list.ref)
+		var found = -1
+		var index = 0
+		while index + 1 < count {
+			let name = heap.listSlot(list.ref, Int64(index))
+			if name.isObject && name.ref == key.ref {
+				found = index
+				break
+			}
+			index += 2
+		}
+		if isList {
+			if found < 0 {
+				// The slots come first: making them can allocate, and the
+				// array made below is reachable only once it is in its slot.
+				listPush(list, key)
+				listPush(list, nilValue)
+				found = count
+			}
+			var array = heap.listSlot(list.ref, Int64(found + 1))
+			if !heap.isList(array) {
+				array = makeEmptyList(type: .array)
+				setListSlot(list.ref, found + 1, array)
+			}
+			if !value.isAbsent {
+				listPush(array, value)
+			}
+		} else if !value.isAbsent {
+			if found >= 0 {
+				// A name captured again without being declared a list:
+				// both matches are kept, in the order they were made.
+				let earlier = heap.listSlot(list.ref, Int64(found + 1))
+				if isMatch(earlier) {
+					setListSlot(list.ref, found + 1, makeCapturePair(earlier, value))
+				} else if heap.isList(earlier) {
+					listPush(earlier, value)
+				} else {
+					setListSlot(list.ref, found + 1, value)
+				}
+			} else {
+				listPush(list, key)
+				listPush(list, value)
+			}
+		}
+	}
+
+	// Makes the array of a capture that was made a second time. Both
+	// matches are rooted by the caller; the array has room for them, so
+	// nothing is allocated between making it and returning it.
+	mutating func makeCapturePair(_ first: Value, _ second: Value) -> Value {
+		let array = makeEmptyList(type: .array, capacity: 2)
+		listPush(array, first)
+		listPush(array, second)
+		return array
+	}
+
+	// Gives a match the empty arrays of its list captures.
+	//
+	// - Parameters:
+	//   - match: The match; rooted by the caller.
+	//   - table: A constant of bytes: the number of keys as 32 bits, then
+	//     for every key the number of the constant that holds it.
+	mutating func prepareListCaptures(of match: ObjRef, table: Value, _ consts: UnsafePointer<Value>) {
+		// The bytes of a constant stay where they are while objects are made.
+		let bytes = heap.bytes(of: table.ref)
+		guard bytes.count >= 4 else {
+			return
+		}
+		let count = Int(bytes.loadUnaligned(as: UInt32.self))
+		var index = 0
+		while index < count && 8 + index * 4 <= bytes.count {
+			let constant = Int(bytes.loadUnaligned(fromByteOffset: 4 + index * 4, as: UInt32.self))
+			addCapture(to: match, key: consts[constant], isList: true, .absent)
+			index += 1
+		}
+	}
+
+	// Makes the result of a regex frame from what lies between `base` and
+	// `top` of the backtracking stack: the `Match` for the whole text with
+	// its captures. Called when the regex has matched, and usable in the
+	// middle of a match as well: a capture that is still open then ends at
+	// `to`.
+	//
+	// Every object made here is reachable from a register of the frame
+	// before the next one is allocated: the matches whose captures are
+	// being collected are on a list in `RegexFrame.captures`, outermost
+	// first; a new match is in `RegexFrame.result` until it is a capture
+	// of the one it belongs to.
+	//
+	// - Parameter table: The constant with the list captures of the regex
+	//   itself, or 0.
 	@inline(never)
 	mutating func makeMatchResult(
 		_ regs: UnsafeMutablePointer<Value>,
@@ -45,25 +194,82 @@ extension Runtime {
 		_ entries: UnsafeMutablePointer<BacktrackEntry>,
 		base: Int,
 		top: Int,
-		to: Int
+		to: Int,
+		table: Int = 0
 	) -> Value {
 		let target = regs[RegexFrame.target]
-		regs[RegexFrame.captures] = .absent
+		regs[RegexFrame.captures] = makeEmptyList()
+		regs[RegexFrame.result] = makeMatch(target: target, from: regs[RegexFrame.from].intValue, to: Int64(to))
+		listPush(regs[RegexFrame.captures], regs[RegexFrame.result])
+		let open = regs[RegexFrame.captures].ref
+		if table != 0 {
+			prepareListCaptures(of: regs[RegexFrame.result].ref, table: consts[table], consts)
+		}
+
 		var index = base + 1
 		while index < top {
 			let entry = entries[index]
 			index += 1
-			if entry.resume != BacktrackEntry.captureMark {
+			if entry.resume >= 0 || entry.resume < BacktrackEntry.lastCaptureKind {
 				continue
 			}
-			if regs[RegexFrame.captures].isAbsent {
-				regs[RegexFrame.captures] = makeEmptyList()
+			let depth = heap.listCount(open)
+			let current = heap.listSlot(open, Int64(depth - 1)).ref
+			let key = consts[Int(entry.caps) >> 1]
+			let isList = entry.caps & 1 != 0
+			switch entry.resume {
+			case BacktrackEntry.captureMark:
+				regs[RegexFrame.result] = makeMatch(target: target, from: Int64(entry.pos), to: Int64(entry.count))
+				addCapture(to: current, key: key, isList: isList, regs[RegexFrame.result])
+			case BacktrackEntry.groupOpenMark:
+				regs[RegexFrame.result] = makeMatch(target: target, from: Int64(entry.pos), to: Int64(to))
+				addCapture(to: current, key: key, isList: isList, regs[RegexFrame.result])
+				listPush(regs[RegexFrame.captures], regs[RegexFrame.result])
+				if entry.count != 0 {
+					prepareListCaptures(of: regs[RegexFrame.result].ref, table: consts[Int(entry.count)], consts)
+				}
+			case BacktrackEntry.groupCloseMark:
+				if depth > 1 {
+					heap.setField(current, MatchLayout.to, .int(Int64(entry.pos)))
+					heap.setField(open, ListLayout.count, .int(Int64(depth - 1)))
+				}
+			case BacktrackEntry.aliasOpenMark:
+				// The end is the close of the same nesting further up.
+				var end = to
+				var nesting = 1
+				var scan = index
+				while scan < top {
+					let kind = entries[scan].resume
+					if kind == BacktrackEntry.aliasOpenMark {
+						nesting += 1
+					} else if kind == BacktrackEntry.aliasCloseMark {
+						nesting -= 1
+						if nesting == 0 {
+							end = Int(entries[scan].pos)
+							break
+						}
+					}
+					scan += 1
+				}
+				regs[RegexFrame.result] = makeMatch(target: target, from: Int64(entry.pos), to: Int64(end))
+				addCapture(to: current, key: key, isList: isList, regs[RegexFrame.result])
+			case BacktrackEntry.subMatchMark:
+				let results = regs[RegexFrame.subMatches]
+				if results.isObject {
+					let value = heap.listSlot(results.ref, Int64(entry.pos))
+					if isMatch(value) {
+						addCapture(to: current, key: key, isList: isList, value)
+					}
+				}
+			case BacktrackEntry.matchFromMark:
+				heap.setField(current, MatchLayout.from, .int(Int64(entry.pos)))
+			case BacktrackEntry.matchToMark:
+				heap.setField(current, MatchLayout.to, .int(Int64(entry.pos)))
+			default:
+				break
 			}
-			regs[RegexFrame.result] = makeMatch(target: target, from: Int64(entry.pos), to: Int64(entry.count), captures: .absent)
-			listPush(regs[RegexFrame.captures], consts[Int(entry.caps)])
-			listPush(regs[RegexFrame.captures], regs[RegexFrame.result])
 		}
-		return makeMatch(target: target, from: regs[RegexFrame.from].intValue, to: Int64(to), captures: regs[RegexFrame.captures])
+		return heap.listSlot(open, 0)
 	}
 
 	/// Tells whether a value is a `Match`: an object, not the type object.
@@ -82,6 +288,49 @@ extension Runtime {
 		let from = Int(heap.field(match.ref, MatchLayout.from).intValue)
 		let to = Int(heap.field(match.ref, MatchLayout.to).intValue)
 		return heap.text(ofMatchTarget: target, from: from, to: to)
+	}
+
+	/// The positions, in graphemes, of the first matched character and of
+	/// the one after the last.
+	///
+	/// - Parameter match: A value for which ``isMatch(_:)`` is true.
+	public func matchRange(of match: Value) -> (from: Int, to: Int) {
+		let from = Int(heap.field(match.ref, MatchLayout.from).intValue)
+		let to = Int(heap.field(match.ref, MatchLayout.to).intValue)
+		return (from, to)
+	}
+
+	/// The match target a `Match` was made against; it can be matched
+	/// against again from another position.
+	///
+	/// - Parameter match: A value for which ``isMatch(_:)`` is true.
+	public func matchTarget(of match: Value) -> Value {
+		heap.field(match.ref, MatchLayout.target)
+	}
+
+	/// The positional captures of a `Match`: a list indexed by the number
+	/// of the capture, or ``Value/absent`` when there are none. An element
+	/// is a `Match`, an `Array` of `Match` objects for a capture that can
+	/// be made more than once, or `Nil` for one that took no part.
+	///
+	/// The list is the one the match holds; it is not to be changed.
+	///
+	/// - Parameter match: A value for which ``isMatch(_:)`` is true.
+	public func matchPositionalCaptures(of match: Value) -> Value {
+		heap.field(match.ref, MatchLayout.positional)
+	}
+
+	/// The named captures of a `Match`: a list of alternating names
+	/// (strings) and values, in the order the names first captured, or
+	/// ``Value/absent`` when there are none. A value is a `Match`, or an
+	/// `Array` of `Match` objects for a capture that can be made more than
+	/// once.
+	///
+	/// The list is the one the match holds; it is not to be changed.
+	///
+	/// - Parameter match: A value for which ``isMatch(_:)`` is true.
+	public func matchNamedCaptures(of match: Value) -> Value {
+		heap.field(match.ref, MatchLayout.named)
 	}
 }
 
@@ -104,8 +353,70 @@ enum CoreMatches {
 		return runtime.heap.makeStr(text)
 	}
 
+	// One capture as `gist` shows it.
+	struct GistCapture {
+		var label: String
+		var match: Value
+		var from: Int
+	}
+
+	// Collects the matches of one capture value: a match, or an array of them.
+	static func collect(_ runtime: inout Runtime, _ value: Value, label: String, into captures: inout [GistCapture]) {
+		if runtime.isMatch(value) {
+			captures.append(GistCapture(label: label, match: value, from: runtime.matchRange(of: value).from))
+		} else if runtime.heap.isList(value) {
+			let count = runtime.heap.listCount(value.ref)
+			var index = 0
+			while index < count {
+				let element = runtime.heap.decont(runtime.heap.listSlot(value.ref, Int64(index)))
+				if runtime.isMatch(element) {
+					captures.append(GistCapture(label: label, match: element, from: runtime.matchRange(of: element).from))
+				}
+				index += 1
+			}
+		}
+	}
+
+	// Appends the lines of the captures of a match, each under the match
+	// it belongs to and one space further in, in the order of the text.
+	static func appendCaptures(_ runtime: inout Runtime, of match: Value, indent: Int, to text: inout String) {
+		var captures: [GistCapture] = []
+		let positional = runtime.matchPositionalCaptures(of: match)
+		if positional.isObject {
+			let count = runtime.heap.listCount(positional.ref)
+			var index = 0
+			while index < count {
+				collect(&runtime, runtime.heap.listSlot(positional.ref, Int64(index)), label: String(index), into: &captures)
+				index += 1
+			}
+		}
+		let named = runtime.matchNamedCaptures(of: match)
+		if named.isObject {
+			let count = runtime.heap.listCount(named.ref)
+			var index = 0
+			while index + 1 < count {
+				let name = runtime.heap.string(of: runtime.heap.listSlot(named.ref, Int64(index)))
+				collect(&runtime, runtime.heap.listSlot(named.ref, Int64(index + 1)), label: name, into: &captures)
+				index += 2
+			}
+		}
+		// Sorting by position has to keep captures at the same place in
+		// the order they were collected.
+		let ordered = captures.enumerated().sorted { first, second in
+			if first.element.from != second.element.from {
+				return first.element.from < second.element.from
+			}
+			return first.offset < second.offset
+		}
+		let padding = String(repeating: " ", count: indent)
+		for (_, capture) in ordered {
+			text += "\n\(padding)\(capture.label) => ｢\(runtime.matchedText(of: capture.match))｣"
+			appendCaptures(&runtime, of: capture.match, indent: indent + 1, to: &text)
+		}
+	}
+
 	// `Match.gist`: the matched text in corner brackets, then one line per
-	// named capture.
+	// capture.
 	static func matchGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.isMatch(invocant) else {
@@ -113,17 +424,7 @@ enum CoreMatches {
 		}
 		// The text is put together in Swift memory before the one allocation.
 		var text = "｢\(runtime.matchedText(of: invocant))｣"
-		let captures = runtime.heap.field(invocant.ref, MatchLayout.captures)
-		if captures.isObject {
-			let count = runtime.heap.listCount(captures.ref)
-			var index = 0
-			while index + 1 < count {
-				let name = runtime.heap.listSlot(captures.ref, Int64(index))
-				let capture = runtime.heap.listSlot(captures.ref, Int64(index + 1))
-				text += "\n \(runtime.heap.string(of: name)) => ｢\(runtime.matchedText(of: capture))｣"
-				index += 2
-			}
-		}
+		appendCaptures(&runtime, of: invocant, indent: 1, to: &text)
 		return runtime.heap.makeStr(text)
 	}
 

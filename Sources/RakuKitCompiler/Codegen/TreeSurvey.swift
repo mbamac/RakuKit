@@ -554,7 +554,13 @@ enum TreeSurvey {
 			if reach != .scope {
 				visit(package.body.statements, reach: reach, body, each: each)
 			}
-		case .regex, .protoDispatch, .selfReference, .attributeVariable, .currentClass, .currentRole, .composingClass, .currentPackage:
+		case .regex(let literal):
+			// The blocks and variables inside a regex are evaluated where
+			// the regex is written, like blocks used as values.
+			for thunk in RegexCompiler.thunks(of: literal) {
+				visit(thunk.expression, reach: reach, body, each: each)
+			}
+		case .protoDispatch, .selfReference, .attributeVariable, .currentClass, .currentRole, .composingClass, .currentPackage:
 			break
 		case .roleDeclaration, .subsetDeclaration, .parameterizedType, .qualifiedMethodCall:
 			// Kept out of this function, which the walk passes through

@@ -1,0 +1,216 @@
+// The methods of `Match` that read its captures (`.list`, `.hash`, `.chars`,
+// `.elems`) and `.subst`.
+
+import RakuKitCore
+
+enum MatchMethods {
+	static func install(into runtime: inout Runtime) {
+		runtime.addMethod("list", to: .match, matchList)
+		runtime.addMethod("hash", to: .match, matchHash)
+		runtime.addMethod("chars", to: .match, matchChars)
+		runtime.addMethod("elems", to: .match, matchElems)
+		runtime.addMethod("subst", to: .cool, coolSubst)
+	}
+
+	// MARK: Captures
+
+	// `.list`: the positional captures, one element per group; a group that
+	// did not take part is `Nil`. A type object has none.
+	static func matchList(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "list", &runtime)
+		let invocant = arguments[0]
+		guard runtime.isMatch(invocant) else {
+			return runtime.makeEmptyList(type: .list)
+		}
+		let positional = runtime.matchPositionalCaptures(of: invocant)
+		guard positional.isObject else {
+			return runtime.makeEmptyList(type: .list)
+		}
+		return positional
+	}
+
+	// `.hash`: the named captures by name.
+	static func matchHash(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "hash", &runtime)
+		let invocant = arguments[0]
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let result = runtime.heap.keep(runtime.makeHash())
+		guard runtime.isMatch(invocant) else {
+			return result
+		}
+		let named = runtime.matchNamedCaptures(of: invocant)
+		guard named.isObject else {
+			return result
+		}
+		var index = 0
+		while index + 1 < runtime.heap.listCount(named.ref) {
+			let name = runtime.heap.string(of: runtime.heap.listSlot(named.ref, Int64(index)))
+			runtime.hashBind(result.ref, key: name, runtime.heap.listSlot(named.ref, Int64(index + 1)))
+			index += 2
+		}
+		return result
+	}
+
+	// `.chars`: the number of characters the match covers.
+	static func matchChars(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "chars", &runtime)
+		guard runtime.isMatch(arguments[0]) else {
+			throw runtime.fail(.invalidOperand, "chars needs a match, not \(runtime.typeName(of: arguments[0]))")
+		}
+		let range = runtime.matchRange(of: arguments[0])
+		return .int(Int64(max(range.to - range.from, 0)))
+	}
+
+	// `.elems`: the number of positional captures.
+	static func matchElems(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "elems", &runtime)
+		guard runtime.isMatch(arguments[0]) else {
+			return .int(1)
+		}
+		let positional = runtime.matchPositionalCaptures(of: arguments[0])
+		return .int(positional.isObject ? Int64(runtime.heap.listCount(positional.ref)) : 0)
+	}
+
+	// MARK: Substitution
+
+	// `.subst(PATTERN, REPLACEMENT)` and `.subst(PATTERN, REPLACEMENT, :g)`.
+	//
+	// The pattern is a `Regex` or a string; the replacement is a string, or
+	// code that gets the `Match` (when it takes a positional parameter) and
+	// can read it as `$/` too. `:g` and `:global` replace every match. The
+	// other adverbs of the method are refused rather than ignored, so that
+	// a call does not quietly give a different result; a name that is no
+	// adverb of the method is ignored, as by any method.
+	static func coolSubst(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 3 else {
+			throw runtime.fail(.wrongArgumentCount, "subst takes 2 arguments, but got \(arguments.count - 1)")
+		}
+		let isGlobal = try runtime.namedFlag("g", "global", of: arguments)
+		var passed = 0
+		while passed < runtime.namedArgumentCount(of: arguments) {
+			let adverb = runtime.namedArgumentName(at: passed, of: arguments)
+			if pendingAdverbs.contains(adverb) {
+				throw runtime.raise(.notYetImplemented, "The adverb :\(adverb) of subst is not yet implemented.")
+			}
+			passed += 1
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let text = try runtime.stringify(arguments[0])
+		let pattern = runtime.heap.decont(arguments[1])
+		let replacement = runtime.heap.decont(arguments[2])
+		let isCode = replacement.isObject && (runtime.heap.isInvocable(replacement) || runtime.heap.isDispatcher(replacement))
+
+		if pattern.isObject && runtime.heap.typeID(of: pattern) == .regex {
+			return try substRegex(&runtime, text, pattern, replacement, isCode: isCode, isGlobal: isGlobal)
+		}
+		if isCode {
+			throw runtime.raise(.notYetImplemented, "subst with a string pattern and a closure as replacement is not yet implemented.")
+		}
+		let needle = try runtime.stringify(pattern)
+		let with = try runtime.stringify(replacement)
+		return runtime.heap.makeStr(substString(text, needle, with, isGlobal: isGlobal))
+	}
+
+	// The adverbs of `.subst` that change its result and are not done yet.
+	private static let pendingAdverbs: Set<String> = [
+		"ii", "samecase", "ss", "samespace", "mm", "samemark",
+		"c", "continue", "p", "pos", "nth", "x", "st", "nd", "rd", "th",
+		"ov", "overlap", "ex", "exhaustive",
+		"i", "ignorecase", "m", "ignoremark", "s", "sigspace", "r", "ratchet",
+	]
+
+	// A string pattern is searched for literally, character by character.
+	private static func substString(_ text: String, _ needle: String, _ with: String, isGlobal: Bool) -> String {
+		let hay = Array(text)
+		let wanted = Array(needle)
+		var result = ""
+		var index = 0
+		var replaced = false
+		while index <= hay.count {
+			let fits = (!replaced || isGlobal) && index + wanted.count <= hay.count
+				&& hay[index..<(index + wanted.count)].elementsEqual(wanted)
+			if fits {
+				result += with
+				replaced = true
+				if wanted.isEmpty {
+					if index < hay.count {
+						result.append(hay[index])
+					}
+					index += 1
+				} else {
+					index += wanted.count
+				}
+			} else {
+				if index < hay.count {
+					result.append(hay[index])
+				}
+				index += 1
+			}
+		}
+		return replaced ? result : text
+	}
+
+	// Replaces the matches of a regex. The text is matched once as a match
+	// target; every match is kept alive until the end, because the closure
+	// of the replacement allocates.
+	private static func substRegex(
+		_ runtime: inout Runtime, _ text: String, _ regex: Value, _ replacement: Value, isCode: Bool, isGlobal: Bool
+	) throws(Raise) -> Value {
+		let string = runtime.heap.keep(runtime.heap.makeStr(text))
+		let target = runtime.heap.keep(try runtime.makeMatchTarget(for: string))
+		let total = runtime.heap.graphemeCount(ofMatchTarget: target.ref)
+		var fixedText = ""
+		if !isCode {
+			fixedText = try runtime.stringify(replacement)
+		}
+		var takesMatch = true
+		if isCode && !runtime.heap.isDispatcher(replacement) {
+			takesMatch = runtime.heap.parameterCount(of: runtime.heap.code(of: replacement.ref)) >= 1
+		}
+
+		var matches: [Value] = []
+		var result = ""
+		var copied = 0
+		var position = 0
+		while position <= total {
+			let found = try runtime.matchRegex(regex, against: target, from: position, scanning: true)
+			guard runtime.isMatch(found) else {
+				break
+			}
+			let match = runtime.heap.keep(found)
+			matches.append(match)
+			let range = runtime.matchRange(of: match)
+			result += runtime.heap.text(ofMatchTarget: target.ref, from: copied, to: range.from)
+			runtime.setCallerMatch(match)
+			if isCode {
+				let value: Value
+				if takesMatch {
+					value = try runtime.call(replacement, [match])
+				} else {
+					value = try runtime.call(replacement)
+				}
+				result += try runtime.stringify(value)
+			} else {
+				result += fixedText
+			}
+			copied = range.to
+			// An empty match is followed by the next character, so the
+			// search does not stay in place.
+			position = range.to > range.from ? range.to : range.to + 1
+			if !isGlobal {
+				break
+			}
+		}
+		guard !matches.isEmpty else {
+			runtime.setCallerMatch(runtime.nilValue)
+			return string
+		}
+		result += runtime.heap.text(ofMatchTarget: target.ref, from: copied, to: total)
+		if isGlobal {
+			runtime.setCallerMatch(runtime.makeList(matches))
+		}
+		return runtime.heap.makeStr(result)
+	}
+}

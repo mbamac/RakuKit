@@ -131,8 +131,7 @@ struct SubroutineErrorTests {
 		"END say 1",
 		"sub f(**@x) { 1 }",
 		"sub f(+@x) { 1 }",
-		"say(a => 1)",
-		"say(|(1, 2))",
+		"my $n = 'abs'; 5.\"$n\"(a => 1)",
 		"my %h; %h<a>:delete",
 		"my $x = &say",
 		"my Int @a",
@@ -169,6 +168,17 @@ struct SubroutineErrorTests {
 		let error = try raisedError(host.interpreter, "1;\n2;\n" + source)
 		#expect(error.typeName == "X::NYI", "\(source.debugDescription): \(error)")
 		#expect(error.line == 3, "\(source.debugDescription): \(error)")
+	}
+
+	@Test("a named argument of say is ignored and a flattened list is spread, as in the language")
+	func namedAndFlattenedArguments() throws {
+		// Expected values come from running the language.
+		let named = try CollectedInterpreter()
+		_ = try named.interpreter.evaluate("say(a => 1)")
+		#expect(named.output.text == "\n")
+		let flattened = try CollectedInterpreter()
+		_ = try flattened.interpreter.evaluate("say(|(1, 2))")
+		#expect(flattened.output.text == "12\n")
 	}
 
 	@Test("a call with the wrong number of arguments that are not literals is an error of the running program")

@@ -71,7 +71,9 @@ public enum ControlOpcode: UInt8, CaseIterable, Sendable {
 	/// the call site `constant[bc]` describes them: which are positional,
 	/// which are passed by name and under which names, which are to be
 	/// flattened; `r[a] =` the result. Registers above the arguments do not
-	/// survive.
+	/// survive. The call site can say that `r[a]` holds, in place of the
+	/// callee, the symbol of a method to look up on the first argument, or
+	/// the number of a native function.
 	case callWith
 	/// returns `r[a]` from the routine whose activation token is `r[b]`:
 	/// every frame above the frame of that routine is given up, and the

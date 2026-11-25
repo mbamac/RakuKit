@@ -86,11 +86,15 @@ public enum Compiler {
 
 	// Compiles a unit; with a module name, the unit of that module, whose
 	// code hands the routines the module exports to the runtime when it
-	// runs.
+	// runs. A unit of a program that does not keep its routines sees the
+	// routines the units before it left with the runtime and leaves none
+	// itself.
 	static func compile(
 		_ text: String,
 		name: String,
 		asModule module: String?,
+		keepingRoutines: Bool = true,
+		asRegexPattern: Bool = false,
 		in runtime: inout Runtime,
 		modules: ModuleProvider?
 	) throws -> CompiledUnit {
@@ -112,11 +116,14 @@ public enum Compiler {
 				environment.importSessionRoutines(from: Compiler.sessionModule)
 			}
 			var parser = Parser(source: source, environment: environment)
-			let program = try parser.parseProgram()
+			// A text that is a pattern is one regex from its first
+			// character to its last; any other text is statements.
+			let program = try asRegexPattern ? parser.parseRegexProgram() : parser.parseProgram()
 			let worries = parser.worries + environment.worries
 
 			var generator = CodeGenerator(source: source, environment: environment)
 			generator.exportingModule = module
+			generator.leavesRoutinesToSession = keepingRoutines
 			do {
 				let code = try generator.generateUnit(program, &live.pointee)
 				return CompiledUnit(code: code, worries: worries)

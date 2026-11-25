@@ -179,6 +179,9 @@ final class InterpreterCore: @unchecked Sendable {
 		do {
 			var runtime = try Runtime()
 			installBuiltins(into: &runtime)
+			// Text compiled while a program runs finds its modules where
+			// the program itself does.
+			Compiler.installEval(into: &runtime, modules: InterpreterCore.preludeModule)
 			runtime.outputHandler = { channel, text in
 				handlers.deliver(text, to: channel)
 			}

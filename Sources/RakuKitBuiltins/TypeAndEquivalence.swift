@@ -159,7 +159,9 @@ enum TypeAndEquivalence {
 			}
 			return try runtime.truth(of: runtime.call(condition, [content]))
 		}
-		return runtime.types.isSubtype(topicType, of: selfType)
+		// The built-in roles (`Positional`, `Associative`, `Numeric`...) are
+		// types of their own; what does them is decided by `typeConforms`.
+		return runtime.typeConforms(topicType, to: selfType)
 	}
 
 	static func muAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {

@@ -1,0 +1,79 @@
+# Programs of RegexProgramFeatureTests; see cases.txt for how to print their values.
+my $s = ''; 'abc' ~~ /(a) { $s = ~$0 } b/; $s
+my $s = ''; 'abc' ~~ /a { $s = ~$/ } b/; $s
+my $c = 0; 'aaab' ~~ /a+ { $c++ } b/; $c
+my $c = 0; 'aab' ~~ /a* { $c++ } a b/; $c
+my @s; 'ab' ~~ /(a) { @s.push(~$0) } (b) { @s.push(~$1) }/; @s.join(',')
+'abc' ~~ /<?{ True }> a/; ~$/
+('abc' ~~ /<?{ 1 == 2 }> a/).defined
+'abc' ~~ /<!{ 1 == 2 }> a/; ~$/
+('abc' ~~ /<!{ 1 == 1 }> a/).defined
+'abc' ~~ /a <?{ $/.Str eq 'a' }> b/; ~$/
+my $n = 2; 'aaaa' ~~ /a ** {$n}/; ~$/
+'aaaa' ~~ /a ** {1}/; ~$/
+my $v = 'b+'; ('abbc' ~~ /a $v/).defined
+my $v = 'b+'; 'ab+c' ~~ /a $v/; ~$/
+my $v = 'b+'; 'abbc' ~~ /a <$v>/; ~$/
+'abbc' ~~ /a <{ 'b+' }>/; ~$/
+my $r = /b+/; 'abbc' ~~ /a <$r>/; ~$/
+my $r = /b+/; 'abbc' ~~ /a $r/; ~$/
+my $x = 'b'; 'abbc' ~~ /a $x+/; ~$/
+my $x = 'b'; 'abbc' ~~ /a $x ** 2/; ~$/
+my @a = 'a', 'ab', 'abc'; 'abcd' ~~ /@a/; ~$/
+my @a = 'a', 'ab'; 'abcd' ~~ /<@a>/; ~$/
+my @a = 'ab', 'a'; 'abcd' ~~ /@a/; ~$/
+my @a = 'a', 'ab'; 'abcd' ~~ /@a c/; ~$/
+my regex x { b+ }; 'abbc' ~~ /a <x>/; ~$/
+my regex x { b+ }; 'abbc' ~~ /a <x>/; ~$<x>
+my token t { b+ }; 'abbc' ~~ /a <t>/; ~$/
+my token t { b+ }; ('abbc' ~~ /a <t> b/).defined
+my rule r { a b }; 'a b' ~~ /<r>/; ~$/
+my regex x { b+ }; 'abbc' ~~ /a <&x>/; ~$/
+my regex x { b+ }; 'abbc' ~~ /a <&x>/; ($/<x>).defined
+my regex x { b }; 'abbc' ~~ /a <x>+/; ~$/
+my regex x { b }; 'abbc' ~~ /a <x>+/; $/<x>.elems
+my regex x { (b) }; 'abbc' ~~ /a <x>/; ~$<x>[0]
+my regex x { b }; my regex y { <x>+ }; 'abbc' ~~ /a <y>/; ~$/
+my regex alpha { x }; 'xa' ~~ /<alpha>/; ~$/
+'ab' ~~ /a <before b>/; ~$/
+'ab' ~~ /a <before b>/; ~$<before>
+'ab' ~~ /a <before b>/; $<before>.from
+'ab' ~~ /<after a> b/; $<after>.defined
+my regex r { b+ }; 'abbc' ~~ /a <r> b/; ~$/
+'abc' ~~ /(a)(b)/; ~$0
+'abc' ~~ /(a)(b)/; ~$1
+'abc' ~~ /(a)(b)/; "$0-$1"
+'abc' ~~ /$<x>=(b)/; ~$<x>
+'abc' ~~ /$<x>=(b)/; "[$<x>]"
+'abab' ~~ /[(a)b]+/; ~$0[1]
+my $s = ''; 'abc' ~~ /(a) { $s = "<$0>" } b/; $s
+my $s = ''; 'abc' ~~ /(a) { $s = ~$0 ~ ~$/ } b/; $s
+my $s = ''; 'abc' ~~ /a { $s = ~$/ } b/; $s
+my $s = ''; 'abc' ~~ /<?{ $s = 'x'; True }> a/; $s
+sub f { my $s = ''; 'abc' ~~ /a { $s = ~$/ } b/; $s }; f()
+sub f { 'abc' ~~ /a { 1 } b/; ~$/ }; f()
+'abcd' ~~ /a <at(1)> b/; ~$/
+('abcd' ~~ /a <at(2)> b/).defined
+'abcd' ~~ /a <?at(1)> b/; ~$/
+'abcd' ~~ /a <!at(2)> b/; ~$/
+('abcd' ~~ /a <!at(1)> b/).defined
+'abcd' ~~ /<at(2)> c/; $/.from
+'abcd' ~~ /<at(0)> a/; ~$/
+my regex r { b+ }; 'abbbc' ~~ /a <r> bb/; ~$/
+my regex r { b+ }; 'abbbbc' ~~ /a <r> bb c/; ~$/
+my regex r { b+ }; ('abbc' ~~ /a <r> bb/).defined
+my regex r { b+ }; ('abbc' ~~ /a <r> bbb/).defined
+my regex r { b* }; 'abbc' ~~ /a <r> b b c/; ~$/
+my regex r { b+ }; 'abbc' ~~ /a [<r> b]/; ~$/
+my regex r { b+ }; 'abbbc' ~~ /a <&r> bb/; ~$/
+my regex q { b+ }; my regex r { <q> b }; 'abbbbc' ~~ /a <r> bb c/; ~$/
+my regex q { b+ }; my regex r { <q> b }; ('abbbc' ~~ /a <r> bb/).defined
+my $v = 'bb'; 'abbbc' ~~ /a $v b/; ~$/
+my @a = 'bb', 'b'; 'abbc' ~~ /a @a b/; ~$/
+my @a = 'bb', 'b'; 'abbbc' ~~ /a @a bb/; ~$/
+my @a = 'bb', 'b'; ('abbc' ~~ /a @a bb/).defined
+my $v = 'b+'; 'abbbc' ~~ /a <$v> bb/; ~$/
+my $v = 'b+'; 'abbbbc' ~~ /a <$v> bb c/; ~$/
+my rule t { b+ }; ('abbc' ~~ /a <t> b/).defined
+my regex r { b+ }; ('abbc' ~~ /a <r>: b/).defined
+my regex r { b+ }; ('abbc' ~~ /:r a <r> b/).defined

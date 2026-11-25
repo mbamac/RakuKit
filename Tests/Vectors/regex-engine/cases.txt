@@ -1,0 +1,156 @@
+# Programs whose values the regex engine tests expect (RegexFeatureSemanticsTests).
+# One program per line; `run-cases.raku cases.txt` prints the value of each, from
+# the language itself. Lines that start with `#` are skipped.
+# Not included: the programs that loop in the language (a repetition of an
+# assertion that takes no text, with `*` or `+`): the engine ends them on purpose.
+'abc' ~~ /a|ab/; $/.Str
+'abc' ~~ /a||ab/; $/.Str
+'abcd' ~~ /ab|abc|a/; $/.Str
+'abc' ~~ /| a | ab/; $/.Str
+'abc' ~~ /x|abc/; $/.Str
+'abc' ~~ /x||y/
+'foobar' ~~ /foo|foobar/; $/.Str
+'abd' ~~ /ab[c|d]/; $/.Str
+'abcd' ~~ /a [b|bc] d/; $/.Str
+'abc' ~~ /a [b|bc] c/; $/.Str
+'abc' ~~ /a [b || bc] c/; $/.Str
+'abab' ~~ /[a|b]+/; $/.Str
+'abcab' ~~ /[ab|abc]+ $/; $/.Str
+'aab' ~~ /a* | a+ b/; $/.Str
+'abc' ~~ /[a||ab] c/; $/.Str
+'ab' ~~ /a & b/
+'abc' ~~ /<alpha>+ & ab/; $/.Str
+'abc' ~~ /\w+ && ab/; $/.Str
+'abc' ~~ /a & a/; $/.Str
+'a' ~~ /a&|b/
+'b' ~~ /a&|b/; $/.Str
+'ab' ~~ /(a)|(b)/; $/.gist
+'b' ~~ /(a)|(b)/; $/.gist
+'abc' ~~ /(a)|(ab)/; $/.gist
+'ab' ~~ /[(a)x]|(a)b/; $/.gist
+'ab' ~~ /[(a)|(b)]+/; $/.gist
+'abc' ~~ /(a)(b)/; $/.gist
+'abc' ~~ /((a)(b))c/; $/.gist
+'aab' ~~ /(a+)(a)b/; $/.gist
+'ab' ~~ /$1=(a)(b)/; $/.gist
+'abc' ~~ /$<x>=(a)b/; $/.gist
+'abc' ~~ /<x=.alpha>/; $/.gist
+'abc' ~~ /<alpha>/; $/.gist
+'ab' ~~ /$<x>=[a]b/; $/.gist
+'aXb' ~~ /(a) $<n>=(X) (b)/; $/.gist
+'foo=1' ~~ /$<k>=\w+ '=' $<v>=\d+/; $/.gist
+'foo=1' ~~ /$<k>=[\w+] '=' $<v>=[\d+]/; $/.gist
+'ab' ~~ /<alpha> <alpha>/; $/.gist
+'aaa' ~~ /(a)+/; $/.gist
+'aaa' ~~ /(a)*/; $/.gist
+'aa' ~~ /$<x>=(a)+/; $/.gist
+'ab' ~~ /<alpha> ** 2/; $/.gist
+'aaa' ~~ /(a) ** 2/; $/.gist
+'abc' ~~ /(<[a..c]>) ** 2/; $/.gist
+'abab' ~~ /(a(b))+/; $/.gist
+'a1b2' ~~ /[<alpha> (\d)]+/; $/.gist
+'1,2,3' ~~ /(\d)+ % ','/; $/.gist
+'b' ~~ /(a)*b/; $/.gist
+'ab' ~~ /(a)?b/; $/.gist
+'b' ~~ /(a)?b/; $/.gist
+'ab' ~~ /(a)+ (b)/; $/.gist
+'aab' ~~ /(a)* a b/; $/.gist
+'foobar' ~~ /foo <( bar )>/; $/.Str
+'foobar' ~~ /foo <( bar )>/; $/.from
+'foobar' ~~ /foo <( bar )>/; $/.gist
+'abcd' ~~ /a <( b )> c/; $/.to
+'xay' ~~ /<( a )>/; $/.from
+'xay' ~~ /<( a )>/; $/.to
+'foobar' ~~ /fo(o) <( bar )>/; $/.gist
+'(abc)' ~~ /'(' ~ ')' \w+/; $/.Str
+'aaaa' ~~ /a ** 2/; $/.Str
+'aaaa' ~~ /a ** 2..3/; $/.Str
+'aaaa' ~~ /a ** 2..*/; $/.Str
+'a' ~~ /a ** 2/
+'aaaa' ~~ /a ** ^3/; $/.Str
+'aaaa' ~~ /a **? 2..3/; $/.Str
+'aaaa' ~~ /a ** 0..2 a/; $/.Str
+'aaaa' ~~ /^ a ** 4 $/; $/.Str
+'aaaa' ~~ /a ** 2^..5/; $/.Str
+'aaaa' ~~ /a ** 2..^4/; $/.Str
+'aaa' ~~ /^ a ** 2..3 $/; $/.Str
+'aaaa' ~~ /^ a ** 2..3 $/
+'aaa' ~~ /a ** 2 a/; $/.Str
+'aaaa' ~~ /^ [a ** 1..2]+ $/; $/.Str
+'abc' ~~ /<[a..c]> ** 2/; $/.Str
+'ab' ~~ /<:Ll> ** 2/; $/.Str
+'1,2,3' ~~ /\d+ % ','/; $/.Str
+'1,2,3,' ~~ /\d+ % ','/; $/.Str
+'1,2,3,' ~~ /\d+ %% ','/; $/.Str
+'1,,2' ~~ /\d+ % ','/; $/.Str
+'x' ~~ /\d* % ','/; $/.Str
+'a,b,c' ~~ /<alpha> ** 2..3 % ','/; $/.Str
+'1,2,3' ~~ /^ \d+ % ',' $/; $/.Str
+'1, 2' ~~ /\d+ % [',' \s*]/; $/.Str
+'aaa' ~~ /a+?/; $/.Str
+'aaab' ~~ /a*?b/; $/.Str
+'aab' ~~ /a+: ab/
+'aab' ~~ /a+ ab/; $/.Str
+'aab' ~~ /:r a+ ab/
+'aab' ~~ /:r a+! ab/; $/.Str
+'aab' ~~ /:r a+? ab/; $/.Str
+'aab' ~~ /:r (a+) ab/
+'abc' ~~ /:r [a||ab] c/
+'aab' ~~ /[a+] ab/; $/.Str
+'' ~~ /a*/; $/.Str
+'b' ~~ /a*/; $/.from
+'baaa' ~~ /a+/; $/.from
+'a' ~~ /[<?before a>]**2 a/; $/.Str
+'ABC' ~~ /:i abc/; $/.Str
+'aB' ~~ /a :i b/; $/.Str
+'Ab' ~~ /[:i a] b/; $/.Str
+'AB' ~~ /[:i a] b/
+'Ab' ~~ /:i a :!i b/; $/.Str
+'AB' ~~ /:i a :!i b/
+'ABC' ~~ rx:i/abc/; $/.Str
+'ABC' ~~ /:i <[a..c]>+/; $/.Str
+'é' ~~ /:m e/; $/.Str
+'a  b' ~~ /:s a b/; $/.Str
+'ab' ~~ /:s a b/
+'a b c' ~~ /:s a b c/; $/.Str
+'foo bar' ~~ /<< bar/; $/.from
+'foo bar' ~~ /foo >>/; $/.Str
+'foobar' ~~ /foo >>/
+'foo bar' ~~ /« bar »/; $/.Str
+'a b' ~~ /<|w> b/; $/.from
+'ab' ~~ /a <!|w> b/; $/.Str
+'ab' ~~ /a <?before b>/; $/.Str
+'ac' ~~ /a <?before b>/
+'ab ac' ~~ /a <!before b>/; $/.from
+'aaa' ~~ /a <!before a>/; $/.from
+'ab' ~~ /<!before b> a/; $/.Str
+'a' ~~ /^ <?before a> a $/; $/.Str
+'ab' ~~ /<?before a><?before ab> \w+/; $/.Str
+'ab' ~~ /<![a]> b/; $/.from
+'ab' ~~ /<?[a]> a/; $/.Str
+'a' ~~ /<?> a/; $/.Str
+'a' ~~ /<!> a/
+'ab' ~~ /<?after a> b/; $/.from
+'xb ab' ~~ /<?after a> b/; $/.from
+'ab' ~~ /<!after a> b/
+'abbc' ~~ /<?after a b+> c/; $/.from
+'foo.bar' ~~ /<?after '.'> \w+/; $/.Str
+'xyz1' ~~ /<?after x|xy|xyz> 1/; $/.from
+'abc' ~~ /<?after a> b <?before c>/; $/.from
+'xabcd' ~~ /<[a..c]>+/; $/.Str
+'abc' ~~ /<-[a]>+/; $/.Str
+'XaY' ~~ /<-[a]>+/; $/.Str
+'abcde' ~~ /<+alpha-[aeiou]>+/; $/.Str
+'ab12' ~~ /<[a..z]+[0..9]>+/; $/.Str
+'a-b' ~~ /<[a..z]>+ '-' <[a..z]>+/; $/.Str
+'aB' ~~ /<:Lu>/; $/.Str
+'aB1' ~~ /<:L>+/; $/.Str
+'abc' ~~ /<:Ll>+/; $/.Str
+'a1' ~~ /<:!L>/; $/.Str
+'a1' ~~ /<:Alphabetic>+/; $/.Str
+'a-b' ~~ /<[\-]>/; $/.from
+'ab' ~~ /<[ a b ]>+/; $/.Str
+'b' ~~ /<[a..c]-[b]>/
+'a5' ~~ /<[\d]>/; $/.Str
+'a5' ~~ /<-[\d]>/; $/.Str
+'a.b' ~~ /<[.]>/; $/.from

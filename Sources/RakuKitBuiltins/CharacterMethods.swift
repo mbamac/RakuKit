@@ -1,0 +1,77 @@
+// `chr`, `.index` and the case changes `lc`, `uc` and `fc`.
+
+import RakuKitCore
+
+enum CharacterMethods {
+	static func install(into runtime: inout Runtime) {
+		runtime.registerRoutine("chr", chr)
+		runtime.addMethod("chr", to: .any, chr)
+		runtime.registerRoutine("lc", lc)
+		runtime.addMethod("lc", to: .cool, lc)
+		runtime.registerRoutine("uc", uc)
+		runtime.addMethod("uc", to: .cool, uc)
+		runtime.registerRoutine("fc", fc)
+		runtime.addMethod("fc", to: .cool, fc)
+		runtime.addMethod("index", to: .cool, coolIndex)
+	}
+
+	// `chr(N)` and `N.chr`: the one-character string of a code point.
+	static func chr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "chr", &runtime)
+		let number = runtime.heap.plainInt(try runtime.numify(runtime.heap.decont(arguments[0])))
+		guard number.isInt, number.intValue >= 0, number.intValue <= 0x10FFFF,
+			let scalar = Unicode.Scalar(UInt32(number.intValue))
+		else {
+			throw runtime.raise(.outOfRange, "Cannot chr a code point outside the Unicode range or in the surrogate range")
+		}
+		return runtime.heap.makeStr(String(Character(scalar)))
+	}
+
+	static func lc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "lc", &runtime)
+		return runtime.heap.makeStr(try runtime.stringify(arguments[0]).lowercased())
+	}
+
+	static func uc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "uc", &runtime)
+		return runtime.heap.makeStr(try runtime.stringify(arguments[0]).uppercased())
+	}
+
+	// Case folding as upper case followed by lower case: `ß` becomes `ss`
+	// and a final sigma becomes the plain one.
+	static func fc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "fc", &runtime)
+		return runtime.heap.makeStr(try runtime.stringify(arguments[0]).uppercased().lowercased())
+	}
+
+	// `.index(NEEDLE)` and `.index(NEEDLE, START)`: the position, in
+	// characters, of the first occurrence of the needle at or after START;
+	// `Nil` when there is none or START is past the end.
+	static func coolIndex(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 2 || arguments.count == 3 else {
+			throw runtime.fail(.wrongArgumentCount, "index takes 1 or 2 arguments, but got \(arguments.count - 1)")
+		}
+		let wanted = runtime.heap.decont(arguments[1])
+		if wanted.isObject && runtime.heap.typeID(of: wanted) == .regex {
+			throw runtime.raise(.notYetImplemented, "index with a regex is not yet implemented.")
+		}
+		let hay = Array(try runtime.stringify(arguments[0]))
+		let needle = Array(try runtime.stringify(wanted))
+		var start = 0
+		if arguments.count == 3 {
+			let number = runtime.heap.plainInt(try runtime.numify(runtime.heap.decont(arguments[2])))
+			guard number.isInt, number.intValue >= 0 else {
+				throw runtime.raise(.outOfRange, "Start argument to index out of range")
+			}
+			start = Int(clamping: number.intValue)
+		}
+		var position = start
+		while position + needle.count <= hay.count {
+			if hay[position..<(position + needle.count)].elementsEqual(needle) {
+				return .int(Int64(position))
+			}
+			position += 1
+		}
+		return runtime.nilValue
+	}
+}

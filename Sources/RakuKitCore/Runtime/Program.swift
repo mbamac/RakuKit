@@ -45,11 +45,7 @@ enum CoreProgram {
 			}
 			status = Int(number.intValue)
 		}
-		runtime.exitStatus = status
-		runtime.pendingFault = InternalFault(code: .exception, message: "The program called exit", typeName: exitTypeName)
-		runtime.pendingThrowDepth = -1
-		runtime.heap.setPermanentRoot(runtime.core.pendingException, to: .absent)
-		throw Raise()
+		throw runtime.raiseExit(status: status)
 	}
 
 	// `callframe(N)`: where the routine N calls up was called from. 1 is
@@ -176,6 +172,21 @@ extension Runtime {
 		}
 		clearPendingFailure()
 		return true
+	}
+
+	/// Ends the program with a status, as `exit` does, and returns the
+	/// error to throw. Native code uses it to pass on an `exit` it learned
+	/// of in some other way than by a ``Raise``: from code that ran while
+	/// a text it compiled was being read.
+	///
+	/// - Parameter status: The status; it is stored in ``exitStatus``.
+	/// - Returns: The error to throw.
+	public mutating func raiseExit(status: Int) -> Raise {
+		exitStatus = status
+		pendingFault = InternalFault(code: .exception, message: "The program called exit", typeName: CoreProgram.exitTypeName)
+		pendingThrowDepth = -1
+		heap.setPermanentRoot(core.pendingException, to: .absent)
+		return Raise()
 	}
 
 	// True while an `exit` is on its way out through the frames: the

@@ -585,6 +585,23 @@ public struct Lexer {
 		return String(letter)
 	}
 
+	/// Reads `\X…`, `\O…` or `\C…` of a regex: the forms of `\x`, `\o` and
+	/// `\c` under an uppercase letter; the cursor is on the backslash.
+	/// - Returns: The text the lowercase form stands for; the regex means
+	///   every character but that one.
+	mutating func scanNegatedCharacterEscape(
+		characterNamed: (String) -> Unicode.Scalar? = UnicodeNames.scalar(named:)
+	) throws -> String {
+		let start = position
+		let letter = scalar(at: position + 1)
+		position += 2
+		switch letter {
+		case "X": return try scanCodePoints(hexadecimal: true, letter: "X", start: start)
+		case "O": return try scanCodePoints(hexadecimal: false, letter: "O", start: start)
+		default: return try scanCharacterSpecification(characterNamed: characterNamed)
+		}
+	}
+
 	/// Reads the code points after `\x` or `\o`: either digits, as many as
 	/// follow, or a bracketed list of numbers separated by commas.
 	private mutating func scanCodePoints(hexadecimal: Bool, letter: String, start: Int) throws -> String {

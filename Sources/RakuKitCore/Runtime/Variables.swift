@@ -218,6 +218,9 @@ enum CoreVariables {
 		if runtime.heap.isList(object) {
 			return .bool(!runtime.heap.listSlot(object.ref, Int64(position)).isAbsent)
 		}
+		if runtime.isMatch(object) {
+			return .bool(runtime.matchCapture(of: object, at: position) != runtime.nilValue)
+		}
 		return .bool(position == 0 && runtime.heap.isDefined(object))
 	}
 
@@ -227,6 +230,9 @@ enum CoreVariables {
 		let key = try runtime.hashKey(arguments[1])
 		let object = runtime.heap.decont(arguments[0])
 		guard runtime.heap.isHash(object) else {
+			if runtime.isMatch(object) {
+				return .bool(runtime.matchCapture(of: object, named: key) != runtime.nilValue)
+			}
 			return .bool(false)
 		}
 		return .bool(!runtime.hashFind(object.ref, key).isAbsent)

@@ -688,6 +688,9 @@ extension CodeGenerator {
 		/// looked up when the call runs; the metaobject and that value are
 		/// the first two arguments of the call.
 		case metaMethod(subject: Expr, name: String)
+		/// A built-in routine, called with arguments passed by name or
+		/// flattened.
+		case native(NativeID)
 		/// A routine a package holds under its name: the content of the
 		/// variable of the package, which may still be empty when the
 		/// call runs.
@@ -699,7 +702,9 @@ extension CodeGenerator {
 	//
 	// Positional arguments alone are the plain call instruction. With an
 	// argument passed by name or flattened, the call goes with a
-	// description of its arguments. Without flattening the window holds
+	// description of its arguments, and so does every call whose callee
+	// is the name of a method or a built-in routine: the description says
+	// what the callee register holds. Without flattening the window holds
 	// the positional arguments first and the named ones after them,
 	// whatever order they are written in; each is still computed where it
 	// is written, so the order of evaluation is the order of the source.
@@ -726,9 +731,7 @@ extension CodeGenerator {
 		case .value(let expression):
 			try emitExpression(expression, into: window, &runtime)
 		case .method(let invocant, let name):
-			// The invocant goes without its container. The lookup takes
-			// two registers above the window, free again before the
-			// arguments are computed.
+			// The invocant goes without its container.
 			try emitValue(invocant, into: window.advanced(by: 1), &runtime)
 			builder.emit(.decont, window.advanced(by: 1), window.advanced(by: 1))
 			if isWrittenAsRole(invocant, runtime) && !CodeGenerator.methodsOfRoleItself.contains(name) {
@@ -736,14 +739,12 @@ extension CodeGenerator {
 				// class that stands in for it.
 				try emitPunIfRole(window.advanced(by: 1), at: position, &runtime)
 			}
-			let lookupMark = nextRegister
-			let lookup = try allocate(2, at: position)
-			builder.emit(.move, lookup, window.advanced(by: 1))
-			builder.emitLoadInt(lookup.advanced(by: 1), Int64(runtime.symbols.intern(name).id))
-			setLine(position)
-			builder.emitCallNative(runtime.classIntrinsics.methodForCall, lookup, argumentCount: 2)
-			builder.emit(.move, window, lookup)
-			release(to: lookupMark)
+			// The name stands for the callee: the call looks the method
+			// up on the invocant, and calls one written in Swift with the
+			// named arguments beside the positional ones.
+			builder.emitLoadInt(window, Int64(runtime.symbols.intern(name).id))
+		case .native(let native):
+			builder.emitLoadInt(window, Int64(native.raw))
 		case .metaMethod(let subject, let name):
 			let object = window.advanced(by: 2)
 			let how = window.advanced(by: 1)
@@ -755,13 +756,8 @@ extension CodeGenerator {
 			builder.emit(.move, how, object)
 			setLine(position)
 			builder.emitCallNative(runtime.classIntrinsics.how, how, argumentCount: 1)
-			let lookupMark = nextRegister
-			let lookup = try allocate(2, at: position)
-			builder.emit(.move, lookup, how)
-			builder.emitLoadInt(lookup.advanced(by: 1), Int64(runtime.symbols.intern(name).id))
-			builder.emitCallNative(runtime.classIntrinsics.methodForCall, lookup, argumentCount: 2)
-			builder.emit(.move, window, lookup)
-			release(to: lookupMark)
+			// As for a method: the metaobject is the invocant.
+			builder.emitLoadInt(window, Int64(runtime.symbols.intern(name).id))
 		case .packageRoutine(let container, let name, let package):
 			let pooled = builder.constant(rooted: container)
 			builder.emit(.loadConst, window, pooled)
@@ -791,7 +787,18 @@ extension CodeGenerator {
 				flattens = true
 			}
 		}
-		if positionalCount == arguments.count {
+		// What the call site says the callee register holds. Only a value
+		// to call can take the plain call instruction.
+		var calleeKind = CallSiteCallee.value
+		switch callee {
+		case .method, .metaMethod:
+			calleeKind = .methodName
+		case .native:
+			calleeKind = .native
+		case .located, .value, .packageRoutine:
+			break
+		}
+		if positionalCount == arguments.count && calleeKind == .value {
 			for (index, argument) in arguments.enumerated() {
 				if case .positional(let expression) = argument {
 					try emitExpression(expression, into: window.advanced(by: index + 1 + lead), &runtime)
@@ -833,7 +840,7 @@ extension CodeGenerator {
 				site.append(.flattened)
 			}
 		}
-		let described = builder.constant(callSite: site + names)
+		let described = builder.constant(callSite: site + names, callee: calleeKind)
 		setLine(position)
 		builder.emitCallWith(window, argumentCount: arguments.count + lead, callSite: described)
 		builder.emit(.move, target, window)
@@ -881,8 +888,11 @@ extension CodeGenerator {
 			// program declares have no code yet.
 			throw notYetImplemented("Calling the routine '\(name)' of the program from BEGIN", at: position)
 		}
-		// A built-in is a native function, which takes positional
-		// arguments only.
+		if try emitBuiltinCallWithNamed(call, at: position, into: target, &runtime) {
+			return
+		}
+		// What is left is a call with positional arguments, or one of the
+		// words below, which take no others.
 		let arguments = try positionalArguments(call.arguments)
 		if name == "return" {
 			try emitReturn(arguments, at: position, into: target, &runtime)
@@ -902,6 +912,34 @@ extension CodeGenerator {
 		}
 		try checkBuiltinCall(of: name, native, arguments, at: position, runtime)
 		try emitRoutineCall(native, arguments, at: position, into: target, &runtime)
+	}
+
+	// A call of a built-in routine with an argument passed by name or
+	// flattened: the native function is called with the positional
+	// arguments, and asks the runtime for the named ones it knows. Returns
+	// false, having emitted nothing, for a call with positional arguments
+	// alone, for the words that are not calls (`return`, `next`, `last`,
+	// `redo`, `die`) and for a name no built-in has.
+	@inline(never)
+	mutating func emitBuiltinCallWithNamed(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		let isPlain = !call.arguments.arguments.contains { argument in
+			if case .positional = argument {
+				return false
+			}
+			return true
+		}
+		if isPlain {
+			return false
+		}
+		let name = call.name.text
+		if name == "return" || name == "next" || name == "last" || name == "redo" || name == "die" {
+			return false
+		}
+		guard let native = runtime.findRoutine(name) else {
+			return false
+		}
+		try emitCall(.native(native), call.arguments, at: position, into: target, &runtime)
+		return true
 	}
 
 	// Checks a call of a built-in routine that was registered with a

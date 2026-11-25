@@ -605,8 +605,8 @@ extension CodeGenerator {
 
 	// The calls of methods of the metaobject that are not the plain call:
 	// `.^mixin(Role)`, which is `does`, and a call with arguments passed
-	// by name, where the method is looked up first and called like any
-	// code. Returns whether the call was one of them.
+	// by name, where the call itself looks the method up. Returns whether
+	// the call was one of them.
 	@inline(never)
 	mutating func emitSpecialMetaMethodCall(_ call: MethodCall, into target: Register, _ runtime: inout Runtime) throws -> Bool {
 		let position = call.nameRange.lowerBound

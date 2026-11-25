@@ -112,13 +112,6 @@ public struct ClassIntrinsics: BitwiseCopyable, Sendable {
 	/// `$!x := value`. Three arguments: the object, the key, and what the
 	/// attribute stands for from now on, as it is. Returns the third.
 	public var bindAttribute: NativeID
-	/// What a method name resolves to on an invocant, as something to
-	/// call with the invocant as the first argument: for a call that
-	/// passes arguments by name or flattens some. Two arguments: the
-	/// invocant and the symbol of the name, as an `Int`. Fails when there
-	/// is no such method, and for a method written in Swift, which takes
-	/// positional arguments only.
-	public var methodForCall: NativeID
 	/// What a method name known only when the call runs resolves to, as
 	/// something to call with the invocant as the first argument. Two
 	/// arguments: the invocant and the name, a string. Returns the code of
@@ -154,7 +147,6 @@ public struct ClassIntrinsics: BitwiseCopyable, Sendable {
 		attribute = NativeID(raw: 0)
 		attributeValue = NativeID(raw: 0)
 		bindAttribute = NativeID(raw: 0)
-		methodForCall = NativeID(raw: 0)
 	}
 }
 
@@ -306,27 +298,6 @@ enum CoreClasses {
 	}
 
 	// MARK: Calls
-
-	static func methodForCall(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try CoreOperators.expect(2, arguments, "method-for-call", &runtime)
-		guard arguments[1].isInt, let number = UInt32(exactly: arguments[1].intValue) else {
-			throw runtime.fail(.invalidOperand, "method-for-call needs the symbol of a name")
-		}
-		let name = Symbol(id: number)
-		let invocant = runtime.heap.decont(arguments[0])
-		let entry = runtime.findMethod(name, on: invocant)
-		switch entry.kind {
-		case .code:
-			return .object(entry.code)
-		case .native:
-			throw runtime.raise(
-				.notYetImplemented,
-				"Named and flattened arguments to the built-in method '\(runtime.symbols.name(of: name))' not yet implemented. Sorry."
-			)
-		case .absent:
-			throw runtime.methodNotFound(name, invocant)
-		}
-	}
 
 	static func methodCallable(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "method-callable", &runtime)
@@ -1439,7 +1410,6 @@ extension Runtime {
 		classIntrinsics.attribute = natives.register(name: "attribute", CoreClasses.attribute)
 		classIntrinsics.attributeValue = natives.register(name: "attribute-value", CoreClasses.attributeValue)
 		classIntrinsics.bindAttribute = natives.register(name: "bind-attribute", CoreClasses.bindAttribute)
-		classIntrinsics.methodForCall = natives.register(name: "method-for-call", CoreClasses.methodForCall)
 
 		let create = addMethod("CREATE", to: .mu, CoreClasses.create)
 		let planLength = natives.register(name: "construct-plan-length", CoreClasses.planLength)

@@ -67,6 +67,99 @@ public indirect enum RegexNodeKind: Equatable, Sendable {
 	case codeAssertion(Block, negated: Bool)
 	/// A pattern that has to be followed by a closing pattern.
 	case goal(RegexGoal)
+	/// A node the match cannot go back into once it has matched: `atom:`,
+	/// and every group and subrule where backtracking is switched off.
+	case cut(RegexNode)
+	/// A literal or a class matched with case or marks ignored.
+	case modified(RegexMatchModifiers, RegexNode)
+	/// A pattern that has to match, or must not match, in front of or
+	/// behind the position; no text is taken.
+	case lookaround(RegexLookaround)
+	/// `<(` and `)>`: where the text of the match starts or ends.
+	case captureMarker(isStart: Bool)
+	/// `$0`, `$<name>`: the text an earlier capture matched.
+	case backreference(RegexCaptureName)
+	/// A variable or a block whose value is matched.
+	case interpolation(RegexInterpolation)
+	/// `<!>`: never matches.
+	case fail
+}
+
+/// How text is compared, as `:i` and `:m` set it.
+public struct RegexMatchModifiers: Equatable, Sendable {
+	/// `:i`: letters match whatever their case.
+	public var ignoresCase: Bool
+	/// `:m`: letters match whatever marks they carry.
+	public var ignoresMarks: Bool
+
+	/// Creates a set of modifiers.
+	public init(ignoresCase: Bool = false, ignoresMarks: Bool = false) {
+		self.ignoresCase = ignoresCase
+		self.ignoresMarks = ignoresMarks
+	}
+
+	/// True when text is compared as it is written.
+	public var isPlain: Bool {
+		!ignoresCase && !ignoresMarks
+	}
+}
+
+/// A pattern looked for around the position without taking text.
+public struct RegexLookaround: Equatable, Sendable {
+	/// True for `after`: the pattern has to end at the position. It is
+	/// matched forwards, from every start that could end there.
+	public var isBehind: Bool
+	/// True when the pattern must not match.
+	public var isNegated: Bool
+	/// The pattern.
+	public var pattern: RegexNode
+	/// The name the assertion captures an empty match under, for `<before …>`
+	/// and `<after …>` written without `?`, `!` or a dot.
+	public var captureName: String?
+
+	/// Creates a lookaround node.
+	public init(isBehind: Bool, isNegated: Bool, pattern: RegexNode, captureName: String? = nil) {
+		self.isBehind = isBehind
+		self.isNegated = isNegated
+		self.pattern = pattern
+		self.captureName = captureName
+	}
+}
+
+/// The name of a capture: its number or its word.
+public enum RegexCaptureName: Equatable, Sendable {
+	/// `$0`, `$1`, …
+	case positional(Int)
+	/// `$<name>`
+	case named(String)
+}
+
+/// A value of the program matched inside a regex.
+public struct RegexInterpolation: Equatable, Sendable {
+	/// Where the value comes from.
+	public var source: RegexInterpolationSource
+	/// True for the forms in angle brackets (`<$x>`, `<@x>`, `<{ … }>`): a
+	/// string is compiled as a regex. False for a bare variable: a string
+	/// is matched as it is.
+	public var isPattern: Bool
+	/// True when the elements of a list are tried in their order, as after
+	/// `||`; false when the longest one that matches is taken.
+	public var isSequential: Bool
+
+	/// Creates an interpolation node.
+	public init(source: RegexInterpolationSource, isPattern: Bool, isSequential: Bool = false) {
+		self.source = source
+		self.isPattern = isPattern
+		self.isSequential = isSequential
+	}
+}
+
+/// Where an interpolated value comes from.
+public enum RegexInterpolationSource: Equatable, Sendable {
+	/// A variable. An array is an alternation of its elements, the longest first.
+	case variable(Expr)
+	/// A block; its result is used.
+	case block(Block)
 }
 
 /// How the branches of an alternation or a conjunction are tried.
@@ -194,12 +287,22 @@ public struct RegexSubrule: Equatable, Sendable {
 	public var binding: RegexSubruleBinding
 	/// The arguments, if any are written.
 	public var arguments: ArgumentList?
+	/// Further names the result is captured under, as `x` in `<x=name>`.
+	public var aliases: [String]
+	/// For a regex declared in lexical scope: the variable that holds it.
+	/// Nil for a name that is a built-in rule or a method of the grammar.
+	public var callee: Expr?
 
 	/// Creates a subrule node.
-	public init(name: String, binding: RegexSubruleBinding, arguments: ArgumentList? = nil) {
+	public init(
+		name: String, binding: RegexSubruleBinding, arguments: ArgumentList? = nil, aliases: [String] = [],
+		callee: Expr? = nil
+	) {
 		self.name = name
 		self.binding = binding
 		self.arguments = arguments
+		self.aliases = aliases
+		self.callee = callee
 	}
 }
 
@@ -207,13 +310,23 @@ public struct RegexSubrule: Equatable, Sendable {
 public struct RegexCapture: Equatable, Sendable {
 	/// The name of a named capture; nil for a positional one, which is numbered by its place in the pattern.
 	public var name: String?
+	/// The number written for a positional capture, as in `$2=(…)`; nil
+	/// when the place in the pattern gives the number.
+	public var index: Int?
 	/// What is captured.
 	public var pattern: RegexNode
+	/// True for parentheses: the captures made inside belong to this
+	/// capture. False for a name given to a pattern that is no capture
+	/// (`$<x>=[…]`): the captures made inside stay where they would be
+	/// without the name.
+	public var holdsCaptures: Bool
 
 	/// Creates a capture node.
-	public init(name: String?, pattern: RegexNode) {
+	public init(name: String?, index: Int? = nil, pattern: RegexNode, holdsCaptures: Bool = true) {
 		self.name = name
+		self.index = index
 		self.pattern = pattern
+		self.holdsCaptures = holdsCaptures
 	}
 }
 

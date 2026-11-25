@@ -181,6 +181,10 @@ struct CodeGenerator {
 	// unit of a program. The unit of a module hands the routines it
 	// exports to the runtime at its entry.
 	var exportingModule: String?
+	// Whether the unit of a program leaves its named routines with the
+	// runtime for the units compiled after it. A text compiled while a
+	// program runs does not: its routines end with it.
+	var leavesRoutinesToSession = true
 	// The loops around the code being generated that run in the frame of
 	// the function being generated, innermost last.
 	var loops: [LoopContext] = []
@@ -840,7 +844,7 @@ struct CodeGenerator {
 		try emitFunctionEntry(program.statements, scope: environment.unitScope, at: start, &runtime)
 		if let module = exportingModule {
 			try emitExports(of: module, program.statements, onlyOur: true, at: start, &runtime)
-		} else {
+		} else if leavesRoutinesToSession {
 			// The named routines of a program's unit stay with the runtime
 			// for the units compiled after this one.
 			try emitExports(of: Compiler.sessionModule, program.statements, onlyOur: false, at: start, &runtime)

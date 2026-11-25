@@ -206,6 +206,11 @@ extension Parser {
 						throw makeError(
 							.obsolete(old: "${\(name)}", replacement: "{$\(name)}", when: "in Raku"), at: nameEnd + 1)
 					}
+					if let capture = try parseCaptureVariable() {
+						// `$0`, `$<name>`: a capture of the last match.
+						interpolated = .expression(try parseInterpolationPostfixes(on: capture))
+						break
+					}
 					guard let variable = lexer.scanVariable() else {
 						throw dollarError(at: position)
 					}

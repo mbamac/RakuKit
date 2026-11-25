@@ -154,6 +154,9 @@ enum CoreLists {
 			// failed match left, and its elements are `Nil`.
 			return runtime.makeVivifier(owner: target, place: .int(Int64(position)))
 		}
+		if runtime.isMatch(object) {
+			return runtime.matchCapture(of: object, at: position)
+		}
 		guard position == 0 else {
 			throw runtime.raise(.outOfRange, "Index out of range. Is: \(position), should be in 0..0")
 		}

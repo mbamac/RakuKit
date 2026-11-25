@@ -209,6 +209,9 @@ enum CoreHashes {
 			}
 			return .object(runtime.core.anyObject)
 		}
+		if runtime.isMatch(object) {
+			return runtime.matchCapture(of: object, named: text)
+		}
 		throw runtime.noAssociativeIndexing(object)
 	}
 

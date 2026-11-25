@@ -92,12 +92,15 @@ extension ExceptionName {
 
 /// The native functions compiled code calls around calls and returns.
 ///
-/// **Named arguments and native functions.** A native function takes
-/// positional arguments only: the registers of the call. A call of a
+/// **Named arguments and native functions.** A native function is handed
+/// its positional arguments: the registers of the call. A call of a
 /// built-in routine or method that passes an argument by name or flattens
-/// one is refused by the compiler with `X::NYI`. A built-in that needs
-/// named arguments is written in Raku in the prelude, where the signature
-/// is bound like that of any routine.
+/// one goes through `callWith`, which keeps the named arguments in the
+/// runtime while the function runs; the function asks for the ones it
+/// knows (see ``Arguments``) and ignores the rest. Still refused by the
+/// compiler with `X::NYI`: such arguments to a method whose name is
+/// computed when the call runs, and to `return`, `next`, `last`, `redo`
+/// and `die`.
 enum CoreControl {
 	// The class name of the failure a `return` travels as while it crosses
 	// native code on its way to its routine. No type has it.
@@ -1164,9 +1167,33 @@ extension Runtime {
 		returnPC: UnsafePointer<UInt64>
 	) throws(Raise) -> UnsafePointer<UInt64> {
 		let registers = task.pointee.registers
-		let callee = heap.decont(registers[base - 1])
+		var callee = heap.decont(registers[base - 1])
 		guard let words = heap.bytes(of: site).baseAddress?.assumingMemoryBound(to: UInt32.self) else {
 			throw fail(.invalidOperand, "A call site without a description")
+		}
+		// The native function to call, when the callee turns out to be one.
+		var native: NativeID? = nil
+		if words[0] & (CallSite.calleeIsMethodName | CallSite.calleeIsNative) != 0 {
+			guard callee.isInt, let number = UInt32(exactly: callee.intValue) else {
+				throw fail(.invalidOperand, "A call site whose callee is not what it describes")
+			}
+			if words[0] & CallSite.calleeIsNative != 0 {
+				native = NativeID(raw: number)
+			} else {
+				// The invocant is the first argument register, flattened
+				// arguments or not, and holds no container.
+				let name = Symbol(id: number)
+				let entry = findMethod(name, on: registers[base])
+				switch entry.kind {
+				case .code:
+					callee = .object(entry.code)
+					registers[base - 1] = callee
+				case .native:
+					native = entry.native
+				case .absent:
+					throw methodNotFound(name, heap.decont(registers[base]))
+				}
+			}
 		}
 		if words[0] & CallSite.flattens == 0 {
 			// The arguments are read where they lie: the positional ones
@@ -1179,6 +1206,12 @@ extension Runtime {
 				named: UnsafePointer(registers + base + positionalCount),
 				namedCount: Int(words[2])
 			)
+			if let native {
+				// No frame: the result is there when the function returns,
+				// and the caller goes on.
+				registers[base - 1] = try callNative(native, with: arguments)
+				return returnPC
+			}
 			return try enterFrameBinding(task, callee, arguments, base: base, resultSlot: base - 1, returnPC: returnPC)
 		}
 
@@ -1217,6 +1250,17 @@ extension Runtime {
 			named: listElements(named.ref),
 			namedCount: names.count
 		)
+		if let native {
+			var direct = arguments
+			if direct.positionalCount == 0 {
+				// A list without elements has no storage of its own. The
+				// argument registers of the call give the call an address
+				// that is its alone.
+				direct.positional = UnsafePointer(registers + base)
+			}
+			registers[base - 1] = try callNative(native, with: direct)
+			return returnPC
+		}
 		return try enterFrameBinding(task, callee, arguments, base: base, resultSlot: base - 1, returnPC: returnPC)
 	}
 
