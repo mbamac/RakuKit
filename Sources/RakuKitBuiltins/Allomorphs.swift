@@ -278,7 +278,7 @@ enum Allomorphs {
 		try Support.expect(2, arguments, "ACCEPTS", &runtime)
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
-			return TypeAndEquivalence.typeAccepts(&runtime, invocant, arguments[1])
+			return try TypeAndEquivalence.typeAccepts(&runtime, invocant, arguments[1])
 		}
 		let topic = runtime.heap.decont(arguments[1])
 		if !runtime.heap.isDefined(topic) {

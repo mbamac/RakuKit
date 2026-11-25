@@ -49,7 +49,7 @@ enum TreeSurvey {
 		var found: [Expr] = []
 		visit(statements, reach: .scope) { expression in
 			switch expression.kind {
-			case .package, .classDeclaration:
+			case .package, .classDeclaration, .roleDeclaration, .subsetDeclaration:
 				found.append(expression)
 			default:
 				break
@@ -64,6 +64,28 @@ enum TreeSurvey {
 		var found: [ClassDeclaration] = []
 		visit(statements, reach: .unit) { expression in
 			if case .classDeclaration(let declaration) = expression.kind {
+				found.append(declaration)
+			}
+		}
+		return found
+	}
+
+	/// The roles declared anywhere in the statements, in source order.
+	static func roles(in statements: [Statement]) -> [RoleDeclaration] {
+		var found: [RoleDeclaration] = []
+		visit(statements, reach: .unit) { expression in
+			if case .roleDeclaration(let declaration) = expression.kind {
+				found.append(declaration)
+			}
+		}
+		return found
+	}
+
+	/// The subsets declared anywhere in the statements, in source order.
+	static func subsets(in statements: [Statement]) -> [SubsetDeclaration] {
+		var found: [SubsetDeclaration] = []
+		visit(statements, reach: .unit) { expression in
+			if case .subsetDeclaration(let declaration) = expression.kind {
 				found.append(declaration)
 			}
 		}
@@ -344,6 +366,54 @@ enum TreeSurvey {
 			if let value = parameter.defaultValue {
 				visit(value, reach: reach, body, each: each)
 			}
+			// A condition runs in the frame of the signature, in a scope
+			// of its own.
+			if reach != .scope {
+				for constraint in parameter.constraints {
+					visit(constraint.expression, reach: reach, body, each: each)
+				}
+			}
+			if let arguments = parameter.type?.arguments {
+				visit(arguments.list, reach: reach, body, each: each)
+			}
+		}
+	}
+
+	// What a role, a subset and a type with arguments contain.
+	@inline(never)
+	static func visitRoleExpression(_ expression: Expr, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void) {
+		switch expression.kind {
+		case .roleDeclaration(let declaration):
+			// The body of a role is a frame of its own, like a routine:
+			// it runs when the role is composed, not where it stands.
+			if reach == .unit {
+				if let signature = declaration.signature {
+					visit(signature, reach: reach, body, each: each)
+				}
+				for role in declaration.roles {
+					if let arguments = role.arguments {
+						visit(arguments.list, reach: reach, body, each: each)
+					}
+				}
+				visit(declaration.body.statements, reach: reach, body, each: each)
+			}
+		case .subsetDeclaration(let declaration):
+			// The condition is a frame of its own.
+			if reach == .unit, let constraint = declaration.constraint {
+				visit(constraint.expression, reach: reach, body, each: each)
+			}
+		case .parameterizedType(let constraint):
+			if let arguments = constraint.arguments {
+				visit(arguments.list, reach: reach, body, each: each)
+			}
+		case .qualifiedMethodCall(let call):
+			visit(call.invocant, reach: reach, body, each: each)
+			if let arguments = call.qualifier.arguments {
+				visit(arguments.list, reach: reach, body, each: each)
+			}
+			visit(call.arguments, reach: reach, body, each: each)
+		default:
+			break
 		}
 	}
 
@@ -484,9 +554,20 @@ enum TreeSurvey {
 			if reach != .scope {
 				visit(package.body.statements, reach: reach, body, each: each)
 			}
-		case .regex, .protoDispatch, .selfReference, .attributeVariable, .currentClass:
+		case .regex, .protoDispatch, .selfReference, .attributeVariable, .currentClass, .currentRole, .composingClass, .currentPackage:
 			break
+		case .roleDeclaration, .subsetDeclaration, .parameterizedType, .qualifiedMethodCall:
+			// Kept out of this function, which the walk passes through
+			// at every level: what these need would lie in its frame.
+			visitRoleExpression(expression, reach: reach, body, each: each)
 		case .classDeclaration(let declaration):
+			// The arguments of its roles are computed in the scope around
+			// the class, at the entry of that scope.
+			for role in declaration.roles {
+				if let arguments = role.arguments {
+					visit(arguments.list, reach: reach, body, each: each)
+				}
+			}
 			// The body of a class runs where it stands, in a scope of its own.
 			if reach != .scope {
 				visit(declaration.body.statements, reach: reach, body, each: each)

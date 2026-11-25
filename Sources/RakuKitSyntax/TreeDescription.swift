@@ -198,6 +198,9 @@ extension Expr {
 			if let signature = routine.signature {
 				parts.append(signature.treeDescription)
 			}
+			if routine.isDefault {
+				parts.append("(is default)")
+			}
 			parts.append(routine.body.treeDescription)
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .statementPrefix(let prefix):
@@ -235,7 +238,7 @@ extension Expr {
 			return "(\(head.joined(separator: " ")) \(package.body.treeDescription))"
 		case .classDeclaration(let declaration):
 			// The head lists what was written: a declarator, `class`, the
-			// name and every parent after `is`.
+			// name, every parent after `is` and then every role after `does`.
 			var head: [String] = []
 			if let scope = declaration.scope {
 				head.append(scope.rawValue)
@@ -244,6 +247,9 @@ extension Expr {
 			head.append(declaration.name.text)
 			for parent in declaration.parents {
 				head.append("is \(parent.text)")
+			}
+			for role in declaration.roles {
+				head.append("does \(role.text)")
 			}
 			return "(\(head.joined(separator: " ")) \(declaration.body.treeDescription))"
 		case .attributeDeclaration(let attribute):
@@ -275,6 +281,9 @@ extension Expr {
 			if let signature = method.signature {
 				parts.append(signature.treeDescription)
 			}
+			if method.isDefault {
+				parts.append("(is default)")
+			}
 			parts.append(method.body.treeDescription)
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .selfReference:
@@ -288,6 +297,55 @@ extension Expr {
 				"meta-method \(call.name)", [call.invocant.treeDescription] + TreeText.arguments(call.arguments))
 		case .contextualizer(let node):
 			return "(context \(node.sigil.rawValue) \(node.content.treeDescription))"
+		case .roleDeclaration(let declaration):
+			// The head lists what was written: a declarator, `role`, the
+			// name and every role after `does`; the parameters in square
+			// brackets come first among the parts.
+			var head: [String] = []
+			if let scope = declaration.scope {
+				head.append(scope.rawValue)
+			}
+			head.append("role")
+			head.append(declaration.name.text)
+			for role in declaration.roles {
+				head.append("does \(role.text)")
+			}
+			var parts: [String] = []
+			if let signature = declaration.signature {
+				parts.append(signature.treeDescription)
+			}
+			parts.append(declaration.body.treeDescription)
+			return TreeText.list(head.joined(separator: " "), parts)
+		case .subsetDeclaration(let declaration):
+			// `(subset Positive of Int (where …))`, with a declarator in front when one is written.
+			var head: [String] = []
+			if let scope = declaration.scope {
+				head.append(scope.rawValue)
+			}
+			head.append("subset")
+			head.append(declaration.name.text)
+			if let baseType = declaration.baseType {
+				head.append("of \(baseType.text)")
+			}
+			var parts: [String] = []
+			if let constraint = declaration.constraint {
+				parts.append("(where \(constraint.expression.treeDescription))")
+			}
+			return TreeText.list(head.joined(separator: " "), parts)
+		case .parameterizedType(let type):
+			// `(type-of R (type Int) "a")`: the name, then the arguments.
+			return TreeText.list("type-of \(type.name.text)", type.arguments.map { TreeText.arguments($0.list) } ?? [])
+		case .currentRole(let name):
+			return "(current-role \(name.text))"
+		case .composingClass(let name):
+			return "(composing-class \(name.text))"
+		case .currentPackage:
+			return "(current-package)"
+		case .qualifiedMethodCall(let call):
+			// `(method-of Foo bar invocant arguments…)`.
+			return TreeText.list(
+				"method-of \(call.qualifier.text) \(call.name)",
+				[call.invocant.treeDescription] + TreeText.arguments(call.arguments))
 		}
 	}
 }
@@ -298,11 +356,16 @@ extension Signature {
 	/// A parameter lists, in this order: its type; the names it is passed
 	/// under, each after a colon; the variable, with `*`, `**`, `+` or `|`
 	/// in front for a parameter that collects arguments and `?` or `!` after
-	/// it when that mark is written; its traits, each after `is`; and its
-	/// default value as `(= value)`. A parameter without a variable shows as
-	/// `anonymous`. Example: `(param Int :y $z! is copy)`. A type shows
-	/// with what is written after it about definedness (`Foo:D`). The
-	/// invocant comes first, with the head `invocant` instead of `param`.
+	/// it when that mark is written; its traits, each after `is`; its
+	/// conditions, each as `(where expression)`; and its default value as
+	/// `(= value)`. A parameter without a variable shows as `anonymous`.
+	/// Example: `(param Int :y $z! is copy)`. A type shows with the
+	/// arguments written after it (`R[Int]`) and with what is written
+	/// about definedness (`Foo:D`). A name given to the type of the
+	/// argument shows as `::T` in front of the variable. A parameter
+	/// written as a literal shows as `literal` with the type of the literal
+	/// and the literal as its first condition: `(param Int literal (where 0))`.
+	/// The invocant comes first, with the head `invocant` instead of `param`.
 	public var treeDescription: String {
 		var parts: [String] = []
 		var listed: [(head: String, parameter: Parameter)] = []
@@ -328,9 +391,16 @@ extension Signature {
 			case .capture:
 				prefix = "|"
 			}
-			words.append(prefix + (parameter.variable?.text ?? "anonymous") + (parameter.mark?.rawValue ?? ""))
+			if let capture = parameter.typeCapture {
+				words.append("::" + capture.name.text)
+			}
+			let unnamed = parameter.isLiteral ? "literal" : "anonymous"
+			words.append(prefix + (parameter.variable?.text ?? unnamed) + (parameter.mark?.rawValue ?? ""))
 			for trait in parameter.traits {
 				words.append("is \(trait.rawValue)")
+			}
+			for constraint in parameter.constraints {
+				words.append("(where \(constraint.expression.treeDescription))")
 			}
 			if let defaultValue = parameter.defaultValue {
 				words.append("(= \(defaultValue.treeDescription))")

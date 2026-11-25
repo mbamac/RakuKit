@@ -231,6 +231,21 @@ struct CodeGenerator {
 	// program can have this name.
 	static let selfName = "self"
 
+	// The name the class a role is being composed into is found by in the
+	// body of the role: the first parameter of that code. No variable of a
+	// program has a name with a space.
+	static let composingClassName = "composing class"
+
+	// The roles and subsets of the unit, by where their names stand, and
+	// the declarations of every role by its type: several under one name
+	// are the candidates of one role.
+	var roleTypes: [Int: TypeID] = [:]
+	var subsetTypes: [Int: TypeID] = [:]
+	var roleDeclarations: [UInt32: [RoleDeclaration]] = [:]
+	// The role whose body is the function being generated, from the start
+	// of that function until its members are emitted.
+	var pendingRole: RoleDeclaration?
+
 	init(source: Source, environment: CompilerEnvironment) {
 		self.source = source
 		self.environment = environment
@@ -263,6 +278,11 @@ struct CodeGenerator {
 	func typeID(named name: String, from scope: ScopeID, _ runtime: borrowing Runtime) -> TypeID? {
 		if let declared = environment.declaredClass(named: name, from: scope) {
 			return declared
+		}
+		// A type parameter of a role is no type the generator knows: a
+		// type of the same name further out is not the one meant.
+		if environment.isTypeCapture(named: name, from: scope) {
+			return nil
 		}
 		let type = runtime.findType(named: name)
 		// The type of the runtime's own data cells has a name, but not one
@@ -635,6 +655,7 @@ struct CodeGenerator {
 		try emitRoutines(of: scope, statements, at: position, &runtime)
 		try emitEndPhasers(statements, at: position, &runtime)
 		try emitInitPhasers(statements, &runtime)
+		try preEnterRoles(statements, &runtime)
 		try preEnterPackages(statements, &runtime)
 	}
 

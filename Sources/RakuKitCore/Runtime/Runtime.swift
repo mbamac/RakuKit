@@ -167,6 +167,10 @@ public struct Runtime: ~Copyable {
 	public internal(set) var classIntrinsics: ClassIntrinsics
 	// The names and the type the runtime keeps at hand for classes.
 	var classSupport: ClassSupport
+	/// The native functions compiled code calls for roles, mixins, subsets
+	/// and the conditions of parameters. Behind everything the loop reads,
+	/// like the two above.
+	public internal(set) var roleIntrinsics: RoleIntrinsics
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.
@@ -241,6 +245,7 @@ public struct Runtime: ~Copyable {
 		intrinsics = CoreIntrinsics()
 		classIntrinsics = ClassIntrinsics()
 		classSupport = ClassSupport()
+		roleIntrinsics = RoleIntrinsics()
 		typeNames = [:]
 		endPhasers = []
 		exitStatus = nil

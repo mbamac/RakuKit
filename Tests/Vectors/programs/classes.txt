@@ -77,7 +77,7 @@ ok	class A { has $.x }; my @a; my $i = 0; while $i < 200 { @a.push(A.new(x => $i
 ok	class A { }; my $a = A.new; my $b = A.new; say $a.WHICH eq $a.WHICH; say $a.WHICH ne $b.WHICH	True\nTrue\n
 ok	class A { }; my $a = A.new; my $b = A.new; say $a.WHERE ~~ Int; say $a.WHERE != $b.WHERE	True\nTrue\n
 ok	class A { }; say A.new.REPR; say A.REPR	P6opaque\nP6opaque\n
-ok	class A { method m { } }; say A.^can('m').WHAT	(Bool)\n
+ok	class A { method m { } }; say A.^can('m').WHAT	(List)\n
 errp	class A { }; say A.^find_method('defined').WHAT		X::NYI	The built-in method 'defined' as a value not yet implemented
 ok	class A { method foo:bar<baz>() { 'ok' } }; say A.new.foo:bar<baz>()	ok\n
 ok	class A { method foo:bar<baz>() { 'ok' } }; my $n = 'foo:bar<baz>'; say A.new."$n"()	ok\n

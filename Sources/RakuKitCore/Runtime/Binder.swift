@@ -62,8 +62,13 @@ enum CallRecordLayout {
 	// The dispatcher the `proto` was run by; absent when the `proto` was
 	// called by other means, which leaves `{*}` nothing to dispatch to.
 	static let dispatcher = 3
+	// In the record a constrained `multi` candidate holds: a cell of bytes,
+	// the rest of the plan of the call behind that candidate (see
+	// `Runtime.planRemainder`). Absent in the record of a `proto`, whose
+	// `{*}` chooses among all the candidates.
+	static let remaining = 4
 
-	static let fieldCount = 4
+	static let fieldCount = 5
 }
 
 /// Field indices of the failure of a type check, after the fields of every
@@ -186,6 +191,10 @@ extension Runtime {
 	// start at slot `base`. The callee is a closure, a code object or a
 	// dispatcher, rooted by the caller, as the arguments are. Returns the
 	// first instruction of the new frame.
+	//
+	// This is the way every call takes that is not the short one, so it
+	// takes exactly what such a call has to say; a call that goes on from
+	// a record of an earlier one has `enterFrameContinuing`.
 	@inline(never)
 	mutating func enterFrameBinding(
 		_ task: UnsafeMutablePointer<VMTask>,
@@ -195,10 +204,65 @@ extension Runtime {
 		resultSlot: Int,
 		returnPC: UnsafePointer<UInt64>?
 	) throws(Raise) -> UnsafePointer<UInt64> {
+		try enterFrameWith(
+			task,
+			callee,
+			arguments,
+			base: base,
+			resultSlot: resultSlot,
+			returnPC: returnPC,
+			chosenBy: Value(tagWord: Value.absentTag, payload: 0),
+			previous: Value(tagWord: Value.absentTag, payload: 0)
+		)
+	}
+
+	// `enterFrameBinding` for a call a dispatcher has already had its say
+	// about: `chosenBy` is the dispatcher that chose `callee`, and
+	// `previous` the record of the candidate that declined the call and
+	// handed it on; either can be absent.
+	@inline(never)
+	mutating func enterFrameContinuing(
+		_ task: UnsafeMutablePointer<VMTask>,
+		_ callee: Value,
+		_ arguments: CallArguments,
+		base: Int,
+		resultSlot: Int,
+		returnPC: UnsafePointer<UInt64>?,
+		chosenBy: Value,
+		previous: Value
+	) throws(Raise) -> UnsafePointer<UInt64> {
+		try enterFrameWith(
+			task,
+			callee,
+			arguments,
+			base: base,
+			resultSlot: resultSlot,
+			returnPC: returnPC,
+			chosenBy: chosenBy,
+			previous: previous
+		)
+	}
+
+	// The body of both: inlined into each, so that the common one is
+	// compiled with nothing chosen and nothing handed on.
+	@inline(__always)
+	mutating func enterFrameWith(
+		_ task: UnsafeMutablePointer<VMTask>,
+		_ callee: Value,
+		_ arguments: CallArguments,
+		base: Int,
+		resultSlot: Int,
+		returnPC: UnsafePointer<UInt64>?,
+		chosenBy: Value,
+		previous: Value
+	) throws(Raise) -> UnsafePointer<UInt64> {
 		var target = callee
 		// The dispatcher, when what runs is its `proto`: the body of the
 		// `proto` dispatches through it.
 		var dispatcher = Value.absent
+		// The dispatcher, when what runs is a candidate it chose: a
+		// constrained candidate keeps the rest of the plan.
+		var chooser = chosenBy
 		if !heap.isInvocable(target) {
 			guard heap.isDispatcher(target) else {
 				throw notCallable(target)
@@ -208,6 +272,8 @@ extension Runtime {
 			let chosen = try resolveDispatcher(target.ref, arguments)
 			if chosen.runsProto {
 				dispatcher = target
+			} else {
+				chooser = target
 			}
 			target = .object(chosen.callee)
 		}
@@ -261,7 +327,7 @@ extension Runtime {
 			slot += 1
 		}
 		let bound = heap.scopedRootPointer(first)
-		try bindSignature(code, arguments, into: bound, dispatcher: dispatcher)
+		try bindSignature(code, arguments, into: bound, dispatcher: dispatcher, chooser: chooser, previous: previous)
 		slot = 0
 		while slot < slots {
 			registers[base + slot] = bound[slot]
@@ -294,7 +360,7 @@ extension Runtime {
 				return (callee: proto.ref, runsProto: true)
 			}
 			if flags.contains(.binds) {
-				try bindSignature(code, arguments, into: nil, dispatcher: .absent)
+				try bindSignature(code, arguments, into: nil, dispatcher: .absent, chooser: .absent, previous: .absent)
 			} else {
 				try checkArgumentCount(proto.ref, arguments.positionalCount)
 				if arguments.namedCount > 0 && !flags.contains(.ignoresNamed) {
@@ -325,7 +391,9 @@ extension Runtime {
 		_ code: ObjRef,
 		_ arguments: CallArguments,
 		into bound: UnsafeMutablePointer<Value>?,
-		dispatcher: Value
+		dispatcher: Value,
+		chooser: Value,
+		previous: Value
 	) throws(Raise) {
 		// The parameters are read as plain numbers, from the table of the
 		// code object: nothing is copied and nothing is counted on the way.
@@ -373,7 +441,11 @@ extension Runtime {
 				} else if kind == ParameterInfo.Kind.slurpyNamed.rawValue {
 					bound[slot] = slurpNamed(arguments, declaredBy: info)
 				} else if kind == ParameterInfo.Kind.arguments.rawValue {
-					bound[slot] = makeCallRecord(arguments, dispatcher: dispatcher)
+					if chooser.isObject || previous.isObject {
+						bound[slot] = makeCandidateRecord(arguments, of: code, chooser: chooser, previous: previous)
+					} else {
+						bound[slot] = makeCallRecord(arguments, dispatcher: dispatcher)
+					}
 				} else {
 					// `|` keeps nothing.
 					bound[slot] = nilValue
@@ -917,6 +989,39 @@ extension Runtime {
 		return .object(record)
 	}
 
+	// The record a constrained `multi` candidate is given: the arguments of
+	// the call, the dispatcher, and the rest of the plan behind the
+	// candidate. `chooser` is the dispatcher that has just chosen the
+	// candidate, whose plan is then made once more to find what follows
+	// it; `previous` is the record of the candidate that declined the call
+	// and handed it on, whose rest has been taken up by one.
+	mutating func makeCandidateRecord(_ arguments: CallArguments, of code: ObjRef, chooser: Value, previous: Value) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		var dispatcher = chooser
+		var rest: [UInt8] = []
+		if previous.isObject {
+			dispatcher = heap.field(previous.ref, CallRecordLayout.dispatcher)
+			let numbers = planIndices(heap.field(previous.ref, CallRecordLayout.remaining).ref)
+			for number in numbers.dropFirst() {
+				withUnsafeBytes(of: number) { rest.append(contentsOf: $0) }
+			}
+		} else {
+			let plan = buildPlan(chooser.ref, arguments)
+			let all = heap.field(chooser.ref, DispatcherLayout.candidates).ref
+			var own = -1
+			for index in plan.candidates where heap.codeObject(of: heap.listSlot(all, Int64(index)).ref) == code {
+				own = index
+				break
+			}
+			rest = planRemainder(plan, after: own)
+		}
+		let record = heap.keep(makeCallRecord(arguments, dispatcher: dispatcher))
+		let cell = heap.makeBytes(rest)
+		heap.setField(record.ref, CallRecordLayout.remaining, .object(cell))
+		return record
+	}
+
 	// The slots of a list as a row of values. A list that never held an
 	// element has no storage; its row is empty, and the pointer is only
 	// there to be one.
@@ -992,9 +1097,33 @@ extension Runtime {
 			// dispatcher, its candidates and the arguments stay alive.
 			let dispatcher = heap.field(record.ref, CallRecordLayout.dispatcher).ref
 			let arguments = callArguments(of: record.ref)
-			let candidate = try chooseCandidate(dispatcher, arguments)
 			let base = (regs - task.pointee.registers) + a + 1
-			return try enterFrameBinding(task, .object(candidate), arguments, base: base, resultSlot: base - 1, returnPC: pc)
+			if heap.field(record.ref, CallRecordLayout.remaining).isObject {
+				// A candidate that declined its call hands it on to the
+				// next one of the plan.
+				let next = try nextCandidate(ofRecord: record.ref)
+				return try enterFrameContinuing(
+					task,
+					.object(next),
+					arguments,
+					base: base,
+					resultSlot: base - 1,
+					returnPC: pc,
+					chosenBy: .absent,
+					previous: record
+				)
+			}
+			let candidate = try chooseCandidate(dispatcher, arguments)
+			return try enterFrameContinuing(
+				task,
+				.object(candidate),
+				arguments,
+				base: base,
+				resultSlot: base - 1,
+				returnPC: pc,
+				chosenBy: .object(dispatcher),
+				previous: .absent
+			)
 
 		case .returnFrom:
 			// The frame a loop was entered for is the nearest one, from

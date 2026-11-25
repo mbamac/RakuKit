@@ -92,6 +92,9 @@ struct AttributeRecord {
 	// The closure that computes the default value; null without one. It
 	// takes the object being constructed as its one argument.
 	var defaultThunk: ObjRef
+	// The role whose composition declared the attribute; null for an
+	// attribute the class declares itself.
+	var sourceRole: TypeID = .null
 }
 
 /// One step of the construction of an object.
@@ -153,6 +156,24 @@ struct ClassRecord {
 	// are not a row of slots; such a class can be declared and its methods
 	// called, but the default constructor cannot make an instance.
 	var isInstantiable: Bool
+	// The roles composed into the class directly, in the order their
+	// composition began.
+	var roles: [TypeID] = []
+	// Every role composed into the class since its body last began, the
+	// ones its roles asked for included: a role is composed once.
+	var composedRoles: [TypeID] = []
+	// The role whose body is adding its methods to the class right now;
+	// null at any other time.
+	var memberRole: TypeID = .null
+	// Every method a role has brought, with its role, whether or not the
+	// class still has it under its name: a call that names the role
+	// (`$o.R::m`) finds it here. The class keeps the code alive.
+	var roleMethods: [(role: TypeID, name: Symbol, code: ObjRef)] = []
+	// For the class that stands in for a role used as a class: the role.
+	var punOf: TypeID = .null
+	// For a class made by mixing roles into a value: the type of that
+	// value.
+	var mixinBase: TypeID = .null
 
 	// The layout of an instance, valid while `layoutEpoch` is the class
 	// epoch of the table: the classes of the linearization that have
@@ -196,6 +217,11 @@ struct ClassRecord {
 		}
 		for method in info.pointee.submethods.values where method.kind == .code {
 			heap.markRoot(.object(method.code))
+		}
+		index = 0
+		while index < info.pointee.roleMethods.count {
+			heap.markRoot(.object(info.pointee.roleMethods[index].code))
+			index += 1
 		}
 	}
 }
@@ -294,6 +320,11 @@ extension TypeTable {
 		target.pointee.codeMethodCount = 0
 		info.pointee.submethods = [:]
 		info.pointee.submethodOrder = []
+		// The bodies of the roles run again with the body of the class.
+		info.pointee.roles = []
+		info.pointee.composedRoles = []
+		info.pointee.memberRole = .null
+		info.pointee.roleMethods = []
 		var index = 0
 		while index < info.pointee.attributes.count {
 			info.pointee.attributes[index].defaultThunk = .null

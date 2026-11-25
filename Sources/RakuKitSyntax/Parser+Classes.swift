@@ -41,10 +41,12 @@ extension Parser {
 			throw notYetImplemented("Adverbs on the name of a class", at: nameEnd)
 		}
 		let nameRange = SourceRange(nameStart, nameEnd)
+		try checkPackageScope(scope, declaring: "class", at: nameStart)
 		lexer.position = nameEnd
 		try declare(.type(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
 
 		var parents: [TypeConstraint] = []
+		var roles: [TypeConstraint] = []
 		while true {
 			try lexer.skipWhitespace()
 			guard let trait = lexer.peekIdentifier(), Parser.traitKeywords.contains(trait.text),
@@ -52,8 +54,14 @@ extension Parser {
 			else {
 				break
 			}
+			if trait.text == "does" {
+				lexer.position = trait.end
+				try lexer.skipWhitespace()
+				roles.append(try parseComposedRole(refusing: nil))
+				continue
+			}
 			guard trait.text == "is" else {
-				throw notYetImplemented(trait.text == "does" ? "Roles" : "Traits on classes", at: lexer.position)
+				throw notYetImplemented("Traits on classes", at: lexer.position)
 			}
 			let traitStart = lexer.position
 			lexer.position = trait.end
@@ -111,28 +119,303 @@ extension Parser {
 			throw makeError(.missing(what: "block"), at: nameEnd)
 		}
 		let bodyScope = openScope(.classBody(name))
-		classContexts.append(ClassContext(name: name))
+		classContexts.append(ClassContext(name: name, composedRoles: roles.map { $0.name.text }))
 		let body = try parseBraces(scope: bodyScope)
 		let context = classContexts.removeLast()
 		closeScope()
+		try checkAttributeUses(of: context)
 
-		for use in context.attributeUses where !context.attributes.contains(use.sigil.rawValue + use.name) {
+		let declaration = ClassDeclaration(
+			scope: scope, name: name, nameRange: nameRange, parents: parents, roles: roles, body: body)
+		return TermResult(
+			expression: Expr(kind: .classDeclaration(declaration), range: SourceRange(start, lexer.position)))
+	}
+
+	/// The attributes the roles of the given names bring along, or nil
+	/// when one of the roles was not read by this parser, so that what it
+	/// brings is not known.
+	func attributes(ofRoles names: [String]) -> Set<String>? {
+		var result: Set<String> = []
+		for name in names {
+			guard let known = roleAttributes[name], let attributes = known else {
+				return nil
+			}
+			result.formUnion(attributes)
+		}
+		return result
+	}
+
+	/// Checks, when the body of a class or a role has closed, that every
+	/// attribute its methods use directly is declared.
+	///
+	/// A role has to declare the attribute itself. A class may also use
+	/// the attributes of the roles in its head; when one of those roles is
+	/// not known here, nothing is checked, and a wrong name is found when
+	/// the method runs.
+	func checkAttributeUses(of context: ClassContext) throws {
+		let kind = context.kind.rawValue
+		let name = context.name.text
+		var declared = context.attributes
+		if context.kind == .class {
+			guard let brought = attributes(ofRoles: context.composedRoles) else {
+				return
+			}
+			declared.formUnion(brought)
+		}
+		for use in context.attributeUses where !declared.contains(use.sigil.rawValue + use.name) {
 			throw makeError(
 				.custom(
 					typeName: "X::Attribute::Undeclared",
 					fields: [
 						SyntaxError.Field("symbol", .string(use.text)),
-						SyntaxError.Field("package-kind", .string("class")),
-						SyntaxError.Field("package-name", .string(name.text)),
+						SyntaxError.Field("package-kind", .string(kind)),
+						SyntaxError.Field("package-name", .string(name)),
 						SyntaxError.Field("what", .string("attribute")),
 					],
-					message: "Attribute \(use.text) not declared in class \(name.text)"),
+					message: "Attribute \(use.text) not declared in \(kind) \(name)"),
 				at: use.range.lowerBound)
 		}
+	}
 
-		let declaration = ClassDeclaration(scope: scope, name: name, nameRange: nameRange, parents: parents, body: body)
+	/// Refuses a class or a role that would belong to a package although it
+	/// stands in the body of a role. That body is not one place: it exists
+	/// once for every class the role is added to, so there is no package
+	/// for the name. Only `my` declares a type there.
+	/// - Parameters:
+	///   - scope: The declarator in front of the declaration, if any.
+	///   - what: The keyword of the declaration.
+	///   - position: Where the name of the type starts.
+	func checkPackageScope(_ scope: DeclarationScope?, declaring what: String, at position: Int) throws {
+		guard scope != .my, classContexts.last?.kind == .role else {
+			return
+		}
+		throw makeError(
+			.custom(
+				typeName: "X::Declaration::OurScopeInRole",
+				fields: [SyntaxError.Field("declaration", .string(what))],
+				message: "Cannot declare our-scoped \(what) inside of a role\n"
+					+ "(the scope inside of a role is generic, so there is no unambiguous\n"
+					+ "package to install the symbol in)"),
+			at: position)
+	}
+
+	// MARK: Roles
+
+	/// The error for a name that should be a type and is none.
+	func invalidTypeName(_ name: Name, at position: Int) -> SyntaxError {
+		return makeError(
+			.custom(
+				typeName: "X::InvalidType",
+				fields: [SyntaxError.Field("typename", .string(name.text))],
+				message: "Invalid typename '\(name.text)'"),
+			at: position)
+	}
+
+	/// Parses the type after `does` in the head of a class or a role, with
+	/// the arguments in square brackets that may follow it and the space
+	/// after it; the cursor is on the name.
+	/// - Parameter owner: The role being declared, which cannot be added to itself; nil for a class.
+	mutating func parseComposedRole(refusing owner: Name?) throws -> TypeConstraint {
+		let start = lexer.position
+		guard let (name, nameEnd) = peekQualifiedName() else {
+			throw makeError(.malformed(what: "trait"), at: start)
+		}
+		guard name != owner, isTypeName(name) else {
+			throw invalidTypeName(name, at: nameEnd)
+		}
+		guard let role = try parseTypeConstraint() else {
+			throw makeError(.malformed(what: "trait"), at: start)
+		}
+		if role.definedness != nil {
+			throw notYetImplemented("Roles named with what they say about definedness", at: start)
+		}
+		return role
+	}
+
+	/// Parses a role declared with its block; the cursor is just past the keyword.
+	///
+	/// The name is declared first. The scope of the role opens in front of
+	/// the parameters in square brackets, so the roles after `does` and the
+	/// body see the parameters and the types they name.
+	mutating func parseRoleDeclaration(start: Int, scope: DeclarationScope?) throws -> TermResult {
+		let keywordEnd = lexer.position
+		try lexer.skipWhitespace()
+		let nameStart = lexer.position
+		guard let (name, nameEnd) = peekQualifiedName() else {
+			if lexer.peek() == "{" {
+				throw notYetImplemented("Roles without a name", at: nameStart)
+			}
+			throw makeError(.malformed(what: "role"), at: keywordEnd)
+		}
+		if lexer.scalar(at: nameEnd) == ":" {
+			throw notYetImplemented("Adverbs on the name of a role", at: nameEnd)
+		}
+		let nameRange = SourceRange(nameStart, nameEnd)
+		try checkPackageScope(scope, declaring: "role", at: nameStart)
+		lexer.position = nameEnd
+		try declare(.role(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
+
+		let bodyScope = openScope(.roleBody(name))
+		classContexts.append(ClassContext(name: name, kind: .role))
+		try lexer.skipWhitespace()
+		var signature: Signature? = nil
+		if lexer.peek() == "[" {
+			signature = try parseSignature(ofRole: true)
+		}
+
+		var roles: [TypeConstraint] = []
+		while true {
+			try lexer.skipWhitespace()
+			guard let trait = lexer.peekIdentifier(), Parser.traitKeywords.contains(trait.text),
+				isKeywordEnd(at: trait.end)
+			else {
+				break
+			}
+			guard trait.text == "does" else {
+				throw notYetImplemented(trait.text == "is" ? "Parents and traits on roles" : "Traits on roles", at: lexer.position)
+			}
+			lexer.position = trait.end
+			try lexer.skipWhitespace()
+			roles.append(try parseComposedRole(refusing: name))
+		}
+
+		guard lexer.peek() == "{" else {
+			if lexer.peek() == ";" {
+				throw makeError(
+					.custom(
+						typeName: "X::UnitScope::MustHaveUnit",
+						fields: [SyntaxError.Field("what", .string("role"))],
+						message: "Semicolon form of 'role' without 'unit' is illegal. "
+							+ "You probably want to use 'unit role'"),
+					at: lexer.position + 1)
+			}
+			throw makeError(.missing(what: "block"), at: signature?.range.upperBound ?? nameEnd)
+		}
+		let body = try parseBraces(scope: bodyScope)
+		let context = classContexts.removeLast()
+		closeScope()
+		try checkAttributeUses(of: context)
+
+		// What a class gets from this role: its attributes and those of
+		// the roles it takes in. Roles of the same name add up, because a
+		// class may take in any of them.
+		let brought = attributes(ofRoles: roles.map { $0.name.text })
+		if case .some(.some(let earlier)) = roleAttributes[name.text], let brought {
+			roleAttributes[name.text] = earlier.union(context.attributes).union(brought)
+		} else if roleAttributes[name.text] == nil, let brought {
+			roleAttributes[name.text] = context.attributes.union(brought)
+		} else {
+			roleAttributes[name.text] = .some(nil)
+		}
+
+		let declaration = RoleDeclaration(
+			scope: scope, name: name, nameRange: nameRange, signature: signature, roles: roles, body: body)
 		return TermResult(
-			expression: Expr(kind: .classDeclaration(declaration), range: SourceRange(start, lexer.position)))
+			expression: Expr(kind: .roleDeclaration(declaration), range: SourceRange(start, lexer.position)))
+	}
+
+	// MARK: Subsets
+
+	/// Parses a `subset` declaration; the cursor is just past the keyword.
+	///
+	/// The parts after the name: `of` and the type that is narrowed, then
+	/// `where` and the condition; either may be left out. The condition
+	/// runs to the next loose operator, commas included.
+	mutating func parseSubsetDeclaration(start: Int, scope: DeclarationScope?) throws -> TermResult {
+		let keywordEnd = lexer.position
+		try lexer.skipWhitespace()
+		let nameStart = lexer.position
+		guard let (name, nameEnd) = peekQualifiedName() else {
+			if lexer.matches("::") {
+				throw notYetImplemented("Subsets without a name", at: nameStart)
+			}
+			throw makeError(.malformed(what: "subset"), at: keywordEnd)
+		}
+		if lexer.scalar(at: nameEnd) == ":" {
+			throw notYetImplemented("Adverbs on the name of a subset", at: nameEnd)
+		}
+		let nameRange = SourceRange(nameStart, nameEnd)
+		lexer.position = nameEnd
+
+		var baseType: TypeConstraint? = nil
+		var constraint: WhereClause? = nil
+		// The cursor stays just past the last part read: the space after it
+		// belongs to the declaration only when another part follows.
+		var probe = lexer
+		try probe.skipWhitespace()
+		if let word = probe.peekIdentifier(), word.text == "of", isKeywordEnd(at: word.end) {
+			lexer.position = word.end
+			try lexer.skipWhitespace()
+			let typeStart = lexer.position
+			guard let (typeName, typeEnd) = peekQualifiedName() else {
+				throw makeError(.malformed(what: "trait"), at: typeStart)
+			}
+			guard isTypeName(typeName), let type = try parseTypeConstraint() else {
+				throw invalidTypeName(typeName, at: typeEnd)
+			}
+			baseType = type
+			lexer.position = type.range.upperBound
+			probe = lexer
+			try probe.skipWhitespace()
+		}
+		if let word = probe.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
+			guard word.text == "where" else {
+				throw notYetImplemented("Traits on subsets", at: probe.position)
+			}
+			lexer.position = word.end
+			try lexer.skipWhitespace()
+			if isAtListEnd() {
+				throw makeError(.malformed(what: "subset"), at: probe.position)
+			}
+			constraint = try parseWhereClause(tighterThan: .listPrefix)
+		}
+
+		try declare(.type(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
+		let declaration = SubsetDeclaration(
+			scope: scope, name: name, nameRange: nameRange, baseType: baseType, constraint: constraint)
+		return TermResult(
+			expression: Expr(kind: .subsetDeclaration(declaration), range: SourceRange(start, lexer.position)),
+			acceptsPostfix: false)
+	}
+
+	/// Parses the expression after `where`; the cursor is on its first character.
+	///
+	/// The expression is read in a scope of its own, whose topic is the
+	/// value being checked.
+	/// - Parameter limit: Only operators that bind tighter than it belong to the condition.
+	mutating func parseWhereClause(tighterThan limit: Precedence) throws -> WhereClause {
+		let start = lexer.position
+		let scope = openScope(.constraint)
+		let expression = try parseExpression(tighterThan: limit, afterInfix: true)
+		closeScope()
+		if Parser.isWhateverClosure(expression) {
+			throw notYetImplemented("Conditions written with the Whatever star", at: start)
+		}
+		return WhereClause(expression: expression, scope: scope)
+	}
+
+	/// True for an expression that a star among its operands turns into a
+	/// routine, as in `* > 0` and `*.elems + 1`. A star alone is a plain
+	/// value, and parentheses keep a star from reaching outside them.
+	static func isWhateverClosure(_ expression: Expr) -> Bool {
+		func isStar(_ operand: Expr) -> Bool {
+			if case .term("*") = operand.kind {
+				return true
+			}
+			return isWhateverClosure(operand)
+		}
+		switch expression.kind {
+		case .prefix(_, let operand), .postfix(_, let operand):
+			return isStar(operand)
+		case .infix(_, let left, let right):
+			return isStar(left) || isStar(right)
+		case .chain(let chain):
+			return chain.operands.contains(where: isStar)
+		case .methodCall(let call):
+			return isStar(call.invocant)
+		default:
+			return false
+		}
 	}
 
 	// MARK: Attributes
@@ -301,9 +584,7 @@ extension Parser {
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
 		}
-		if let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
-			throw notYetImplemented("Traits on methods", at: lexer.position)
-		}
+		let isDefault = try parseRoutineTraits(unsupported: "Traits on methods")
 		guard lexer.peek() == "{" else {
 			throw makeError(.missing(what: "block"), at: headEnd)
 		}
@@ -318,7 +599,7 @@ extension Parser {
 
 		let declaration = MethodDeclaration(
 			keyword: keyword, scope: scope, multiplicity: multiplicity, name: name, nameRange: nameRange,
-			signature: signature, body: body)
+			signature: signature, body: body, isDefault: isDefault)
 		return TermResult(expression: Expr(kind: .method(declaration), range: SourceRange(start, lexer.position)))
 	}
 }

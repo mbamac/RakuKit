@@ -11,6 +11,8 @@
 // value a test wants to examine is turned into a plain value before an
 // expectation looks at it.
 
+import Dispatch
+import Foundation
 import RakuKitCompiler
 import RakuKitCore
 import RakuKitSyntax
@@ -323,16 +325,50 @@ func runUnit(_ source: String, _ runtime: inout Runtime) -> UnitOutcome {
 	}
 }
 
+/// The stack of the thread compilation runs on in these tests. The threads
+/// of the test framework have a stack of 512 KiB, and a debug build of the
+/// generator uses well over a hundred KiB for every level of nested closures
+/// in a program, so a deep program overflows it. The size is address space
+/// that is reserved, not memory that is used.
+private let compilationStackSize = 64 << 20
+
+/// The result of a body that ran on another thread.
+private final class ThreadResult<Value>: @unchecked Sendable {
+	var result: Result<Value, any Error>?
+}
+
+/// Runs a body on a thread of its own with a large stack and waits for it.
+///
+/// What the body does is what it would do on the calling thread; only the
+/// stack differs. What it returns or throws is handed back.
+func onLargeStack<Value>(_ body: @escaping @Sendable () throws -> Value) throws -> Value {
+	let box = ThreadResult<Value>()
+	let finished = DispatchSemaphore(value: 0)
+	let work = Thread {
+		box.result = Result { try body() }
+		finished.signal()
+	}
+	work.stackSize = compilationStackSize
+	work.start()
+	finished.wait()
+	guard let result = box.result else {
+		fatalError("the thread of the test ended without a result")
+	}
+	return try result.get()
+}
+
 /// Compiles and runs units one after another in one runtime, as a host
 /// calling `evaluate` repeatedly would.
 func runUnits(_ sources: [String], _ mode: HeapMode = .plain) throws -> ProgramRun {
-	let recorder = CallRecorder()
-	var runtime = try makeCompilerRuntime(mode, recorder: recorder)
-	var outcomes: [UnitOutcome] = []
-	for source in sources {
-		outcomes.append(runUnit(source, &runtime))
+	try onLargeStack {
+		let recorder = CallRecorder()
+		var runtime = try makeCompilerRuntime(mode, recorder: recorder)
+		var outcomes: [UnitOutcome] = []
+		for source in sources {
+			outcomes.append(runUnit(source, &runtime))
+		}
+		return ProgramRun(outcomes: outcomes, says: recorder.says, probes: recorder.probes)
 	}
-	return ProgramRun(outcomes: outcomes, says: recorder.says, probes: recorder.probes)
 }
 
 /// Compiles and runs one unit.
@@ -342,10 +378,12 @@ func runProgram(_ source: String, _ mode: HeapMode = .plain) throws -> ProgramRu
 
 /// The disassembly of a unit; fails the test when the unit does not compile.
 func disassembly(of source: String, _ mode: HeapMode = .plain) throws -> [String] {
-	let recorder = CallRecorder()
-	var runtime = try makeCompilerRuntime(mode, recorder: recorder)
-	let unit = try Compiler.compile(source, in: &runtime)
-	return runtime.disassemble(unit.code)
+	try onLargeStack {
+		let recorder = CallRecorder()
+		var runtime = try makeCompilerRuntime(mode, recorder: recorder)
+		let unit = try Compiler.compile(source, in: &runtime)
+		return runtime.disassemble(unit.code)
+	}
 }
 
 // MARK: Reading disassembled code

@@ -112,12 +112,13 @@ class A { }; my $a = A.new; my $b = A.new; say $a.WHICH eq $a.WHICH; say $a.WHIC
 class A { }; my $a = A.new; my $b = A.new; say $a.WHERE ~~ Int; say $a.WHERE != $b.WHERE
 class A { }; say A.new.REPR; say A.REPR
 
+# .^can answers with the list of the methods found
+class A { method m { } }; say A.^can('m').WHAT
+
 # Where this interpreter differs from the reference implementation on purpose
-# (given by hand): .^can answers with a Bool, where the reference gives the
-# list of the methods found; a built-in method cannot yet be had as a value
-# with .^find_method, which fails as not yet implemented, where the reference
-# gives the method
-class A { method m { } }; say A.^can('m').WHAT	=> (Bool)\n
+# (given by hand): a built-in method cannot yet be had as a value with
+# .^find_method, which fails as not yet implemented, where the reference gives
+# the method
 class A { }; say A.^find_method('defined').WHAT	!! X::NYI	The built-in method 'defined' as a value not yet implemented
 
 # A method whose name carries a colon pair is called by its whole name: the

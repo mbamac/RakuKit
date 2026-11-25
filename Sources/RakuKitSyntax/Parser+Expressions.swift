@@ -50,6 +50,8 @@ extension Parser {
 		var arguments: ArgumentList
 		/// From the dot to the end of the arguments.
 		var range: SourceRange
+		/// The type written in front of the name and `::`, as in `.Foo::bar`.
+		var qualifier: TypeConstraint? = nil
 	}
 
 	/// Something applied to the term in front of it.
@@ -636,6 +638,12 @@ extension Parser {
 			let reference = OperatorReference(entry: entry, range: range)
 			return Expr(kind: .postfix(reference, expression), range: expression.range.union(range))
 		case .methodCall(let suffix):
+			if let qualifier = suffix.qualifier {
+				let call = QualifiedMethodCall(
+					invocant: expression, qualifier: qualifier, name: suffix.name, nameRange: suffix.nameRange,
+					arguments: suffix.arguments)
+				return Expr(kind: .qualifiedMethodCall(call), range: expression.range.union(suffix.range))
+			}
 			let call = MethodCall(
 				invocant: expression, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
 			return Expr(kind: .methodCall(call), range: expression.range.union(suffix.range))

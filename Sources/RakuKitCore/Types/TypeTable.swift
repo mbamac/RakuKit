@@ -73,6 +73,12 @@ struct TypeRecord {
 	// because subtype tests and method lookups read it on every call.
 	var mro: UnsafeMutablePointer<TypeID>
 	var mroCount: Int
+	// The types a value of this type passes for: the linearization, and
+	// after it, in the same memory, the roles the type and the types it
+	// inherits from do. A subtype test walks all of them; a method lookup
+	// stops at `mroCount`.
+	var conformCount: Int
+	var conformCapacity: Int
 	var ownMethods: [Symbol: MethodEntry]
 	var ownMethodOrder: [Symbol]
 	// Number of own methods that are code objects; lets the root scan skip
@@ -95,6 +101,11 @@ struct TypeRecord {
 	// The metaobject, made the first time a program asks for it; null
 	// until then.
 	var metaObject: ObjRef
+	// What makes a type a role, see `RoleRecord`; nil for every other type.
+	var roleInfo: UnsafeMutablePointer<RoleRecord>?
+	// What makes a type a subset, see `SubsetRecord`; nil for every other
+	// type.
+	var subsetInfo: UnsafeMutablePointer<SubsetRecord>?
 }
 
 // The table proper lives at a fixed address, because the collector reaches it
@@ -121,6 +132,7 @@ struct TypeTableStorage {
 	// because a read at a made-up place would return another field.
 	var mroOffset = TypeTableStorage.place(of: \TypeRecord.mro, "mro")
 	var mroCountOffset = TypeTableStorage.place(of: \TypeRecord.mroCount, "mroCount")
+	var conformCountOffset = TypeTableStorage.place(of: \TypeRecord.conformCount, "conformCount")
 	var typeObjectOffset = TypeTableStorage.place(of: \TypeRecord.typeObject, "typeObject")
 	var cacheOffset = TypeTableStorage.place(of: \TypeRecord.cache, "cache")
 	var cacheCapacityOffset = TypeTableStorage.place(of: \TypeRecord.cacheCapacity, "cacheCapacity")
@@ -168,6 +180,14 @@ public struct TypeTable: ~Copyable {
 				info.deinitialize(count: 1)
 				info.deallocate()
 			}
+			if let info = table.records[index].roleInfo {
+				info.deinitialize(count: 1)
+				info.deallocate()
+			}
+			if let info = table.records[index].subsetInfo {
+				info.deinitialize(count: 1)
+				info.deallocate()
+			}
 			index += 1
 		}
 		table.records.deinitialize(count: table.count)
@@ -190,6 +210,8 @@ public struct TypeTable: ~Copyable {
 			typeObject: .null,
 			mro: mro,
 			mroCount: linearization.count,
+			conformCount: linearization.count,
+			conformCapacity: max(linearization.count, 1),
 			ownMethods: [:],
 			ownMethodOrder: [],
 			codeMethodCount: 0,
@@ -199,7 +221,9 @@ public struct TypeTable: ~Copyable {
 			cacheCount: 0,
 			cacheEpoch: 0,
 			classInfo: nil,
-			metaObject: .null
+			metaObject: .null,
+			roleInfo: nil,
+			subsetInfo: nil
 		)
 	}
 
@@ -241,6 +265,12 @@ public struct TypeTable: ~Copyable {
 			to: TypeTable.makeRecord(name: name, parents: parents, linearization: linearization)
 		)
 		storage.pointee.count += 1
+		// What the parents pass for as roles, the new type passes for too.
+		for parent in parents {
+			for role in conformances(of: parent) {
+				appendConformance(role, to: id)
+			}
+		}
 		return id
 	}
 
@@ -365,23 +395,26 @@ public struct TypeTable: ~Copyable {
 		let raw = UnsafeRawPointer(entry)
 		return raw.load(fromByteOffset: table.mroOffset, as: UnsafeMutablePointer<TypeID>.self) == entry.pointee.mro
 			&& raw.load(fromByteOffset: table.mroCountOffset, as: Int.self) == entry.pointee.mroCount
+			&& raw.load(fromByteOffset: table.conformCountOffset, as: Int.self) == entry.pointee.conformCount
 			&& raw.load(fromByteOffset: table.typeObjectOffset, as: ObjRef.self) == entry.pointee.typeObject
 			&& raw.load(fromByteOffset: table.cacheOffset, as: UnsafeMutablePointer<MethodCacheSlot>?.self) == entry.pointee.cache
 			&& raw.load(fromByteOffset: table.cacheCapacityOffset, as: Int.self) == entry.pointee.cacheCapacity
 			&& raw.load(fromByteOffset: table.cacheEpochOffset, as: UInt64.self) == entry.pointee.cacheEpoch
 	}
 
-	/// Tells whether `type` is `ancestor` or inherits from it.
+	/// Tells whether `type` is `ancestor`, inherits from it, or does it as
+	/// a role.
 	public func isSubtype(_ type: TypeID, of ancestor: TypeID) -> Bool {
 		if type.raw == ancestor.raw {
 			return true
 		}
 		// The two fields are read at their places in the record. Reading
 		// them through the record as a value makes a copy of the whole
-		// record, strings and tables included, for every test.
+		// record, strings and tables included, for every test. The roles
+		// lie behind the linearization, so one walk covers both.
 		let entry = UnsafeRawPointer(storage.pointee.records + Int(type.raw))
 		let mro = entry.load(fromByteOffset: storage.pointee.mroOffset, as: UnsafeMutablePointer<TypeID>.self)
-		let count = entry.load(fromByteOffset: storage.pointee.mroCountOffset, as: Int.self)
+		let count = entry.load(fromByteOffset: storage.pointee.conformCountOffset, as: Int.self)
 		var index = 1
 		while index < count {
 			if mro[index].raw == ancestor.raw {
@@ -592,6 +625,12 @@ public struct TypeTable: ~Copyable {
 			}
 			if let info = entry.pointee.classInfo {
 				ClassRecord.scanRoots(info, &heap)
+			}
+			if let info = entry.pointee.roleInfo {
+				RoleRecord.scanRoots(info, &heap)
+			}
+			if let info = entry.pointee.subsetInfo, !info.pointee.refinement.isNull {
+				heap.markRoot(.object(info.pointee.refinement))
 			}
 			index += 1
 		}

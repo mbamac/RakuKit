@@ -349,8 +349,9 @@ enum CoreOperators {
 			return !runtime.heap.string(of: value).isEmpty
 		}
 		if runtime.heap.isBigInt(value) {
-			// Zero is always a small Int.
-			return true
+			// Zero is nearly always a small Int; the one that is not is a
+			// zero a role was mixed into.
+			return runtime.heap.bigIntView(value).count != 0
 		}
 		let entry = runtime.findMethod(runtime.names.bool, on: value)
 		guard entry.isPresent else {

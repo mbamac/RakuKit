@@ -36,6 +36,34 @@ extension Heap {
 		value.isInt || isBigInt(value)
 	}
 
+	/// An `Int` as a value that says by its form whether it fits 64 bits.
+	///
+	/// An `Int` object nearly always holds a number too large for the
+	/// small form, but not always: an `Int` that a role was mixed into is
+	/// an object whatever its size. Code that needs a machine integer (an
+	/// index, a count) passes its operand through here first, and then
+	/// knows that an object is a number out of range.
+	///
+	/// - Parameter value: Any value, without a container.
+	/// - Returns: The small `Int` of the same number for an `Int` object
+	///   whose number fits; `value` itself otherwise.
+	public func plainInt(_ value: Value) -> Value {
+		guard isBigInt(value) else {
+			return value
+		}
+		let payload = payloadPointer(value.ref)
+		let size = payload.load(as: Int.self)
+		if size == 0 {
+			return .int(0)
+		}
+		if size == 1 || size == -1,
+			let small = Heap.smallInt(magnitude: (payload + 8).load(as: UInt64.self), negative: size < 0)
+		{
+			return .int(small)
+		}
+		return value
+	}
+
 	/// The sign and magnitude of a big `Int`, read in place.
 	///
 	/// The view points into the object's cell: it is valid as long as the

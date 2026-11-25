@@ -399,7 +399,9 @@ extension Runtime {
 	///   ``maximumIntLimbs``.
 	public mutating func intPower(_ base: Value, _ exponent: Value) throws(Raise) -> Value {
 		let radix = Runtime.plainInteger(base)
-		let count = Runtime.plainInteger(exponent)
+		// An exponent that is an object but fits 64 bits is an `Int` a
+		// role was mixed into.
+		let count = heap.plainInt(Runtime.plainInteger(exponent))
 		precondition(intSign(count) >= 0, "a negative exponent reached the integer arithmetic")
 		if radix.isInt && count.isInt, let small = IntArithmetic.smallPower(radix.intValue, count.intValue) {
 			return .int(small)
@@ -481,7 +483,7 @@ extension Runtime {
 
 	mutating func intShift(_ a: Value, _ count: Value, leftward: Bool) throws(Raise) -> Value {
 		let operand = Runtime.plainInteger(a)
-		let amount = Runtime.plainInteger(count)
+		let amount = heap.plainInt(Runtime.plainInteger(count))
 		guard amount.isInt else {
 			throw cannotUnbox(amount)
 		}

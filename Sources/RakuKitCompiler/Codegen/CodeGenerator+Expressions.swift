@@ -218,6 +218,9 @@ extension CodeGenerator {
 			emitLoadVariable(variable.text, location, into: target)
 
 		case .typeName(let name):
+			if emitTypeCapture(name, into: target) {
+				break
+			}
 			guard let type = typeID(named: name.text, runtime) else {
 				throw notYetImplemented("The type '\(name.text)'", at: position)
 			}
@@ -332,10 +335,14 @@ extension CodeGenerator {
 				break
 			}
 			let arguments = try positionalArguments(call.arguments)
+			if try emitMixinMethod(expression, into: target, &runtime) {
+				break
+			}
 			let mark = nextRegister
 			// The invocant, then the arguments, in one window.
 			let window = try allocate(arguments.count + 1, at: position)
 			try emitExpression(call.invocant, into: window, &runtime)
+			try emitPunForCall(expression, window, &runtime)
 			var mayBeEmptyVariable = false
 			switch call.invocant.kind {
 			case .variable(let variable):
@@ -641,6 +648,12 @@ extension CodeGenerator {
 
 		case .metaMethodCall(let call):
 			try emitMetaMethodCall(call, at: position, into: target, &runtime)
+
+		case .roleDeclaration, .subsetDeclaration, .parameterizedType, .currentRole, .composingClass, .currentPackage,
+			.qualifiedMethodCall:
+			// Kept out of this function, which every nested expression
+			// passes through: what these need would lie in its frame.
+			try emitRoleExpression(expression, into: target, &runtime)
 
 		case .contextualizer(let contextualizer):
 			try emitContextualizer(contextualizer, at: position, into: target, &runtime)
@@ -1039,6 +1052,10 @@ extension CodeGenerator {
 
 	mutating func emitInfix(_ reference: OperatorReference, _ left: Expr, _ right: Expr, into target: Register, _ runtime: inout Runtime) throws {
 		let position = reference.range.lowerBound
+		if reference.canonicalSymbol == "does" || reference.canonicalSymbol == "but" {
+			try emitMixin(left, right, inPlace: reference.canonicalSymbol == "does", at: position, into: target, &runtime)
+			return
+		}
 		// Arithmetic on native integers wraps around at 64 bits: the
 		// operation is the ordinary one, and its exact result is cut off
 		// afterwards.
@@ -1166,7 +1183,11 @@ extension CodeGenerator {
 				// The right side is computed with the left one as the topic,
 				// and then asked whether it accepts it.
 				try emitSmartmatchOperand(chain.operands[index + 1], topic: left, into: right, &runtime)
-				try emitSmartmatch(negated: reference.canonicalSymbol == "!~~", left, right, at: reference.range.lowerBound, into: target, &runtime)
+				// A subset is no type a value has: a match against one is
+				// the check of its base type and of its condition.
+				if !(try emitSubsetSmartmatch(chain.operands[index + 1], left, negated: reference.canonicalSymbol == "!~~", at: reference.range.lowerBound, into: target, &runtime)) {
+					try emitSmartmatch(negated: reference.canonicalSymbol == "!~~", left, right, at: reference.range.lowerBound, into: target, &runtime)
+				}
 			} else if reference.canonicalSymbol == "=:=" {
 				try emitExpression(chain.operands[index + 1], into: right, &runtime)
 				try emitComparison(reference, left, right, into: target, runtime)

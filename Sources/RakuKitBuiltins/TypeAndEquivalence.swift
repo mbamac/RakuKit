@@ -107,6 +107,10 @@ enum TypeAndEquivalence {
 		guard let target, target != .null else {
 			return .bool(false)
 		}
+		// A role is composed into a class, it is not one of its parents.
+		if runtime.types.isRole(target) && own != target {
+			return .bool(false)
+		}
 		return .bool(runtime.types.isSubtype(own, of: target))
 	}
 
@@ -131,21 +135,38 @@ enum TypeAndEquivalence {
 	// MARK: ACCEPTS
 
 	// What a type object accepts: any value whose type is that type or
-	// inherits from it.
-	static func typeAccepts(_ runtime: inout Runtime, _ type: Value, _ topic: Value) -> Value {
-		let topicType = runtime.heap.typeID(of: runtime.heap.decont(topic))
-		if topicType == .null {
-			return .bool(false)
-		}
+	// inherits from it. A subset also needs its condition to hold, after
+	// the type it was declared of has accepted the value.
+	static func typeAccepts(_ runtime: inout Runtime, _ type: Value, _ topic: Value) throws(Raise) -> Value {
 		let selfType = runtime.heap.typeID(of: type)
-		return .bool(runtime.types.isSubtype(topicType, of: selfType))
+		return .bool(try typeAccepts(&runtime, selfType, topic))
+	}
+
+	static func typeAccepts(_ runtime: inout Runtime, _ selfType: TypeID, _ topic: Value) throws(Raise) -> Bool {
+		let content = runtime.heap.decont(topic)
+		let topicType = runtime.heap.typeID(of: content)
+		if topicType == .null {
+			return false
+		}
+		if runtime.types.isSubset(selfType) {
+			let base = runtime.types.directSubsetBase(of: selfType)
+			if !(try typeAccepts(&runtime, base, topic)) {
+				return false
+			}
+			let condition = runtime.subsetRefinement(of: selfType)
+			if condition.isAbsent {
+				return true
+			}
+			return try runtime.truth(of: runtime.call(condition, [content]))
+		}
+		return runtime.types.isSubtype(topicType, of: selfType)
 	}
 
 	static func muAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "ACCEPTS", &runtime)
 		let invocant = runtime.heap.decont(arguments[0])
 		if Support.isTypeObject(runtime, invocant) {
-			return typeAccepts(&runtime, invocant, arguments[1])
+			return try typeAccepts(&runtime, invocant, arguments[1])
 		}
 		return .bool(ValueIdentity.identical(&runtime, invocant, arguments[1]))
 	}
@@ -155,7 +176,7 @@ enum TypeAndEquivalence {
 		try Support.expect(2, arguments, "ACCEPTS", &runtime)
 		let invocant = runtime.heap.decont(arguments[0])
 		if Support.isTypeObject(runtime, invocant) {
-			return typeAccepts(&runtime, invocant, arguments[1])
+			return try typeAccepts(&runtime, invocant, arguments[1])
 		}
 		return invocant
 	}
@@ -165,7 +186,7 @@ enum TypeAndEquivalence {
 		try Support.expect(2, arguments, "ACCEPTS", &runtime)
 		let invocant = runtime.heap.decont(arguments[0])
 		if Support.isTypeObject(runtime, invocant) {
-			return typeAccepts(&runtime, invocant, arguments[1])
+			return try typeAccepts(&runtime, invocant, arguments[1])
 		}
 		let topic = try runtime.stringify(arguments[1])
 		return .bool(runtime.heap.string(of: invocant) == topic)
@@ -178,7 +199,7 @@ enum TypeAndEquivalence {
 		try Support.expect(2, arguments, "ACCEPTS", &runtime)
 		let invocant = runtime.heap.decont(arguments[0])
 		if Support.isTypeObject(runtime, invocant) {
-			return typeAccepts(&runtime, invocant, arguments[1])
+			return try typeAccepts(&runtime, invocant, arguments[1])
 		}
 		let topic = runtime.heap.decont(arguments[1])
 		if !runtime.heap.isDefined(topic) {

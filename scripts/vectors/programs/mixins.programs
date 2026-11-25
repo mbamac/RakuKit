@@ -1,0 +1,72 @@
+# Mixing a role into one object: `does` changes the object itself, `but` makes
+# a copy. The name of the new type (`C+{R}`), several roles in a row and at
+# once, attributes the object already has and attributes of the role, a type
+# object, a value, and what is not a role. Each line is a program; see
+# scripts/vectors/program-vectors.pl.
+#
+# Where the language differs from the reference on purpose, the line is given
+# by hand: `does` on a variable that holds an `Int` makes the value in that
+# variable a new value of the type `Int+{R}`; the literal `5` and the other
+# variables stay `Int` (the reference changes the shared constant, so that
+# every `5` afterwards is `Int+{R}`).
+
+# `does` changes the object in place, `but` returns a changed copy
+class C { method m { "C" } }; role R { method m { "R" }; method r { "r" } }; my $o = C.new; my $same = $o; $o does R; say $o.m; say $o.r; say $o.^name; say $o ~~ C; say $o ~~ R; say C.new.m; say $same.m; say $same === $o
+class C { has $.x; method m { "C" } }; role R { method m { "R" } }; my $o = C.new(x => 1); my $p = $o but R; say $o.^name; say $p.^name; say $o === $p; say $o.m; say $p.m; say $p.x
+class C {}; role R {}; my $o = C.new; my $r = ($o does R); say $r === $o; say ($o but R) === $o
+class C { method m { "C" } }; role R { method m { "R" } }; my $o = C.new; $o does R; say $o.m; say (try C.new.r) // $!.^name
+class C { method m { "C" } }; role R { method m { "R" } }; my $o = C.new but R; say $o.m; say $o.C::m
+class C { has $.x = 3 }; role R { method dbl { self.x * 2 } }; my $o = C.new but R; say $o.dbl
+
+# Several roles: one after the other, and at once
+class C {}; role R1 { method a { 1 } }; role R2 { method b { 2 } }; my $o = C.new; $o does R1; $o does R2; say $o.^name; say $o.a + $o.b
+class C {}; role R1 { method a { 1 } }; role R2 { method b { 2 } }; my $o = C.new; $o does (R1, R2); say $o.^name; say $o.a + $o.b; my $p = C.new but (R1, R2); say $p.^name
+class C {}; role R {}; my $o = C.new; $o does R; $o does R; say $o.^name
+
+# Attributes: the old ones stay, the new ones start with their defaults
+class C3 { has $.x }; role R3 { has $.answer }; my $y = C3.new(x => 100); $y does R3(42); say $y.x; say $y.answer
+class C {}; role R { has $.a = 5 }; my $o = C.new; $o does R; say $o.a
+class C {}; role A { has $.a }; role B { has $.b }; my $x = C.new; $x does A(1); $x does B(2); say $x.a; say $x.b; say $x.^name
+class C {}; role R { has $.t; submethod TWEAK { $!t = "tweaked" } }; my $o = C.new but R; say $o.t
+
+# The type of the mixed object and the same type for the same roles
+class C {}; role R {}; my $o = C.new but R; say $o.WHAT.^name; say $o.WHAT === C
+class C {}; role R {}; my $a = C.new but R; my $b = C.new but R; say $a.WHAT === $b.WHAT
+class C {}; role R { method r { "r" } }; my $t = C but R; say $t.^name; say $t.DEFINITE; say $t.r; say $t ~~ C
+role Foo::Bar {}; say (5 but Foo::Bar).^name
+
+# A value of a core type (`Int` and `Str`; `Num`, `Rat`, lists and the like
+# are not mixed into yet and have no lines here)
+role R { method r { "r" } }; my $x = 5 but R; say $x.^name; say $x + 1; say $x.r; say $x ~~ Int
+role R { method r { "r" } }; my $x = 5 but R; say $x ~~ R; say $x.does(R); say $x.^name; say $x.WHAT.^name
+role R { method r { "r" } }; my $x = 5 but R; say ($x + 1); say ($x * 2); say ($x - 7); say ($x + $x); say ($x + 1).^name
+role R { method r { "r" } }; my $x = 5 but R; say ($x == 5); say ($x < 6); say ($x > 6); say ($x == 6)
+role R { method r { "r" } }; my $x = 5 but R; say $x.Str; say "$x"; say $x ~ "a"; say $x.Str.^name; say $x
+role R { method r { "r" } }; my $x = 0 but R; say ($x + 1); say ($x == 0); say $x.Str; say $x.r; say $x.^name
+role R { method r { "r" } }; my $x = -3 but R; say abs($x); say $x.succ; say ($x + 10); say $x.r
+role R { method r { "r" } }; my $x = 2**70 but R; say $x; say ($x + 1); say ($x == 2**70); say $x.r; say $x.^name
+role R { method r { "r" } }; my $x = "ab" but R; say $x.chars; say $x ~ "c"; say ($x eq "ab"); say $x.succ; say $x.r; say $x.^name; say $x ~~ Str
+role R { has $.tag = "dflt"; method r { "r" ~ $.tag } }; my $x = 5 but R; say $x.tag; say $x.r; say ($x + 1)
+role R { has $.tag = "dflt"; method r { "r" ~ $.tag } }; my $x = "ab" but R; say $x.tag; say $x.r; say $x.chars
+role R { has $.tag; method r { "r" ~ $.tag } }; my $x = 5 but R(7); say $x.tag; say $x.r; say $x + 1
+role R { method r { "r" } }; role S { method s { "s" } }; my $x = (5 but R) but S; say $x.^name; say $x.r; say $x.s; say $x + 1; say $x ~~ R; say $x ~~ S
+role R { method r { "r" } }; role S { method s { "s" } }; my $x = "ab" but R; my $y = $x but S; say $x.^name; say $y.^name; say $y.r; say $y.s; say $y.chars
+role R { method r { "r" } }; my $x = 5 but R; my $y = $x; say $y.r; say $y + 1; say $y.^name
+role R { method r { "r" } }; my Int $x = 5 but R; say $x.r; say $x + 1; say $x.^name
+role R { method r { "r" } }; my @a = 10, 20, 30; my $i = 1 but R; say @a[$i]; say @a[1 but R]
+role R { method r { "r" } }; say "abcdef".substr(1 but R); say "abcdef".substr(1 but R, 2 but R)
+role R { method r { "r" } }; my $x = 5; my $y = $x but R; say $x.^name; say $y.^name; say $x === $y; say $y.r
+role R { method r { "r" } }; my $x = 5 but R; my $y = 5; say ($x == $y); say ($x eqv $y)
+role R { method r { "r" } }; my $x = 5; $x does R; say $x.^name; say $x.r; say 5.^name; say (2 + 3).^name; my $y = 5; say $y.^name	=> Int+{R}\nr\nInt\nInt\nInt\n
+role R { method r { "r" } }; my Int $x = 5; $x does R; say $x.^name; say $x.r; say 5.^name; say $x + 1	=> Int+{R}\nr\nInt\n6\n
+
+# What cannot be mixed in
+class C {}; role R {}; C does R; say "after"
+class C {}; class D {}; my $o = C.new; $o does D; say "after"
+
+# The metaobject does the same as the operator
+class Bar { method bar { 100 } }; role BarOverride { method bar { 200 } }; role Foo { method additional { "hey new method!" } }; my $a = Bar.new; $a.^mixin(BarOverride); say $a.^name; say $a.bar; my $b = Bar.new; $b.^mixin(Foo); say $b.bar; say $b.additional; $b.^mixin(BarOverride); say $b.bar; say $b.^name
+class C {}; role R {}; my $o = C.new; my $r = $o.HOW.mixin($o, R); say $r === $o; say $r.^name; say $o.^name
+
+# The type of a mixed object
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; class C {}; role R {}; my $o = C.new but R; say nm($o.^mro); say nm($o.^parents(:local)); say nm($o.^roles(:local))

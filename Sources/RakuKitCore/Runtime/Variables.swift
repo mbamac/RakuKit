@@ -379,6 +379,12 @@ extension Runtime {
 				return .int(value.boolValue ? 1 : 0)
 			}
 			if heap.isBigInt(value) {
+				// Only a number out of range cannot be unboxed; an `Int`
+				// object within it is one a role was mixed into.
+				let plain = heap.plainInt(value)
+				if plain.isInt {
+					return plain
+				}
 				throw cannotUnbox(value)
 			}
 			kind = "integer"

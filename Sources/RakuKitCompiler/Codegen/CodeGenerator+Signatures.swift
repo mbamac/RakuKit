@@ -116,7 +116,10 @@ extension CodeGenerator {
 		guard let found = typeID(named: constraint.name.text, runtime) else {
 			throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
 		}
-		return found
+		// A subset stands for the type it refines wherever types are
+		// compared by name; its condition is checked by the code of the
+		// callee.
+		return runtime.types.subsetBase(of: found)
 	}
 
 	// What a type constraint says about the value being defined, as the
@@ -188,6 +191,11 @@ extension CodeGenerator {
 		info.isOptional = parameter.isOptional
 		info.hasDefault = parameter.defaultValue != nil
 		info.shown = parameterGist(parameter)
+		// A type parameter takes anything and is only known when bound,
+		// which orders it like a parameter with a condition.
+		info.isConstrained = isConstrained(parameter, runtime) || parameter.typeCapture != nil
+		info.isRW = parameter.traits.contains(.rw)
+		info.isLiteral = parameter.isLiteral
 		return info
 	}
 
@@ -230,6 +238,7 @@ extension CodeGenerator {
 		ofBlock: Bool,
 		isCandidate: Bool,
 		recordsArguments: Bool,
+		recordsDispatch: Bool = false,
 		offset: Int = 0,
 		bindsInvocant: Bool = false,
 		_ runtime: inout Runtime
@@ -250,8 +259,14 @@ extension CodeGenerator {
 			var record = ParameterInfo()
 			record.kind = .arguments
 			builder.declareParameter(signature.parameters.count + offset, record)
-			argumentsRegister = Register(signature.parameters.count + offset)
+			// The record of a `proto` is what its `{*}` dispatches on;
+			// that of a constrained candidate is used by the checks of
+			// its conditions alone.
+			if !recordsDispatch {
+				argumentsRegister = Register(signature.parameters.count + offset)
+			}
 		}
+		let dispatchRecord = recordsDispatch ? Register(signature.parameters.count + offset) : nil
 		builder.bindsSignature = binds
 
 		// The names of the scope exist for the default values from here
@@ -296,6 +311,18 @@ extension CodeGenerator {
 					builder.addDynamicVariable(runtime.symbols.intern(variable.text), in: register)
 				}
 			}
+			if let capture = parameter.typeCapture {
+				// The type the name stands for from here on: that of the
+				// argument. Only the body of a role has such names.
+				guard pendingRole?.body.scope == scope else {
+					throw notYetImplemented("A type parameter outside of the signature of a role", at: capture.range.lowerBound)
+				}
+				let type = try allocate(at: position)
+				builder.emit(.decont, type, register)
+				builder.emitCallNative(runtime.classIntrinsics.what, type, argumentCount: 1)
+				variableRegisters[scope]?[CodeGenerator.typeCaptureName(capture.name.text)] = type
+			}
+			try emitConstraints(parameter, register, record: dispatchRecord, &runtime)
 		}
 	}
 
@@ -481,6 +508,11 @@ extension CodeGenerator {
 			}
 			guard let constraint = parameter.type else {
 				continue
+			}
+			if subsetType(of: parameter, runtime) != nil || constraint.arguments != nil {
+				// Whether a value belongs to a subset, or does a role with
+				// these arguments, is known only when the call runs.
+				return .unknown
 			}
 			if let native = constraint.native {
 				// A native parameter takes a literal of its own kind. A

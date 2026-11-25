@@ -215,6 +215,10 @@ public struct CodeBuilder {
 	/// way in for a call without named arguments.
 	public var ignoresUnexpectedNamed = false
 
+	/// True for a `multi` candidate declared `is default`: among several
+	/// candidates that take a call equally well, it is the one called.
+	public var isDefaultCandidate = false
+
 	var instructions: [PendingInstruction] = []
 	// For each label, the index of the instruction it stands in front of,
 	// or -1 while it is not bound.
@@ -1219,6 +1223,12 @@ public struct CodeBuilder {
 		if ignoresUnexpectedNamed {
 			flags.insert(.ignoresNamed)
 		}
+		if isDefaultCandidate {
+			flags.insert(.isDefault)
+		}
+		if parameters.contains(where: { $0.isConstrained }) {
+			flags.insert(.constrained)
+		}
 		// The table a call binds scalar positional parameters from, in
 		// place. At least one element, so that the pointer is always valid
 		// to deallocate.
@@ -1273,6 +1283,9 @@ public struct CodeBuilder {
 			}
 			if parameter.isInvocant {
 				bits |= ParameterBinding.invocant
+			}
+			if parameter.isRW {
+				bits |= ParameterBinding.wantsContainer
 			}
 			bindingTable[index] = ParameterBinding(
 				kind: parameter.kind.rawValue,

@@ -106,6 +106,17 @@ public struct ParameterInfo: Sendable, Equatable {
 	/// Whether the parameter is the invocant of a method: the failure of
 	/// a check names it so.
 	public var isInvocant = false
+	/// Whether the parameter takes less than its type says: it has a
+	/// `where` condition, is written as a literal, or is typed with a
+	/// subset. The condition itself is checked by the code of the callee;
+	/// the order of `multi` candidates reads this.
+	public var isConstrained = false
+	/// Whether the parameter is written as a literal (`multi f(0)`): its
+	/// condition is the value itself, and its signature shows no `where`.
+	public var isLiteral = false
+	/// Whether the parameter is declared `is rw`: a `multi` candidate with
+	/// such a parameter takes only an argument that is a container.
+	public var isRW = false
 
 	/// Describes a required positional parameter.
 	public init(name: String = "", type: TypeID = .any) {
@@ -152,6 +163,8 @@ struct ParameterBinding: BitwiseCopyable {
 	static let wantsUndefined: UInt8 = 8
 	static let invocant: UInt8 = 16
 	static let definedness: UInt8 = 12
+	// Bit 5: a `multi` candidate takes only a container for the parameter.
+	static let wantsContainer: UInt8 = 32
 }
 
 // What the code object says about its signature as a whole, so that a call
@@ -177,6 +190,11 @@ struct SignatureFlags: OptionSet, BitwiseCopyable {
 	// refused, and nothing is made to hold them: what a method does with
 	// them when its body never looks at `%_`.
 	static let ignoresNamed = SignatureFlags(rawValue: 1 << 7)
+	// Some parameter is constrained beyond its type: whether the code
+	// takes a call is known only when its own checks have run.
+	static let constrained = SignatureFlags(rawValue: 1 << 8)
+	// A `multi` candidate declared `is default`.
+	static let isDefault = SignatureFlags(rawValue: 1 << 9)
 }
 
 /// The kinds of exceptions a handler can ask for, as a set.

@@ -474,6 +474,66 @@ public indirect enum ExprKind: Equatable, Sendable {
 	case metaMethodCall(MethodCall)
 	/// A sigil directly in front of parentheses, as in `@( … )`.
 	case contextualizer(Contextualizer)
+	/// A role declared with its block, such as `role R[::T] does Q { … }`.
+	case roleDeclaration(RoleDeclaration)
+	/// A type declared as another type narrowed by a condition, such as
+	/// `subset Positive of Int where { $_ > 0 }`.
+	case subsetDeclaration(SubsetDeclaration)
+	/// The name of a type with arguments in square brackets directly after
+	/// it, as in `R[Int, 'a']`: the type the arguments select. The payload
+	/// always has ``TypeConstraint/arguments`` and never says anything
+	/// about definedness. Whether the type takes arguments at all is not
+	/// known to the parser.
+	case parameterizedType(TypeConstraint)
+	/// `$?ROLE` or `::?ROLE`: the type object of the innermost role around
+	/// the term; the payload is the name of that role as declared. When the
+	/// role takes arguments, this is the role as the arguments in effect
+	/// selected it.
+	case currentRole(Name)
+	/// `$?CLASS` or `::?CLASS` written in a role: the type object of the
+	/// class the role is being added to, which differs from one use of the
+	/// role to the next. The payload is the name of the innermost role
+	/// around the term, as declared. In a class the same text is
+	/// ``currentClass(_:)``.
+	case composingClass(Name)
+	/// `$?PACKAGE` or `::?PACKAGE`: the innermost package, module, class or
+	/// role around the term, or the package of the whole program when there
+	/// is none. In a role this is the role, not the class it is added to.
+	case currentPackage
+	/// A call of a method named together with the type to take it from, as
+	/// in `$x.Foo::bar(1)`.
+	case qualifiedMethodCall(QualifiedMethodCall)
+}
+
+/// A method call that names the type the method is taken from:
+/// `$x.Foo::bar(1)`, `self.R::TWEAK()`.
+///
+/// The method is looked for in that type alone, not in the type of the
+/// invocant, and is then called on the invocant. The parser checks neither
+/// that the name stands for a type nor that the invocant inherits from it
+/// or does it; both are found out when the call runs.
+public struct QualifiedMethodCall: Equatable, Sendable {
+	/// The object the method is called on.
+	public var invocant: Expr
+	/// The type written in front of the method name; it has no arguments
+	/// and says nothing about definedness. Its range covers the name of
+	/// the type alone.
+	public var qualifier: TypeConstraint
+	/// The name of the method, without the type.
+	public var name: String
+	/// The source covered by the name of the method.
+	public var nameRange: SourceRange
+	/// The arguments; the list is empty when none are written.
+	public var arguments: ArgumentList
+
+	/// Creates a qualified method call node.
+	public init(invocant: Expr, qualifier: TypeConstraint, name: String, nameRange: SourceRange, arguments: ArgumentList) {
+		self.invocant = invocant
+		self.qualifier = qualifier
+		self.name = name
+		self.nameRange = nameRange
+		self.arguments = arguments
+	}
 }
 
 /// A sigil applied to an expression: what the expression gives is taken as
@@ -1074,16 +1134,154 @@ public struct ClassDeclaration: Equatable, Sendable {
 	/// known where the class is declared, never the class itself, and none
 	/// is listed twice. Empty for a class without `is`.
 	public var parents: [TypeConstraint]
+	/// The roles written with `does`, in source order, each with the
+	/// arguments written after it, if any (`does R[Int]`). Each names a
+	/// type known where the class is declared; whether that type is a role
+	/// is not checked by the parser, and a role may be listed twice. Empty
+	/// for a class without `does`.
+	public var roles: [TypeConstraint]
 	/// The body.
 	public var body: Block
 
 	/// Creates a class declaration node.
-	public init(scope: DeclarationScope?, name: Name, nameRange: SourceRange, parents: [TypeConstraint], body: Block) {
+	public init(
+		scope: DeclarationScope?,
+		name: Name,
+		nameRange: SourceRange,
+		parents: [TypeConstraint],
+		roles: [TypeConstraint] = [],
+		body: Block
+	) {
 		self.scope = scope
 		self.name = name
 		self.nameRange = nameRange
 		self.parents = parents
+		self.roles = roles
 		self.body = body
+	}
+}
+
+// MARK: - Roles and subsets
+
+/// A role declared with the block that is its body.
+///
+/// The name is declared in the scope around the role as soon as it has been
+/// read (``Declaration/role(_:)``). Several roles may share a name as long
+/// as they differ in their parameters: the arguments written after the name
+/// where the role is used (`R[Int]`) choose among them the way the
+/// arguments of a call choose among `multi` routines.
+///
+/// The parameters, the roles after `does` and the body share one lexical
+/// scope, the one stored in ``body``, opened with ``ScopeKind/roleBody(_:)``
+/// in front of the parameters. A parameter written `::T` makes `T` the name
+/// of a type in that scope (``Declaration/typeCapture(_:)``).
+///
+/// The statements of the body mean what they mean in a class
+/// (``ClassDeclaration``), with the role in the place of the class:
+/// attributes and methods are added to the role, and from there to every
+/// class the role is added to. The body runs once for every such class and
+/// every set of arguments, with the parameters bound to the arguments and
+/// ``ExprKind/composingClass(_:)`` standing for the class. The value of the
+/// term is the type object of the role.
+public struct RoleDeclaration: Equatable, Sendable {
+	/// The declarator written in front of `role`, or nil when there is
+	/// none; the role is then visible like an `our` declaration.
+	public var scope: DeclarationScope?
+	/// The name.
+	public var name: Name
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+	/// The parameters in square brackets after the name, or nil when none
+	/// are written. `role R[] { … }` has a signature without parameters and
+	/// means the same as no signature.
+	public var signature: Signature?
+	/// The roles written with `does`, in source order, each with the
+	/// arguments written after it, if any. The arguments may name the
+	/// parameters of this role (`role R[::T] does Q[T]`). Never the role
+	/// itself.
+	public var roles: [TypeConstraint]
+	/// The body. Its scope was opened in front of the parameters and holds them as well.
+	public var body: Block
+
+	/// Creates a role declaration node.
+	public init(
+		scope: DeclarationScope?,
+		name: Name,
+		nameRange: SourceRange,
+		signature: Signature?,
+		roles: [TypeConstraint],
+		body: Block
+	) {
+		self.scope = scope
+		self.name = name
+		self.nameRange = nameRange
+		self.signature = signature
+		self.roles = roles
+		self.body = body
+	}
+}
+
+/// A condition a value has to meet, written after `where`.
+///
+/// The expression runs with the value as its topic, and what it gives is
+/// then matched against the value the way the right side of `~~` is: a
+/// block or another routine is called with the value and has to give
+/// something true, a type has to be the type of the value, a plain value
+/// has to equal it, and `True` or `False` are the answer themselves.
+/// So `where { $_ > 0 }`, `where $_ > 0`, `where Int` and `where 5` all
+/// mean what they look like.
+///
+/// The expression has a scope of its own, opened with
+/// ``ScopeKind/constraint``, whose topic is the value being checked. It
+/// sees what is declared around it: for a parameter, the parameters in
+/// front of it and the parameter itself, which is already bound when the
+/// condition runs.
+public struct WhereClause: Equatable, Sendable {
+	/// The expression after `where`.
+	public var expression: Expr
+	/// The scope the environment opened for the expression.
+	public var scope: ScopeID
+
+	/// Creates a condition node.
+	public init(expression: Expr, scope: ScopeID) {
+		self.expression = expression
+		self.scope = scope
+	}
+}
+
+/// A type declared with `subset`: the values of another type that meet a condition.
+///
+/// The name is declared (``Declaration/type(_:)``) in the scope around the
+/// declaration once all of it has been read, so the condition cannot name
+/// the type it defines. The value of the term is the type object.
+public struct SubsetDeclaration: Equatable, Sendable {
+	/// The declarator written in front of `subset`, or nil when there is
+	/// none; the type is then visible like an `our` declaration.
+	public var scope: DeclarationScope?
+	/// The name.
+	public var name: Name
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+	/// The type written after `of`, whose values the new type narrows; nil
+	/// when none is written, which means every value qualifies.
+	public var baseType: TypeConstraint?
+	/// The condition written after `where`; nil when none is written, which
+	/// means every value of the base type qualifies.
+	public var constraint: WhereClause?
+
+	/// Creates a subset declaration node.
+	public init(
+		scope: DeclarationScope?,
+		name: Name,
+		nameRange: SourceRange,
+		baseType: TypeConstraint?,
+		constraint: WhereClause?
+	) {
+		self.scope = scope
+		self.name = name
+		self.nameRange = nameRange
+		self.baseType = baseType
+		self.constraint = constraint
 	}
 }
 
@@ -1177,6 +1375,9 @@ public struct MethodDeclaration: Equatable, Sendable {
 	/// The body. Its scope was opened in front of the signature and holds
 	/// the invocant and the parameters as well.
 	public var body: Block
+	/// True when `is default` is written after the signature: among `multi`
+	/// candidates that fit a call equally well, this one is chosen.
+	public var isDefault: Bool
 
 	/// Creates a method declaration node.
 	public init(
@@ -1186,7 +1387,8 @@ public struct MethodDeclaration: Equatable, Sendable {
 		name: String?,
 		nameRange: SourceRange?,
 		signature: Signature?,
-		body: Block
+		body: Block,
+		isDefault: Bool = false
 	) {
 		self.keyword = keyword
 		self.scope = scope
@@ -1195,6 +1397,7 @@ public struct MethodDeclaration: Equatable, Sendable {
 		self.nameRange = nameRange
 		self.signature = signature
 		self.body = body
+		self.isDefault = isDefault
 	}
 }
 
@@ -1316,6 +1519,9 @@ public struct RoutineDeclaration: Equatable, Sendable {
 	public var signature: Signature?
 	/// The body. Its scope was opened in front of the signature and holds the parameters as well.
 	public var body: Block
+	/// True when `is default` is written after the signature: among `multi`
+	/// candidates that fit a call equally well, this one is chosen.
+	public var isDefault: Bool
 
 	/// Creates a routine declaration node.
 	public init(
@@ -1324,7 +1530,8 @@ public struct RoutineDeclaration: Equatable, Sendable {
 		name: Name?,
 		nameRange: SourceRange?,
 		signature: Signature?,
-		body: Block
+		body: Block,
+		isDefault: Bool = false
 	) {
 		self.scope = scope
 		self.multiplicity = multiplicity
@@ -1332,6 +1539,7 @@ public struct RoutineDeclaration: Equatable, Sendable {
 		self.nameRange = nameRange
 		self.signature = signature
 		self.body = body
+		self.isDefault = isDefault
 	}
 }
 
@@ -1344,7 +1552,18 @@ public struct Signature: Equatable, Sendable {
 	/// object the method is called on, and its type has to accept that
 	/// object. It may lack a variable (`(Foo:D: $x)`). Nil when no invocant
 	/// is written, and always nil outside of a method.
-	public var invocant: Parameter?
+	public var invocant: Parameter? {
+		get {
+			return invocantStorage.first
+		}
+		set {
+			invocantStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``invocant``: empty or one element. A parameter is a large
+	/// value and a signature is part of many nodes that are copied by
+	/// value, so the invocant is kept out of line.
+	private var invocantStorage: [Parameter]
 	/// The source covered by the signature, parentheses included; for the
 	/// parameters after an arrow, which have none, the parameters alone.
 	public var range: SourceRange
@@ -1352,7 +1571,7 @@ public struct Signature: Equatable, Sendable {
 	/// Creates a signature node.
 	public init(parameters: [Parameter], invocant: Parameter? = nil, range: SourceRange) {
 		self.parameters = parameters
-		self.invocant = invocant
+		self.invocantStorage = invocant.map { [$0] } ?? []
 		self.range = range
 	}
 }
@@ -1422,31 +1641,86 @@ public enum TypeDefinedness: String, Equatable, Sendable {
 	case any = "_"
 }
 
+/// The arguments written in square brackets directly after the name of a
+/// type, as in `R[Int, 'a']`.
+public struct TypeArguments: Equatable, Sendable {
+	/// The arguments. They are ordinary expressions: the name of a type, a
+	/// value, or a pair passed by name.
+	public var list: ArgumentList
+	/// The arguments as written, brackets included.
+	public var text: String
+
+	/// Creates a type arguments node.
+	public init(list: ArgumentList, text: String) {
+		self.list = list
+		self.text = text
+	}
+}
+
 /// A type a value has to be of.
 public struct TypeConstraint: Equatable, Sendable {
 	/// The name of the type.
 	public var name: Name
+	/// Holds ``arguments``: empty or one element. The node is copied by
+	/// value all over the compiler, mostly without arguments, so they are
+	/// kept out of line.
+	private var argumentStorage: [TypeArguments]
+	/// The source covered by the name and what is written after it.
+	public var range: SourceRange
 	/// What is written after the name about the value being defined, as in
 	/// `Foo:D`; nil when nothing is written.
 	public var definedness: TypeDefinedness?
-	/// The source covered by the name and what is written after it.
-	public var range: SourceRange
+
+	/// The arguments written in square brackets directly after the name, as
+	/// in `R[Int]`; nil when none are written. With arguments the constraint
+	/// stands for the type they select, not for the type the name alone
+	/// stands for.
+	public var arguments: TypeArguments? {
+		get {
+			return argumentStorage.first
+		}
+		set {
+			argumentStorage = newValue.map { [$0] } ?? []
+		}
+	}
 
 	/// Creates a type constraint node.
-	public init(name: Name, definedness: TypeDefinedness? = nil, range: SourceRange) {
+	public init(
+		name: Name,
+		arguments: TypeArguments? = nil,
+		definedness: TypeDefinedness? = nil,
+		range: SourceRange
+	) {
 		self.name = name
+		self.argumentStorage = arguments.map { [$0] } ?? []
 		self.definedness = definedness
 		self.range = range
 	}
 
-	/// The constraint as written: the name, then a colon and the letter when one is written.
+	/// The constraint as written: the name, the arguments in their
+	/// brackets when there are any, then a colon and the letter when one
+	/// is written.
 	public var text: String {
-		return name.text + (definedness.map { ":" + $0.rawValue } ?? "")
+		return name.text + (arguments?.text ?? "") + (definedness.map { ":" + $0.rawValue } ?? "")
 	}
 
 	/// The native type the name stands for, or nil for a type of objects.
 	public var native: NativeType? {
 		return name.parts.count == 1 ? NativeType(rawValue: name.parts[0]) : nil
+	}
+}
+
+/// The name a parameter gives to the type of its argument, written after `::`.
+public struct TypeCapture: Equatable, Sendable {
+	/// The name, without the colons.
+	public var name: Name
+	/// The source covered by the colons and the name.
+	public var range: SourceRange
+
+	/// Creates a type capture node.
+	public init(name: Name, range: SourceRange) {
+		self.name = name
+		self.range = range
 	}
 }
 
@@ -1470,12 +1744,38 @@ public struct Parameter: Equatable, Sendable {
 	/// with `?` or a default value, and a named parameter without `!`.
 	/// False for a parameter that collects arguments, which is never missing.
 	public var isOptional: Bool
+	/// True for a parameter written as a literal value; see ``constraints``.
+	public var isLiteral: Bool
 	/// The value used when the argument is left out. The expression belongs
 	/// to the scope of the routine; it sees the parameters in front of it and
 	/// its own, which has no value yet, and it runs only when it is needed.
 	public var defaultValue: Expr?
 	/// The traits, in source order.
 	public var traits: [ParameterTrait]
+	/// The conditions written after `where`, in source order; the argument
+	/// has to meet all of them, after it has passed the type. Each sees the
+	/// parameters in front of this one and this one itself.
+	///
+	/// A parameter written as a literal value, as in `multi f(0)`, is a
+	/// parameter without a variable whose ``type`` is the type of the
+	/// literal (`Int`, `Rat`, `Num` or `Str`) and whose first condition is
+	/// the literal itself; ``isLiteral`` tells it apart.
+	public var constraints: [WhereClause]
+	/// The name written after `::` in front of the variable or in place of
+	/// it, as in `::T` and `::T $x`: from here to the end of the scope the
+	/// name stands for the type of the argument, or for the argument itself
+	/// when that is a type object. Only the parameters of a role have one.
+	public var typeCapture: TypeCapture? {
+		get {
+			return typeCaptureStorage.first
+		}
+		set {
+			typeCaptureStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``typeCapture``: empty or one element; kept out of line
+	/// because few parameters have one.
+	private var typeCaptureStorage: [TypeCapture]
 	/// The source covered by the parameter.
 	public var range: SourceRange
 
@@ -1488,6 +1788,9 @@ public struct Parameter: Equatable, Sendable {
 		isOptional: Bool = false,
 		defaultValue: Expr? = nil,
 		traits: [ParameterTrait] = [],
+		constraints: [WhereClause] = [],
+		isLiteral: Bool = false,
+		typeCapture: TypeCapture? = nil,
 		range: SourceRange
 	) {
 		self.kind = kind
@@ -1497,6 +1800,9 @@ public struct Parameter: Equatable, Sendable {
 		self.isOptional = isOptional
 		self.defaultValue = defaultValue
 		self.traits = traits
+		self.constraints = constraints
+		self.isLiteral = isLiteral
+		self.typeCaptureStorage = typeCapture.map { [$0] } ?? []
 		self.range = range
 	}
 

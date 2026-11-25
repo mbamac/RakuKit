@@ -40,6 +40,12 @@ final class TestEnvironment: CompilationEnvironment {
 	/// The invocants declared so far, in order.
 	private(set) var declaredInvocants: [Variable] = []
 
+	/// The roles declared so far, in order, with the depth of the scope each was declared in.
+	private(set) var declaredRoles: [(symbol: TypeSymbol, depth: Int)] = []
+
+	/// The names given to the types of arguments so far, in order.
+	private(set) var declaredTypeCaptures: [TypeCapture] = []
+
 	/// The number of scopes left open, the outermost one included.
 	var depth: Int {
 		return scopes.count
@@ -107,6 +113,25 @@ final class TestEnvironment: CompilationEnvironment {
 		case .invocant(let variable):
 			scopes[scopes.count - 1].insert(variable.text)
 			declaredInvocants.append(variable)
+		case .role(let symbol):
+			// A role is a type that may be declared again under its name:
+			// only a type of the name that is no role is in its way.
+			let key = "type:" + symbol.name.text
+			let roleKey = "role:" + symbol.name.text
+			if scopes[scopes.count - 1].contains(key) && !scopes[scopes.count - 1].contains(roleKey) {
+				throw SyntaxError(
+					.custom(
+						typeName: "X::Redeclaration",
+						fields: [SyntaxError.Field("symbol", .string(symbol.name.text))],
+						message: "Redeclaration of symbol '\(symbol.name.text)'."),
+					at: symbol.nameRange.upperBound, in: Source(""))
+			}
+			scopes[scopes.count - 1].insert(key)
+			scopes[scopes.count - 1].insert(roleKey)
+			declaredRoles.append((symbol, scopes.count))
+		case .typeCapture(let capture):
+			scopes[scopes.count - 1].insert("type:" + capture.name.text)
+			declaredTypeCaptures.append(capture)
 		}
 	}
 

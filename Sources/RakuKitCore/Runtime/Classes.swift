@@ -32,6 +32,9 @@
 /// free bits of its header until it is assigned to as a whole.
 enum AttributeMark {
 	static let unassigned: UInt16 = 1 << 15
+	/// The mark of an instance whose slots were moved out of it: its one
+	/// remaining field refers to the cell that holds them.
+	static let relocated: UInt16 = 1 << 14
 }
 
 extension DescriptorFlags {
@@ -164,6 +167,13 @@ struct ClassSupport: BitwiseCopyable {
 	var new = Symbol.null
 	// The type of metaobjects.
 	var metaType = TypeID.null
+	// The type of the objects that describe attributes.
+	var attributeType = TypeID.null
+	// The types that stand for the roles the sigils `@`, `%` and `&` ask
+	// for.
+	var positionalRole = TypeID.any
+	var associativeRole = TypeID.any
+	var callableRole = TypeID.any
 }
 
 /// The native side of classes, and the pattern for the methods every
@@ -474,18 +484,6 @@ enum CoreClasses {
 		return runtime.heap.makeStr(runtime.types.name(of: type))
 	}
 
-	// `.^can(name)`: whether a method call under the name would find a
-	// method.
-	static func howCan(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try CoreOperators.expect(3, arguments, "can", &runtime)
-		let text = try runtime.stringify(arguments[2])
-		guard let name = runtime.symbols.lookup(text) else {
-			return .bool(false)
-		}
-		let type = subject(&runtime, arguments)
-		return .bool(runtime.types.findMethod(name, in: type).isPresent)
-	}
-
 	// `.^find_method(name)`: the method as something to call with an
 	// invocant; the type object `Mu` when there is none.
 	static func howFindMethod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -536,13 +534,6 @@ enum CoreClasses {
 		}
 		return runtime.makeList(objects)
 	}
-
-	// `.^parents`: the type objects of the direct parents.
-	static func howParents(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let type = subject(&runtime, arguments)
-		let parents = runtime.types.parents(of: type)
-		return typeObjects(&runtime, parents)
-	}
 }
 
 extension Runtime {
@@ -565,6 +556,12 @@ extension Runtime {
 	///   parents have no consistent linearization.
 	public mutating func declareClass(name: String, parents: [TypeID] = []) throws -> TypeID {
 		let type = try defineType(name: name, parents: parents.isEmpty ? [.any] : parents)
+		makeClass(of: type)
+		return type
+	}
+
+	// Makes a type that has just been defined a class.
+	mutating func makeClass(of type: TypeID) {
 		var instantiable = true
 		for member in types.mro(of: type) where member != type {
 			if !types.isClass(member) && !hasSlotRepresentation(member) {
@@ -573,7 +570,6 @@ extension Runtime {
 		}
 		let firstSlot = types.isSubtype(type, of: .exception) ? ExceptionLayout.fieldCount : 0
 		types.makeClass(type, firstSlot: firstSlot, isInstantiable: instantiable)
-		return type
 	}
 
 	// Whether the values of a built-in type are a row of fields, so that a
@@ -688,6 +684,16 @@ extension Runtime {
 	public mutating func addCodeMethod(_ name: String, to type: TypeID, _ callable: Value) throws(Raise) {
 		let code = try methodCode(callable, name)
 		types.addMethod(.codeObject(code), named: symbols.intern(name), to: type)
+		noteRoleMethod(code, named: name, in: type)
+	}
+
+	// Remembers a method as brought by the role whose body is adding its
+	// methods to the class, if one is.
+	mutating func noteRoleMethod(_ code: ObjRef, named name: String, in type: TypeID) {
+		guard let info = types.classInfo(type), info.pointee.memberRole != .null else {
+			return
+		}
+		info.pointee.roleMethods.append((role: info.pointee.memberRole, name: symbols.intern(name), code: code))
 	}
 
 	/// Adds a submethod to a class: a method that answers for the class
@@ -706,6 +712,7 @@ extension Runtime {
 			throw fail(.invalidOperand, "The submethod '\(name)' has to be added to a class")
 		}
 		types.addSubmethod(.codeObject(code), named: symbols.intern(name), to: type)
+		noteRoleMethod(code, named: name, in: type)
 	}
 
 	/// The dispatcher a class has under a method name. When the class has
@@ -769,6 +776,10 @@ extension Runtime {
 		let dispatcher = try methodDispatcher(named: name, in: type)
 		// The class keeps the dispatcher alive.
 		try addCandidate(candidate, to: dispatcher)
+		let code = heap.decont(candidate)
+		if code.isObject {
+			noteRoleMethod(code.ref, named: name, in: type)
+		}
 		return dispatcher
 	}
 
@@ -837,9 +848,20 @@ extension Runtime {
 
 	// MARK: Attributes
 
-	// The slot of an attribute in an object. Fails for a type object and
-	// for an object that has no such attribute.
-	mutating func attributeSlot(_ object: Value, _ owner: TypeID, _ index: Int) throws(Raise) -> Int {
+	// The cell that holds the slots of an instance: the object itself, or,
+	// for an object that roles were mixed into after it was made and that
+	// had no room for their attributes, the cell its slots were moved to.
+	@inline(__always)
+	func slotHolder(of object: ObjRef) -> ObjRef {
+		if heap.aux(of: object) & AttributeMark.relocated != 0 {
+			return heap.field(object, 0).ref
+		}
+		return object
+	}
+
+	// The slot of an attribute in an object, and the cell the slot is in.
+	// Fails for a type object and for an object that has no such attribute.
+	mutating func attributeSlot(_ object: Value, _ owner: TypeID, _ index: Int) throws(Raise) -> (holder: ObjRef, slot: Int) {
 		guard object.isObject else {
 			throw fail(.invalidOperand, "Attributes can be looked up only in an object, not in \(typeName(of: object))")
 		}
@@ -848,13 +870,14 @@ extension Runtime {
 			throw raise(.adHoc, "Cannot look up attributes in a \(types.name(of: header.typeID)) type object. Did you forget a '.new'?")
 		}
 		let slot = types.slot(ofAttribute: index, declaredBy: owner, in: header.typeID)
-		guard slot >= 0, slot < Int(header.fieldCount) else {
+		let holder = slotHolder(of: object.ref)
+		guard slot >= 0, slot < Int(heap.header(of: holder).fieldCount) else {
 			throw fail(
 				.invalidOperand,
 				"An object of type \(types.name(of: header.typeID)) has no attribute \(index) of \(types.name(of: owner))"
 			)
 		}
-		return slot
+		return (holder: holder, slot: slot)
 	}
 
 	// Gives an empty slot what its attribute holds. The object is rooted
@@ -893,20 +916,20 @@ extension Runtime {
 	/// - Throws: ``Raise`` for a type object and for an object that is not
 	///   an instance of `owner`.
 	public mutating func attribute(of object: Value, declaredBy owner: TypeID, index: Int) throws(Raise) -> Value {
-		let slot = try attributeSlot(object, owner, index)
-		let content = heap.field(object.ref, slot)
+		let place = try attributeSlot(object, owner, index)
+		let content = heap.field(place.holder, place.slot)
 		if !content.isAbsent {
 			return content
 		}
-		return vivifyAttribute(object.ref, slot: slot, owner, index)
+		return vivifyAttribute(place.holder, slot: place.slot, owner, index)
 	}
 
 	/// The value of an attribute: as ``attribute(of:declaredBy:index:)``,
 	/// without the container. A `$` attribute that was never touched is
 	/// read without making its container.
 	public mutating func attributeValue(of object: Value, declaredBy owner: TypeID, index: Int) throws(Raise) -> Value {
-		let slot = try attributeSlot(object, owner, index)
-		let content = heap.field(object.ref, slot)
+		let place = try attributeSlot(object, owner, index)
+		let content = heap.field(place.holder, place.slot)
 		if !content.isAbsent {
 			return heap.decont(content)
 		}
@@ -916,14 +939,14 @@ extension Runtime {
 				return heap.field(info.pointee.attributes[index].descriptor, DescriptorLayout.defaultValue)
 			}
 		}
-		return vivifyAttribute(object.ref, slot: slot, owner, index)
+		return vivifyAttribute(place.holder, slot: place.slot, owner, index)
 	}
 
 	/// Binds an attribute: the slot holds `value` itself from now on, a
 	/// container or a value that cannot be assigned to.
 	public mutating func bindAttribute(of object: Value, declaredBy owner: TypeID, index: Int, to value: Value) throws(Raise) {
-		let slot = try attributeSlot(object, owner, index)
-		heap.setField(object.ref, slot, value)
+		let place = try attributeSlot(object, owner, index)
+		heap.setField(place.holder, place.slot, value)
 	}
 
 	/// Tells whether an attribute has been given a value: by an
@@ -931,8 +954,8 @@ extension Runtime {
 	/// Reading does not count. A natively typed attribute counts as given
 	/// a value when it holds anything but the zero of its type.
 	public mutating func isAttributeSet(of object: Value, declaredBy owner: TypeID, index: Int) throws(Raise) -> Bool {
-		let slot = try attributeSlot(object, owner, index)
-		let content = heap.field(object.ref, slot)
+		let place = try attributeSlot(object, owner, index)
+		let content = heap.field(place.holder, place.slot)
 		if content.isAbsent {
 			return false
 		}
@@ -982,7 +1005,8 @@ extension Runtime {
 			return []
 		}
 		let type = heap.typeID(of: subject)
-		let fieldCount = Int(heap.header(of: subject.ref).fieldCount)
+		let holder = slotHolder(of: subject.ref)
+		let fieldCount = Int(heap.header(of: holder).fieldCount)
 		var result: [(name: String, value: Value)] = []
 		for member in types.mro(of: type) {
 			guard let info = types.classInfo(member) else {
@@ -993,7 +1017,7 @@ extension Runtime {
 				let declaration = info.pointee.attributes[index].declaration
 				let slot = types.slot(ofAttribute: index, declaredBy: member, in: type)
 				if declaration.isPublic && slot >= 0 && slot < fieldCount {
-					var value = heap.decont(heap.field(subject.ref, slot))
+					var value = heap.decont(heap.field(holder, slot))
 					if value.isAbsent && (declaration.sigil == .scalar || declaration.sigil == .code) {
 						value = heap.field(info.pointee.attributes[index].descriptor, DescriptorLayout.defaultValue)
 					}
@@ -1022,7 +1046,10 @@ extension Runtime {
 					"Instances of the class \(types.name(of: type)), which inherits from a built-in type with a representation of its own, not yet implemented. Sorry."
 				)
 			}
-			return .object(heap.allocate(type: type, fieldCount: types.slotCount(of: type)))
+			// At least one slot, so that an object without attributes can
+			// still be given some: when roles with attributes are mixed
+			// into it, its one slot leads to where they are.
+			return .object(heap.allocate(type: type, fieldCount: max(types.slotCount(of: type), 1)))
 		}
 		if types.isSubtype(type, of: .exception) {
 			return .object(heap.allocate(type: type, fieldCount: ExceptionLayout.fieldCount))
@@ -1189,11 +1216,17 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		heap.protect(source)
 		heap.protect(replacements)
-		let count = Int(header.fieldCount)
-		let copy = heap.keep(.object(heap.allocate(type: header.typeID, fieldCount: count, aux: header.aux)))
+		// The copy holds its slots itself, wherever the original has them.
+		let holder = slotHolder(of: source.ref)
+		let count = Int(heap.header(of: holder).fieldCount)
+		let copy = heap.keep(.object(heap.allocate(
+			type: header.typeID,
+			fieldCount: count,
+			aux: header.aux & ~AttributeMark.relocated
+		)))
 		var slot = 0
 		while slot < count {
-			let content = heap.field(source.ref, slot)
+			let content = heap.field(holder, slot)
 			if content.isContainer && heap.typeID(of: content) == .scalar {
 				let container = heap.allocate(type: .scalar, fieldCount: ScalarLayout.fieldCount)
 				// A container that stands for an element not yet in its
@@ -1238,8 +1271,8 @@ extension Runtime {
 					continue
 				}
 				if declaration.sigil == .array || declaration.sigil == .hash {
-					let slot = try attributeSlot(copy, member, index - 1)
-					heap.setField(copy.ref, slot, .absent)
+					let place = try attributeSlot(copy, member, index - 1)
+					heap.setField(place.holder, place.slot, .absent)
 				}
 				let target = try attribute(of: copy, declaredBy: member, index: index - 1)
 				try assign(heap.decont(found), to: target)
@@ -1364,9 +1397,9 @@ extension Runtime {
 		return builder
 	}
 
-	// Makes a method of `Mu` out of assembled code, under each of the
-	// names.
-	mutating func installAssembledMethod(_ builder: CodeBuilder, as names: [String]) {
+	// Makes a method of a type, `Mu` unless another is named, out of
+	// assembled code, under each of the names.
+	mutating func installAssembledMethod(_ builder: CodeBuilder, as names: [String], to type: TypeID = .mu) {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let code: ObjRef
@@ -1380,7 +1413,7 @@ extension Runtime {
 		for name in names {
 			// The type keeps the closure alive from the first name on, and
 			// interning a name allocates nothing on the heap.
-			types.addMethod(.codeObject(closure.ref), named: symbols.intern(name), to: .mu)
+			types.addMethod(.codeObject(closure.ref), named: symbols.intern(name), to: type)
 		}
 	}
 
@@ -1434,10 +1467,11 @@ extension Runtime {
 		addMethod("REPR", to: .mu, CoreClasses.muRepr)
 
 		addMethod("name", to: metaType, CoreClasses.howName)
-		addMethod("can", to: metaType, CoreClasses.howCan)
 		addMethod("find_method", to: metaType, CoreClasses.howFindMethod)
 		addMethod("isa", to: metaType, CoreClasses.howIsa)
 		addMethod("mro", to: metaType, CoreClasses.howMro)
-		addMethod("parents", to: metaType, CoreClasses.howParents)
+		// `can`, `parents` and what else the metaobject tells about roles,
+		// attributes and methods: `installCoreRoles`.
+		installCoreRoles(planLength: planLength, callee: callee, store: store)
 	}
 }

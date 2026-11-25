@@ -1,0 +1,63 @@
+# What a program can ask a type about itself: its name, parents, roles,
+# attributes, methods, linearization (`.^mro`) and the methods it can do
+# (`.^can`). Each line is a program; see scripts/vectors/program-vectors.pl.
+#
+# The lists are written out by small routines declared at the start of a
+# line: `nm` joins the names of the types of a list, `an` the names of the
+# attributes, `ty` the names of their types, `pk` the names of their
+# packages, `ha` tells which of them have an accessor, and `hm` tells whether
+# a list of methods has one of a name.
+#
+# The order of the methods of a type is the order of declaration only for
+# the accessors of the attributes, so the lists of methods are asked about
+# by name. A generated method (`POPULATE`, `BUILDALL`) is not part of the
+# language and is never asked for.
+#
+# One line is given by hand: `.^can` on a role gives the list of the methods
+# of the role (the reference reports an error for a role type object).
+
+# Names
+class A::B {}; role R {}; say A::B.^name; say A::B.new.^name; say R.^name
+role R {}; class C does R {}; say C.new.^name; say C.^name; say C.HOW.name(C)
+class C {}; role R {}; say (C.new but R).^name
+
+# Parents: without Any and Mu by default, :local for the direct parents, :all with them
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; class A {}; class B is A {}; class C is B {}; say nm(C.^parents); say nm(C.^parents(:local)); say nm(C.^parents(:all))
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; class A {}; class B {}; class C is A is B {}; say nm(C.^parents(:local)); say nm(C.^parents)
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; role R {}; class A {}; class B is A does R {}; class C is B {}; say nm(C.^parents); say nm(B.^parents)
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; class A {}; say A.^parents.elems; say nm(A.^parents(:all))
+
+# Roles: own roles, roles of roles, then the roles of the parents
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; role R1 {}; role R2 {}; role R3 {}; class C1 does R1 does R2 {}; class C2 is C1 does R3 {}; say nm(C2.^roles); say nm(C2.^roles(:local)); say nm(C1.^roles(:local))
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; role R1 {}; role R2 does R1 {}; role R3 {}; class C1 does R2 does R3 {}; say nm(C1.^roles); say nm(C1.^roles(:!transitive)); say nm(R2.^roles); say nm(R1.^roles)
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; role A {}; role B does A {}; class C does B {}; say nm(C.^roles)
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; role Foo {}; role Bar does Foo {}; role Baz does Bar {}; say nm(Baz.^roles); class Q does Baz {}; say nm(Q.^roles)
+role R {}; class A {}; say A.^roles.elems; say R.^roles.elems
+
+# Does
+role R {}; role S does R {}; class A does S {}; class B is A {}; say B.^does(R); say B.^does(S); say B.^does(A); say B.^does(Mu); say A.^does(Any)
+role R {}; class A {}; say A.^does(R); say A.new.does(R)
+
+# Attributes: own first, then the roles, then the parents
+sub an(@l) { my @r; for @l -> $x { @r.push($x.name) }; @r.join(" ") }; sub ty(@l) { my @r; for @l -> $x { @r.push($x.type.^name) }; @r.join(" ") }; sub pk(@l) { my @r; for @l -> $x { @r.push($x.package.^name) }; @r.join(" ") }; sub ha(@l) { my @r; for @l -> $x { @r.push($x.has_accessor) }; @r.join(" ") }; role R { has $.r; has Int $!p }; class A { has Str $.a = "x" }; class B is A does R { has $!b; has @.l; has %.h }; say an(B.^attributes); say an(B.^attributes(:local)); say ty(B.^attributes); say pk(B.^attributes); say ha(B.^attributes)
+sub an(@l) { my @r; for @l -> $x { @r.push($x.name) }; @r.join(" ") }; role R { has $.r }; class C { has $.c }; say an(R.^attributes); my $o = C.new but R; say an($o.^attributes); say an($o.^attributes(:local))
+role R { has $.r = 4 }; class C does R {}; my $c = C.new; say C.^attributes[0].get_value($c); say C.^attributes[0].package.^name
+sub an(@l) { my @r; for @l -> $x { @r.push($x.name) }; @r.join(" ") }; class A { has $!x; has $.y }; say A.^attributes.elems; say A.new.^attributes.elems; say an(A.^attributes)
+sub an(@l) { my @r; for @l -> $x { @r.push($x.name) }; @r.join(" ") }; class Foo { has $!foo_attr }; class Bar is Foo { has $!bar_attr }; say an(Bar.^attributes); say an(Bar.^attributes(:local))
+
+# Methods: asked about by name, without the generated ones
+sub hm(@l, $w) { for @l -> $x { if $x.name eq $w { return True } }; return False }; role R { method rm {} }; class C does R { has $.x; has $!y; method m {}; submethod BUILD {}; submethod TWEAK {}; multi method mm(Int) {}; multi method mm(Str) {} }; say hm(C.^methods(:local), 'm'); say hm(C.^methods(:local), 'BUILD'); say hm(C.^methods(:local), 'TWEAK'); say hm(C.^methods(:local), 'mm'); say hm(C.^methods(:local), 'x'); say hm(C.^methods(:local), 'rm'); say hm(C.^methods(:local), 'nonesuch')
+sub hm(@l, $w) { for @l -> $x { if $x.name eq $w { return True } }; return False }; class A { method a {} }; class B is A { method b {} }; say hm(B.^methods, 'a'); say hm(B.^methods, 'b'); say hm(B.^methods(:local), 'a'); say hm(B.^methods(:local), 'b')
+role Foo { method additional() { "hey" } }; say Foo.^methods.elems; say Foo.^methods[0].name
+sub hm(@l, $w) { for @l -> $x { if $x.name eq $w { return True } }; return False }; class A { has $.bar; has $.baz; has $.antler }; say hm(A.^methods(:local), 'bar'); say hm(A.^methods(:local), 'baz'); say hm(A.^methods(:local), 'antler')
+
+# The linearization
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; class A {}; class B is A {}; class C is B {}; say nm(C.^mro)
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; role R {}; class A {}; class B is A does R {}; say nm(B.^mro); say nm((B.new but R).^mro)
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; class A {}; class B {}; class C is A is B {}; say nm(C.^mro)
+sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; class A {}; class B is A {}; class C is A {}; class D is B is C {}; say nm(D.^mro)
+
+# The methods a type can do
+role R { method m { "R" } }; class A { method m { "A" } }; class B is A does R {}; class C is B { method m { "C" } }; say C.^can("m").elems; say C.^can("nope"); say C.^can("nope").elems; say C.can("m").elems
+class A { method m {} }; say A.^can("m").elems; say A.^can("m")[0].name
+role R { method m { } }; say R.^can("m").elems	=> 1\n

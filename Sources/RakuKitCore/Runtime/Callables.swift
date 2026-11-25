@@ -99,6 +99,9 @@ enum CoreCallables {
 				try runtime.addCandidate(runtime.heap.listSlot(inherited, Int64(index)), to: dispatcher)
 				index += 1
 			}
+			// What follows is declared in the inner scope, and hides a
+			// candidate of the outer one that has the same signature.
+			runtime.heap.setField(dispatcher.ref, DispatcherLayout.inherited, .int(Int64(index)))
 		}
 		return dispatcher
 	}

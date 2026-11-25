@@ -68,6 +68,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// runtime; until then the name is known and the type is not.
 		var classes: [String: TypeID] = [:]
 		var classNames: Set<String> = []
+		// The names among `classNames` that roles were declared under: a
+		// second declaration of such a name is one more candidate of the
+		// role, not a clash.
+		var roleNames: Set<String> = []
+		// The names among `classNames` that stand for a type known only
+		// when the code runs: the type parameters of a role.
+		var typeCaptures: Set<String> = []
 	}
 
 	let source: Source
@@ -250,6 +257,20 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			}
 			scopes[current].classNames.insert(name)
 
+		case .role(let symbol):
+			let name = symbol.name.text
+			if scopes[current].classNames.contains(name) && !scopes[current].roleNames.contains(name) {
+				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
+			}
+			scopes[current].classNames.insert(name)
+			scopes[current].roleNames.insert(name)
+
+		case .typeCapture(let capture):
+			// A type from here to the end of the scope; which type, the
+			// code finds out when it runs.
+			scopes[current].classNames.insert(capture.name.text)
+			scopes[current].typeCaptures.insert(capture.name.text)
+
 		case .attribute:
 			// The parser keeps track of the attributes of a class itself,
 			// and the generator declares them from the syntax tree.
@@ -270,7 +291,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// sense: what has `$_`, `$/` and `$!` of its own.
 	func isRoutineScope(_ scope: Int) -> Bool {
 		switch scopes[scope].kind {
-		case .routine?, .handler?, .method?, .attributeDefault?:
+		case .routine?, .handler?, .method?, .attributeDefault?, .roleBody?, .constraint?:
+			// The body of a role is code of its own, run once for every
+			// class the role is composed into; a condition has its own
+			// topic, the value it is asked about.
 			return true
 		default:
 			return false
@@ -653,7 +677,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		var next = scope.rawValue
 		while next >= 0 {
 			switch scopes[next].kind {
-			case .package(let name)?, .classBody(let name)?:
+			case .package(let name)?, .classBody(let name)?, .roleBody(let name)?:
 				names.insert(name.text, at: 0)
 			default:
 				break
@@ -689,6 +713,35 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		while next >= 0 {
 			if scopes[next].classNames.contains(name) {
 				return scopes[next].classes[name]
+			}
+			next = scopes[next].parent
+		}
+		return nil
+	}
+
+	/// Tells whether a name used in a scope stands for a type parameter of
+	/// a role: a type that is known only when the body of the role runs.
+	public func isTypeCapture(named name: String, from scope: ScopeID) -> Bool {
+		var next = scope.rawValue
+		while next >= 0 {
+			if scopes[next].classNames.contains(name) {
+				return scopes[next].typeCaptures.contains(name)
+			}
+			next = scopes[next].parent
+		}
+		return false
+	}
+
+	/// The package, class or role whose block is the nearest one around a
+	/// scope: its name and what it is. `nil` outside of all of them.
+	public func nearestPackage(from scope: ScopeID) -> ScopeKind? {
+		var next = scope.rawValue
+		while next >= 0 {
+			switch scopes[next].kind {
+			case .package?, .classBody?, .roleBody?:
+				return scopes[next].kind
+			default:
+				break
 			}
 			next = scopes[next].parent
 		}

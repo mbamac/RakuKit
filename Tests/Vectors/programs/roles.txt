@@ -1,0 +1,69 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/roles.programs
+ok	role R { has $.a = 1; has $!p = 2; method m { "m" ~ $!p } }; class C does R {}; my $c = C.new(a => 5); say $c.a; say $c.m; say C.new.a	5\nm2\n1\n
+ok	role R { has $!secret = 7 }; class C does R { method peek { $!secret } }; say C.new.peek	7\n
+ok	role R { my $lex = 'Luthor'; method m { $lex } }; class C does R {}; say C.new.m	Luthor\n
+ok	role R { method greet { "hi " ~ self.name } }; class C does R { method name { "C" } }; say C.greet	hi C\n
+ok	role R { has $.v; method set($x) { $!v = $x; self } }; class C does R {}; my $a = C.new; my $b = C.new; $a.set(1); $b.set(2); say $a.v, $b.v	12\n
+ok	role R { method m { "R" } }; class C does R { method m { "C" } }; say C.m; say C.new.R::m	C\nR\n
+ok	class P { method m { "P" } }; role R { method m { "R" } }; class C is P does R {}; say C.m	R\n
+ok	class P { method m { 'P' } }; class C is P { method m { 'C' } }; say C.new.P::m()	P\n
+ok	role R { method m { 'R' } }; class C does R { method m { 'C' }; method n { self.R::m() } }; say C.new.n	R\n
+err	class C { method m { 'C' } }; class D { method m { 'D' } }; say C.new.D::m()		X::Method::InvalidQualifier	Cannot dispatch to method m on D because it is not inherited or done by C
+err	role R { method m { 'R' } }; class C { method m { 'C' } }; say C.new.R::m()		X::Method::InvalidQualifier	Cannot dispatch to method m on R because it is not inherited or done by C
+err	class P { method m { 'P' } }; class C is P { }; say C.new.P::nonesuch()		X::Method::InvalidQualifier	Cannot dispatch to method nonesuch on P because it is not inherited or done by C
+err	role R { method m { 'R' } }; class C does R { }; say C.new.R::nonesuch()		X::Method::InvalidQualifier	Cannot dispatch to method nonesuch on R because it is not inherited or done by C
+err	class P { method m { 'P' } }; class C is P { }; my $x = 5; say $x.P::m()		X::Method::InvalidQualifier	Cannot dispatch to method m on P because it is not inherited or done by Int
+err	role R { method m { ... } }; class C does R { method other { } }; say "after"		X::Comp::AdHoc	Method 'm' must be implemented by C because it is required by roles: R.
+ok	role R1 { method a {} }; role R2 { method b {} }; class C does R1 does R2 { method c {} }; say C.new.a.defined; say C.new.b.defined	False\nFalse\n
+errp	role R1 { method m { 1 } }; role R2 { method m { 2 } }; class C does R1 does R2 {}; say "after"		X::Role::Unresolved::Method	Method 'm' must be resolved by class C because it exists in multiple roles (R2, R1)
+ok	role R1 { method m { 1 } }; role R2 { method m { 2 } }; class C does R1 does R2 { method m { "C" } }; say C.m; say C.new.R1::m; say C.new.R2::m	C\n1\n2\n
+errp	role R2 { multi method m(Int $x) { 99 } }; role R3 { multi method m(Int $x) { 101 } }; class C5 does R2 does R3 {}; say "after"		X::Role::Unresolved::Multi	Multi method 'm' with signature :(C5 $:: Int $x, *%_)' must be resolved by class C5 because it exists in multiple roles (R3, R2)
+ok	role RoleS { multi method d(Str $x) { 'string' } }; role RoleI { multi method d(Int $x) { 'integer' } }; class M does RoleS does RoleI { multi method d(Any $x) { 'any' } }; say M.d(876); say M.d('7'); say M.d(1.2)	integer\nstring\nany\n
+ok	role R { method m { 1 } }; class C does R does R {}; say C.m	1\n
+ok	role DA { method foo { "OH HAI" } }; role DB does DA {}; role DC does DA {}; class DD does DB does DC {}; say DD.new.foo	OH HAI\n
+ok	role A { method m { "A" } }; role B does A {}; class C does A does B {}; say C.m	A\n
+ok	role R { method m { "R" } }; class P does R {}; class K is P {}; say K.m; say K ~~ R; say K.new ~~ R; say K.does(R); say K.^does(R); say P.^does(R); say K.new.does(R)	R\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n
+ok	role A { method a { "a" } }; role B does A { method b { "b" } }; class C does B {}; say C.a; say C.b; say C ~~ A; say C ~~ B; say B ~~ A; say A ~~ B	a\nb\nTrue\nTrue\nTrue\nFalse\n
+ok	role R { method m { ... } }; class C does R { method m { "C" } }; role S { method m { "S" } }; class D does R does S {}; class E does R { has $.m = "attr" }; say C.m; say D.m; say E.new.m	C\nS\nattr\n
+ok	class P { method m { "P" } }; role R { method m { ... } }; class C is P does R {}; say C.m	P\n
+err	role R { method m { ... } }; class C does R {}; say "after"		X::Comp::AdHoc	Method 'm' must be implemented by C because it is required by roles: R.
+errp	role R { has $.x }; class C does R { has $.x }; say "after"		X::Role::Attribute::Exists	Attribute '$!x' already exists in the class 'C', but a role also wishes to compose it
+errp	role R1 { has $.x }; role R2 { has $.x }; class C does R1 does R2 {}; say "after"		X::Role::Attribute::Conflicts	Attribute '$!x' conflicts in role
+err	class A {}; class B does A {}; say "after"		X::Composition::NotComposable	A is not composable, so B cannot compose it
+ok	my @t; role R { has $!r; submethod TWEAK() { @t.push("R"); $!r = 42 }; method r() { $!r } }; class D does R { submethod TWEAK() { @t.push("D"); self.R::TWEAK() } }; my $d = D.new; say @t.join; say $d.r	DR\n42\n
+ok	my @t; role R { has $!r; submethod TWEAK() { @t.push("R"); $!r = 42 }; method r() { $!r } }; class D does R { submethod TWEAK() { @t.push("D") } }; my $d = D.new; say @t.join; say $d.r.defined	D\nFalse\n
+ok	my @t; role R { has $!r; submethod TWEAK() { @t.push("R"); $!r = 42 }; method r() { $!r } }; class D does R { }; my $d = D.new; say @t.join; say $d.r	R\n42\n
+errp	my @t; role R { submethod TWEAK() { @t.push("R") } }; role T { submethod TWEAK() { @t.push("T") } }; class D does R does T { }; say "after"		X::Role::Unresolved::Method	Method 'TWEAK' must be resolved by class D because it exists in multiple roles (T, R)
+ok	role AddBuild { has $.did_build = 0; submethod BUILD() { $!did_build = 1 } }; class MyClass does AddBuild {}; say MyClass.new.did_build	1\n
+ok	role R { method a { $?CLASS.^name }; method c { $?PACKAGE.^name }; method d { $?ROLE.^name } }; class C does R {}; say C.a; say C.c; say C.d	C\nR\nR\n
+ok	role R { method a { $?CLASS.^name }; method c { $?PACKAGE.^name } }; class C does R {}; class D is C {}; say D.a; say D.c	C\nR\n
+ok	role R { method a { $?CLASS.^name }; method c { $?PACKAGE.^name }; method d { $?ROLE.^name } }; say R.a; say R.c; say R.d; say R.new.a	R\nR\nR\nR\n
+ok	role R { say "body: ", $?CLASS.^name, " ", $?ROLE.^name }; class C does R {}; class D does R {}; say "end"	body: C R\nbody: D R\nend\n
+ok	role R { method where() { "method in " ~ $?CLASS.^name }; method pkg() { $?PACKAGE.^name } }; class CL1 does R {}; class CL2 does R {}; say CL1.where; say CL2.where; say CL1.pkg	method in CL1\nmethod in CL2\nR\n
+ok	class C { method a { $?CLASS.^name }; method c { $?PACKAGE.^name } }; class D is C {}; say D.a; say D.c	C\nC\n
+errp	say $?ROLE.^name		X::Undeclared	Variable '$?ROLE' is not declared
+ok	role R[::T] { method t { T.^name } }; class C does R[Int] {}; say C.t; say C ~~ R; say C ~~ R[Int]; say C ~~ R[Str]; say R[Int] ~~ R; say R ~~ R[Int]; say R[Int].^name; sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; say nm(C.^roles)	Int\nTrue\nTrue\nFalse\nTrue\nFalse\nR[Int]\nR[Int]\n
+ok	role R[$x] { method x { $x } }; class C does R[42] {}; class D does R["s"] {}; say C.x; say D.x; say R[42].^name; say C ~~ R[42]	42\ns\nR[Int]\nTrue\n
+ok	role R[Int $x] { method w { "Int $x" } }; role R[Str $x] { method w { "Str $x" } }; class A does R[1] {}; class B does R["a"] {}; say A.w; say B.w	Int 1\nStr a\n
+ok	role R { method x { 1 } }; role R[$x] { method x { 2 } }; role R[$x, $y] { method x { 3 } }; class A does R {}; class B does R[1] {}; class D does R[1, 2] {}; say A.x; say B.x; say D.x	1\n2\n3\n
+ok	role R[::T] { method t { T.^name } }; say R[Int].new.t; say R[Int].new.^name	Int\nR[Int]\n
+ok	role R[::T] { has T $.v; method kind { $!v.^name } }; class C does R[Int] {}; say C.new(v => 5).v; say C.new.kind; say (try C.new(v => "a")) // $!.^name	5\nInt\nX::TypeCheck::Assignment\n
+ok	role R[::T] {}; say R; say R[Int]; say R[Int].raku; say R.raku; say R[Int] === R[Int]	(R)\n(R[Int])\nR[Int]\nR\nTrue\n
+err	role R[Int $x] {}; class C does R["a"] {}; say "after"		X::Role::Parametric::NoSuchCandidate	No appropriate parametric role variant available for 'R':
+ok	role R[::A, ::B] { method ab { A.^name ~ "," ~ B.^name } }; class C does R[Int, Str] {}; say C.ab; say R[Int, Str].^name	Int,Str\nR[Int,Str]\n
+ok	role R[::T] {}; class C does R[Int] {}; sub f(R[Int] $x) { "ok" }; say f(C.new); my $one = 1; say (try f($one)) // $!.^name	ok\nX::TypeCheck::Binding::Parameter\n
+ok	role R[::T] {}; class C does R[Int] {}; say C.does(R); say C.does(R[Int]); say C.does(R[Str]); say C.^does(R[Int])	True\nTrue\nFalse\nTrue\n
+ok	role R[$x = 7] { method x { $x } }; class C does R {}; class D does R[1] {}; say C.x; say D.x	7\n1\n
+ok	role P[::T] { method a { $?CLASS.^name }; method c { $?PACKAGE.^name }; method d { $?ROLE.^name } }; class C does P[Int] {}; say C.a; say C.c; say C.d	C\nP\nP\n
+ok	role R { has $.x; method m { "m" } }; my $o = R.new(x => 1); say $o.x; say $o.m; say $o.^name; say $o ~~ R; say $o.WHAT === R; say R.^name	1\nm\nR\nTrue\nFalse\nR\n
+ok	role R {}; say R; say R.raku; say R.defined; say R.DEFINITE; say R.gist	(R)\nR\nFalse\nFalse\n(R)\n
+ok	role R { method m { "m " ~ self.^name } }; say R.m	m R\n
+ok	role R {}; say R.new.WHAT === R.new.WHAT; say R.new.WHAT.^name	True\nR\n
+ok	sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; role A {}; role B does A {}; say nm(B.new.^roles); say nm(B.new.^parents)	B A\n\n
+ok	role R {}; class C does R {}; class D {}; say C ~~ R; say C.new ~~ R; say D ~~ R; say R ~~ R; say R ~~ C; say R ~~ Any; say R ~~ Mu	True\nTrue\nFalse\nTrue\nFalse\nTrue\nTrue\n
+ok	role C2 {}; class DoesC does C2 {}; my C2 $x; say $x.^name; $x = DoesC.new; say $x.^name	C2\nDoesC\n
+ok	say 1.does(Numeric); say 1.does(Real); say 1.does(Int); say Int.does(Numeric); say "a".does(Stringy); say [].does(Positional)	True\nTrue\nTrue\nTrue\nTrue\nTrue\n
+errp	role R { has $.g }; role S does R { has $.g }; S.new		X::Role::Attribute::Conflicts	Attribute '$!g' conflicts in role 'S' composition: declared in both 'S' and 'R'
+err	role R[::T] { method t { T.^name } }; say R.new.^name		X::Role::Parametric::NoSuchCandidate	No appropriate parametric role variant available for 'R':
+ok	sub nm(@l) { my @r; for @l -> $x { @r.push($x.^name) }; @r.join(" ") }; role Foo {}; role Bar does Foo {}; role Baz does Bar {}; say nm(Baz.^roles); class Q does Baz {}; say nm(Q.^roles)	Bar Foo\nBaz Bar Foo\n
+ok	role R { say "start" }; say "before"; class C does R {}; say "after"	start\nbefore\nafter\n

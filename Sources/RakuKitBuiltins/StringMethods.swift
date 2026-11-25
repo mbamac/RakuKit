@@ -62,7 +62,8 @@ enum StringMethods {
 
 	// An argument as a whole number, cut towards zero.
 	private static func wholeNumber(_ runtime: inout Runtime, _ argument: Value) throws(Raise) -> Int {
-		let number = try runtime.numify(runtime.heap.decont(argument))
+		// An `Int` object that fits 64 bits is one a role was mixed into.
+		let number = runtime.heap.plainInt(try runtime.numify(runtime.heap.decont(argument)))
 		if number.isInt {
 			return Int(clamping: number.intValue)
 		}

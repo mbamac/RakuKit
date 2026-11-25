@@ -36,18 +36,35 @@ public struct Parser {
 	/// known when the braces close.
 	var scopeFacts: [ScopeFacts] = [ScopeFacts()]
 
-	/// The classes whose bodies are being parsed, innermost last.
+	/// The classes and roles whose bodies are being parsed, innermost last.
 	var classContexts: [ClassContext] = []
+
+	/// The attributes a class gets from each role this parser has read, by
+	/// the name of the role, each as sigil and name without twigil: those
+	/// the role declares and those of the roles it takes in. Roles that
+	/// share a name share an entry. A role whose attributes are not all
+	/// known (one it takes in was not read by this parser) has the value nil.
+	var roleAttributes: [String: Set<String>?] = [:]
 
 	/// How many methods and attribute default values enclose the cursor.
 	/// Above zero, `self` and the attributes of the object are available;
 	/// blocks and routines nested in a method see them too.
 	var selfDepth = 0
 
-	/// What the parser knows of a class while it reads the body.
+	/// What a body that takes attributes and methods belongs to.
+	enum ClassContextKind: String {
+		case `class`
+		case role
+	}
+
+	/// What the parser knows of a class or a role while it reads the body.
 	struct ClassContext {
 		/// The name as declared.
 		var name: Name
+		/// Whether the body is that of a class or of a role.
+		var kind = ClassContextKind.class
+		/// The names of the roles written after `does` in the head.
+		var composedRoles: [String] = []
 		/// The attributes declared so far, each as sigil and name without twigil.
 		var attributes: Set<String> = []
 		/// The attributes used directly (`$!x`), in source order. A use may

@@ -90,7 +90,8 @@ enum StringOperators {
 	static func repeatCount(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Int64 {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		var value = try runtime.numify(operand)
+		// An `Int` object that fits 64 bits is one a role was mixed into.
+		var value = runtime.heap.plainInt(try runtime.numify(operand))
 		runtime.heap.protect(value)
 		if value.isBool {
 			return value.boolValue ? 1 : 0

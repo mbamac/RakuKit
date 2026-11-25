@@ -416,9 +416,16 @@ public enum DispatcherLayout {
 	@inlinable @inline(__always)
 	public static var name: Int { 4 }
 
+	/// How many of the first candidates were taken over from the
+	/// dispatcher of an enclosing scope, an `Int`; absent for none. A
+	/// candidate declared with the signature of one of those takes its
+	/// place.
+	@inlinable @inline(__always)
+	public static var inherited: Int { 5 }
+
 	/// Number of fields.
 	@inlinable @inline(__always)
-	public static var fieldCount: Int { 5 }
+	public static var fieldCount: Int { 6 }
 }
 
 /// References to the objects the runtime needs at hand.

@@ -37,6 +37,9 @@ extension CodeGenerator {
 	// class after its parents, which have to be declared in front of it,
 	// and in front of the classes declared in its body.
 	mutating func declareClasses(_ statements: [Statement], _ runtime: inout Runtime) throws {
+		// The roles first: a class names the ones it does. The subsets
+		// last: one of them may refine a class.
+		try declareRoles(statements, &runtime)
 		for declaration in TreeSurvey.classes(in: statements) {
 			let position = declaration.nameRange.lowerBound
 			guard let outer = environment.parent(of: declaration.body.scope) else {
@@ -46,6 +49,9 @@ extension CodeGenerator {
 			for parent in declaration.parents {
 				guard let type = typeID(named: parent.name.text, from: outer, runtime) else {
 					throw notYetImplemented("The type '\(parent.name.text)'", at: parent.range.lowerBound)
+				}
+				guard !runtime.types.isRole(type), !runtime.types.isSubset(type), parent.arguments == nil else {
+					throw notYetImplemented("A class that inherits from the role or subset '\(parent.text)'", at: parent.range.lowerBound)
 				}
 				parents.append(type)
 			}
@@ -71,7 +77,9 @@ extension CodeGenerator {
 			for attribute in TreeSurvey.attributes(in: declaration.body.statements) {
 				try declareAttribute(attribute, of: type, named: fullName, scope: declaration.body.scope, &runtime)
 			}
+			try checkRoles(of: declaration, type, from: outer, &runtime)
 		}
+		try declareSubsets(statements, &runtime)
 	}
 
 	func coreSigil(_ sigil: Sigil) -> ParameterInfo.Sigil {
@@ -140,6 +148,37 @@ extension CodeGenerator {
 		return Runtime.attributeKey(declaredBy: type, index: index)
 	}
 
+	// The key of an attribute named in a method, in a register. In a class
+	// it is a constant. In a role it is a variable of the role's body,
+	// which the method captures: where the attribute lies is known only
+	// when the role is composed into a class.
+	mutating func emitAttributeKey(_ variable: Variable, into target: Register, _ runtime: borrowing Runtime) throws {
+		if currentClass == nil, let location = locate(CodeGenerator.roleKeyName(variable.name, coreSigil(variable.sigil))) {
+			emitLoad(location, into: target)
+			return
+		}
+		if let type = currentClass,
+			runtime.types.attributeIndex(named: variable.name, sigil: coreSigil(variable.sigil), in: type) == nil,
+			!runtime.types.conformances(of: type).isEmpty
+		{
+			// Not an attribute the class declares: one a role of the
+			// class brings, whose place is known when the role has been
+			// composed.
+			let mark = nextRegister
+			let window = try allocate(3, at: variable.range.lowerBound)
+			let pooled = builder.constant(typeObject: type)
+			builder.emit(.loadConst, window, pooled)
+			let name = builder.constant(string: variable.name)
+			builder.emit(.loadConst, window.advanced(by: 1), name)
+			builder.emitLoadInt(window.advanced(by: 2), Int64(coreSigil(variable.sigil).rawValue))
+			builder.emitCallNative(runtime.roleIntrinsics.attributeKeyByName, window, argumentCount: 3)
+			builder.emit(.move, target, window)
+			release(to: mark)
+			return
+		}
+		builder.emitLoadInt(target, try attributeKey(variable, runtime))
+	}
+
 	// MARK: The entry of the scope around a package or a class
 
 	// Makes, at the entry of a scope, what the packages and classes
@@ -151,6 +190,23 @@ extension CodeGenerator {
 				try preEnterPackage(package.body, &runtime)
 			case .classDeclaration(let declaration):
 				try preEnterClass(declaration, &runtime)
+			default:
+				break
+			}
+		}
+	}
+
+	// Gives the roles and the subsets declared in a scope what only
+	// exists while the program runs: the bodies of the roles and the
+	// conditions of the subsets, closures over that scope. Done in front
+	// of the classes of the scope, which compose the roles.
+	mutating func preEnterRoles(_ statements: [Statement], _ runtime: inout Runtime) throws {
+		for expression in TreeSurvey.packageBlocks(in: statements) {
+			switch expression.kind {
+			case .roleDeclaration(let declaration):
+				try preEnterRole(declaration, &runtime)
+			case .subsetDeclaration(let declaration):
+				try preEnterSubset(declaration, &runtime)
 			default:
 				break
 			}
@@ -215,6 +271,11 @@ extension CodeGenerator {
 		try emitClassCall(runtime.classIntrinsics.beginClass, type, at: position)
 		try enterScope(block.scope, block.statements, at: block.range.lowerBound, &runtime)
 		try emitPackageRoutines(of: block.scope, block.statements, at: position, &runtime)
+		// The roles in front of the members of the class: a method the
+		// class declares replaces one a role has given it.
+		for role in declaration.roles {
+			try emitComposition(of: role, into: type, isDirect: true, &runtime)
+		}
 		try emitClassMembers(declaration, type, &runtime)
 		setLine(position)
 		try emitClassCall(runtime.classIntrinsics.composeClass, type, at: position)
@@ -224,9 +285,12 @@ extension CodeGenerator {
 
 	// A call of one of the natives that build a class: the class, then a
 	// name or an index, then a closure, as far as they are given.
+	//
+	// Without a type the class is the one a role is being composed into,
+	// which the body of the role knows only when it runs.
 	mutating func emitClassCall(
 		_ native: NativeID,
-		_ type: TypeID,
+		_ type: TypeID?,
 		name: String? = nil,
 		index: Int? = nil,
 		function: CompiledFunction? = nil,
@@ -234,8 +298,7 @@ extension CodeGenerator {
 	) throws {
 		let mark = nextRegister
 		let window = try allocate(3, at: position)
-		let pooled = builder.constant(typeObject: type)
-		builder.emit(.loadConst, window, pooled)
+		try emitClassObject(type, into: window, at: position)
 		var count = 1
 		if let name {
 			let text = builder.constant(string: name)
@@ -259,8 +322,60 @@ extension CodeGenerator {
 	// join; the other methods; the accessors and the default values of the
 	// attributes.
 	mutating func emitClassMembers(_ declaration: ClassDeclaration, _ type: TypeID, _ runtime: inout Runtime) throws {
-		let scope = declaration.body.scope
-		let methods = TreeSurvey.methods(in: declaration.body.statements)
+		var declaredNames = try emitMethods(
+			of: declaration.body.scope,
+			declaration.body.statements,
+			type,
+			packageName: runtime.types.name(of: type),
+			&runtime
+		)
+
+		for attribute in TreeSurvey.attributes(in: declaration.body.statements) {
+			let position = attribute.variable.range.lowerBound
+			guard let index = runtime.types.attributeIndex(named: attribute.variable.name, sigil: coreSigil(attribute.variable.sigil), in: type) else {
+				throw internalError("The class has no attribute '\(attribute.storageName)'", at: position)
+			}
+			// A method the class declares under the name takes the place
+			// of the accessor.
+			if attribute.hasAccessor && !declaredNames.contains(attribute.variable.name) {
+				declaredNames.insert(attribute.variable.name)
+				let function = try compileAccessor(attribute, type, index, &runtime)
+				setLine(position)
+				try emitClassCall(runtime.classIntrinsics.addMethod, type, name: attribute.variable.name, function: function, at: position)
+			}
+			if let value = attribute.defaultValue {
+				let function = try compileAttributeDefault(value, name: attribute.storageName, &runtime)
+				setLine(position)
+				try emitClassCall(runtime.classIntrinsics.setAttributeDefault, type, index: index, function: function, at: position)
+			}
+		}
+	}
+
+	// The type object of the class whose members are being emitted: a
+	// constant, or, in the body of a role, the class the role is being
+	// composed into.
+	mutating func emitClassObject(_ type: TypeID?, into target: Register, at position: Int) throws {
+		if let type {
+			let pooled = builder.constant(typeObject: type)
+			builder.emit(.loadConst, target, pooled)
+			return
+		}
+		guard let location = locate(CodeGenerator.composingClassName) else {
+			throw internalError("No class is being composed here", at: position)
+		}
+		emitLoad(location, into: target)
+	}
+
+	// The methods of a class or of a role, see `emitClassMembers`. Returns
+	// the names that are taken, which no accessor may take again.
+	mutating func emitMethods(
+		of scope: ScopeID,
+		_ statements: [Statement],
+		_ type: TypeID?,
+		packageName: String,
+		_ runtime: inout Runtime
+	) throws -> Set<String> {
+		let methods = TreeSurvey.methods(in: statements)
 		var declaredNames: Set<String> = []
 		var singles: Set<String> = []
 
@@ -293,8 +408,7 @@ extension CodeGenerator {
 			setLine(position)
 			let mark = nextRegister
 			let window = try allocate(2, at: position)
-			let pooled = builder.constant(typeObject: type)
-			builder.emit(.loadConst, window, pooled)
+			try emitClassObject(type, into: window, at: position)
 			let text = builder.constant(string: name)
 			builder.emit(.loadConst, window.advanced(by: 1), text)
 			builder.emitCallNative(runtime.classIntrinsics.methodDispatcher, window, argumentCount: 2)
@@ -308,6 +422,11 @@ extension CodeGenerator {
 				continue
 			}
 			let position = method.nameRange?.lowerBound ?? method.body.range.lowerBound
+			if type == nil && CodeGenerator.isStub(method) {
+				// A method a role only asks for: the class gets it from
+				// elsewhere, which was checked when the class was declared.
+				continue
+			}
 			declaredNames.insert(name)
 			let native: NativeID
 			if method.multiplicity == .multi {
@@ -322,7 +441,7 @@ extension CodeGenerator {
 						.custom(
 							typeName: "X::Method::Duplicate",
 							fields: [SyntaxError.Field("method", .string(name))],
-							message: "Package '\(runtime.types.name(of: type))' already has a \(method.keyword.rawValue) '\(name)' (did you mean to declare a multi method?)"
+							message: "Package '\(packageName)' already has a \(method.keyword.rawValue) '\(name)' (did you mean to declare a multi method?)"
 						),
 						at: position,
 						in: source
@@ -335,26 +454,7 @@ extension CodeGenerator {
 			setLine(position)
 			try emitClassCall(native, type, name: name, function: function, at: position)
 		}
-
-		for attribute in TreeSurvey.attributes(in: declaration.body.statements) {
-			let position = attribute.variable.range.lowerBound
-			guard let index = runtime.types.attributeIndex(named: attribute.variable.name, sigil: coreSigil(attribute.variable.sigil), in: type) else {
-				throw internalError("The class has no attribute '\(attribute.storageName)'", at: position)
-			}
-			// A method the class declares under the name takes the place
-			// of the accessor.
-			if attribute.hasAccessor && !declaredNames.contains(attribute.variable.name) {
-				declaredNames.insert(attribute.variable.name)
-				let function = try compileAccessor(attribute, type, index, &runtime)
-				setLine(position)
-				try emitClassCall(runtime.classIntrinsics.addMethod, type, name: attribute.variable.name, function: function, at: position)
-			}
-			if let value = attribute.defaultValue {
-				let function = try compileAttributeDefault(value, name: attribute.storageName, &runtime)
-				setLine(position)
-				try emitClassCall(runtime.classIntrinsics.setAttributeDefault, type, index: index, function: function, at: position)
-			}
-		}
+		return declaredNames
 	}
 
 	// MARK: Methods
@@ -377,6 +477,7 @@ extension CodeGenerator {
 			closureType: .method,
 			role: role,
 			isMethod: true,
+			isDefault: declaration.isDefault,
 			&runtime
 		)
 	}
@@ -531,11 +632,10 @@ extension CodeGenerator {
 	// hash), or its value.
 	mutating func emitAttribute(_ variable: Variable, asValue: Bool, into target: Register, _ runtime: inout Runtime) throws {
 		let position = variable.range.lowerBound
-		let key = try attributeKey(variable, runtime)
 		let mark = nextRegister
 		let window = try allocate(2, at: position)
 		try emitSelf(at: position, into: window)
-		builder.emitLoadInt(window.advanced(by: 1), key)
+		try emitAttributeKey(variable, into: window.advanced(by: 1), runtime)
 		setLine(position)
 		let native = asValue ? runtime.classIntrinsics.attributeValue : runtime.classIntrinsics.attribute
 		builder.emitCallNative(native, window, argumentCount: 2)
@@ -546,11 +646,10 @@ extension CodeGenerator {
 	// `$!x := value`: the attribute stands for what the right side gives
 	// from now on. The result is what was bound.
 	mutating func emitAttributeBinding(_ variable: Variable, _ value: Expr, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
-		let key = try attributeKey(variable, runtime)
 		let mark = nextRegister
 		let window = try allocate(3, at: position)
 		try emitSelf(at: position, into: window)
-		builder.emitLoadInt(window.advanced(by: 1), key)
+		try emitAttributeKey(variable, into: window.advanced(by: 1), runtime)
 		if variable.sigil == .scalar {
 			try emitExpression(value, into: window.advanced(by: 2), &runtime)
 		} else {
@@ -569,11 +668,19 @@ extension CodeGenerator {
 	// `.^name(args)`: the method of the metaobject, called with the
 	// invocant in front of the arguments.
 	mutating func emitMetaMethodCall(_ call: MethodCall, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if try emitSpecialMetaMethodCall(call, into: target, &runtime) {
+			return
+		}
 		let arguments = try positionalArguments(call.arguments)
 		let mark = nextRegister
 		let window = try allocate(arguments.count + 2, at: position)
 		try emitValue(call.invocant, into: window.advanced(by: 1), &runtime)
 		builder.emit(.decont, window.advanced(by: 1), window.advanced(by: 1))
+		if CodeGenerator.metaMethodsOfPun.contains(call.name) {
+			// Asked about a role, these tell about the class that stands
+			// in for it.
+			try emitPunIfRole(window.advanced(by: 1), at: position, &runtime)
+		}
 		builder.emit(.move, window, window.advanced(by: 1))
 		setLine(position)
 		builder.emitCallNative(runtime.classIntrinsics.how, window, argumentCount: 1)

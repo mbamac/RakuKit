@@ -95,9 +95,7 @@ extension Parser {
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
 		}
-		if let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
-			throw notYetImplemented("Traits on routines", at: lexer.position)
-		}
+		let isDefault = try parseRoutineTraits(unsupported: "Traits on routines")
 		guard lexer.peek() == "{" else {
 			throw makeError(.missing(what: "block"), at: headEnd)
 		}
@@ -110,9 +108,40 @@ extension Parser {
 		closeScope()
 
 		let declaration = RoutineDeclaration(
-			scope: scope, multiplicity: multiplicity, name: name, nameRange: nameRange, signature: signature, body: body)
+			scope: scope, multiplicity: multiplicity, name: name, nameRange: nameRange, signature: signature, body: body,
+			isDefault: isDefault)
 		let range = SourceRange(start, lexer.position)
 		return TermResult(expression: Expr(kind: .routine(declaration), range: range))
+	}
+
+	/// Parses the traits between the head of a routine or a method and its
+	/// body, and the space after them; the cursor is where the first would start.
+	///
+	/// Only `is default` is known.
+	/// - Parameter feature: How the traits that are not handled are named in the diagnostic.
+	/// - Returns: True when `is default` is among the traits.
+	mutating func parseRoutineTraits(unsupported feature: String) throws -> Bool {
+		var isDefault = false
+		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
+			let traitStart = lexer.position
+			var probe = lexer
+			probe.position = word.end
+			try probe.skipWhitespace()
+			// An argument after the trait, as in `is default(False)`, is not handled.
+			guard word.text == "is", let trait = probe.peekIdentifier(), trait.text == "default",
+				!CharacterClass.isOne(lexer.scalar(at: trait.end), of: "(:<[")
+			else {
+				throw notYetImplemented(feature, at: traitStart)
+			}
+			if isDefault {
+				let worry = makeError(.adHoc(payload: "Duplicate 'is default' trait"), at: traitStart)
+				worries.append(worry)
+			}
+			isDefault = true
+			lexer.position = trait.end
+			try lexer.skipWhitespace()
+		}
+		return isDefault
 	}
 
 	/// The offset just past the extensions of a name that start at `index`:
@@ -281,10 +310,15 @@ extension Parser {
 	/// Every parameter is declared in the current scope, which is the scope
 	/// of the routine the signature belongs to.
 	///
-	/// - Parameter ofMethod: The signature belongs to a method: its first
-	///   parameter may be followed by a colon, which makes it the invocant.
-	mutating func parseSignature(ofMethod: Bool = false) throws -> Signature {
+	/// - Parameters:
+	///   - ofMethod: The signature belongs to a method: its first parameter
+	///     may be followed by a colon, which makes it the invocant.
+	///   - ofRole: The signature belongs to a role: it stands in square
+	///     brackets (the cursor is on the opening one), and a parameter may
+	///     give a name to the type of its argument.
+	mutating func parseSignature(ofMethod: Bool = false, ofRole: Bool = false) throws -> Signature {
 		let start = lexer.position
+		let closing: Unicode.Scalar = ofRole ? "]" : ")"
 		lexer.advance()
 		var parameters: [Parameter] = []
 		var invocant: Parameter? = nil
@@ -295,14 +329,15 @@ extension Parser {
 		var zone = ParameterZone.required
 		while true {
 			try lexer.skipWhitespace()
-			if lexer.peek() == ")" {
+			if lexer.peek() == closing {
 				break
 			}
 			if lexer.matches("-->") {
 				throw notYetImplemented("Return types in signatures", at: lexer.position)
 			}
 			let isFirst = parameters.isEmpty && invocant == nil
-			let (parameter, hasInvocantMarker) = try parseParameter(asInvocant: ofMethod && isFirst)
+			let (parameter, hasInvocantMarker) = try parseParameter(
+				asInvocant: ofMethod && isFirst, allowsTypeCapture: ofRole)
 			// The invocant counts for the order like any parameter: an
 			// optional or named one refuses what follows it.
 			try checkOrder(of: parameter, zone: &zone)
@@ -332,7 +367,7 @@ extension Parser {
 				lexer.advance()
 				continue
 			}
-			if next == ")" {
+			if next == closing {
 				break
 			}
 			if lexer.matches("-->") {
@@ -385,6 +420,19 @@ extension Parser {
 		let name = Name(parts: parts)
 		let nameEnd = end
 
+		// Square brackets directly after the name hold the arguments that
+		// select one type among those the name stands for.
+		var arguments: TypeArguments? = nil
+		if lexer.scalar(at: end) == "[" {
+			guard isTypeName(name) else {
+				throw makeError(.invalidParameterType(typename: lexer.source.text(in: start..<nameEnd)), at: start)
+			}
+			lexer.position = end
+			arguments = try parseTypeArguments()
+			end = lexer.position
+			lexer.position = start
+		}
+
 		// A colon and a word directly after the name say whether the value
 		// has to be defined. A colon followed by anything else is left: it
 		// marks the invocant.
@@ -410,7 +458,29 @@ extension Parser {
 		}
 		lexer.position = end
 		try lexer.skipWhitespace()
-		return TypeConstraint(name: name, definedness: definedness, range: SourceRange(start, end))
+		return TypeConstraint(
+			name: name, arguments: arguments, definedness: definedness, range: SourceRange(start, end))
+	}
+
+	/// Parses the arguments of a type in square brackets; the cursor is on the opening bracket.
+	mutating func parseTypeArguments() throws -> TypeArguments {
+		let start = lexer.position
+		let line = lexer.source.line(at: start)
+		lexer.advance()
+		try lexer.skipWhitespace()
+		var arguments: [Argument] = []
+		if lexer.peek() != "]" {
+			let expression = try parseExpression(tighterThan: .listPrefix)
+			arguments = try self.arguments(from: expression)
+			try lexer.skipWhitespace()
+		}
+		guard lexer.peek() == "]" else {
+			throw makeError(.failGoal(dba: "type arguments", goal: "']'", lineReal: line), at: lexer.position)
+		}
+		lexer.advance()
+		let range = SourceRange(start, lexer.position)
+		return TypeArguments(
+			list: ArgumentList(arguments: arguments, range: range), text: lexer.source.text(in: start..<lexer.position))
 	}
 
 	/// Parses one parameter and declares its variable.
@@ -420,16 +490,46 @@ extension Parser {
 	/// arguments, `|` for all of them as one value), the variable, `?` or
 	/// `!`, traits, and a default value. A colon instead of a default value
 	/// marks the parameter as the invocant; the colon is consumed.
-	/// - Parameter asInvocant: The parameter stands where a method takes its
-	///   invocant: when the colon follows, the variable is declared as the
-	///   invocant instead of as a parameter.
+	///
+	/// Two more forms stand in the place of the type and the variable: a
+	/// literal value (`0`, `-1.5`, `'a'`), which only an equal argument of
+	/// its type fits, and, for a role, `::T`, which names the type of the
+	/// argument. Conditions after `where` follow the traits.
+	/// - Parameters:
+	///   - asInvocant: The parameter stands where a method takes its
+	///     invocant: when the colon follows, the variable is declared as the
+	///     invocant instead of as a parameter.
+	///   - allowsTypeCapture: The parameter belongs to a role.
 	/// - Returns: The parameter, and whether the invocant colon followed it.
-	mutating func parseParameter(asInvocant: Bool = false) throws -> (parameter: Parameter, hasInvocantMarker: Bool) {
+	mutating func parseParameter(
+		asInvocant: Bool = false,
+		allowsTypeCapture: Bool = false
+	) throws -> (parameter: Parameter, hasInvocantMarker: Bool) {
 		let start = lexer.position
+		var type: TypeConstraint? = nil
+		var typeCapture: TypeCapture? = nil
 		if lexer.matches("::") {
-			throw notYetImplemented("Type captures and compile-time types in signatures", at: start)
+			guard allowsTypeCapture, let captureEnd = lexer.identifierEnd(from: start + 2) else {
+				throw notYetImplemented("Type captures and compile-time types in signatures", at: start)
+			}
+			let captured = Name(lexer.source.text(in: (start + 2)..<captureEnd))
+			let capture = TypeCapture(name: captured, range: SourceRange(start, captureEnd))
+			lexer.position = captureEnd
+			// Declared at once: the rest of the signature may name the type.
+			try declare(.typeCapture(capture))
+			typeCapture = capture
+			// A variable may follow; anything else ends the parameter here.
+			var probe = lexer
+			try probe.skipWhitespace()
+			if Sigil(scalar: probe.peek()) != nil {
+				lexer.position = probe.position
+			}
+		} else {
+			type = try parseTypeConstraint()
+			if type != nil && lexer.matches("::") {
+				throw notYetImplemented("Type captures after a type", at: lexer.position)
+			}
 		}
-		let type = try parseTypeConstraint()
 
 		var kind = ParameterKind.positional
 		var names: [String] = []
@@ -446,7 +546,8 @@ extension Parser {
 				kind = .slurpy(.flattening)
 				lexer.advance()
 			}
-		case "+":
+		case "+" where !CharacterClass.isDigit(lexer.peek(1)):
+			// A plus sign directly in front of a digit starts a literal.
 			kind = .slurpy(.singleArgument)
 			lexer.advance()
 		case "|":
@@ -478,6 +579,8 @@ extension Parser {
 
 		let next = lexer.peek()
 		var variable: Variable? = nil
+		var constraints: [WhereClause] = []
+		var isLiteral = false
 		if Sigil(scalar: next) != nil {
 			if let scanned = lexer.scanVariable() {
 				try requireSupported(scanned, as: .parameter)
@@ -485,7 +588,7 @@ extension Parser {
 			} else {
 				// A sigil alone is a parameter without a name.
 				let after = lexer.peek(1)
-				let endsThere = CharacterClass.isWhitespace(after) || CharacterClass.isOne(after, of: ",)?!")
+				let endsThere = CharacterClass.isWhitespace(after) || CharacterClass.isOne(after, of: ",)]?!")
 				if !endsThere || variableGivesName {
 					throw notYetImplemented("Parameters of this form", at: lexer.position)
 				}
@@ -498,10 +601,25 @@ extension Parser {
 				throw notYetImplemented("Parameters of this form", at: lexer.position)
 			}
 			throw makeError(.malformed(what: "parameter"), at: lexer.position)
-		} else if type == nil {
-			if CharacterClass.isDigit(next) || CharacterClass.isOne(next, of: "'\"-") {
-				throw notYetImplemented("Literal values as parameters", at: lexer.position)
+		} else if startsLiteralParameter() {
+			if type != nil {
+				throw makeError(
+					.custom(
+						typeName: "X::Parameter::MultipleTypeConstraints", fields: [],
+						message: "A parameter may only have one prefix type constraint"),
+					at: start)
 			}
+			if typeCapture != nil {
+				throw makeError(.malformed(what: "parameter"), at: lexer.position)
+			}
+			// The literal is the first condition of the parameter, and its type the type.
+			let scope = openScope(.constraint)
+			let literal = try parseLiteralParameter()
+			closeScope()
+			type = TypeConstraint(name: Name(literal.typeName), range: literal.expression.range)
+			constraints.append(WhereClause(expression: literal.expression, scope: scope))
+			isLiteral = true
+		} else if type == nil && typeCapture == nil {
 			throw makeError(.malformed(what: "parameter"), at: lexer.position)
 		}
 		if kind == .capture && variable != nil {
@@ -527,7 +645,7 @@ extension Parser {
 		}
 		var mark: ParameterMark? = nil
 		if let written = ParameterMark(rawValue: String(lexer.peek())) {
-			if collectsArguments {
+			if collectsArguments || isLiteral {
 				throw makeError(.malformed(what: "parameter"), at: lexer.position)
 			}
 			mark = written
@@ -546,16 +664,56 @@ extension Parser {
 			else {
 				break
 			}
+			if word.text == "where" {
+				break
+			}
 			let traitStart = probe.position
 			probe.position = word.end
 			try probe.skipWhitespace()
 			guard word.text == "is", let traitWord = probe.peekIdentifier(),
 				let trait = ParameterTrait(rawValue: traitWord.text)
 			else {
-				throw notYetImplemented("Traits and constraints on parameters", at: traitStart)
+				throw notYetImplemented("Traits on parameters", at: traitStart)
 			}
 			traits.append(trait)
 			lexer.position = traitWord.end
+		}
+
+		// Conditions. The variable is declared before the first is read:
+		// a condition may name the parameter it belongs to.
+		var isDeclared = false
+		var hasWhere = false
+		while true {
+			var probe = lexer
+			try probe.skipWhitespace()
+			guard let word = probe.peekIdentifier(), word.text == "where", isKeywordEnd(at: word.end) else {
+				break
+			}
+			if let variable, !isDeclared {
+				try declare(.parameter(variable))
+				isDeclared = true
+			}
+			hasWhere = true
+			lexer.position = word.end
+			try lexer.skipWhitespace()
+			if isAtListEnd() || lexer.peek() == "," {
+				throw makeError(.malformed(what: "parameter"), at: probe.position)
+			}
+			constraints.append(try parseWhereClause(tighterThan: .itemAssignment))
+		}
+		if hasWhere {
+			// Only a default value may follow a condition.
+			var after = lexer
+			try after.skipWhitespace()
+			var isMisplaced = ParameterMark(rawValue: String(lexer.peek())) != nil
+			if let word = after.peekIdentifier(), Parser.traitKeywords.contains(word.text),
+				CharacterClass.isWhitespace(lexer.scalar(at: word.end))
+			{
+				isMisplaced = true
+			}
+			if isMisplaced {
+				throw makeError(.malformed(what: "parameter"), at: lexer.position)
+			}
 		}
 
 		var probe = lexer
@@ -567,7 +725,13 @@ extension Parser {
 		// Declared before the default value is read: the expression may name
 		// the parameter itself, and those in front of it.
 		if let variable {
-			try declare(asInvocant && hasInvocantMarker ? .invocant(variable) : .parameter(variable))
+			if !isDeclared {
+				try declare(asInvocant && hasInvocantMarker ? .invocant(variable) : .parameter(variable))
+			} else if asInvocant && hasInvocantMarker {
+				// The variable went to the environment as a parameter
+				// before the colon could be seen.
+				throw notYetImplemented("Conditions on the invocant", at: start)
+			}
 		}
 
 		var defaultValue: Expr? = nil
@@ -642,8 +806,64 @@ extension Parser {
 		let end = hasInvocantMarker ? parameterEnd : lexer.position
 		let parameter = Parameter(
 			kind: kind, type: type, variable: variable, mark: mark, isOptional: isOptional,
-			defaultValue: defaultValue, traits: traits, range: SourceRange(start, end))
+			defaultValue: defaultValue, traits: traits, constraints: constraints, isLiteral: isLiteral,
+			typeCapture: typeCapture, range: SourceRange(start, end))
 		return (parameter, hasInvocantMarker)
+	}
+
+	/// True when a literal value that can stand for a parameter starts at
+	/// the cursor: a number, with or without a sign directly in front of
+	/// it, or a quoted string.
+	func startsLiteralParameter() -> Bool {
+		let next = lexer.peek()
+		if CharacterClass.isDigit(next) || next == "'" || next == "\"" {
+			return true
+		}
+		return (next == "-" || next == "+") && CharacterClass.isDigit(lexer.peek(1))
+	}
+
+	/// Parses a literal value written in the place of a parameter; the cursor is on its first character.
+	/// - Returns: The value, and the name of the type its kind of literal has.
+	mutating func parseLiteralParameter() throws -> (expression: Expr, typeName: String) {
+		let start = lexer.position
+		let sign = lexer.peek()
+		if sign == "-" || sign == "+" {
+			lexer.advance()
+		}
+		let term: TermResult?
+		switch lexer.peek() {
+		case "'":
+			term = try parseSingleQuoted()
+		case "\"":
+			term = try parseDoubleQuoted()
+		default:
+			term = try parseNumberTerm()
+		}
+		guard var expression = term?.expression else {
+			throw makeError(.malformed(what: "parameter"), at: start)
+		}
+		let typeName: String
+		switch expression.kind {
+		case .integer:
+			typeName = "Int"
+		case .decimal:
+			typeName = "Rat"
+		case .floating:
+			typeName = "Num"
+		case .string where sign != "-" && sign != "+":
+			typeName = "Str"
+		default:
+			// A string that interpolates has no value until the program runs.
+			throw notYetImplemented("Literal parameters of this form", at: start)
+		}
+		if sign == "-" {
+			guard let entry = operators.entry(.prefix, "-") else {
+				throw notYetImplemented("Literal parameters of this form", at: start)
+			}
+			let reference = OperatorReference(entry: entry, range: SourceRange(start, start + 1))
+			expression = Expr(kind: .prefix(reference, expression), range: SourceRange(start, expression.range.upperBound))
+		}
+		return (expression, typeName)
 	}
 
 	/// Checks that a parameter may carry `is rw`; the cursor is just past the parameter.

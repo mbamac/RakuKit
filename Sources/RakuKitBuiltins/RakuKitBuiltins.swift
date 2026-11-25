@@ -35,4 +35,5 @@ public func installBuiltins(into runtime: inout Runtime) {
 	StringMethods.install(into: &runtime)
 	ArrayMutation.install(into: &runtime)
 	FileInput.install(into: &runtime)
+	installCodeIntrospectionBuiltins(into: &runtime)
 }

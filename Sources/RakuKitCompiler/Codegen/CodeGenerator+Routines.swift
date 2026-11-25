@@ -141,17 +141,28 @@ extension CodeGenerator {
 		closureType: TypeID,
 		role: RoutineRole = .single,
 		isMethod: Bool = false,
+		isDefault: Bool = false,
+		takesClass: Bool = false,
 		_ runtime: inout Runtime
 	) throws -> CompiledFunction {
 		let position = body.range.lowerBound
 		let takesTopic = kind == .block && signature == nil
-		// A method takes its invocant in front of what its signature says.
-		let offset = isMethod ? 1 : 0
+		// A method takes its invocant in front of what its signature says,
+		// and the body of a role the class it is composed into.
+		let offset = isMethod || takesClass ? 1 : 0
 		let onlyStar = role == .proto && isOnlyStar(body)
 		// The body of a `proto` reaches the candidates through a record of
 		// the arguments, kept in a parameter of its own after the written
-		// ones.
-		let recordsArguments = role == .proto && !onlyStar
+		// ones. A candidate with a parameter that is constrained by more
+		// than its type is given such a record too: when a condition
+		// fails, it hands the call on through it.
+		var recordsDispatch = false
+		if role == .candidate, let signature {
+			for parameter in signature.parameters where isConstrained(parameter, runtime) {
+				recordsDispatch = true
+			}
+		}
+		let recordsArguments = (role == .proto && !onlyStar) || recordsDispatch
 		var parameterCount = 0
 		if takesTopic {
 			parameterCount = 1
@@ -189,13 +200,19 @@ extension CodeGenerator {
 			var bindsInvocant = false
 			if isMethod {
 				bindsInvocant = try emitInvocant(written.invocant, scope: body.scope, isCandidate: role == .candidate, at: position, &runtime)
+			} else if takesClass {
+				builder.declareParameter(0, ParameterInfo(name: "$?CLASS", type: .mu))
+				variableRegisters[body.scope, default: [:]][CodeGenerator.composingClassName] = Register(0)
+				builder.emit(.decont, Register(0), Register(0))
 			}
+			builder.isDefaultCandidate = isDefault
 			try emitSignature(
 				written,
 				scope: body.scope,
 				ofBlock: kind == .block,
 				isCandidate: role == .candidate,
 				recordsArguments: recordsArguments,
+				recordsDispatch: recordsDispatch,
 				offset: offset,
 				bindsInvocant: bindsInvocant,
 				&runtime
@@ -229,6 +246,9 @@ extension CodeGenerator {
 			variableRegisters[body.scope, default: [:]][CodeGenerator.returnTokenName] = token
 		}
 		try emitFunctionEntry(body.statements, scope: body.scope, at: position, &runtime)
+		if takesClass, let declaration = pendingRole, declaration.body.scope == body.scope {
+			try emitRoleMembers(declaration, &runtime)
+		}
 		builder.emit(.loadNil, result)
 		try emitScopeBody(body.statements, into: result, &runtime)
 		leaveScope()
@@ -400,6 +420,7 @@ extension CodeGenerator {
 			signature: declaration.signature,
 			closureType: .sub,
 			role: role,
+			isDefault: declaration.isDefault,
 			&runtime
 		)
 	}
@@ -663,6 +684,10 @@ extension CodeGenerator {
 		/// A method, looked up by name on the value of an expression when
 		/// the call runs; that value is the first argument of the call.
 		case method(invocant: Expr, name: String)
+		/// A method of the metaobject of the value of an expression,
+		/// looked up when the call runs; the metaobject and that value are
+		/// the first two arguments of the call.
+		case metaMethod(subject: Expr, name: String)
 		/// A routine a package holds under its name: the content of the
 		/// variable of the package, which may still be empty when the
 		/// call runs.
@@ -690,6 +715,10 @@ extension CodeGenerator {
 		if case .method = callee {
 			lead = 1
 		}
+		if case .metaMethod = callee {
+			// The metaobject as the invocant, then the object asked about.
+			lead = 2
+		}
 		let window = try allocate(arguments.count + 1 + lead, at: position)
 		switch callee {
 		case .located(let location):
@@ -702,11 +731,34 @@ extension CodeGenerator {
 			// arguments are computed.
 			try emitValue(invocant, into: window.advanced(by: 1), &runtime)
 			builder.emit(.decont, window.advanced(by: 1), window.advanced(by: 1))
+			if isWrittenAsRole(invocant, runtime) && !CodeGenerator.methodsOfRoleItself.contains(name) {
+				// A role used as a class: the method is called on the
+				// class that stands in for it.
+				try emitPunIfRole(window.advanced(by: 1), at: position, &runtime)
+			}
 			let lookupMark = nextRegister
 			let lookup = try allocate(2, at: position)
 			builder.emit(.move, lookup, window.advanced(by: 1))
 			builder.emitLoadInt(lookup.advanced(by: 1), Int64(runtime.symbols.intern(name).id))
 			setLine(position)
+			builder.emitCallNative(runtime.classIntrinsics.methodForCall, lookup, argumentCount: 2)
+			builder.emit(.move, window, lookup)
+			release(to: lookupMark)
+		case .metaMethod(let subject, let name):
+			let object = window.advanced(by: 2)
+			let how = window.advanced(by: 1)
+			try emitValue(subject, into: object, &runtime)
+			builder.emit(.decont, object, object)
+			if CodeGenerator.metaMethodsOfPun.contains(name) {
+				try emitPunIfRole(object, at: position, &runtime)
+			}
+			builder.emit(.move, how, object)
+			setLine(position)
+			builder.emitCallNative(runtime.classIntrinsics.how, how, argumentCount: 1)
+			let lookupMark = nextRegister
+			let lookup = try allocate(2, at: position)
+			builder.emit(.move, lookup, how)
+			builder.emitLoadInt(lookup.advanced(by: 1), Int64(runtime.symbols.intern(name).id))
 			builder.emitCallNative(runtime.classIntrinsics.methodForCall, lookup, argumentCount: 2)
 			builder.emit(.move, window, lookup)
 			release(to: lookupMark)
@@ -743,6 +795,7 @@ extension CodeGenerator {
 			for (index, argument) in arguments.enumerated() {
 				if case .positional(let expression) = argument {
 					try emitExpression(expression, into: window.advanced(by: index + 1 + lead), &runtime)
+					try emitNativeArgument(expression, window.advanced(by: index + 1 + lead))
 				}
 			}
 			setLine(position)
@@ -754,7 +807,7 @@ extension CodeGenerator {
 
 		// The invocant of a method is described as the first positional
 		// argument.
-		var site: [CallSiteArgument] = lead == 1 ? [.positional] : []
+		var site = [CallSiteArgument](repeating: .positional, count: lead)
 		var names: [CallSiteArgument] = []
 		var nextPositional = 0
 		var nextNamed = 0

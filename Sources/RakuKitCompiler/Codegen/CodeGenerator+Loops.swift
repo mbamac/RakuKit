@@ -351,6 +351,11 @@ extension CodeGenerator {
 			guard parameter.kind == .positional, parameter.variable?.twigil == nil else {
 				throw notYetImplemented("Parameters of a loop's block other than positional ones", at: parameter.range.lowerBound)
 			}
+			// The loop binds its parameters itself and checks no
+			// conditions.
+			guard !isConstrained(parameter, runtime), parameter.typeCapture == nil else {
+				throw notYetImplemented("A condition on a parameter of a loop's block", at: parameter.range.lowerBound)
+			}
 			if !parameter.isOptional {
 				required += 1
 			}

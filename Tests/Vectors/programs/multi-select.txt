@@ -1,0 +1,152 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/multi-select.programs
+ok	multi f(Int $x) { "Int" }; multi f(Int $x where { $_ > 0 }) { "pos" }; say f(5); say f(-5)	pos\nInt\n
+ok	multi f(Int $x where { $_ > 0 }) { "pos" }; multi f(Int $x) { "Int" }; say f(5); say f(-5)	pos\nInt\n
+ok	multi f(Int $x where { $_ > 10 }) { "gt10" }; multi f(Int $x where { $_ > 0 }) { "gt0" }; say f(20); say f(5)	gt10\ngt0\n
+ok	multi f(Int $x where { $_ > 0 }) { "gt0" }; multi f(Int $x where { $_ > 10 }) { "gt10" }; say f(20); say f(5)	gt0\ngt0\n
+ok	multi f(Int $x where { $_ > 0 }) { "first" }; multi f(Int $x where { $_ > 1 }) { "second" }; say f(5)	first\n
+ok	multi f($x where { $_ > 0 }) { "Any-where" }; multi f(Int $x) { "Int" }; say f(5); say f(-5); say f(1.5)	Int\nInt\nAny-where\n
+ok	multi f(Numeric $x where { $_ > 0 }) { "Num-where" }; multi f(Int $x) { "Int" }; say f(5); say f(2.5)	Int\nNum-where\n
+ok	multi f(Int $x, $y where { $_ > 0 }) { "A" }; multi f($x, Int $y) { "B" }; say f(1, 1); say f(1, -1)	A\nB\n
+ok	multi f($x, Int $y) { "B" }; multi f(Int $x, $y where { $_ > 0 }) { "A" }; say f(1, 1)	B\n
+errp	multi f(Int $x, $y) { "A" }; multi f($x, Int $y) { "B" }; my $v = 1; say f($v, $v)		X::Multi::Ambiguous	Ambiguous call to 'f(Int, Int)'; these signatures all match:
+ok	multi f($x where 3) { "three" }; multi f($x) { "other" }; say f(3); say f(7); say f("a")	three\nother\nother\n
+ok	multi f(@a, @b where { @a.elems == @b.elems }) { 1 }; multi f(@a, @b) { 2 }; say f([1, 2], [3, 4]); say f([1], [2, 3])	1\n2\n
+err	multi f($x where { die "boom" }) { "A" }; multi f($x) { "B" }; say f(1)		X::AdHoc	boom
+ok	multi f($x where { 42 }) { "A" }; multi f($x) { "B" }; say f(1)	A\n
+errp	multi foo($foo where { $_ eq "foo" }) { $foo }; say foo("foo"); my $v = "bar"; say foo($v)	foo\n	X::Multi::NoMatch	Cannot resolve caller foo(bar); none of these signatures matches:
+ok	multi f(Int $x where { $_ % 2 == 0 }) { "even" }; multi f(Int $x) { "odd" }; my @r; for (1, 2, 3, 4, 5, 6) -> $n { @r.push(f($n)) }; say @r.join(",")	odd,even,odd,even,odd,even\n
+ok	my $n = 0; multi f($x where { $n++; True }) { "A" }; multi f($x) { "B" }; f(1); f(2); say $n	2\n
+ok	multi f(Int $x) { "Int" }; multi f(Int:D $x) { "D" }; say f(Int)	Int\n
+errp	multi f(Int $x) { "Int" }; multi f(Int:D $x) { "D" }; my $v = 5; say f($v)		X::Multi::Ambiguous	Ambiguous call to 'f(Int)'; these signatures all match:
+ok	multi f(Int:D $x) { "D" }; multi f(Int:U $x) { "U" }; say f(5); say f(Int); my $v = 7; say f($v); my Int $u; say f($u)	D\nU\nD\nU\n
+ok	multi f(Int:D $x) { "IntD" }; multi f(Any $x) { "Any" }; say f(5); say f(Int); say f("a")	IntD\nAny\nAny\n
+ok	multi f(Any:D $x) { "AnyD" }; multi f(Int $x) { "Int" }; say f(5); say f(Int); say f("a")	Int\nInt\nAnyD\n
+errp	multi f(Any:D $x) { "AnyD" }; multi f(Int $x) { "Int" }; my $s = Str; say f($s)		X::Multi::NoMatch	Cannot resolve caller f(Str:U); none of these signatures matches:
+ok	multi f(Mu:D $x) { "D" }; multi f(Mu:U $x) { "U" }; say f(1); say f(Mu); say f(Any); say f(Nil)	D\nU\nU\nU\n
+ok	multi f(Any:U $x) { "U" }; multi f(Any:D $x) { "D" }; say f(Nil); say f(Int); say f(0)	U\nU\nD\n
+ok	multi f(Int:D $x) { "IntD" }; multi f(Cool:D $x) { "CoolD" }; say f(5); say f("a")	IntD\nCoolD\n
+errp	multi f(Int:D $x) { "IntD" }; multi f(Cool:D $x) { "CoolD" }; my $t = Int; say f($t)		X::Multi::NoMatch	Cannot resolve caller f(Int:U); none of these signatures matches:
+ok	multi f(Int:D $x) { "D" }; multi f(Int $x where { $_ > 0 }) { "where" }; say f(5); my $t = -5; say f($t)	where\nD\n
+ok	class C { multi method m(C:D:) { "inst" }; multi method m(C:U:) { "type" } }; say C.m; say C.new.m	type\ninst\n
+ok	multi f(:$n!) { "n" }; multi f(:$m!) { "m" }; say f(n => 1); say f(m => 1)	n\nm\n
+errp	multi f(:$n!) { "n" }; multi f(:$m!) { "m" }; my $v = 1; say f(n => $v, m => $v)		X::Multi::NoMatch	Cannot resolve caller f(:m(Int), :n(Int)); none of these signatures matches:
+ok	multi f($x) { "pos" }; multi f($x, :$n!) { "pos+n" }; say f(1); say f(1, n => 2)	pos\npos+n\n
+ok	multi f($x) { "plain" }; multi f($x, :$n) { "opt" }; say f(1); say f(1, n => 2)	opt\nopt\n
+ok	multi g() { "no args" }; multi g(:$bar) { "optional named" }; say g(); say g(bar => 1)	optional named\noptional named\n
+ok	multi f(Int :$n!) { "Int" }; multi f(Str :$n!) { "Str" }; say f(n => 1); say f(n => "a")	Int\nStr\n
+errp	multi f(Int :$n!) { "Int" }; multi f(Str :$n!) { "Str" }; my $v = 1.5; say f(n => $v)		X::Multi::NoMatch	Cannot resolve caller f(:n(Rat)); none of these signatures matches:
+errp	multi f($x) { 1 }; my $v = 2; say f(1, z => $v)		X::Multi::NoMatch	Cannot resolve caller f(Int:D, :z(Int)); none of these signatures matches:
+ok	class C { multi method m($x) { "one" }; multi method m($x, :$n!) { "n" } }; say C.m(1, z => 2); say C.m(1, n => 1)	one\nn\n
+ok	multi f(:$a!) { "a" }; multi f(*%h) { "slurpy " ~ %h.keys.sort.join(",") }; say f(a => 1); say f(b => 1); say f(a => 1, b => 2); say f()	a\nslurpy b\nslurpy a,b\nslurpy \n
+ok	multi f(:$a!, *%_) { "first" }; multi f(:$b, *%_) { "second" }; say f(:a, :b); say f(:b)	first\nsecond\n
+ok	multi f(Int $x) { "Int" }; multi f($x, :$n!) { "any+n" }; say f(1, n => 1); say f(1)	any+n\nInt\n
+ok	multi f(Int $x, :$n!) { "Int+n" }; multi f($x, :$n!) { "any+n" }; say f(1, n => 1); say f("a", n => 1)	Int+n\nany+n\n
+ok	multi f(:$n!) { "n=" ~ $n }; multi f() { "none" }; say f(:!n); say f()	n=False\nnone\n
+ok	multi f(:n(:$number)!) { "num=" ~ $number }; multi f() { "none" }; say f(n => 3); say f(number => 4); say f()	num=3\nnum=4\nnone\n
+ok	multi f($x, :$n) { "A" }; multi f($x, :$m) { "B" }; say f(1)	A\n
+ok	multi f(Int $x, $y, :$n) { "A" }; multi f($x, Int $y, :$n) { "B" }; my $v = 1; say f($v, $v, n => 3)	A\n
+ok	multi f($x) { "one" }; multi f(*@a) { "slurpy" }; say f(1); say f(); say f(1, 2)	one\nslurpy\nslurpy\n
+ok	multi f($x, $y?) { "opt" }; multi f($x) { "one" }; say f(1); say f(1, 2)	one\nopt\n
+ok	multi f() { "zero" }; multi f(Int $a?) { "Int" }; multi f(Str $a?) { "Str" }; say f(); say f(42); say f("bar")	zero\nInt\nStr\n
+errp	multi f($x, $y?) { "A" }; multi f($x, $z?) { "B" }; my $v = 1; say f($v)		X::Multi::Ambiguous	Ambiguous call to 'f(Int)'; these signatures all match:
+errp	multi f($x, $y?) { "A" }; multi f($x, $z?) { "B" }; my $v = 1; say f($v, $v)		X::Multi::Ambiguous	Ambiguous call to 'f(Int, Int)'; these signatures all match:
+ok	multi f(*@a) { "pos" }; multi f(*%h) { "named" }; say f(); say f(1)	named\npos\n
+ok	multi f(Int $x, *@r) { "Int+" }; multi f($x, $y) { "two" }; say f(1, 2); say f(1); say f(1, 2, 3); say f("a", 2)	two\nInt+\nInt+\ntwo\n
+ok	multi f($x) { "one" }; multi f(Int $x, *@r) { "Int+" }; say f(1); say f("a")	Int+\none\n
+ok	multi f($x, *@r) { "slurpy" }; multi f($x) { "one" }; say f(1); say f(1, 2)	one\nslurpy\n
+ok	multi f(Int $x, Int $y = 10) { "def" }; multi f(Int $x) { "one" }; say f(1); say f(1, 2)	one\ndef\n
+errp	multi f($x) { 1 }; multi f($x, $y) { 2 }; my @a = 1, 2, 3; say f(|@a)		X::Multi::NoMatch	Cannot resolve caller f(Int:D, Int:D, Int:D); none of these signatures matches:
+errp	multi f(*@a) { "A" }; multi f(*@b) { "B" }; my $v = 1; say f($v)		X::Multi::Ambiguous	Ambiguous call to 'f(Int)'; these signatures all match:
+ok	multi f(Int $x?) { "Int?" }; multi f($x) { "any" }; say f(1); say f("a"); say f()	Int?\nany\nInt?\n
+ok	multi f($x, $y?) { "A" }; multi f($x) { "B" }; multi f($x, $y?, $z?) { "C" }; say f(1); say f(1, 2, 3)	B\nC\n
+ok	multi s(&code) { "Callable" }; multi s($any) { "Any" }; multi s(@ary) { "Positional" }; multi s(%h) { "Associative" }; my %h = a => 1; my @a = 1, 2; say s(1); say s({ $_ }); say s(<a b c>); say s(%h); say s(@a); say s([1]); say s((1, 2)); say s("abc".comb); say s({ a => 1 }); say s(-> { 1 }); say s(sub { 1 }); say s("s"); say s(Nil)	Any\nCallable\nPositional\nAssociative\nPositional\nPositional\nPositional\nPositional\nAssociative\nCallable\nCallable\nAny\nAny\n
+ok	multi s(@ary) { "Positional" }; multi s(%h) { "Associative" }; multi s($any) { "Any" }; my $a = [1, 2]; my $h = { a => 1 }; say s($a); say s($h)	Positional\nAssociative\n
+errp	multi s(@a) { "Positional" }; my $v = 1; say s($v)		X::Multi::NoMatch	Cannot resolve caller s(Int:D); none of these signatures matches:
+errp	multi s(&c) { "Callable" }; my $v = 1; say s($v)		X::Multi::NoMatch	Cannot resolve caller s(Int:D); none of these signatures matches:
+ok	multi s(@a) { "@" }; multi s(List $l) { "List" }; say s((1, 2)); say s([1, 2])	List\nList\n
+ok	multi s(@a) { "@" }; multi s(%h) { "%" }; multi s($x) { "\\$" }; say s((a => 1, b => 2)); my %h = a => 1; say s(%h)	@\n%\n
+ok	multi s(&c) { "&" }; multi s($x) { "\\$" }; say s({ 1 }); say s(1)	&\n$\n
+ok	multi s(@a) { "@" }; multi s($x) { "\\$" }; my @a = 1, 2; say s(@a); say s([1, 2]); say s((1, 2)); say s(1)	@\n@\n@\n$\n
+ok	say Positional ~~ Any; say Associative ~~ Any; say Callable ~~ Any; say Positional ~~ Mu	True\nTrue\nTrue\nTrue\n
+ok	multi f(Int $x) { "Int" }; multi f(Bool $x) { "Bool" }; say f(True); say f(1); say f(Bool); say f(Int); say f(1 == 1)	Bool\nInt\nBool\nInt\nBool\n
+ok	multi f(Int $x) { "Int" }; say f(True); say f(False)	Int\nInt\n
+errp	multi f(Bool $x) { "Bool" }; my $v = 1; say f($v)		X::Multi::NoMatch	Cannot resolve caller f(Int:D); none of these signatures matches:
+ok	multi f(Numeric $x) { "Numeric" }; multi f(Bool $x) { "Bool" }; multi f(Cool $x) { "Cool" }; say f(True); say f(1); say f("a")	Bool\nNumeric\nCool\n
+ok	multi f(Mu $x) { "Mu" }; multi f(Any $x) { "Any" }; say f(1); say f(Mu); say f(Any); say f(Nil)	Any\nMu\nAny\nAny\n
+ok	multi f(Mu $x) { "Mu " ~ $x.^name }; say f(1); say f(Mu)	Mu Int\nMu Mu\n
+errp	multi f($x) { "default" }; my $m = Mu; say f($m)		X::Multi::NoMatch	Cannot resolve caller f(Mu:U); none of these signatures matches:
+ok	multi f(Mu $x) { "Mu" }; multi f(Positional $x) { "Positional" }; say f([1]); say f(1)	Positional\nMu\n
+ok	multi f(Any $x) { "Any" }; multi f(Cool $x) { "Cool" }; multi f(Numeric $x) { "Numeric" }; multi f(Real $x) { "Real" }; multi f(Int $x) { "Int" }; say f(1); say f(1.5); say f(1e0); say f("a"); say f([])	Int\nReal\nReal\nCool\nCool\n
+errp	multi f(Int $x) { "Int" }; multi f(Str $x) { "Str" }; my $v = 1.5; say f($v)		X::Multi::NoMatch	Cannot resolve caller f(Rat:D); none of these signatures matches:
+ok	class A {}; class B is A {}; class C is B {}; multi f(A $x) { "A" }; multi f(B $x) { "B" }; say f(A.new); say f(B.new); say f(C.new)	A\nB\nB\n
+errp	role R1 {}; role R2 {}; class K does R1 does R2 {}; multi f(R1 $x) { "R1" }; multi f(R2 $x) { "R2" }; my $k = K.new; say f($k)		X::Multi::Ambiguous	Ambiguous call to 'f(K)'; these signatures all match:
+ok	role R {}; class K does R {}; multi f(R $x) { "R" }; multi f(K $x) { "K" }; say f(K.new)	K\n
+ok	role R {}; class K does R {}; multi f(R $x) { "R" }; multi f(Any $x) { "Any" }; say f(K.new); say f(1)	R\nAny\n
+errp	class T {}; class S is T {}; multi foo(S $a, T $b) { 1 }; multi foo(T $a, S $b) { 2 }; my $s = S; say foo($s, $s)		X::Multi::Ambiguous	Ambiguous call to 'foo(S, S)'; these signatures all match:
+ok	multi f(Int $x, Str $y) { "IS" }; multi f(Int $x, $y) { "I_" }; multi f($x, Str $y) { "_S" }; say f(1, "a"); say f(1, 2); say f("a", "b")	IS\nI_\n_S\n
+ok	multi f(Int $a, Int $b) { "II" }; multi f(Numeric $a, Int $b) { "NI" }; multi f(Int $a, Numeric $b) { "IN" }; say f(1, 1); say f(1.5, 1); say f(1, 1.5)	II\nNI\nIN\n
+errp	multi f(Int $a, Numeric $b) { "IN" }; multi f(Numeric $a, Int $b) { "NI" }; my $v = 1; say f($v, $v)		X::Multi::Ambiguous	Ambiguous call to 'f(Int, Int)'; these signatures all match:
+ok	class BrokenTie { multi method t(Int $x) { 'tie1' }; multi method t(Int $y) { 'tie2' } }; class WorkingTie is BrokenTie { multi method t(Int $z) { 'tie3' }; multi method t(Str $s) { 'tie4' } }; say WorkingTie.t(42); say WorkingTie.t('x')	tie3\ntie4\n
+errp	class BrokenTie { multi method t(Int $x) { 'tie1' }; multi method t(Int $y) { 'tie2' } }; my $v = 42; say BrokenTie.t($v)		X::Multi::Ambiguous	Ambiguous call to 't(BrokenTie: Int)'; these signatures all match:
+ok	class A { multi method m(Int $x) { "A" } }; class B is A { multi method m(Str $x) { "B" } }; say B.m(1); say B.m("x")	A\nB\n
+ok	multi f(Int $x) { "I" }; multi f(Str $x) { "S" }; multi f($x) { "A" }; my @r; for (1, "a", 1.5, 2, "b", Int, Str) -> $v { @r.push(f($v)) }; say @r.join	ISAISIS\n
+ok	multi f(Int $x) { "I" }; multi f($x) { "A" }; my $c = 1; my @a = 1; say f($c); say f(@a[0])	I\nI\n
+ok	multi f(0) { "zero" }; multi f(Int $x) { "Int" }; say f(0); say f(1); say f(-0)	zero\nInt\nzero\n
+errp	multi f(0) { "zero" }; multi f(Int $x) { "Int" }; my $v = 0.0; say f($v)		X::Multi::NoMatch	Cannot resolve caller f(Rat:D); none of these signatures matches:
+ok	multi f(0) { "zero" }; multi f($x) { "any" }; say f(0.0); say f(0e0); say f("0")	any\nany\nany\n
+ok	multi f('a') { "a" }; multi f(Str $s) { "Str" }; say f('a'); say f('b'); say f("a")	a\nStr\na\n
+ok	multi f(1.5) { "1.5" }; multi f(Int $x) { "Int" }; say f(1.5); say f(3/2); say f(1.50)	1.5\n1.5\n1.5\n
+ok	multi f(1.5) { "1.5" }; multi f($x) { "any" }; say f(1.5e0); say f(1.5)	any\n1.5\n
+ok	multi f(1e0) { "1e0" }; multi f($x) { "any" }; say f(1e0); say f(1)	1e0\nany\n
+ok	multi f(1) { "lit" }; multi f(Int $x where 1) { "where" }; say f(1)	lit\n
+ok	multi f(Int $x where 1) { "where" }; multi f(1) { "lit" }; say f(1)	where\n
+ok	multi m2(1) { "a" }; multi m2(2) { "b" }; multi m2(Int $x) { "c" }; multi m2($x) { "d" }; multi m2(-1) { "e" }; say m2(1); say m2(2); say m2(3); say m2("x"); say m2(-1)	a\nb\nc\nd\ne\n
+ok	class C { multi method m(0) { "zero" }; multi method m(Int $x) { "Int" } }; say C.m(0); say C.m(5)	zero\nInt\n
+errp	multi m1("foo") { 1 }; multi m1("bar") { 2 }; my $v = "baz"; say m1($v)		X::Multi::NoMatch	Cannot resolve caller m1(Str:D); none of these signatures matches:
+ok	multi m3(0, $) { 'a' }; multi m3(Int $n, Str $a = 'A') { 'b' }; say m3(2, 'A'); say m3(0, 'x')	b\na\n
+ok	multi f('5') { "five" }; multi f($x) { "any" }; say f(5); say f('5')	any\nfive\n
+ok	multi f(int $x) { "int" }; multi f(Int $x) { "Int" }; say f(5); my int $i = 5; say f($i); my $x = 5; say f($x); say f(2**70)	Int\nint\nInt\nInt\n
+ok	multi f(int $x) { "int" }; my int $i = 5; say f($i)	int\n
+errp	multi f(int $x) { "int" }; my $x = 5; say f($x)		X::Multi::NoMatch	Cannot resolve caller f(Int:D); none of these signatures matches:
+ok	multi f(num $x) { "num" }; multi f(Num $x) { "Num" }; say f(1e0); my num $n = 1e0; say f($n); my $o = 1e0; say f($o)	Num\nnum\nNum\n
+ok	multi f(str $x) { "str" }; multi f(Str $x) { "Str" }; say f("a"); my str $s = "a"; say f($s); my $o = "a"; say f($o)	Str\nstr\nStr\n
+ok	multi f(int $x) { "int" }; multi f(num $x) { "num" }; my int $i = 1; say f($i); my num $n = 1e0; say f($n)	int\nnum\n
+ok	multi f(Numeric $x) { "Numeric" }; multi f(int $x) { "int" }; my int $i = 1; say f($i); say f(1)	int\nNumeric\n
+ok	multi f(int $x) { "int" }; multi f(Int $x) { "Int" }; my int $a = 2; my int $b = 3; say f($a + $b)	int\n
+ok	class C { multi method m(int $x) { "int" }; multi method m(Int $x) { "Int" } }; my int $i = 1; say C.m($i); say C.m(1)	int\nInt\n
+ok	multi foo($x is rw) { 1 }; multi foo($x) { 2 }; my $v = 3; say foo($v); say foo(3)	1\n2\n
+ok	my $ro = 0; my $rw = 0; multi u(Int $r) { $ro++; 1 + $r }; multi u(Int $r is rw) { $rw++; ++$r }; say u(42); my $x = 99; say u($x); say $x; say "$ro $rw"	43\n100\n100\n1 1\n
+ok	subset Pos of Int where { $_ > 0 }; multi f(Pos $x) { "Pos" }; multi f(Int $x) { "Int" }; say f(5); say f(-5)	Pos\nInt\n
+ok	subset Pos of Int where { $_ > 0 }; multi f(Int $x) { "Int" }; multi f(Pos $x) { "Pos" }; say f(5); say f(-5)	Pos\nInt\n
+ok	subset Small of Int where { $_ < 10 }; subset Even of Int where { $_ % 2 == 0 }; multi f(Small $x) { "S" }; multi f(Even $x) { "E" }; say f(4); say f(12); say f(5)	S\nE\nS\n
+errp	subset Small of Int where { $_ < 10 }; subset Even of Int where { $_ % 2 == 0 }; multi f(Small $x) { "S" }; multi f(Even $x) { "E" }; my $v = 13; say f($v)		X::Multi::NoMatch	Cannot resolve caller f(13); none of these signatures matches:
+ok	subset Small of Int where { $_ < 10 }; subset Even of Int where { $_ % 2 == 0 }; multi f(Even $x) { "E" }; multi f(Small $x) { "S" }; say f(4)	E\n
+ok	subset MyInt of Int; multi f(MyInt $x) { "MyInt" }; multi f(Int $x) { "Int" }; say f(5)	MyInt\n
+ok	subset MyInt of Int; multi f(Int $x) { "Int" }; multi f(MyInt $x) { "MyInt" }; say f(5)	MyInt\n
+ok	subset Pos of Int where { $_ > 0 }; subset Big of Pos where { $_ > 100 }; multi f(Big $x) { "Big" }; multi f(Pos $x) { "Pos" }; multi f(Int $x) { "Int" }; say f(500); say f(5); say f(-5)	Big\nPos\nInt\n
+ok	subset Pos of Int where { $_ > 0 }; multi f(Pos $x) { "Pos" }; multi f(Int $x where { $_ > 0 }) { "where" }; say f(5)	Pos\n
+ok	subset Pos of Int where { $_ > 0 }; multi f(Pos $x) { "Pos" }; multi f(Numeric $x) { "Numeric" }; say f(5); say f(-5); say f(1.5)	Pos\nNumeric\nNumeric\n
+ok	subset Even of Int where { $_ % 2 == 0 }; subset Odd of Int where { $_ % 2 == 1 }; multi t(Even $y) { 'Even' }; multi t(Odd $y) { 'Odd' }; say t(3); say t(4)	Odd\nEven\n
+errp	subset Pos of Int where { $_ > 0 }; multi f(Pos $x) { "Pos" }; my $v = -1; say f($v)		X::Multi::NoMatch	Cannot resolve caller f(-1); none of these signatures matches:
+ok	subset Pos of Int where { $_ > 0 }; multi f(Pos:D $x) { "PosD" }; multi f(Int $x) { "Int" }; say f(5); say f(Int)	PosD\nInt\n
+ok	subset Short of Str where { $_.chars < 3 }; multi f(Short $x) { "Short" }; multi f(Int $x) { "Int" }; say f("ab"); say f(5)	Short\nInt\n
+ok	multi f(Int $x) { "A" }; multi f(Int $x) is default { "B" }; say f(1)	B\n
+errp	multi f(Int $x) is default { "A" }; multi f(Int $y) is default { "B" }; my $v = 1; say f($v)		X::Multi::Ambiguous	Ambiguous call to 'f(Int)'; these signatures all match:
+ok	multi f(Int $x) { "Int" }; multi f($x) is default { "Any" }; say f(1); say f("a")	Int\nAny\n
+ok	multi f(Int $x where { $_ > 0 }) { "A" }; multi f(Int $x where { $_ > 0 }) is default { "B" }; say f(1)	A\n
+ok	multi f($x, $y?) is default { "def" }; multi f($x) { "exact" }; say f(1)	def\n
+ok	multi f($x) is default { "A" }; multi f($x, $y?) is default { "B" }; say f(1); say f(1, 2)	A\nB\n
+ok	multi f(Int $x) is default { "A" }; multi f(Str $x) { "B" }; say f("a")	B\n
+ok	multi s() is default { 'a' }; multi s(*@args) { 'b' }; say s(2); say s()	b\na\n
+ok	class C { multi method m(Int $x) { 2 * $x }; multi method m(Int $x) is default { 3 * $x } }; say C.new.m(3)	9\n
+ok	multi f(Int $x, $y) { "A" }; multi f($x, Int $y) { "B" }; multi f(Int $x, Int $y?) is default { "C" }; say f(1, 1)	C\n
+ok	multi f($x, :$n!) is default { "A" }; multi f($x) { "B" }; say f(1)	B\n
+ok	multi f(Int $x) { 1 }; multi f(Str $x) { 2 }; my $v = 1.5; try f($v); say $!.^name	X::Multi::NoMatch\n
+ok	multi f(Int $x, $y) { 1 }; multi f($x, Int $y) { 2 }; my $v = 1; try f($v, $v); say $!.^name	X::Multi::Ambiguous\n
+ok	class C { multi method m(Int $x) { 1 } }; my $v = "a"; try C.m($v); say $!.^name	X::Multi::NoMatch\n
+errp	class C { multi method m(Int $x) { 1 } }; my $v = "a"; C.new.m($v)		X::Multi::NoMatch	Cannot resolve caller m(C:D: Str:D); none of these signatures matches:
+errp	class C { multi method m(Int $x) { 1 } }; my $v = "a"; C.m($v)		X::Multi::NoMatch	Cannot resolve caller m(C:U: Str:D); none of these signatures matches:
+errp	multi f(Int $x) { 1 }; my $v = "a"; f($v)		X::Multi::NoMatch	Cannot resolve caller f(Str:D); none of these signatures matches:
+errp	class C { multi method m(Int $x, $y) { 1 }; multi method m($x, Int $y) { 2 } }; my $v = 1; C.new.m($v, $v)		X::Multi::Ambiguous	Ambiguous call to 'm(C: Int, Int)'; these signatures all match:
+ok	my multi bar() { 1 }; { my multi bar($x) { 2 }; say bar(); say bar("x") }; say bar()	1\n2\n1\n
+ok	my multi baz() { 1 }; { my multi baz() { 2 }; say baz() }; say baz()	2\n1\n

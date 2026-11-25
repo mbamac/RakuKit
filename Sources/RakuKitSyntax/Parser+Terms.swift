@@ -19,7 +19,7 @@ extension Parser {
 	/// one is reported as such instead of reading the word as a routine call.
 	static let unsupportedKeywords: Set<String> = [
 		"only", "macro", "regex", "token", "rule",
-		"role", "grammar", "unit", "enum", "subset", "constant", "also",
+		"grammar", "unit", "enum", "constant", "also",
 		"use", "no", "need", "import", "require",
 		"while", "until", "for", "loop", "repeat", "given", "with", "without", "orwith",
 		"whenever", "react", "supply", "gather", "start", "do", "quietly", "eager", "lazy", "hyper",
@@ -103,10 +103,16 @@ extension Parser {
 		if lexer.matches("{*}") {
 			return try parseDispatchTerm()
 		}
-		if lexer.matches("::?CLASS") && !CharacterClass.isWord(lexer.peek(8)) {
-			lexer.advance(8)
-			let range = SourceRange(start, lexer.position)
-			return TermResult(expression: try currentClassReference(written: "::?CLASS", range: range))
+		if lexer.matches("::?") {
+			for name in Parser.compileTimeTypeNames {
+				let written = "::?" + name
+				let length = written.unicodeScalars.count
+				if lexer.matches(written) && !CharacterClass.isWord(lexer.peek(length)) {
+					lexer.advance(length)
+					let range = SourceRange(start, lexer.position)
+					return TermResult(expression: try compileTimeTypeReference(name, written: written, range: range))
+				}
+			}
 		}
 		if let match = operators.longestMatch(.term, in: lexer.scalars, at: start) {
 			lexer.advance(match.length)
@@ -271,12 +277,31 @@ extension Parser {
 		return Expr(kind: .contextualizer(Contextualizer(sigil: variable.sigil, content: expression)), range: range)
 	}
 
-	/// Builds the node for `$?CLASS` or `::?CLASS`.
-	func currentClassReference(written: String, range: SourceRange) throws -> Expr {
-		guard let context = classContexts.last else {
-			throw makeError(.undeclared(what: "Variable", symbol: written), at: range.lowerBound)
+	/// The names that stand for a type of the surroundings after `$?` and `::?`.
+	static let compileTimeTypeNames = ["CLASS", "ROLE", "PACKAGE"]
+
+	/// Builds the node for `$?CLASS`, `$?ROLE` or `$?PACKAGE`, or for the
+	/// same name after `::?`.
+	///
+	/// The package is whatever encloses the term. The role is the innermost
+	/// role around it. The class is what the innermost class or role
+	/// around the term says: that class itself, or, in a role, the class
+	/// the role is being added to.
+	/// - Parameters:
+	///   - name: One of ``compileTimeTypeNames``.
+	///   - written: The term as written, for the diagnostic.
+	func compileTimeTypeReference(_ name: String, written: String, range: SourceRange) throws -> Expr {
+		if name == "PACKAGE" {
+			return Expr(kind: .currentPackage, range: range)
 		}
-		return Expr(kind: .currentClass(context.name), range: range)
+		if name == "ROLE", let role = classContexts.last(where: { $0.kind == .role }) {
+			return Expr(kind: .currentRole(role.name), range: range)
+		}
+		if name == "CLASS", let context = classContexts.last {
+			let kind: ExprKind = context.kind == .role ? .composingClass(context.name) : .currentClass(context.name)
+			return Expr(kind: kind, range: range)
+		}
+		throw makeError(.undeclared(what: "Variable", symbol: written), at: range.lowerBound)
 	}
 
 	/// Builds the node for a use of a variable, after checking that it may be used here.
@@ -289,8 +314,8 @@ extension Parser {
 				return try attributeReference(variable)
 			case .accessor:
 				return try accessorCall(variable, arguments: nil)
-			case .compileTime where variable.sigil == .scalar && variable.name == "CLASS":
-				return try currentClassReference(written: variable.text, range: variable.range)
+			case .compileTime where variable.sigil == .scalar && Parser.compileTimeTypeNames.contains(variable.name):
+				return try compileTimeTypeReference(variable.name, written: variable.text, range: variable.range)
 			default:
 				break
 			}
@@ -397,7 +422,7 @@ extension Parser {
 				throw notYetImplemented("Package-qualified names", at: start)
 			}
 			lexer.position = nameEnd
-			return TermResult(expression: Expr(kind: .typeName(qualified), range: SourceRange(start, nameEnd)))
+			return try typeTerm(qualified, start: start)
 		}
 		if next == ":", let extended = nameExtensionEnd(from: end), lexer.scalar(at: extended) == "(" {
 			// A routine with a long name, called by all of it.
@@ -458,6 +483,12 @@ extension Parser {
 			case "class":
 				lexer.position = end
 				return try parseClassDeclaration(start: start, scope: nil)
+			case "role":
+				lexer.position = end
+				return try parseRoleDeclaration(start: start, scope: nil)
+			case "subset":
+				lexer.position = end
+				return try parseSubsetDeclaration(start: start, scope: nil)
 			case "method", "submethod":
 				lexer.position = end
 				return try parseMethodDeclaration(
@@ -499,7 +530,7 @@ extension Parser {
 		case .label:
 			return TermResult(expression: Expr(kind: .label(name), range: range))
 		case .type:
-			return TermResult(expression: Expr(kind: .typeName(name), range: range))
+			return try typeTerm(name, start: start)
 		case .term:
 			return TermResult(expression: Expr(kind: .termName(name), range: range))
 		case .unknown:
@@ -511,6 +542,20 @@ extension Parser {
 		case .routine:
 			return try parseListOperatorCall(name: name, nameRange: range)
 		}
+	}
+
+	/// Builds the term for the name of a type; the cursor is just past the name.
+	///
+	/// Square brackets directly after the name are no subscript: they hold
+	/// the arguments that select one type among those the name stands for.
+	mutating func typeTerm(_ name: Name, start: Int) throws -> TermResult {
+		guard lexer.peek() == "[" else {
+			return TermResult(expression: Expr(kind: .typeName(name), range: SourceRange(start, lexer.position)))
+		}
+		let arguments = try parseTypeArguments()
+		let range = SourceRange(start, lexer.position)
+		let type = TypeConstraint(name: name, arguments: arguments, range: range)
+		return TermResult(expression: Expr(kind: .parameterizedType(type), range: range))
 	}
 
 	/// True for a character that can delimit a quoting construct after its keyword.
@@ -799,7 +844,11 @@ extension Parser {
 					throw makeError(.malformed(what: "postfix call"), at: start + 1)
 				}
 				lexer.advance(2)
-				return .metaMethodCall(try parseMethodCallSuffix(dotStart: start))
+				let suffix = try parseMethodCallSuffix(dotStart: start)
+				if suffix.qualifier != nil {
+					throw notYetImplemented("Package-qualified names of metaobject methods", at: start)
+				}
+				return .metaMethodCall(suffix)
 			}
 			if CharacterClass.isOne(after, of: "?+*&!") {
 				throw notYetImplemented("The method call form .\(after)", at: start)
@@ -889,18 +938,35 @@ extension Parser {
 			throw makeError(.malformed(what: "postfix call"), at: nameStart)
 		}
 		var nameEnd = word.end
-		lexer.position = nameEnd
-		if lexer.peek() == ":" && lexer.peek(1) == ":" {
-			throw notYetImplemented("Package-qualified method names", at: nameStart)
+		// Words joined by `::` name a type and then the method: the method
+		// is looked for in that type alone. Whether the type exists and
+		// whether the invocant has anything to do with it is found out when
+		// the call runs.
+		var methodStart = nameStart
+		var qualifierParts: [String] = []
+		var qualifierEnd = nameStart
+		while lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":" {
+			guard let partEnd = lexer.identifierEnd(from: nameEnd + 2) else {
+				throw makeError(.malformed(what: "postfix call"), at: nameEnd + 2)
+			}
+			qualifierParts.append(lexer.source.text(in: methodStart..<nameEnd))
+			qualifierEnd = nameEnd
+			methodStart = nameEnd + 2
+			nameEnd = partEnd
 		}
+		var qualifier: TypeConstraint? = nil
+		if !qualifierParts.isEmpty {
+			qualifier = TypeConstraint(name: Name(parts: qualifierParts), range: SourceRange(nameStart, qualifierEnd))
+		}
+		lexer.position = nameEnd
 		// `a:b<c>` is one long name, the same text a declaration of the
 		// method gives it; the call looks for the method of exactly that name.
 		if let extended = nameExtensionEnd(from: nameEnd) {
 			nameEnd = extended
 			lexer.position = nameEnd
 		}
-		let nameRange = SourceRange(nameStart, nameEnd)
-		let name = lexer.source.text(in: nameStart..<nameEnd)
+		let nameRange = SourceRange(methodStart, nameEnd)
+		let name = lexer.source.text(in: methodStart..<nameEnd)
 
 		var arguments = ArgumentList(arguments: [], range: SourceRange(nameEnd, nameEnd))
 		if lexer.peek() == "(" {
@@ -913,7 +979,7 @@ extension Parser {
 		}
 		return MethodCallSuffix(
 			name: name, nameRange: nameRange, arguments: arguments,
-			range: SourceRange(dotStart, lexer.position))
+			range: SourceRange(dotStart, lexer.position), qualifier: qualifier)
 	}
 
 	/// Parses a positional subscript; the cursor is on the opening bracket.
@@ -1114,6 +1180,12 @@ extension Parser {
 				case "class":
 					lexer.position = word.end
 					return try parseClassDeclaration(start: start, scope: scope)
+				case "role":
+					lexer.position = word.end
+					return try parseRoleDeclaration(start: start, scope: scope)
+				case "subset":
+					lexer.position = word.end
+					return try parseSubsetDeclaration(start: start, scope: scope)
 				case "method", "submethod":
 					lexer.position = word.end
 					return try parseMethodDeclaration(

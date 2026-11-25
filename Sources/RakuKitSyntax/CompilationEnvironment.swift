@@ -161,6 +161,18 @@ public enum ScopeKind: Equatable, Sendable {
 	/// for every object built without a value for the attribute, with that
 	/// object as `self`.
 	case attributeDefault
+	/// A role declaration; the payload is the name as written. The scope
+	/// opens in front of the parameters of the role, so it holds them, the
+	/// names they give to types (``Declaration/typeCapture(_:)``) and the
+	/// statements of the body alike. Otherwise it is to the role what
+	/// ``classBody(_:)`` is to a class: the attributes declared in it belong
+	/// to the role. The code of the scope runs once for every class the
+	/// role is added to.
+	case roleBody(Name)
+	/// The expression after `where`, in a signature or in a `subset`
+	/// declaration. The expression runs like a block with one parameter:
+	/// the scope has a topic of its own, which is the value being checked.
+	case constraint
 }
 
 /// Something a program declares.
@@ -181,11 +193,14 @@ public enum Declaration: Equatable, Sendable {
 	/// a redeclaration, reported just past the colon (the end of
 	/// ``StatementLabel/range``), while a nested scope may hide the outer label.
 	case label(StatementLabel)
-	/// A class. It is declared in the scope that encloses the class as soon
-	/// as its name has been read, before its parents and its body, so that
-	/// both can name it; from here on ``CompilationEnvironment/classify(_:)``
-	/// answers ``NameKind/type`` for the name. A second type of the name in
-	/// the same scope is a redeclaration, reported just past the name.
+	/// A class or a `subset` type. A class is declared in the scope that
+	/// encloses it as soon as its name has been read, before its parents
+	/// and its body, so that both can name it; a `subset` type once its
+	/// whole declaration has been read. From here on
+	/// ``CompilationEnvironment/classify(_:)`` answers ``NameKind/type`` for
+	/// the name. A second type of the name in the same scope is a
+	/// redeclaration, reported just past the name. The node in the syntax
+	/// tree tells a class from a `subset` type.
 	case type(TypeSymbol)
 	/// An attribute of the class whose body is the current scope. It is
 	/// declared before its default value is read. The variable is given as
@@ -197,6 +212,20 @@ public enum Declaration: Equatable, Sendable {
 	/// declared before every parameter. It is not counted among the
 	/// arguments written in a call: it is the object the method is called on.
 	case invocant(Variable)
+	/// A role. Like a class it is declared in the scope that encloses it as
+	/// soon as its name has been read, and from here on
+	/// ``CompilationEnvironment/classify(_:)`` answers ``NameKind/type`` for
+	/// the name. Unlike a class, a role may be declared again under the same
+	/// name in the same scope: the declarations are candidates that differ
+	/// in their parameters. Only a type of the name that is not a role
+	/// makes the declaration a redeclaration, reported just past the name.
+	case role(TypeSymbol)
+	/// The name a parameter of the role whose scope is current gives to the
+	/// type of its argument (`::T`). From here to the end of that scope
+	/// ``CompilationEnvironment/classify(_:)`` answers ``NameKind/type`` for
+	/// the name; which type it stands for differs from one use of the role
+	/// to the next.
+	case typeCapture(TypeCapture)
 }
 
 /// The name a type is declared under.

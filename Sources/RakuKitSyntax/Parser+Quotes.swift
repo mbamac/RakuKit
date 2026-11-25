@@ -326,6 +326,12 @@ extension Parser {
 		var sawMethod = false
 		while lexer.scalar(at: position) == ".", let end = lexer.identifierEnd(from: position + 1) {
 			position = end
+			// A type in front of the name, as in `.Foo::bar`, is part of the call.
+			while lexer.scalar(at: position) == ":" && lexer.scalar(at: position + 1) == ":",
+				let partEnd = lexer.identifierEnd(from: position + 2)
+			{
+				position = partEnd
+			}
 			sawMethod = true
 		}
 		return sawMethod && lexer.scalar(at: position) == "("

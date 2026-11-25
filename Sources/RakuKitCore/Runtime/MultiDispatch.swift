@@ -7,18 +7,34 @@
 // 1. The candidates are sorted once per set, from the narrowest signatures
 //    to the widest, into groups of candidates none of which is narrower
 //    than another. Adding a candidate throws the sorted order away.
-// 2. A call walks the groups in order and takes the candidates of the first
-//    group that accept the arguments: one is the answer, several are an
-//    ambiguity, none in any group is "no match".
-// 3. The answer is remembered under the types of the arguments, so that the
-//    next call with arguments of the same types is one table probe.
+// 2. A call walks the groups in order and makes a plan: the candidates to
+//    try, in order. In a group, the candidates that accept the arguments by
+//    number, type and name are looked at. When one of them has to be bound
+//    to know whether it takes the call (a `where` condition, a named
+//    parameter), they are all tried in the order they were declared, and
+//    the first that binds wins; a candidate that cannot decline ends the
+//    plan. Otherwise one candidate is the answer, and of several the only
+//    one declared `is default`, then the only one whose arity is exactly
+//    the number of arguments; failing that the plan ends in an ambiguity.
+//    A plan that runs out of candidates is "no match".
+// 3. A plan that is one candidate which cannot decline is remembered under
+//    the types of the arguments, so that the next call with arguments of
+//    the same types is one table probe. Nothing that depends on the value
+//    of an argument is ever remembered.
+//
+// A candidate whose parameters are constrained checks its conditions
+// itself, in its own frame, where they can see the parameters bound so far.
+// It is given a record of the call that also holds the rest of the plan;
+// when a condition fails, its code dispatches on through that record
+// (`ControlOpcode.dispatch`), in a frame like any other.
 //
 // Named arguments take no part in the order of layer 1, except that of two
-// candidates that are otherwise tied the one with named parameters comes
+// candidates that are otherwise tied the one that has to be bound comes
 // first. In layer 2 they filter: a candidate does not accept a call that
-// passes a name it has no parameter for, or leaves out a named parameter it
-// requires. A call that passes named arguments is found by layer 2 every
-// time and never entered in layer 3.
+// passes a name it has no parameter for, leaves out a named parameter it
+// requires, or passes a value of the wrong type under a name. A call that
+// passes named arguments is planned every time and never entered in
+// layer 3.
 //
 // An explicit `proto` is a closure the dispatcher holds. When its body is
 // `{*}` alone, the dispatcher checks the call against its signature and goes
@@ -40,6 +56,30 @@ enum MultiCache {
 	static let slotCount = 64
 	static let slotBytes = 40
 	static let maximumArity = 6
+}
+
+/// What a call of a dispatcher does, in order: the candidates to try, and
+/// how the call ends when all of them decline.
+public struct MultiPlan: Sendable, Equatable {
+	/// The candidates to try, as indices into the candidates of the
+	/// dispatcher in declaration order. Every one but the last can decline
+	/// the call: its parameters are constrained by more than their types.
+	public var candidates: [Int] = []
+	/// When not empty, the plan ends in an ambiguity among these
+	/// candidates; otherwise a plan whose candidates all decline ends in
+	/// "no match".
+	public var ambiguous: [Int] = []
+	/// Whether the plan is one candidate that cannot decline, chosen by
+	/// the types of positional arguments alone: what the dispatcher
+	/// remembers for the next call with arguments of the same types.
+	public var isCacheable = false
+
+	/// Creates an empty plan: "no match".
+	public init() {}
+
+	// In the bytes a call record keeps of a plan: what follows are the
+	// candidates of an ambiguity.
+	static let ambiguityMark: Int32 = -2
 }
 
 extension Heap {
@@ -93,10 +133,69 @@ extension Runtime {
 		guard heap.isDispatcher(dispatcher), heap.isInvocable(routine) else {
 			throw fail(.invalidOperand, "A multi candidate has to be a routine added to a dispatcher")
 		}
-		listPush(heap.field(dispatcher.ref, DispatcherLayout.candidates), routine)
 		// Both tables describe the old set.
 		heap.setField(dispatcher.ref, DispatcherLayout.order, .absent)
 		heap.setField(dispatcher.ref, DispatcherLayout.cache, .absent)
+		let inherited = heap.field(dispatcher.ref, DispatcherLayout.inherited)
+		if inherited.isInt && inherited.intValue > 0 {
+			try replaceInherited(routine, in: dispatcher, among: Int(inherited.intValue))
+			return
+		}
+		listPush(heap.field(dispatcher.ref, DispatcherLayout.candidates), routine)
+	}
+
+	// Adds a candidate to a dispatcher that started with the candidates of
+	// an enclosing scope: one of those with the same signature goes.
+	mutating func replaceInherited(_ routine: Value, in dispatcher: Value, among inherited: Int) throws(Raise) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(routine)
+		let old = heap.field(dispatcher.ref, DispatcherLayout.candidates).ref
+		let added = heap.parameters(of: heap.codeObject(of: routine.ref))
+		var hidden = -1
+		var index = 0
+		while index < inherited && hidden < 0 {
+			let other = heap.parameters(of: heap.codeObject(of: heap.listSlot(old, Int64(index)).ref))
+			if Runtime.haveSameSignature(added, other) {
+				hidden = index
+			}
+			index += 1
+		}
+		if hidden < 0 {
+			listPush(.object(old), routine)
+			return
+		}
+		let fresh = heap.keep(makeEmptyList(type: .list, capacity: heap.listCount(old)))
+		index = 0
+		while index < heap.listCount(old) {
+			if index != hidden {
+				listPush(fresh, heap.listSlot(old, Int64(index)))
+			}
+			index += 1
+		}
+		listPush(fresh, routine)
+		heap.setField(dispatcher.ref, DispatcherLayout.candidates, fresh)
+		heap.setField(dispatcher.ref, DispatcherLayout.inherited, .int(Int64(inherited - 1)))
+	}
+
+	// Tells whether two signatures take exactly the same calls as far as
+	// their parameters say: the same kinds, types, sigils and names in the
+	// same order, and no condition on either side.
+	static func haveSameSignature(_ left: [ParameterInfo], _ right: [ParameterInfo]) -> Bool {
+		let own = left.filter { $0.kind != .arguments }
+		let other = right.filter { $0.kind != .arguments }
+		guard own.count == other.count else {
+			return false
+		}
+		for (a, b) in zip(own, other) {
+			if a.kind != b.kind || a.type != b.type || a.sigil != b.sigil || a.native != b.native
+				|| a.definedness != b.definedness || a.isOptional != b.isOptional || a.names != b.names
+				|| a.isRW != b.isRW || a.isConstrained || b.isConstrained
+			{
+				return false
+			}
+		}
+		return true
 	}
 
 	/// The candidates of a dispatcher, in declaration order.
@@ -164,17 +263,136 @@ extension Runtime {
 		return .object(try chooseCandidate(target.ref, call))
 	}
 
+	/// The plan a call with the given arguments would follow, without
+	/// running anything.
+	///
+	/// - Parameters:
+	///   - dispatcher: A dispatcher.
+	///   - arguments: The positional arguments of the call.
+	///   - named: The arguments passed by name.
+	/// - Returns: The plan. Without candidates and without an ambiguity it
+	///   stands for "no match".
+	/// - Throws: ``Raise`` when `dispatcher` is not one.
+	public mutating func dispatchPlan(
+		_ dispatcher: Value,
+		_ arguments: [Value],
+		named: [(name: String, value: Value)] = []
+	) throws(Raise) -> MultiPlan {
+		let target = heap.decont(dispatcher)
+		guard heap.isDispatcher(target) else {
+			throw notCallable(target)
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let first = heap.protect(target)
+		for argument in arguments {
+			heap.protect(argument)
+		}
+		for argument in named {
+			heap.protect(argument.value)
+		}
+		let names = UnsafeMutablePointer<UInt32>.allocate(capacity: max(named.count, 1))
+		defer { names.deallocate() }
+		for (index, argument) in named.enumerated() {
+			names[index] = symbols.intern(argument.name).id
+		}
+		let base = UnsafePointer(heap.scopedRootPointer(first)) + 1
+		let call = CallArguments(
+			positional: base,
+			positionalCount: arguments.count,
+			names: UnsafePointer(names),
+			named: base + arguments.count,
+			namedCount: named.count
+		)
+		return buildPlan(target.ref, call)
+	}
+
+	/// The candidates a call still has to try after the one that holds a
+	/// record of it: what the frame of a constrained candidate remembers.
+	///
+	/// - Parameter record: The record of a call, as the hidden parameter
+	///   of a constrained candidate holds it.
+	/// - Returns: The candidates in the order they would be tried; empty
+	///   for a record without a plan, and for anything that is no record.
+	public func remainingCandidates(ofCallRecord record: Value) -> [Value] {
+		guard record.isObject, heap.typeID(of: record) == .storage,
+			Int(heap.header(of: record.ref).fieldCount) == CallRecordLayout.fieldCount
+		else {
+			return []
+		}
+		let dispatcher = heap.field(record.ref, CallRecordLayout.dispatcher)
+		let remaining = heap.field(record.ref, CallRecordLayout.remaining)
+		guard heap.isDispatcher(dispatcher), remaining.isObject else {
+			return []
+		}
+		let all = candidates(of: dispatcher)
+		var result: [Value] = []
+		for index in planIndices(remaining.ref) {
+			if index < 0 {
+				break
+			}
+			result.append(all[Int(index)])
+		}
+		return result
+	}
+
+	// The numbers a cell of a plan holds: indices of candidates, and after
+	// `MultiPlan.ambiguityMark` the candidates of an ambiguity.
+	func planIndices(_ cell: ObjRef) -> [Int32] {
+		let bytes = heap.bytes(of: cell)
+		var result: [Int32] = []
+		var offset = 0
+		while offset + 4 <= bytes.count {
+			result.append(bytes.loadUnaligned(fromByteOffset: offset, as: Int32.self))
+			offset += 4
+		}
+		return result
+	}
+
 	// MARK: The choice
 
-	// What the cache knows an argument by: its type and whether it is an
-	// instance or the type object. Two arguments with the same key are the
-	// same to every signature that looks at types and definedness only.
+	// What the cache knows an argument by: its type, whether it is an
+	// instance or the type object, and whether it was passed in a
+	// container. Two arguments with the same key are the same to every
+	// signature without conditions and without native parameters.
 	@inline(__always)
 	func typeKey(_ argument: Value) -> UInt32 {
 		let value = heap.decont(argument)
 		let type = heap.typeID(of: value).raw
 		let isTypeObject = value.isObject && heap.header(of: value.ref).isTypeObject
-		return type << 1 | (isTypeObject ? 0 : 1)
+		// Whether the container is a native one is not in the key: reading
+		// that costs every call two more loads per argument. A dispatcher
+		// with a native parameter among its candidates remembers nothing
+		// instead (`chooseSlowly`).
+		return type << 2 | (argument.isContainer ? 2 : 0) | (isTypeObject ? 0 : 1)
+	}
+
+	// Tells whether some candidate has a native positional parameter.
+	func hasNativeCandidate(_ candidates: ObjRef) -> Bool {
+		var index = 0
+		while index < heap.listCount(candidates) {
+			let info = heap.codePayload(heap.codeObject(of: heap.listSlot(candidates, Int64(index)).ref))
+			let table = UnsafePointer(info.pointee.bindings)
+			var position = 0
+			while position < Int(info.pointee.positionalCount) {
+				if table[position].native != ParameterInfo.Native.none.rawValue {
+					return true
+				}
+				position += 1
+			}
+			index += 1
+		}
+		return false
+	}
+
+	// Tells whether an argument is a variable of a native type.
+	@inline(__always)
+	func isNativeContainer(_ argument: Value) -> Bool {
+		guard argument.isContainer, heap.typeID(of: argument) == .scalar else {
+			return false
+		}
+		let flags = DescriptorFlags(rawValue: heap.aux(of: heap.field(argument.ref, ScalarLayout.descriptor).ref))
+		return flags.contains(.nativeInt) || flags.contains(.nativeNum) || flags.contains(.nativeStr)
 	}
 
 	// The candidate for a call. The dispatcher and the arguments are rooted
@@ -185,9 +403,13 @@ extension Runtime {
 		let count = call.positionalCount
 		// A choice is remembered by the types of the positional arguments;
 		// one that also depends on the names passed is made anew.
+		//
+		// This function is the whole of a remembered choice. Everything
+		// else a choice can need is in `chooseSlowly`, which is not
+		// inlined: what the plan of a call takes (arrays, their cleanup)
+		// must not lie in the frame of this function.
 		guard count <= MultiCache.maximumArity && call.namedCount == 0 else {
-			let index = try walkCandidates(dispatcher, call)
-			return heap.listSlot(candidates, Int64(index)).ref
+			return try chooseSlowly(dispatcher, call, hash: 0, slotOffset: -1)
 		}
 
 		var hash: UInt64 = 0xCBF2_9CE4_8422_2325 ^ UInt64(count)
@@ -222,10 +444,31 @@ extension Runtime {
 		}
 
 		vmStatistics.multiCacheMisses += 1
-		let index = try walkCandidates(dispatcher, call)
-		// Without named arguments the choice depends on the types alone,
-		// also among candidates with named parameters: which of them a
-		// call without names satisfies is the same every time.
+		return try chooseSlowly(dispatcher, call, hash: hash, slotOffset: slotOffset)
+	}
+
+	// The choice the table of remembered choices does not answer: the plan
+	// of the call is made, and its first candidate is the answer. With a
+	// slot of the table (`slotOffset` not negative), a plan that can be
+	// remembered is entered there under `hash`.
+	@inline(never)
+	mutating func chooseSlowly(_ dispatcher: ObjRef, _ call: CallArguments, hash: UInt64, slotOffset: Int) throws(Raise) -> ObjRef {
+		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
+		let arguments = call.positional
+		let count = call.positionalCount
+		let plan = buildPlan(dispatcher, call)
+		let index = try firstOfPlan(plan, dispatcher, call)
+		// Only a plan that is one candidate which cannot decline depends
+		// on the types alone, also among candidates with named parameters:
+		// which of them a call without names satisfies is the same every
+		// time. Any other plan is made anew for every call. So is every
+		// plan of a dispatcher with a native parameter among its
+		// candidates: whether an argument is a native variable is not
+		// part of what the table knows an argument by.
+		guard plan.isCacheable, slotOffset >= 0, !hasNativeCandidate(candidates) else {
+			return heap.listSlot(candidates, Int64(index)).ref
+		}
+		var position = 0
 		var table = heap.field(dispatcher, DispatcherLayout.cache)
 		if !table.isObject {
 			let cell = heap.allocate(type: .storage, payloadBytes: MultiCache.slotCount * MultiCache.slotBytes)
@@ -246,9 +489,12 @@ extension Runtime {
 
 	// Tells whether a candidate accepts a call: the number of positional
 	// arguments fits, each is of the type its parameter asks for, every
-	// named parameter the candidate requires is passed, and no name is
-	// passed that the candidate has no use for. A type object passes as its
-	// type.
+	// named parameter the candidate requires is passed with a value of its
+	// type, and no name is passed that the candidate has no use for. A type
+	// object passes as its type. A native parameter takes a native variable
+	// only, and one declared `is rw` a container only. The conditions of
+	// constrained parameters are not looked at: the candidate checks them
+	// itself when it is entered.
 	func accepts(_ candidate: ObjRef, _ call: CallArguments) -> Bool {
 		let code = heap.codeObject(of: candidate)
 		let info = heap.codePayload(code)
@@ -266,13 +512,30 @@ extension Runtime {
 		let table = UnsafePointer(info.pointee.bindings)
 		var position = 0
 		while position < count && position < most {
-			let type = heap.typeID(of: heap.decont(call.positional[position]))
-			let wanted = table[position].type
+			let argument = call.positional[position]
+			let type = heap.typeID(of: heap.decont(argument))
+			let parameter = table + position
+			var wanted = parameter.pointee.type
+			// An array, a hash or a routine parameter asks for the role
+			// of its sigil; the type written in front of it is that of
+			// the elements, which the choice does not look at.
+			if parameter.pointee.sigil != ParameterInfo.Sigil.scalar.rawValue {
+				wanted = sigilRole(parameter.pointee.sigil).raw
+			}
 			if type == .null || (type.raw != wanted && !typeConforms(type, to: TypeID(raw: wanted))) {
 				return false
 			}
-			let asked = table[position].flags & ParameterBinding.definedness
-			if asked != 0 && heap.isDefined(call.positional[position]) != (asked == ParameterBinding.wantsDefined) {
+			let bits = parameter.pointee.flags
+			let asked = bits & ParameterBinding.definedness
+			if asked != 0 && heap.isDefined(argument) != (asked == ParameterBinding.wantsDefined) {
+				return false
+			}
+			// A candidate does not unbox: a native parameter takes a
+			// native variable and nothing else.
+			if parameter.pointee.native != ParameterInfo.Native.none.rawValue && !isNativeContainer(argument) {
+				return false
+			}
+			if bits & ParameterBinding.wantsContainer != 0 && !argument.isContainer {
 				return false
 			}
 			position += 1
@@ -283,13 +546,27 @@ extension Runtime {
 		var slot = 0
 		while slot < Int(info.pointee.slotCount) {
 			let parameter = table + slot
-			if parameter.pointee.kind == ParameterInfo.Kind.named.rawValue
-				&& parameter.pointee.flags & ParameterBinding.optional == 0
-				&& namedArgument(for: parameter, info, call) < 0
-			{
+			slot += 1
+			guard parameter.pointee.kind == ParameterInfo.Kind.named.rawValue else {
+				continue
+			}
+			let found = namedArgument(for: parameter, info, call)
+			if found < 0 {
+				if parameter.pointee.flags & ParameterBinding.optional == 0 {
+					return false
+				}
+				continue
+			}
+			// The value passed under the name has to fit as well: the
+			// candidates of a group are told apart by it.
+			guard let named = call.named, parameter.pointee.sigil == ParameterInfo.Sigil.scalar.rawValue else {
+				continue
+			}
+			let wanted = parameter.pointee.type
+			let type = heap.typeID(of: heap.decont(named[found]))
+			if wanted != TypeID.mu.raw && type.raw != wanted && (type == .null || !typeConforms(type, to: TypeID(raw: wanted))) {
 				return false
 			}
-			slot += 1
 		}
 		if call.namedCount > 0 && !flags.contains(.slurpyNamed) && !flags.contains(.capture) && !flags.contains(.ignoresNamed) {
 			var index = 0
@@ -315,59 +592,141 @@ extension Runtime {
 			&& !flags.contains(.capture)
 	}
 
-	// The slow way to a candidate: the first group, narrowest first, with a
-	// candidate that accepts the call. Returns the index of the candidate.
-	//
-	// Within a group the candidates are tried in the order they were
-	// declared, and a candidate with named parameters that accepts the
-	// call ends the group: the ones after it are not looked at. Of several
-	// that are left, the one whose arity is exactly the number of
-	// arguments wins over those that only reach it through optional
-	// parameters; without such a one the call is ambiguous.
-	mutating func walkCandidates(_ dispatcher: ObjRef, _ call: CallArguments) throws(Raise) -> Int {
-		let order = candidateOrder(dispatcher)
+	// The type that stands for the role a sigil asks for.
+	func sigilRole(_ sigil: UInt8) -> TypeID {
+		switch sigil {
+		case ParameterInfo.Sigil.array.rawValue:
+			return classSupport.positionalRole
+		case ParameterInfo.Sigil.hash.rawValue:
+			return classSupport.associativeRole
+		case ParameterInfo.Sigil.code.rawValue:
+			return classSupport.callableRole
+		default:
+			return .any
+		}
+	}
+
+	func signatureFlags(ofCandidate candidate: ObjRef) -> SignatureFlags {
+		SignatureFlags(rawValue: heap.codePayload(heap.codeObject(of: candidate)).pointee.signatureFlags)
+	}
+
+	// The slow way to a candidate: the plan of a call, see the head of
+	// this file. Nothing is run; the dispatcher and the arguments are
+	// rooted by the caller.
+	mutating func buildPlan(_ dispatcher: ObjRef, _ call: CallArguments) -> MultiPlan {
+		var plan = MultiPlan()
 		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
-		let memory = heap.payloadPointer(order)
-		let itemCount = Int(memory.load(as: Int32.self))
-		var accepted: [Int] = []
-		var groupDecided = false
-		var position = 0
-		while position < itemCount {
-			let item = Int(memory.load(fromByteOffset: 4 + 4 * position, as: Int32.self))
-			position += 1
-			if item >= 0 {
-				if groupDecided {
-					continue
+		for group in candidateGroups(of: .object(dispatcher)) {
+			if !plan.ambiguous.isEmpty {
+				// Behind an ambiguity only what the failure lists.
+				for index in group where accepts(heap.listSlot(candidates, Int64(index)).ref, call) {
+					plan.ambiguous.append(index)
 				}
-				let candidate = heap.listSlot(candidates, Int64(item)).ref
+				continue
+			}
+			var fitting: [Int] = []
+			var needsBinding = false
+			for index in group {
+				let candidate = heap.listSlot(candidates, Int64(index)).ref
 				if accepts(candidate, call) {
-					accepted.append(item)
-					let flags = SignatureFlags(rawValue: heap.codePayload(heap.codeObject(of: candidate)).pointee.signatureFlags)
-					if flags.contains(.named) {
-						groupDecided = true
+					fitting.append(index)
+					let flags = signatureFlags(ofCandidate: candidate)
+					if flags.contains(.named) || flags.contains(.constrained) {
+						needsBinding = true
+					}
+				}
+			}
+			if fitting.isEmpty {
+				continue
+			}
+			if needsBinding {
+				// Tried in the order they were declared; one that cannot
+				// decline is where the plan ends.
+				for index in fitting {
+					plan.candidates.append(index)
+					if !signatureFlags(ofCandidate: heap.listSlot(candidates, Int64(index)).ref).contains(.constrained) {
+						plan.isCacheable = plan.candidates.count == 1 && call.namedCount == 0
+						return plan
 					}
 				}
 				continue
 			}
-			// The end of a group.
-			groupDecided = false
-			if accepted.count == 1 {
-				return accepted[0]
-			}
-			if accepted.count > 1 {
-				var exact = -1
-				var exactCount = 0
-				for index in accepted where hasExactArity(heap.listSlot(candidates, Int64(index)).ref, call.positionalCount) {
-					exact = index
-					exactCount += 1
+			if fitting.count > 1 {
+				var defaults: [Int] = []
+				for index in fitting where signatureFlags(ofCandidate: heap.listSlot(candidates, Int64(index)).ref).contains(.isDefault) {
+					defaults.append(index)
 				}
-				if exactCount == 1 {
-					return exact
+				if defaults.count == 1 {
+					fitting = defaults
+				} else {
+					var exact: [Int] = []
+					for index in defaults.isEmpty ? fitting : defaults where hasExactArity(heap.listSlot(candidates, Int64(index)).ref, call.positionalCount) {
+						exact.append(index)
+					}
+					if exact.count == 1 {
+						fitting = exact
+					}
 				}
-				throw ambiguousCall(dispatcher, accepted, call)
 			}
+			if fitting.count == 1 {
+				plan.candidates.append(fitting[0])
+				plan.isCacheable = plan.candidates.count == 1 && call.namedCount == 0
+				return plan
+			}
+			plan.ambiguous = fitting
+		}
+		return plan
+	}
+
+	// The candidate a call starts with, or the failure its plan stands for.
+	mutating func firstOfPlan(_ plan: MultiPlan, _ dispatcher: ObjRef, _ call: CallArguments) throws(Raise) -> Int {
+		if let first = plan.candidates.first {
+			return first
+		}
+		if !plan.ambiguous.isEmpty {
+			throw ambiguousCall(dispatcher, plan.ambiguous, call)
 		}
 		throw noMatchingCandidate(dispatcher, call)
+	}
+
+	// The rest of a plan behind one of its candidates, as the bytes a call
+	// record keeps: the indices of the candidates still to try, and, when
+	// the plan ends in an ambiguity, the mark and the candidates of that.
+	func planRemainder(_ plan: MultiPlan, after candidate: Int) -> [UInt8] {
+		var numbers: [Int32] = []
+		if let position = plan.candidates.firstIndex(of: candidate) {
+			for index in plan.candidates[(position + 1)...] {
+				numbers.append(Int32(index))
+			}
+		}
+		if !plan.ambiguous.isEmpty {
+			numbers.append(MultiPlan.ambiguityMark)
+			for index in plan.ambiguous {
+				numbers.append(Int32(index))
+			}
+		}
+		var bytes: [UInt8] = []
+		for number in numbers {
+			withUnsafeBytes(of: number) { bytes.append(contentsOf: $0) }
+		}
+		return bytes
+	}
+
+	// The candidate a constrained candidate that declines its call hands
+	// the call on to, and the rest of the plan behind it. Fails the way the
+	// plan ends when nothing is left: no match, or an ambiguity.
+	mutating func nextCandidate(ofRecord record: ObjRef) throws(Raise) -> ObjRef {
+		let dispatcher = heap.field(record, CallRecordLayout.dispatcher).ref
+		let numbers = planIndices(heap.field(record, CallRecordLayout.remaining).ref)
+		let call = callArguments(of: record)
+		guard let first = numbers.first else {
+			throw noMatchingCandidate(dispatcher, call)
+		}
+		if first == MultiPlan.ambiguityMark {
+			throw ambiguousCall(dispatcher, numbers.dropFirst().map { Int($0) }, call)
+		}
+		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
+		return heap.listSlot(candidates, Int64(first)).ref
 	}
 
 	// MARK: The sorted order
@@ -401,28 +760,50 @@ extension Runtime {
 
 	// What the order of the candidates looks at in one signature.
 	struct CandidateShape {
-		// The types of the positional parameters, in order.
-		var types: [TypeID]
+		// What the order looks at in one positional parameter.
+		struct Position {
+			// The type by name: the role of the sigil for an array, a
+			// hash or a routine parameter.
+			var type: TypeID
+			var isNative: Bool
+			var isConstrained: Bool
+			var isRW: Bool
+			// The invocant of a method a role brought: it stands for
+			// whatever class the role was composed into, which the
+			// method does not know.
+			var isOpenInvocant: Bool
+		}
+
+		// The positional parameters, in order.
+		var positions: [Position]
 		// The fewest positional arguments the candidate takes.
 		var required: Int
 		// Whether a parameter takes whatever positional arguments are left.
 		var takesRest: Bool
-		var hasNamed: Bool
+		// Whether the candidate has to be bound to know that it takes a
+		// call: a constrained or a named parameter.
+		var needsBinding: Bool
 	}
 
 	func candidateShape(_ candidate: ObjRef) -> CandidateShape {
 		let code = heap.codeObject(of: candidate)
 		let info = heap.codePayload(code)
 		let flags = SignatureFlags(rawValue: info.pointee.signatureFlags)
-		var positional: [TypeID] = []
+		var positional: [CandidateShape.Position] = []
 		for parameter in info.pointee.owner.parameters.prefix(Int(info.pointee.positionalCount)) {
-			positional.append(parameter.type)
+			positional.append(CandidateShape.Position(
+				type: parameter.sigil == .scalar ? parameter.type : sigilRole(parameter.sigil.rawValue),
+				isNative: parameter.native != .none,
+				isConstrained: parameter.isConstrained,
+				isRW: parameter.isRW,
+				isOpenInvocant: parameter.isInvocant && parameter.type == .mu
+			))
 		}
 		return CandidateShape(
-			types: positional,
+			positions: positional,
 			required: Int(info.pointee.requiredParameterCount),
 			takesRest: flags.contains(.slurpyPositional) || flags.contains(.capture),
-			hasNamed: flags.contains(.named)
+			needsBinding: flags.contains(.named) || flags.contains(.constrained)
 		)
 	}
 
@@ -436,26 +817,46 @@ extension Runtime {
 	// wider and at least one is narrower. Signatures tied in every
 	// parameter are told apart by what else they take: one without a
 	// parameter for the rest is narrower than one with it, and, between
-	// two that agree in that, one with named parameters is narrower than
-	// one without.
+	// two that agree in that, one that has to be bound is narrower than
+	// one that does not.
+	//
+	// Two parameters of the same type are told apart by what else they ask
+	// for: a constrained one is narrower than one without a condition, and
+	// one declared `is rw` than one that is not. A native parameter is
+	// narrower than one of the type its values have. Whether a parameter
+	// asks for an instance or a type object plays no part.
 	func isNarrower(_ narrow: CandidateShape, than wide: CandidateShape) -> Bool {
-		var compared = narrow.types.count
-		if narrow.types.count != wide.types.count {
+		var compared = narrow.positions.count
+		if narrow.positions.count != wide.positions.count {
 			if narrow.required != wide.required {
 				return !narrow.takesRest && wide.takesRest
 			}
-			compared = min(narrow.types.count, wide.types.count)
+			compared = min(narrow.positions.count, wide.positions.count)
 		}
 		var narrower = 0
 		var tied = 0
 		for position in 0..<compared {
-			let own = narrow.types[position]
-			let other = wide.types[position]
-			if own == other {
+			let own = narrow.positions[position]
+			let other = wide.positions[position]
+			if own.isOpenInvocant || other.isOpenInvocant {
+				// The candidates of one method are all called on the same
+				// class; one that a role brought is not wider for it.
 				tied += 1
-			} else if other == .mu || typeConforms(own, to: other) {
+			} else if own.type == other.type && own.isNative == other.isNative {
+				if (own.isConstrained && !other.isConstrained) || (own.isRW && !other.isRW) {
+					narrower += 1
+				} else if own.isConstrained == other.isConstrained && own.isRW == other.isRW {
+					tied += 1
+				}
+			} else if own.type == other.type {
+				if own.isNative {
+					narrower += 1
+				}
+			} else if other.type == .mu || typeConforms(own.type, to: other.type) || (other.type == .cool && isRoleType(own.type)) {
+				// A role is also narrower than `Cool`, which no role is
+				// derived from: a role type object passes for it.
 				narrower += 1
-			} else if own != .mu && !typeConforms(other, to: own) {
+			} else if own.type != .mu && !typeConforms(other.type, to: own.type) && !(own.type == .cool && isRoleType(other.type)) {
 				tied += 1
 			}
 		}
@@ -468,7 +869,13 @@ extension Runtime {
 		if narrow.takesRest != wide.takesRest {
 			return !narrow.takesRest
 		}
-		return narrow.hasNamed && !wide.hasNamed
+		return narrow.needsBinding && !wide.needsBinding
+	}
+
+	// Tells whether a type is a role: one a program declared, or one of the
+	// built-in types that stand for roles.
+	func isRoleType(_ type: TypeID) -> Bool {
+		types.isRole(type) || builtinRoles[type.raw] != nil
 	}
 
 	// Sorts the candidates into groups. A group is everything not yet
@@ -544,39 +951,79 @@ extension Runtime {
 	// The named arguments of a call as the failures of a dispatch show
 	// them: `:name(Type)`, and a `Bool` as the pair that passes it.
 	func describeNamedArguments(_ call: CallArguments) -> [String] {
-		var shown: [String] = []
 		guard let names = call.names, let named = call.named else {
-			return shown
+			return []
 		}
+		// Listed by name, whatever order the call passed them in.
+		var entries: [(name: String, text: String)] = []
 		var index = 0
 		while index < call.namedCount {
 			let name = symbols.name(of: Symbol(id: names[index]))
 			let value = heap.decont(named[index])
 			if value.isBool {
-				shown.append(value.boolValue ? ":\(name)" : ":!\(name)")
+				entries.append((name: name, text: value.boolValue ? ":\(name)" : ":!\(name)"))
 			} else {
-				shown.append(":\(name)(\(typeName(of: value)))")
+				entries.append((name: name, text: ":\(name)(\(typeName(of: value)))"))
 			}
 			index += 1
 		}
-		return shown
+		entries.sort { $0.name < $1.name }
+		return entries.map { $0.text }
+	}
+
+	// Tells whether the candidates are methods: their first parameter is
+	// the invocant, which the failures show apart from the arguments.
+	func takesInvocant(_ candidates: [Value]) -> Bool {
+		guard let first = candidates.first else {
+			return false
+		}
+		return heap.parameters(of: heap.codeObject(of: first.ref)).first?.isInvocant ?? false
+	}
+
+	// The arguments of a call as a failure lists them: `A, B`, or, for a
+	// method, `Invocant: A, B`.
+	static func joinArguments(_ shown: [String], invocantFirst: Bool) -> String {
+		guard invocantFirst, let invocant = shown.first else {
+			return shown.joined(separator: ", ")
+		}
+		let rest = shown.dropFirst().joined(separator: ", ")
+		return rest.isEmpty ? "\(invocant):" : "\(invocant): \(rest)"
 	}
 
 	@inline(never)
 	mutating func noMatchingCandidate(_ dispatcher: ObjRef, _ call: CallArguments) -> Raise {
+		let all = candidates(of: .object(dispatcher))
+		// When the signature of a candidate shows a condition (a `where`,
+		// or a subset as a type, which is shown as one), the arguments
+		// are listed as what they are, not as their types: the types do
+		// not tell why nothing matched. A parameter written as a literal
+		// shows no condition and does not count.
+		var showsValues = false
+		for candidate in all where signatureFlags(ofCandidate: candidate.ref).contains(.constrained) {
+			for parameter in heap.parameters(of: heap.codeObject(of: candidate.ref)) where parameter.isConstrained && !parameter.isLiteral {
+				showsValues = true
+			}
+		}
 		var shown: [String] = []
 		var position = 0
 		while position < call.positionalCount {
 			let value = heap.decont(call.positional[position])
 			let isTypeObject = value.isObject && heap.header(of: value.ref).isTypeObject
-			shown.append(typeName(of: value) + (isTypeObject ? ":U" : ":D"))
+			if showsValues {
+				var text = isTypeObject ? "(\(typeName(of: value)))" : ((try? stringify(value)) ?? typeName(of: value))
+				if text.count > 23 {
+					text = String(text.prefix(20)) + "..."
+				}
+				shown.append(text)
+			} else {
+				shown.append(typeName(of: value) + (isTypeObject ? ":U" : ":D"))
+			}
 			position += 1
 		}
 		shown += describeNamedArguments(call)
 		let name = heap.string(of: heap.field(dispatcher, DispatcherLayout.name))
 		// A call without arguments is shown with an ellipsis in their place.
-		let passed = shown.isEmpty ? "..." : shown.joined(separator: ", ")
-		let all = candidates(of: .object(dispatcher))
+		let passed = shown.isEmpty ? "..." : Runtime.joinArguments(shown, invocantFirst: takesInvocant(all))
 		// A `proto` nobody has declared a candidate for says so. A
 		// dispatcher without one cannot come out of a program; made by
 		// other means, it lists the candidates it has: none.
@@ -604,9 +1051,13 @@ extension Runtime {
 		shown += describeNamedArguments(call)
 		let name = heap.string(of: heap.field(dispatcher, DispatcherLayout.name))
 		let all = candidates(of: .object(dispatcher))
-		var message = "Ambiguous call to '\(name)(\(shown.joined(separator: ", ")))'; these signatures all match:"
+		let passed = Runtime.joinArguments(shown, invocantFirst: takesInvocant(all))
+		var message = "Ambiguous call to '\(name)(\(passed))'; these signatures all match:"
 		for index in accepted {
 			message += "\n  " + describeSignature(all[index].ref)
+			if signatureFlags(ofCandidate: all[index].ref).contains(.isDefault) {
+				message += " is default"
+			}
 		}
 		return raise(.multiAmbiguous, message)
 	}

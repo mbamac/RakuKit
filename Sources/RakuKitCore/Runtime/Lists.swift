@@ -371,7 +371,9 @@ extension Runtime {
 	mutating func elementIndex(_ index: Value) throws(Raise) -> Int {
 		var number = heap.decont(index)
 		if !number.isInt {
-			number = try numify(number)
+			// An `Int` object that fits the small form is one a role was
+			// mixed into.
+			number = heap.plainInt(try numify(number))
 		}
 		let position: Int64
 		if number.isInt {

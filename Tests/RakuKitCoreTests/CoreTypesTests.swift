@@ -91,10 +91,25 @@ let coreExceptionClassCases: [ExceptionClassCase] = [
 /// directly under `Any`, defined after the exception classes in this order.
 let coreRoleNames: [String] = ["Numeric", "Real", "Stringy", "Positional", "Associative", "Callable"]
 
+/// The exception classes of roles and mixins, defined after the type of
+/// metaobjects, each directly under `Exception`.
+let coreRoleExceptionClassNames: [String] = [
+	"X::Composition::NotComposable",
+	"X::Mixin::NotComposable",
+	"X::Does::TypeObject",
+	"X::Role::Parametric::NoSuchCandidate",
+	"X::NotParametric",
+	"X::Role::Attribute::Exists",
+	"X::Role::Attribute::Conflicts",
+	"X::Method::InvalidQualifier",
+	"X::Attribute::Undeclared",
+]
+
 /// The number of types a new runtime starts with: the fixed ones, the
-/// exception classes the core defines after them, the names of roles and, last,
-/// the type of metaobjects (`Perl6::Metamodel::ClassHOW`).
-let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1
+/// exception classes the core defines after them, the names of roles, the
+/// type of metaobjects (`Perl6::Metamodel::ClassHOW`), the exception classes
+/// of roles and, last, the type of attribute objects (`Attribute`).
+let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreRoleExceptionClassNames.count + 1
 
 struct SubtypeCase: Sendable {
 	let type: TypeID
@@ -526,7 +541,7 @@ struct CoreTypesTests {
 		// The methods every object has, in the order the runtime installs
 		// them: first the two of the core methods, then those of classes.
 		var builtIn: [Symbol] = []
-		for name in ["defined", "WHAT", "CREATE", "new", "bless", "clone", "list", "hash", "HOW", "WHERE", "WHICH", "REPR"] {
+		for name in ["defined", "WHAT", "CREATE", "new", "bless", "clone", "list", "hash", "HOW", "WHERE", "WHICH", "REPR", "!mixin-init", "does"] {
 			builtIn.append(runtime.symbols.intern(name))
 		}
 		let one = runtime.symbols.intern("one")

@@ -1068,8 +1068,15 @@ struct ClassTests {
 		#expect(nameText == "B")
 		#expect(isa.returned == .int(1))
 		#expect(isNot.returned == .int(0))
-		#expect(canM.returned == .bool(true))
-		#expect(cannot.returned == .bool(false))
+		// `can` answers with the list of the methods that would answer.
+		let canList = try #require(canM.returned)
+		let cannotList = try #require(cannot.returned)
+		let canType = runtime.heap.typeID(of: canList)
+		let canCount = runtime.heap.listCount(canList.ref)
+		let cannotCount = runtime.heap.listCount(cannotList.ref)
+		#expect(canType == .list)
+		#expect(canCount == 1)
+		#expect(cannotCount == 0)
 		#expect(found.returned?.isObject == true)
 		#expect(missing.returned == objectType)
 	}
