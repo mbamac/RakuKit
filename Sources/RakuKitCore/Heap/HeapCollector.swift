@@ -24,12 +24,23 @@ extension Heap {
 		while index < rootSourceCount {
 			// Copied out first: the scanner gets exclusive access to the heap.
 			let source = rootSources[index]
-			if let scan = source.scan {
+			if let scan = source.scan, !source.isLate {
 				scan(source.context, &self)
 			}
 			index += 1
 		}
 		drainMarkStack()
+		// The sources whose values live only as long as an object does
+		// are asked now, when it is known which objects are reached.
+		index = 0
+		while index < rootSourceCount {
+			let source = rootSources[index]
+			if let scan = source.scan, source.isLate {
+				scan(source.context, &self)
+				drainMarkStack()
+			}
+			index += 1
+		}
 
 		var liveGranules = 0
 		var liveObjects = 0

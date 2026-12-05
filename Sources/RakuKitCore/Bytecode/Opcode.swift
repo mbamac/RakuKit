@@ -101,13 +101,19 @@ public enum ControlOpcode: UInt8, CaseIterable, Sendable {
 	/// runs every leave action that covers this instruction, then returns
 	/// `r[a]` as `ret` does. `b` is not used.
 	case leaveReturn
+	/// ends the frame the machine runs a leave action in: the frame goes,
+	/// and whatever was giving frames up or leaving scopes goes on with
+	/// the next action, or arrives where it was going. Only the code the
+	/// runtime calls leave actions through holds it. Neither operand is
+	/// used.
+	case endLeave
 
 	/// How the instruction uses its operands.
 	public var shape: ControlOperandShape {
 		switch self {
 		case .callWith:
 			return .registerConstant
-		case .returnFrom, .dispatch, .endHandler, .leaveReturn:
+		case .returnFrom, .dispatch, .endHandler, .leaveReturn, .endLeave:
 			return .registerPair
 		case .jumpIfPresent, .leaveTo:
 			return .registerJump

@@ -1,0 +1,5 @@
+1..4
+ok 1 - abs ok
+not ok 2 - abs fail
+ok 3 - 
+not ok 4 - 

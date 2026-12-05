@@ -1,0 +1,11 @@
+1..2
+# Subtest: nothing thrown
+    1..2
+    not ok 1 - code dies
+    ok 2 - # SKIP Code did not die, can not check exception
+not ok 1 - nothing thrown
+# Subtest: did we throws-like X::AdHoc?
+    1..2
+    not ok 1 - '1' died
+    ok 2 - # SKIP Code did not die, can not check exception
+not ok 2 - did we throws-like X::AdHoc?

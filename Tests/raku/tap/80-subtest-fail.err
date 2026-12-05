@@ -1,0 +1,6 @@
+    # Failed test 'second'
+    # at 80-subtest-fail.t line 6
+    # You failed 1 test of 2
+# Failed test 'inner fails'
+# at 80-subtest-fail.t line 3
+# You failed 1 test of 2

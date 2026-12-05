@@ -1,0 +1,10 @@
+1..1
+# Subtest: nothing thrown
+    1..2
+    not ok 1 - code dies # TODO r
+    # Failed test 'code dies'
+    # at 76-throws-like-no-exception-todo.t line 4
+    ok 2 - # SKIP Code did not die, can not check exception
+not ok 1 - nothing thrown # TODO r
+# Failed test 'nothing thrown'
+# at 76-throws-like-no-exception-todo.t line 4

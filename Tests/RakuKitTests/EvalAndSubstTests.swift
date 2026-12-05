@@ -40,8 +40,8 @@ struct EvalAndSubstTests {
 		SimpleValueCase("sub outer { 5 }; EVAL 'outer() + 1'", .int(6)),
 		// A syntax error can be caught
 		SimpleValueCase("my $ok = 1; try EVAL '1 +'; $!.defined", .bool(true)),
-		// Nesting within the limit
-		SimpleValueCase("sub f($n) { $n == 0 ?? 0 !! EVAL('f(' ~ ($n - 1) ~ ')') }; f(10)", .int(0)),
+		// A text that is not a literal needs consent
+		SimpleValueCase("use MONKEY-SEE-NO-EVAL; sub f($n) { $n == 0 ?? 0 !! EVAL('f(' ~ ($n - 1) ~ ')') }; f(10)", .int(0)),
 		// subst: a regex or a string, a string or a closure to put in
 		SimpleValueCase("'abc'.subst(/b/, 'X')", .string("aXc")),
 		SimpleValueCase("'abcb'.subst(/b/, 'X')", .string("aXcb")),
@@ -66,11 +66,11 @@ struct EvalAndSubstTests {
 		#expect(shown(value) == testCase.expected, "\(testCase.testDescription)")
 	}
 
-	@Test("the variables of the caller are not seen by EVAL")
-	func callerVariablesAreNotSeen() throws {
-		// The language lets the string see them; here it is an error, not a wrong value.
+	@Test("the variables of the caller are seen by EVAL")
+	func callerVariablesAreSeen() throws {
 		let host = try CollectedInterpreter()
-		_ = try raisedError(host.interpreter, "my $y = 5; EVAL '$y'")
+		let value = try host.evaluate("my $y = 5; EVAL '$y'")
+		#expect(value.int == 5)
 	}
 
 	@Test("the routines declared inside EVAL end with it")
@@ -84,6 +84,10 @@ struct EvalAndSubstTests {
 		let host = try CollectedInterpreter()
 		let value = try host.evaluate("my $name = ''; try { EVAL '1 +' }; $name = ~$!.^name; $name.chars > 0")
 		#expect(value.bool == true)
+		let comp = try host.evaluate("try EVAL '1 1)'; $! ~~ X::Comp")
+		#expect(comp.bool == true)
+		let line = try host.evaluate("try EVAL '1 1)'; $!.line")
+		#expect(line.int == 1)
 		let uncaught = try raisedError(host.interpreter, "EVAL '1 +'")
 		#expect(uncaught.typeName.hasPrefix("X::"), "\(uncaught)")
 	}
@@ -94,12 +98,12 @@ struct EvalAndSubstTests {
 		_ = try raisedError(host.interpreter, "EVAL '1', 'x'")
 	}
 
-	@Test("EVAL nested more than 32 deep is an error of the program")
-	func nestingLimit() throws {
-		// The language has no such limit; here it stops the native stack from running out.
+	@Test("EVAL nested more than 32 deep has no limit")
+	func deepNesting() throws {
 		let host = try CollectedInterpreter()
-		let error = try raisedError(host.interpreter, "sub f($n) { $n == 0 ?? 0 !! EVAL('f(' ~ ($n - 1) ~ ')') }; f(40)")
-		#expect(error.typeName == "X::AdHoc", "\(error)")
+		let value = try host.evaluate(
+			"use MONKEY-SEE-NO-EVAL; sub f($n) { $n == 0 ?? 0 !! EVAL('f(' ~ ($n - 1) ~ ')') }; f(40)")
+		#expect(value.int == 0)
 	}
 
 	@Test("an adverb of subst that is not done yet is X::NYI, not a wrong answer")

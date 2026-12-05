@@ -1,0 +1,641 @@
+# Exception classes of the core, loaded when the interpreter starts.
+#
+# A class declared here under the name of a class the interpreter throws
+# takes that name over: the interpreter goes on throwing under the name,
+# and what a program catches is an instance of the class below, with the
+# attributes the place that threw filled in by name.
+#
+# Rules for a class in this file:
+#
+# - `Exception` itself is not declared here. Every class names its parent,
+#   and a parent stands above its children in the file.
+# - An attribute the interpreter fills in is a public scalar attribute
+#   named as the language names it (`$.source`), without a type
+#   constraint and without a default that the missing value would need.
+# - A class the interpreter throws declares no `message`: the text the
+#   interpreter gave is what `message` answers. A class that programs
+#   make with `.new` gets a `message` built from its attributes.
+# - A role cannot have a parent yet, so the roles below carry only
+#   attributes; every class that does one of them names `Exception`
+#   as its parent itself.
+
+# Roles that group classes and give them common attributes.
+
+role X::Comp {
+	has $.pos;
+	has $.filename;
+	has $.line;
+	has $.directive-filename;
+	has $.column;
+	has @.modules;
+	has $.is-compile-time = False;
+	has $.pre;
+	has $.post;
+	has @.highexpect;
+}
+
+role X::Syntax does X::Comp {
+}
+
+role X::MOP {
+}
+
+role X::Trait {
+	has $.type;
+	has $.subtype;
+	has $.declaring;
+}
+
+role X::RoleApplier {
+}
+
+role X::RoleApplier::Method {
+}
+
+role X::Role::Attribute does X::RoleApplier {
+}
+
+role X::Control {
+}
+
+role X::Pod {
+}
+
+# Numbers and strings.
+
+class X::Str::Numeric is Exception {
+	has $.source;
+	has $.pos;
+	has $.reason;
+}
+
+class X::Buf::AsStr is Exception {
+	has $.object;
+	has $.method;
+}
+
+class X::Numeric::DivideByZero is Exception {
+	has $.using;
+	has $.details;
+	has $.numerator;
+}
+
+class X::Numeric::CannotConvert is Exception {
+	has $.target;
+	has $.reason;
+	has $.source;
+}
+
+class X::Numeric::Overflow is Exception {
+}
+
+class X::Numeric::Underflow is Exception {
+}
+
+class X::Numeric::Uninitialized is Exception {
+	has $.type;
+}
+
+class X::NoZeroArgMeaning is Exception {
+	has $.name;
+}
+
+class X::OutOfRange is Exception {
+	has $.what = "Argument";
+	has $.got = "<unknown>";
+	has $.range = "<unknown>";
+	has $.comment;
+}
+
+# Type checks.
+
+class X::TypeCheck is Exception {
+	has $.operation;
+	has $.got;
+	has $.expected;
+}
+
+class X::TypeCheck::Assignment is X::TypeCheck {
+	has $.desc;
+	has $.symbol;
+}
+
+class X::TypeCheck::Binding is X::TypeCheck {
+	has $.symbol;
+}
+
+class X::TypeCheck::Binding::Parameter is X::TypeCheck::Binding {
+	has $.parameter;
+	has $.constraint;
+	has $.what;
+	has $.omitted;
+}
+
+class X::TypeCheck::Return is X::TypeCheck {
+	method message() {
+		"Type check failed for return value; expected " ~ $.expected.^name
+			~ " but got " ~ $.got.^name
+	}
+}
+
+class X::TypeCheck::Argument is X::TypeCheck {
+	has $.protoguilt;
+	has @.arguments;
+	has $.objname;
+	has $.signature;
+}
+
+class X::Parameter::InvalidConcreteness is Exception {
+	has $.expected;
+	has $.got;
+	has $.routine;
+	has $.param;
+	has $.should-be-concrete;
+	has $.param-is-invocant;
+}
+
+# Assignment, binding, containers.
+
+class X::Assignment::RO is Exception {
+	has $.value;
+}
+
+class X::Immutable is Exception {
+	has $.typename;
+	has $.method;
+}
+
+class X::Bind is Exception {
+	has $.target;
+}
+
+class X::Bind::Rebind is X::Bind {
+	has $.is-type;
+}
+
+class X::Bind::NativeType is Exception does X::Comp {
+	has $.name;
+}
+
+class X::Dynamic::NotFound is Exception {
+	has $.name;
+}
+
+class X::Hash::Store::OddNumber is Exception {
+	has $.found;
+	has $.last;
+}
+
+class X::Cannot::Lazy is Exception {
+	has $.action;
+	has $.what;
+	method message() {
+		$.what
+			?? "Cannot $.action a lazy list onto a $.what"
+			!! "Cannot $.action a lazy list"
+	}
+}
+
+class X::Cannot::Empty is Exception {
+	has $.action;
+	has $.what;
+}
+
+class X::Adverb is Exception {
+	has $.what;
+	has $.source;
+	has @.unexpected;
+	has @.nogo;
+	method message() {
+		my $text = '';
+		if @.unexpected.elems {
+			$text = @.unexpected.elems > 1
+				?? @.unexpected.elems ~ " unexpected adverbs ('" ~ @.unexpected.join("', '") ~ "')"
+				!! "Unexpected adverb '" ~ @.unexpected[0] ~ "'"
+		}
+		if @.nogo.elems {
+			$text ~= $text ?? " and u" !! "U";
+			$text ~= "nsupported combination of adverbs ('" ~ @.nogo.join("', '") ~ "')"
+		}
+		$text ~ " passed to $.what on '$.source'."
+	}
+}
+
+# Calls, methods, multi dispatch.
+
+class X::Method::NotFound is Exception {
+	has $.invocant;
+	has $.method;
+	has $.typename;
+	has $.private;
+	has $.addendum;
+	has $.in-class-call;
+	has $.containerized;
+}
+
+class X::Method::Duplicate is Exception {
+	has $.method-type;
+	has $.method;
+	has $.typename;
+}
+
+class X::Method::InvalidQualifier is Exception {
+	has $.method;
+	has $.invocant;
+	has $.qualifier-type;
+}
+
+class X::Multi::NoMatch is Exception {
+	has $.dispatcher;
+	has $.capture;
+}
+
+class X::Multi::Ambiguous is Exception {
+	has $.dispatcher;
+	has @.ambiguous;
+	has $.capture;
+}
+
+class X::NoDispatcher is Exception {
+	has $.redispatcher;
+}
+
+class X::Anon::Multi is Exception does X::Comp {
+	has $.multiness;
+	has $.routine-type = "routine";
+}
+
+class X::NYI is Exception {
+	has $.feature;
+	has $.did-you-mean;
+	has $.workaround;
+}
+
+class X::Obsolete is Exception does X::Comp {
+	has $.old;
+	has $.replacement;
+	has $.when = "in Raku";
+}
+
+class X::ControlFlow is Exception {
+	has $.illegal;
+	has $.enclosing;
+	has $.backtrace;
+}
+
+class X::ControlFlow::Return is X::ControlFlow {
+	has $.out-of-dynamic-scope;
+}
+
+class X::Phaser::Multiple is Exception does X::Comp {
+	has $.block;
+}
+
+class X::PhaserExceptions is Exception {
+	has @.exceptions;
+}
+
+# Parameters.
+
+class X::Parameter::AfterDefault is Exception does X::Syntax {
+	has $.type;
+	has $.modifier;
+	has $.default;
+}
+
+class X::Parameter::Default is Exception does X::Comp {
+	has $.how;
+	has $.parameter;
+}
+
+class X::Parameter::InvalidType is Exception does X::Comp {
+	has $.typename;
+	has @.suggestions;
+}
+
+class X::Parameter::MultipleTypeConstraints is Exception does X::Comp {
+	has $.parameter;
+}
+
+class X::Parameter::WrongOrder is Exception does X::Comp {
+	has $.misplaced;
+	has $.parameter;
+	has $.after;
+}
+
+# Declarations, packages, roles.
+
+class X::Undeclared is Exception does X::Comp {
+	has $.what = "Variable";
+	has $.symbol;
+	has @.suggestions;
+}
+
+class X::Undeclared::Symbols is Exception does X::Comp {
+	has %.post_types;
+	has %.unk_types;
+	has %.unk_routines;
+	has %.routine_suggestion;
+	has %.type_suggestion;
+}
+
+class X::Attribute::Undeclared is X::Undeclared {
+	has $.package-kind;
+	has $.package-name;
+}
+
+class X::Attribute::NoPackage is Exception does X::Comp {
+	has $.name;
+}
+
+class X::Attribute::Required is Exception does X::MOP {
+	has $.name;
+	has $.why;
+	method message() {
+		$.why
+			?? "The attribute '$.name' is required because $.why,\nbut you did not provide a value for it."
+			!! "The attribute '$.name' is required, but you did not provide a value for it."
+	}
+}
+
+class X::Redeclaration is Exception does X::Comp {
+	has $.symbol;
+	has $.postfix = "";
+	has $.what = "symbol";
+}
+
+class X::Redeclaration::Outer is Exception does X::Comp {
+	has $.symbol;
+}
+
+class X::Declaration::OurScopeInRole is Exception does X::Comp {
+	has $.declaration;
+}
+
+class X::Composition::NotComposable is Exception does X::Comp {
+	has $.target-name;
+	has $.composer;
+}
+
+class X::Mixin::NotComposable is Exception {
+	has $.target;
+	has $.rolish;
+}
+
+class X::Does::TypeObject is Exception {
+	has $.type;
+	has %.nameds;
+}
+
+class X::NotParametric is Exception {
+	has $.type;
+}
+
+class X::Inheritance::SelfInherit is Exception {
+	has $.name;
+}
+
+class X::Inheritance::UnknownParent is Exception {
+	has $.child;
+	has $.parent;
+	has @.suggestions;
+}
+
+class X::InvalidType is Exception does X::Comp {
+	has $.typename;
+	has @.suggestions;
+}
+
+class X::InvalidTypeSmiley is Exception does X::Comp {
+	has $.name;
+}
+
+class X::Constructor::Positional is Exception {
+	has $.type;
+	method message() {
+		"Default constructor for '" ~ $.type.^name ~ "' only takes named arguments"
+	}
+}
+
+class X::Role::Unresolved is Exception does X::RoleApplier does X::RoleApplier::Method {
+}
+
+class X::Role::Unresolved::Multi is X::Role::Unresolved {
+}
+
+class X::Role::Unresolved::Method is X::Role::Unresolved {
+}
+
+class X::Role::Attribute::Exists is Exception does X::Role::Attribute {
+	has $.attribute;
+	has $.target;
+}
+
+class X::Role::Attribute::Conflicts is Exception does X::Role::Attribute {
+	has $.from1;
+	has $.from2;
+	has $.attribute;
+	has $.target;
+}
+
+class X::Role::Parametric::NoSuchCandidate is Exception {
+	has $.role;
+	has $.hint;
+}
+
+class X::Trait::Invalid is Exception does X::Trait {
+	has $.name;
+	has $.reason;
+}
+
+class X::Language::Unsupported is Exception {
+	has $.version;
+}
+
+class X::UnitScope::MustHaveUnit is Exception does X::Syntax {
+	has $.what;
+}
+
+# Compilation.
+
+class X::Comp::Group is Exception {
+	has $.panic;
+	has @.sorrows;
+	has @.worries;
+}
+
+class X::Comp::AdHoc is X::AdHoc does X::Comp {
+}
+
+class X::Comp::BeginTime is Exception does X::Comp {
+	has $.use-case;
+	has $.exception;
+}
+
+class X::Comp::FailGoal is Exception does X::Comp {
+	has $.dba;
+	has $.goal;
+	has $.line-real;
+	has $.filename-real;
+}
+
+class X::Eval::NoSuchLang is Exception {
+	has $.lang;
+	method message() {
+		"No compiler available for language '$.lang'"
+	}
+}
+
+class X::SecurityPolicy is Exception {
+}
+
+class X::SecurityPolicy::Eval is X::SecurityPolicy {
+	# The compiler throws this class with its message complete, broken
+	# into lines as the language shows it; a `message` here would hide it.
+	has $.payload = "EVAL is a very dangerous function!!!";
+}
+
+class X::Match::Bool is Exception {
+	has $.type;
+	method message() {
+		"Cannot use Bool as Matcher with '" ~ $.type ~ "'.  Did you mean to use \$_ inside a block?"
+	}
+}
+
+# Syntax errors.
+
+class X::Syntax::Confused is Exception does X::Syntax {
+	has $.reason = "Confused";
+}
+
+class X::Syntax::Malformed is Exception does X::Syntax {
+	has $.what;
+}
+
+class X::Syntax::Malformed::Elsif is Exception does X::Syntax {
+	has $.what = "else if";
+}
+
+class X::Syntax::Missing is Exception does X::Syntax {
+	has $.what;
+}
+
+class X::Syntax::UnlessElse is Exception does X::Syntax {
+	has $.keyword;
+}
+
+class X::Syntax::KeywordAsFunction is Exception does X::Syntax {
+	has $.word;
+	has $.needparens;
+}
+
+class X::Syntax::NegatedPair is Exception does X::Syntax {
+	has $.key;
+}
+
+class X::Syntax::Variable::Initializer is Exception does X::Syntax {
+	has $.name = "<anon>";
+}
+
+class X::Syntax::Self::WithoutObject is Exception does X::Syntax {
+}
+
+class X::Syntax::NoSelf is Exception does X::Syntax {
+	has $.variable;
+}
+
+class X::Syntax::Number::IllegalDecimal is Exception does X::Syntax {
+}
+
+class X::Syntax::Number::LiteralType is X::TypeCheck::Assignment does X::Syntax {
+	has $.varname;
+	has $.vartype;
+	has $.value;
+	has $.valuetype;
+	has $.suggestiontype;
+	has $.native;
+}
+
+class X::Syntax::NonAssociative is Exception does X::Syntax {
+	has $.left;
+	has $.right;
+}
+
+class X::Syntax::NonListAssociative is X::Syntax::NonAssociative {
+}
+
+class X::Syntax::CannotMeta is Exception does X::Syntax {
+	has $.meta;
+	has $.operator;
+	has $.reason;
+	has $.dba;
+}
+
+class X::Syntax::ConditionalOperator::PrecedenceTooLoose is Exception does X::Syntax {
+	has $.operator;
+}
+
+class X::Syntax::ConditionalOperator::SecondPartInvalid is Exception does X::Syntax {
+	has $.second-part;
+}
+
+class X::Syntax::DuplicatedPrefix is Exception does X::Syntax {
+	has $.prefixes;
+}
+
+class X::Syntax::InfixInTermPosition is Exception does X::Syntax {
+	has $.infix;
+}
+
+class X::Syntax::Signature::InvocantMarker is Exception does X::Syntax {
+}
+
+class X::Syntax::Signature::InvocantNotAllowed is Exception does X::Syntax {
+}
+
+class X::Syntax::Regex::InsignificantWhitespace is Exception does X::Syntax {
+}
+
+class X::Syntax::Regex::NonQuantifiable is Exception does X::Syntax {
+}
+
+class X::Syntax::Regex::NullRegex is Exception does X::Syntax {
+}
+
+class X::Syntax::Regex::SolitaryQuantifier is Exception does X::Syntax {
+}
+
+class X::Syntax::Regex::UnrecognizedMetachar is Exception does X::Syntax {
+	has $.metachar;
+}
+
+class X::Syntax::Regex::Unspace is Exception does X::Syntax {
+	has $.char;
+}
+
+class X::Syntax::Regex::Unterminated is Exception does X::Syntax {
+}
+
+class X::Backslash::NonVariableDollar is Exception does X::Syntax {
+}
+
+class X::Backslash::UnrecognizedSequence is Exception does X::Syntax {
+	has $.sequence;
+	has $.suggestion;
+}
+
+# Warnings.
+
+class X::Worry is Exception {
+}
+
+class X::Worry::P5 is X::Worry {
+}
+
+class X::Worry::P5::LeadingZero is X::Worry::P5 {
+	has $.value;
+	method message() {
+		"Leading 0 has no meaning. If you meant to create an octal number, use '0o' prefix"
+			~ "; like, '0o$.value'. If you meant to create a string, please add quotation marks."
+	}
+}

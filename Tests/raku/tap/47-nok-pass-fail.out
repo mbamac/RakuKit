@@ -1,0 +1,7 @@
+1..6
+ok 1 - nok with desc
+not ok 2 - nok fail with desc
+ok 3 - 
+not ok 4 - 
+ok 5 - empty string
+ok 6 - undefined

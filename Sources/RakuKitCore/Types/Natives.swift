@@ -85,6 +85,39 @@ public struct Raise: Error, Sendable, Equatable {
 	public init() {}
 }
 
+/// One attribute of an exception that native code throws, described
+/// without touching the heap: the exception object, and with it the value
+/// of the attribute, is made only if the program catches the failure.
+///
+/// The name is the name of a public attribute of the exception class
+/// without sigil and twigil (`source` for `$.source`). A class that has no
+/// such attribute simply does not get the value.
+public struct FaultField: Sendable, Equatable {
+	/// What an attribute is set to.
+	public enum Content: Sendable, Equatable {
+		/// A `Str`.
+		case string(String)
+		/// An `Int`.
+		case integer(Int)
+		/// A `Bool`.
+		case boolean(Bool)
+		/// The type object of the type of this name; the attribute is left
+		/// as it is when no type has the name.
+		case type(String)
+	}
+
+	/// The name of the attribute.
+	public var name: String
+	/// Its value.
+	public var content: Content
+
+	/// Describes an attribute.
+	public init(_ name: String, _ content: Content) {
+		self.name = name
+		self.content = content
+	}
+}
+
 /// The description of a failure on its way out of native code: what the
 /// host is told when nothing in the program catches it, and what the
 /// exception object is made from when something does.
@@ -157,6 +190,20 @@ public struct InternalFault: Sendable, Equatable {
 	/// The name of the exception class the failure is thrown as, for
 	/// example `X::Numeric::DivideByZero`.
 	public var typeName: String
+	/// What the exception says about itself beyond its message: the
+	/// values of attributes of its class, by name. Empty unless the place
+	/// that threw gave some, see ``Runtime/raise(_:_:fields:)``.
+	public var fields: [FaultField] = []
+	/// Where the failure was thrown, one line of text per call that was
+	/// running, the innermost first, each as an error report shows it
+	/// (`  in sub f at prog.raku line 3`). The lines are added as the
+	/// loops of the interpreter give the failure up, so the list is
+	/// complete only for a failure nothing caught.
+	public var trace: [String] = []
+	/// For the exception of a `Failure` that was thrown when it was used:
+	/// where the `Failure` was made, in the form of ``trace`` with a line
+	/// end after every line. Empty for every other failure.
+	public var originTrace = ""
 
 	/// Creates a failure description.
 	///

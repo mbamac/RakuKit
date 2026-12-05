@@ -27,15 +27,24 @@ public struct SyntaxError: Error, Equatable, Sendable {
 	/// The name of the source the diagnostic belongs to.
 	public var sourceName: String
 
+	/// The scalar offset the parser had reached when it gave up, which is
+	/// what the exception reports as its `pos`. It differs from
+	/// ``position`` where the diagnostic points back at something already
+	/// read: at the end of a statement in front of the space that was
+	/// skipped, or at the start of a name that turned out to be unknown.
+	public var detectedPosition: Int
+
 	/// Creates a diagnostic for a place in a source.
 	/// - Parameters:
 	///   - kind: What went wrong.
 	///   - position: The scalar offset the diagnostic points at.
 	///   - source: The source the offset belongs to.
-	public init(_ kind: Kind, at position: Int, in source: Source) {
+	///   - detectedAt: The offset the parser had reached, when that is not `position`.
+	public init(_ kind: Kind, at position: Int, in source: Source, detectedAt: Int? = nil) {
 		let offset = max(0, min(position, source.count))
 		self.kind = kind
 		self.position = offset
+		self.detectedPosition = max(0, min(detectedAt ?? offset, source.count))
 		self.line = source.line(at: offset)
 		self.column = source.column(at: offset)
 		self.sourceName = source.name
@@ -66,6 +75,104 @@ public struct SyntaxError: Error, Equatable, Sendable {
 	/// The attributes of the exception class, in declaration order.
 	public var fields: [Field] {
 		return kind.fields
+	}
+
+	/// The attributes every compile-time exception has besides those of
+	/// its own class: where the error is and what the text around it looks
+	/// like.
+	///
+	/// `filename` is ``sourceName`` as it stands: whoever names the source
+	/// decides what a program sees there. `column` is left undefined, and
+	/// the list `highexpect` is not named at all: it stays empty.
+	public var compilationFields: [Field] {
+		return [
+			Field("filename", .string(sourceName)),
+			Field("line", .integer(line)),
+			Field("column", .undefined),
+			Field("pos", .integer(detectedPosition)),
+			Field("pre", .string(pre)),
+			Field("post", .string(post)),
+			Field("is-compile-time", .boolean(true)),
+		]
+	}
+
+	/// Every attribute of the exception object: those of the class
+	/// (``fields``), then those of a compile-time exception
+	/// (``compilationFields``). A class that lacks one of the latter simply
+	/// does not get it.
+	public var exceptionFields: [Field] {
+		return kind.fields + compilationFields
+	}
+
+	/// How a report marks the place of an error.
+	public enum ReportStyle: Equatable, Sendable {
+		/// For a file or a pipe: the place is marked with `<HERE>`.
+		case plain
+		/// For a terminal: the place is marked with an eject sign, and the
+		/// heading and the text around the place are coloured.
+		case terminal
+
+		var red: String { self == .terminal ? "\u{1B}[31m" : "" }
+		var green: String { self == .terminal ? "\u{1B}[32m" : "" }
+		var yellow: String { self == .terminal ? "\u{1B}[33m" : "" }
+		var clear: String { self == .terminal ? "\u{1B}[0m" : "" }
+		var eject: String { self == .terminal ? "\u{23CF}" : "<HERE>" }
+
+		/// The heading of a report, without what follows it on the line.
+		var heading: String { "\(red)===\(clear)SORRY!\(red)===\(clear)" }
+	}
+
+	/// The report of this diagnostic, as the exception shows itself when
+	/// nothing catches it: an optional heading that names the source, the
+	/// message, the source and the line, and the line of text with the
+	/// place marked. The text does not end with a line break.
+	///
+	/// This text belongs to the language like the messages do: programs
+	/// and their tests read it.
+	/// - Parameters:
+	///   - style: How the place is marked.
+	///   - withHeading: False for a diagnostic reported as one of a group, under the heading of the group.
+	public func report(style: ReportStyle = .plain, withHeading: Bool = true) -> String {
+		var text = ""
+		let isNamed = !sourceName.isEmpty
+		if withHeading {
+			text += style.heading + " Error while compiling" + (isNamed ? " \(sourceName)" : ":") + "\n"
+		}
+		text += message
+		if isNamed {
+			text += "\nat \(sourceName):\(line)"
+		} else if line != 1 {
+			text += "\nat line \(line)"
+		}
+		text += "\n------> \(style.green)\(pre)\(style.yellow)\(style.eject)\(style.red)\(post)\(style.clear)"
+		return text
+	}
+
+	/// The report of warnings alone, for a program that compiled: a
+	/// heading, then every warning indented. The text ends with a line break.
+	/// - Returns: The report, or an empty string without warnings.
+	public static func report(worries: [SyntaxError], style: ReportStyle = .plain) -> String {
+		if worries.isEmpty {
+			return ""
+		}
+		return "Potential difficulties:\n" + indentedReports(of: worries, style: style)
+	}
+
+	/// The reports of warnings, each without a heading, indented by four
+	/// places and ended with a line break.
+	static func indentedReports(of worries: [SyntaxError], style: ReportStyle) -> String {
+		var text = ""
+		for worry in worries {
+			let report = worry.report(style: style, withHeading: false)
+			for line in report.split(separator: "\n", omittingEmptySubsequences: false) {
+				if !line.isEmpty {
+					text += "    "
+				}
+				text += String(line)
+				text += "\n"
+			}
+		}
+		return text
 	}
 
 	private static let contextLength = 40
@@ -437,5 +544,47 @@ public struct ParseFailure: Error, Equatable, Sendable {
 	/// error, or `X::Comp::Group` when there is more than one diagnostic.
 	public var typeName: String {
 		return isGroup ? "X::Comp::Group" : primary.typeName
+	}
+
+	/// The errors in the order they are reported: those the parser stepped
+	/// over, then the one that stopped it.
+	public var errors: [SyntaxError] {
+		if let panic {
+			return sorrows + [panic]
+		}
+		return sorrows
+	}
+
+	/// The message of the exception to raise: that of the only error, or
+	/// for a group the messages of the errors and then of the warnings,
+	/// one per line.
+	public var message: String {
+		if !isGroup {
+			return primary.message
+		}
+		return (errors + worries).map { $0.message }.joined(separator: "\n")
+	}
+
+	/// The report of the failure, as the exception shows itself when
+	/// nothing catches it. The text does not end with a line break.
+	///
+	/// A single error is reported under a heading that names the source.
+	/// A group has a bare heading, then every error with its place, then
+	/// the warnings, indented, under a line of their own.
+	/// - Parameter style: How the place of an error is marked.
+	public func report(style: SyntaxError.ReportStyle = .plain) -> String {
+		if !isGroup {
+			return primary.report(style: style)
+		}
+		var text = style.heading + "\n"
+		for error in errors {
+			text += error.report(style: style, withHeading: false) + "\n"
+		}
+		if !worries.isEmpty {
+			text += "Other potential difficulties:\n" + SyntaxError.indentedReports(of: worries, style: style)
+		}
+		// Every part ends its line; the report as a whole does not.
+		text.removeLast()
+		return text
 	}
 }

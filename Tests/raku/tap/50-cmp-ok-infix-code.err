@@ -1,0 +1,15 @@
+# Failed test 'code fail'
+# at 50-cmp-ok-infix-code.t line 4
+# expected: 2
+#  matcher: 'infix:<==>'
+#      got: 1
+# Failed test at 50-cmp-ok-infix-code.t line 6
+# expected: "a"
+#  matcher: 'infix:<lt>'
+#      got: "b"
+# Failed test 'greater fail'
+# at 50-cmp-ok-infix-code.t line 8
+# expected: 5
+#  matcher: 'infix:«>»'
+#      got: 3
+# You failed 3 tests of 6

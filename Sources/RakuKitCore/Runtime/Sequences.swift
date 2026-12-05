@@ -1,0 +1,805 @@
+// Values that are computed when they are asked for: the sequence a
+// `gather` gives, and ranges.
+//
+// **Producers.** `gather` gives a `Seq` at once and runs nothing. The code
+// it governs is the producer of the sequence: it runs when the first value
+// is asked for, on a task of its own, with its own registers and frames. A
+// `take` suspends that task: the loop that runs it returns, its frames stay
+// where they are, and the value goes to whoever asked. Asking for the next
+// value enters the loop again for the same task, which goes on behind the
+// `take`. Nothing of a producer is on the native stack between two values.
+//
+// Whoever asks is the consumer, and it waits in an ordinary native call
+// (`resumeProducer`) for as long as the producer runs. So a producer is a
+// callee that can stop halfway, not a peer: a `take` belongs to the
+// innermost producer that is running, and a producer inside a producer is
+// simply one more level of the same.
+//
+// A `take` can suspend only the loop its task was entered with. Between
+// that loop and a `take` further in there must be frames of the virtual
+// machine alone; when native code that called back into the program stands
+// in between (a built-in that runs a block), the native stack holds part of
+// the producer's state and the task cannot be left. The `take` then fails
+// with a message that names the built-in: it is the built-in that has to
+// change, into code of the prelude or into an iterator the machine drives.
+//
+// **What a consumer sees.** A `Seq` keeps what its producer has handed over
+// so far in a list, so it can be indexed and walked more than once; values
+// beyond that list are produced on demand. `for` walks it through a small
+// iterator object (`RakuKit::ForIterator`) that stands where a list would:
+// the instruction that reads the element of a turn asks it for the next
+// value, and the end of the values ends the loop the way `last` does. A
+// range is walked the same way, without ever becoming a list.
+//
+// **Memory.** The registers of a producer's task are no roots of the heap.
+// They are reported to a collection only when the `Seq` that owns the
+// producer has been reached (`Heap.addLateRootSource`), so a producer that
+// nothing refers to any more goes with its `Seq`, whatever its own frames
+// hold, the `Seq` itself included. Its task goes back to a pool.
+
+extension TypeID {
+	/// `Seq`: values produced on demand.
+	@inlinable @inline(__always)
+	public static var seq: TypeID { TypeID(raw: 31) }
+
+	/// `Range`.
+	@inlinable @inline(__always)
+	public static var range: TypeID { TypeID(raw: 32) }
+
+	/// `Whatever`: what `*` stands for as a value.
+	@inlinable @inline(__always)
+	public static var whatever: TypeID { TypeID(raw: 33) }
+
+	/// The object a `for` loop walks values produced on demand through.
+	/// No program sees one.
+	@inlinable @inline(__always)
+	public static var forIterator: TypeID { TypeID(raw: 34) }
+}
+
+/// Field indices of a `Seq`.
+public enum SeqLayout {
+	/// The code of the producer, a closure, until the producer has
+	/// started; absent afterwards.
+	@inlinable @inline(__always)
+	public static var body: Int { 0 }
+
+	/// The values produced so far, a `List`.
+	@inlinable @inline(__always)
+	public static var produced: Int { 1 }
+
+	/// Number of fields.
+	@inlinable @inline(__always)
+	public static var fieldCount: Int { 2 }
+}
+
+/// Field indices of a `Range`. The header's free bits say which ends are
+/// left out (``RangeFlags``).
+public enum RangeLayout {
+	/// The lower end, an `Int`.
+	@inlinable @inline(__always)
+	public static var min: Int { 0 }
+
+	/// The upper end: an `Int`, or the type object `Whatever` for a range
+	/// without one.
+	@inlinable @inline(__always)
+	public static var max: Int { 1 }
+
+	/// Number of fields.
+	@inlinable @inline(__always)
+	public static var fieldCount: Int { 2 }
+}
+
+/// What the free bits of a `Range` header say.
+public struct RangeFlags: OptionSet, Sendable {
+	/// The raw bits.
+	public let rawValue: UInt16
+
+	/// Creates a set from raw bits.
+	public init(rawValue: UInt16) {
+		self.rawValue = rawValue
+	}
+
+	/// The lower end is not part of the range (`^..`).
+	public static let excludesMin = RangeFlags(rawValue: 1 << 0)
+	/// The upper end is not part of the range (`..^`).
+	public static let excludesMax = RangeFlags(rawValue: 1 << 1)
+}
+
+// Field indices of the object a `for` loop walks produced values through.
+enum ForIteratorLayout {
+	// What is walked: a `Seq` or a `Range`.
+	static var source: Int { 0 }
+	// For a `Seq` the number of values handed to the loop so far, for a
+	// `Range` the next number.
+	static var next: Int { 1 }
+	static var fieldCount: Int { 2 }
+}
+
+// One producer: the state of a `gather` between the values it hands over.
+// A class, because the heap object that owns it and the registry that
+// reports its task both have to reach it, in whatever order they go away.
+final class Producer {
+	enum State {
+		// Nothing has run yet.
+		case fresh
+		// Stopped at a `take`.
+		case suspended
+		// Running right now: its consumer waits for the next value.
+		case running
+		// Ran to its end, or failed.
+		case done
+	}
+
+	var state = State.fresh
+	// The task the producer runs on, from its first value to its end.
+	var task: UnsafeMutablePointer<VMTask>?
+	// The `Seq` that owns the producer. Not a root: the producer lives as
+	// long as that object does.
+	var owner = ObjRef.null
+	// Set when the owner has been freed.
+	var isOrphaned = false
+	// Used by one collection: whether the task has been reported.
+	var isReported = false
+}
+
+// What the `Seq` of a producer holds of it. When the heap frees the `Seq`
+// this goes too, and tells the producer.
+final class ProducerLink {
+	let producer: Producer
+
+	init(_ producer: Producer) {
+		self.producer = producer
+	}
+
+	deinit {
+		producer.isOrphaned = true
+	}
+}
+
+// The Swift payload of a `Seq`.
+struct ProducerPayload {
+	let link: ProducerLink
+}
+
+// The producers of one runtime that have a task, and the tasks that are
+// free to be used again.
+final class ProducerRegistry {
+	var producers: [Producer] = []
+	var pool: [UnsafeMutablePointer<VMTask>] = []
+	var kind = PayloadKind.null
+
+	// How many tasks are kept for reuse.
+	static let poolLimit = 64
+
+	// The memory of the task of a producer: enough for code that produces
+	// values, small enough to have thousands of. The ranges are reserved,
+	// and paid for only where they are touched.
+	static var taskConfiguration: TaskConfiguration {
+		var configuration = TaskConfiguration()
+		configuration.registerCapacity = 1 << 16
+		configuration.frameCapacity = 1 << 12
+		configuration.backtrackCapacity = 1 << 16
+		configuration.handlerCapacity = 64
+		return configuration
+	}
+
+	deinit {
+		for task in pool {
+			VMTask.destroy(task)
+		}
+		for producer in producers {
+			if let task = producer.task {
+				VMTask.destroy(task)
+				producer.task = nil
+			}
+		}
+	}
+}
+
+extension Runtime {
+	/// The name of the routine that makes the `Seq` of a `gather`: one
+	/// argument, the closure of the governed code. No program can write
+	/// the name; the compiler looks the routine up to emit its call.
+	public static let gatherRoutineName = "gather producer"
+
+	// The message of a `take` that cannot suspend its producer, until the
+	// loop below the native code in between completes it with a name.
+	static let blockedTakeMessage = "take cannot suspend its gather through native code"
+
+	// MARK: Telling the values apart
+
+	/// Tells whether a value is a `Seq`. A container reference is not;
+	/// read its content first.
+	public func isSeq(_ value: Value) -> Bool {
+		value.isObject && heap.typeID(of: value) == .seq && !heap.header(of: value.ref).isTypeObject
+			&& heap.header(of: value.ref).payloadKind.raw == producers.kind.raw
+	}
+
+	/// Tells whether a value is a `Range`. A container reference is not.
+	public func isRange(_ value: Value) -> Bool {
+		value.isObject && heap.typeID(of: value) == .range && !heap.header(of: value.ref).isTypeObject
+	}
+
+	// MARK: Producers
+
+	/// Makes the `Seq` of a producer. Nothing of the code runs.
+	///
+	/// - Parameter body: A closure that takes no arguments. It does not
+	///   have to be rooted.
+	/// - Returns: The `Seq`; not rooted.
+	public mutating func makeGather(_ body: Value) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(body)
+		reclaimProducers()
+		let produced = heap.keep(makeEmptyList(type: .list, capacity: 0))
+		let producer = Producer()
+		let seq = heap.allocateWithPayload(
+			type: .seq,
+			payload: ProducerPayload(link: ProducerLink(producer)),
+			kind: producers.kind,
+			fieldCount: SeqLayout.fieldCount
+		)
+		producer.owner = seq
+		heap.setField(seq, SeqLayout.body, heap.decont(body))
+		heap.setField(seq, SeqLayout.produced, produced)
+		return .object(seq)
+	}
+
+	// The producer of a `Seq`.
+	func producer(of seq: Value) -> Producer {
+		heap.payload(of: seq.ref, as: ProducerPayload.self).pointee.link.producer
+	}
+
+	// Gives back the tasks of the producers whose `Seq` has been freed,
+	// and forgets those producers.
+	mutating func reclaimProducers() {
+		let registry = producers
+		var index = 0
+		while index < registry.producers.count {
+			let producer = registry.producers[index]
+			if producer.isOrphaned || producer.task == nil {
+				if let task = producer.task {
+					producer.task = nil
+					releaseProducerTask(task)
+				}
+				registry.producers.remove(at: index)
+			} else {
+				index += 1
+			}
+		}
+	}
+
+	// A task for a producer: one that was used before, or a new one.
+	mutating func acquireProducerTask() -> UnsafeMutablePointer<VMTask>? {
+		if let task = producers.pool.popLast() {
+			return task
+		}
+		guard let task = VMTask.create(ProducerRegistry.taskConfiguration, heap: &heap, isRootSource: false) else {
+			return nil
+		}
+		task.pointee.isProducer = true
+		return task
+	}
+
+	// Takes a task back from a producer that is over. Nothing of what it
+	// held is kept.
+	mutating func releaseProducerTask(_ task: UnsafeMutablePointer<VMTask>) {
+		task.pointee.frameCount = 0
+		task.pointee.top = 0
+		task.pointee.activationCount = 0
+		task.pointee.unwindingCount = 0
+		task.pointee.resumePC = nil
+		task.pointee.yielded = .absent
+		task.pointee.hasYielded = false
+		if producers.pool.count < ProducerRegistry.poolLimit {
+			producers.pool.append(task)
+		} else {
+			VMTask.destroy(task)
+		}
+	}
+
+	// The producer is over: its task goes back, and it has no more values.
+	mutating func finishProducer(_ producer: Producer) {
+		producer.state = .done
+		if let task = producer.task {
+			producer.task = nil
+			releaseProducerTask(task)
+		}
+	}
+
+	// Runs the producer of a `Seq` up to its next `take`.
+	//
+	// The consumer waits here, in native code, while the loop runs the
+	// task of the producer; the loop returns when the producer has handed
+	// a value over, and then again nothing of the producer is on the
+	// native stack. Returns the value, not rooted; absent when the
+	// producer has ended. What the producer throws and nothing in it
+	// catches is thrown here, to the consumer, and ends the producer.
+	//
+	// `seq` lies in rooted memory.
+	mutating func resumeProducer(_ seq: Value) throws(Raise) -> Value {
+		let producer = self.producer(of: seq)
+		switch producer.state {
+		case .done:
+			return .absent
+		case .running:
+			throw raise(.adHoc, "A gather asked for its own next value while it was producing one")
+		case .fresh, .suspended:
+			break
+		}
+		let consumer = task
+		if producer.state == .fresh {
+			reclaimProducers()
+			guard let made = acquireProducerTask() else {
+				throw raise(.internalError, "No memory for the task of a gather")
+			}
+			producer.task = made
+			producers.producers.append(producer)
+			let body = heap.field(seq.ref, SeqLayout.body)
+			// The result slot, then the frame; the closure in the slot is
+			// what keeps the code alive from here on.
+			made.pointee.registers[0] = body
+			made.pointee.top = 1
+			heap.setField(seq.ref, SeqLayout.body, .absent)
+			task = made
+			do {
+				_ = try enterFrame(made, body, base: 1, argumentCount: 0, resultSlot: 0, returnPC: nil)
+			} catch {
+				task = consumer
+				finishProducer(producer)
+				throw Raise()
+			}
+		}
+		guard let running = producer.task else {
+			producer.state = .done
+			return .absent
+		}
+		task = running
+		producer.state = .running
+		running.pointee.hasYielded = false
+		do {
+			try execute(running)
+		} catch {
+			// Nothing in the producer took what was thrown. Its frames go,
+			// each after its leave actions, and the consumer gets the
+			// failure, which no loop of the consumer has looked at yet.
+			abandonFrames(running, to: 0)
+			task = consumer
+			finishProducer(producer)
+			pendingSearchedFloor = -1
+			throw Raise()
+		}
+		task = consumer
+		if running.pointee.hasYielded {
+			producer.state = .suspended
+			let value = running.pointee.yielded
+			running.pointee.yielded = .absent
+			return value
+		}
+		finishProducer(producer)
+		return .absent
+	}
+
+	// A `take` has thrown in the task of `task`, and the loop entered for
+	// the frame at `floor` has caught it; `pc` is the position of the
+	// topmost frame, right behind the call of `take`.
+	//
+	// When the task is that of a producer and the loop is the one the
+	// task was entered with, the task is suspended: the value is kept for
+	// the consumer and is also what the call of `take` returns when the
+	// task goes on. The result then tells the loop to return, with every
+	// frame in place. Otherwise the result is nil and what is pending is a
+	// failure: of the program, when no producer is running at all; of the
+	// interpreter, when native code stands between the producer and the
+	// `take`.
+	mutating func suspendProducer(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>, floor: Int) -> UnsafePointer<UInt64>? {
+		guard task.pointee.isProducer else {
+			// The failure `take` described stands: there is no gather.
+			return nil
+		}
+		guard floor == 0, task.pointee.frameCount > 0 else {
+			_ = raise(.internalError, Runtime.blockedTakeMessage)
+			return nil
+		}
+		let value = heap.permanentRoot(core.pendingLabel)
+		clearPendingFailure()
+		let frame = task.pointee.frames[task.pointee.frameCount - 1]
+		let word = (pc - 1).pointee
+		task.pointee.registers[Int(frame.base) + Instruction.a(word)] = value
+		task.pointee.yielded = value
+		task.pointee.hasYielded = true
+		task.pointee.resumePC = pc
+		return Runtime.loopEnded
+	}
+
+	// A failure has come out of native code into the loop that made the
+	// call; `pc` is right behind that call. When the failure is a `take`
+	// that could not suspend its producer, its message is completed with
+	// what was called: that is the code the native stack was held by.
+	mutating func nameBlockedSuspension(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>) {
+		guard var fault = pendingFault, fault.message == Runtime.blockedTakeMessage, task.pointee.frameCount > 0 else {
+			return
+		}
+		let word = (pc - 1).pointee
+		var called = "a built-in routine"
+		switch Instruction.opcode(word) {
+		case .callNative:
+			called = "the built-in routine '\(natives.name(of: NativeID(raw: UInt32(Instruction.c(word)))))'"
+		case .callMethod:
+			let record = task.pointee.frames[task.pointee.frameCount - 1]
+			let name = Symbol(id: UInt32(truncatingIfNeeded: record.constants[Instruction.c(word)].rawPayload))
+			called = "the built-in method '\(symbols.name(of: name))'"
+		default:
+			break
+		}
+		fault.message = "take cannot suspend its gather through \(called), which runs code of the program on the native stack; "
+			+ "it has to become code of the prelude or an iterator the virtual machine drives"
+		pendingFault = fault
+	}
+
+	// MARK: Reading a Seq
+
+	/// The value of a `Seq` at an index, produced now if it has not been
+	/// produced yet, together with every value before it.
+	///
+	/// - Parameters:
+	///   - seq: A `Seq`, in rooted memory.
+	///   - index: The index, from 0.
+	/// - Returns: The value, not rooted; absent when the sequence ends
+	///   before the index.
+	/// - Throws: ``Raise`` for what the producer throws.
+	public mutating func seqValue(_ seq: Value, at index: Int) throws(Raise) -> Value {
+		let produced = heap.field(seq.ref, SeqLayout.produced)
+		while heap.listCount(produced.ref) <= index {
+			let value = try resumeProducer(seq)
+			if value.isAbsent {
+				return .absent
+			}
+			listPush(produced, value)
+		}
+		return heap.listSlot(produced.ref, Int64(index))
+	}
+
+	/// Everything a `Seq` or a `Range` holds, as a `List`: the producer of
+	/// a `Seq` runs to its end. Any other value is returned as it is.
+	///
+	/// This is what a built-in that needs all the values at once calls
+	/// first (`elems`, `join`, a sort, an assignment to an array).
+	///
+	/// - Parameter value: The value, in rooted memory; a container is
+	///   returned as it is, because a container is one thing.
+	/// - Returns: The list. For a `Seq` it is the list the `Seq` keeps,
+	///   which is alive as long as the `Seq` is; for a `Range` it is new
+	///   and not rooted.
+	/// - Throws: ``Raise`` for what a producer throws, and of class
+	///   `X::Cannot::Lazy` for a range without an upper end.
+	public mutating func reify(_ value: Value) throws(Raise) -> Value {
+		if isSeq(value) {
+			while true {
+				let produced = heap.field(value.ref, SeqLayout.produced)
+				if try seqValue(value, at: heap.listCount(produced.ref)).isAbsent {
+					return produced
+				}
+			}
+		}
+		guard isRange(value) else {
+			return value
+		}
+		guard let last = rangeLast(value.ref) else {
+			throw raise(
+				ExceptionName("X::Cannot::Lazy"),
+				"Cannot list a lazy list onto a List",
+				fields: [FaultField("action", .string("list")), FaultField("what", .string("List"))]
+			)
+		}
+		var next = rangeFirst(value.ref)
+		// A range this long is a mistake, not a list.
+		guard last < next || last - next < 1 << 28 else {
+			throw raise(.internalError, "A range of more than \(1 << 28) elements cannot become a list")
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let list = heap.keep(makeEmptyList(type: .list, capacity: last < next ? 0 : Int(last - next) + 1))
+		while next <= last {
+			listPush(list, .int(next))
+			next += 1
+		}
+		return list
+	}
+
+	// MARK: Ranges
+
+	/// Makes a `Range` of integers.
+	///
+	/// - Parameters:
+	///   - min: The lower end.
+	///   - max: The upper end; `nil` for a range without one.
+	///   - flags: Which ends are left out.
+	/// - Returns: The range; not rooted.
+	public mutating func makeRange(min: Int64, max: Int64?, flags: RangeFlags = []) -> Value {
+		let range = heap.allocate(type: .range, fieldCount: RangeLayout.fieldCount, aux: flags.rawValue)
+		heap.setField(range, RangeLayout.min, .int(min))
+		if let max {
+			heap.setField(range, RangeLayout.max, .int(max))
+		} else {
+			heap.setField(range, RangeLayout.max, .object(types.typeObject(of: .whatever)))
+		}
+		return .object(range)
+	}
+
+	/// What the header of a `Range` says about its ends.
+	public func rangeFlags(_ range: ObjRef) -> RangeFlags {
+		RangeFlags(rawValue: heap.aux(of: range))
+	}
+
+	/// The first number of a `Range`.
+	public func rangeFirst(_ range: ObjRef) -> Int64 {
+		let min = heap.field(range, RangeLayout.min)
+		let first = min.isInt ? min.intValue : 0
+		return rangeFlags(range).contains(.excludesMin) ? first + 1 : first
+	}
+
+	/// The last number of a `Range`; `nil` for a range without an upper
+	/// end. A range whose last number lies below its first is empty.
+	public func rangeLast(_ range: ObjRef) -> Int64? {
+		let max = heap.field(range, RangeLayout.max)
+		guard max.isInt else {
+			return nil
+		}
+		return rangeFlags(range).contains(.excludesMax) ? max.intValue - 1 : max.intValue
+	}
+
+	// One end of a range written in a program: a number that fits 64
+	// bits. `nil` stands for no end: `*` and `Inf`.
+	mutating func rangeEnd(_ value: Value, upper: Bool) throws(Raise) -> Int64? {
+		let content = heap.decont(value)
+		if content.isObject && heap.typeID(of: content) == .whatever {
+			if upper {
+				return nil
+			}
+			throw raise(.notYetImplemented, "Ranges without a lower end not yet implemented. Sorry.")
+		}
+		// A range of strings walks the strings themselves; numifying its
+		// ends would make a different range, so it is refused instead.
+		if heap.isStr(content) {
+			throw raise(.notYetImplemented, "Ranges with ends other than Int not yet implemented. Sorry.")
+		}
+		let number = try numify(content)
+		if number.isInt {
+			return number.intValue
+		}
+		if number.isNum, number.numValue == .infinity, upper {
+			return nil
+		}
+		throw raise(.notYetImplemented, "Ranges with ends other than Int not yet implemented. Sorry.")
+	}
+
+	// MARK: The iterator of a for loop
+
+	// The next value of what a `for` loop walks through its iterator
+	// object; absent at the end. The iterator lies in rooted memory.
+	mutating func forIteratorNext(_ iterator: Value) throws(Raise) -> Value {
+		let source = heap.field(iterator.ref, ForIteratorLayout.source)
+		let next = heap.field(iterator.ref, ForIteratorLayout.next)
+		let position = next.isInt ? next.intValue : 0
+		if isSeq(source) {
+			let value = try seqValue(source, at: Int(position))
+			if !value.isAbsent {
+				heap.setField(iterator.ref, ForIteratorLayout.next, .int(position + 1))
+			}
+			return value
+		}
+		if let last = rangeLast(source.ref), position > last {
+			return .absent
+		}
+		heap.setField(iterator.ref, ForIteratorLayout.next, .int(position &+ 1))
+		return .int(position)
+	}
+
+	// MARK: Reporting producers to a collection
+
+	// The scanner of the producers' tasks. It runs after everything the
+	// roots reach has been marked: the task of a producer is reported
+	// when the `Seq` that owns it is marked, and what the task holds may
+	// be the `Seq` of another producer, so the round is repeated until
+	// one finds nothing new.
+	static func scanProducers(_ context: UnsafeMutableRawPointer?, _ heap: inout Heap) {
+		guard let context else {
+			return
+		}
+		let registry = Unmanaged<ProducerRegistry>.fromOpaque(context).takeUnretainedValue()
+		for producer in registry.producers {
+			producer.isReported = false
+		}
+		var foundMore = true
+		while foundMore {
+			foundMore = false
+			heap.traceReported()
+			for producer in registry.producers where !producer.isReported && !producer.isOrphaned {
+				guard let task = producer.task, heap.isMarked(producer.owner) else {
+					continue
+				}
+				producer.isReported = true
+				VMTask.scanRoots(UnsafeMutableRawPointer(task), &heap)
+				foundMore = true
+			}
+		}
+	}
+}
+
+enum CoreSequences {
+	// The maker of a `Seq`: one argument, the closure of the producer.
+	static func gather(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, "gather", &runtime)
+		return runtime.makeGather(arguments[0])
+	}
+
+	// `take`: hands a value to the consumer of the producer that runs and
+	// returns it. One argument is the value, without its container;
+	// several are one value, the list of them.
+	//
+	// Nothing is done here but describing what is thrown: the loop that
+	// catches it suspends the task (`suspendProducer`). Where no producer
+	// runs, what is thrown is the failure it is described as.
+	static func take(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		var value = runtime.nilValue
+		if arguments.count == 1 {
+			value = runtime.heap.decont(arguments[0])
+		} else if arguments.count > 1 {
+			var elements: [Value] = []
+			var index = 0
+			while index < arguments.count {
+				elements.append(runtime.heap.decont(arguments[index]))
+				index += 1
+			}
+			// The arguments lie in registers until the list holds them.
+			value = runtime.makeList(elements)
+		}
+		_ = runtime.raise(.controlFlow, "take without gather")
+		runtime.heap.setPermanentRoot(runtime.core.pendingLabel, to: value)
+		runtime.taking = true
+		throw Raise()
+	}
+
+	// What a `for` loop walks. A `Seq` or a `Range` that stands outside
+	// of a container is walked through an iterator object; everything
+	// else is what it was before there were such values.
+	static func forSource(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, "for-source", &runtime)
+		let source = arguments[0]
+		guard runtime.isSeq(source) || runtime.isRange(source) else {
+			return try CoreHashes.forSource(&runtime, arguments)
+		}
+		// The source lies in the register of the argument.
+		let iterator = runtime.heap.allocate(type: .forIterator, fieldCount: ForIteratorLayout.fieldCount)
+		runtime.heap.setField(iterator, ForIteratorLayout.source, source)
+		let first = runtime.isRange(source) ? runtime.rangeFirst(source.ref) : 0
+		runtime.heap.setField(iterator, ForIteratorLayout.next, .int(first))
+		return .object(iterator)
+	}
+
+	// Number of turns of a `for` loop. A loop over an iterator object has
+	// no number: it ends when the iterator does.
+	static func forCount(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, "for-count", &runtime)
+		let source = arguments[0]
+		if source.isObject && runtime.heap.typeID(of: source) == .forIterator {
+			return .int(Int64.max)
+		}
+		return try CoreHashes.forCount(&runtime, arguments)
+	}
+
+	// The four range operators.
+	static func range(_ runtime: inout Runtime, _ arguments: Arguments, _ flags: RangeFlags, _ name: String) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, name, &runtime)
+		guard let min = try runtime.rangeEnd(arguments[0], upper: false) else {
+			throw runtime.raise(.notYetImplemented, "Ranges without a lower end not yet implemented. Sorry.")
+		}
+		let max = try runtime.rangeEnd(arguments[1], upper: true)
+		return runtime.makeRange(min: min, max: max, flags: flags)
+	}
+
+	static func rangeInclusive(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try range(&runtime, arguments, [], "infix:<..>")
+	}
+
+	static func rangeExcludingMax(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try range(&runtime, arguments, .excludesMax, "infix:<..^>")
+	}
+
+	static func rangeExcludingMin(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try range(&runtime, arguments, .excludesMin, "infix:<^..>")
+	}
+
+	static func rangeExcludingBoth(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try range(&runtime, arguments, [.excludesMin, .excludesMax], "infix:<^..^>")
+	}
+
+	// `^N`: the numbers from 0 up to, not including, N.
+	static func upTo(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, "prefix:<^>", &runtime)
+		let max = try runtime.rangeEnd(arguments[0], upper: true)
+		return runtime.makeRange(min: 0, max: max, flags: .excludesMax)
+	}
+
+	// `.list` and `.eager` of a `Seq` or a `Range`: all its values.
+	static func list(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try runtime.reify(arguments[0])
+	}
+
+	// `.elems`: how many values there are.
+	static func elems(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		if runtime.isRange(invocant) {
+			guard let last = runtime.rangeLast(invocant.ref) else {
+				throw runtime.raise(
+					ExceptionName("X::Cannot::Lazy"),
+					"Cannot .elems a lazy list",
+					fields: [FaultField("action", .string(".elems"))]
+				)
+			}
+			let first = runtime.rangeFirst(invocant.ref)
+			return .int(last < first ? 0 : last - first + 1)
+		}
+		guard runtime.isSeq(invocant) else {
+			return .int(1)
+		}
+		let list = try runtime.reify(invocant)
+		return .int(Int64(runtime.heap.listCount(list.ref)))
+	}
+
+	// `Range.min` and `Range.max`: the ends as written; `Inf` for a range
+	// without an upper end.
+	static func rangeMin(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard runtime.isRange(arguments[0]) else {
+			return runtime.nilValue
+		}
+		return runtime.heap.field(arguments[0].ref, RangeLayout.min)
+	}
+
+	static func rangeMax(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard runtime.isRange(arguments[0]) else {
+			return runtime.nilValue
+		}
+		let max = runtime.heap.field(arguments[0].ref, RangeLayout.max)
+		return max.isInt ? max : .num(.infinity)
+	}
+
+	// `.is-lazy`: whether the values have no end that is known.
+	static func isLazy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		if runtime.isRange(invocant) {
+			return .bool(runtime.rangeLast(invocant.ref) == nil)
+		}
+		return .bool(false)
+	}
+}
+
+extension Runtime {
+	/// Installs the routines and methods of this file, and makes the
+	/// producers known to the heap. Called once, when the runtime is
+	/// created, after the routines of `for` loops are in place.
+	mutating func installCoreSequences() {
+		producers.kind = heap.registerPayloadKind(ProducerPayload.self)
+		_ = heap.addLateRootSource(context: Unmanaged.passUnretained(producers).toOpaque(), scan: Runtime.scanProducers)
+		registerRoutine(Runtime.gatherRoutineName, CoreSequences.gather)
+		registerRoutine("take", CoreSequences.take)
+		// A `for` loop asks these in place of the ones it asked before.
+		intrinsics.forSource = natives.register(name: "for-source-lazy", CoreSequences.forSource)
+		intrinsics.forCount = natives.register(name: "for-count-lazy", CoreSequences.forCount)
+		registerRoutine("infix:<..>", CoreSequences.rangeInclusive)
+		registerRoutine("infix:<..^>", CoreSequences.rangeExcludingMax)
+		registerRoutine("infix:<^..>", CoreSequences.rangeExcludingMin)
+		registerRoutine("infix:<^..^>", CoreSequences.rangeExcludingBoth)
+		registerRoutine("prefix:<^>", CoreSequences.upTo)
+		for type in [TypeID.seq, TypeID.range] {
+			addMethod("list", to: type, CoreSequences.list)
+			addMethod("eager", to: type, CoreSequences.list)
+			addMethod("elems", to: type, CoreSequences.elems)
+			addMethod("is-lazy", to: type, CoreSequences.isLazy)
+		}
+		addMethod("min", to: .range, CoreSequences.rangeMin)
+		addMethod("max", to: .range, CoreSequences.rangeMax)
+	}
+}

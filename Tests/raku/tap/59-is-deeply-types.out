@@ -1,0 +1,7 @@
+1..6
+ok 1 - ints equal
+not ok 2 - int vs rat
+ok 3 - strs equal
+not ok 4 - int vs str
+ok 5 - bools equal
+ok 6 - nil

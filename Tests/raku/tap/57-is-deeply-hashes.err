@@ -1,0 +1,13 @@
+# Failed test 'hashes differ in value'
+# at 57-is-deeply-hashes.t line 4
+# expected: ${:a(2)}
+#      got: ${:a(1)}
+# Failed test 'hashes differ in key'
+# at 57-is-deeply-hashes.t line 5
+# expected: ${:b(1)}
+#      got: ${:a(1)}
+# Failed test 'hashes differ in size'
+# at 57-is-deeply-hashes.t line 6
+# expected: ${:a(1), :b(2)}
+#      got: ${:a(1)}
+# You failed 3 tests of 5

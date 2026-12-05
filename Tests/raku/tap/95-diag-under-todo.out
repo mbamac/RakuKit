@@ -1,0 +1,5 @@
+1..3
+not ok 1 - todo fail # TODO r
+# Failed test 'todo fail'
+# at 95-diag-under-todo.t line 4
+ok 2 - plain

@@ -1,0 +1,5 @@
+# Failed test 'caller variable is not visible'
+# at 71-eval-lexical-scope.t line 4
+# Error: Variable '$x' is not declared. Perhaps you forgot a 'sub' if this was
+# intended to be part of a signature?
+# You failed 1 test of 2

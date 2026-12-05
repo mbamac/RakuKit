@@ -74,6 +74,43 @@ enum TypeAndEquivalence {
 			}
 			return true
 		}
+		// Pairs: equivalent keys and equivalent values.
+		if runtime.heap.isPair(a) && runtime.heap.isPair(b) {
+			if a == b {
+				return true
+			}
+			guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) else {
+				return false
+			}
+			return equivalent(&runtime, runtime.heap.pairKey(a.ref), runtime.heap.pairKey(b.ref))
+				&& equivalent(&runtime, runtime.heap.pairValue(a.ref), runtime.heap.pairValue(b.ref))
+		}
+		// Hashes: the same type, the same keys, equivalent values under
+		// each key; the order of the keys does not matter.
+		if runtime.heap.isHash(a) && runtime.heap.isHash(b) {
+			if a == b {
+				return true
+			}
+			guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b),
+				runtime.heap.hashCount(a.ref) == runtime.heap.hashCount(b.ref)
+			else {
+				return false
+			}
+			var entry = 0
+			while entry < runtime.heap.hashEntryCount(a.ref) {
+				let key = runtime.heap.hashEntryKey(a.ref, entry)
+				if !key.isAbsent {
+					let other = runtime.hashFind(b.ref, runtime.heap.string(of: key))
+					if other.isAbsent
+						|| !equivalent(&runtime, runtime.heap.hashEntrySlot(a.ref, entry), other)
+					{
+						return false
+					}
+				}
+				entry += 1
+			}
+			return true
+		}
 		return ValueIdentity.identical(&runtime, a, b)
 	}
 

@@ -1,0 +1,7 @@
+1..6
+ok 1 - str can uc
+not ok 2 - int cannot nosuchmethod
+ok 3 - The type 'Int' can do the method 'abs'
+not ok 4 - The type 'Int' can do the method 'nosuchmethod'
+ok 5 - An object of type 'Str' can do the method 'chars'
+ok 6 - array can push

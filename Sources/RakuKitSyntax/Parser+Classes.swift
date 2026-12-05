@@ -583,13 +583,14 @@ extension Parser {
 		// One scope for the invocant, the parameters and the body.
 		let methodScope = openScope(.method)
 		selfDepth += 1
+		callerContextUses.append(false)
 		var signature: Signature? = nil
 		if lexer.peek() == "(" {
 			signature = try parseSignature(ofMethod: true)
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
 		}
-		let isDefault = try parseRoutineTraits(unsupported: "Traits on methods")
+		let traits = try parseRoutineTraits(unsupported: "Traits on methods")
 		guard lexer.peek() == "{" else {
 			throw makeError(.missing(what: "block"), at: headEnd)
 		}
@@ -599,12 +600,13 @@ extension Parser {
 		} else {
 			body = try parseBraces(scope: methodScope)
 		}
+		let usesCallerContext = callerContextUses.removeLast()
 		selfDepth -= 1
 		closeScope()
 
 		let declaration = MethodDeclaration(
 			keyword: keyword, scope: scope, multiplicity: multiplicity, name: name, nameRange: nameRange,
-			signature: signature, body: body, isDefault: isDefault)
+			signature: signature, body: body, traits: traits, usesCallerContext: usesCallerContext)
 		return TermResult(expression: Expr(kind: .method(declaration), range: SourceRange(start, lexer.position)))
 	}
 }

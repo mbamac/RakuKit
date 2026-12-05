@@ -32,9 +32,27 @@
 // that cover the position of each frame run first, the innermost frame
 // first (`dropFrames`, `runLeaveActions`). So a handler block runs before
 // the leave actions of the scopes its exception ends, and those run before
-// control arrives anywhere else. A leave action is called as a callback is:
-// from here, to completion. What it throws does not stop the others; it is
-// thrown once all of them have run, in place of what was ending the scope.
+// control arrives anywhere else. What an action throws does not stop the
+// others; it is thrown once all of them have run, in place of what was
+// ending the scope.
+//
+// An unwinding inside a loop does not run its actions from here. It is a
+// record of the task (`Unwinding`) that says where it is going, and each
+// action is a frame of the loop: `continueUnwinding` enters the next one
+// and returns its first instruction, and the instruction `endLeave`, which
+// ends the frame the action was called from, comes back for the one after.
+// When none is left the record goes and the unwinding arrives
+// (`finishUnwinding`). Nothing of it is on the native stack in between, so
+// an action can do whatever code of a frame can.
+//
+// While an action runs, the frame it was called from bounds every search
+// that starts above it: what nothing in the action takes ends the action
+// and is noted in the record (`leaveActionFailed`), and a `return` or a
+// `.resume` that aims below it ends the action and goes no further.
+//
+// Only the frames a loop leaves behind when it gives a failure up are
+// dropped by `callCode` on its way out to native code
+// (`abandonFrames`): their actions are called from here, to completion.
 //
 // **What nobody takes** depends on its category (`dispatchPending`): an
 // exception goes on to the loop below and in the end to the host; a
@@ -175,12 +193,23 @@ extension Runtime {
 			searchIsOver = false
 			return nil
 		}
-		var pc = pc
-		if let override = throwPCOverride {
-			pc = override
-			throwPCOverride = nil
-		}
 		abandonedPC = pc
+		if taking {
+			// A `take`: the task is suspended, when it can be; otherwise
+			// what is pending is the failure that says why not.
+			taking = false
+			if let suspended = suspendProducer(task, pc, floor: floor) {
+				return suspended
+			}
+		}
+		if failureIsPending {
+			// What native code threw is to be a `Failure`: the result of
+			// the instruction that made the call, which then goes on.
+			failureIsPending = false
+			if let next = deliverFailure(task, pc) {
+				return next
+			}
+		}
 		if resuming {
 			return finishResume(task, pc, floor: floor)
 		}
@@ -196,22 +225,24 @@ extension Runtime {
 					returnEndedLoop = false
 					return Runtime.loopEnded
 				}
+				if next == nil {
+					// The routine is not among the frames this loop may
+					// end: the return travels on, or ends the leave
+					// action it was made in.
+					return passOn(task, pc, floor: floor)
+				}
 				return next
 			} catch {
 				// A leave action of the frames the return ended has
-				// failed, and that failure is the pending one now.
-				if searchIsOver {
-					searchIsOver = false
-					return nil
-				}
-				let position = throwPCOverride ?? pc
-				throwPCOverride = nil
-				return throwAnew(task, at: position, floor: floor)
+				// failed, and nothing in the loop took that failure: it
+				// is the pending one now.
+				searchIsOver = false
+				return nil
 			}
 		}
 		// An `exit` on its way out is not an exception: nothing takes it.
 		guard pendingFault != nil, !exiting else {
-			return nil
+			return passOn(task, pc, floor: floor)
 		}
 		if firstSight {
 			pendingSearchedFloor = -1
@@ -223,6 +254,7 @@ extension Runtime {
 			// The failure comes from a loop further in, whose frames are
 			// gone: there is no thrower left to go on.
 			pendingResumable = false
+			nameBlockedSuspension(task, pc)
 		}
 		return dispatchPending(task, pc, floor: floor, from: task.pointee.frameCount - 1, 0)
 	}
@@ -232,7 +264,7 @@ extension Runtime {
 	mutating func throwAnew(_ task: UnsafeMutablePointer<VMTask>, at pc: UnsafePointer<UInt64>, floor: Int) -> UnsafePointer<UInt64>? {
 		abandonedPC = pc
 		guard pendingFault != nil, !exiting else {
-			return nil
+			return passOn(task, pc, floor: floor)
 		}
 		pendingThrowDepth = -1
 		pendingSearchedFloor = -1
@@ -242,11 +274,50 @@ extension Runtime {
 		return dispatchPending(task, pc, floor: floor, from: task.pointee.frameCount - 1, 0)
 	}
 
-	// The loop has nobody for the pending failure.
-	mutating func giveUp(_ pc: UnsafePointer<UInt64>, floor: Int) -> UnsafePointer<UInt64>? {
+	// The loop has nobody for the pending failure. When a leave action is
+	// running in the loop, the action is as far as the failure gets.
+	mutating func giveUp(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>, floor: Int) -> UnsafePointer<UInt64>? {
+		let barrier = leaveBarrier(task, floor: floor)
+		if barrier >= 0 {
+			return leaveActionFailed(task, pc, barrier: barrier)
+		}
 		pendingSearchedFloor = floor
 		abandonedPC = pc
+		// The frames of this loop are about to go: what an error report
+		// says of them is written down now, behind what the loops further
+		// in wrote of theirs.
+		if pendingFault != nil && pendingCategory == ExceptionCategories.catch.rawValue && task.pointee.frameCount > floor {
+			let lines = traceLines(task, from: pc, floor: floor)
+			pendingFault?.trace.append(contentsOf: lines)
+		}
 		return nil
+	}
+
+	// What is pending is not for this loop to deal with: an `exit`, a
+	// `return` or a `.resume` on its way further down. It goes on to the
+	// loop below, unless a leave action is running in this one, which it
+	// ends instead.
+	mutating func passOn(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>, floor: Int) -> UnsafePointer<UInt64>? {
+		let barrier = leaveBarrier(task, floor: floor)
+		if barrier >= 0 {
+			return leaveActionFailed(task, pc, barrier: barrier)
+		}
+		abandonedPC = pc
+		return nil
+	}
+
+	// The frame the innermost running leave action was called from, when
+	// that action runs in the loop entered for the frame at `floor`; -1
+	// when no action runs in this loop. Nothing thrown above that frame is
+	// looked for a handler below it, and no frame at or below it ends
+	// before the action has.
+	func leaveBarrier(_ task: UnsafeMutablePointer<VMTask>, floor: Int) -> Int {
+		let count = task.pointee.unwindingCount
+		guard count > 0 else {
+			return -1
+		}
+		let depth = Int(task.pointee.unwindings[count - 1].actionDepth)
+		return depth >= floor ? depth : -1
 	}
 
 	// Finds who takes the pending failure among the frames of the loop,
@@ -274,7 +345,11 @@ extension Runtime {
 				token = heap.field(cell.ref, 0)
 			}
 		}
-		if let found = searchHandlers(task, pc, floor: floor, from: depth, index, category: category, label: label, stoppingAt: token) {
+		// What is thrown in a leave action is looked for a handler no
+		// further down than the frame the action was called from.
+		let barrier = leaveBarrier(task, floor: floor)
+		let lowest = barrier >= 0 ? barrier : floor
+		if let found = searchHandlers(task, pc, floor: lowest, from: depth, index, category: category, label: label, stoppingAt: token) {
 			return enterHandler(task, found.depth, found.index, pc, floor: floor)
 		}
 		if category == ExceptionCategories.warn.rawValue {
@@ -288,13 +363,14 @@ extension Runtime {
 			// whether one does cannot be told from here, because the
 			// frames down there do not say where they wait. When none of
 			// them has a handler of the kind at all, the answer is known.
-			if floor > 0 && loopHandlerBelow(task, floor: floor, category: category, label) {
-				return giveUp(pc, floor: floor)
+			// No loop takes it through a leave action either.
+			if barrier < 0 && floor > 0 && loopHandlerBelow(task, floor: floor, category: category, label) {
+				return giveUp(task, pc, floor: floor)
 			}
 			becomeControlFlowError(category, labelled: !label.isAbsent)
 			return dispatchPending(task, pc, floor: floor, from: task.pointee.frameCount - 1, 0)
 		}
-		return giveUp(pc, floor: floor)
+		return giveUp(task, pc, floor: floor)
 	}
 
 	// The first handler that takes an exception of `category`, among the
@@ -429,43 +505,55 @@ extension Runtime {
 		let record = task.pointee.frames[depth]
 		let info = heap.codePayload(heap.codeObject(of: record.callee))
 		let handler = info.pointee.handlers[index]
-		let instructions = UnsafePointer(info.pointee.entry.instructions)
 		switch handler.action {
 		case .invoke:
 			return invokeHandler(task, depth, index, handler, pc, floor: floor)
 		case .unwindAndStore:
 			// The object is made while every frame is still a root.
 			let exception = pendingExceptionObject()
-			return cutBack(task, to: depth, handler, instructions, storing: exception, pc, floor: floor)
+			return cutBack(task, to: depth, index, storing: exception, pc, floor: floor)
 		case .unwindAndJump:
-			return cutBack(task, to: depth, handler, instructions, storing: .absent, pc, floor: floor)
+			return cutBack(task, to: depth, index, storing: .absent, pc, floor: floor)
 		}
 	}
 
 	// Drops every frame above the frame at `depth`, leaves the scopes of
-	// that frame the handler's target lies outside of, and returns the
-	// target. `exception` is stored into the handler's container when both
-	// exist. The pending failure is over with that.
+	// that frame the target of its handler `index` lies outside of, and
+	// goes on at the target. `exception` is stored into the handler's
+	// container when both exist. The pending failure is over with that.
+	//
+	// The result is as that of `findHandler`: the target, or the first
+	// instruction of a leave action that runs first, or what came of a
+	// failure of such an action.
 	mutating func cutBack(
 		_ task: UnsafeMutablePointer<VMTask>,
 		to depth: Int,
-		_ handler: HandlerInfo,
-		_ instructions: UnsafePointer<UInt64>,
+		_ index: Int,
 		storing exception: Value,
 		_ pc: UnsafePointer<UInt64>,
 		floor: Int
 	) -> UnsafePointer<UInt64>? {
-		let scope = heap.openScope()
-		defer { heap.closeScope(scope) }
-		heap.protect(exception)
-		var failures = LeaveFailures(first: heap.protect(.absent))
-		// Where the frame is, read before the frame above it goes.
-		var position: UnsafePointer<UInt64>? = pc
-		if depth < task.pointee.frameCount - 1 {
-			position = task.pointee.frames[depth + 1].returnPC
-		}
-		dropFrames(task, to: depth + 1, from: pc, &failures)
-		if failures.any, let position {
+		let owner = task.pointee.frames[depth]
+		let handler = heap.codePayload(heap.codeObject(of: owner.callee)).pointee.handlers[index]
+		let record = beginUnwinding(task, .cutBack, to: depth + 1, from: pc, floor: floor)
+		// The record keeps the exception from here on.
+		record.pointee.carried = exception
+		record.pointee.handlerIndex = Int32(index)
+		record.pointee.leavesFinal = 1
+		record.pointee.keeping = Int32(handler.target)
+		clearPendingFailure()
+		return continueUnwinding(task)
+	}
+
+	// Where a `cutBack` arrives.
+	mutating func finishCutBack(_ task: UnsafeMutablePointer<VMTask>, _ unwinding: Unwinding) -> UnsafePointer<UInt64>? {
+		let depth = Int(unwinding.count) - 1
+		let floor = Int(unwinding.floor)
+		let record = task.pointee.frames[depth]
+		let info = heap.codePayload(heap.codeObject(of: record.callee))
+		let handler = info.pointee.handlers[Int(unwinding.handlerIndex)]
+		task.pointee.top = Int(record.limit)
+		if unwinding.failedDropping != 0, let position = unwinding.position {
 			// A leave action of a frame that is gone has failed. Its
 			// failure takes the place of what ended that frame, and it is
 			// thrown where that frame was called from: in this frame, at
@@ -473,16 +561,10 @@ extension Runtime {
 			// target. The handlers that cover the call get to see it, this
 			// one included; the scopes of this frame are left when one of
 			// them takes it.
-			task.pointee.top = Int(task.pointee.frames[depth].limit)
-			clearPendingFailure()
-			raiseLeaveFailures(failures)
+			raiseUnwindingFailures(unwinding)
 			return throwAnew(task, at: position, floor: floor)
 		}
-		if let position {
-			runLeaveActions(task, depth, at: position, keeping: Int(handler.target), &failures)
-		}
-		let record = task.pointee.frames[depth]
-		task.pointee.top = Int(record.limit)
+		let exception = unwinding.carried
 		if !exception.isAbsent && handler.register != HandlerInfo.noRegister {
 			let slot = task.pointee.registers + Int(record.base) + Int(handler.register)
 			// The exception goes into the variable as it is: what was
@@ -494,11 +576,11 @@ extension Runtime {
 				slot.pointee = exception
 			}
 		}
-		clearPendingFailure()
+		let instructions = UnsafePointer(info.pointee.entry.instructions)
 		let target = instructions + Int(handler.target)
-		if failures.any {
+		if unwinding.failureCount > 0 || unwinding.exited != 0 {
 			// What a leave action threw is thrown where the scope ends.
-			raiseLeaveFailures(failures)
+			raiseUnwindingFailures(unwinding)
 			return throwAnew(task, at: target + 1, floor: floor)
 		}
 		return target
@@ -570,7 +652,7 @@ extension Runtime {
 	mutating func failedHandler(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>, floor: Int) -> UnsafePointer<UInt64>? {
 		noteFaultLocation(task, pc)
 		pendingResumable = false
-		return giveUp(pc, floor: floor)
+		return giveUp(task, pc, floor: floor)
 	}
 
 	// The frame the running loop was entered for: the nearest one, from
@@ -636,30 +718,36 @@ extension Runtime {
 		let floor = loopFloor(task)
 		let ownerDepth = Int(record.ownerDepth)
 		if handled {
-			let owner = task.pointee.frames[ownerDepth]
-			let info = heap.codePayload(heap.codeObject(of: owner.callee))
-			let handler = info.pointee.handlers[Int(record.handlerIndex)]
-			return try continuing(
-				cutBack(task, to: ownerDepth, handler, UnsafePointer(info.pointee.entry.instructions), storing: record.exception, pc, floor: floor)
-			)
+			return try continuing(cutBack(task, to: ownerDepth, Int(record.handlerIndex), storing: record.exception, pc, floor: floor))
 		}
 		// Not taken: the block's frame goes, and the search goes on with
-		// the handler after this one. The thrower is the topmost frame
-		// again, where it was. The exception is on its way once more
-		// before the record that kept it goes with the frame.
-		rethrowActivation(record)
+		// the handler after this one. The record of the block goes with
+		// the frame; the unwinding keeps a copy of it, and with it the
+		// exception.
+		let unwinding = beginUnwinding(task, .handlerDeclined, to: top, from: pc, floor: floor)
+		unwinding.pointee.activation = record
+		return try continuing(continueUnwinding(task))
+	}
+
+	// Where the unwinding of a handler block that did not take its
+	// exception arrives: the thrower is the topmost frame again, where it
+	// was, the exception is on its way once more, and the search goes on
+	// with the handler after the one whose block has ended.
+	mutating func finishDeclinedHandler(_ task: UnsafeMutablePointer<VMTask>, _ unwinding: Unwinding) -> UnsafePointer<UInt64>? {
+		let record = unwinding.activation
+		let floor = Int(unwinding.floor)
+		task.pointee.top = Int(task.pointee.frames[task.pointee.frameCount - 1].limit)
+		if unwinding.failureCount > 0 || unwinding.exited != 0 {
+			raiseUnwindingFailures(unwinding)
+			return throwAnew(task, at: record.resumePC, floor: floor)
+		}
+		// Nothing but these locals holds the exception any more.
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
-		var failures = LeaveFailures(first: heap.protect(.absent))
-		dropFrames(task, to: top, from: pc, &failures)
-		task.pointee.top = Int(task.pointee.frames[top - 1].limit)
-		if failures.any {
-			raiseLeaveFailures(failures)
-			return try continuing(throwAnew(task, at: record.resumePC, floor: floor))
-		}
-		return try continuing(
-			dispatchPending(task, record.resumePC, floor: floor, from: ownerDepth, Int(record.handlerIndex) + 1)
-		)
+		heap.protect(record.exception)
+		heap.protect(record.payload)
+		rethrowActivation(record)
+		return dispatchPending(task, record.resumePC, floor: floor, from: Int(record.ownerDepth), Int(record.handlerIndex) + 1)
 	}
 
 	// A `.resume` has reached a loop. When the frame to resume is one of
@@ -676,24 +764,32 @@ extension Runtime {
 		}
 		let record = task.pointee.activations[index]
 		let thrower = Int(record.blockDepth) - 1
-		guard thrower >= floor else {
-			return nil
+		// A thrower below this loop is for the loop that runs it; one
+		// below a leave action that is running cannot go on before the
+		// action has ended, and the request ends the action.
+		guard thrower >= floor, thrower > leaveBarrier(task, floor: floor) else {
+			return passOn(task, pc, floor: floor)
 		}
 		clearPendingFailure()
-		let scope = heap.openScope()
-		defer { heap.closeScope(scope) }
-		var failures = LeaveFailures(first: heap.protect(.absent))
-		dropFrames(task, to: thrower + 1, from: pc, &failures)
-		let frame = task.pointee.frames[thrower]
+		let unwinding = beginUnwinding(task, .resume, to: thrower + 1, from: pc, floor: floor)
+		unwinding.pointee.activation = record
+		return continueUnwinding(task)
+	}
+
+	// Where a resumption arrives: the thrower goes on after the
+	// instruction that threw.
+	mutating func finishResumption(_ task: UnsafeMutablePointer<VMTask>, _ unwinding: Unwinding) -> UnsafePointer<UInt64>? {
+		let record = unwinding.activation
+		let frame = task.pointee.frames[Int(unwinding.count) - 1]
 		task.pointee.top = Int(frame.limit)
 		// What the call that threw returns now: `Nil` for `die` and
 		// `.throw`, 0 for `warn`.
 		let word = (record.resumePC - 1).pointee
 		let result = record.category == ExceptionCategories.warn.rawValue ? Value.int(0) : nilValue
 		task.pointee.registers[Int(frame.base) + Instruction.a(word)] = result
-		if failures.any {
-			raiseLeaveFailures(failures)
-			return throwAnew(task, at: record.resumePC, floor: floor)
+		if unwinding.failureCount > 0 || unwinding.exited != 0 {
+			raiseUnwindingFailures(unwinding)
+			return throwAnew(task, at: record.resumePC, floor: Int(unwinding.floor))
 		}
 		return record.resumePC
 	}
@@ -727,16 +823,26 @@ extension Runtime {
 	// The line that says where the topmost frame is, as the last line of
 	// a warning shows it.
 	func traceLine(_ task: UnsafeMutablePointer<VMTask>, line: Int?) -> String {
-		let code = heap.codeObject(of: task.pointee.frames[task.pointee.frameCount - 1].callee)
+		traceLine(ofCode: heap.codeObject(of: task.pointee.frames[task.pointee.frameCount - 1].callee), line: line)
+	}
+
+	// The line an error report has for one frame: what kind of code ran,
+	// its name, and where it was. A text compiled while the program ran
+	// is named without the directory it was given for its errors.
+	func traceLine(ofCode code: ObjRef, line: Int?) -> String {
 		let type = heap.codePayload(code).pointee.closureType
-		let file = heap.sourceName(ofCode: code)
+		var file = heap.sourceName(ofCode: code)
 		var name = heap.name(ofCode: code)
+		let isUnit = name == file
+		if let slash = file.lastIndex(of: "/"), file[file.index(after: slash)...].hasPrefix("EVAL_") {
+			file = String(file[file.index(after: slash)...])
+		}
 		var kind = "block"
 		if types.isSubtype(type, of: .method) {
 			kind = "method"
 		} else if types.isSubtype(type, of: .routine) {
 			kind = "sub"
-		} else if name == file {
+		} else if isUnit {
 			// The code of a whole source is named after it.
 			name = "<unit>"
 		}
@@ -744,6 +850,44 @@ extension Runtime {
 			return "  in \(kind) \(name) at \(file) line \(line)"
 		}
 		return "  in \(kind) \(name) at \(file)"
+	}
+
+	// Tells whether an error report leaves the frames of a code object
+	// out: code the runtime made for itself, whose names start with `!`,
+	// and routines declared `is hidden-from-backtrace`.
+	func isHiddenFromTrace(_ code: ObjRef) -> Bool {
+		heap.marks(ofCode: code).contains(.hiddenFromBacktrace) || heap.name(ofCode: code).hasPrefix("!")
+	}
+
+	// The lines of an error report for the frames of a task from the
+	// topmost down to the one at `floor`. `pc` is the position of the
+	// topmost frame; nil when it is not known, and then `topLine` is the
+	// line that frame is at, if that is known. A frame entered from
+	// native code ends what can be told of the frames below it.
+	func traceLines(_ task: UnsafeMutablePointer<VMTask>, from pc: UnsafePointer<UInt64>?, topLine: Int? = nil, floor: Int) -> [String] {
+		var lines: [String] = []
+		var depth = task.pointee.frameCount - 1
+		var position = pc
+		var known = topLine
+		while depth >= floor {
+			let record = task.pointee.frames[depth]
+			let code = heap.codeObject(of: record.callee)
+			var line = known
+			if let position {
+				let start = UnsafePointer(heap.codePayload(code).pointee.entry.instructions)
+				line = heap.line(ofInstruction: (position - start) - 1, in: code)
+			}
+			if !isHiddenFromTrace(code) && (line != nil || depth == task.pointee.frameCount - 1) {
+				lines.append(traceLine(ofCode: code, line: line))
+			}
+			guard let returnPC = record.returnPC else {
+				break
+			}
+			position = returnPC
+			known = nil
+			depth -= 1
+		}
+		return lines
 	}
 
 	// A `next`, `last` or `redo` that no loop takes is an error of the
@@ -769,7 +913,7 @@ extension Runtime {
 	mutating func carryOnReturn(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>, floor: Int) -> UnsafePointer<UInt64>? {
 		let cell = heap.permanentRoot(core.pendingLabel)
 		guard cell.isObject else {
-			return giveUp(pc, floor: floor)
+			return giveUp(task, pc, floor: floor)
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
@@ -787,18 +931,16 @@ extension Runtime {
 				return nil
 			}
 			if returning {
-				// The routine is below native code: the return travels.
-				abandonedPC = pc
-				return nil
+				// The routine is below native code, and the return
+				// travels; or below a leave action, which it ends.
+				return passOn(task, pc, floor: floor)
 			}
-			// The routine has returned already, or a leave action failed.
-			let position = throwPCOverride ?? pc
-			throwPCOverride = nil
-			return throwAnew(task, at: position, floor: floor)
+			// The routine has returned already.
+			return throwAnew(task, at: pc, floor: floor)
 		}
 	}
 
-	// MARK: Dropping frames
+	// MARK: Dropping the frames a loop gave up
 
 	// Gives up the frames from the topmost down to the one at `count`,
 	// which becomes the number of frames. The leave actions of each frame
@@ -807,7 +949,10 @@ extension Runtime {
 	// frame; nil when it is not known, and then that frame's actions do
 	// not run.
 	//
-	// This is the one way frames end without returning.
+	// This is how frames end without returning once their loop is over:
+	// the actions are called from here, each to completion, by native code
+	// on its way out. Inside a loop, frames go by `continueUnwinding`,
+	// which follows the same rules.
 	mutating func dropFrames(
 		_ task: UnsafeMutablePointer<VMTask>,
 		to count: Int,
@@ -897,9 +1042,7 @@ extension Runtime {
 	) {
 		let scope = heap.openScope()
 		let suspended = suspendFailure()
-		let savedOverride = throwPCOverride
 		let savedAbandoned = abandonedPC
-		throwPCOverride = nil
 		task.pointee.top = limit
 		do {
 			_ = try callCode(callable, UnsafePointer(task.pointee.registers), 0)
@@ -917,7 +1060,6 @@ extension Runtime {
 			}
 		}
 		task.pointee.top = limit
-		throwPCOverride = savedOverride
 		abandonedPC = savedAbandoned
 		restoreFailure(suspended)
 		heap.closeScope(scope)
@@ -940,7 +1082,8 @@ extension Runtime {
 	}
 
 	// The instruction `leaveTo`: leaves the scopes of the topmost frame
-	// that cover `pc` and not `target`, and goes on at `target`.
+	// that cover `pc` and not `target`, and goes on at `target`, or first
+	// in a leave action of those scopes.
 	mutating func leaveScopes(
 		_ task: UnsafeMutablePointer<VMTask>,
 		_ pc: UnsafePointer<UInt64>,
@@ -950,17 +1093,330 @@ extension Runtime {
 		let record = task.pointee.frames[top]
 		let code = heap.codeObject(of: record.callee)
 		let instructions = UnsafePointer(heap.codePayload(code).pointee.entry.instructions)
-		let scope = heap.openScope()
-		defer { heap.closeScope(scope) }
-		var failures = LeaveFailures(first: heap.protect(.absent))
-		runLeaveActions(task, top, at: pc, keeping: target - instructions, &failures)
-		task.pointee.top = Int(record.limit)
-		if failures.any {
+		let unwinding = beginUnwinding(task, .leaveScopes, to: top + 1, from: pc, floor: loopFloor(task))
+		unwinding.pointee.leavesFinal = 1
+		unwinding.pointee.keeping = Int32(target - instructions)
+		unwinding.pointee.target = target
+		return try continuing(continueUnwinding(task))
+	}
+
+	// Where a jump out of scopes arrives.
+	mutating func finishLeavingScopes(_ task: UnsafeMutablePointer<VMTask>, _ unwinding: Unwinding) -> UnsafePointer<UInt64>? {
+		task.pointee.top = Int(task.pointee.frames[task.pointee.frameCount - 1].limit)
+		guard let target = unwinding.target else {
+			return nil
+		}
+		if unwinding.failureCount > 0 || unwinding.exited != 0 {
 			// Thrown where the scope ends, outside of it.
-			raiseLeaveFailures(failures)
-			throwPCOverride = target + 1
-			throw Raise()
+			raiseUnwindingFailures(unwinding)
+			return throwAnew(task, at: target + 1, floor: Int(unwinding.floor))
 		}
 		return target
+	}
+
+	// MARK: Unwinding in a loop
+
+	// Starts an unwinding of the frames of the running loop: every frame
+	// from the topmost down to the one at `count` is to go, each after its
+	// leave actions. `pc` is the position of the topmost frame. Returns the
+	// record, for the caller to say what the unwinding arrives at beyond
+	// its kind; `continueUnwinding` then carries it out.
+	//
+	// There is always room for the record: a leave action is entered only
+	// while one more record fits, and records exist only while actions
+	// run.
+	mutating func beginUnwinding(
+		_ task: UnsafeMutablePointer<VMTask>,
+		_ kind: UnwindingKind,
+		to count: Int,
+		from pc: UnsafePointer<UInt64>?,
+		floor: Int
+	) -> UnsafeMutablePointer<Unwinding> {
+		precondition(task.pointee.unwindingCount < task.pointee.unwindingCapacity, "RakuKit: more unwindings in progress than leave actions can have started")
+		let record = task.pointee.unwindings + task.pointee.unwindingCount
+		record.pointee = Unwinding(
+			kind: kind,
+			dropping: 1,
+			leavesFinal: 0,
+			failedDropping: 0,
+			exited: 0,
+			carriedExit: 0,
+			failureCount: 0,
+			count: Int32(count),
+			nextAction: 0,
+			actionDepth: -1,
+			floor: Int32(floor),
+			keeping: -1,
+			handlerIndex: -1,
+			position: pc,
+			target: nil,
+			firstFailure: .absent,
+			carried: .absent,
+			activation: HandlerActivation(
+				exception: .absent,
+				payload: .absent,
+				resumePC: Runtime.loopEnded,
+				ownerDepth: -1,
+				handlerIndex: -1,
+				blockDepth: -1,
+				category: 0,
+				group: 0,
+				resumable: 0
+			)
+		)
+		task.pointee.unwindingCount += 1
+		return record
+	}
+
+	// Carries on the topmost unwinding of the task: gives up the frames
+	// it has to, the topmost first, and leaves the scopes of the frame
+	// that stays. When a leave action is due, its frame is entered and the
+	// result is its first instruction; `endLeaveAction` comes back here
+	// when the action has returned, `leaveActionFailed` when it ended any
+	// other way. When no action is left, the record goes and the result
+	// is what the unwinding arrives at.
+	//
+	// The result is as that of `findHandler`: where the loop goes on in
+	// what is then the topmost frame, nil when the loop has to give a
+	// failure up, or `loopEnded`.
+	mutating func continueUnwinding(_ task: UnsafeMutablePointer<VMTask>) -> UnsafePointer<UInt64>? {
+		while true {
+			let record = task.pointee.unwindings + (task.pointee.unwindingCount - 1)
+			while record.pointee.dropping != 0 {
+				let depth = task.pointee.frameCount - 1
+				if depth < Int(record.pointee.count) {
+					record.pointee.dropping = 0
+					record.pointee.nextAction = 0
+					if record.pointee.failureCount > 0 || record.pointee.exited != 0 {
+						record.pointee.failedDropping = 1
+						record.pointee.leavesFinal = 0
+					}
+					break
+				}
+				// Without a position nothing says which scopes the frame
+				// is in, and none of its actions run.
+				if let position = record.pointee.position,
+					let entry = enterNextLeaveAction(task, record, at: position, keeping: -1)
+				{
+					return entry
+				}
+				// The frame goes, and the records of handler blocks with
+				// the frames of their blocks. The frame below waits in the
+				// call that made this one.
+				record.pointee.position = task.pointee.frames[depth].returnPC
+				task.pointee.frameCount = depth
+				var live = task.pointee.activationCount
+				while live > 0 && Int(task.pointee.activations[live - 1].blockDepth) >= depth {
+					live -= 1
+				}
+				task.pointee.activationCount = live
+				record.pointee.nextAction = 0
+			}
+			if record.pointee.leavesFinal != 0, let position = record.pointee.position,
+				let entry = enterNextLeaveAction(task, record, at: position, keeping: Int(record.pointee.keeping))
+			{
+				return entry
+			}
+			let finished = record.pointee
+			task.pointee.unwindingCount -= 1
+			switch finished.kind {
+			case .cutBack:
+				return finishCutBack(task, finished)
+			case .handlerDeclined:
+				return finishDeclinedHandler(task, finished)
+			case .resume:
+				return finishResumption(task, finished)
+			case .frameReturn:
+				return finishFrameReturn(task, finished)
+			case .leaveScopes:
+				return finishLeavingScopes(task, finished)
+			case .actionEnded:
+				// The unwinding the action belongs to is the topmost
+				// again, and goes on.
+				finishEndedAction(task, finished)
+			}
+		}
+	}
+
+	// Enters the next leave action of the topmost frame that covers the
+	// frame's `position` and does not cover the instruction `target` (-1
+	// for a frame that is left altogether), starting with the one the
+	// record says is next. Returns the first instruction of the frame the
+	// action is called from, or nil when the frame has no action left.
+	//
+	// That frame lies above everything the frame being left uses and
+	// returns to `position`, so the frame below it reads as waiting in a
+	// call. An action that cannot be called counts as one that failed.
+	mutating func enterNextLeaveAction(
+		_ task: UnsafeMutablePointer<VMTask>,
+		_ unwinding: UnsafeMutablePointer<Unwinding>,
+		at position: UnsafePointer<UInt64>,
+		keeping target: Int
+	) -> UnsafePointer<UInt64>? {
+		let depth = task.pointee.frameCount - 1
+		let record = task.pointee.frames[depth]
+		let info = heap.codePayload(heap.codeObject(of: record.callee))
+		let count = Int(info.pointee.leaveCount)
+		if count == 0 {
+			return nil
+		}
+		let at = (position - UnsafePointer(info.pointee.entry.instructions)) - 1
+		let registers = task.pointee.registers
+		var index = Int(unwinding.pointee.nextAction)
+		while index < count {
+			let entry = info.pointee.leaves[index]
+			index += 1
+			guard at >= Int(entry.start) && at < Int(entry.end) else {
+				continue
+			}
+			if target >= Int(entry.start) && target < Int(entry.end) {
+				continue
+			}
+			// The scope may be left before its closure exists.
+			let callable = heap.decont(registers[Int(record.base) + Int(entry.register)])
+			guard heap.isInvocable(callable) else {
+				continue
+			}
+			unwinding.pointee.nextAction = Int32(index)
+			// The frames given up so far are out of reach from here on.
+			let slot = Int(record.limit)
+			task.pointee.top = slot
+			guard task.pointee.unwindingCount < task.pointee.unwindingCapacity, slot + 2 <= task.pointee.registerCapacity else {
+				_ = stackExhausted()
+				noteLeaveActionOutcome(unwinding)
+				continue
+			}
+			// The action stays rooted in the register of the frame that
+			// is being left.
+			registers[slot] = .absent
+			registers[slot + 1] = callable
+			do {
+				let first = try enterFrame(
+					task,
+					heap.permanentRoot(controlSupport.leaveCaller),
+					base: slot + 1,
+					argumentCount: 1,
+					resultSlot: slot,
+					returnPC: position
+				)
+				unwinding.pointee.actionDepth = Int32(depth + 1)
+				return first
+			} catch {
+				task.pointee.top = slot
+				noteLeaveActionOutcome(unwinding)
+			}
+		}
+		unwinding.pointee.nextAction = Int32(count)
+		return nil
+	}
+
+	// Notes in an unwinding how one of its leave actions ended, when it
+	// ended by what is pending, and forgets that: an `exit` is remembered
+	// as one, an exception is counted and the first one kept, and a
+	// `return` or a `.resume`, neither of which has anywhere to go from a
+	// scope that is ending, is dropped.
+	mutating func noteLeaveActionOutcome(_ unwinding: UnsafeMutablePointer<Unwinding>) {
+		if takeExit() {
+			unwinding.pointee.exited = 1
+		} else if returning || resuming {
+			clearPendingFailure()
+		} else if let exception = takeException() {
+			if unwinding.pointee.failureCount == 0 {
+				unwinding.pointee.firstFailure = exception
+			}
+			unwinding.pointee.failureCount += 1
+		}
+	}
+
+	// The instruction `endLeave`: the leave action called from the topmost
+	// frame has returned. The frame goes, and the unwinding that called
+	// the action goes on.
+	mutating func endLeaveAction(_ task: UnsafeMutablePointer<VMTask>) throws(Raise) -> UnsafePointer<UInt64> {
+		let top = task.pointee.frameCount - 1
+		let count = task.pointee.unwindingCount
+		guard top > 0, count > 0, Int(task.pointee.unwindings[count - 1].actionDepth) == top else {
+			throw fail(.invalidOperand, "A leave action ended where none is running")
+		}
+		task.pointee.frameCount = top
+		task.pointee.top = Int(task.pointee.frames[top - 1].limit)
+		task.pointee.unwindings[count - 1].actionDepth = -1
+		return try continuing(continueUnwinding(task))
+	}
+
+	// A leave action has ended by what is pending, which nothing in it
+	// took: a failure, an `exit`, or a `return` or `.resume` that aims
+	// below it. `barrier` is the frame the action was called from, `pc`
+	// the position of the topmost frame.
+	//
+	// The frames of the action go, each after its own leave actions, and
+	// the frame it was called from with them; then the unwinding the
+	// action belongs to goes on with its next action. What ended the
+	// action waits in the record of that small unwinding meanwhile.
+	mutating func leaveActionFailed(
+		_ task: UnsafeMutablePointer<VMTask>,
+		_ pc: UnsafePointer<UInt64>,
+		barrier: Int
+	) -> UnsafePointer<UInt64>? {
+		var carried = Value.absent
+		var carriedExit: UInt8 = 0
+		if takeExit() {
+			carriedExit = 1
+		} else if returning || resuming {
+			clearPendingFailure()
+		} else if let exception = takeException() {
+			carried = exception
+		}
+		// Nothing allocates between the exception being taken and the
+		// record holding it.
+		let record = beginUnwinding(task, .actionEnded, to: barrier, from: pc, floor: loopFloor(task))
+		record.pointee.carried = carried
+		record.pointee.carriedExit = carriedExit
+		return continueUnwinding(task)
+	}
+
+	// Where the unwinding of a leave action that failed arrives: the
+	// unwinding the action belongs to, which is the topmost record again,
+	// learns how its action ended. What the leave actions of the action's
+	// own frames threw takes the place of what ended the action.
+	mutating func finishEndedAction(_ task: UnsafeMutablePointer<VMTask>, _ unwinding: Unwinding) {
+		let parent = task.pointee.unwindings + (task.pointee.unwindingCount - 1)
+		parent.pointee.actionDepth = -1
+		task.pointee.top = Int(task.pointee.frames[task.pointee.frameCount - 1].limit)
+		var exception = unwinding.carried
+		var exited = unwinding.carriedExit != 0
+		if unwinding.exited != 0 {
+			exited = true
+		} else if unwinding.failureCount == 1 {
+			exception = unwinding.firstFailure
+		} else if unwinding.failureCount > 1 {
+			_ = raise(.phaserExceptions, "Multiple exceptions were thrown by LEAVE/POST phasers")
+			exception = takeException() ?? .absent
+		}
+		// Whichever exception it is, nothing has allocated since it was
+		// last rooted or made.
+		if exited {
+			parent.pointee.exited = 1
+		} else if !exception.isAbsent {
+			if parent.pointee.failureCount == 0 {
+				parent.pointee.firstFailure = exception
+			}
+			parent.pointee.failureCount += 1
+		}
+	}
+
+	// Makes what the leave actions of an unwinding threw the pending
+	// failure: the exception of the one that failed, or one exception
+	// that stands for several. An `exit` among them goes before both.
+	mutating func raiseUnwindingFailures(_ unwinding: Unwinding) {
+		if unwinding.exited != 0 {
+			clearPendingFailure()
+			pendingFault = InternalFault(code: .exception, message: "The program called exit", typeName: CoreProgram.exitTypeName)
+			return
+		}
+		if unwinding.failureCount == 1 {
+			_ = raiseObject(unwinding.firstFailure, keepingOrigin: true, asControl: false)
+		} else {
+			_ = raise(.phaserExceptions, "Multiple exceptions were thrown by LEAVE/POST phasers")
+		}
 	}
 }

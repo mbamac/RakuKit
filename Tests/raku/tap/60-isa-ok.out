@@ -1,0 +1,7 @@
+1..6
+ok 1 - int is Int
+not ok 2 - int is not Str
+ok 3 - The object is-a 'Str'
+not ok 4 - The object is-a 'Int'
+ok 5 - int is Numeric
+ok 6 - array is Array

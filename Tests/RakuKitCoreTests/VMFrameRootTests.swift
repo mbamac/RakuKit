@@ -334,10 +334,11 @@ struct VMFrameRootTests {
 		builder.emit(.loadConst, other, right)
 		builder.emit(.concat, window, piece, other)
 		builder.emitCallNative(record, window, argumentCount: 1)
-		let zero = builder.newRegister()
+		let failing = runtime.addMethod("testFailDivision", to: .mu) { (inner: inout Runtime, _: Arguments) throws(Raise) -> Value in
+			throw inner.fail(.divisionByZero, "Attempt to divide 7 by zero using test")
+		}
 		builder.emitLoadInt(number, 7)
-		builder.emitLoadInt(zero, 0)
-		builder.emit(.mod, number, number, zero)
+		builder.emitCallNative(failing, number, argumentCount: 1)
 		builder.emit(.ret, number)
 		let code = try assembleCode(&runtime, builder)
 		let outcome = runCode(&runtime, code)

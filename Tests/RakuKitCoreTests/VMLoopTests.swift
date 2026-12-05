@@ -142,8 +142,9 @@ private let arithmeticCases: [ArithmeticCase] = [
 	ArithmeticCase(.mod, .int(6), .int(-3), .value(.int(0))),
 	ArithmeticCase(.mod, .int(-6), .int(3), .value(.int(0))),
 	ArithmeticCase(.mod, .int(0), .int(5), .value(.int(0))),
-	ArithmeticCase(.mod, .int(5), .int(0), .fault(.divisionByZero)),
-	ArithmeticCase(.mod, .int(0), .int(0), .fault(.divisionByZero)),
+	// A remainder by zero is a Failure, which throws when it is used.
+	ArithmeticCase(.mod, .int(5), .int(0), .failure("X::Numeric::DivideByZero")),
+	ArithmeticCase(.mod, .int(0), .int(0), .failure("X::Numeric::DivideByZero")),
 	ArithmeticCase(.mod, .int(Int64.min), .int(-1), .value(.int(0))),
 	ArithmeticCase(.mod, .int(Int64.max), .int(-1), .value(.int(0))),
 	// 2^63 is congruent to 2 modulo 3, so -2^63 is congruent to 1.
@@ -179,7 +180,7 @@ private let immediateCases: [ImmediateCase] = [
 	ImmediateCase(.modImm, .int(7), -3, .value(.int(-2))),
 	ImmediateCase(.modImm, .int(-7), -3, .value(.int(-1))),
 	ImmediateCase(.modImm, .int(25), 13, .value(.int(12))),
-	ImmediateCase(.modImm, .int(5), 0, .fault(.divisionByZero)),
+	ImmediateCase(.modImm, .int(5), 0, .failure("X::Numeric::DivideByZero")),
 	ImmediateCase(.modImm, .int(Int64.min), -1, .value(.int(0))),
 	ImmediateCase(.modImm, .num(7.5), 2, .value(.num(1.5))),
 	ImmediateCase(.modImm, .num(-7.5), 2, .value(.num(0.5))),
@@ -471,10 +472,15 @@ struct VMLoopTests {
 	@Test func divisionByZeroDescribesTheOperation() throws {
 		var runtime = try makeVMRuntime(.plain)
 		let code = try assembleBinary(&runtime, .mod)
-		let outcome = runCode(&runtime, code, [.int(Int64.max), .int(0)])
-		let fault = try #require(outcome.failure)
-		#expect(fault.code == .divisionByZero)
-		#expect(fault.message == "Attempt to divide 9223372036854775807 by zero using %", "\(fault.message)")
+		let outcome = runCodeKeepingResult(&runtime, code, [.int(Int64.max), .int(0)])
+		let result = try #require(outcome.returned)
+		let isFailure = runtime.isFailure(result)
+		let exception = runtime.heap.field(result.ref, FailureLayout.exception)
+		let className = runtime.typeName(of: exception)
+		let message = runtime.exceptionMessage(of: exception)
+		#expect(isFailure)
+		#expect(className == "X::Numeric::DivideByZero")
+		#expect(message == "Attempt to divide 9223372036854775807 by zero using %", "\(message)")
 	}
 
 	@Test func sumThatDoesNotFitIsABigIntAndComesBackToAnImmediateValue() throws {
@@ -491,7 +497,10 @@ struct VMLoopTests {
 
 	@Test func failureLeavesNoFramesBehind() throws {
 		var runtime = try makeVMRuntime(.plain)
-		let code = try assembleBinary(&runtime, .mod)
+		let failing = runtime.addMethod("testFailDivision", to: .mu) { (inner: inout Runtime, _: Arguments) throws(Raise) -> Value in
+			throw inner.fail(.divisionByZero, "Attempt to divide 1 by zero using test")
+		}
+		let code = try assembleNativeForwarder(&runtime, failing, argumentCount: 2)
 		let outcome = runCode(&runtime, code, [.int(1), .int(0)])
 		let depth = runtime.frameDepth
 		let top = runtime.registerTop
@@ -1100,6 +1109,14 @@ struct VMLoopTests {
 private func sameResult(_ first: RunOutcome, _ second: RunOutcome, _ runtime: borrowing Runtime) -> Bool {
 	switch (first, second) {
 	case (.value(let left), .value(let right)):
+		if runtime.isFailure(left) || runtime.isFailure(right) {
+			guard runtime.isFailure(left) && runtime.isFailure(right) else {
+				return false
+			}
+			let leftName = runtime.typeName(of: runtime.heap.field(left.ref, FailureLayout.exception))
+			let rightName = runtime.typeName(of: runtime.heap.field(right.ref, FailureLayout.exception))
+			return leftName == rightName
+		}
 		if runtime.heap.isBigInt(left) || runtime.heap.isBigInt(right) {
 			return runtime.heap.isBigInt(left) && runtime.heap.isBigInt(right)
 				&& runtime.heap.intDecimalString(left) == runtime.heap.intDecimalString(right)

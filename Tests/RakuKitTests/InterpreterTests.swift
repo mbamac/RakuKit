@@ -230,7 +230,7 @@ struct InterpreterStateTests {
 		let host = try CollectedInterpreter()
 		try host.evaluate("our $keep = 9")
 		_ = try raisedError(host.interpreter, "$nope")
-		_ = try raisedError(host.interpreter, "7 % 0")
+		_ = try raisedError(host.interpreter, "7 % 0; 1")
 		let value = try host.evaluate("our $keep; $keep")
 		#expect(value.int == 9)
 	}
@@ -238,7 +238,7 @@ struct InterpreterStateTests {
 	@Test("two interpreters share nothing: not package variables, not output")
 	func interpretersAreIndependent() throws {
 		let first = try CollectedInterpreter()
-		let second = try CollectedInterpreter()
+		let second = try CollectedInterpreter(sharingSlotWith: first)
 		try first.evaluate("our $x = 5; say 'first'")
 		try second.evaluate("our $x; say 'second'")
 		let seen = try second.evaluate("our $x; $x")
@@ -253,7 +253,7 @@ struct InterpreterStateTests {
 	func laterInterpreterIsFresh() throws {
 		let first = try CollectedInterpreter()
 		try first.evaluate("our $x = 5")
-		let second = try CollectedInterpreter()
+		let second = try CollectedInterpreter(sharingSlotWith: first)
 		let value = try second.evaluate("our $x; $x")
 		#expect(value.int == nil)
 	}
@@ -317,7 +317,8 @@ struct InterpreterErrorTests {
 	@Test("a program that dies while running throws a RakuError of the class of the exception")
 	func runtimeError() throws {
 		let host = try CollectedInterpreter()
-		let error = try raisedError(host.interpreter, "7 % 0")
+		// evaluate hands the value of the last statement to the host, so a statement follows the failing one.
+		let error = try raisedError(host.interpreter, "7 % 0; 1")
 		#expect(error.typeName == "X::Numeric::DivideByZero")
 		#expect(error.message == "Attempt to divide 7 by zero using %", "\(error.message)")
 	}
@@ -325,7 +326,7 @@ struct InterpreterErrorTests {
 	@Test("a failure while running reports the line of the statement that failed")
 	func runtimeErrorLine() throws {
 		let host = try CollectedInterpreter()
-		let error = try raisedError(host.interpreter, "1;\n2;\n7 % 0")
+		let error = try raisedError(host.interpreter, "1;\n2;\n7 % 0;\n1")
 		#expect(error.line == 3, "\(error)")
 	}
 
@@ -340,7 +341,7 @@ struct InterpreterErrorTests {
 	@Test("a program that fails keeps the output it produced before failing")
 	func outputBeforeFailure() throws {
 		let host = try CollectedInterpreter()
-		_ = try raisedError(host.interpreter, "say 'before'; 7 % 0")
+		_ = try raisedError(host.interpreter, "say 'before'; 7 % 0; 1")
 		#expect(host.output.text == "before\n")
 	}
 

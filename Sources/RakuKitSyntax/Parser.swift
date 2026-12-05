@@ -61,6 +61,16 @@ public struct Parser {
 	/// of such a regex.
 	var regexSymbol: String? = nil
 
+	/// The class or role of the method the whole text stands in, when the
+	/// compilation environment says there is one. It is not one of
+	/// ``classContexts``: the text is no class body, so nothing declared in
+	/// it becomes part of that class.
+	let enclosingObject: EnclosingObject?
+
+	/// For every routine and method being parsed, innermost last: whether
+	/// `CALLER::` has been met in it.
+	var callerContextUses: [Bool] = []
+
 	/// A character that ends the expression being parsed where an infix
 	/// operator could start with it: the `>` that closes `<name: args>` in
 	/// a regex. Inside parentheses and braces it does not count.
@@ -107,6 +117,11 @@ public struct Parser {
 		self.lexer = Lexer(source: source)
 		self.environment = environment
 		self.operators = operators
+		self.enclosingObject = environment.enclosingObject()
+		if enclosingObject != nil {
+			// The whole text is part of the body of a method.
+			selfDepth = 1
+		}
 	}
 
 	/// The source being parsed.
@@ -171,8 +186,10 @@ public struct Parser {
 
 	// MARK: Diagnostics
 
-	func makeError(_ kind: SyntaxError.Kind, at position: Int) -> SyntaxError {
-		return SyntaxError(kind, at: position, in: lexer.source)
+	/// - Parameter detectedAt: How far the parser had read, when the error
+	///   points back at something in front of that place.
+	func makeError(_ kind: SyntaxError.Kind, at position: Int, detectedAt: Int? = nil) -> SyntaxError {
+		return SyntaxError(kind, at: position, in: lexer.source, detectedAt: detectedAt)
 	}
 
 	/// The error for a construct of the language that is not handled yet.
@@ -275,27 +292,31 @@ public struct Parser {
 		var probe = lexer
 		let skipped = try probe.skipWhitespace()
 		let next = probe.peek()
+		// The error points at the end of the statement; what could not be
+		// read stands past the space after it.
+		let found = probe.position
 
 		let followsBlock = end > 0 && lexer.scalar(at: end - 1) == "}"
 		if let word = probe.peekIdentifier(), isKeywordEnd(at: word.end) {
 			// A modifier that reaches this point follows a statement that takes none.
 			let isModifier = Parser.statementModifiers.contains(word.text) && !followsBlock
 			if isModifier || Parser.statementOpeners.contains(word.text) {
-				return makeError(.confused(reason: "Missing semicolon"), at: end)
+				return makeError(.confused(reason: "Missing semicolon"), at: end, detectedAt: found)
 			}
 		}
 		if followsBlock {
-			return makeError(.confused(reason: "Strange text after block (missing semicolon or comma?)"), at: end)
+			return makeError(
+				.confused(reason: "Strange text after block (missing semicolon or comma?)"), at: end, detectedAt: found)
 		}
 		let startsTerm = CharacterClass.isOne(next, of: "$@'\"") || CharacterClass.isWord(next)
 		let startsBracketedTerm = skipped && CharacterClass.isOne(next, of: "([{«.")
 		if startsTerm || startsBracketedTerm {
-			return makeError(.confused(reason: "Two terms in a row"), at: end)
+			return makeError(.confused(reason: "Two terms in a row"), at: end, detectedAt: found)
 		}
 		if !skipped {
 			return makeError(.confused(reason: "Bogus postfix"), at: end)
 		}
-		return makeError(.confused(reason: "Confused"), at: end)
+		return makeError(.confused(reason: "Confused"), at: end, detectedAt: found)
 	}
 
 	/// True when a word that ends at `end` can be a keyword there.
@@ -324,7 +345,7 @@ public struct Parser {
 
 	/// Statement keywords that are read as a routine call when a parenthesis
 	/// follows them directly.
-	static let conditionKeywords: Set<String> = ["if", "unless", "while", "until", "for", "when"]
+	static let conditionKeywords: Set<String> = ["if", "unless", "while", "until", "for", "when", "given"]
 
 	/// Parses a statement with the labels in front of it; the cursor is on its first character.
 	mutating func parseStatement() throws -> Statement {
@@ -403,6 +424,9 @@ public struct Parser {
 			case "default":
 				lexer.position = word.end
 				return try parseDefault(start: start)
+			case "given":
+				lexer.position = word.end
+				return try parseGiven(start: start)
 			default:
 				break
 			}
@@ -678,6 +702,17 @@ public struct Parser {
 		return Statement(kind: .when(statement), range: SourceRange(start, lexer.position))
 	}
 
+	/// Parses a `given` statement; the cursor is just past the keyword.
+	mutating func parseGiven(start: Int) throws -> Statement {
+		let keywordRange = SourceRange(start, lexer.position)
+		try requireWhitespace(afterKeyword: "given")
+		let topic = try parseExpression()
+		let block = try parsePointyBlock()
+		let statement = GivenStatement(
+			topic: topic, signature: block.signature, body: block.body, keywordRange: keywordRange)
+		return Statement(kind: .given(statement), range: SourceRange(start, lexer.position))
+	}
+
 	// MARK: Use
 
 	/// Parses a `use` statement; the cursor is just past the keyword.
@@ -710,11 +745,22 @@ public struct Parser {
 		} else {
 			throw makeError(.malformed(what: "use"), at: keywordEnd)
 		}
-		let statement = UseStatement(target: target, targetRange: SourceRange(targetStart, lexer.position))
+		var statement = UseStatement(target: target, targetRange: SourceRange(targetStart, lexer.position))
 
 		var probe = lexer
 		try probe.skipWhitespace()
-		if !(probe.isAtEnd || probe.peek() == ";" || Parser.isClosingBracket(probe.peek())) {
+		let endsThere = probe.isAtEnd || probe.peek() == ";" || Parser.isClosingBracket(probe.peek())
+		if case .module(let name) = target, name.text == "lib" {
+			// The directories to look for modules in follow the name.
+			if endsThere {
+				throw makeError(
+					.custom(
+						typeName: "X::LibNone", fields: [],
+						message: "Must specify at least one repository.  Did you mean 'use lib \"lib\"' ?"),
+					at: lexer.position)
+			}
+			statement.arguments = try parseExpression()
+		} else if !endsThere {
 			throw notYetImplemented("Arguments of a use statement", at: probe.position)
 		}
 		try environment.use(statement)

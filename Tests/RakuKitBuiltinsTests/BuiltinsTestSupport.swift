@@ -241,6 +241,11 @@ enum Expected: Sendable, CustomTestStringConvertible {
 	case exception(String)
 	/// A failure thrown as an exception of this class with exactly this text.
 	case exceptionMessage(String, String)
+	/// A `Failure` value, not thrown, that carries an exception of this class
+	/// with exactly this text.
+	case failureMessage(String, String)
+	/// A `Failure` value, not thrown, that carries an exception of this class.
+	case failureOf(String)
 
 	var testDescription: String {
 		switch self {
@@ -256,6 +261,8 @@ enum Expected: Sendable, CustomTestStringConvertible {
 		case .faultMessage(let code, let message): return "fault \(code) \(message.debugDescription)"
 		case .exception(let typeName): return "exception \(typeName)"
 		case .exceptionMessage(let typeName, let message): return "exception \(typeName) \(message.debugDescription)"
+		case .failureMessage(let typeName, let message): return "Failure of \(typeName) \(message.debugDescription)"
+		case .failureOf(let typeName): return "Failure of \(typeName)"
 		}
 	}
 }
@@ -293,10 +300,15 @@ struct Reply: CustomStringConvertible {
 	/// The parts as decimal text and whether it is a `FatRat`, when the
 	/// result is a `Rat` or a `FatRat`.
 	var rational: (numerator: String, denominator: String, isFat: Bool)? = nil
+	/// The class and the message of the exception a `Failure` result carries.
+	var failure: (typeName: String, message: String)? = nil
 
 	var description: String {
 		if let fault {
 			return "fault \(fault.code) \(fault.typeName) \(fault.message.debugDescription)"
+		}
+		if let failure {
+			return "Failure of \(failure.typeName) \(failure.message.debugDescription)"
 		}
 		if let text {
 			return "Str \(text.debugDescription)"
@@ -345,6 +357,10 @@ struct Reply: CustomStringConvertible {
 			return fault?.typeName == typeName
 		case .exceptionMessage(let typeName, let message):
 			return fault?.typeName == typeName && fault?.message == message
+		case .failureMessage(let typeName, let message):
+			return fault == nil && failure?.typeName == typeName && failure?.message == message
+		case .failureOf(let typeName):
+			return fault == nil && failure?.typeName == typeName
 		}
 	}
 }
@@ -363,11 +379,21 @@ func makeReply(_ runtime: inout Runtime, _ result: Value) -> Reply {
 		let numerator = runtime.heap.intDecimalString(runtime.heap.numerator(of: content))
 		let denominator = runtime.heap.intDecimalString(runtime.heap.denominator(of: content))
 		reply.rational = (numerator, denominator, runtime.heap.isFatRational(content))
+	} else if runtime.isFailure(content) {
+		let exception = runtime.heap.field(content.ref, FailureLayout.exception)
+		reply.failure = (runtime.typeName(of: exception), runtime.exceptionMessage(of: exception))
 	}
 	return reply
 }
 
 func makeFaultReply(_ runtime: inout Runtime) -> Reply {
+	// A function that threw to have a `Failure` made of its error (`asFailure`)
+	// called without a loop of the machine to make it: the `Failure` is what
+	// the function stands for, so it is taken here and answered as a result.
+	if runtime.failureIsPending, let failure = runtime.takeFailure() {
+		_ = runtime.heap.addPermanentRoot(failure)
+		return makeReply(&runtime, failure)
+	}
 	let fault = runtime.takeFault() ?? InternalFault(code: .unsupported, message: "no failure was recorded")
 	return Reply(value: .absent, text: nil, fault: fault, isNil: false)
 }

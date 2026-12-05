@@ -1,0 +1,6 @@
+# Subtest: counted at the end
+    ok 1 - a
+    ok 2 - b
+    1..2
+ok 1 - counted at the end
+1..1

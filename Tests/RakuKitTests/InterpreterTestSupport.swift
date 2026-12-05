@@ -64,8 +64,11 @@ struct CollectedInterpreter {
 	let output: OutputCollector
 	let errors: OutputCollector
 
-	init() throws {
-		interpreter = try Interpreter()
+	/// - Parameter other: A host whose slot of the limit on working
+	///   interpreters this one shares; a test that holds two hosts at once
+	///   passes the first to the second (see `InterpreterSlots.swift`).
+	init(sharingSlotWith other: CollectedInterpreter? = nil) throws {
+		interpreter = try Interpreter(sharingSlotWith: other?.interpreter)
 		output = OutputCollector()
 		errors = OutputCollector()
 		interpreter.output = output.handler

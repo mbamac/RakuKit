@@ -1,0 +1,7 @@
+1..6
+ok 1 - close ok
+not ok 2 - far fail
+not ok 3 - near zero, relative only
+not ok 4 - near zero fail
+ok 5 - 
+not ok 6 - 

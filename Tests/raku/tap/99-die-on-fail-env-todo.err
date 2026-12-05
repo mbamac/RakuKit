@@ -1,0 +1,7 @@
+# Failed test 'stops'
+# at 99-die-on-fail-env-todo.t line 7
+# expected: '2'
+#      got: '1'
+# Test failed. Stopping test suite, because the RAKU_TEST_DIE_ON_FAIL
+# environmental variable is set to a true value.
+# You failed 1 test of 3

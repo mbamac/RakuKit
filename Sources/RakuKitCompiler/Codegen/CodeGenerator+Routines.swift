@@ -104,6 +104,13 @@ extension CodeGenerator {
 		succeedTargets = []
 		handlerGroupCount = 0
 		returnsThroughToken = false
+		// What the code around says about values nobody reads is about
+		// its own statements, not about those of a function made in the
+		// middle of them.
+		enclosing[enclosing.count - 1].valueIsUnread = valueIsUnread
+		enclosing[enclosing.count - 1].blockValueIsUnread = blockValueIsUnread
+		valueIsUnread = false
+		blockValueIsUnread = false
 	}
 
 	mutating func endFunction() {
@@ -125,6 +132,8 @@ extension CodeGenerator {
 		succeedTargets = outer.succeedTargets
 		handlerGroupCount = outer.handlerGroupCount
 		returnsThroughToken = outer.returnsThroughToken
+		valueIsUnread = outer.valueIsUnread
+		blockValueIsUnread = outer.blockValueIsUnread
 	}
 
 	// Generates a nested function to its end and takes the function around
@@ -143,6 +152,7 @@ extension CodeGenerator {
 		isMethod: Bool = false,
 		isDefault: Bool = false,
 		takesClass: Bool = false,
+		marks: RoutineMarks = [],
 		_ runtime: inout Runtime
 	) throws -> CompiledFunction {
 		let position = body.range.lowerBound
@@ -176,6 +186,7 @@ extension CodeGenerator {
 
 		beginFunction(kind: kind, name: name, parameterCount: parameterCount, closureType: closureType, at: position)
 		defer { endFunction() }
+		builder.marks = marks
 
 		// Names the scope of the function starts out with.
 		if takesTopic {
@@ -233,7 +244,10 @@ extension CodeGenerator {
 		// `return` of that frame: they are thrown, by way of the token,
 		// instead of ending the frame on the spot.
 		returnsThroughToken = kind == .routine && TreeSurvey.hasControlHandler(body.statements)
-		if kind == .routine && (returnsThroughToken || TreeSurvey.returnsFromNestedBlock(body.statements)) {
+		// A text the routine has compiled while it runs is a block of the
+		// routine too, and may hold a `return`.
+		let needsToken = returnsThroughToken || TreeSurvey.returnsFromNestedBlock(body.statements) || TreeSurvey.callsEval(body.statements)
+		if kind == .routine && needsToken {
 			// A `return` in a block nested in this routine has to end this
 			// very call of it, however many calls of the routine are
 			// running. Every call makes a token, a container nothing else
@@ -421,8 +435,28 @@ extension CodeGenerator {
 			closureType: .sub,
 			role: role,
 			isDefault: declaration.isDefault,
+			marks: CodeGenerator.marks(of: declaration.traits, usesCallerContext: declaration.usesCallerContext),
 			&runtime
 		)
+	}
+
+	// What the traits of a declaration, and what the parser found in its
+	// body, say about a routine beyond its signature.
+	static func marks(of traits: RoutineTraits, usesCallerContext: Bool) -> RoutineMarks {
+		var marks: RoutineMarks = []
+		if traits.contains(.testAssertion) {
+			marks.insert(.testAssertion)
+		}
+		if traits.contains(.hiddenFromBacktrace) {
+			marks.insert(.hiddenFromBacktrace)
+		}
+		if traits.contains(.export) {
+			marks.insert(.exported)
+		}
+		if usesCallerContext {
+			marks.insert(.usesCallerContext)
+		}
+		return marks
 	}
 
 	// A routine declaration where it stands in an expression: a named
@@ -859,6 +893,10 @@ extension CodeGenerator {
 		let name = call.name.text
 		if let routine = locate("&" + name) {
 			try checkCall(of: name, call.arguments, at: position, runtime)
+			if calleeWantsContext(name, routine, runtime) {
+				try emitCallHandingContext(routine, call.arguments, at: position, into: target, &runtime)
+				return
+			}
 			try emitCall(.located(routine), call.arguments, at: position, into: target, &runtime)
 			return
 		}
@@ -887,6 +925,15 @@ extension CodeGenerator {
 			// Code that runs while the program is read: the routines the
 			// program declares have no code yet.
 			throw notYetImplemented("Calling the routine '\(name)' of the program from BEGIN", at: position)
+		}
+		if name == "fail", try emitFail(call, at: position, into: target, &runtime) {
+			return
+		}
+		if name == "EVAL" {
+			try checkEvalPolicy(call, at: position)
+			if try emitEval(call, at: position, into: target, &runtime) {
+				return
+			}
 		}
 		if try emitBuiltinCallWithNamed(call, at: position, into: target, &runtime) {
 			return
@@ -1015,6 +1062,13 @@ extension CodeGenerator {
 			}
 			try emitRoutineCall(list, arguments, at: position, into: target, &runtime)
 		}
+		try emitReturnOfValue(at: position, into: target, &runtime)
+	}
+
+	// Returns the value in `target` from the routine the code stands in:
+	// what `return` does once its value is computed, and what `fail` does
+	// with the failure it made.
+	mutating func emitReturnOfValue(at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		setLine(position)
 		if functionKind == .routine && !returnsThroughToken {
 			// As at the end of the body: a value, and an item as an item.
@@ -1026,6 +1080,18 @@ extension CodeGenerator {
 		// the routine's own frame, so that the block gets to see it; when
 		// the block lets it pass, the frame ends as it would have.
 		guard functionKind == .routine || (functionKind != .unit && isNestedInRoutine()) else {
+			// A text compiled while a program runs is a block of the
+			// routine that had it compiled, when there is one: that
+			// routine handed its token over with everything else the
+			// text can see.
+			if isEvaluatedText, let token = locateRoutineVariable(CodeGenerator.returnTokenName) {
+				builder.emit(.item, target, target, immediate: 1)
+				let mark = nextRegister
+				let holder = try materialize(token, at: position)
+				builder.emitReturnFrom(target, token: holder)
+				release(to: mark)
+				return
+			}
 			builder.emitCallNative(runtime.intrinsics.returnOutside, target, argumentCount: 0)
 			return
 		}
@@ -1097,6 +1163,10 @@ extension CodeGenerator {
 			try emitBlock(block, into: target, &runtime)
 			return
 		}
+		// The value of what a `try` governs is read: by the `try`.
+		let outerBlockIsUnread = blockValueIsUnread
+		blockValueIsUnread = false
+		defer { blockValueIsUnread = outerBlockIsUnread }
 		let mark = nextRegister
 		let container = try errorContainer(at: position)
 		let start = builder.newLabel()
@@ -1116,6 +1186,17 @@ extension CodeGenerator {
 		let cleared = try allocate(at: position)
 		builder.emit(.loadNil, cleared)
 		builder.emit(.assign, container, cleared)
+		if let ending = runtime.findRoutine(Runtime.tryValueRoutineName) {
+			// A failure nobody has handled, left as the value of what the
+			// `try` governs, counts as thrown. Only an undefined value can
+			// be one, so every other value passes with one test.
+			builder.emitJump(.jumpIfDefined, target, to: done)
+			let window = try allocate(2, at: position)
+			builder.emit(.move, window, target)
+			builder.emit(.move, window.advanced(by: 1), container)
+			builder.emitCallNative(ending, window, argumentCount: 2)
+			builder.emit(.move, target, window)
+		}
 		builder.emitJump(to: done)
 
 		// The handler has dropped every frame above this one and stored the

@@ -84,6 +84,38 @@ struct SanityProgramTests {
 		#expect(host.errors.text.isEmpty, "\(program): wrote to the error output: \(host.errors.text.debugDescription)")
 	}
 
+	// The program that tests the module `Test` itself runs through the tool,
+	// as a file with a relative name: its failed tests are marked TODO and
+	// name the program in the lines "# at FILE line N". `scripts/vectors/test-basic-vector.sh`
+	// writes the expected output and error from the reference implementation.
+	@Test("the test of the Test module prints the output the language gives, with 52 passed tests, 15 failed ones marked TODO, and ends with 0")
+	func testBasic() throws {
+		let program = "99-test-basic.t"
+		guard let tool = locateTool() else {
+			return
+		}
+		guard let source = readText(sanityProgramsDirectory.appendingPathComponent(program), what: "the sanity program \(program)"),
+			let expectedOutput = readText(sanityVectorsDirectory.appendingPathComponent(program + ".out"), what: "the expected output of \(program)"),
+			let expectedError = readText(sanityVectorsDirectory.appendingPathComponent(program + ".err"), what: "the expected error output of \(program)")
+		else {
+			return
+		}
+		let sandbox = try ToolSandbox()
+		try sandbox.write(program, source)
+		guard let result = try runTool(tool, [program], in: sandbox) else {
+			return
+		}
+		let lines = result.standardOutput.components(separatedBy: "\n")
+		let passed = lines.filter { $0.hasPrefix("ok ") }.count
+		let todo = lines.filter { $0.hasPrefix("not ok ") && $0.contains("# TODO") }.count
+		#expect(result.standardOutput == expectedOutput, "standard output")
+		#expect(result.standardError == expectedError, "standard error")
+		#expect(passed == 52, "passed tests")
+		#expect(todo == 15, "failed tests marked TODO")
+		#expect(result.status == 0, "exit code")
+		#expect(result.reason == .exit, "ended by a signal")
+	}
+
 	@Test("the expected outputs are the plain test protocol: a plan line, then result lines", arguments: SanityProgramTests.programs)
 	func vectorsAreProtocolOutput(_ program: String) throws {
 		let vectorURL = sanityVectorsDirectory.appendingPathComponent(program + ".out")

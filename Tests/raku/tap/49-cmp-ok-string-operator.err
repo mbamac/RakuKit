@@ -1,0 +1,19 @@
+# Failed test 'less fail'
+# at 49-cmp-ok-string-operator.t line 4
+# expected: 1
+#  matcher: 'infix:«<»'
+#      got: 2
+# Failed test at 49-cmp-ok-string-operator.t line 6
+# expected: "b"
+#  matcher: 'infix:<eq>'
+#      got: "a"
+# Failed test 'smartmatch fail'
+# at 49-cmp-ok-string-operator.t line 9
+# expected: /x/
+#  matcher: 'infix:<~~>'
+#      got: "abc"
+# Failed test at 49-cmp-ok-string-operator.t line 10
+# expected: 1
+#  matcher: 'infix:<!=>'
+#      got: 1
+# You failed 4 tests of 8

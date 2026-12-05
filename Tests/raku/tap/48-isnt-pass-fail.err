@@ -1,0 +1,12 @@
+# Failed test 'same with desc'
+# at 48-isnt-pass-fail.t line 4
+# expected: anything except '1'
+#      got: '1'
+# Failed test at 48-isnt-pass-fail.t line 6
+# expected: anything except '"a"'
+#      got: '"a"'
+# Failed test 'int vs str'
+# at 48-isnt-pass-fail.t line 7
+# expected: anything except '"1"'
+#      got: '1'
+# You failed 3 tests of 6

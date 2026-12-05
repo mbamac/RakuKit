@@ -195,6 +195,35 @@ struct SignatureFlags: OptionSet, BitwiseCopyable {
 	static let constrained = SignatureFlags(rawValue: 1 << 8)
 	// A `multi` candidate declared `is default`.
 	static let isDefault = SignatureFlags(rawValue: 1 << 9)
+	// What the declaration of the routine says about it beyond its
+	// signature; see `RoutineMarks`. The four bits lie together, in the
+	// order of the marks.
+	static let marksShift: UInt32 = 10
+	static let marks = SignatureFlags(rawValue: 0b1111 << 10)
+}
+
+/// What the declaration of a routine says about the routine beyond its
+/// signature. The code object keeps the marks; nothing in a call reads
+/// them.
+public struct RoutineMarks: OptionSet, BitwiseCopyable, Sendable, Hashable {
+	/// The raw bits.
+	public var rawValue: UInt32
+
+	/// Creates a set from raw bits.
+	public init(rawValue: UInt32) {
+		self.rawValue = rawValue
+	}
+
+	/// A test that fails inside the routine is reported at the place the
+	/// routine was called from.
+	public static let testAssertion = RoutineMarks(rawValue: 1 << 0)
+	/// The routine is left out of the list of calls shown with an error.
+	public static let hiddenFromBacktrace = RoutineMarks(rawValue: 1 << 1)
+	/// The routine asks what the code that calls it can see: a call
+	/// written by name hands that over.
+	public static let usesCallerContext = RoutineMarks(rawValue: 1 << 2)
+	/// The routine is exported by the module it stands in.
+	public static let exported = RoutineMarks(rawValue: 1 << 3)
 }
 
 /// The kinds of exceptions a handler can ask for, as a set.
@@ -646,6 +675,13 @@ extension Heap {
 	/// arguments as they lie.
 	public func bindsSignature(of code: ObjRef) -> Bool {
 		SignatureFlags(rawValue: codePayload(code).pointee.signatureFlags).contains(.binds)
+	}
+
+	/// What the declaration of the routine a code object is the code of
+	/// says about it; see ``CodeBuilder/marks``.
+	public func marks(ofCode code: ObjRef) -> RoutineMarks {
+		let flags = codePayload(code).pointee.signatureFlags & SignatureFlags.marks.rawValue
+		return RoutineMarks(rawValue: flags >> SignatureFlags.marksShift)
 	}
 
 	/// The register that holds the activation token of the code object's

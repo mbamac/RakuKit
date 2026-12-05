@@ -76,6 +76,81 @@ struct HandlerActivation: BitwiseCopyable {
 	var resumable: UInt8
 }
 
+// What an unwinding in progress arrives at once the leave actions on its
+// way have run.
+enum UnwindingKind: UInt8, BitwiseCopyable {
+	// A handler takes an exception: its frame goes on at its target.
+	case cutBack
+	// A handler block ended without taking its exception: the search for
+	// a handler goes on below it.
+	case handlerDeclined
+	// An exception is resumed: its thrower goes on.
+	case resume
+	// A frame returns, from wherever the loop is.
+	case frameReturn
+	// A jump out of scopes of the running frame.
+	case leaveScopes
+	// A leave action ended by something nothing in it took: its frames
+	// go, and the unwinding the action belongs to goes on.
+	case actionEnded
+}
+
+// An unwinding in progress: frames are being given up, or scopes of the
+// running frame are being left, and a leave action on the way may be
+// running. The machine calls a leave action as a frame of the loop it is
+// in and comes back to the record when that frame ends, so nothing of an
+// unwinding lives on the native stack, and the action may suspend its
+// task like any other code.
+//
+// The records of a task form a stack: a leave action can itself give up
+// frames whose leave actions run. Every record below the topmost one is
+// waiting for an action; the topmost one is waiting for an action too
+// whenever code of the program runs.
+struct Unwinding: BitwiseCopyable {
+	var kind: UnwindingKind
+	// 1 while frames are still being given up; 0 once only the scopes of
+	// the frame that stays are left to leave.
+	var dropping: UInt8
+	// 1 when the frame that stays leaves the scopes that cover its
+	// position and do not cover `keeping`.
+	var leavesFinal: UInt8
+	// 1 when a leave action of a frame that was given up failed: the
+	// frame that stays then does not leave its scopes here.
+	var failedDropping: UInt8
+	// 1 when one of the actions called `exit`.
+	var exited: UInt8
+	// For `actionEnded`: 1 when the action ended by an `exit`.
+	var carriedExit: UInt8
+	// How many actions threw.
+	var failureCount: Int32
+	// The number of frames that stay.
+	var count: Int32
+	// The next leave action of the topmost frame to look at.
+	var nextAction: Int32
+	// The frame an action of this unwinding runs above, which calls it;
+	// -1 while none runs.
+	var actionDepth: Int32
+	// The frame the loop that unwinds was entered for.
+	var floor: Int32
+	// The instruction the frame that stays goes on at, as an index; -1
+	// when it leaves every scope that covers its position.
+	var keeping: Int32
+	// For `cutBack`: the handler, as an index of the table of its code.
+	var handlerIndex: Int32
+	// The position of the topmost frame; nil when it is not known.
+	var position: UnsafePointer<UInt64>?
+	// For `leaveScopes`: where the frame goes on.
+	var target: UnsafePointer<UInt64>?
+	// The exception of the first action that threw. A root.
+	var firstFailure: Value
+	// For `cutBack`: the exception the handler stores. For `actionEnded`:
+	// what the action threw. A root.
+	var carried: Value
+	// For `handlerDeclined` and `resume`: the record of the handler
+	// block, which has gone with its frame. Its values are roots.
+	var activation: HandlerActivation
+}
+
 // What the machine remembers about one frame. The registers of the frame
 // are `registers[base ..< limit]` of its task.
 //
@@ -154,12 +229,29 @@ struct VMTask: ~Copyable {
 	var activations: UnsafeMutablePointer<HandlerActivation>
 	var activationCapacity: Int
 	var activationCount: Int
+	// The unwindings in progress, the outermost first. As many as handler
+	// blocks may run at once.
+	var unwindings: UnsafeMutablePointer<Unwinding>
+	var unwindingCapacity: Int
+	var unwindingCount: Int
+	// Where the topmost frame goes on when the loop is entered again for
+	// a task that was suspended; nil for a task that starts a frame.
+	var resumePC: UnsafePointer<UInt64>? = nil
+	// The value the task handed over when it was suspended, and whether
+	// it was suspended at all the last time it ran: a task that ran to
+	// its end was not.
+	var yielded: Value = .absent
+	var hasYielded = false
+	// True for the task of a producer (`gather`): the only kind of task
+	// a `take` can suspend.
+	var isProducer = false
 
 	deinit {
 		munmap(UnsafeMutableRawPointer(registers), registerByteCount)
 		munmap(UnsafeMutableRawPointer(frames), frameByteCount)
 		munmap(backtrack, backtrackByteCount)
 		activations.deallocate()
+		unwindings.deallocate()
 	}
 
 	// The size of one entry of the backtracking stack.
@@ -168,7 +260,12 @@ struct VMTask: ~Copyable {
 	// Reserves the memory of a task, puts the task at a fixed address and
 	// registers it with the collector. Returns nil when the system refuses
 	// the address range.
-	static func create(_ configuration: TaskConfiguration, heap: inout Heap) -> UnsafeMutablePointer<VMTask>? {
+	//
+	// The task of the program is a root of the heap by itself. The task of
+	// a producer is not (`isRootSource` false): what it holds is alive only
+	// as long as the object that owns the producer is, and is reported by
+	// whoever keeps the producers.
+	static func create(_ configuration: TaskConfiguration, heap: inout Heap, isRootSource: Bool = true) -> UnsafeMutablePointer<VMTask>? {
 		let pageBytes = Int(getpagesize())
 		let registerSlots = max(configuration.registerCapacity, 256)
 		let registerBytes = (registerSlots * MemoryLayout<Value>.stride + pageBytes - 1) / pageBytes * pageBytes
@@ -205,9 +302,14 @@ struct VMTask: ~Copyable {
 			backtrackByteCount: backtrackBytes,
 			activations: UnsafeMutablePointer<HandlerActivation>.allocate(capacity: activationSlots),
 			activationCapacity: activationSlots,
-			activationCount: 0
+			activationCount: 0,
+			unwindings: UnsafeMutablePointer<Unwinding>.allocate(capacity: activationSlots),
+			unwindingCapacity: activationSlots,
+			unwindingCount: 0
 		))
-		task.pointee.rootSource = heap.addRootSource(context: UnsafeMutableRawPointer(task), scan: VMTask.scanRoots)
+		if isRootSource {
+			task.pointee.rootSource = heap.addRootSource(context: UnsafeMutableRawPointer(task), scan: VMTask.scanRoots)
+		}
 		return task
 	}
 
@@ -242,6 +344,7 @@ struct VMTask: ~Copyable {
 			index += 1
 		}
 		heap.markRoots(UnsafePointer(task.pointee.registers), count: extent)
+		heap.markRoot(task.pointee.yielded)
 		// The exception of a running handler block is also in the register
 		// of the block's parameter; the record keeps it whatever the block
 		// does with that register.
@@ -249,6 +352,17 @@ struct VMTask: ~Copyable {
 		while index < task.pointee.activationCount {
 			heap.markRoot(task.pointee.activations[index].exception)
 			heap.markRoot(task.pointee.activations[index].payload)
+			index += 1
+		}
+		// What an unwinding carries to where it arrives, while its leave
+		// actions run.
+		index = 0
+		while index < task.pointee.unwindingCount {
+			let record = task.pointee.unwindings[index]
+			heap.markRoot(record.firstFailure)
+			heap.markRoot(record.carried)
+			heap.markRoot(record.activation.exception)
+			heap.markRoot(record.activation.payload)
 			index += 1
 		}
 	}

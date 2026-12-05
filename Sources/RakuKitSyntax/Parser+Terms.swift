@@ -22,7 +22,7 @@ extension Parser {
 		"unit", "enum", "constant", "also",
 		"use", "no", "need", "import", "require",
 		"while", "until", "for", "loop", "repeat", "given", "with", "without", "orwith",
-		"whenever", "react", "supply", "gather", "start", "do", "quietly", "eager", "lazy", "hyper",
+		"whenever", "react", "supply", "start", "do", "quietly", "eager", "lazy", "hyper",
 		"race", "sink", "once", "state", "anon", "augment", "supersede",
 		"CHECK", "ENTER", "LEAVE", "KEEP", "UNDO", "FIRST", "NEXT", "LAST", "PRE",
 		"POST", "QUIT", "CLOSE", "DOC",
@@ -211,8 +211,14 @@ extension Parser {
 			let node = Contextualizer(sigil: sigil, content: content)
 			return TermResult(expression: Expr(kind: .contextualizer(node), range: SourceRange(start, lexer.position)))
 		}
-		guard let variable = lexer.scanVariable() else {
+		guard var variable = lexer.scanVariable() else {
 			throw notYetImplemented("Special variables and contextualizers", at: start)
+		}
+		if let named = operatorRoutineName(after: variable) {
+			// `&infix:<+>`: the routine behind an operator, under the name
+			// a call of the operator looks for.
+			lexer.position = named.end
+			variable = Variable(sigil: .code, name: named.name, range: SourceRange(start, named.end))
 		}
 		if variable.twigil == .accessor && !variable.isQualified {
 			// `$.x` calls the method `x` on the invocant; arguments may follow.
@@ -230,6 +236,66 @@ extension Parser {
 		}
 		let expression = try variableReference(variable)
 		return TermResult(expression: expression, isItemTarget: variable.sigil == .scalar)
+	}
+
+	/// Reads the symbol that turns a variable such as `&infix` into the
+	/// name of the routine behind an operator; the cursor is just past the
+	/// variable and is not moved.
+	///
+	/// The symbol stands in `<…>`, `«…»` or `<<…>>`, taken as written:
+	/// space around it does not count, and two words are the opening and
+	/// the closing part of an operator that has both. A symbol that would
+	/// interpolate, and one given as an expression in `[…]`, are not read.
+	/// - Returns: The name of the routine and the offset just past the
+	///   closing bracket, or nil when no such symbol follows.
+	func operatorRoutineName(after variable: Variable) -> (name: String, end: Int)? {
+		guard variable.sigil == .code, variable.twigil == nil, let category = OperatorCategory(rawValue: variable.name)
+		else {
+			return nil
+		}
+		var index = variable.range.upperBound
+		guard lexer.scalar(at: index) == ":" else {
+			return nil
+		}
+		index += 1
+		let closer: [Unicode.Scalar]
+		let interpolates: Bool
+		if lexer.scalar(at: index) == "<" && lexer.scalar(at: index + 1) == "<" {
+			closer = [">", ">"]
+			interpolates = true
+			index += 2
+		} else if lexer.scalar(at: index) == "<" {
+			closer = [">"]
+			interpolates = false
+			index += 1
+		} else if lexer.scalar(at: index) == "«" {
+			closer = ["»"]
+			interpolates = true
+			index += 1
+		} else {
+			return nil
+		}
+		let symbolStart = index
+		while index < lexer.source.count {
+			let next = lexer.scalar(at: index)
+			if next == closer[0] && (closer.count == 1 || lexer.scalar(at: index + 1) == closer[1]) {
+				break
+			}
+			if CharacterClass.isVerticalWhitespace(next) || (interpolates && CharacterClass.isOne(next, of: "$@%&{\\")) {
+				return nil
+			}
+			index += 1
+		}
+		guard index < lexer.source.count else {
+			return nil
+		}
+		let words = lexer.source.text(in: symbolStart..<index).split(whereSeparator: { $0.isWhitespace })
+		guard words.count == 1 || words.count == 2 else {
+			return nil
+		}
+		let name = OperatorEntry.routineName(
+			category: category, symbol: String(words[0]), closing: words.count == 2 ? String(words[1]) : nil)
+		return (name, index + closer.count)
 	}
 
 	/// The error for a variable that needs an invocant where there is none.
@@ -252,6 +318,13 @@ extension Parser {
 		}
 		if !classContexts.isEmpty {
 			classContexts[classContexts.count - 1].attributeUses.append(variable)
+		} else if let enclosingObject, let known = enclosingObject.attributes,
+			!known.contains(variable.sigil.rawValue + variable.name)
+		{
+			// The class around the text is complete: no declaration can follow.
+			let context = ClassContext(
+				name: enclosingObject.name, kind: enclosingObject.isRole ? .role : .class, attributeUses: [variable])
+			try checkAttributeUses(of: context)
 		}
 		return Expr(kind: .attributeVariable(variable), range: variable.range)
 	}
@@ -305,6 +378,18 @@ extension Parser {
 			let kind: ExprKind = context.kind == .role ? .composingClass(context.name) : .currentClass(context.name)
 			return Expr(kind: kind, range: range)
 		}
+		// Outside of every class the text shows, the class or role of the
+		// method the text stands in answers.
+		if let enclosingObject, classContexts.isEmpty {
+			if name == "ROLE" && enclosingObject.isRole {
+				return Expr(kind: .currentRole(enclosingObject.name), range: range)
+			}
+			if name == "CLASS" {
+				let kind: ExprKind =
+					enclosingObject.isRole ? .composingClass(enclosingObject.name) : .currentClass(enclosingObject.name)
+				return Expr(kind: kind, range: range)
+			}
+		}
 		throw makeError(.undeclared(what: "Variable", symbol: written), at: range.lowerBound)
 	}
 
@@ -340,7 +425,11 @@ extension Parser {
 		// refused here.
 		let isFoundLater = variable.twigil == .dynamic || variable.sigil == .code
 		if !isDeclared && !isFoundLater {
-			throw makeError(.undeclared(what: "Variable", symbol: variable.text), at: variable.range.upperBound)
+			// The error points at the start of the name, although the whole
+			// name had to be read to know that nothing declares it.
+			throw makeError(
+				.undeclared(what: "Variable", symbol: variable.text), at: variable.range.lowerBound,
+				detectedAt: variable.range.upperBound)
 		}
 		if variable.text == "$_" {
 			scopeFacts[scopeFacts.count - 1].usesTopic = true
@@ -361,15 +450,15 @@ extension Parser {
 	/// Rejects the kinds of variables that are not handled yet.
 	func requireSupported(_ variable: Variable, as use: VariableUse) throws {
 		let start = variable.range.lowerBound
-		if let twigil = variable.twigil, twigil != .dynamic || variable.sigil == .code {
+		if let twigil = variable.twigil, twigil != .dynamic {
 			throw notYetImplemented("Variables with the twigil \(twigil.rawValue)", at: start)
 		}
-		if variable.sigil == .code && use == .declaration {
-			throw notYetImplemented("Declarations of variables with the sigil \(variable.sigil.rawValue)", at: start)
-		}
-		if variable.sigil == .code && use == .reference && lexer.scalar(at: variable.range.upperBound) == ":" {
-			// `&infix:<+>` names an operator.
-			throw notYetImplemented("Operators named as routines", at: start)
+		if variable.sigil == .code && lexer.scalar(at: variable.range.upperBound) == ":"
+			&& CharacterClass.isOne(lexer.scalar(at: variable.range.upperBound + 1), of: "<«[")
+		{
+			// `&infix:<+>` names an operator; the forms that are read as
+			// one never get here.
+			throw notYetImplemented("Operators named as routines in this form", at: start)
 		}
 		if variable.isQualified && use != .reference {
 			throw notYetImplemented("Package-qualified variable names in declarations", at: start)
@@ -404,10 +493,10 @@ extension Parser {
 		let next = lexer.scalar(at: end)
 
 		if next == ":" && lexer.scalar(at: end + 1) == ":" {
-			// A name with packages in front of it: a type, or a routine of
-			// a package called with parentheses. The package may be declared
-			// further down, so the call is not checked here. Variables of
-			// a package are not reached this way.
+			// A name with packages in front of it: a type, a value, or a
+			// routine of a package. The package may be declared further
+			// down, so a call is not checked here. Variables of a package
+			// are not reached this way.
 			var parts = [word.text]
 			var nameEnd = end
 			while lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":",
@@ -418,18 +507,30 @@ extension Parser {
 			}
 			let qualified = Name(parts: parts)
 			let endsName = !(lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":")
-			let isType = endsName && environment.classify(qualified) == .type
-			if endsName && !isType && lexer.scalar(at: nameEnd) == "(" {
-				lexer.position = nameEnd
-				let arguments = try parseParenthesizedArguments()
-				let call = Call(name: qualified, nameRange: SourceRange(start, nameEnd), arguments: arguments)
-				return TermResult(expression: Expr(kind: .call(call), range: SourceRange(start, lexer.position)))
-			}
-			guard isType else {
-				throw notYetImplemented("Package-qualified names", at: start)
+			guard endsName else {
+				if parts.count == 1 && Parser.pseudoPackages.contains(word.text) {
+					return try parsePseudoPackageTerm(word.text, start: start, nameEnd: nameEnd)
+				}
+				// Two colons with no name after them stand for the package itself.
+				throw notYetImplemented("Packages as values", at: start)
 			}
 			lexer.position = nameEnd
-			return try typeTerm(qualified, start: start)
+			let qualifiedRange = SourceRange(start, nameEnd)
+			switch environment.classify(qualified) {
+			case .type:
+				return try typeTerm(qualified, start: start)
+			case .term:
+				return TermResult(expression: Expr(kind: .termName(qualified), range: qualifiedRange))
+			case .unknown, .routine, .label:
+				if lexer.peek() == "(" {
+					let arguments = try parseParenthesizedArguments()
+					let call = Call(name: qualified, nameRange: qualifiedRange, arguments: arguments)
+					return TermResult(expression: Expr(kind: .call(call), range: SourceRange(start, lexer.position)))
+				}
+				// Anything else with packages in its name is a routine,
+				// called like one without: the arguments follow after space.
+				return try parseListOperatorCall(name: qualified, nameRange: qualifiedRange)
+			}
 		}
 		if next == ":", let extended = nameExtensionEnd(from: end), lexer.scalar(at: extended) == "(" {
 			// A routine with a long name, called by all of it.
@@ -524,6 +625,9 @@ extension Parser {
 			case "INIT":
 				lexer.position = end
 				return try parseStatementPrefix(.initial, start: start)
+			case "gather":
+				lexer.position = end
+				return try parseStatementPrefix(.gather, start: start)
 			default:
 				break
 			}
@@ -571,6 +675,29 @@ extension Parser {
 		case .routine:
 			return try parseListOperatorCall(name: name, nameRange: range)
 		}
+	}
+
+	/// Parses a pseudo-package written with its two colons and no name
+	/// after them, as in `CALLER::`; the cursor is on the name, and
+	/// `nameEnd` is where the colons start.
+	///
+	/// Only `CALLER::` as a value of its own is handled: what the calling
+	/// code can see, to be handed on. Looking a name up in it, and every
+	/// other pseudo-package, is not.
+	mutating func parsePseudoPackageTerm(_ name: String, start: Int, nameEnd: Int) throws -> TermResult {
+		let end = nameEnd + 2
+		let after = lexer.scalar(at: end)
+		// A sigil or a bracket directly after the colons looks a name up.
+		let looksUp = Sigil(scalar: after) != nil || CharacterClass.isOne(after, of: "<([{«")
+		guard name == "CALLER", !looksUp else {
+			let feature = looksUp ? "Lookups in the pseudo-package '\(name)'" : "The pseudo-package '\(name)' as a value"
+			throw notYetImplemented(feature, at: start)
+		}
+		lexer.position = end
+		if !callerContextUses.isEmpty {
+			callerContextUses[callerContextUses.count - 1] = true
+		}
+		return TermResult(expression: Expr(kind: .callerContext, range: SourceRange(start, end)))
 	}
 
 	/// Builds the term for the name of a type; the cursor is just past the name.

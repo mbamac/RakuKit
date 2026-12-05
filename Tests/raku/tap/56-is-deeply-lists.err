@@ -1,0 +1,12 @@
+# Failed test 'lists differ in length'
+# at 56-is-deeply-lists.t line 5
+# expected: $(1, 2, 3)
+#      got: $(1, 2)
+# Failed test 'array vs list'
+# at 56-is-deeply-lists.t line 6
+# expected: $(1, 2, 3)
+#      got: $[1, 2, 3]
+# Failed test at 56-is-deeply-lists.t line 7
+# expected: $(1, 3)
+#      got: $(1, 2)
+# You failed 3 tests of 6

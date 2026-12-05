@@ -84,6 +84,20 @@ public enum Compiler {
 		try compile(text, name: name, asModule: nil, in: &runtime, modules: modules)
 	}
 
+	/// Compiles one unit that is run as a script: like
+	/// ``compile(_:name:in:modules:)``, except that nobody reads the value
+	/// of the last statement. A failure left there that nothing has
+	/// handled is thrown by the code of the unit, where the statement
+	/// stands, as it is for every statement before the last.
+	public static func compileScript(
+		_ text: String,
+		name: String = "-e",
+		in runtime: inout Runtime,
+		modules: ModuleProvider? = nil
+	) throws -> CompiledUnit {
+		try compile(text, name: name, asModule: nil, valueIsUnread: true, in: &runtime, modules: modules)
+	}
+
 	// Compiles a unit; with a module name, the unit of that module, whose
 	// code hands the routines the module exports to the runtime when it
 	// runs. A unit of a program that does not keep its routines sees the
@@ -95,6 +109,8 @@ public enum Compiler {
 		asModule module: String?,
 		keepingRoutines: Bool = true,
 		asRegexPattern: Bool = false,
+		context: [(name: String, value: Value)]? = nil,
+		valueIsUnread: Bool = false,
 		in runtime: inout Runtime,
 		modules: ModuleProvider?
 	) throws -> CompiledUnit {
@@ -110,7 +126,13 @@ public enum Compiler {
 			// keeps alive; once the unit has its code, the code holds what
 			// it uses.
 			defer { environment.releaseCompileTimeRoots() }
-			if module == nil {
+			if let context {
+				// A text compiled as a block of code that is running: what
+				// that code can see, the routines earlier units left
+				// behind among it, is what the text sees. The caller keeps
+				// the values alive.
+				environment.adoptContext(context)
+			} else if module == nil {
 				// A unit of a program sees the routines the units before
 				// it declared; a module starts from nothing.
 				environment.importSessionRoutines(from: Compiler.sessionModule)
@@ -124,6 +146,14 @@ public enum Compiler {
 			var generator = CodeGenerator(source: source, environment: environment)
 			generator.exportingModule = module
 			generator.leavesRoutinesToSession = keepingRoutines
+			generator.unitValueIsUnread = valueIsUnread
+			if context != nil {
+				generator.isEvaluatedText = true
+				generator.compileTimeScope = environment.unitScope
+				// A text compiled by a method belongs to the class of
+				// that method, as a block of the method does.
+				generator.currentClass = environment.contextClass
+			}
 			do {
 				let code = try generator.generateUnit(program, &live.pointee)
 				return CompiledUnit(code: code, worries: worries)

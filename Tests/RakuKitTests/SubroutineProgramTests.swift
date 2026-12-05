@@ -176,7 +176,7 @@ struct SubroutineErrorTests {
 		let named = try CollectedInterpreter()
 		_ = try named.interpreter.evaluate("say(a => 1)")
 		#expect(named.output.text == "\n")
-		let flattened = try CollectedInterpreter()
+		let flattened = try CollectedInterpreter(sharingSlotWith: named)
 		_ = try flattened.interpreter.evaluate("say(|(1, 2))")
 		#expect(flattened.output.text == "12\n")
 	}
@@ -296,7 +296,7 @@ struct SubroutineOutputTests {
 	func proceduresAreNotShared() throws {
 		let first = try CollectedInterpreter()
 		try first.evaluate("sub f { 'first' }; say f()")
-		let second = try CollectedInterpreter()
+		let second = try CollectedInterpreter(sharingSlotWith: first)
 		let error = try raisedError(second.interpreter, "say f()")
 		#expect(error.typeName == "X::Undeclared::Symbols")
 		#expect(first.output.text == "first\n")

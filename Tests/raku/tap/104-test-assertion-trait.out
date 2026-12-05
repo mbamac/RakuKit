@@ -1,0 +1,5 @@
+1..4
+not ok 1 - helper with trait
+ok 2 - helper with trait
+not ok 3 - helper with trait
+not ok 4 - helper without trait

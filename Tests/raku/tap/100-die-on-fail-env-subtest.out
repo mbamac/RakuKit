@@ -1,0 +1,6 @@
+1..2
+# Subtest: inner failure does not stop inside
+    1..2
+    not ok 1 - inner fails
+    ok 2 - inner continues
+not ok 1 - inner failure does not stop inside

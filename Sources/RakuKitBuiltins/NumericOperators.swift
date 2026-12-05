@@ -9,6 +9,7 @@ enum NumericOperators {
 		runtime.registerRoutine("prefix:<+>", prefixPlus)
 		runtime.registerRoutine("prefix:<+^>", prefixBitwiseNot)
 		runtime.registerRoutine("abs", absolute)
+		runtime.addMethod("abs", to: .cool, absoluteMethod)
 		// The identity is the operator's value without operands, which its
 		// assignment form (`+|=`) starts from when the target is undefined.
 		// `+&` starts from all ones. The shifts, `div` and `mod` have none.
@@ -53,13 +54,23 @@ enum NumericOperators {
 
 	static func prefixPlus(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "prefix:<+>", &runtime)
-		return try runtime.numify(arguments[0])
+		return try NumberConversions.numifyKeepingFailure(&runtime, arguments[0])
 	}
 
 	static func prefixBitwiseNot(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "prefix:<+^>", &runtime)
 		let operand = try integer(&runtime, arguments[0])
 		return runtime.intBitwiseNot(operand)
+	}
+
+	// `.abs`: the same as the routine, but a type object has no absolute
+	// value.
+	static func absoluteMethod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 1 && Support.isTypeObject(runtime, runtime.heap.decont(arguments[0])) {
+			let name = runtime.typeName(of: arguments[0])
+			throw Support.typeObjectInvocant(&runtime, "abs", name, arguments[0])
+		}
+		return try absolute(&runtime, arguments)
 	}
 
 	static func absolute(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -183,7 +194,7 @@ enum NumericOperators {
 			return Rationals.divide(&runtime, left, right)
 		case .nums(let left, let right):
 			if right == 0 {
-				throw Support.divisionByZero(&runtime, dividend: left == 0 ? nil : NumText.format(left), "using /")
+				throw runtime.asFailure(Support.divisionByZero(&runtime, dividend: left == 0 ? nil : NumText.format(left), "using /"))
 			}
 			return .num(left / right)
 		}
@@ -203,7 +214,7 @@ enum NumericOperators {
 		runtime.heap.protect(left)
 		let right = try NumberConversions.truncatedInteger(&runtime, rightNumber)
 		if runtime.intIsZero(right) {
-			throw NumberConversions.divisionByZero(&runtime, leftNumber, "using div")
+			throw runtime.asFailure(NumberConversions.divisionByZero(&runtime, leftNumber, "using div"))
 		}
 		return runtime.intFloorDivide(left, right)
 	}

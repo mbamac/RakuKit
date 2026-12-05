@@ -213,7 +213,7 @@ struct HandlerTests {
 	@Test("a handler set on one interpreter does not see the output of another")
 	func handlersAreNotShared() throws {
 		let first = try CollectedInterpreter()
-		let second = try CollectedInterpreter()
+		let second = try CollectedInterpreter(sharingSlotWith: first)
 		try first.evaluate("say 'from first'")
 		try second.evaluate("say 'from second'")
 		#expect(first.output.text == "from first\n")

@@ -28,12 +28,12 @@ mkdir -p "$SCRATCH" "$TARGET"
 export HOME=$SCRATCH
 export RAKU_LANGUAGE_VERSION=v6.d
 cd "$TARGET" || exit 2
-rm -f [0-9][0-9]-*.t [0-9][0-9]-*.out [0-9][0-9]-*.err [0-9][0-9]-*.rc
+rm -f [0-9]*-*.t [0-9]*-*.out [0-9]*-*.err [0-9]*-*.rc
 awk '
 /^### / { N++; F = sprintf("%02d-%s.t", N, substr($0, 5)); next }
 N > 0 { print >> F; close(F) }
 ' "$SOURCE"
-for PROGRAM in [0-9][0-9]-*.t
+for PROGRAM in [0-9]*-*.t
 do
 	BASE=${PROGRAM%.t}
 	perl -e 'alarm 20; exec @ARGV' "$RAKU" "$PROGRAM" >"$BASE.out" 2>"$BASE.err.raw" </dev/null

@@ -1,0 +1,6 @@
+1..5
+ok 1 - lives
+not ok 2 - dies
+not ok 3 - syntax error
+ok 4 - 
+not ok 5 - 

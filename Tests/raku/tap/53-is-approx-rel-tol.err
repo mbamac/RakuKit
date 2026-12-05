@@ -1,0 +1,13 @@
+# Failed test 'rel fail'
+# at 53-is-approx-rel-tol.t line 4
+#     expected approximately: 110
+#                        got: 100
+# maximum relative tolerance: 0.02
+# actual relative difference: 0.090909
+# Failed test 'tight rel fail'
+# at 53-is-approx-rel-tol.t line 6
+#     expected approximately: 10000100000
+#                        got: 10000000000
+# maximum relative tolerance: 1e-09
+# actual relative difference: 9.99990000099999e-06
+# You failed 2 tests of 4

@@ -1,0 +1,9 @@
+1..2
+# Subtest: passes
+    1..1
+    ok 1 - 
+ok 1 - passes
+# Subtest: fails
+    1..1
+    not ok 1 - 
+not ok 2 - fails

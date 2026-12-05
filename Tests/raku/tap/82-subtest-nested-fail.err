@@ -1,0 +1,9 @@
+        # Failed test 'leaf fails'
+        # at 82-subtest-nested-fail.t line 7
+        # You failed 1 test of 1
+    # Failed test 'inner'
+    # at 82-subtest-nested-fail.t line 5
+    # You failed 1 test of 1
+# Failed test 'outer'
+# at 82-subtest-nested-fail.t line 3
+# You failed 1 test of 1

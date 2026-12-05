@@ -19,7 +19,10 @@ enum NumberConversions {
 			let name = runtime.typeName(of: invocant)
 			throw Support.typeObjectInvocant(&runtime, "Int", name, invocant)
 		}
-		let number = try runtime.numify(invocant)
+		let number = try numifyKeepingFailure(&runtime, invocant)
+		if runtime.isFailure(number) {
+			return number
+		}
 		return try truncatedInteger(&runtime, number)
 	}
 
@@ -30,8 +33,29 @@ enum NumberConversions {
 			let name = runtime.typeName(of: invocant)
 			throw Support.typeObjectInvocant(&runtime, "Num", name, invocant)
 		}
-		let number = try runtime.numify(invocant)
+		let number = try numifyKeepingFailure(&runtime, invocant)
+		if runtime.isFailure(number) {
+			return number
+		}
 		return .num(runtime.double(ofNumber: number))
+	}
+
+	/// The numeric value of a value, or the `Failure` its `.Numeric` gave:
+	/// the form for a conversion that is itself allowed to fail
+	/// (`+"abc"`, `"abc".Int`), where ``Runtime/numify(_:)`` would throw.
+	///
+	/// - Returns: A number, as ``Runtime/numify(_:)`` returns it, or a
+	///   `Failure`; check with ``Runtime/isFailure(_:)``. Not rooted.
+	static func numifyKeepingFailure(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Value {
+		let value = runtime.heap.decont(operand)
+		if runtime.heap.isStr(value) {
+			let answer = runtime.heap.decont(try runtime.callMethod(runtime.names.numeric, on: value))
+			if runtime.isFailure(answer) {
+				return answer
+			}
+			return try runtime.numify(answer)
+		}
+		return try runtime.numify(value)
 	}
 
 	// MARK: Helpers for other built-ins

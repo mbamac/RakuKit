@@ -136,8 +136,31 @@ enum CoreLists {
 	/// content first. A value that is not positional is a list of itself.
 	@inline(never)
 	static func atPos(_ runtime: inout Runtime, _ target: Value, _ index: Value) throws(Raise) -> Value {
+		if target.isObject && runtime.heap.typeID(of: target) == .forIterator {
+			// The element of a turn of a `for` loop over values produced
+			// on demand: the next one, whatever the number of the turn.
+			// When there is none, the loop is over, as after `last`.
+			let value = try runtime.forIteratorNext(target)
+			if value.isAbsent {
+				throw runtime.raiseControl(.last, payload: .absent)
+			}
+			return value
+		}
 		let position = try runtime.elementIndex(index)
 		let object = runtime.heap.decont(target)
+		if runtime.isSeq(object) {
+			// Produced now, if it has not been yet. The `Seq` lies in the
+			// register of the operand, or in the container that does.
+			let value = try runtime.seqValue(object, at: position)
+			return value.isAbsent ? runtime.nilValue : value
+		}
+		if runtime.isRange(object) {
+			let first = runtime.rangeFirst(object.ref)
+			if let last = runtime.rangeLast(object.ref), first + Int64(position) > last {
+				return runtime.nilValue
+			}
+			return .int(first + Int64(position))
+		}
 		if runtime.heap.isList(object) {
 			let slot = runtime.heap.listSlot(object.ref, Int64(position))
 			if !slot.isAbsent {
@@ -549,7 +572,10 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(.object(array))
-		let values = heap.keep(snapshotElements(of: source))
+		heap.protect(source)
+		// What is produced on demand is produced now, all of it.
+		let whole = heap.keep(try reify(source))
+		let values = heap.keep(snapshotElements(of: whole))
 		let count = heap.listCount(values.ref)
 		let fresh = heap.keep(makeEmptyList(type: .list, capacity: count))
 		var index = 0
@@ -573,7 +599,9 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(.object(targets))
-		let values = heap.keep(snapshotElements(of: source))
+		heap.protect(source)
+		let whole = heap.keep(try reify(source))
+		let values = heap.keep(snapshotElements(of: whole))
 		let available = heap.listCount(values.ref)
 		var cursor = 0
 		var index = 0

@@ -1,0 +1,5 @@
+1..2
+# Subtest: skipped inside
+    1..0 # Skipped: not needed
+ok 1 - skipped inside
+ok 2 - after

@@ -142,7 +142,8 @@ struct ArithmeticSemanticsTests {
 
 	@Test("a program that fails keeps what it printed before the failure")
 	func outputBeforeAFailure() throws {
-		let run = try runProgram("say 'before'; 7 % 0")
+		// The value of the last statement is not sunk (a host may want the Failure), so something follows the failing one.
+		let run = try runProgram("say 'before'; 7 % 0; 1")
 		#expect(run.says == [["before"]])
 		#expect(run.fault?.typeName == "X::Numeric::DivideByZero")
 	}

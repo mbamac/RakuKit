@@ -1,0 +1,12 @@
+# Failed test 'abs fail'
+# at 54-is-approx-abs-tol.t line 4
+#     expected approximately: 6
+#                        got: 5
+# maximum absolute tolerance: 0.5
+# actual absolute difference: 1
+# Failed test at 54-is-approx-abs-tol.t line 6
+#     expected approximately: 0.3
+#                        got: 0
+# maximum absolute tolerance: 0.2
+# actual absolute difference: 0.3
+# You failed 2 tests of 4

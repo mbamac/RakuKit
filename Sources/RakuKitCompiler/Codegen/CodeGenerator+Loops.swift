@@ -530,6 +530,28 @@ extension CodeGenerator {
 			try emitBranch(on: loop.expression, to: body, when: loop.keyword == .while, &runtime)
 			builder.bind(done)
 			builder.emit(.loadNil, target)
+		case .given:
+			// One turn, with the value as the topic; the condition sees
+			// the topic too. The value of the statement is its own.
+			let mark = nextRegister
+			let topic = try allocate(at: loop.keywordRange.lowerBound)
+			try emitExpression(loop.expression, into: topic, &runtime)
+			pushTopic(topic)
+			if let condition = modified.condition {
+				let skip = builder.newLabel()
+				let end = builder.newLabel()
+				try emitBranch(on: condition.expression, to: skip, when: condition.keyword == .unless, &runtime)
+				try emitStatement(modified.body, into: target, &runtime)
+				builder.emitJump(to: end)
+				builder.bind(skip)
+				let empty = builder.constant(rooted: runtime.emptyValue)
+				builder.emit(.loadConst, target, empty)
+				builder.bind(end)
+			} else {
+				try emitStatement(modified.body, into: target, &runtime)
+			}
+			popTopic()
+			release(to: mark)
 		case .if, .unless:
 			throw internalError("A condition in the place of a loop modifier", at: position)
 		}

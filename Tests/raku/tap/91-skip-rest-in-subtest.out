@@ -1,0 +1,8 @@
+1..2
+# Subtest: sub
+    1..3
+    ok 1 - 
+    ok 2 - # SKIP rest skipped
+    ok 3 - # SKIP rest skipped
+ok 1 - sub
+ok 2 - after

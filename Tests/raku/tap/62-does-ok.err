@@ -1,0 +1,7 @@
+# Failed test 'str does not Numeric'
+# at 62-does-ok.t line 4
+# Type: Str doesn't do role Numeric
+# Failed test 'The object does role 'Real''
+# at 62-does-ok.t line 6
+# Type: Str doesn't do role Real
+# You failed 2 tests of 5

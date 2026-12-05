@@ -47,11 +47,18 @@ enum StringOperators {
 	// canonical equivalence.
 
 	static func infixEq(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		// Two buffers are equal when their bytes are; they have no text.
+		if arguments.count == 2, let same = BufferForms.sameBytes(runtime, arguments[0], arguments[1]) {
+			return .bool(same)
+		}
 		let (left, right) = try texts(&runtime, arguments, "infix:<eq>")
 		return .bool(left == right)
 	}
 
 	static func infixNe(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 2, let same = BufferForms.sameBytes(runtime, arguments[0], arguments[1]) {
+			return .bool(!same)
+		}
 		let (left, right) = try texts(&runtime, arguments, "infix:<ne>")
 		return .bool(left != right)
 	}
@@ -101,7 +108,7 @@ enum StringOperators {
 			runtime.heap.protect(parts.numerator)
 			runtime.heap.protect(parts.denominator)
 			if runtime.intIsZero(parts.denominator) {
-				throw runtime.fail(.divisionByZero, "Attempt to divide by zero when calling .Int on Rational")
+				throw Support.divisionByZero(&runtime, dividend: nil, "when calling .Int on Rational")
 			}
 			// A negative fraction truncates to zero or below, so it asks for
 			// no repetition at all; a non-negative one truncates to its floor.

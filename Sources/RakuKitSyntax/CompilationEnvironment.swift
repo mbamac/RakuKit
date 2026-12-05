@@ -85,9 +85,47 @@ public protocol CompilationEnvironment: AnyObject {
 	///   letter case and the amount of space between its words do not matter.
 	/// - Returns: The character, or nil when no character has that name.
 	func unicodeScalar(named name: String) -> Unicode.Scalar?
+
+	/// Tells whether the text being parsed stands inside a method although
+	/// it does not show one: text compiled while a method runs, at the
+	/// place of that call.
+	///
+	/// The parser asks once, before it reads anything. With an answer, the
+	/// whole text may say `self`, use the attributes of the object and name
+	/// the class around it, exactly as the body of that method may.
+	/// - Returns: The class or role of the method, or nil for text that
+	///   stands on its own.
+	func enclosingObject() -> EnclosingObject?
+}
+
+/// The class or role of the method that a text is compiled inside of; see
+/// ``CompilationEnvironment/enclosingObject()``.
+public struct EnclosingObject: Equatable, Sendable {
+	/// The name of the class or role, as declared.
+	public var name: Name
+	/// True for a role: `$?CLASS` then stands for the class the role was
+	/// added to (``ExprKind/composingClass(_:)``), and `$?ROLE` for the role.
+	public var isRole: Bool
+	/// The attributes the text may use directly (`$!x`), each as sigil and
+	/// name without twigil (`$x`, `@items`); the use of any other is an
+	/// error of the text. Nil when they are not known: then nothing is
+	/// checked, and a wrong name is found when the code runs.
+	public var attributes: Set<String>?
+
+	/// Describes the surroundings of a text.
+	public init(name: Name, isRole: Bool = false, attributes: Set<String>? = nil) {
+		self.name = name
+		self.isRole = isRole
+		self.attributes = attributes
+	}
 }
 
 extension CompilationEnvironment {
+	/// Nothing: text is taken to stand on its own.
+	public func enclosingObject() -> EnclosingObject? {
+		return nil
+	}
+
 	/// Does nothing: an environment that loads no modules accepts every `use`.
 	public func use(_ statement: UseStatement) throws {
 	}

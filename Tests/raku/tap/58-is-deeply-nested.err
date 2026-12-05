@@ -1,0 +1,9 @@
+# Failed test 'nested differ'
+# at 58-is-deeply-nested.t line 4
+# expected: $[1, [2, 4]]
+#      got: $[1, [2, 3]]
+# Failed test 'deep hash differ'
+# at 58-is-deeply-nested.t line 6
+# expected: ${:a(${:b(${:c(2)})})}
+#      got: ${:a(${:b(${:c(1)})})}
+# You failed 2 tests of 5

@@ -1,0 +1,19 @@
+# Failed test 'inner'
+# at 105-test-assertion-nested.t line 12
+# expected: '1'
+#      got: '2'
+# Failed test 'inner'
+# at 105-test-assertion-nested.t line 10
+# expected: '1'
+#      got: '3'
+# Failed test 'plain inner'
+# at 105-test-assertion-nested.t line 20
+# Failed test 'inner'
+# at 105-test-assertion-nested.t line 21
+# expected: '1'
+#      got: '0'
+# Failed test 'direct'
+# at 105-test-assertion-nested.t line 22
+# expected: '2'
+#      got: '1'
+# You failed 5 tests of 5

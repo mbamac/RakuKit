@@ -1,0 +1,21 @@
+# Failed test 'absolute not met fail'
+# at 55-is-approx-both-tolerances.t line 4
+#     expected approximately: 100.5
+#                        got: 100
+# maximum absolute tolerance: 0.1
+# actual absolute difference: 0.5
+# Failed test 'both fail'
+# at 55-is-approx-both-tolerances.t line 5
+#     expected approximately: 100.5
+#                        got: 100
+# maximum absolute tolerance: 0.1
+# actual absolute difference: 0.5
+# maximum relative tolerance: 0.001
+# actual relative difference: 0.004975
+# Failed test 'abs satisfied only fail'
+# at 55-is-approx-both-tolerances.t line 6
+#     expected approximately: 105
+#                        got: 100
+# maximum relative tolerance: 0.001
+# actual relative difference: 0.047619
+# You failed 3 tests of 5

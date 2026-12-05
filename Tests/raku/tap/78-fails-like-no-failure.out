@@ -1,0 +1,10 @@
+1..1
+# Subtest: returns a value
+    1..2
+    not ok 1 - code returned a Failure
+    # Subtest: Failure threw when sunk
+        1..2
+        not ok 1 - code dies
+        ok 2 - # SKIP Code did not die, can not check exception
+    not ok 2 - Failure threw when sunk
+not ok 1 - returns a value

@@ -438,10 +438,17 @@ extension Runtime {
 		let frames = task.pointee.frames
 		// The frame the loop was entered for; frames below it belong to
 		// whoever is waiting for this loop to return.
-		let floor = task.pointee.frameCount - 1
-		var regs = registers + Int(frames[floor].base)
-		var consts = frames[floor].constants
-		var pc = CodeEntry.instructions(heap.payloadPointer(frames[floor].callee))
+		//
+		// A task that was suspended is taken up where it stopped: its
+		// frames are all there, the loop is the one of its first frame,
+		// and the topmost frame goes on at the address the task kept.
+		let resumed = task.pointee.resumePC
+		task.pointee.resumePC = nil
+		let entered = task.pointee.frameCount - 1
+		let floor = resumed == nil ? entered : 0
+		var regs = registers + Int(frames[entered].base)
+		var consts = frames[entered].constants
+		var pc = resumed ?? CodeEntry.instructions(heap.payloadPointer(frames[entered].callee))
 		var budget = safepointInterval
 
 		while true {

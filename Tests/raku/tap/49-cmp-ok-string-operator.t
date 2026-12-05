@@ -1,0 +1,10 @@
+use Test;
+plan 8;
+cmp-ok 1, '<', 2, 'less ok';
+cmp-ok 2, '<', 1, 'less fail';
+cmp-ok 'a', 'eq', 'a';
+cmp-ok 'a', 'eq', 'b';
+cmp-ok 3, '==', 3, 'numeric equal';
+cmp-ok 'abc', '~~', /b/, 'smartmatch';
+cmp-ok 'abc', '~~', /x/, 'smartmatch fail';
+cmp-ok 1, '!=', 1;

@@ -1,0 +1,5 @@
+# Failed test 'does not exit'
+# at 112-exits-ok.t line 6
+# Failed test 'wrong code'
+# at 112-exits-ok.t line 7
+# You failed 2 tests of 6

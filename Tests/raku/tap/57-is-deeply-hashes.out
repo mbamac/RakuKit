@@ -1,0 +1,6 @@
+1..5
+ok 1 - hashes equal
+not ok 2 - hashes differ in value
+not ok 3 - hashes differ in key
+not ok 4 - hashes differ in size
+ok 5 - pairs equal

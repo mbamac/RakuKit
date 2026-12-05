@@ -266,7 +266,8 @@ enum TreeSurvey {
 		func count(_ reach: Reach) -> Int {
 			var found = 0
 			visit(statements, reach: reach) { expression in
-				if case .call(let call) = expression.kind, call.name.text == "return" {
+				// `fail` returns too: the failure it makes.
+				if case .call(let call) = expression.kind, call.name.text == "return" || call.name.text == "fail" {
 					found += 1
 				}
 			}
@@ -369,7 +370,31 @@ enum TreeSurvey {
 			if reach != .scope {
 				visit(when.body.statements, reach: reach, body, each: each)
 			}
+		case .given(let given):
+			// The value belongs to the scope around the statement; the
+			// block runs where it stands, in a scope of its own.
+			visit(given.topic, reach: reach, body, each: each)
+			if reach != .scope {
+				if let signature = given.signature {
+					visit(signature, reach: reach, body, each: each)
+				}
+				visit(given.body.statements, reach: reach, body, each: each)
+			}
 		}
+	}
+
+	/// Tells whether the statements, or a block nested in them that
+	/// returns from the same routine, compile a text while the program
+	/// runs: a call of `EVAL` by name, whose text is a block of the code
+	/// it stands in and may `return` from the routine around it.
+	static func callsEval(_ statements: [Statement]) -> Bool {
+		var found = false
+		visit(statements, reach: .routine) { expression in
+			if case .call(let call) = expression.kind, call.name.text == "EVAL" {
+				found = true
+			}
+		}
+		return found
 	}
 
 	// The default values of the parameters of a signature.
@@ -589,7 +614,7 @@ enum TreeSurvey {
 					visit(thunk.expression, reach: reach, body, each: each)
 				}
 			}
-		case .protoDispatch, .selfReference, .attributeVariable, .currentClass, .currentRole, .composingClass, .currentPackage:
+		case .protoDispatch, .selfReference, .attributeVariable, .currentClass, .currentRole, .composingClass, .currentPackage, .callerContext:
 			break
 		case .roleDeclaration, .subsetDeclaration, .parameterizedType, .qualifiedMethodCall:
 			// Kept out of this function, which the walk passes through

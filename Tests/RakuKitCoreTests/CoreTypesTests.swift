@@ -47,6 +47,11 @@ private let coreTypeCases: [CoreTypeCase] = [
 	CoreTypeCase(name: "Pair", id: .pair, raw: 28, parents: [.any], mro: [.pair, .any, .mu]),
 	CoreTypeCase(name: "CallFrame", id: .callFrame, raw: 29, parents: [.any], mro: [.callFrame, .any, .mu]),
 	CoreTypeCase(name: "Label", id: .label, raw: 30, parents: [.any], mro: [.label, .any, .mu]),
+	CoreTypeCase(name: "Seq", id: .seq, raw: 31, parents: [.cool], mro: [.seq, .cool, .any, .mu]),
+	CoreTypeCase(name: "Range", id: .range, raw: 32, parents: [.cool], mro: [.range, .cool, .any, .mu]),
+	CoreTypeCase(name: "Whatever", id: .whatever, raw: 33, parents: [.any], mro: [.whatever, .any, .mu]),
+	CoreTypeCase(name: "RakuKit::ForIterator", id: .forIterator, raw: 34, parents: [.mu], mro: [.forIterator, .mu]),
+	CoreTypeCase(name: "Failure", id: .failure, raw: 35, parents: [.nilType], mro: [.failure, .nilType, .cool, .any, .mu]),
 ]
 
 /// The exception classes the core defines after the fixed types, each with

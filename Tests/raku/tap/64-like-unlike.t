@@ -1,0 +1,10 @@
+use Test;
+plan 8;
+like 'abc', /b/, 'like ok';
+like 'abc', /x/, 'like fail';
+like 'abc', /^abc$/;
+like 'abc', /^b/;
+unlike 'abc', /x/, 'unlike ok';
+unlike 'abc', /b/, 'unlike fail';
+unlike 'abc', /^b/;
+unlike 'abc', /^abc$/;

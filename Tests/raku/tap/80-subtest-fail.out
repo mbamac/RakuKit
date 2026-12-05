@@ -1,0 +1,7 @@
+1..2
+# Subtest: inner fails
+    1..2
+    ok 1 - first
+    not ok 2 - second
+not ok 1 - inner fails
+ok 2 - after

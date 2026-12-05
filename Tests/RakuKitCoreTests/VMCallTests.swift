@@ -120,17 +120,21 @@ private func assembleCountdown(_ runtime: inout Runtime) throws -> Value {
 	return try assembleCode(&runtime, builder)
 }
 
-// () -> 7 % 0, which fails. With `lined`, the instructions are on the lines
-// 10, 11 and 12; the failing one is on 11.
+// () -> a call of a native function that fails with the code of a division by
+// zero. With `lined`, the instructions are on the lines 10, 11 and 12; the
+// failing one is on 11. The failure is thrown by a native function, so these
+// tests keep to what a failure carries and do not depend on the meaning of any
+// operator.
 private func assembleDivisionByZero(_ runtime: inout Runtime, lined: Bool) throws -> Value {
-	var builder = CodeBuilder(name: "division by zero", parameterCount: 0)
+	let failing = runtime.addMethod("testFailDivision", to: .mu) { (inner: inout Runtime, _: Arguments) throws(Raise) -> Value in
+		throw inner.fail(.divisionByZero, "Attempt to divide 7 by zero using test")
+	}
+	var builder = CodeBuilder(name: "failing call", parameterCount: 0)
 	let result = builder.newRegister()
-	let zero = builder.newRegister()
 	builder.currentLine = lined ? 10 : 0
 	builder.emitLoadInt(result, 7)
-	builder.emitLoadInt(zero, 0)
 	builder.currentLine = lined ? 11 : 0
-	builder.emit(.mod, result, result, zero)
+	builder.emitCallNative(failing, result, argumentCount: 1)
 	builder.currentLine = lined ? 12 : 0
 	builder.emit(.ret, result)
 	return try assembleCode(&runtime, builder)

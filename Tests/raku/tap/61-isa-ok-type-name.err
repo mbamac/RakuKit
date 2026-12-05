@@ -1,0 +1,4 @@
+# Failed test 'name fail'
+# at 61-isa-ok-type-name.t line 4
+# Actual type: Int
+# You failed 1 test of 3

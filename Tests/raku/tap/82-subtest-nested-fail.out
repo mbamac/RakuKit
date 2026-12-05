@@ -1,0 +1,8 @@
+1..1
+# Subtest: outer
+    1..1
+    # Subtest: inner
+        1..1
+        not ok 1 - leaf fails
+    not ok 1 - inner
+not ok 1 - outer

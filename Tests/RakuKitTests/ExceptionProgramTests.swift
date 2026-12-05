@@ -23,8 +23,9 @@ struct DieErrorTests {
 		("sub f { die 'in f' }; sub g { f() }; g()", "X::AdHoc", "in f"),
 		("try { die 'first' }; die", "X::AdHoc", "first"),
 		("my $e; try { die 'x' }; $e = $!; die $e", "X::AdHoc", "x"),
-		("7 % 0", "X::Numeric::DivideByZero", "Attempt to divide 7 by zero using %"),
-		("7 div 0", "X::Numeric::DivideByZero", "Attempt to divide 7 by zero using div"),
+		// A Failure ends the program when its statement is sunk; evaluate does not sink the last one.
+		("7 % 0; 1", "X::Numeric::DivideByZero", "Attempt to divide 7 by zero using %"),
+		("7 div 0; 1", "X::Numeric::DivideByZero", "Attempt to divide 7 by zero using div"),
 		("7 mod 0", "X::Numeric::DivideByZero", "Attempt to divide 7 by zero using div"),
 		("5.nonesuch", "X::Method::NotFound", "No such method 'nonesuch' for invocant of type 'Int'"),
 		("Int.nonesuch", "X::Method::NotFound", "No such method 'nonesuch' for invocant of type 'Int'"),
@@ -45,7 +46,7 @@ struct DieErrorTests {
 	@Test("the error carries the line of the statement that raised it", arguments: [
 		("1;\n2;\ndie 'x'", 3),
 		("say 1;\ndie", 2),
-		("my $x = 1;\n$x = 2;\n7 % 0", 3),
+		("my $x = 1;\n$x = 2;\n7 % 0;\n1", 3),
 		("1;\n2;\n5.nonesuch", 3),
 		("1;\ntry { die 'x' };\n3;\ndie 'y'", 4),
 	] as [(String, Int)])

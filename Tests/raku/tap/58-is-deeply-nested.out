@@ -1,0 +1,6 @@
+1..5
+ok 1 - nested equal
+not ok 2 - nested differ
+ok 3 - deep hash equal
+not ok 4 - deep hash differ
+ok 5 - 

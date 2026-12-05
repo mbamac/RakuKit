@@ -9,11 +9,12 @@
 // directory, so that the lines "# at PLIK line N" name it the way the
 // language does.
 //
-// The standard error is compared without the lines of the trace of an
-// exception: the ones that start with white space or with "in ". Where the
-// language names the block or the routine it was in and where its source is,
-// the tool has no counterpart yet; every other line of the standard error is
-// compared as it is.
+// The standard error is compared character by character. The one exception is
+// the program in `programsWithAnInstallationTrace`: the language wrote a line
+// of trace into its file that names the place the language was installed
+// (a path and a short name of the module), which the tool cannot have; the
+// lines of that trace, the ones that start with white space or with "in ",
+// are left out of both sides for it.
 
 import Foundation
 import Testing
@@ -23,6 +24,10 @@ private let tapDirectory = URL(fileURLWithPath: #filePath)
 	.deletingLastPathComponent()
 	.deletingLastPathComponent()
 	.appendingPathComponent("Tests/raku/tap", isDirectory: true)
+
+/// The programs whose expected standard error holds a line of trace from the
+/// installation of the language.
+private let programsWithAnInstallationTrace: Set<String> = ["20-skip-noninteger.t"]
 
 /// The standard error without the lines of a trace.
 ///
@@ -61,7 +66,7 @@ private func expected(_ name: String, _ suffix: String) -> String? {
 struct TapProgramTests {
 	@Test("there are programs to run")
 	func programsExist() {
-		#expect(tapPrograms().count >= 40, "\(tapPrograms().count) programs in \(tapDirectory.path)")
+		#expect(tapPrograms().count >= 113, "\(tapPrograms().count) programs in \(tapDirectory.path)")
 	}
 
 	@Test("a program prints the output, the error and the exit code the language gives it", arguments: tapPrograms())
@@ -79,7 +84,11 @@ struct TapProgramTests {
 			return
 		}
 		#expect(result.standardOutput == wantedOutput, "\(name): standard output")
-		#expect(withoutTraceLines(result.standardError) == withoutTraceLines(wantedError), "\(name): standard error")
+		if programsWithAnInstallationTrace.contains(name) {
+			#expect(withoutTraceLines(result.standardError) == withoutTraceLines(wantedError), "\(name): standard error")
+		} else {
+			#expect(result.standardError == wantedError, "\(name): standard error")
+		}
 		#expect(result.status == wantedStatus, "\(name): exit code")
 		#expect(result.reason == .exit, "\(name): ended by a signal")
 	}

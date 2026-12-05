@@ -1,0 +1,6 @@
+1..3
+not ok 1 - todo does not stop # TODO r
+# Failed test 'todo does not stop'
+# at 99-die-on-fail-env-todo.t line 5
+ok 2 - continues
+not ok 3 - stops

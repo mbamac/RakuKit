@@ -1,0 +1,6 @@
+# Failed test 'fails and stops'
+# at 97-die-on-fail-env.t line 5
+# Test failed. Stopping test suite, because the RAKU_TEST_DIE_ON_FAIL
+# environmental variable is set to a true value.
+# You planned 3 tests, but ran 2
+# You failed 1 test of 2

@@ -1,0 +1,4 @@
+# Failed test 'unknown operator'
+# at 51-cmp-ok-unknown-operator.t line 3
+# Could not use '"nosuchoperator"' as a comparator. If you are trying to use a meta operator, pass it as a Callable instead of a string: &[nosuchoperator]
+# You failed 1 test of 1

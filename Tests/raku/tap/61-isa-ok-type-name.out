@@ -1,0 +1,4 @@
+1..3
+ok 1 - name ok
+not ok 2 - name fail
+ok 3 - The object is-a '"Int"'

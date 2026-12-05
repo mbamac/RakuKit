@@ -43,6 +43,20 @@ extension CollectedInterpreter {
 	}
 }
 
+extension CollectedInterpreter {
+	/// Runs a program the way a script is run: the value of its last
+	/// statement is sunk too, so a `Failure` it ends with is thrown, as it is
+	/// when the program is a file. `run(_:)` above is `evaluate`, which hands
+	/// that value to the host instead.
+	func runAsScript(_ source: String) -> ProgramResult {
+		let before = output.text
+		let outcome = interpreter.run(source)
+		let after = output.text
+		let added = String(String.UnicodeScalarView(after.unicodeScalars.dropFirst(before.unicodeScalars.count)))
+		return ProgramResult(printed: added, error: outcome.error)
+	}
+}
+
 // MARK: Vector files
 
 private let vectorsDirectory = URL(fileURLWithPath: #filePath)

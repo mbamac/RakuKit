@@ -838,6 +838,16 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(got)
+		if types.classInfo(type) != nil {
+			// A class declared in Raku holds both in attributes of its
+			// own, wherever its slots put them.
+			var fields = [(name: "got", value: heap.decont(got))]
+			if let expected {
+				fields.append((name: "expected", value: .object(types.typeObject(of: expected))))
+			}
+			let made = heap.keep(makeException(name, message: message, fields: fields))
+			return raise(exception: made)
+		}
 		let text = heap.keep(heap.makeStr(message))
 		let exception = heap.allocate(type: type, fieldCount: TypeCheckLayout.fieldCount)
 		heap.setField(exception, ExceptionLayout.payload, text)
@@ -1154,6 +1164,9 @@ extension Runtime {
 				throw Raise()
 			}
 			return next
+
+		case .endLeave:
+			return try endLeaveAction(task)
 		}
 	}
 
@@ -1383,7 +1396,10 @@ extension Runtime {
 				"Attempt to return outside of immediately-enclosing Routine (i.e. `return` execution is outside the dynamic scope of the Routine where `return` was used)"
 			)
 		}
-		if target >= floor {
+		// A frame a running leave action was called above does not end
+		// before the action has: such a return travels like one that aims
+		// below the loop, and gets as far as the action.
+		if target >= floor && target > leaveBarrier(task, floor: floor) {
 			return try completeReturn(task, to: target, value, floor: floor, pc)
 		}
 		// The token and the value travel in the slot of the pending
@@ -1405,10 +1421,14 @@ extension Runtime {
 	// where the caller of the frame goes on; nil when the frame is the one
 	// the loop was entered for, whose caller is not in the loop.
 	//
+	// The leave actions run as frames of the loop (`continueUnwinding`),
+	// so what is returned here can also be the first instruction of one of
+	// them; the return then arrives once the last of them has ended.
+	//
 	// When a leave action failed, that failure is thrown in place of the
-	// return, at the caller: `throwPCOverride` tells the loop where the
-	// topmost frame is now. When the caller is not in the loop, the loop
-	// is told to give up (`searchIsOver`).
+	// return, at the caller, and the result is what came of that. When
+	// nothing in the loop takes it, or the caller is not in the loop, the
+	// loop is told to give up (`searchIsOver`) by a throw.
 	mutating func completeReturn(
 		_ task: UnsafeMutablePointer<VMTask>,
 		to depth: Int,
@@ -1420,27 +1440,40 @@ extension Runtime {
 		// The slot belongs to the caller, so the value is rooted there
 		// while the leave actions run.
 		task.pointee.registers[Int(record.resultSlot)] = value
-		let scope = heap.openScope()
-		defer { heap.closeScope(scope) }
-		var failures = LeaveFailures(first: heap.protect(.absent))
-		dropFrames(task, to: depth, from: pc, &failures)
+		_ = beginUnwinding(task, .frameReturn, to: depth, from: pc, floor: floor)
+		guard let next = continueUnwinding(task) else {
+			searchIsOver = true
+			throw Raise()
+		}
+		if next == Runtime.loopEnded {
+			return nil
+		}
+		return next
+	}
+
+	// Where a return arrives: the caller of the frame that returned goes
+	// on, or the loop ends when that caller is not in it. The result is as
+	// that of `findHandler`.
+	mutating func finishFrameReturn(_ task: UnsafeMutablePointer<VMTask>, _ unwinding: Unwinding) -> UnsafePointer<UInt64>? {
+		let depth = Int(unwinding.count)
+		let floor = Int(unwinding.floor)
+		// The position the unwinding ends with is where the last frame it
+		// gave up was called from.
 		var caller: UnsafePointer<UInt64>? = nil
 		if depth > floor {
-			caller = record.returnPC
+			caller = unwinding.position
 		}
 		if caller != nil {
 			task.pointee.top = Int(task.pointee.frames[depth - 1].limit)
 		}
-		if failures.any {
-			raiseLeaveFailures(failures)
-			if let caller {
-				throwPCOverride = caller
-			} else {
-				searchIsOver = true
+		if unwinding.failureCount > 0 || unwinding.exited != 0 {
+			raiseUnwindingFailures(unwinding)
+			guard let caller else {
+				return nil
 			}
-			throw Raise()
+			return throwAnew(task, at: caller, floor: floor)
 		}
-		return caller
+		return caller ?? Runtime.loopEnded
 	}
 
 	// True while a `return` is on its way out through native code: the
@@ -1466,8 +1499,11 @@ extension Runtime {
 			return nil
 		}
 		let token = heap.field(cell.ref, 0)
+		// Not a frame a running leave action was called above, see
+		// `performReturn`.
+		let lowest = max(floor, leaveBarrier(task, floor: floor) + 1)
 		var depth = task.pointee.frameCount - 1
-		while depth >= floor {
+		while depth >= lowest {
 			if frameHolds(token, task, at: depth) {
 				let value = heap.field(cell.ref, 1)
 				clearPendingFailure()

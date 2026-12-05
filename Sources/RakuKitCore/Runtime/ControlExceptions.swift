@@ -77,6 +77,9 @@ struct ControlSupport {
 	var dieNative = UInt32.max
 	var dieAgainNative = UInt32.max
 	var warnNative = UInt32.max
+	// The permanent root of the code a leave action is called through
+	// (`Runtime.assembleLeaveCaller`).
+	var leaveCaller = RootIndex(raw: UInt32.max)
 }
 
 enum CoreControlExceptions {
@@ -375,5 +378,37 @@ extension Runtime {
 		addMethod("rethrow", to: .exception, CoreControlExceptions.rethrow)
 		addMethod("resume", to: .exception, CoreControlExceptions.resume)
 		addMethod("name", to: .label, CoreControlExceptions.labelName)
+	}
+
+	// The code a leave action is called through: one parameter, the
+	// action; it calls the action without arguments and ends with
+	// `endLeave`, which hands control back to the unwinding.
+	//
+	// The frame of this code is what stands between the frame that is
+	// being left and its action. It returns to the position of the frame
+	// below, as any frame does, so that frame reads as waiting in a call
+	// to everything that walks the frames; and an action stays what it
+	// is everywhere else, a callable that ends with `ret`.
+	static func assembleLeaveCaller() -> CodeBuilder {
+		var builder = CodeBuilder(name: "!leave", parameterCount: 1)
+		builder.emitCall(builder.parameter(0), argumentCount: 0)
+		builder.emitEndLeave()
+		return builder
+	}
+
+	// Called once, when the runtime is created, after everything code
+	// needs to be assembled is in place.
+	mutating func installLeaveCaller() {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let code: ObjRef
+		do {
+			code = try Runtime.assembleLeaveCaller().finish(&self)
+		} catch {
+			fatalError("RakuKit: the caller of leave actions cannot be assembled: \(error)")
+		}
+		heap.protect(.object(code))
+		let closure = makeClosure(of: code)
+		controlSupport.leaveCaller = heap.addPermanentRoot(closure)
 	}
 }

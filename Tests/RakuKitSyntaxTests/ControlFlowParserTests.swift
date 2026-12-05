@@ -298,7 +298,7 @@ struct StatementModifierParserTests {
 	}
 
 	@Test("a modifier that is not handled yet is reported as such", arguments: [
-		"say 1 given $x", "say 1 when $x", "say 1 with $x", "say 1 without $x", "say 1 if 1 given 2",
+		"say 1 when $x", "say 1 with $x", "say 1 without $x", "say 1 if 1 when 2",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)

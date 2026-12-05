@@ -238,6 +238,11 @@ public struct CodeBuilder {
 	/// candidates that take a call equally well, it is the one called.
 	public var isDefaultCandidate = false
 
+	/// What the declaration of the routine says about it beyond its
+	/// signature: the traits that change nothing in a call. They are kept
+	/// in the code object, where ``Heap/marks(ofCode:)`` reads them.
+	public var marks: RoutineMarks = []
+
 	var instructions: [PendingInstruction] = []
 	// For each label, the index of the instruction it stands in front of,
 	// or -1 while it is not bound.
@@ -949,6 +954,14 @@ public struct CodeBuilder {
 		append(.control, sub: ControlOpcode.leaveReturn.rawValue, a: value.index)
 	}
 
+	/// Emits the end of the frame a leave action is called from: the last
+	/// instruction of the code the runtime runs leave actions through.
+	/// Code of a program never holds it; where no leave action is running
+	/// it fails.
+	public mutating func emitEndLeave() {
+		append(.control, sub: ControlOpcode.endLeave.rawValue)
+	}
+
 	// MARK: Regex instructions
 
 	// A regex instruction names no registers, so its operand `a` is any
@@ -1003,6 +1016,7 @@ public struct CodeBuilder {
 			// The control instructions that never go on to the next one.
 			endsBlock = sub == ControlOpcode.endHandler.rawValue || sub == ControlOpcode.leaveReturn.rawValue
 				|| sub == ControlOpcode.leaveTo.rawValue || sub == ControlOpcode.returnFrom.rawValue
+				|| sub == ControlOpcode.endLeave.rawValue
 		}
 		precondition(endsBlock, "a block has to end with ret, an unconditional jump or the end of a handler block")
 		for (position, instruction) in instructions.enumerated() {
@@ -1043,7 +1057,7 @@ public struct CodeBuilder {
 					precondition(Int(instruction.wide) < constants.count, "instruction \(position) (callWith) names a constant outside the pool")
 				case .returnFrom?, .dispatch?:
 					reach = max(reach, b + 1)
-				case .leaveTo?:
+				case .leaveTo?, .endLeave?:
 					// Names no register.
 					reach = 0
 				case .jumpIfPresent?, .endHandler?, .leaveReturn?, nil:
@@ -1249,6 +1263,7 @@ public struct CodeBuilder {
 				}
 			}
 		}
+		flags.insert(SignatureFlags(rawValue: (marks.rawValue << SignatureFlags.marksShift) & SignatureFlags.marks.rawValue))
 		if isOnlyStar {
 			flags.insert(.onlyStar)
 		}

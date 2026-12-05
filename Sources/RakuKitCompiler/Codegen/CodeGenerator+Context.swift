@@ -1,0 +1,448 @@
+// The code generator: what the code at one place of a program can see, as a
+// value, and the two constructs that need it: a text compiled while the
+// program runs (`EVAL`) and a routine that asks about its caller
+// (`CALLER::`).
+//
+// Frames know no names, and nothing here changes that. A place that needs
+// the names makes a context where it stands: a list that starts with the
+// names visible there, in one string, followed by what each of them stands
+// for at that moment, as it is: the container of a variable, a routine, the
+// value of a parameter. Only such a place pays for it, and the functions
+// around it, which capture everything it can see.
+//
+// The text is then compiled as a block of that place: its environment gets
+// a scope around the scope of the unit that declares those names, and its
+// code holds what they stand for as constants (`compileTimeLocation`). The
+// code is called where the `EVAL` stands, by an ordinary call, so a
+// `return`, a `next` or an exception goes through it like through any
+// block.
+//
+// A routine in whose body `CALLER::` stands is marked
+// (`RoutineMarks.usesCallerContext`), and a call of it by name keeps the
+// context of the calling place in a register for as long as the call lasts,
+// declared like a dynamic variable under a name no program can write. The
+// routine finds it the way a dynamic variable is found. A call that does
+// not know what it calls (a routine held in a variable, a method) hands
+// nothing over.
+
+import RakuKitCore
+import RakuKitSyntax
+
+extension CodeGenerator {
+	// The name the context of a calling place is declared under for the
+	// routine that is called. No variable of a program has a space in its
+	// name.
+	static let callerContextName = "caller context"
+
+	// What separates the names in the first element of a context.
+	static let contextNameSeparator: Character = "\n"
+
+	// MARK: The context of a place
+
+	// Makes the context of the place the generator is at, in a register.
+	//
+	// The names are those of every scope around the place, the nearest
+	// declaration of a name first: variables whether declared above the
+	// place or below it (their containers exist from the entry of their
+	// scope), parameters, routines. `$_`, `$/` and `$!` are those of the
+	// routine the place stands in, and the topic of a loop or a `given`
+	// around it; the token of that routine and `self` come along, so that
+	// the text can `return` and call methods.
+	@inline(never)
+	mutating func emitContext(into target: Register, at position: Int, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Compiler.contextRoutineName) else {
+			builder.emit(.loadNil, target)
+			return
+		}
+		var names: [String] = []
+		var locations: [Location] = []
+		var seen: Set<String> = []
+		for name in ["$_", "$/", "$!"] {
+			seen.insert(name)
+			if let location = locateRoutineVariable(name) {
+				names.append(name)
+				locations.append(location)
+			}
+		}
+		seen.insert(CodeGenerator.returnTokenName)
+		// The token is looked for like the variables of the routine: the
+		// search ends at the routine the place stands in, so the token of
+		// a routine further out is never taken for it.
+		if let token = locateRoutineVariable(CodeGenerator.returnTokenName) {
+			names.append(CodeGenerator.returnTokenName)
+			locations.append(token)
+		}
+		// The invocant of the method the place stands in, and the class
+		// the method is written in: with them the text can say `self` and
+		// name the attributes of that class. In a method of a role no
+		// class is known here; the text then goes by the class of the
+		// invocant.
+		seen.insert(CompilerEnvironment.contextSelfName)
+		seen.insert(CompilerEnvironment.contextClassName)
+		if let invocant = locate(CodeGenerator.selfName) {
+			names.append(CompilerEnvironment.contextSelfName)
+			locations.append(invocant)
+			if let type = currentClass {
+				names.append(CompilerEnvironment.contextClassName)
+				locations.append(.constant(.object(runtime.types.typeObject(of: type))))
+			}
+		}
+		// What `use Test` allows reaches the texts compiled from here.
+		seen.insert(CompilerEnvironment.contextEvalConsentName)
+		if environment.handsEvalConsentOn(from: lexicalScope) {
+			names.append(CompilerEnvironment.contextEvalConsentName)
+			locations.append(.constant(runtime.nilValue))
+		}
+		var scope: ScopeID? = lexicalScope
+		while let current = scope {
+			for declared in environment.declarations(in: current) where !seen.contains(declared.name) {
+				seen.insert(declared.name)
+				// A name with the separator in it cannot be told from two.
+				guard !declared.name.contains(CodeGenerator.contextNameSeparator), let location = locate(declared.name) else {
+					continue
+				}
+				names.append(declared.name)
+				locations.append(location)
+			}
+			scope = environment.parent(of: current)
+		}
+		let mark = nextRegister
+		let window = try allocate(names.count + 1, at: position)
+		let joined = builder.constant(string: names.joined(separator: String(CodeGenerator.contextNameSeparator)))
+		builder.emit(.loadConst, window, joined)
+		for (index, location) in locations.enumerated() {
+			// A variable kept in a cell goes as what the cell holds now.
+			emitLoadVariable(names[index], location, into: window.advanced(by: index + 1))
+		}
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: names.count + 1)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// MARK: EVAL
+
+	// A text that is not written out in the program may be anything by
+	// the time it is compiled. A call of `EVAL` with such a text does not
+	// compile unless the code around it has said that this is meant
+	// (`CompilerEnvironment.allowsEval`). A text compiled while a program
+	// runs is asked like any unit. The modules shipped with the library
+	// are not asked.
+	func checkEvalPolicy(_ call: Call, at position: Int) throws {
+		var isWrittenOut = true
+		for argument in call.arguments.arguments {
+			if case .positional(let expression) = argument {
+				if case .string = expression.kind {
+					continue
+				}
+				isWrittenOut = false
+			}
+		}
+		if isWrittenOut || exportingModule != nil || environment.allowsEval(from: lexicalScope) {
+			return
+		}
+		let words = "EVAL is a very dangerous function!!! (use the MONKEY-SEE-NO-EVAL pragma to override this error but only if you're VERY sure your data contains no injection attacks)."
+			.split(separator: " ")
+		// One sentence broken into lines of at most 72 characters at the
+		// spaces between its words.
+		var text = ""
+		var lineLength = 0
+		for word in words {
+			if lineLength == 0 {
+				text += word
+				lineLength = word.count
+			} else if lineLength + 1 + word.count > 72 {
+				text += "\n" + word
+				lineLength = word.count
+			} else {
+				text += " " + word
+				lineLength += 1 + word.count
+			}
+		}
+		throw SyntaxError(.custom(typeName: "X::SecurityPolicy::Eval", fields: [], message: text), at: position, in: source)
+	}
+
+	// A call of `EVAL` by name with one text: the text is compiled where
+	// the call stands, as a block of this place, and the code it gave is
+	// called by the instruction that calls any code. `context` names
+	// another place than this one, `lang` the language, `check` asks for
+	// the compilation alone.
+	//
+	// Returns false, having emitted nothing, for a call this is not: more
+	// or fewer texts than one, an argument it does not know, a runtime
+	// that has no compiler. Such a call goes the way of every call of a
+	// built-in routine.
+	@inline(never)
+	mutating func emitEval(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		guard let compiler = runtime.findRoutine(Compiler.evalCompileRoutineName) else {
+			return false
+		}
+		var text: Expr?
+		var context: Expr?
+		var language: Expr?
+		var check: Expr?
+		for argument in call.arguments.arguments {
+			switch argument {
+			case .positional(let expression):
+				if text != nil {
+					return false
+				}
+				text = expression
+			case .named(let named):
+				switch named.name {
+				case "context":
+					context = named.value
+				case "lang":
+					language = named.value
+				case "check":
+					check = named.value
+				default:
+					return false
+				}
+			case .flattened:
+				return false
+			}
+		}
+		guard let text else {
+			return false
+		}
+		let mark = nextRegister
+		let window = try allocate(4, at: position)
+		try emitExpression(text, into: window, &runtime)
+		if let context {
+			try emitExpression(context, into: window.advanced(by: 1), &runtime)
+		} else {
+			try emitContext(into: window.advanced(by: 1), at: position, &runtime)
+		}
+		if let language {
+			try emitExpression(language, into: window.advanced(by: 2), &runtime)
+		} else {
+			builder.emit(.loadNil, window.advanced(by: 2))
+		}
+		if let check {
+			try emitExpression(check, into: window.advanced(by: 3), &runtime)
+		} else {
+			builder.emit(.loadNil, window.advanced(by: 3))
+		}
+		setLine(position)
+		builder.emitCallNative(compiler, window, argumentCount: 4)
+		// The compiler gives the code of the text, or nothing when only
+		// the compilation was asked for.
+		let run = builder.newLabel()
+		let end = builder.newLabel()
+		builder.emitJump(.jumpIfDefined, window, to: run)
+		builder.emit(.loadNil, target)
+		builder.emitJump(to: end)
+		builder.bind(run)
+		builder.emitCall(window, argumentCount: 0)
+		builder.emit(.move, target, window)
+		builder.bind(end)
+		release(to: mark)
+		return true
+	}
+
+	// MARK: fail and values nobody reads
+
+	// `fail`: in a routine, the failure is made (with the line it is
+	// written at, which the code that makes it cannot find out) and
+	// returned from the routine like the value of a `return`. Outside of
+	// any routine there is nobody to return it to: it is thrown, as `die`
+	// throws.
+	//
+	// Returns false, having emitted nothing, for a call with arguments
+	// passed by name or flattened, and in a runtime without the routine.
+	@inline(never)
+	mutating func emitFail(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		guard let maker = runtime.findRoutine(Runtime.failRoutineName), let die = runtime.findRoutine("die") else {
+			return false
+		}
+		var arguments: [Expr] = []
+		for argument in call.arguments.arguments {
+			guard case .positional(let expression) = argument else {
+				return false
+			}
+			arguments.append(expression)
+		}
+		let inRoutine = functionKind == .routine || (functionKind != .unit && isNestedInRoutine())
+			|| (isEvaluatedText && locateRoutineVariable(CodeGenerator.returnTokenName) != nil)
+		let mark = nextRegister
+		let window = try allocate(arguments.count + 1, at: position)
+		for (index, argument) in arguments.enumerated() {
+			try emitExpression(argument, into: window.advanced(by: index), &runtime)
+		}
+		setLine(position)
+		guard inRoutine else {
+			if arguments.isEmpty {
+				let text = builder.constant(string: "Failed")
+				builder.emit(.loadConst, window, text)
+			}
+			builder.emitCallNative(die, window, argumentCount: max(arguments.count, 1))
+			builder.emit(.move, target, window)
+			release(to: mark)
+			return true
+		}
+		builder.emitLoadInt(window.advanced(by: arguments.count), Int64(source.line(at: position)))
+		builder.emitCallNative(maker, window, argumentCount: arguments.count + 1)
+		builder.emit(.move, target, window)
+		release(to: mark)
+		try emitReturnOfValue(at: position, into: target, &runtime)
+		return true
+	}
+
+	// The names of the routines whose call, as a statement, never leaves
+	// a failure behind: the words that are no calls at all, and the
+	// routines that write.
+	static let neverFailing: Set<String> = [
+		"return", "next", "last", "redo", "die", "fail", "exit", "take", "say", "print", "put", "note",
+	]
+
+	// Tells whether the value of a statement nobody reads has to be
+	// looked at: whether the statement is a call or an operation, which
+	// can give a failure. A declaration, an assignment and a literal
+	// cannot leave one unread: what they give is in a variable, or was
+	// written by the program.
+	func mayLeaveFailure(_ statement: Statement) -> Bool {
+		if case .modified(let modified) = statement.kind, modified.loop == nil {
+			// The value of a statement with a condition is that of the
+			// statement, when it ran.
+			return mayLeaveFailure(modified.body)
+		}
+		guard case .expression(let expression) = statement.kind else {
+			return false
+		}
+		switch expression.kind {
+		case .call(let call):
+			return !CodeGenerator.neverFailing.contains(call.name.text)
+		case .methodCall, .invocation, .indirectMethodCall, .infix, .prefix:
+			return true
+		default:
+			return false
+		}
+	}
+
+	// Looks at the value of a statement nobody reads: a failure that has
+	// not been handled is thrown. Only an undefined value can be one, so
+	// every other value passes with one test and no call.
+	mutating func emitSink(_ value: Register, at position: Int, _ runtime: inout Runtime) {
+		guard let sink = runtime.findRoutine(Runtime.sinkRoutineName) else {
+			return
+		}
+		let read = builder.newLabel()
+		builder.emitJump(.jumpIfDefined, value, to: read)
+		setLine(position)
+		builder.emitCallNative(sink, value, argumentCount: 1)
+		builder.bind(read)
+	}
+
+	// MARK: gather
+
+	// `gather`: what it governs becomes code of its own, the producer of
+	// a sequence, and the value of the construct is that sequence. None of
+	// the code runs here: it runs when a value is asked for, on a task of
+	// its own, and a `take` in it, or in anything it calls, hands a value
+	// over and suspends it.
+	//
+	// A block is a block used as a value; a statement is a function made
+	// of that statement, whose names all belong to the code around it.
+	@inline(never)
+	mutating func emitGather(_ prefix: StatementPrefix, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		guard let maker = runtime.findRoutine(Runtime.gatherRoutineName) else {
+			throw notYetImplemented("gather", at: position)
+		}
+		let function: CompiledFunction
+		switch prefix.body {
+		case .block(let block):
+			function = try compileFunction(kind: .block, name: "", body: block, signature: nil, closureType: .block, &runtime)
+		case .statement(let statement):
+			function = try compileDetachedStatement(statement, name: "", at: position, &runtime)
+		}
+		let mark = nextRegister
+		let window = try allocate(at: position)
+		setLine(position)
+		emitClosure(function, into: window)
+		builder.emitCallNative(maker, window, argumentCount: 1)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// MARK: CALLER::
+
+	// `CALLER::`: the context the calling place handed over, `Nil` when
+	// it handed none.
+	@inline(never)
+	mutating func emitCallerContext(at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Compiler.callerContextRoutineName) else {
+			builder.emit(.loadNil, target)
+			return
+		}
+		let mark = nextRegister
+		let window = try allocate(at: position)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 0)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// Tells whether the routine a name means at this place asks about its
+	// caller: a routine of the program by its declarations, one a `use`
+	// brought in by the marks of its code.
+	func calleeWantsContext(_ name: String, _ location: Location, _ runtime: borrowing Runtime) -> Bool {
+		if let declaring = environment.declaringScope(of: "&" + name, from: lexicalScope) {
+			if let declarations = routineDeclarations[declaring]?[name] {
+				return declarations.contains { $0.usesCallerContext }
+			}
+			if let imported = environment.importedRoutines(in: declaring).first(where: { $0.name == name }) {
+				return runtime.marks(ofCallable: imported.routine).contains(.usesCallerContext)
+			}
+		}
+		if case .constant(let value) = location {
+			return runtime.marks(ofCallable: value).contains(.usesCallerContext)
+		}
+		return false
+	}
+
+	// A call, by name, of a routine that asks about its caller. The
+	// context of this place lies in a register of this frame while the
+	// call runs, declared under `callerContextName` for exactly the
+	// instructions of the call.
+	//
+	// When the first argument is code written in place, the routine has
+	// its code and no text to compile: the register then holds `Nil`,
+	// which still tells the routine that this call, and not one further
+	// out, is its caller.
+	@inline(never)
+	mutating func emitCallHandingContext(
+		_ routine: Location,
+		_ arguments: ArgumentList,
+		at position: Int,
+		into target: Register,
+		_ runtime: inout Runtime
+	) throws {
+		let mark = nextRegister
+		let context = try allocate(at: position)
+		var firstIsCode = false
+		for argument in arguments.arguments {
+			if case .positional(let expression) = argument {
+				switch expression.kind {
+				case .block, .arrowBlock, .routine:
+					firstIsCode = true
+				default:
+					break
+				}
+				break
+			}
+		}
+		if firstIsCode {
+			builder.emit(.loadNil, context)
+		} else {
+			try emitContext(into: context, at: position, &runtime)
+		}
+		let start = builder.newLabel()
+		builder.bind(start)
+		try emitCall(.located(routine), arguments, at: position, into: target, &runtime)
+		let end = builder.newLabel()
+		builder.bind(end)
+		builder.addDynamicVariable(runtime.symbols.intern(CodeGenerator.callerContextName), in: context, from: start, to: end)
+		release(to: mark)
+	}
+}

@@ -1,0 +1,6 @@
+1..5
+ok 1 - both ok
+not ok 2 - absolute not met fail
+not ok 3 - both fail
+not ok 4 - abs satisfied only fail
+ok 5 - zero tolerances equal

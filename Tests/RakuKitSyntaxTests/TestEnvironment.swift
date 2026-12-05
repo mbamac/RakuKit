@@ -46,6 +46,9 @@ final class TestEnvironment: CompilationEnvironment {
 	/// The names given to the types of arguments so far, in order.
 	private(set) var declaredTypeCaptures: [TypeCapture] = []
 
+	/// The class or role of the method the text stands in, or nil for text that stands on its own.
+	var enclosing: EnclosingObject?
+
 	/// The number of scopes left open, the outermost one included.
 	var depth: Int {
 		return scopes.count
@@ -160,6 +163,10 @@ final class TestEnvironment: CompilationEnvironment {
 		}
 	}
 
+	func enclosingObject() -> EnclosingObject? {
+		return enclosing
+	}
+
 	func isDeclared(_ variable: Variable) -> Bool {
 		// The topic, the match and the exception variable are always there.
 		if variable.text == "$_" || variable.text == "$/" || variable.text == "$!" {
@@ -184,7 +191,8 @@ final class TestEnvironment: CompilationEnvironment {
 		switch name.text {
 		case "Mu", "Any", "Cool", "Int", "Num", "Str", "Bool", "Nil":
 			return .type
-		case "True", "False":
+		case "True", "False", "Bool::True", "Bool::False":
+			// The values of an enumeration, which are also reached through the name of their type.
 			return .term
 		case "say", "print", "abs", "die", "return", "flat", "defined":
 			return .routine

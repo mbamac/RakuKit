@@ -1,0 +1,9 @@
+# Failed test 'multiline fail'
+# at 65-like-unlike-multiline.t line 3
+# expected a match with: /line3/
+#                   got: "line1\nline2"
+# Failed test 'multiline unlike fail'
+# at 65-like-unlike-multiline.t line 4
+# expected no match with: /line2/
+#                    got: "line1\nline2"
+# You failed 2 tests of 2

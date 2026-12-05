@@ -1,0 +1,9 @@
+1..4
+ok 1 - one
+not ok 2 - two # TODO a
+# Failed test 'two'
+# at 113-skip-todo-diag-order.t line 5
+not ok 3 - three # TODO a
+# Failed test 'three'
+# at 113-skip-todo-diag-order.t line 6
+ok 4 - # SKIP b

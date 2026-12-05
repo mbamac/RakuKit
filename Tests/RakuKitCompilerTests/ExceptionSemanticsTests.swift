@@ -161,7 +161,8 @@ struct DieSemanticsTests {
 		RuntimeErrorCase(source: "try { die 'first' }; die", typeName: "X::AdHoc", message: "first"),
 		RuntimeErrorCase(source: "sub f { die 'in f' }; f()", typeName: "X::AdHoc", message: "in f"),
 		RuntimeErrorCase(source: "my $e; try { die 'x' }; $e = $!; die $e", typeName: "X::AdHoc", message: "x"),
-		RuntimeErrorCase(source: "7 % 0", typeName: "X::Numeric::DivideByZero", message: "Attempt to divide 7 by zero using %"),
+		// A Failure is thrown when its statement is sunk; the last statement is not, so another follows.
+		RuntimeErrorCase(source: "7 % 0; 1", typeName: "X::Numeric::DivideByZero", message: "Attempt to divide 7 by zero using %"),
 		RuntimeErrorCase(source: "5.nonesuch", typeName: "X::Method::NotFound", message: "No such method 'nonesuch' for invocant of type 'Int'"),
 	]
 
@@ -295,7 +296,7 @@ struct EndSemanticsTests {
 
 	@Test("END blocks run after an error of the language too", arguments: HeapMode.allCases)
 	func afterAnError(_ mode: HeapMode) throws {
-		let result = try runProgramWithEndBlocks("END { say 'cleanup' }; say 'start'; 7 % 0", mode)
+		let result = try runProgramWithEndBlocks("END { say 'cleanup' }; say 'start'; 7 % 0; 1", mode)
 		#expect(result.run.says == [["start"], ["cleanup"]], "\(result.run.summary)")
 		#expect(result.run.fault?.typeName == "X::Numeric::DivideByZero")
 	}

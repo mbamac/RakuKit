@@ -106,10 +106,17 @@ enum Numification {
 			let characters = Array(text)
 			let before = String(characters[..<position])
 			let after = String(characters[position...])
-			throw runtime.raise(
+			// A text that is no number gives a `Failure`: whoever uses it
+			// as a number throws it, whoever tests it gets a false value.
+			throw runtime.asFailure(runtime.raise(
 				.strNumeric,
-				"Cannot convert string to number: \(reason) in '\(before)<HERE>\(after)' (indicated by <HERE>)"
-			)
+				"Cannot convert string to number: \(reason) in '\(before)<HERE>\(after)' (indicated by <HERE>)",
+				fields: [
+					FaultField("source", .string(text)),
+					FaultField("pos", .integer(position)),
+					FaultField("reason", .string(reason)),
+				]
+			))
 		case .unsupported(let what):
 			throw runtime.raise(.notYetImplemented, "Cannot convert string '\(text)' to a number: \(what) is not implemented yet")
 		}

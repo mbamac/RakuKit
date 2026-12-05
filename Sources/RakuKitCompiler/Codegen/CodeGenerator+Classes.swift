@@ -161,6 +161,21 @@ extension CodeGenerator {
 			emitLoad(location, into: target)
 			return
 		}
+		if isEvaluatedText, !environment.contextNamesClass, let type = currentClass,
+			runtime.types.attributeIndex(named: variable.name, sigil: coreSigil(variable.sigil), in: type) == nil
+		{
+			// A text compiled by a method of a role goes by the class of
+			// the object the method runs on, which may be one that
+			// inherits from the class the role went into: the attribute
+			// is that of the nearest class of the linearization that has
+			// one of the name. The classes exist, composed, by now.
+			for member in runtime.types.mro(of: type) where member != type {
+				if let index = runtime.types.attributeIndex(named: variable.name, sigil: coreSigil(variable.sigil), in: member) {
+					builder.emitLoadInt(target, Runtime.attributeKey(declaredBy: member, index: index))
+					return
+				}
+			}
+		}
 		if let type = currentClass,
 			runtime.types.attributeIndex(named: variable.name, sigil: coreSigil(variable.sigil), in: type) == nil,
 			!runtime.types.conformances(of: type).isEmpty
@@ -484,6 +499,7 @@ extension CodeGenerator {
 			role: role,
 			isMethod: true,
 			isDefault: declaration.isDefault,
+			marks: CodeGenerator.marks(of: declaration.traits, usesCallerContext: declaration.usesCallerContext),
 			&runtime
 		)
 	}

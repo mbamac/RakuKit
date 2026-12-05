@@ -81,6 +81,34 @@ public indirect enum StatementKind: Equatable, Sendable {
 	case handler(HandlerBlock)
 	/// A `when` or `default` statement.
 	case when(WhenStatement)
+	/// A `given` statement.
+	case given(GivenStatement)
+}
+
+/// A `given` statement: a block run once with a value as its topic.
+///
+/// The value of the statement is the value of the block, which a `when` or
+/// `default` statement in it may end early. The block gets the topic the
+/// way the body of a `for` loop gets its element: ``signature`` is nil when
+/// the block has no arrow and the value is `$_`; with an arrow the value is
+/// bound to the parameter, which is declared in the scope of the block.
+public struct GivenStatement: Equatable, Sendable {
+	/// The value the block is given.
+	public var topic: Expr
+	/// The parameters written after an arrow, or nil when there is no arrow.
+	public var signature: Signature?
+	/// The block.
+	public var body: Block
+	/// The source covered by the keyword.
+	public var keywordRange: SourceRange
+
+	/// Creates a `given` node.
+	public init(topic: Expr, signature: Signature?, body: Block, keywordRange: SourceRange) {
+		self.topic = topic
+		self.signature = signature
+		self.body = body
+		self.keywordRange = keywordRange
+	}
 }
 
 /// The two kinds of blocks that handle what a scope throws.
@@ -283,12 +311,16 @@ public enum StatementModifierKeyword: String, Equatable, Sendable {
 	case until
 	/// The statement runs once for every value of the expression, with the value as the topic.
 	case `for`
+	/// The statement runs once, with the value of the expression as the topic.
+	case given
 
-	/// True for the modifiers that run the statement repeatedly.
+	/// True for the modifiers that stand where a loop does: those that run
+	/// the statement repeatedly, and `given`, which may follow a condition
+	/// the same way (`say $_ if $_ > 1 given $x`).
 	public var isLoop: Bool {
 		switch self {
 		case .if, .unless: return false
-		case .while, .until, .for: return true
+		case .while, .until, .for, .given: return true
 		}
 	}
 }
@@ -322,7 +354,7 @@ public struct ModifiedStatement: Equatable, Sendable {
 	public var body: Statement
 	/// The `if` or `unless` modifier, if there is one.
 	public var condition: StatementModifier?
-	/// The `while`, `until` or `for` modifier, if there is one.
+	/// The `while`, `until`, `for` or `given` modifier, if there is one.
 	public var loop: StatementModifier?
 
 	/// Creates a modified statement node.
@@ -348,11 +380,17 @@ public struct UseStatement: Equatable, Sendable {
 	public var target: UseTarget
 	/// The source covered by the name or the version.
 	public var targetRange: SourceRange
+	/// The expression after the name, or nil when the statement ends with
+	/// the name. The parser accepts one only after `lib`, where it gives
+	/// the directories to look for modules in; it is not evaluated by the
+	/// parser, and names in it are looked up like anywhere else.
+	public var arguments: Expr?
 
 	/// Creates a `use` node.
-	public init(target: UseTarget, targetRange: SourceRange) {
+	public init(target: UseTarget, targetRange: SourceRange, arguments: Expr? = nil) {
 		self.target = target
 		self.targetRange = targetRange
+		self.arguments = arguments
 	}
 }
 
@@ -506,6 +544,12 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// A call of a method named together with the type to take it from, as
 	/// in `$x.Foo::bar(1)`.
 	case qualifiedMethodCall(QualifiedMethodCall)
+	/// `CALLER::` with nothing looked up in it: what the code that called
+	/// the routine around the term can see, as a value that can be handed
+	/// on, for example to compile a text as if it stood at that call. The
+	/// routine or method that the term belongs to says so in
+	/// ``RoutineDeclaration/usesCallerContext``.
+	case callerContext
 }
 
 /// A method call that names the type the method is taken from:
@@ -687,11 +731,23 @@ public struct Variable: Equatable, Sendable {
 	/// `$GLOBAL::x`. Such a variable is not looked up lexically and needs no
 	/// declaration: it is the variable of that package, made when first used.
 	public var isQualified: Bool {
-		return name.unicodeScalars.contains(":")
+		return !isOperatorName && name.unicodeScalars.contains(":")
+	}
+
+	/// True when the name is that of the routine behind an operator, as in
+	/// `&infix:<+>`: a category, a colon and the symbol in angle brackets,
+	/// spelled the way ``OperatorEntry/routineName`` spells it. Such a
+	/// variable is looked up like any routine named with its sigil; the
+	/// colons in its name say nothing about packages.
+	public var isOperatorName: Bool {
+		return name.unicodeScalars.contains { $0 == "<" || $0 == "«" }
 	}
 
 	/// The parts of the name in front of the last `::`; empty for a name that is not qualified.
 	public var packageParts: [String] {
+		if isOperatorName {
+			return []
+		}
 		var parts = Name.split(name)
 		parts.removeLast()
 		return parts
@@ -699,6 +755,9 @@ public struct Variable: Equatable, Sendable {
 
 	/// The name without the packages in front of it.
 	public var baseName: String {
+		if isOperatorName {
+			return name
+		}
 		return Name.split(name).last ?? name
 	}
 }
@@ -1383,9 +1442,24 @@ public struct MethodDeclaration: Equatable, Sendable {
 	/// The body. Its scope was opened in front of the signature and holds
 	/// the invocant and the parameters as well.
 	public var body: Block
+	/// The traits written between the signature and the body.
+	public var traits: RoutineTraits
+	/// True when `CALLER::` stands in the method: see
+	/// ``RoutineDeclaration/usesCallerContext``.
+	public var usesCallerContext: Bool
+
 	/// True when `is default` is written after the signature: among `multi`
 	/// candidates that fit a call equally well, this one is chosen.
-	public var isDefault: Bool
+	public var isDefault: Bool {
+		get { return traits.contains(.default) }
+		set {
+			if newValue {
+				traits.insert(.default)
+			} else {
+				traits.remove(.default)
+			}
+		}
+	}
 
 	/// Creates a method declaration node.
 	public init(
@@ -1396,7 +1470,8 @@ public struct MethodDeclaration: Equatable, Sendable {
 		nameRange: SourceRange?,
 		signature: Signature?,
 		body: Block,
-		isDefault: Bool = false
+		traits: RoutineTraits = [],
+		usesCallerContext: Bool = false
 	) {
 		self.keyword = keyword
 		self.scope = scope
@@ -1405,7 +1480,8 @@ public struct MethodDeclaration: Equatable, Sendable {
 		self.nameRange = nameRange
 		self.signature = signature
 		self.body = body
-		self.isDefault = isDefault
+		self.traits = traits
+		self.usesCallerContext = usesCallerContext
 	}
 }
 
@@ -1527,9 +1603,26 @@ public struct RoutineDeclaration: Equatable, Sendable {
 	public var signature: Signature?
 	/// The body. Its scope was opened in front of the signature and holds the parameters as well.
 	public var body: Block
+	/// The traits written between the signature and the body.
+	public var traits: RoutineTraits
+	/// True when `CALLER::` (``ExprKind/callerContext``) stands in the
+	/// routine: in its signature or its body, blocks nested in them
+	/// included, but not in a routine or a method declared inside. A call
+	/// of such a routine has to let it know what the calling code can see.
+	public var usesCallerContext: Bool
+
 	/// True when `is default` is written after the signature: among `multi`
 	/// candidates that fit a call equally well, this one is chosen.
-	public var isDefault: Bool
+	public var isDefault: Bool {
+		get { return traits.contains(.default) }
+		set {
+			if newValue {
+				traits.insert(.default)
+			} else {
+				traits.remove(.default)
+			}
+		}
+	}
 
 	/// Creates a routine declaration node.
 	public init(
@@ -1539,7 +1632,8 @@ public struct RoutineDeclaration: Equatable, Sendable {
 		nameRange: SourceRange?,
 		signature: Signature?,
 		body: Block,
-		isDefault: Bool = false
+		traits: RoutineTraits = [],
+		usesCallerContext: Bool = false
 	) {
 		self.scope = scope
 		self.multiplicity = multiplicity
@@ -1547,8 +1641,41 @@ public struct RoutineDeclaration: Equatable, Sendable {
 		self.nameRange = nameRange
 		self.signature = signature
 		self.body = body
-		self.isDefault = isDefault
+		self.traits = traits
+		self.usesCallerContext = usesCallerContext
 	}
+}
+
+/// The traits of a routine or a method that the parser knows: each is
+/// written as `is` and a word between the signature and the body, in any
+/// order.
+public struct RoutineTraits: OptionSet, Hashable, Sendable {
+	/// The bits of the set.
+	public let rawValue: UInt8
+
+	/// Creates a set from its bits.
+	public init(rawValue: UInt8) {
+		self.rawValue = rawValue
+	}
+
+	/// `is default`: among `multi` candidates that fit a call equally
+	/// well, this one is chosen.
+	public static let `default` = RoutineTraits(rawValue: 1 << 0)
+	/// `is export`: a program that loads the module the routine stands in
+	/// gets the routine under its name.
+	public static let export = RoutineTraits(rawValue: 1 << 1)
+	/// `is test-assertion`: a test that fails inside the routine is
+	/// reported at the line the routine was called from.
+	public static let testAssertion = RoutineTraits(rawValue: 1 << 2)
+	/// `is hidden-from-backtrace`: the routine is left out of the list of
+	/// calls shown with an error.
+	public static let hiddenFromBacktrace = RoutineTraits(rawValue: 1 << 3)
+
+	/// The traits with the word each is written with, in the order they are described in.
+	public static let words: [(trait: RoutineTraits, word: String)] = [
+		(.default, "default"), (.export, "export"), (.testAssertion, "test-assertion"),
+		(.hiddenFromBacktrace, "hidden-from-backtrace"),
+	]
 }
 
 /// The parameters of a routine.
@@ -1847,6 +1974,12 @@ public enum StatementPrefixKeyword: String, Equatable, Sendable {
 	/// Runs what follows once, before the first statement of the program;
 	/// the value it gave then is the value of the term.
 	case initial = "INIT"
+	/// The value of the term is the sequence of the values that what
+	/// follows hands over with `take`, each computed only when it is asked
+	/// for. `take` is an ordinary routine call (``ExprKind/call(_:)``): it
+	/// may stand in the block or statement itself or in any routine called
+	/// from there.
+	case gather
 }
 
 /// What a statement prefix governs.

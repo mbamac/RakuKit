@@ -61,6 +61,9 @@ public typealias RootScanner = (_ context: UnsafeMutableRawPointer?, _ heap: ino
 struct RootSource {
 	var context: UnsafeMutableRawPointer?
 	var scan: RootScanner?
+	// True for a source that is asked after everything the other roots
+	// reach has been marked; see `addLateRootSource`.
+	var isLate = false
 }
 
 // MARK: - Permanent roots
@@ -255,6 +258,45 @@ extension Heap {
 		(rootSources + rootSourceCount).initialize(to: RootSource(context: context, scan: scan))
 		rootSourceCount += 1
 		return RootSourceID(raw: rootSourceCount - 1)
+	}
+
+	/// Registers an owner of values that are alive only while some object
+	/// of the heap is: memory outside the heap that belongs to an object,
+	/// like the registers of a suspended task that its iterator owns.
+	///
+	/// The scanner of such a source is called once per collection, after
+	/// everything reachable from the other roots has been marked. It asks
+	/// which of its owners are marked (``isMarked(_:)``), reports what
+	/// belongs to those, and has what it reported traced
+	/// (``traceReported()``) before it asks again, until nothing new turns
+	/// up: what one owner keeps alive may be the owner of something else.
+	/// What belongs to an owner that stays unmarked is not reported, and
+	/// the owner is freed like any object nothing reaches.
+	///
+	/// - Parameters:
+	///   - context: Passed back to `scan`; points at memory with a stable
+	///     address.
+	///   - scan: The scanner.
+	/// - Returns: The identifier for ``removeRootSource(_:)``.
+	public mutating func addLateRootSource(context: UnsafeMutableRawPointer?, scan: @escaping RootScanner) -> RootSourceID {
+		let id = addRootSource(context: context, scan: scan)
+		rootSources[id.raw].isLate = true
+		return id
+	}
+
+	/// Tells whether a collection that is running has reached an object.
+	/// Valid only inside a ``RootScanner``.
+	public func isMarked(_ ref: ObjRef) -> Bool {
+		assert(isCollecting, "marks exist only during a collection")
+		return headerPointer(Int(ref.index)).pointee.flags.rawValue & ObjectHeader.Flags.marked.rawValue != 0
+	}
+
+	/// Traces everything reported so far: when it returns, every object
+	/// reachable from what any scanner has reported is marked. Valid only
+	/// inside a ``RootScanner``.
+	public mutating func traceReported() {
+		assert(isCollecting, "objects are traced only during a collection")
+		drainMarkStack()
 	}
 
 	/// Removes a root source; its scanner is not called any more.

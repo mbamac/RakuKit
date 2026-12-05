@@ -182,8 +182,19 @@ final class InterpreterCore: @unchecked Sendable {
 			// Text compiled while a program runs finds its modules where
 			// the program itself does.
 			Compiler.installEval(into: &runtime, modules: InterpreterCore.preludeModule)
+			// The part of the core written in Raku comes last: it is
+			// compiled with everything above in place.
+			try Compiler.loadCorePrelude(into: &runtime, modules: InterpreterCore.preludeModule)
 			runtime.outputHandler = { channel, text in
 				handlers.deliver(text, to: channel)
+			}
+			// The program sees the environment of the process.
+			runtime.environmentProvider = {
+				var entries: [(name: String, value: String)] = []
+				for (name, value) in ProcessInfo.processInfo.environment {
+					entries.append((name: name, value: value))
+				}
+				return entries
 			}
 			ready.signal()
 			while let job = queue.next() {
@@ -266,10 +277,20 @@ final class InterpreterCore: @unchecked Sendable {
 		runtime.exitStatus = nil
 		let unit: CompiledUnit
 		do {
-			unit = try Compiler.compile(source, name: name, in: &runtime, modules: InterpreterCore.preludeModule)
+			if asScript {
+				// Nobody reads the value of a script: its code looks at
+				// the value of the last statement like at every other.
+				unit = try Compiler.compileScript(source, name: name, in: &runtime, modules: InterpreterCore.preludeModule)
+			} else {
+				unit = try Compiler.compile(source, name: name, in: &runtime, modules: InterpreterCore.preludeModule)
+			}
 		} catch {
+			// What a script writes about a program that did not compile:
+			// the errors with their places, as plain text.
+			var report: String?
 			if let failure = error as? ParseFailure {
 				outcome.failure = RakuError(failure)
+				report = failure.report(style: .plain)
 			} else if error is CompileTimeExit {
 				// Code that ran while the program was read ended it: no
 				// failure, and the status is in the runtime.
@@ -281,7 +302,7 @@ final class InterpreterCore: @unchecked Sendable {
 				)
 			}
 			if asScript, let failure = outcome.failure {
-				runtime.write(failure.message + "\n", to: .standardError)
+				runtime.write((report ?? failure.message) + "\n", to: .standardError)
 			}
 			// A module loaded before the error may have queued blocks for
 			// the end of the program; they belong to this run.
@@ -300,10 +321,12 @@ final class InterpreterCore: @unchecked Sendable {
 			// program may fail themselves, and their failures are not the
 			// program's.
 			if !runtime.takeExit() {
-				let failure = RakuError(runtime.takeFault())
+				let fault = runtime.takeFault()
+				let failure = RakuError(fault)
 				outcome.failure = failure
 				if asScript {
-					runtime.write(failure.message + "\n", to: .standardError)
+					// The message, and the calls that were running.
+					runtime.write(fault?.report ?? failure.message + "\n", to: .standardError)
 				}
 			}
 		}
@@ -350,20 +373,7 @@ extension RakuError {
 	// A program that did not compile. One error is reported under its own
 	// class; several under the class of the group, with every message.
 	init(_ failure: ParseFailure) {
-		var errors = failure.sorrows
-		if let panic = failure.panic {
-			errors.append(panic)
-		}
-		let primary = failure.primary
-		var messages: [String] = []
-		for error in errors {
-			messages.append(error.message)
-		}
-		self.init(
-			typeName: errors.count > 1 ? "X::Comp::Group" : primary.typeName,
-			message: messages.joined(separator: "\n"),
-			line: primary.line
-		)
+		self.init(typeName: failure.typeName, message: failure.message, line: failure.primary.line)
 	}
 
 	// A program that ended with an exception nothing in it caught: the class

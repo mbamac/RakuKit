@@ -75,6 +75,12 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// The names among `classNames` that stand for a type known only
 		// when the code runs: the type parameters of a role.
 		var typeCaptures: Set<String> = []
+		// True when the scope has said that texts may be compiled while
+		// the program runs; see `allowsEval(from:)`.
+		var allowsEval = false
+		// True when that consent reaches the texts compiled from the
+		// scope; see `handsEvalConsentOn(from:)`.
+		var handsEvalConsentOn = false
 	}
 
 	let source: Source
@@ -87,6 +93,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	let modules: ModuleProvider?
 	var scopes: [ScopeRecord]
 	var current = 0
+	// The scope around the scope of the unit, when the unit is a text
+	// compiled while a program runs: what the code that had it compiled
+	// can see. See `adoptContext`.
+	var contextScope: Int?
 	// The routines of the unit scope that earlier units of the same
 	// runtime left behind, by name, until this unit declares its own.
 	var sessionRoutines: Set<String> = []
@@ -309,8 +319,14 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		switch name {
 		case "$_", "$/", "$!":
 			var scope = current
-			while scope > 0 && !isRoutineScope(scope) {
+			while scope > 0 && scope != contextScope && !isRoutineScope(scope) {
 				scope = scopes[scope].parent
+			}
+			// A text compiled while a program runs is a block of the code
+			// that had it compiled: it shares these variables with that
+			// code, when that code has them.
+			if scope == 0, let contextScope, indexOfVariable(name, in: contextScope) != nil {
+				return contextScope
 			}
 			return scope
 		default:
@@ -367,7 +383,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		if typeID(named: text) != nil {
 			return .type
 		}
-		if text == "True" || text == "False" || text == "Empty" {
+		if text == "True" || text == "False" || text == "Empty" || text == "Bool::True" || text == "Bool::False" {
 			return .term
 		}
 		if hasBuiltinRoutine(text) {
@@ -405,8 +421,192 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			}
 			return
 		case .module(let name):
+			if name.text == "lib" {
+				// Where modules are looked for: nothing to act on while
+				// the only modules are the ones shipped with the library.
+				return
+			}
+			if name.text == "MONKEY-SEE-NO-EVAL" || name.text == "MONKEY" {
+				scopes[current].allowsEval = true
+				return
+			}
 			try loadModule(name.text, at: statement.targetRange.lowerBound)
+			if name.text == "Test" {
+				// A program that tests may compile the texts it tests,
+				// and so may those texts.
+				scopes[current].allowsEval = true
+				scopes[current].handsEvalConsentOn = true
+			}
 		}
+	}
+
+	// The name the consent of `use Test` travels under in the context of
+	// a place; see `handsEvalConsentOn(from:)`.
+	static let contextEvalConsentName = "eval consent"
+
+	/// Tells whether code in a scope may have a text compiled that is not
+	/// written out in the program: whether the scope, or one around it,
+	/// has said so with `use MONKEY-SEE-NO-EVAL`, `use MONKEY` or
+	/// `use Test`.
+	///
+	/// A text compiled while a program runs is asked like any unit: the
+	/// pragmas of the code that had it compiled do not reach into it.
+	/// What `use Test` gives does, see ``handsEvalConsentOn(from:)``.
+	public func allowsEval(from scope: ScopeID) -> Bool {
+		var next = scope.rawValue
+		while next >= 0 {
+			if scopes[next].allowsEval {
+				return true
+			}
+			next = scopes[next].parent
+		}
+		return handsEvalConsentOn(from: scope)
+	}
+
+	/// Tells whether the consent of a scope reaches the texts compiled
+	/// from it: `use Test` gives it the way it gives its routines, as
+	/// something the scope holds and a text compiled there can see, while
+	/// a pragma is a word about the code it is written in and nothing
+	/// else. A text hands on what it was handed.
+	public func handsEvalConsentOn(from scope: ScopeID) -> Bool {
+		var next = scope.rawValue
+		while next >= 0 {
+			if scopes[next].handsEvalConsentOn {
+				return true
+			}
+			next = scopes[next].parent
+		}
+		if let contextScope {
+			return indexOfVariable(CompilerEnvironment.contextEvalConsentName, in: contextScope) != nil
+		}
+		return false
+	}
+
+	/// Tells whether the context of the unit names the class it is
+	/// compiled inside of, as opposed to leaving it to the invocant.
+	public var contextNamesClass: Bool {
+		guard let contextScope else {
+			return false
+		}
+		return scopes[contextScope].compileTimeStorage[CompilerEnvironment.contextClassName] != nil
+	}
+
+	// MARK: The code around a text compiled while a program runs
+
+	/// Puts a scope around the scope of the unit that declares what the
+	/// code that has the unit compiled can see: its variables, each with
+	/// the container (or the value) it stands for right now, and its
+	/// routines. The unit is then compiled as a block of that code: a name
+	/// it does not declare itself means what it means there, and the code
+	/// generated for it holds what the name stands for as a constant.
+	///
+	/// Call it before anything of the unit is parsed. The values have to
+	/// stay alive, by other means, until the unit has compiled.
+	///
+	/// - Parameter entries: Each name with its sigil (`&` and the name for
+	///   a routine) and what it stands for. Of two entries under one name
+	///   the first counts.
+	public func adoptContext(_ entries: [(name: String, value: Value)]) {
+		precondition(scopes.count == 1 && contextScope == nil, "the context of a unit is set before the unit is read, and once")
+		var record = ScopeRecord(parent: -1, kind: nil, variables: [], routines: [:], outerUses: [])
+		for entry in entries where !record.variables.contains(where: { $0.name == entry.name }) {
+			if entry.name.hasPrefix("&") {
+				let bare = String(entry.name.dropFirst())
+				record.routines[bare] = .single
+				record.variables.append(DeclaredVariable(name: entry.name, scope: .my, range: SourceRange(0, 0), role: .routine))
+				record.imports.append((name: bare, routine: entry.value))
+			} else {
+				record.variables.append(DeclaredVariable(name: entry.name, scope: .my, range: SourceRange(0, 0), role: .variable))
+				record.compileTimeStorage[entry.name] = entry.value
+			}
+		}
+		scopes.append(record)
+		contextScope = scopes.count - 1
+		scopes[0].parent = scopes.count - 1
+	}
+
+	/// Tells whether the unit is compiled as a block of code that is
+	/// running; see ``adoptContext(_:)``.
+	public var hasContext: Bool { contextScope != nil }
+
+	// The names the context of a place carries the invocant and the class
+	// of a method under; the generator's names for the same things.
+	static let contextSelfName = "self"
+	static let contextClassName = "current class"
+
+	/// The class the unit is compiled inside of, when it is a text
+	/// compiled by a method while the method runs: the class the method
+	/// is written in, which the context names, or else the class of the
+	/// invocant, which is what a method of a role runs on. `nil` for any
+	/// other unit.
+	public var contextClass: TypeID? {
+		guard let contextScope, let runtime else {
+			return nil
+		}
+		let storage = scopes[contextScope].compileTimeStorage
+		var type: TypeID?
+		if let named = storage[CompilerEnvironment.contextClassName] {
+			let object = runtime.pointee.heap.decont(named)
+			if object.isObject {
+				type = runtime.pointee.heap.typeID(of: object)
+			}
+		} else if let invocant = storage[CompilerEnvironment.contextSelfName] {
+			let object = runtime.pointee.heap.decont(invocant)
+			if object.isObject {
+				type = runtime.pointee.heap.typeID(of: object)
+			}
+		}
+		guard let type, runtime.pointee.types.isClass(type) else {
+			return nil
+		}
+		return type
+	}
+
+	/// What the parser is told about a text compiled inside a method: the
+	/// class, and the attributes the text may name. The attributes are
+	/// those the class declares itself; for a class that roles were
+	/// composed into they are left open, because what a role brought is
+	/// found by name when the code runs.
+	public func enclosingObject() -> EnclosingObject? {
+		guard let runtime, let type = contextClass, let contextScope,
+			scopes[contextScope].compileTimeStorage[CompilerEnvironment.contextSelfName] != nil
+		else {
+			return nil
+		}
+		// The parts of a name are separated by `::`; cutting at every
+		// colon gives them.
+		var parts: [String] = []
+		for part in runtime.pointee.types.name(of: type).split(separator: ":", omittingEmptySubsequences: true) {
+			parts.append(String(part))
+		}
+		let name = Name(parts: parts)
+		// Only when the context names the class and no class of its
+		// linearization has a role is the set of attributes known for
+		// sure. A method of a role runs on whatever class the role went
+		// into, or on one that inherits from it.
+		var hasRoles = !runtime.pointee.types.conformances(of: type).isEmpty
+		for member in runtime.pointee.types.mro(of: type) where !runtime.pointee.types.roles(of: member).isEmpty {
+			hasRoles = true
+		}
+		guard contextNamesClass, !hasRoles else {
+			return EnclosingObject(name: name)
+		}
+		var attributes: Set<String> = []
+		for attribute in runtime.pointee.types.attributes(of: type) {
+			let sigil: String
+			switch attribute.sigil {
+			case .scalar:
+				sigil = "$"
+			case .array:
+				sigil = "@"
+			case .hash:
+				sigil = "%"
+			case .code:
+				sigil = "&"
+			}
+			attributes.insert(sigil + attribute.name)
+		}
+		return EnclosingObject(name: name, attributes: attributes)
 	}
 
 	/// Runs a `BEGIN` construct, right after the parser has read it and

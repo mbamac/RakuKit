@@ -94,6 +94,9 @@ func locateTool() -> URL? {
 /// - Parameter standardOutput: Where the tool's standard output goes; the
 ///   default is a file of the sandbox.
 func runTool(_ tool: URL, _ arguments: [String], in sandbox: ToolSandbox, standardOutput: FileHandle? = nil) throws -> ToolResult? {
+	// The process has an interpreter of its own, so it takes a slot of the limit for the length of the run.
+	InterpreterLimit.semaphore.wait()
+	defer { InterpreterLimit.semaphore.signal() }
 	let outputURL = sandbox.root.appendingPathComponent("stdout.txt")
 	let errorURL = sandbox.root.appendingPathComponent("stderr.txt")
 	FileManager.default.createFile(atPath: outputURL.path, contents: nil)

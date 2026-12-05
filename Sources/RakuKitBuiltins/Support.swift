@@ -110,6 +110,20 @@ enum Support {
 		if !how.isEmpty {
 			text += " \(how)"
 		}
-		return runtime.fail(.divisionByZero, text)
+		// The attributes of `X::Numeric::DivideByZero`: `using` is the
+		// operation, `details` any other ending of the message. The numerator
+		// is given only when it is a whole number that fits an `Int`; a
+		// `Num` or `Rat` dividend cannot be expressed as a field yet.
+		var fields: [FaultField] = []
+		let prefix = "using "
+		if how.hasPrefix(prefix) {
+			fields.append(FaultField("using", .string(String(how.dropFirst(prefix.count)))))
+		} else if !how.isEmpty {
+			fields.append(FaultField("details", .string(how)))
+		}
+		if let dividend, let whole = Int(dividend) {
+			fields.append(FaultField("numerator", .integer(whole)))
+		}
+		return runtime.raise(.divideByZero, text, fields: fields)
 	}
 }

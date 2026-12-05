@@ -45,6 +45,16 @@ enum CoreProgram {
 			}
 			status = Int(number.intValue)
 		}
+		// Code that has declared `&*EXIT` gets the status in place of
+		// the end of the program, and what it returns is what `exit`
+		// returns. The variable lies in a register of a frame that is
+		// waiting, which keeps what it holds alive.
+		if let handler = runtime.dynamicVariableSeenByNative(named: runtime.symbols.intern("&*EXIT")) {
+			let callable = runtime.heap.decont(handler)
+			if runtime.heap.isInvocable(callable) || runtime.heap.isDispatcher(callable) {
+				return try runtime.call(callable, [.int(Int64(status))])
+			}
+		}
 		throw runtime.raiseExit(status: status)
 	}
 
@@ -70,6 +80,30 @@ enum CoreProgram {
 			throw runtime.raise(.notYetImplemented, "callframe for the running frame itself not yet implemented. Sorry.")
 		}
 		guard let location = runtime.callerLocation(level) else {
+			return runtime.nilValue
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let file = runtime.heap.keep(runtime.heap.makeStr(location.file))
+		let frame = runtime.heap.allocate(type: .callFrame, fieldCount: CallFrameLayout.fieldCount)
+		runtime.heap.setField(frame, CallFrameLayout.file, file)
+		if let line = location.line {
+			runtime.heap.setField(frame, CallFrameLayout.line, .int(Int64(line)))
+		} else {
+			runtime.heap.setField(frame, CallFrameLayout.line, runtime.nilValue)
+		}
+		return .object(frame)
+	}
+
+	// `callframe-of-assertion`: where the test that is being reported was
+	// written. No arguments. The answer is the place of the nearest call,
+	// from the routine that asks downwards, made by code that is neither
+	// of the source the asking routine stands in nor a routine declared
+	// `is test-assertion`: a test module asks from its own routines, and a
+	// program wraps tests in routines of its own that it marks. Without
+	// such a frame, `Nil`.
+	static func assertionCaller(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard let location = runtime.assertionCallerLocation() else {
 			return runtime.nilValue
 		}
 		let scope = runtime.heap.openScope()
@@ -223,6 +257,208 @@ extension Runtime {
 		return (file: heap.sourceName(ofCode: code), line: line)
 	}
 
+	/// Where a test reported by the running routine was written: the place
+	/// of the nearest call, from the running frame downwards, made by code
+	/// that is neither of the source the running routine stands in nor
+	/// marked ``RoutineMarks/testAssertion``.
+	///
+	/// - Returns: The place, or `nil` when every frame below is such code
+	///   or was entered from native code.
+	public func assertionCallerLocation() -> (file: String, line: Int?)? {
+		let frames = task.pointee.frames
+		let top = task.pointee.frameCount - 1
+		guard top >= 1 else {
+			return nil
+		}
+		let asking = heap.sourceName(ofCode: heap.codeObject(of: frames[top].callee))
+		// The nearest frame that is not code of the asking source is where
+		// the test stands, unless it is told otherwise further out: every
+		// frame of a routine marked as a test assertion, from there
+		// outwards, moves the place to the call of that routine. The
+		// outermost such routine has the last word.
+		var chosen = -1
+		var index = top - 1
+		while index >= 0 {
+			let code = heap.codeObject(of: frames[index].callee)
+			if chosen < 0 {
+				if heap.sourceName(ofCode: code) != asking {
+					chosen = index
+				} else {
+					index -= 1
+					continue
+				}
+			}
+			if heap.marks(ofCode: code).contains(.testAssertion), index > 0, frames[index].returnPC != nil {
+				chosen = index - 1
+			}
+			index -= 1
+		}
+		// A frame waits in the call that made the frame above it, which
+		// keeps the address to return to; a frame entered from native
+		// code has no place in a source.
+		guard chosen >= 0, let returnPC = frames[chosen + 1].returnPC else {
+			return nil
+		}
+		let code = heap.codeObject(of: frames[chosen].callee)
+		let start = UnsafePointer(heap.codePayload(code).pointee.entry.instructions)
+		let line = heap.line(ofInstruction: (returnPC - start) - 1, in: code)
+		return (file: heap.sourceName(ofCode: code), line: line)
+	}
+
+	/// The routine of an operator as a value a program can hold and
+	/// call: `&infix:<==>`. The value is code that hands its arguments to
+	/// the built-in routine; it is made once for each operator and kept.
+	///
+	/// - Parameter name: The name of the routine, `infix:<==>`.
+	/// - Returns: The value, a `Sub` named like the routine; `nil` when
+	///   no built-in routine has the name or the name is not that of an
+	///   infix, prefix or postfix operator.
+	public mutating func operatorValue(named name: String) -> Value? {
+		var arity = 0
+		if name.hasPrefix("infix:") {
+			arity = 2
+		} else if name.hasPrefix("prefix:") || name.hasPrefix("postfix:") {
+			arity = 1
+		}
+		guard arity > 0, let native = findRoutine(name) else {
+			return nil
+		}
+		if let root = operatorValues[native.raw] {
+			return heap.permanentRoot(root)
+		}
+		var builder = CodeBuilder(name: name, parameterCount: arity)
+		builder.closureType = .sub
+		let window = builder.newRegisters(arity)
+		var index = 0
+		while index < arity {
+			builder.emit(.move, window.advanced(by: index), builder.parameter(index))
+			index += 1
+		}
+		builder.emitCallNative(native, window, argumentCount: arity)
+		builder.emit(.ret, window)
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		guard let code = try? builder.finish(&self) else {
+			return nil
+		}
+		heap.protect(.object(code))
+		let closure = makeClosure(of: code)
+		operatorValues[native.raw] = heap.addPermanentRoot(closure)
+		return closure
+	}
+
+	// `%*ENV`: the hash of the package `GLOBAL` under that name, filled
+	// from the environment the first time it is asked for. What the
+	// program stores into it afterwards stays.
+	mutating func environmentHash() -> Value {
+		let hash = globalVariable("%ENV")
+		if environmentIsLoaded || !heap.isHash(hash) {
+			return hash
+		}
+		environmentIsLoaded = true
+		guard let source = environmentProvider else {
+			return hash
+		}
+		// The hash is a variable of a package, which keeps it alive.
+		for entry in source() {
+			let scope = heap.openScope()
+			let text = heap.keep(heap.makeStr(entry.value))
+			do {
+				try hashStore(hash.ref, key: entry.name, text)
+			} catch {
+				clearPendingFailure()
+			}
+			heap.closeScope(scope)
+		}
+		return hash
+	}
+
+	/// What the declarations of a routine say about it: the marks of a
+	/// closure's code, or of all the candidates of a `multi` together.
+	///
+	/// - Parameter callable: A closure, a code object or a dispatcher;
+	///   anything else has no marks.
+	public func marks(ofCallable callable: Value) -> RoutineMarks {
+		let value = heap.decont(callable)
+		guard value.isObject else {
+			return []
+		}
+		if heap.isDispatcher(value) {
+			var marks: RoutineMarks = []
+			let candidates = heap.field(value.ref, DispatcherLayout.candidates)
+			if heap.isList(candidates) {
+				var index = 0
+				while index < heap.listCount(candidates.ref) {
+					let candidate = heap.listSlot(candidates.ref, Int64(index))
+					if heap.isInvocable(candidate) {
+						marks.formUnion(heap.marks(ofCode: heap.codeObject(of: candidate.ref)))
+					}
+					index += 1
+				}
+			}
+			let proto = heap.field(value.ref, DispatcherLayout.proto)
+			if heap.isInvocable(proto) {
+				marks.formUnion(heap.marks(ofCode: heap.codeObject(of: proto.ref)))
+			}
+			return marks
+		}
+		guard heap.isInvocable(value) else {
+			return []
+		}
+		return heap.marks(ofCode: heap.codeObject(of: value.ref))
+	}
+
+	/// The dynamic variable of a name that is in scope in one of the
+	/// frames that called the running one, nearest first.
+	///
+	/// - Parameter name: The symbol of the name the variable was declared
+	///   under in its code object.
+	/// - Returns: What the variable stands for, as it is; `nil` when no
+	///   calling frame has one in scope.
+	public func dynamicVariable(named name: Symbol) -> Value? {
+		let found = findDynamicVariable(name.id)
+		return found.isAbsent ? nil : found
+	}
+
+	/// The dynamic variable of a name as a built-in routine sees it: one
+	/// the code that called the routine declares itself counts too, before
+	/// those of the frames that called that code.
+	///
+	/// The running frame does not say where it is, so whether a variable
+	/// it declares is in scope cannot be told from its position. The
+	/// register tells: it holds the variable, a container that carries
+	/// the name, from the entry of the variable's scope on, and what it
+	/// holds once that scope has been left is not a variable of the name
+	/// unless the same scope has been entered again.
+	///
+	/// - Parameter name: The symbol of the name with sigil and twigil.
+	/// - Returns: What the variable stands for, as it is; `nil` when
+	///   there is none.
+	public func dynamicVariableSeenByNative(named name: Symbol) -> Value? {
+		let top = task.pointee.frameCount - 1
+		if top >= 0 {
+			let record = task.pointee.frames[top]
+			let info = heap.codePayload(heap.codeObject(of: record.callee))
+			let text = symbols.name(of: name)
+			var index = 0
+			while index < Int(info.pointee.dynamicCount) {
+				let entry = info.pointee.dynamics[index]
+				index += 1
+				if entry.name != name.id {
+					continue
+				}
+				var value = task.pointee.registers[Int(record.base) + Int(entry.register)]
+				if entry.isBoxed != 0 {
+					value = heap.decont(value)
+				}
+				if !value.isAbsent && (entry.isAlways != 0 || isVariable(value, named: text)) {
+					return value
+				}
+			}
+		}
+		return dynamicVariable(named: name)
+	}
+
 	// MARK: Modules
 
 	/// Tells whether a module has been loaded into this runtime.
@@ -265,6 +501,7 @@ extension Runtime {
 	mutating func installCoreProgram() {
 		registerRoutine("exit", CoreProgram.exit)
 		registerRoutine("callframe", CoreProgram.callframe)
+		registerRoutine("callframe-of-assertion", CoreProgram.assertionCaller)
 		registerRoutine("note", CoreProgram.note)
 		addMethod("file", to: .callFrame, CoreProgram.callFrameFile)
 		addMethod("line", to: .callFrame, CoreProgram.callFrameLine)

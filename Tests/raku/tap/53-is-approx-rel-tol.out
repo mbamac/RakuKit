@@ -1,0 +1,5 @@
+1..4
+ok 1 - rel ok
+not ok 2 - rel fail
+ok 3 - rel-tol positional desc
+not ok 4 - tight rel fail

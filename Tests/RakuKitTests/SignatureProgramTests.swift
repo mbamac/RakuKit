@@ -46,7 +46,7 @@ struct SignatureHostTests {
 	@Test("a dynamic variable of one interpreter is not seen by another")
 	func dynamicVariableIsPrivate() throws {
 		let first = try CollectedInterpreter()
-		let second = try CollectedInterpreter()
+		let second = try CollectedInterpreter(sharingSlotWith: first)
 		#expect(try first.evaluate("my $*x = 4; sub f { $*x }; f()").int == 4)
 		let error = try raisedError(second.interpreter, "sub f { $*x }; f()")
 		#expect(error.typeName == "X::Dynamic::NotFound", "\(error)")

@@ -100,8 +100,23 @@ enum CoreOperators {
 		if isNumberObject(runtime, value) {
 			return value
 		}
-		let answer = try runtime.callMethod(runtime.names.numeric, on: value)
+		let answer: Value
+		do {
+			answer = try runtime.callMethod(runtime.names.numeric, on: value)
+		} catch {
+			// A number is needed here and now: what the method meant to
+			// hand back as a failure is thrown instead.
+			runtime.failureIsPending = false
+			throw Raise()
+		}
 		let coerced = runtime.heap.decont(answer)
+		if runtime.isFailure(coerced) {
+			// The value could not be turned into a number, and here a
+			// number is needed: the failure is used, which throws it. It
+			// lies nowhere but in this frame, and nothing allocates
+			// before its exception is the pending one.
+			throw runtime.raise(failure: coerced)
+		}
 		guard coerced.isInt || coerced.isNum || isNumberObject(runtime, coerced) else {
 			throw runtime.fail(.invalidOperand, "Numeric of \(runtime.typeName(of: value)) returned \(runtime.typeName(of: coerced)), which the interpreter cannot compute with yet")
 		}
@@ -184,7 +199,10 @@ enum CoreOperators {
 				return .int(outcome.partialValue)
 			case .mod:
 				if right == 0 {
-					throw remainderByZero(&runtime, dividend: .int(left))
+					// Thrown to the loop, which makes the failure the
+					// result of the operation, with the place it stands at.
+					let error = remainderByZero(&runtime, dividend: .int(left))
+					throw runtime.asFailure(error)
 				}
 				return .int(right == -1 ? 0 : flooredRemainder(left, right))
 			}
@@ -198,7 +216,8 @@ enum CoreOperators {
 				return try runtime.intMultiply(left, right)
 			case .mod:
 				if runtime.intIsZero(right) {
-					throw remainderByZero(&runtime, dividend: left)
+					let error = remainderByZero(&runtime, dividend: left)
+					throw runtime.asFailure(error)
 				}
 				return runtime.intFloorRemainder(left, right)
 			}
@@ -214,9 +233,10 @@ enum CoreOperators {
 				return .num(left * right)
 			case .mod:
 				if right == 0 {
-					// Not a NaN: a remainder by zero is an error for every
+					// Not a NaN: a remainder by zero is a failure for every
 					// kind of number.
-					throw remainderByZero(&runtime, dividend: .num(left))
+					let error = remainderByZero(&runtime, dividend: .num(left))
+					throw runtime.asFailure(error)
 				}
 				// The remainder with the sign of the divisor, as for Int.
 				return .num(left - (left / right).rounded(.down) * right)
@@ -250,7 +270,17 @@ enum CoreOperators {
 			// A big Int, which is never zero.
 			shown = " " + runtime.intDecimalString(dividend)
 		}
-		return runtime.fail(.divisionByZero, "Attempt to divide\(shown) by zero using %")
+		// The attributes of `X::Numeric::DivideByZero`; the numerator is
+		// given only when it is an `Int` that fits a machine word.
+		var fields = [FaultField("using", .string("%"))]
+		if dividend.isInt && dividend.intValue != 0 {
+			fields.append(FaultField("numerator", .integer(Int(dividend.intValue))))
+		}
+		// The fault keeps its own code, which the instructions report; the
+		// fields go with it as with an exception raised by its class name.
+		let error = runtime.fail(.divisionByZero, "Attempt to divide\(shown) by zero using %")
+		runtime.pendingFault?.fields = fields
+		return error
 	}
 
 	// A floating-point number in a plain form: without a fraction when it
@@ -339,6 +369,10 @@ enum CoreOperators {
 			return false
 		}
 		if runtime.heap.header(of: value.ref).isTypeObject {
+			if runtime.isFailure(value) {
+				// Asking a failure whether it is true is handling it.
+				runtime.markHandled(value)
+			}
 			return false
 		}
 		if runtime.heap.isStr(value) && runtime.heap.header(of: value.ref).typeID == .str {

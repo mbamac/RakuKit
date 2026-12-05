@@ -79,10 +79,6 @@ public struct Runtime: ~Copyable {
 	// failure up: what the leave actions of the frames given up next are
 	// chosen by.
 	var abandonedPC: UnsafePointer<UInt64>?
-	// Set by a slow path that changed the frames and then threw: the
-	// position of what is now the topmost frame, which the loop's own
-	// program counter no longer is.
-	var throwPCOverride: UnsafePointer<UInt64>?
 	// Set by a slow path of the loop that throws although the loop has
 	// nothing to look for: it has already found that no frame of the loop
 	// takes the pending failure, or the frame the loop was entered for has
@@ -92,6 +88,26 @@ public struct Runtime: ~Copyable {
 	// The running handler block whose exception is being resumed, as an
 	// index of the task's records; -1 when none is.
 	var resumeRecord: Int
+	// Set by `take` when it throws: what is pending is a value on its way
+	// to the consumer of the producer that runs, kept in the slot of the
+	// pending label. The loop that catches the throw suspends its task.
+	var taking: Bool
+	// Set by `asFailure` when native code throws what the program is to
+	// get as a `Failure`: the loop that catches the throw makes the
+	// `Failure` the result of the instruction, and goes on behind it.
+	public internal(set) var failureIsPending = false
+	/// The variables of the environment the program runs in, as the hash
+	/// `%*ENV` starts out with them: asked once, when the program first
+	/// names the variable. `nil` gives the program an empty one. Whoever
+	/// sets the runtime up decides what the program gets to see.
+	public var environmentProvider: (() -> [(name: String, value: String)])? = nil
+	// Whether `%*ENV` has been filled from the provider.
+	var environmentIsLoaded = false
+	// The values made for operators named as routines (`&infix:<+>`), by
+	// the number of the built-in routine: the permanent root of each.
+	var operatorValues: [UInt32: RootIndex] = [:]
+	// The producers (`gather`) of this runtime and the tasks they run on.
+	let producers: ProducerRegistry
 	// The types and native functions of control exceptions.
 	var controlSupport: ControlSupport
 	/// The native functions compiled code calls for steps that have no
@@ -244,9 +260,10 @@ public struct Runtime: ~Copyable {
 		pendingResumable = false
 		pendingSearchedFloor = -1
 		abandonedPC = nil
-		throwPCOverride = nil
 		searchIsOver = false
 		resumeRecord = -1
+		taking = false
+		producers = ProducerRegistry()
 		controlSupport = ControlSupport()
 		intrinsics = CoreIntrinsics()
 		classIntrinsics = ClassIntrinsics()
@@ -282,6 +299,9 @@ public struct Runtime: ~Copyable {
 		installCoreRegexes()
 		installCorePhasers()
 		installCoreClasses()
+		installLeaveCaller()
+		installCoreSequences()
+		installCoreFailures()
 	}
 
 	deinit {
@@ -466,6 +486,11 @@ public struct Runtime: ~Copyable {
 		defineCoreType("Pair", parents: [.any], as: .pair)
 		defineCoreType("CallFrame", parents: [.any], as: .callFrame)
 		defineCoreType("Label", parents: [.any], as: .label)
+		defineCoreType("Seq", parents: [.cool], as: .seq)
+		defineCoreType("Range", parents: [.cool], as: .range)
+		defineCoreType("Whatever", parents: [.any], as: .whatever)
+		defineCoreType("RakuKit::ForIterator", parents: [.mu], as: .forIterator)
+		defineCoreType("Failure", parents: [.nilType], as: .failure)
 
 		core.nilObject = types.typeObject(of: .nilType)
 		core.anyObject = types.typeObject(of: .any)
@@ -790,10 +815,32 @@ public struct Runtime: ~Copyable {
 				// The value is the content of what was assigned, which the
 				// caller keeps alive.
 				let shown = describeAsWritten(stored, expected: constraint)
-				throw fail(
-					.typeCheckFailed,
-					"Type check failed in assignment to \(name); expected \(types.name(of: constraint)) but got \(shown)"
-				)
+				var message = "Type check failed in assignment to \(name); expected \(types.name(of: constraint)) but got \(shown)"
+				if isFailure(stored) && !isHandled(stored) {
+					// A failure nobody looked at is what went wrong first.
+					markHandled(stored)
+					message = "Earlier failure:\n " + failureText(stored) + "Final error:\n " + message
+				}
+				if types.classInfo(defineExceptionType(.typeCheckAssignment)) != nil {
+					// The class is declared in Raku: its attributes hold
+					// what was assigned, what was expected and the name.
+					let scope = heap.openScope()
+					defer { heap.closeScope(scope) }
+					heap.protect(stored)
+					let symbol = heap.keep(heap.makeStr(name))
+					let made = heap.keep(
+						makeException(
+							.typeCheckAssignment,
+							message: message,
+							fields: [
+								(name: "got", value: stored),
+								(name: "expected", value: .object(types.typeObject(of: constraint))),
+								(name: "symbol", value: symbol),
+							]
+						))
+					throw raise(exception: made)
+				}
+				throw fail(.typeCheckFailed, message)
 			}
 		}
 		if isVivifying {

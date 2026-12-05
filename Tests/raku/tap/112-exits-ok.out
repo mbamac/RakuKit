@@ -1,0 +1,7 @@
+1..6
+ok 1 - exits with zero
+ok 2 - exits with three
+ok 3 - exit without argument
+not ok 4 - does not exit
+not ok 5 - wrong code
+ok 6 - Checking for exit(2)

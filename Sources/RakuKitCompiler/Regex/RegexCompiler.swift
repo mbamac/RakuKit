@@ -525,7 +525,9 @@ struct RegexEmitter {
 					reads = true
 				}
 			case .call(let call):
-				if call.name.text == "make" {
+				// Text compiled while the program runs sees every variable
+				// of the place it is compiled at, this one included.
+				if call.name.text == "make" || call.name.text == "EVAL" {
 					reads = true
 				}
 			default:

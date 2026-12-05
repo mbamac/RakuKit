@@ -1,0 +1,9 @@
+1..8
+ok 1 - like ok
+not ok 2 - like fail
+ok 3 - text matches /^abc$/
+not ok 4 - text matches /^b/
+ok 5 - unlike ok
+not ok 6 - unlike fail
+ok 7 - text does not match /^b/
+not ok 8 - text does not match /^abc$/

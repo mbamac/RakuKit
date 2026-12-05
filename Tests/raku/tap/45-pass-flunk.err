@@ -1,0 +1,7 @@
+# Failed test 'flunk with desc'
+# at 45-pass-flunk.t line 5
+# Failed test at 45-pass-flunk.t line 6
+# Failed test 'value'
+# at 45-pass-flunk.t line 7
+False
+# You failed 3 tests of 5

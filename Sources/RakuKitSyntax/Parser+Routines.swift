@@ -94,13 +94,14 @@ extension Parser {
 
 		// One scope for the parameters and the body.
 		let routineScope = openScope(.routine)
+		callerContextUses.append(false)
 		var signature: Signature? = nil
 		if lexer.peek() == "(" {
 			signature = try parseSignature()
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
 		}
-		let isDefault = try parseRoutineTraits(unsupported: "Traits on routines")
+		let traits = try parseRoutineTraits(unsupported: "Traits on routines")
 		guard lexer.peek() == "{" else {
 			throw makeError(.missing(what: "block"), at: headEnd)
 		}
@@ -110,11 +111,12 @@ extension Parser {
 		} else {
 			body = try parseBraces(scope: routineScope)
 		}
+		let usesCallerContext = callerContextUses.removeLast()
 		closeScope()
 
 		let declaration = RoutineDeclaration(
 			scope: scope, multiplicity: multiplicity, name: name, nameRange: nameRange, signature: signature, body: body,
-			isDefault: isDefault)
+			traits: traits, usesCallerContext: usesCallerContext)
 		let range = SourceRange(start, lexer.position)
 		return TermResult(expression: Expr(kind: .routine(declaration), range: range))
 	}
@@ -122,31 +124,33 @@ extension Parser {
 	/// Parses the traits between the head of a routine or a method and its
 	/// body, and the space after them; the cursor is where the first would start.
 	///
-	/// Only `is default` is known.
+	/// The traits of ``RoutineTraits`` are known, each written as `is` and
+	/// its word without an argument.
 	/// - Parameter feature: How the traits that are not handled are named in the diagnostic.
-	/// - Returns: True when `is default` is among the traits.
-	mutating func parseRoutineTraits(unsupported feature: String) throws -> Bool {
-		var isDefault = false
+	/// - Returns: The traits that were written.
+	mutating func parseRoutineTraits(unsupported feature: String) throws -> RoutineTraits {
+		var traits: RoutineTraits = []
 		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
 			let traitStart = lexer.position
 			var probe = lexer
 			probe.position = word.end
 			try probe.skipWhitespace()
-			// An argument after the trait, as in `is default(False)`, is not handled.
-			guard word.text == "is", let trait = probe.peekIdentifier(), trait.text == "default",
-				!CharacterClass.isOne(lexer.scalar(at: trait.end), of: "(:<[")
+			// An argument after the trait, as in `is export(:DEFAULT)`, is not handled.
+			guard word.text == "is", let written = probe.peekIdentifier(),
+				let known = RoutineTraits.words.first(where: { $0.word == written.text }),
+				!CharacterClass.isOne(lexer.scalar(at: written.end), of: "(:<[")
 			else {
 				throw notYetImplemented(feature, at: traitStart)
 			}
-			if isDefault {
+			if known.trait == .default && traits.contains(.default) {
 				let worry = makeError(.adHoc(payload: "Duplicate 'is default' trait"), at: traitStart)
 				worries.append(worry)
 			}
-			isDefault = true
-			lexer.position = trait.end
+			traits.insert(known.trait)
+			lexer.position = written.end
 			try lexer.skipWhitespace()
 		}
-		return isDefault
+		return traits
 	}
 
 	/// The offset just past the extensions of a name that start at `index`:
@@ -931,7 +935,9 @@ extension Parser {
 			try runAtCompileTime(&prefix, range: range)
 			return TermResult(expression: Expr(kind: .statementPrefix(prefix), range: range))
 		}
-		if isAtListEnd() {
+		// A word that elsewhere continues a statement as its modifier starts
+		// a statement here: `gather for @a { … }`.
+		if lexer.isAtEnd || lexer.peek() == ";" || Parser.isClosingBracket(lexer.peek()) {
 			throw makeError(.missing(what: "block or statement"), at: lexer.position)
 		}
 		let statement = try parseStatement()

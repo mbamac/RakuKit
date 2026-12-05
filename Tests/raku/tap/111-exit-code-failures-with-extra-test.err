@@ -1,0 +1,5 @@
+# Failed test at 111-exit-code-failures-with-extra-test.t line 3
+# Failed test at 111-exit-code-failures-with-extra-test.t line 4
+# Failed test at 111-exit-code-failures-with-extra-test.t line 5
+# You planned 2 tests, but ran 3
+# You failed 3 tests of 3

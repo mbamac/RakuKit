@@ -268,10 +268,75 @@ extension Runtime {
 			return existing
 		}
 		let parentType = name == parent ? TypeID.exception : defineExceptionType(parent)
-		guard let type = try? defineType(name: name.name, parents: [parentType]) else {
+		// Below a class with attributes only a class can stand: its
+		// instances need the slots of what they inherit.
+		let made: TypeID?
+		if types.classInfo(parentType) != nil {
+			made = try? declareClass(name: name.name, parents: [parentType])
+		} else {
+			made = try? defineType(name: name.name, parents: [parentType])
+		}
+		guard let type = made else {
 			fatalError("RakuKit: the exception class \(name.name) cannot be defined")
 		}
 		return type
+	}
+
+	/// Puts the exception classes the runtime defined for itself below the
+	/// parents their names mean now.
+	///
+	/// A class declared in Raku under the name of a class the runtime
+	/// already has takes the name over: from then on every throw under
+	/// that name makes an instance of the declared class. A class the
+	/// runtime defined below the old holder of the name would stay there,
+	/// and no longer match the name of its parent. This defines each such
+	/// class again, below the present holders of its parents' names. Call
+	/// it once the Raku code that declares exception classes has run.
+	///
+	/// A class declared in Raku is left alone: it names its parents
+	/// itself, and has to be declared after them.
+	public mutating func adoptExceptionParents() {
+		let count = types.count
+		var raw: UInt32 = 1
+		while Int(raw) <= count {
+			let type = TypeID(raw: raw)
+			raw += 1
+			guard type != .exception, types.isSubtype(type, of: .exception), types.classInfo(type) == nil else {
+				continue
+			}
+			let name = types.name(of: type)
+			// A type that has lost its name is not thrown any more.
+			guard findType(named: name) == type else {
+				continue
+			}
+			var parents: [TypeID] = []
+			var stale = false
+			var belowClass = false
+			for parent in types.parents(of: type) {
+				let holder = findType(named: types.name(of: parent)) ?? parent
+				if holder != parent {
+					stale = true
+				}
+				if types.classInfo(holder) != nil {
+					belowClass = true
+				}
+				parents.append(holder)
+			}
+			guard stale else {
+				continue
+			}
+			// The parents come before their children in the table, so
+			// what a name means has settled by the time a child asks.
+			let made: TypeID?
+			if belowClass {
+				made = try? declareClass(name: name, parents: parents)
+			} else {
+				made = try? defineType(name: name, parents: parents)
+			}
+			if made == nil {
+				fatalError("RakuKit: the exception class \(name) cannot be defined below its declared parents")
+			}
+		}
 	}
 
 	mutating func installCoreExceptions() {
@@ -309,13 +374,156 @@ extension Runtime {
 	///   - message: The message.
 	/// - Returns: The exception; not rooted.
 	public mutating func makeException(_ name: ExceptionName, message: String) -> Value {
+		makeException(name, message: message, fields: [])
+	}
+
+	/// Makes an exception of a class with a message and values for
+	/// attributes of the class.
+	///
+	/// The class is whatever type has the name now: one the runtime
+	/// defined, or a class declared in Raku, whose instance then has the
+	/// slots of its attributes. The message is kept where the method
+	/// `message` of `Exception` reads it, so a class that declares no
+	/// `message` of its own shows this text.
+	///
+	/// - Parameters:
+	///   - name: The class; a class that is not defined yet is defined as
+	///     a direct child of `Exception`.
+	///   - message: The message.
+	///   - fields: Values of public attributes, by the name of the
+	///     attribute without sigil and twigil. They need not be rooted. A
+	///     name the class and its parents declare no scalar attribute for
+	///     is passed over, and so is a value the attribute does not take.
+	/// - Returns: The exception; not rooted.
+	public mutating func makeException(_ name: ExceptionName, message: String, fields: [(name: String, value: Value)]) -> Value {
 		let type = defineExceptionType(name)
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
+		var roots: [ScopedRoot] = []
+		for field in fields {
+			roots.append(heap.protect(field.value))
+		}
 		let text = heap.keep(heap.makeStr(message))
-		let exception = heap.allocate(type: type, fieldCount: ExceptionLayout.fieldCount)
-		heap.setField(exception, ExceptionLayout.payload, text)
-		return .object(exception)
+		let isClass = types.classInfo(type) != nil
+		let fieldCount = isClass ? max(types.slotCount(of: type), ExceptionLayout.fieldCount) : ExceptionLayout.fieldCount
+		var constructed: Value?
+		if isClass && declaresDefaultValues(type) {
+			// A class whose attributes start out with values of their own
+			// is made the way a program makes it, by its `new`, which
+			// computes them. That runs code of the class; whatever is
+			// pending now is set aside for it, and a class that cannot be
+			// made this way is made bare, as every other is.
+			let suspended = suspendFailure()
+			let position = abandonedPC
+			do {
+				let made = heap.keep(try instantiate(type))
+				if isException(made) {
+					constructed = made
+				}
+			} catch {
+				clearPendingFailure()
+			}
+			abandonedPC = position
+			restoreFailure(suspended)
+		}
+		let exception = constructed ?? heap.keep(.object(heap.allocate(type: type, fieldCount: fieldCount)))
+		heap.setField(exception.ref, ExceptionLayout.payload, text)
+		guard isClass, !fields.isEmpty else {
+			return exception
+		}
+		var rooted: [(name: String, value: Value)] = []
+		for (position, field) in fields.enumerated() {
+			rooted.append((name: field.name, value: heap.scopedRoot(roots[position])))
+		}
+		setAttributes(of: exception, rooted)
+		return exception
+	}
+
+	// Tells whether a class, or a class it inherits from, declares an
+	// attribute with a default value that is computed when an instance is
+	// made.
+	func declaresDefaultValues(_ type: TypeID) -> Bool {
+		for member in types.mro(of: type) {
+			guard let info = types.classInfo(member) else {
+				continue
+			}
+			var index = 0
+			while index < info.pointee.attributes.count {
+				if !info.pointee.attributes[index].defaultThunk.isNull {
+					return true
+				}
+				index += 1
+			}
+		}
+		return false
+	}
+
+	/// Stores values into scalar attributes of an object, by the name of
+	/// each attribute without sigil and twigil: an attribute of the class
+	/// of the object or of a class it inherits from, the nearest one of
+	/// the name. A name no such class declares is passed over, and so is
+	/// a value the attribute does not take.
+	///
+	/// Whatever failure is pending when this is called is pending,
+	/// unchanged, afterwards.
+	///
+	/// - Parameters:
+	///   - object: An instance of a class, in rooted memory.
+	///   - fields: The values; they need not be rooted.
+	public mutating func setAttributes(of object: Value, _ fields: [(name: String, value: Value)]) {
+		let subject = heap.decont(object)
+		guard subject.isObject, !fields.isEmpty else {
+			return
+		}
+		let type = heap.typeID(of: subject)
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		var roots: [ScopedRoot] = []
+		for field in fields {
+			roots.append(heap.protect(field.value))
+		}
+		// Storing into an attribute can fail, and whatever is pending now
+		// is very likely the failure the object is being made for.
+		let suspended = suspendFailure()
+		for (position, field) in fields.enumerated() {
+			for member in types.mro(of: type) {
+				guard let index = types.attributeIndex(named: field.name, sigil: .scalar, in: member) else {
+					continue
+				}
+				do {
+					let target = try attribute(of: subject, declaredBy: member, index: index)
+					try assign(heap.scopedRoot(roots[position]), to: target)
+				} catch {
+					clearPendingFailure()
+				}
+				break
+			}
+		}
+		restoreFailure(suspended)
+	}
+
+	// Makes an exception whose attributes are described in plain values:
+	// what a failure that was thrown without an object becomes when the
+	// program catches it.
+	mutating func makeException(_ name: ExceptionName, message: String, described fields: [FaultField]) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		var values: [(name: String, value: Value)] = []
+		for field in fields {
+			switch field.content {
+			case .string(let text):
+				values.append((name: field.name, value: heap.keep(heap.makeStr(text))))
+			case .integer(let number):
+				values.append((name: field.name, value: .int(Int64(number))))
+			case .boolean(let flag):
+				values.append((name: field.name, value: .bool(flag)))
+			case .type(let typeName):
+				if let type = findType(named: typeName) {
+					values.append((name: field.name, value: .object(types.typeObject(of: type))))
+				}
+			}
+		}
+		return makeException(name, message: message, fields: values)
 	}
 
 	/// Makes the `X::AdHoc` that carries a value.
@@ -405,6 +613,32 @@ extension Runtime {
 		return Raise()
 	}
 
+	/// Describes an exception of a class together with values of its
+	/// attributes, and returns the error to throw.
+	///
+	/// ```swift
+	/// throw runtime.raise(.strNumeric, message, fields: [
+	/// 	FaultField("source", .string(text)),
+	/// 	FaultField("pos", .integer(position)),
+	/// ])
+	/// ```
+	///
+	/// Like ``raise(_:_:)`` this allocates nothing: the fields are plain
+	/// values until a handler of the program takes the exception. Then
+	/// each is stored into the public attribute of that name, when the
+	/// class has one; the class has, when it is declared in Raku.
+	///
+	/// - Parameters:
+	///   - name: The class of the exception.
+	///   - message: The message, complete.
+	///   - fields: The attributes, by name.
+	/// - Returns: The error to throw.
+	public mutating func raise(_ name: ExceptionName, _ message: String, fields: [FaultField]) -> Raise {
+		let error = raise(name, message)
+		pendingFault?.fields = fields
+		return error
+	}
+
 	/// Makes an exception object the pending failure and returns the error
 	/// to throw. This is a new throw, as `die` makes it: an object that
 	/// was thrown before tells of this throw from now on, and the object
@@ -447,6 +681,7 @@ extension Runtime {
 		pendingResumable = false
 		pendingSearchedFloor = -1
 		resumeRecord = -1
+		failureIsPending = false
 		heap.setPermanentRoot(core.pendingException, to: .absent)
 		heap.setPermanentRoot(core.pendingLabel, to: .absent)
 		heap.setPermanentRoot(core.pendingOrigin, to: .absent)
@@ -459,7 +694,11 @@ extension Runtime {
 		var exception = existing
 		if existing.isAbsent {
 			let fault = pendingFault ?? InternalFault(code: .invalidOperand, message: "The program failed without a description")
-			exception = makeException(ExceptionName(fault.typeName), message: fault.message)
+			if fault.fields.isEmpty {
+				exception = makeException(ExceptionName(fault.typeName), message: fault.message)
+			} else {
+				exception = makeException(ExceptionName(fault.typeName), message: fault.message, described: fault.fields)
+			}
 			heap.setPermanentRoot(core.pendingException, to: exception)
 		}
 		guard isException(exception) else {

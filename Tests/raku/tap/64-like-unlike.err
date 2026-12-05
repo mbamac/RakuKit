@@ -1,0 +1,17 @@
+# Failed test 'like fail'
+# at 64-like-unlike.t line 4
+# expected a match with: /x/
+#                   got: "abc"
+# Failed test 'text matches /^b/'
+# at 64-like-unlike.t line 6
+# expected a match with: /^b/
+#                   got: "abc"
+# Failed test 'unlike fail'
+# at 64-like-unlike.t line 8
+# expected no match with: /b/
+#                    got: "abc"
+# Failed test 'text does not match /^abc$/'
+# at 64-like-unlike.t line 10
+# expected no match with: /^abc$/
+#                    got: "abc"
+# You failed 4 tests of 8

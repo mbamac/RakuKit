@@ -1,0 +1,6 @@
+1..5
+not ok 1 - inner
+not ok 2 - inner
+not ok 3 - plain inner
+not ok 4 - inner
+not ok 5 - direct

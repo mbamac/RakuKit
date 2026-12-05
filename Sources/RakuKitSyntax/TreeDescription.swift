@@ -56,6 +56,9 @@ extension Statement {
 		case .use(let statement):
 			switch statement.target {
 			case .module(let name):
+				if let arguments = statement.arguments {
+					return "(use \(name.text) \(arguments.treeDescription))"
+				}
 				return "(use \(name.text))"
 			case .version(let version):
 				return "(use v\(version))"
@@ -67,6 +70,8 @@ extension Statement {
 				return "(default \(statement.body.treeDescription))"
 			}
 			return "(when \(condition.treeDescription) \(statement.body.treeDescription))"
+		case .given(let statement):
+			return "(given \(statement.topic.treeDescription) \(TreeText.pointyBlock(statement.signature, statement.body)))"
 		}
 	}
 }
@@ -198,9 +203,7 @@ extension Expr {
 			if let signature = routine.signature {
 				parts.append(signature.treeDescription)
 			}
-			if routine.isDefault {
-				parts.append("(is default)")
-			}
+			parts += TreeText.traits(routine.traits)
 			parts.append(routine.body.treeDescription)
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .statementPrefix(let prefix):
@@ -289,9 +292,7 @@ extension Expr {
 			if let signature = method.signature {
 				parts.append(signature.treeDescription)
 			}
-			if method.isDefault {
-				parts.append("(is default)")
-			}
+			parts += TreeText.traits(method.traits)
 			parts.append(method.body.treeDescription)
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .selfReference:
@@ -354,6 +355,8 @@ extension Expr {
 			return TreeText.list(
 				"method-of \(call.qualifier.text) \(call.name)",
 				[call.invocant.treeDescription] + TreeText.arguments(call.arguments))
+		case .callerContext:
+			return "(caller-context)"
 		}
 	}
 }
@@ -519,6 +522,15 @@ enum TreeText {
 	}
 
 	/// A block with the parameters written in front of it, if any: `(sig …) (block …)`.
+	/// The traits of a routine, one part each: `(is default)`, `(is export)`.
+	static func traits(_ traits: RoutineTraits) -> [String] {
+		var parts: [String] = []
+		for known in RoutineTraits.words where traits.contains(known.trait) {
+			parts.append("(is \(known.word))")
+		}
+		return parts
+	}
+
 	static func pointyBlock(_ signature: Signature?, _ block: Block) -> String {
 		if let signature {
 			return "\(signature.treeDescription) \(block.treeDescription)"

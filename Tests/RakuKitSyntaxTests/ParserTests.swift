@@ -928,9 +928,9 @@ struct ErrorTests {
 		"$x .= foo", "loop { }",
 		"1 R- 2",
 		"do { }", "qw<a b>", "m/x/", "q:to/END/", "«a b»",
-		"$x.?name", "&infix:<+>", "1 Z+ 2", "4 !eq 5",
-		"given 1 { }", "with 1 { }", "constant X = 1", "LEAVE { }", "‘x’",
-		"@$x", "Foo::Bar", "no strict",
+		"$x.?name", "1 Z+ 2", "4 !eq 5",
+		"with 1 { }", "constant X = 1", "LEAVE { }", "‘x’",
+		"@$x", "Foo::", "no strict",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)

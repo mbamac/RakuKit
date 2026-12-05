@@ -1,0 +1,7 @@
+# Failed test 'int is not Str'
+# at 60-isa-ok.t line 4
+# Actual type: Int
+# Failed test 'The object is-a 'Int''
+# at 60-isa-ok.t line 6
+# Actual type: Str
+# You failed 2 tests of 6

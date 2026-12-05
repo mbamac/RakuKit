@@ -1,0 +1,7 @@
+1..6
+ok 1 - lists equal
+ok 2 - arrays equal
+not ok 3 - lists differ in length
+not ok 4 - array vs list
+not ok 5 - 
+ok 6 - empty lists

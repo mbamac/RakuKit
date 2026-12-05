@@ -210,6 +210,13 @@ extension CodeGenerator {
 				break
 			}
 			guard let location = locate(variable.text) else {
+				if variable.sigil == .code, let operatorValue = runtime.operatorValue(named: variable.name) {
+					// An operator named as a routine: code the runtime
+					// makes once and keeps, which calls the built-in.
+					let pooled = builder.constant(rooted: operatorValue)
+					builder.emit(.loadConst, target, pooled)
+					break
+				}
 				if variable.sigil == .code {
 					throw notYetImplemented("The routine '\(variable.name)' as a value", at: position)
 				}
@@ -229,9 +236,9 @@ extension CodeGenerator {
 
 		case .termName(let name):
 			switch name.text {
-			case "True":
+			case "True", "Bool::True":
 				builder.emitLoadBool(target, true)
-			case "False":
+			case "False", "Bool::False":
 				builder.emitLoadBool(target, false)
 			case "Empty":
 				// The slip without elements.
@@ -242,7 +249,12 @@ extension CodeGenerator {
 			}
 
 		case .term(let symbol):
-			throw notYetImplemented("The term '\(symbol)'", at: position)
+			guard symbol == "*" else {
+				throw notYetImplemented("The term '\(symbol)'", at: position)
+			}
+			// The star as a value: what the upper end of `1..*` is.
+			let pooled = builder.constant(typeObject: .whatever)
+			builder.emit(.loadConst, target, pooled)
 
 		case .parentheses(let statements):
 			if statements.isEmpty {
@@ -528,7 +540,12 @@ extension CodeGenerator {
 				}
 				let pooled = builder.constant(rooted: value)
 				builder.emit(.loadConst, target, pooled)
+			case .gather:
+				try emitGather(prefix, at: position, into: target, &runtime)
 			}
+
+		case .callerContext:
+			try emitCallerContext(at: position, into: target, &runtime)
 
 		case .label(let name):
 			// The label itself, an object: what a jump to a loop names.

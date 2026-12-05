@@ -1,0 +1,12 @@
+    # Failed test 'code returned a Failure'
+    # at 78-fails-like-no-failure.t line 3
+    # Actual type: Int
+        # Failed test 'code dies'
+        # at 78-fails-like-no-failure.t line 3
+        # You failed 1 test of 2
+    # Failed test 'Failure threw when sunk'
+    # at 78-fails-like-no-failure.t line 3
+    # You failed 2 tests of 2
+# Failed test 'returns a value'
+# at 78-fails-like-no-failure.t line 3
+# You failed 1 test of 1

@@ -44,12 +44,19 @@ enum ExpectedResult: Sendable, Equatable {
 	/// object, so it cannot be written as a `Value` literal.
 	case bigInt(String)
 	case fault(InternalFault.Code)
+	/// A `Failure` that is returned, not thrown, with an exception of this class.
+	case failure(String)
 
 	/// Compares an outcome with the expectation. A big `Int` is compared by
 	/// its form (a heap object, never an immediate value) and its decimal
 	/// text, read from the heap before anything else is allocated.
 	func matches(_ outcome: RunOutcome, _ runtime: borrowing Runtime) -> Bool {
 		switch (self, outcome) {
+		case (.failure(let className), .value(let actual)):
+			guard runtime.isFailure(actual) else {
+				return false
+			}
+			return runtime.typeName(of: runtime.heap.field(actual.ref, FailureLayout.exception)) == className
 		case (.value(let expected), .value(let actual)):
 			return expected == actual
 		case (.bigInt(let text), .value(let actual)):

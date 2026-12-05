@@ -1,0 +1,11 @@
+    # Failed test 'code dies'
+    # at 75-throws-like-no-exception.t line 3
+    # You failed 1 test of 2
+# Failed test 'nothing thrown'
+# at 75-throws-like-no-exception.t line 3
+    # Failed test ''1' died'
+    # at 75-throws-like-no-exception.t line 4
+    # You failed 1 test of 2
+# Failed test 'did we throws-like X::AdHoc?'
+# at 75-throws-like-no-exception.t line 4
+# You failed 2 tests of 2

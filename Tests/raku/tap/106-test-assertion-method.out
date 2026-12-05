@@ -1,0 +1,4 @@
+1..3
+not ok 1 - method with trait
+not ok 2 - method without trait
+not ok 3 - anonymous with trait

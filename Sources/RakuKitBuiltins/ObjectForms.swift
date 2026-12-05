@@ -10,6 +10,23 @@ enum ObjectForms {
 		runtime.addMethod("clone", to: .list, listClone)
 		runtime.addMethod("clone", to: .map, hashClone)
 		runtime.addMethod("clone", to: .hash, hashClone)
+		for type in [TypeID.int, .num, .bool, .pair, .list, .map] {
+			runtime.addMethod("raku", to: type, coreRaku)
+		}
+		BufferForms.install(into: &runtime)
+	}
+
+	// MARK: Raku
+
+	// `.raku` of the values the core types make themselves: the text that
+	// makes the same value when it is read as a program. A value of a type
+	// derived from one of them, which this form does not know, is shown
+	// as `Mu` shows it.
+	static func coreRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let text = try coreRakuText(&runtime, arguments[0], itemized: false) {
+			return runtime.heap.makeStr(text)
+		}
+		return try StringMethods.muRaku(&runtime, arguments)
 	}
 
 	// MARK: DEFINITE
@@ -120,6 +137,25 @@ enum ObjectForms {
 	/// - Parameter itemized: Whether the value is the value of a hash
 	///   entry, where an array shows with a `$` in front.
 	static func rakuText(_ runtime: inout Runtime, _ operand: Value, itemized: Bool) throws(Raise) -> String {
+		if let text = try coreRakuText(&runtime, operand, itemized: itemized) {
+			return text
+		}
+		let value = runtime.heap.decont(operand)
+		let answer = try runtime.callMethod(runtime.symbols.intern("raku"), on: value)
+		let text = runtime.heap.decont(answer)
+		guard runtime.heap.isStr(text) else {
+			throw runtime.fail(.invalidOperand, "raku of \(runtime.typeName(of: value)) returned \(runtime.typeName(of: text)) instead of a Str")
+		}
+		return runtime.heap.string(of: text)
+	}
+
+	/// The `.raku` form of the values the core types make themselves, and
+	/// `nil` for a value of any other type.
+	///
+	/// - Parameter itemized: Whether the value is the value of a hash
+	///   entry. There a list, an array and a hash show with a `$` in
+	///   front, and an empty list as `$( )`.
+	static func coreRakuText(_ runtime: inout Runtime, _ operand: Value, itemized: Bool) throws(Raise) -> String? {
 		let value = runtime.heap.decont(operand)
 		if value.isAbsent {
 			return "Any"
@@ -148,6 +184,10 @@ enum ObjectForms {
 			return try pairText(&runtime, value)
 		}
 		if runtime.heap.isList(value) {
+			let type = runtime.heap.typeID(of: value)
+			if type != .list && type != .array && BufferForms.isBuffer(runtime, value) {
+				return nil
+			}
 			let scope = runtime.heap.openScope()
 			defer { runtime.heap.closeScope(scope) }
 			runtime.heap.protect(value)
@@ -162,24 +202,24 @@ enum ObjectForms {
 			if runtime.heap.isArray(value) {
 				return (itemized ? "$[" : "[") + body + "]"
 			}
-			return parts.count == 1 ? "(" + body + ",)" : "(" + body + ")"
+			if parts.isEmpty {
+				return itemized ? "$( )" : "()"
+			}
+			let list = parts.count == 1 ? "(" + body + ",)" : "(" + body + ")"
+			return itemized ? "$" + list : list
 		}
 		if runtime.heap.isHash(value) {
 			let result = try HashMethods.sortedTexts(&runtime, value, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
-				try entryText(&runtime, key, runtime.heap.decont(slot))
+				try entryText(&runtime, key, runtime.heap.decont(slot), itemized: true, shortBoolean: false)
 			}
-			return "{" + result.texts.joined(separator: ", ") + "}"
+			return (itemized ? "${" : "{") + result.texts.joined(separator: ", ") + "}"
 		}
-		let answer = try runtime.callMethod(runtime.symbols.intern("raku"), on: value)
-		let text = runtime.heap.decont(answer)
-		guard runtime.heap.isStr(text) else {
-			throw runtime.fail(.invalidOperand, "raku of \(runtime.typeName(of: value)) returned \(runtime.typeName(of: text)) instead of a Str")
-		}
-		return runtime.heap.string(of: text)
+		return nil
 	}
 
 	// A pair as `.raku` shows it: `:key(value)` for a key that is a name,
-	// `"key" => value` otherwise.
+	// `"key" => value` otherwise, and `:key` or `:!key` for a name with a
+	// `Bool` value.
 	static func pairText(_ runtime: inout Runtime, _ pair: Value) throws(Raise) -> String {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -188,15 +228,23 @@ enum ObjectForms {
 		let content = runtime.heap.decont(runtime.heap.pairValue(pair.ref))
 		if runtime.heap.isStr(key) {
 			let keyName = runtime.heap.string(of: key)
-			return try entryText(&runtime, keyName, content)
+			return try entryText(&runtime, keyName, content, itemized: false, shortBoolean: true)
+		}
+		// A `Bool` key reads as the name `True` or `False`.
+		if key.isBool {
+			return try entryText(&runtime, key.boolValue ? "True" : "False", content, itemized: false, shortBoolean: true)
 		}
 		let keyText = try rakuText(&runtime, key, itemized: false)
-		return keyText + " => " + (try rakuText(&runtime, content, itemized: true))
+		return keyText + " => " + (try rakuText(&runtime, content, itemized: false))
 	}
 
-	// One key and value as a pair shows them.
-	static func entryText(_ runtime: inout Runtime, _ key: String, _ value: Value) throws(Raise) -> String {
-		let valueText = try rakuText(&runtime, value, itemized: true)
+	// One key and value as a pair shows them. The value of a hash entry is
+	// itemized; the value of a pair on its own is not.
+	static func entryText(_ runtime: inout Runtime, _ key: String, _ value: Value, itemized: Bool, shortBoolean: Bool) throws(Raise) -> String {
+		if shortBoolean && value.isBool && isName(key) {
+			return value.boolValue ? ":\(key)" : ":!\(key)"
+		}
+		let valueText = try rakuText(&runtime, value, itemized: itemized)
 		if isName(key) {
 			return ":\(key)(\(valueText))"
 		}

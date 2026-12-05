@@ -1,0 +1,6 @@
+1..5
+ok 1 - int does Numeric
+not ok 2 - str does not Numeric
+ok 3 - The object does role 'Real'
+not ok 4 - The object does role 'Real'
+ok 5 - str does Stringy

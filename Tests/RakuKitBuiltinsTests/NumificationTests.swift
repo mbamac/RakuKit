@@ -26,10 +26,11 @@ private let trailingCharacters = "trailing characters after number"
 private let radixPointNeedsDigits = "radix point must be followed by one or more valid digits"
 private let exponentNeedsInteger = "'E' or 'e' must be followed by decimal (base-10) integer"
 
-/// The failure of a string that is not a number: the reason, and the string
-/// as given with `<HERE>` where reading stopped.
+/// The `Failure` a string that is not a number gives (it is thrown only when
+/// it is used): the reason, and the string as given with `<HERE>` where
+/// reading stopped.
 private func notANumber(_ reason: String, _ marked: String) -> Expected {
-	.exceptionMessage(
+	.failureMessage(
 		"X::Str::Numeric",
 		"Cannot convert string to number: \(reason) in '\(marked)' (indicated by <HERE>)"
 	)
@@ -188,11 +189,11 @@ let numifyRatCases: [NumifyCase] = [
 /// Strings with a sign on the denominator or a fractional part on one side of
 /// the slash are not numbers; a quotient takes two plain integers.
 let numifyBadQuotientCases: [NumifyCase] = [
-	NumifyCase("3/-2", .exception("X::Str::Numeric")),
-	NumifyCase("-3/-2", .exception("X::Str::Numeric")),
-	NumifyCase("+3/-2", .exception("X::Str::Numeric")),
-	NumifyCase("3.0/2", .exception("X::Str::Numeric")),
-	NumifyCase("3/2.0", .exception("X::Str::Numeric")),
+	NumifyCase("3/-2", .failureOf("X::Str::Numeric")),
+	NumifyCase("-3/-2", .failureOf("X::Str::Numeric")),
+	NumifyCase("+3/-2", .failureOf("X::Str::Numeric")),
+	NumifyCase("3.0/2", .failureOf("X::Str::Numeric")),
+	NumifyCase("3/2.0", .failureOf("X::Str::Numeric")),
 	NumifyCase("1/3x", notANumber(trailingCharacters, "1/3<HERE>x")),
 	NumifyCase("1.2.3", notANumber(trailingCharacters, "1.2<HERE>.3")),
 	NumifyCase("0x1p4", notANumber(trailingCharacters, "0x1<HERE>p4")),

@@ -148,6 +148,10 @@ enum CoreVariables {
 		if plain.count >= 2 {
 			plain.remove(at: plain.index(after: plain.startIndex))
 		}
+		if plain == "%ENV" {
+			// The environment exists without anybody having made it.
+			return runtime.environmentHash()
+		}
 		if let global = runtime.existingGlobalVariable(plain) {
 			return global
 		}

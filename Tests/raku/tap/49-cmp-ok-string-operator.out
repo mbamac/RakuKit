@@ -1,0 +1,9 @@
+1..8
+ok 1 - less ok
+not ok 2 - less fail
+ok 3 - 
+not ok 4 - 
+ok 5 - numeric equal
+ok 6 - smartmatch
+not ok 7 - smartmatch fail
+not ok 8 - 

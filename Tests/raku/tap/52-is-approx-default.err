@@ -1,0 +1,24 @@
+# Failed test 'far fail'
+# at 52-is-approx-default.t line 4
+#     expected approximately: 1.1
+#                        got: 1
+# maximum relative tolerance: 1e-06
+# actual relative difference: 0.090909
+# Failed test 'near zero, relative only'
+# at 52-is-approx-default.t line 5
+#     expected approximately: 0.000001
+#                        got: 0
+# maximum relative tolerance: 1e-06
+# actual relative difference: 1
+# Failed test 'near zero fail'
+# at 52-is-approx-default.t line 6
+#     expected approximately: 1
+#                        got: 0
+# maximum relative tolerance: 1e-06
+# actual relative difference: 1
+# Failed test at 52-is-approx-default.t line 8
+#     expected approximately: 2
+#                        got: 1
+# maximum relative tolerance: 1e-06
+# actual relative difference: 0.5
+# You failed 4 tests of 6

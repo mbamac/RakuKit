@@ -106,6 +106,8 @@ struct CodeGenerator {
 		var succeedTargets: [SucceedTarget]
 		var handlerGroupCount: Int
 		var returnsThroughToken: Bool
+		var valueIsUnread = false
+		var blockValueIsUnread = false
 	}
 
 	// The name under which the activation token of a routine is found by
@@ -217,6 +219,25 @@ struct CodeGenerator {
 	// from there; see `compileTimeLocation`. Nil in the generator of a
 	// unit.
 	var compileTimeScope: ScopeID?
+	// True in the generator of a text compiled while a program runs, as a
+	// block of the code that had it compiled (`EVAL`). The names of that
+	// code are found like those around a `BEGIN` construct, as constants:
+	// here they are the very containers the running code holds.
+	var isEvaluatedText = false
+	// Set right before the statements of a block are emitted whose value
+	// nobody reads: the last of them is then a statement nobody reads
+	// the value of, like the ones before it. `emitStatements` takes the
+	// word and clears it, so it never reaches a list of statements it
+	// was not meant for.
+	var valueIsUnread = false
+	// What the statement being emitted says about the blocks it runs
+	// where it stands: whether nobody reads their value. `emitBlock`
+	// asks it. A function starts out with false: the value of its last
+	// statement is what it returns.
+	var blockValueIsUnread = false
+	// True for the unit of a script: the value of its last statement is
+	// read by nobody. A unit evaluated for a host hands that value over.
+	var unitValueIsUnread = false
 	// The class whose body, methods or default values are being generated;
 	// nil outside of any class. It follows the text, not the frames: a
 	// block or a routine nested in a method still belongs to the class.
@@ -516,7 +537,12 @@ struct CodeGenerator {
 		if let register = CodeGenerator.localRegister(name, scopeChain, variableRegisters) {
 			return .register(register)
 		}
-		if functionKind == .routine || functionKind == .unit || functionKind == .handler {
+		if functionKind == .unit {
+			// The unit of a text compiled while a program runs is a block
+			// of the code that had it compiled.
+			return isEvaluatedText ? compileTimeLocation(name) : nil
+		}
+		if functionKind == .routine || functionKind == .handler {
 			return nil
 		}
 		var level = enclosing.count - 1
@@ -527,7 +553,10 @@ struct CodeGenerator {
 				return locate(name)
 			}
 			let kind = enclosing[level].kind
-			if kind == .routine || kind == .unit || kind == .handler {
+			if kind == .unit {
+				return isEvaluatedText ? compileTimeLocation(name) : nil
+			}
+			if kind == .routine || kind == .handler {
 				return nil
 			}
 			level -= 1
@@ -744,7 +773,9 @@ struct CodeGenerator {
 	mutating func emitNewVariableStorage(_ variable: DeclaredVariable, type: TypeConstraint?, scope: ScopeID, into register: Register, at position: Int, _ runtime: inout Runtime) throws {
 		let isArray = variable.name.hasPrefix("@")
 		let isHash = variable.name.hasPrefix("%")
-		guard isArray || isHash || variable.name.hasPrefix("$") else {
+		// A variable with `&` holds code the way one with `$` holds any
+		// value: in a container.
+		guard isArray || isHash || variable.name.hasPrefix("$") || variable.name.hasPrefix("&") else {
 			throw notYetImplemented("Variables with the sigil of '\(variable.name)'", at: position)
 		}
 		if let type, variable.scope == .our || isArray || isHash {
@@ -862,7 +893,9 @@ struct CodeGenerator {
 			initLabels = labels
 		}
 		builder.emit(.loadNil, result)
+		valueIsUnread = unitValueIsUnread
 		try emitScopeBody(program.statements, into: result, &runtime)
+		valueIsUnread = false
 		if let initLabels {
 			let finish = builder.newLabel()
 			builder.emitJump(to: finish)
@@ -872,8 +905,13 @@ struct CodeGenerator {
 			builder.bind(finish)
 		}
 		leaveScope()
-		// The caller gets a value, never a variable of a scope that is gone.
-		builder.emit(.decont, result, result)
+		if !isEvaluatedText {
+			// The caller gets a value, never a variable of a scope that is
+			// gone. A text compiled while a program runs is a block of
+			// that program, and gives what its last statement gave, as it
+			// is: a variable of the calling code can be assigned to.
+			builder.emit(.decont, result, result)
+		}
 		builder.emit(.ret, result)
 		let code = try builder.finish(&runtime)
 		// The unit compiled, so its `END` blocks belong to the program now:
@@ -976,15 +1014,54 @@ struct CodeGenerator {
 	// the list; the others are evaluated for their effect into a register
 	// that is given back at once.
 	mutating func emitStatements(_ statements: [Statement], into target: Register, _ runtime: inout Runtime) throws {
+		// Whether the value of the whole list is read, which the last
+		// statement inherits. Whoever emits the statements of a block
+		// nobody reads says so right before; any other list, the
+		// statements between parentheses for one, is read.
+		let listIsUnread = valueIsUnread
+		valueIsUnread = false
+		let outerBlockIsUnread = blockValueIsUnread
+		defer { blockValueIsUnread = outerBlockIsUnread }
 		for (index, statement) in statements.enumerated() {
-			if index == statements.count - 1 {
+			let isLast = index == statements.count - 1
+			let unread = !isLast || listIsUnread
+			blockValueIsUnread = blocksAreUnread(in: statement, unread: unread, listIsUnread: listIsUnread)
+			if isLast {
 				try emitStatement(statement, into: target, &runtime)
+				if unread && mayLeaveFailure(statement) {
+					emitSink(target, at: statement.range.lowerBound, &runtime)
+				}
 			} else {
 				let mark = nextRegister
 				let scratch = try allocate(at: statement.range.lowerBound)
 				try emitStatement(statement, into: scratch, &runtime)
+				if mayLeaveFailure(statement) {
+					emitSink(scratch, at: statement.range.lowerBound, &runtime)
+				}
 				release(to: mark)
 			}
+		}
+	}
+
+	// Tells whether the value of the blocks a statement runs where it
+	// stands is read by nobody. The body of a loop gives its value to
+	// nobody, whoever reads the loop's. The block of a conditional, of a
+	// `given` and a bare block give theirs to whoever reads the
+	// statement's. The block of a `when` gives its value to the block the
+	// `when` stands in. What stands inside an expression is read by the
+	// expression.
+	func blocksAreUnread(in statement: Statement, unread: Bool, listIsUnread: Bool) -> Bool {
+		switch statement.kind {
+		case .forLoop, .whileLoop:
+			return true
+		case .block, .conditional, .given:
+			return unread
+		case .when:
+			return listIsUnread
+		case .modified(let modified):
+			return modified.loop != nil || unread
+		case .expression, .use, .handler:
+			return false
 		}
 	}
 
@@ -1016,7 +1093,29 @@ struct CodeGenerator {
 			builder.emit(.loadNil, target)
 		case .when(let when):
 			try emitWhen(when, into: target, &runtime)
+		case .given(let given):
+			try emitGiven(given, into: target, &runtime)
 		}
+	}
+
+	// `given`: the block runs once, where it stands, with the value as
+	// its topic or, after an arrow, as its parameter. The value goes as it
+	// is, so a topic that is a variable can be assigned to. The value of
+	// the statement is the value of the block, which a `when` in it ends.
+	@inline(never)
+	mutating func emitGiven(_ given: GivenStatement, into target: Register, _ runtime: inout Runtime) throws {
+		let position = given.keywordRange.lowerBound
+		let mark = nextRegister
+		let topic = try allocate(at: position)
+		try emitExpression(given.topic, into: topic, &runtime)
+		if let signature = given.signature {
+			try emitArrowBlock(given.body, signature: signature, argument: topic, into: target, &runtime)
+		} else {
+			pushTopic(topic)
+			try emitBlock(given.body, into: target, &runtime)
+			popTopic()
+		}
+		release(to: mark)
 	}
 
 	// The label that names a loop statement: the last one written in
@@ -1159,9 +1258,13 @@ struct CodeGenerator {
 		try emitBlock(when.body, into: succeed.register, &runtime)
 		builder.emitJump(to: succeed.label)
 		builder.bind(skip)
-		// The statement did not run: the value is the empty slip.
-		let empty = builder.constant(rooted: runtime.emptyValue)
-		builder.emit(.loadConst, target, empty)
+		if when.condition != nil {
+			// The topic did not match, and that is the value.
+			builder.emitLoadBool(target, false)
+		} else {
+			let empty = builder.constant(rooted: runtime.emptyValue)
+			builder.emit(.loadConst, target, empty)
+		}
 	}
 
 	// A block used as a statement runs once, where it stands, in the frame
@@ -1173,11 +1276,14 @@ struct CodeGenerator {
 		if !placed.isEmpty {
 			variableRegisters[block.scope] = placed
 		}
+		let unread = blockValueIsUnread
 		try enterScope(block.scope, block.statements, at: block.range.lowerBound, &runtime)
 		if block.statements.isEmpty {
 			builder.emit(.loadNil, target)
 		}
+		valueIsUnread = unread
 		try emitScopeBody(block.statements, into: target, &runtime)
+		valueIsUnread = false
 		leaveScope()
 		release(to: mark)
 	}

@@ -1,0 +1,9 @@
+# Failed test 'int vs rat'
+# at 59-is-deeply-types.t line 4
+# expected: 1.0
+#      got: 1
+# Failed test 'int vs str'
+# at 59-is-deeply-types.t line 6
+# expected: "1"
+#      got: 1
+# You failed 2 tests of 6

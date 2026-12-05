@@ -28,7 +28,8 @@ struct ProgramVectorTests {
 		var failed = 0
 		for vector in vectors {
 			let host = try CollectedInterpreter()
-			let result = host.run(vector.program)
+			// The vectors are scripts, so the value of the last statement is sunk.
+			let result = host.runAsScript(vector.program)
 			if let reason = problem(of: result, against: vector) {
 				failed += 1
 				if failures.count < 120 {
@@ -68,7 +69,7 @@ struct ProgramVectorTests {
 
 	@Test("a program that fails in the library reports the line of the failing statement", arguments: [
 		("1;\n2;\ndie 'x'", 3),
-		("my $x = 1;\n$x = 2;\n7 % 0", 3),
+		("my $x = 1;\n$x = 2;\n7 % 0;\n1", 3),
 		("1;\n5.nonesuch", 2),
 	] as [(String, Int)])
 	func failureLine(_ source: String, _ line: Int) throws {

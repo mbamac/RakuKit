@@ -1,0 +1,6 @@
+1..5
+ok 1 - pass with desc
+ok 2 - 
+not ok 3 - flunk with desc
+not ok 4 - 
+not ok 5 - value

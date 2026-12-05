@@ -1,0 +1,9 @@
+# Failed test 'dies'
+# at 70-eval-lives-ok.t line 4
+# Error: boom
+# Failed test 'syntax error'
+# at 70-eval-lives-ok.t line 5
+# Error: Two terms in a row
+# Failed test at 70-eval-lives-ok.t line 7
+# Error: x
+# You failed 3 tests of 5

@@ -86,7 +86,8 @@ let divisionCases: [RoutineCase] = [
 	RoutineCase("infix:<div>", [.num(7), .int(2)], .int(3)),
 	RoutineCase("infix:<div>", [.int(Int64.max), .int(-1)], .int(-Int64.max)),
 	RoutineCase("infix:<div>", [.int(Int64.min), .int(-1)], .bigInt("9223372036854775808")),
-	RoutineCase("infix:<div>", [.int(7), .int(0)], .exceptionMessage("X::Numeric::DivideByZero", "Attempt to divide 7 by zero using div")),
+	// A division by zero is a Failure that is thrown when it is used.
+	RoutineCase("infix:<div>", [.int(7), .int(0)], .failureMessage("X::Numeric::DivideByZero", "Attempt to divide 7 by zero using div")),
 	RoutineCase("infix:<mod>", [.int(7), .int(3)], .int(1)),
 	RoutineCase("infix:<mod>", [.int(-7), .int(3)], .int(2)),
 	RoutineCase("infix:<mod>", [.int(7), .int(-3)], .int(-2)),
@@ -116,7 +117,7 @@ let numericPrefixCases: [RoutineCase] = [
 	RoutineCase("prefix:<+>", [.num(2.5)], .num(2.5)),
 	RoutineCase("prefix:<+>", [.bool(true)], .int(1)),
 	RoutineCase("prefix:<+>", [.bool(false)], .int(0)),
-	RoutineCase("prefix:<+>", [.text("abc")], .exception("X::Str::Numeric")),
+	RoutineCase("prefix:<+>", [.text("abc")], .failureOf("X::Str::Numeric")),
 ]
 
 let stringifyingPrefixCases: [RoutineCase] = [

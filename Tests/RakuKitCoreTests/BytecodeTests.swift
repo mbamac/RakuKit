@@ -365,6 +365,7 @@ struct BytecodeTests {
 		builder.emitDispatch(t2, arguments: p1)
 		builder.emitLeaveReturn(p0)
 		builder.emitEndHandler(p0)
+		builder.emitEndLeave()
 		// The nested code of a closure is a constant of the enclosing code, a
 		// value that exists before the enclosing code is finished.
 		var nested = CodeBuilder(name: "nested", parameterCount: 0)
@@ -447,6 +448,7 @@ struct BytecodeTests {
 			"dispatch r4, r1",
 			"leaveReturn r0, r0",
 			"endHandler r0, r0",
+			"endLeave r0, r0",
 			"closure r2, k7 (<Code>)",
 			"loadCapture r2, 0",
 			"newArray r2, k3 (<ContainerDescriptor>)",
