@@ -89,12 +89,40 @@ extension Parser {
 		return try parseRegexBody(RegexContext(terminator: "/"), start: start)
 	}
 
-	/// Parses `rx` with its adverbs and its delimited pattern; the cursor is
-	/// just past the keyword.
-	mutating func parseRegexQuote(start: Int) throws -> TermResult {
+	/// The adverbs that say how a match is made, not how the pattern
+	/// reads; only `m` takes them. The ordinal ones (`:2nd`) are listed by
+	/// their suffix.
+	static let matchAdverbs: Set<String> = [
+		"g", "global", "ov", "overlap", "ex", "exhaustive", "x", "nth", "st", "nd", "rd", "th",
+		"p", "pos", "c", "continue",
+	]
+
+	/// The word of the adverb the cursor is on the colon of, without the
+	/// `!` or the number in front of it; nil when no word is there.
+	func regexAdverbWord() -> String? {
+		var index = lexer.position + 1
+		if lexer.scalar(at: index) == "!" {
+			index += 1
+		}
+		while CharacterClass.decimalDigitValue(lexer.scalar(at: index)) != nil {
+			index += 1
+		}
+		guard let end = lexer.identifierEnd(from: index) else {
+			return nil
+		}
+		return lexer.source.text(in: index..<end)
+	}
+
+	/// Parses `rx` or `m` with its adverbs and its delimited pattern; the
+	/// cursor is just past the keyword.
+	/// - Parameter isMatch: True for `m`, which also takes the adverbs of a match.
+	mutating func parseRegexQuote(start: Int, isMatch: Bool = false) throws -> TermResult {
 		var context = RegexContext(terminator: "/")
 		while lexer.peek() == ":" {
 			let adverb = lexer.position
+			if isMatch, let word = regexAdverbWord(), Parser.matchAdverbs.contains(word) {
+				throw notYetImplemented("The match adverb ':\(word)'", at: adverb)
+			}
 			guard try parseRegexModifier(&context) else {
 				throw makeError(.adHoc(payload: "Unrecognized regex modifier"), at: adverb)
 			}

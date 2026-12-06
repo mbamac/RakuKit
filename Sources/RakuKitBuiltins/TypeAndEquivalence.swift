@@ -23,6 +23,7 @@ enum TypeAndEquivalence {
 		runtime.addMethod("ACCEPTS", to: .num, numericAccepts)
 		runtime.addMethod("ACCEPTS", to: .rat, numericAccepts)
 		runtime.addMethod("ACCEPTS", to: .fatRat, numericAccepts)
+		runtime.addMethod("ACCEPTS", to: .pair, pairAccepts)
 	}
 
 	// MARK: eqv
@@ -35,7 +36,9 @@ enum TypeAndEquivalence {
 	/// Two values are equivalent when they have exactly the same type and
 	/// equal content. Positional objects compare element by element, a
 	/// container counts as what it holds, and type objects are equal only
-	/// to themselves. Anything else compares as `===` does.
+	/// to themselves. Paths and captures compare by what they hold
+	/// (`Paths.equivalent`, `Captures.equivalent`). Anything else
+	/// compares as `===` does.
 	static func equivalent(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) -> Bool {
 		let a = runtime.heap.decont(lhs)
 		let b = runtime.heap.decont(rhs)
@@ -110,6 +113,12 @@ enum TypeAndEquivalence {
 				entry += 1
 			}
 			return true
+		}
+		if Paths.isPath(runtime, a) && Paths.isPath(runtime, b) {
+			return Paths.equivalent(runtime, a, b)
+		}
+		if Captures.isCapture(runtime, a) && Captures.isCapture(runtime, b) {
+			return Captures.equivalent(&runtime, a, b)
 		}
 		return ValueIdentity.identical(&runtime, a, b)
 	}
@@ -229,6 +238,83 @@ enum TypeAndEquivalence {
 		}
 		let topic = try runtime.stringify(arguments[1])
 		return .bool(runtime.heap.string(of: invocant) == topic)
+	}
+
+	// A pair tests a property of the topic. A hash is accepted when the
+	// value of the pair accepts the value under its key; another pair when
+	// the keys accept each other and so do the values. Any other topic is
+	// asked the method the key names, and is accepted when the answer is
+	// as true or as false as the value of the pair: `$path ~~ :e`,
+	// `$n ~~ :!is-prime`. A topic without such a method is an error.
+	static func pairAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "ACCEPTS", &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			return try typeAccepts(&runtime, invocant, arguments[1])
+		}
+		let accepts = runtime.symbols.intern("ACCEPTS")
+		let key = runtime.heap.pairKey(invocant.ref)
+		let value = runtime.heap.pairValue(invocant.ref)
+		let topic = runtime.heap.decont(arguments[1])
+		// The key, the value and what the topic holds stay reachable from
+		// the arguments.
+		if runtime.heap.isHash(topic) && !Support.isTypeObject(runtime, topic) {
+			let name = try runtime.hashKey(key)
+			let found = runtime.hashFind(topic.ref, name)
+			let given = found.isAbsent ? Value.object(runtime.types.typeObject(of: .any)) : found
+			return try runtime.callMethod(accepts, on: value, [given])
+		}
+		if runtime.heap.isPair(topic) && !Support.isTypeObject(runtime, topic) {
+			let otherKey = runtime.heap.pairKey(topic.ref)
+			let keyAnswer = try runtime.callMethod(accepts, on: key, [otherKey])
+			if !(try runtime.truth(of: keyAnswer)) {
+				return .bool(false)
+			}
+			let otherValue = runtime.heap.pairValue(topic.ref)
+			let valueAnswer = try runtime.callMethod(accepts, on: value, [otherValue])
+			return .bool(try runtime.truth(of: valueAnswer))
+		}
+		let method = try runtime.stringify(key)
+		let symbol = runtime.symbols.intern(method)
+		guard runtime.findMethod(symbol, on: topic).isPresent else {
+			throw pairMethodNotFound(&runtime, method, topic)
+		}
+		let answer = try runtime.callMethod(symbol, on: topic)
+		let got = try runtime.truth(of: answer)
+		let wanted = try runtime.truth(of: runtime.heap.decont(value))
+		return .bool(got == wanted)
+	}
+
+	// The failure of a smartmatch against a pair whose key names no method
+	// of the topic. `topic` lies in rooted memory.
+	static func pairMethodNotFound(_ runtime: inout Runtime, _ method: String, _ topic: Value) -> Raise {
+		let typeName = runtime.typeName(of: topic)
+		let addendum = "Or did you try to smartmatch against a Pair specifically?  If so, then the key of the Pair should be a valid method name, not '\(method)'."
+		var text: String
+		if runtime.heap.isStr(topic) {
+			text = "No such method '\(method)' for string '\(runtime.heap.string(of: topic))'"
+		} else {
+			text = "No such method '\(method)' for invocant of type '\(typeName)'"
+		}
+		text = Support.wrapWords(text + ". " + addendum)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let methodName = runtime.heap.keep(runtime.heap.makeStr(method))
+		let shownType = runtime.heap.keep(runtime.heap.makeStr(typeName))
+		let shownAddendum = runtime.heap.keep(runtime.heap.makeStr(addendum))
+		let exception = runtime.heap.keep(
+			runtime.makeException(
+				.methodNotFound,
+				message: text,
+				fields: [
+					(name: "invocant", value: topic),
+					(name: "method", value: methodName),
+					(name: "typename", value: shownType),
+					(name: "addendum", value: shownAddendum),
+					(name: "private", value: .bool(false)),
+				]
+			))
+		return runtime.raise(exception: exception)
 	}
 
 	// A number accepts what is numerically equal to it. A topic that has no

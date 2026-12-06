@@ -1,0 +1,25 @@
+Runs a program written in Raku.
+
+Usage:
+  rakuswift [options] FILE [arguments]
+  rakuswift [options] -e CODE [arguments]
+  rakuswift [options] [-] [arguments]   (program from the standard input)
+
+Options, all of them before the program:
+  -e CODE        run CODE as the program
+  -I DIRECTORY   look for modules in DIRECTORY too; may be repeated,
+                 and commas separate several directories
+  -M MODULE      load MODULE before the program, as with 'use'; may be repeated
+  -v, --version  show the version and exit
+  -h, --help     show this help and exit
+  --             end of options: what follows is the program and its arguments
+
+Everything after the program is given to it as its arguments (@*ARGS).
+The variable RAKULIB lists more module directories, separated by commas.
+
+Exit status: what the program passed to 'exit'; 0 when it ends normally;
+1 when it does not compile or fails; 2 for a wrong command line.
+
+Examples:
+  rakuswift -e 'say "Hello"'
+  rakuswift -I lib script.raku first second

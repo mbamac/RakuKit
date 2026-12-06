@@ -101,7 +101,7 @@ extension Parser {
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
 		}
-		let traits = try parseRoutineTraits(unsupported: "Traits on routines")
+		let (traits, export) = try parseRoutineTraits(unsupported: "Traits on routines")
 		guard lexer.peek() == "{" else {
 			throw makeError(.missing(what: "block"), at: headEnd)
 		}
@@ -116,7 +116,7 @@ extension Parser {
 
 		let declaration = RoutineDeclaration(
 			scope: scope, multiplicity: multiplicity, name: name, nameRange: nameRange, signature: signature, body: body,
-			traits: traits, usesCallerContext: usesCallerContext)
+			traits: traits, usesCallerContext: usesCallerContext, export: export)
 		let range = SourceRange(start, lexer.position)
 		return TermResult(expression: Expr(kind: .routine(declaration), range: range))
 	}
@@ -125,21 +125,28 @@ extension Parser {
 	/// body, and the space after them; the cursor is where the first would start.
 	///
 	/// The traits of ``RoutineTraits`` are known, each written as `is` and
-	/// its word without an argument.
+	/// its word; only `export` takes an argument, the tags in parentheses.
 	/// - Parameter feature: How the traits that are not handled are named in the diagnostic.
-	/// - Returns: The traits that were written.
-	mutating func parseRoutineTraits(unsupported feature: String) throws -> RoutineTraits {
+	/// - Returns: The traits that were written, and `is export` with its
+	///   tags when it is among them.
+	mutating func parseRoutineTraits(
+		unsupported feature: String
+	) throws -> (traits: RoutineTraits, export: ExportTrait?) {
 		var traits: RoutineTraits = []
+		var export: ExportTrait? = nil
 		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
 			let traitStart = lexer.position
 			var probe = lexer
 			probe.position = word.end
 			try probe.skipWhitespace()
-			// An argument after the trait, as in `is export(:DEFAULT)`, is not handled.
 			guard word.text == "is", let written = probe.peekIdentifier(),
-				let known = RoutineTraits.words.first(where: { $0.word == written.text }),
-				!CharacterClass.isOne(lexer.scalar(at: written.end), of: "(:<[")
+				let known = RoutineTraits.words.first(where: { $0.word == written.text })
 			else {
+				throw notYetImplemented(feature, at: traitStart)
+			}
+			let after = lexer.scalar(at: written.end)
+			if CharacterClass.isOne(after, of: ":<[") || (after == "(" && known.trait != .export) {
+				// An argument after any other trait is not handled.
 				throw notYetImplemented(feature, at: traitStart)
 			}
 			if known.trait == .default && traits.contains(.default) {
@@ -148,9 +155,57 @@ extension Parser {
 			}
 			traits.insert(known.trait)
 			lexer.position = written.end
+			if known.trait == .export {
+				export = try parseExportTrait(traitStart: traitStart, adding: export)
+			}
 			try lexer.skipWhitespace()
 		}
-		return traits
+		return (traits, export)
+	}
+
+	/// Parses what follows the word `export` of a trait: nothing, or the
+	/// tags in parentheses, each a colon and a word; the cursor is just
+	/// past the word.
+	/// - Parameters:
+	///   - traitStart: Where the `is` of the trait starts.
+	///   - existing: The trait as written earlier on the same declaration;
+	///     the tags add up.
+	mutating func parseExportTrait(traitStart: Int, adding existing: ExportTrait?) throws -> ExportTrait {
+		var tags: [String] = []
+		if lexer.peek() == "(" {
+			let line = lexer.source.line(at: lexer.position)
+			lexer.advance()
+			while true {
+				try lexer.skipWhitespace()
+				if lexer.peek() == ")" {
+					break
+				}
+				if lexer.isAtEnd {
+					throw makeError(.failGoal(dba: "argument list", goal: "')'", lineReal: line), at: lexer.position)
+				}
+				guard lexer.peek() == ":", let tagEnd = lexer.identifierEnd(from: lexer.position + 1),
+					!CharacterClass.isOne(lexer.scalar(at: tagEnd), of: "(<[{")
+				else {
+					throw notYetImplemented("Arguments of the export trait other than tags", at: lexer.position)
+				}
+				tags.append(lexer.source.text(in: (lexer.position + 1)..<tagEnd))
+				lexer.position = tagEnd
+				try lexer.skipWhitespace()
+				if lexer.peek() == "," {
+					lexer.advance()
+				}
+			}
+			lexer.advance()
+		}
+		if tags.isEmpty {
+			tags = [ExportTrait.defaultTag]
+		}
+		var trait = existing ?? ExportTrait(tags: [], range: SourceRange(traitStart, lexer.position))
+		for tag in tags where !trait.tags.contains(tag) {
+			trait.tags.append(tag)
+		}
+		trait.range = SourceRange(trait.range.lowerBound, lexer.position)
+		return trait
 	}
 
 	/// The offset just past the extensions of a name that start at `index`:
@@ -228,27 +283,36 @@ extension Parser {
 			parts.append(lexer.source.text(in: (end + 2)..<next))
 			end = next
 		}
-		if lexer.scalar(at: end) == ":" {
-			throw notYetImplemented("Adverbs on the name of a package", at: end)
-		}
 		let name = Name(parts: parts)
 		let nameRange = SourceRange(nameStart, end)
 		lexer.position = end
+		let adverbs = try parseNameAdverbs()
+		if lexer.peek() == ":" {
+			throw notYetImplemented("Adverbs on the name of a package", at: lexer.position)
+		}
 		try lexer.skipWhitespace()
 		if let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
 			throw notYetImplemented("Traits on packages", at: lexer.position)
 		}
 		guard lexer.peek() == "{" else {
 			if lexer.peek() == ";" {
-				throw notYetImplemented("Packages that take the rest of the file", at: lexer.position)
+				throw makeError(
+					.custom(
+						typeName: "X::UnitScope::MustHaveUnit",
+						fields: [SyntaxError.Field("what", .string(keyword.rawValue))],
+						message: "Semicolon form of '\(keyword.rawValue)' without 'unit' is illegal. "
+							+ "You probably want to use 'unit \(keyword.rawValue)'"),
+					at: lexer.position + 1)
 			}
 			throw makeError(.missing(what: "block"), at: end)
 		}
+		hasDeclaredPackage = true
 		let packageScope = openScope(.package(name))
 		let body = try parseBraces(scope: packageScope)
 		closeScope()
 
-		let declaration = PackageDeclaration(keyword: keyword, scope: scope, name: name, nameRange: nameRange, body: body)
+		let declaration = PackageDeclaration(
+			keyword: keyword, scope: scope, name: name, nameRange: nameRange, body: body, adverbs: adverbs)
 		return TermResult(expression: Expr(kind: .package(declaration), range: SourceRange(start, lexer.position)))
 	}
 
@@ -329,8 +393,11 @@ extension Parser {
 		let start = lexer.position
 		let closing: Unicode.Scalar = ofRole ? "]" : ")"
 		lexer.advance()
+		// What the signature belongs to takes no placeholder variables.
+		scopeFacts[scopeFacts.count - 1].hasSignature = true
 		var parameters: [Parameter] = []
 		var invocant: Parameter? = nil
+		var returnType: TypeConstraint? = nil
 		// A colon that stands where no invocant can be; reported once the
 		// parameters have been read, where the list of them ends.
 		var misplacedMarker: SyntaxError.Kind? = nil
@@ -342,7 +409,8 @@ extension Parser {
 				break
 			}
 			if lexer.matches("-->") {
-				throw notYetImplemented("Return types in signatures", at: lexer.position)
+				returnType = try parseReturnType(closing: closing)
+				break
 			}
 			let isFirst = parameters.isEmpty && invocant == nil
 			let (parameter, hasInvocantMarker) = try parseParameter(
@@ -380,7 +448,8 @@ extension Parser {
 				break
 			}
 			if lexer.matches("-->") {
-				throw notYetImplemented("Return types in signatures", at: lexer.position)
+				returnType = try parseReturnType(closing: closing)
+				break
 			}
 			if next == ";" {
 				throw notYetImplemented("Signatures with several parts", at: lexer.position)
@@ -392,7 +461,30 @@ extension Parser {
 			throw makeError(misplacedMarker, at: lastParameterEnd)
 		}
 		lexer.advance()
-		return Signature(parameters: parameters, invocant: invocant, range: SourceRange(start, lexer.position))
+		return Signature(
+			parameters: parameters, invocant: invocant, returnType: returnType, range: SourceRange(start, lexer.position))
+	}
+
+	/// Parses the arrow at the end of a signature and the type after it;
+	/// the cursor is on the arrow and is left on the bracket that closes
+	/// the signature.
+	///
+	/// Only the name of a type is handled, with what may be written after
+	/// it; a value in its place is not.
+	mutating func parseReturnType(closing: Unicode.Scalar) throws -> TypeConstraint {
+		let arrow = lexer.position
+		if subSignatureDepth > 0 {
+			throw notYetImplemented("Return types in a signature nested in a parameter", at: arrow)
+		}
+		lexer.advance(3)
+		try lexer.skipWhitespace()
+		guard let type = try parseTypeConstraint() else {
+			throw notYetImplemented("Return values in signatures that are not the name of a type", at: arrow)
+		}
+		guard lexer.peek() == closing else {
+			throw makeError(.malformed(what: "return value"), at: lexer.position)
+		}
+		return type
 	}
 
 	/// The error for a colon after a parameter in a signature that does not belong to a method.
@@ -546,6 +638,8 @@ extension Parser {
 		var openNames = 0
 		// The variable names the argument itself, as in `:$y`.
 		var variableGivesName = false
+		// The name written after `|`.
+		var capturedList: SigillessName? = nil
 		switch lexer.peek() {
 		case "*":
 			if lexer.peek(1) == "*" {
@@ -562,8 +656,17 @@ extension Parser {
 		case "|":
 			kind = .capture
 			lexer.advance()
-			if CharacterClass.isIdentifierStart(lexer.peek()) {
-				throw notYetImplemented("Capture parameters with a name", at: lexer.position)
+			if let nameEnd = lexer.identifierEnd(from: lexer.position) {
+				// The name stands for the whole argument list, like a name
+				// written without a sigil.
+				capturedList = SigillessName(
+					name: lexer.source.text(in: lexer.position..<nameEnd), range: SourceRange(lexer.position, nameEnd))
+				lexer.position = nameEnd
+				var probe = lexer
+				try probe.skipWhitespace()
+				if CharacterClass.isOne(probe.peek(), of: "([") {
+					throw notYetImplemented("Signatures nested in a capture parameter", at: probe.position)
+				}
 			}
 		case ":" where Sigil(scalar: lexer.peek(1)) != nil || CharacterClass.isIdentifierStart(lexer.peek(1)):
 			while lexer.peek() == ":" {
@@ -578,9 +681,7 @@ extension Parser {
 				try lexer.skipWhitespace()
 			}
 			kind = .named(names)
-		case "\\":
-			throw notYetImplemented("Parameters without a sigil", at: lexer.position)
-		case "(", "[":
+		case "[":
 			throw notYetImplemented("Signatures nested in a parameter", at: lexer.position)
 		default:
 			break
@@ -588,9 +689,30 @@ extension Parser {
 
 		let next = lexer.peek()
 		var variable: Variable? = nil
+		var sigilless: SigillessName? = capturedList
+		var subSignature: Signature? = nil
 		var constraints: [WhereClause] = []
 		var isLiteral = false
-		if Sigil(scalar: next) != nil {
+		if next == "\\" {
+			// A name without a sigil stands for the argument itself. Only a
+			// plain positional parameter is written this way.
+			let nameStart = lexer.position + 1
+			guard let nameEnd = lexer.identifierEnd(from: nameStart) else {
+				throw makeError(.malformed(what: "parameter"), at: lexer.position)
+			}
+			guard kind == .positional else {
+				throw notYetImplemented("Parameters without a sigil that are passed by name or collect arguments", at: start)
+			}
+			sigilless = SigillessName(
+				name: lexer.source.text(in: nameStart..<nameEnd), range: SourceRange(nameStart, nameEnd))
+			lexer.position = nameEnd
+		} else if next == "(" && kind != .capture {
+			// A signature in the place of the variable takes the argument apart.
+			if case .slurpy = kind {
+				throw notYetImplemented("Signatures nested in a parameter that collects arguments", at: lexer.position)
+			}
+			subSignature = try parseSubSignature()
+		} else if Sigil(scalar: next) != nil {
 			if let scanned = lexer.scanVariable() {
 				try requireSupported(scanned, as: .parameter)
 				variable = scanned
@@ -660,6 +782,22 @@ extension Parser {
 			mark = written
 			lexer.advance()
 		}
+		// The variable is declared before a condition is read, which may
+		// name the parameter it belongs to, and before a nested signature.
+		var isDeclared = false
+		if subSignature == nil && variable != nil && !collectsArguments {
+			// A signature after the variable takes apart what the variable holds.
+			var probe = lexer
+			try probe.skipWhitespace()
+			if probe.peek() == "(" {
+				// Declared first, so the names come in the order they are
+				// written; that leaves no way to make it the invocant.
+				try declareParameterName(variable: variable, sigilless: nil, asInvocant: false)
+				isDeclared = true
+				lexer.position = probe.position
+				subSignature = try parseSubSignature()
+			}
+		}
 		if CharacterClass.isOne(lexer.peek(), of: "([") {
 			throw notYetImplemented("Signatures nested in a parameter", at: lexer.position)
 		}
@@ -688,9 +826,7 @@ extension Parser {
 			lexer.position = traitWord.end
 		}
 
-		// Conditions. The variable is declared before the first is read:
-		// a condition may name the parameter it belongs to.
-		var isDeclared = false
+		// Conditions.
 		var hasWhere = false
 		while true {
 			var probe = lexer
@@ -698,9 +834,9 @@ extension Parser {
 			guard let word = probe.peekIdentifier(), word.text == "where", isKeywordEnd(at: word.end) else {
 				break
 			}
-			if let variable, !isDeclared {
-				try declare(.parameter(variable))
-				isDeclared = true
+			if !isDeclared {
+				try declareParameterName(variable: variable, sigilless: sigilless, asInvocant: false)
+				isDeclared = variable != nil || sigilless != nil
 			}
 			hasWhere = true
 			lexer.position = word.end
@@ -733,14 +869,16 @@ extension Parser {
 
 		// Declared before the default value is read: the expression may name
 		// the parameter itself, and those in front of it.
-		if let variable {
-			if !isDeclared {
-				try declare(asInvocant && hasInvocantMarker ? .invocant(variable) : .parameter(variable))
-			} else if asInvocant && hasInvocantMarker {
-				// The variable went to the environment as a parameter
-				// before the colon could be seen.
-				throw notYetImplemented("Conditions on the invocant", at: start)
+		if !isDeclared {
+			if sigilless != nil && asInvocant && hasInvocantMarker {
+				throw notYetImplemented("An invocant without a sigil", at: start)
 			}
+			try declareParameterName(
+				variable: variable, sigilless: sigilless, asInvocant: asInvocant && hasInvocantMarker)
+		} else if asInvocant && hasInvocantMarker {
+			// The variable went to the environment as a parameter
+			// before the colon could be seen.
+			throw notYetImplemented("Conditions on the invocant", at: start)
 		}
 
 		var defaultValue: Expr? = nil
@@ -816,8 +954,49 @@ extension Parser {
 		let parameter = Parameter(
 			kind: kind, type: type, variable: variable, mark: mark, isOptional: isOptional,
 			defaultValue: defaultValue, traits: traits, constraints: constraints, isLiteral: isLiteral,
-			typeCapture: typeCapture, range: SourceRange(start, end))
+			typeCapture: typeCapture, sigilless: sigilless, subSignature: subSignature, range: SourceRange(start, end))
 		return (parameter, hasInvocantMarker)
+	}
+
+	/// Declares the name of a parameter, when it has one.
+	///
+	/// A parameter of a signature nested in another parameter is not filled
+	/// by the call: it is declared as a variable of the routine, which the
+	/// routine fills when it takes the argument apart.
+	mutating func declareParameterName(variable: Variable?, sigilless: SigillessName?, asInvocant: Bool) throws {
+		let isNested = subSignatureDepth > 0
+		if let variable {
+			if isNested {
+				try declare(.variable(scope: .my, variable: variable))
+			} else {
+				try declare(asInvocant ? .invocant(variable) : .parameter(variable))
+			}
+		} else if let sigilless {
+			let symbol = TermSymbol(
+				name: sigilless.name, nameRange: sigilless.range, scope: .my, role: isNested ? .lexical : .parameter)
+			try declare(.term(symbol))
+		}
+	}
+
+	/// Parses a signature nested in a parameter; the cursor is on the
+	/// opening parenthesis.
+	///
+	/// The argument is taken apart by name, so every parameter of the
+	/// nested signature is one passed by name.
+	mutating func parseSubSignature() throws -> Signature {
+		subSignatureDepth += 1
+		defer {
+			subSignatureDepth -= 1
+		}
+		let signature = try parseSignature()
+		for parameter in signature.parameters {
+			guard case .named = parameter.kind else {
+				throw notYetImplemented(
+					"Parameters in a signature nested in a parameter that are not passed by name",
+					at: parameter.range.lowerBound)
+			}
+		}
+		return signature
 	}
 
 	/// True when a literal value that can stand for a parameter starts at

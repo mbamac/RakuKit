@@ -1,0 +1,56 @@
+# A variable or an attribute typed with a subset (one made by the program, a
+# subset of a subset, and one of the core prelude), and a `for` loop that
+# takes several elements at a turn. Each line is a program; see
+# scripts/vectors/program-vectors.pl.
+#
+# The failure of a type check in an assignment is written by hand: the
+# reference implementation cannot report the exception as JSON (the
+# descriptor of the container has no text form), so the class and the first
+# line of the message are the ones it prints and its exception class has.
+
+# A container typed with a subset of the program
+subset Small of Int where { $_ < 10 }; my Small $v = 5; say $v
+subset Small of Int where { $_ < 10 }; my Small $v = 5; $v = 9; say $v
+subset Small of Int where { $_ < 10 }; my Small $v; say $v.defined
+subset Small of Int where { $_ < 10 }; my Small $v = 5; $v = Nil; say $v.defined
+subset Small of Int where { $_ < 10 }; my Small $v = 5; $v++; say $v
+subset Small of Int where { $_ < 10 }; my Small $v = 5; $v = Small; say $v.defined
+subset Small of Int where { $_ < 10 }; my Small $v = 50	!! X::TypeCheck::Assignment	Type check failed in assignment to $v; expected Small but got Int (50)
+subset Small of Int where { $_ < 10 }; my Small $v = 5; $v = 50	!! X::TypeCheck::Assignment	Type check failed in assignment to $v; expected Small but got Int (50)
+subset Small of Int where { $_ < 10 }; my Small $v = 'a'	!! X::TypeCheck::Assignment	Type check failed in assignment to $v; expected Small but got Str ("a")
+subset Small of Int where { $_ < 10 }; my Small $v = 5; $v += 10	!! X::TypeCheck::Assignment	Type check failed in assignment to $v; expected Small but got Int (15)
+# A subset of a subset
+subset Small of Int where { $_ < 10 }; subset Tiny of Small where { $_ < 3 }; my Tiny $t = 2; say $t
+subset Small of Int where { $_ < 10 }; subset Tiny of Small where { $_ < 3 }; my Tiny $t = 5	!! X::TypeCheck::Assignment	Type check failed in assignment to $t; expected Tiny but got Int (5)
+subset Small of Int where { $_ < 10 }; subset Tiny of Small where { $_ < 3 }; my Tiny $t = 50	!! X::TypeCheck::Assignment	Type check failed in assignment to $t; expected Tiny but got Int (50)
+subset Small of Int where { $_ < 10 }; subset Tiny of Small where { $_ < 3 }; my Tiny $t = 'x'	!! X::TypeCheck::Assignment	Type check failed in assignment to $t; expected Tiny but got Str ("x")
+# An attribute typed with a subset
+subset Small of Int where { $_ < 10 }; class C { has Small $.x }; say C.new(x => 3).x
+subset Small of Int where { $_ < 10 }; class C { has Small $.x }; say C.new.x.defined
+subset Small of Int where { $_ < 10 }; class C { has Small $.x }; C.new(x => 30)	!! X::TypeCheck::Assignment	Type check failed in assignment to $!x; expected Small but got Int (30)
+# A subset of the core prelude
+my UInt $u = 5; say $u
+my UInt $u = 5; $u = 0; say $u
+my UInt $u; say $u.defined
+my UInt $u = 5; $u = Nil; say $u.defined
+my UInt $u = -1	!! X::TypeCheck::Assignment	Type check failed in assignment to $u; expected UInt but got Int (-1)
+my UInt $u = 5; $u = -1	!! X::TypeCheck::Assignment	Type check failed in assignment to $u; expected UInt but got Int (-1)
+my UInt $u = 'a'	!! X::TypeCheck::Assignment	Type check failed in assignment to $u; expected UInt but got Str ("a")
+class C { has UInt $.n }; say C.new(n => 4).n
+class C { has UInt $.n }; C.new(n => -4)	!! X::TypeCheck::Assignment	Type check failed in assignment to $!n; expected UInt but got Int (-4)
+# A for loop that takes several elements at a turn
+for 1..4 -> $a, $b { say "$a $b" }
+for 1..3 -> $a, $b { say "$a $b" }
+for 1..2 -> $a, $b, $c { say "$a $b $c" }
+for 1..3 -> $a, $b? { say $a, ' ', $b.defined }
+for 1..3 -> $a, $b = 9 { say "$a $b" }
+for gather { take 1; take 2; take 3 } -> $a, $b = 9 { say "$a $b" }
+for gather { take 1; take 2; take 3 } -> $a, $b { say "$a $b" }
+for (1..4).map(* + 1) -> $a, $b { say "$a $b" }
+for 1..* -> $a, $b { say $a; last if $b >= 4 }
+for 1..6 -> $a, $b, $c { say $a + $b + $c }
+for 1..4 -> Int $a, Int $b { say $a + $b }
+my $n = 0; for 1..4 -> $a, $b { say $a; $n++; redo if $n == 1 }
+my $n = 0; for 1..3 -> $a, $b = 9 { say "$a $b"; $n++; redo if $n == 2 }
+for 1..4 -> $a, $b { next if $a == 1; say "$a $b" }
+for 1..5 -> $a, $b { last if $a == 3; say "$a $b" }

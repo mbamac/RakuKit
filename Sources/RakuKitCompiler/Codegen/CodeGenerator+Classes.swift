@@ -35,12 +35,18 @@ extension CodeGenerator {
 
 	// Declares every class of the unit in the runtime, in source order: a
 	// class after its parents, which have to be declared in front of it,
-	// and in front of the classes declared in its body.
+	// and in front of the classes declared in its body. The attributes of
+	// all of them follow once every type name of the unit is known.
 	mutating func declareClasses(_ statements: [Statement], _ runtime: inout Runtime) throws {
-		// The roles first: a class names the ones it does. The subsets
-		// last: one of them may refine a class.
+		// The roles first: a class names the ones it does. Then the names
+		// and parents of the classes, then the subsets, one of which may
+		// refine a class. The attributes last: one may be typed with a
+		// subset, whose base may in turn be a class of the unit.
 		try declareRoles(statements, &runtime)
-		for declaration in TreeSurvey.classes(in: statements) {
+		let declarations = TreeSurvey.classes(in: statements)
+		var declared: [(type: TypeID, fullName: String)] = []
+		declared.reserveCapacity(declarations.count)
+		for declaration in declarations {
 			let position = declaration.nameRange.lowerBound
 			guard let outer = environment.parent(of: declaration.body.scope) else {
 				throw internalError("The class '\(declaration.name.text)' stands in no scope", at: position)
@@ -61,7 +67,15 @@ extension CodeGenerator {
 			}
 			// The runtime knows a class under its name with the packages
 			// around it; the scope knows it as written.
-			let fullName = environment.packagePrefix(of: outer) + declaration.name.text
+			var fullName = environment.packagePrefix(of: outer) + declaration.name.text
+			let isAnonymous = declaration.name == ClassDeclaration.anonymousName
+			if isAnonymous {
+				// A class without a name is known by its node alone; the
+				// runtime gets a name for it that no program can write
+				// and no other class of the runtime has.
+				anonymousClassCount += 1
+				fullName = "<anon|\(runtime.types.namedTypes.count + anonymousClassCount)>"
+			}
 			let type: TypeID
 			do {
 				type = try runtime.declareClass(name: fullName, parents: parents)
@@ -76,14 +90,19 @@ extension CodeGenerator {
 					in: source
 				)
 			}
-			environment.setClass(type, named: declaration.name.text, in: outer)
-			classTypes[position] = type
-			for attribute in TreeSurvey.attributes(in: declaration.body.statements) {
-				try declareAttribute(attribute, of: type, named: fullName, scope: declaration.body.scope, &runtime)
+			if !isAnonymous {
+				environment.setClass(type, named: declaration.name.text, in: outer)
 			}
+			classTypes[position] = type
+			declared.append((type: type, fullName: fullName))
 			try checkRoles(of: declaration, type, from: outer, &runtime)
 		}
 		try declareSubsets(statements, &runtime)
+		for (declaration, made) in zip(declarations, declared) {
+			for attribute in TreeSurvey.attributes(in: declaration.body.statements) {
+				try declareAttribute(attribute, of: made.type, named: made.fullName, scope: declaration.body.scope, &runtime)
+			}
+		}
 	}
 
 	func coreSigil(_ sigil: Sigil) -> ParameterInfo.Sigil {
@@ -207,7 +226,7 @@ extension CodeGenerator {
 			switch expression.kind {
 			case .package(let package):
 				try preEnterPackage(package.body, &runtime)
-			case .classDeclaration(let declaration):
+			case .classDeclaration(let declaration), .anonymousClass(let declaration):
 				try preEnterClass(declaration, &runtime)
 			default:
 				break
@@ -282,8 +301,12 @@ extension CodeGenerator {
 		guard let type = classTypes[position] else {
 			throw notYetImplemented("A class declared in code that runs while the program is read", at: position)
 		}
+		// In a unit of the core prelude a class may stand for a type of
+		// the runtime: its methods are compiled as methods of that type,
+		// and are given to it.
+		let memberType = coreExtensionTarget(of: declaration, runtime) ?? type
 		let outerClass = currentClass
-		currentClass = type
+		currentClass = memberType
 		defer { currentClass = outerClass }
 
 		setLine(position)
@@ -295,7 +318,7 @@ extension CodeGenerator {
 		for role in declaration.roles {
 			try emitComposition(of: role, into: type, isDirect: true, &runtime)
 		}
-		try emitClassMembers(declaration, type, &runtime)
+		try emitClassMembers(declaration, memberType, &runtime)
 		setLine(position)
 		try emitClassCall(runtime.classIntrinsics.composeClass, type, at: position)
 		scopeChain.removeLast()

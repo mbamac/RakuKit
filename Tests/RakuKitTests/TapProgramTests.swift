@@ -66,7 +66,7 @@ private func expected(_ name: String, _ suffix: String) -> String? {
 struct TapProgramTests {
 	@Test("there are programs to run")
 	func programsExist() {
-		#expect(tapPrograms().count >= 113, "\(tapPrograms().count) programs in \(tapDirectory.path)")
+		#expect(tapPrograms().count >= 114, "\(tapPrograms().count) programs in \(tapDirectory.path)")
 	}
 
 	@Test("a program prints the output, the error and the exit code the language gives it", arguments: tapPrograms())

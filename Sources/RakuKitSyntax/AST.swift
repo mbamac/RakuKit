@@ -83,6 +83,59 @@ public indirect enum StatementKind: Equatable, Sendable {
 	case when(WhenStatement)
 	/// A `given` statement.
 	case given(GivenStatement)
+	/// `unit module Name;`: the rest of the file is the body of the package.
+	case unit(UnitDeclaration)
+}
+
+/// A package declared for the rest of the file: `unit module Name;`.
+///
+/// The statement stands in the outermost scope of the file, and no package
+/// with a block of its own is declared in front of it. The compilation
+/// environment is told at once (``Declaration/unitPackage(_:)``): from the
+/// statement on, the outermost scope is the scope of the package, exactly
+/// as if the rest of the file stood in the block of `module Name { … }`.
+/// What was declared in front of the statement does not belong to the
+/// package. The statement itself does nothing when the program runs.
+public struct UnitDeclaration: Equatable, Sendable {
+	/// The keyword after `unit`.
+	public var keyword: PackageKeyword
+	/// The name.
+	public var name: Name
+	/// The source covered by the name, without its adverbs.
+	public var nameRange: SourceRange
+	/// The adverbs written directly after the name, in source order, as in
+	/// `unit module M:ver<0.0.1>:auth<me>`. They say which module this is
+	/// and change nothing about how its text is read.
+	public var adverbs: [PairLiteral]
+
+	/// Creates a unit declaration node.
+	public init(keyword: PackageKeyword, name: Name, nameRange: SourceRange, adverbs: [PairLiteral] = []) {
+		self.keyword = keyword
+		self.name = name
+		self.nameRange = nameRange
+		self.adverbs = adverbs
+	}
+}
+
+/// `is export` on a declaration: a program that loads the module the
+/// declaration stands in can get what is declared under its name.
+public struct ExportTrait: Equatable, Sendable {
+	/// The default tag: what a `use` without tags of its own asks for.
+	public static let defaultTag = "DEFAULT"
+
+	/// The tags in source order, without repetitions: ``defaultTag`` alone
+	/// for `is export` without arguments or with empty parentheses, the
+	/// names written for `is export(:a, :b)`. The tag `ALL`, which stands
+	/// for every exported declaration, is never listed unless written.
+	public var tags: [String]
+	/// The source covered by the trait, from `is` to the end of its arguments.
+	public var range: SourceRange
+
+	/// Creates an export trait.
+	public init(tags: [String] = [ExportTrait.defaultTag], range: SourceRange) {
+		self.tags = tags
+		self.range = range
+	}
 }
 
 /// A `given` statement: a block run once with a value as its topic.
@@ -175,16 +228,31 @@ public struct Block: Equatable, Sendable {
 	public var scope: ScopeID
 	/// The source covered by the block, braces included.
 	public var range: SourceRange
+	/// The placeholder variables (`$^a`) used directly in the block, each
+	/// once, as first written, in the order of their names without sigil
+	/// and twigil. They are the parameters of the block: it takes exactly
+	/// as many positional arguments, in this order, and no topic of its
+	/// own. Empty for a block without placeholders. A block, a routine or a
+	/// method that has a signature never has any.
+	public var placeholders: [Variable]
 
 	/// Creates a block node.
-	public init(statements: [Statement], scope: ScopeID, range: SourceRange) {
+	public init(statements: [Statement], scope: ScopeID, range: SourceRange, placeholders: [Variable] = []) {
 		self.statements = statements
 		self.scope = scope
 		self.range = range
+		self.placeholders = placeholders
 	}
 }
 
-/// An `if` or `unless` statement.
+/// An `if`, `unless`, `with` or `without` statement.
+///
+/// A branch written with `with`, `orwith` or `without` tests whether the
+/// value of its condition is defined, not whether it is true, and its block
+/// gets that value as its topic (or as its parameter after an arrow). The
+/// two kinds of branches mix freely after the first one. The block after
+/// `else` gets the value of the condition tested last as its topic when
+/// that branch was written with `with` or `orwith`.
 public struct Conditional: Equatable, Sendable {
 	/// The branches with a condition, in source order; the first one is the `if` or `unless` itself.
 	public var branches: [ConditionalBranch]
@@ -211,6 +279,24 @@ public enum ConditionalKeyword: String, Equatable, Sendable {
 	case unless
 	/// Like `if`, tried when no earlier branch ran.
 	case elsif
+	/// The branch runs when the value of its condition is defined; the
+	/// block gets the value as its topic.
+	case with
+	/// Like `with`, tried when no earlier branch ran.
+	case orwith
+	/// The branch runs when the value of its condition is not defined; the
+	/// block gets the value as its topic. Only the first branch of a
+	/// statement is written this way, and no other branch follows it.
+	case without
+
+	/// True for the branches that test whether the value is defined and
+	/// hand it to their block.
+	public var testsDefinedness: Bool {
+		switch self {
+		case .if, .unless, .elsif: return false
+		case .with, .orwith, .without: return true
+		}
+	}
 }
 
 /// One branch of a conditional statement.
@@ -313,13 +399,19 @@ public enum StatementModifierKeyword: String, Equatable, Sendable {
 	case `for`
 	/// The statement runs once, with the value of the expression as the topic.
 	case given
+	/// The statement runs when the value of the expression is defined, with
+	/// that value as the topic.
+	case with
+	/// The statement runs when the value of the expression is not defined,
+	/// with that value as the topic.
+	case without
 
 	/// True for the modifiers that stand where a loop does: those that run
 	/// the statement repeatedly, and `given`, which may follow a condition
 	/// the same way (`say $_ if $_ > 1 given $x`).
 	public var isLoop: Bool {
 		switch self {
-		case .if, .unless: return false
+		case .if, .unless, .with, .without: return false
 		case .while, .until, .for, .given: return true
 		}
 	}
@@ -352,7 +444,9 @@ public struct ModifiedStatement: Equatable, Sendable {
 	/// What the modifiers govern: an expression statement, or a bare block,
 	/// which is run (not taken as a value) each time.
 	public var body: Statement
-	/// The `if` or `unless` modifier, if there is one.
+	/// The `if`, `unless`, `with` or `without` modifier, if there is one.
+	/// After `with` and `without` the value of the expression is the topic
+	/// of ``body``.
 	public var condition: StatementModifier?
 	/// The `while`, `until`, `for` or `given` modifier, if there is one.
 	public var loop: StatementModifier?
@@ -373,23 +467,73 @@ public enum UseTarget: Equatable, Sendable {
 	case version(String)
 }
 
-/// A `use` statement. Whether the module exists and what it brings into
-/// scope is for the compiler to say.
+/// The keywords of the statements that load a module or take names from one.
+public enum UseKeyword: String, Equatable, Sendable {
+	/// `use`: load the module and take the names it exports.
+	case use
+	/// `need`: load the module and take nothing but its name.
+	case need
+	/// `import`: take the names a package that is already known exports.
+	case `import`
+	/// `no`: switch off what `use` of the same name switches on.
+	case no
+}
+
+/// A tag written after the name of a module, as in `use M :extra`: a
+/// group of exported names to take.
+public struct ModuleTag: Equatable, Sendable {
+	/// The name, without the colon.
+	public var name: String
+	/// The source covered by the name, without the colon.
+	public var range: SourceRange
+
+	/// Creates a tag node.
+	public init(name: String, range: SourceRange) {
+		self.name = name
+		self.range = range
+	}
+}
+
+/// A `use`, `need`, `import` or `no` statement. Whether the module exists
+/// and what it brings into scope is for the compiler to say.
+///
+/// What follows the name is one list. Its members written as a colon and a
+/// word alone (`:tag`) are in ``tags``; all the others, in source order,
+/// are in ``arguments``. After `lib` nothing is a tag: the whole list is in
+/// ``arguments``.
 public struct UseStatement: Equatable, Sendable {
-	/// The module or the language version.
+	/// The keyword.
+	public var keyword: UseKeyword
+	/// The module or the language version. A version only follows `use`.
 	public var target: UseTarget
-	/// The source covered by the name or the version.
+	/// The source covered by the name or the version, without adverbs.
 	public var targetRange: SourceRange
-	/// The expression after the name, or nil when the statement ends with
-	/// the name. The parser accepts one only after `lib`, where it gives
-	/// the directories to look for modules in; it is not evaluated by the
-	/// parser, and names in it are looked up like anywhere else.
+	/// The adverbs written directly after the name of the module, in source
+	/// order, as in `use M:ver<1.0>`. They narrow down which module is meant.
+	public var adverbs: [PairLiteral]
+	/// The tags in source order; a tag written twice is listed twice.
+	public var tags: [ModuleTag]
+	/// The values after the name that are not tags: one expression, or a
+	/// list written with commas when there are several; nil when there is
+	/// none. After `lib` these are the directories to look for modules in.
+	/// The parser does not evaluate the expression, and names in it are
+	/// looked up like anywhere else.
 	public var arguments: Expr?
 
 	/// Creates a `use` node.
-	public init(target: UseTarget, targetRange: SourceRange, arguments: Expr? = nil) {
+	public init(
+		keyword: UseKeyword = .use,
+		target: UseTarget,
+		targetRange: SourceRange,
+		adverbs: [PairLiteral] = [],
+		tags: [ModuleTag] = [],
+		arguments: Expr? = nil
+	) {
+		self.keyword = keyword
 		self.target = target
 		self.targetRange = targetRange
+		self.adverbs = adverbs
+		self.tags = tags
 		self.arguments = arguments
 	}
 }
@@ -550,6 +694,257 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// routine or method that the term belongs to says so in
 	/// ``RoutineDeclaration/usesCallerContext``.
 	case callerContext
+	/// A name without a sigil declared for a value: `my \x = …` or
+	/// `constant X = …`.
+	case termDeclaration(TermDeclaration)
+	/// A method call written with `.=`, as in `@a .= sort` and
+	/// `$x.=trim`: the method is called on the invocant, and what it gives
+	/// is assigned to the invocant, which is evaluated once. The value of
+	/// the term is the invocant after the assignment.
+	case methodCallAssignment(MethodCall)
+	/// Several variables declared at once, as in `my ($a, $b) = 1, 2`.
+	case declarationList(VariableListDeclaration)
+	/// A variable declared without a name, as in `my $ = 5`.
+	case anonymousVariable(AnonymousVariableDeclaration)
+	/// An argument list as a value, written `\(1, :a)`: the positional and
+	/// the named arguments, kept apart as a call would pass them.
+	case capture(ArgumentList)
+	/// The name of a type followed by `:D`, `:U` or `:_`, as in `Any:U`:
+	/// the type narrowed to its instances or to its type objects. The
+	/// payload always has ``TypeConstraint/definedness``; it has
+	/// ``TypeConstraint/arguments`` when square brackets stand between the
+	/// name and the colon.
+	case definiteType(TypeConstraint)
+	/// A name looked up in a pseudo-package by its text, as in `CORE::<&run>`.
+	case packageLookup(PackageLookup)
+	/// An enumeration declared with its values, such as `enum A <a b c>`.
+	case enumDeclaration(EnumDeclaration)
+	/// A regex written with `m`, as in `m/\d+/`: unlike
+	/// ``regex(_:)``, which is a value, it is matched against the topic
+	/// where it stands, and the value of the term is the result of that
+	/// match, which is also stored in `$/`.
+	case match(RegexLiteral)
+	/// `CALLER::` written several times in a row with nothing looked up in
+	/// it, as in `CALLER::CALLER::`; the payload tells how many times, and
+	/// is at least two. Each one steps from a routine or a block to the
+	/// code that called it; the value is what the code reached at the end
+	/// can see, to be handed on like ``callerContext``. The routine or
+	/// method the term stands in says so in
+	/// ``RoutineDeclaration/usesCallerContext`` as well.
+	case callerChain(Int)
+	/// An expression with the Whatever star among the operands of its
+	/// operators, as in `* + 1` and `*.so`: a routine that takes one
+	/// argument for every star.
+	case whateverCode(WhateverCode)
+	/// The place of a star in the body of a ``whateverCode(_:)`` node: the
+	/// argument of that number, counted from zero. It stands nowhere else.
+	case whateverParameter(Int)
+	/// A class declared without a name, as in `class { method m { 42 } }`.
+	/// The payload is what a class with a name has, except that its name
+	/// is a made-up one that no program can write (``ClassDeclaration/anonymousName``),
+	/// its scope is nil and nothing is declared for it: the value of the
+	/// term is the only way to the class. Every evaluation of the
+	/// program text gives the same class.
+	case anonymousClass(ClassDeclaration)
+}
+
+/// A routine written as an expression with stars in it.
+///
+/// The routine takes exactly ``parameterCount`` positional arguments and
+/// gives the value of ``body``, in which ``ExprKind/whateverParameter(_:)``
+/// stands for each of them, numbered from the left. It has no scope and no
+/// topic of its own and declares nothing: every name in the body means
+/// what it means around the expression. Its type is `WhateverCode`.
+public struct WhateverCode: Equatable, Sendable {
+	/// The expression the routine computes: an operator applied to
+	/// operands of which at least one is a parameter, or holds one under
+	/// operators of its own.
+	public var body: Expr
+	/// How many arguments the routine takes; at least one.
+	public var parameterCount: Int
+
+	/// Creates a routine node.
+	public init(body: Expr, parameterCount: Int) {
+		self.body = body
+		self.parameterCount = parameterCount
+	}
+}
+
+/// A name looked up in a pseudo-package by its text: `CORE::<&run>`.
+///
+/// The value of the term is what the name stands for in that package,
+/// container included for a variable; a name the package does not have
+/// gives no value. Nothing is checked when the program is parsed.
+public struct PackageLookup: Equatable, Sendable {
+	/// The package: one of the names that stand for a package of the
+	/// language itself, such as `CORE`.
+	public var package: Name
+	/// The name looked up, with its sigil, as written between the angle
+	/// brackets: `&run`.
+	public var symbol: String
+	/// The source covered by the angle brackets and the name.
+	public var symbolRange: SourceRange
+
+	/// Creates a lookup node.
+	public init(package: Name, symbol: String, symbolRange: SourceRange) {
+		self.package = package
+		self.symbol = symbol
+		self.symbolRange = symbolRange
+	}
+}
+
+/// An enumeration declared with its values: `enum A <a b c>`,
+/// `my enum B (x => 3, 'y')`.
+///
+/// The name of the enumeration is declared as a type
+/// (``Declaration/type(_:)``) and every key as a name that stands for a
+/// value (``Declaration/term(_:)`` with ``TermRole/enumValue``), all in the
+/// scope the declaration stands in and as soon as it has been read. A key
+/// without a value of its own gets the value after that of the key in front
+/// of it; the first one gets zero. The value of the term is the type object.
+public struct EnumDeclaration: Equatable, Sendable {
+	/// The declarator written in front of `enum`, or nil when there is
+	/// none; the enumeration is then visible like an `our` declaration.
+	public var scope: DeclarationScope?
+	/// The name.
+	public var name: Name
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+	/// The keys in source order.
+	public var keys: [String]
+	/// What is written after the name: a ``ExprKind/wordList(_:)``, whose
+	/// words are the keys, or ``ExprKind/parentheses(_:)`` around a list in
+	/// which a string is a key and a pair is a key with its value.
+	public var values: Expr
+
+	/// Creates an enumeration declaration node.
+	public init(scope: DeclarationScope?, name: Name, nameRange: SourceRange, keys: [String], values: Expr) {
+		self.scope = scope
+		self.name = name
+		self.nameRange = nameRange
+		self.keys = keys
+		self.values = values
+	}
+}
+
+/// One variable in a list of declared variables.
+public struct DeclaredVariable: Equatable, Sendable {
+	/// The type written in front of the variable, if any.
+	public var type: TypeConstraint?
+	/// The sigil.
+	public var sigil: Sigil
+	/// The variable, or nil for a sigil without a name, which takes its
+	/// part of the values and cannot be reached afterwards.
+	public var variable: Variable?
+	/// The source covered by the type and the variable.
+	public var range: SourceRange
+
+	/// Creates an element of a declaration list.
+	public init(type: TypeConstraint?, sigil: Sigil, variable: Variable?, range: SourceRange) {
+		self.type = type
+		self.sigil = sigil
+		self.variable = variable
+		self.range = range
+	}
+}
+
+/// Several variables declared at once: `my ($a, $b) = 1, 2`.
+///
+/// Every variable with a name is declared in the scope the term stands in,
+/// in source order, before the initializer is read. The initializer is
+/// assigned the way a list is assigned to a list of variables: a scalar
+/// takes one value, an array or a hash all that are left, and a variable
+/// for which no value is left keeps what it started with. The value of the
+/// term is the list of the variables.
+public struct VariableListDeclaration: Equatable, Sendable {
+	/// The declarator.
+	public var scope: DeclarationScope
+	/// The variables in source order; at least one.
+	public var elements: [DeclaredVariable]
+	/// The expression after `=`, or nil without one. With the declarator
+	/// `state` it runs only the first time the declaration is reached.
+	public var initializer: Expr?
+
+	/// Creates a declaration list node.
+	public init(scope: DeclarationScope, elements: [DeclaredVariable], initializer: Expr?) {
+		self.scope = scope
+		self.elements = elements
+		self.initializer = initializer
+	}
+}
+
+/// A variable declared without a name: `my $ = 5`, `my @`.
+///
+/// Nothing is declared in any scope: the variable is a fresh container
+/// that only the value of the term gives access to.
+public struct AnonymousVariableDeclaration: Equatable, Sendable {
+	/// The declarator.
+	public var scope: DeclarationScope
+	/// The type written in front of the sigil, if any.
+	public var type: TypeConstraint?
+	/// The sigil.
+	public var sigil: Sigil
+	/// The initializer, if any.
+	public var initializer: Initializer?
+
+	/// Creates an anonymous declaration node.
+	public init(scope: DeclarationScope, type: TypeConstraint?, sigil: Sigil, initializer: Initializer?) {
+		self.scope = scope
+		self.type = type
+		self.sigil = sigil
+		self.initializer = initializer
+	}
+}
+
+/// A name without a sigil declared for a value: `my \x = 3`, `my Int \x := $y`,
+/// `constant X = 5`, `my constant X = 5`.
+///
+/// The name stands for the value itself, not for a container: it cannot be
+/// assigned to afterwards, and when the value came with a container (the
+/// initializer is a variable), the name stands for that container. A use of
+/// the name is ``ExprKind/termName(_:)``. The value of the term is the
+/// value the name was given.
+///
+/// The name of `my \x` is declared before the initializer is read, the
+/// name of a constant after it.
+public struct TermDeclaration: Equatable, Sendable {
+	/// The declarator. Nil when none is written, which only a constant
+	/// allows; the constant then belongs to the current package as well,
+	/// like one declared with `our`.
+	public var scope: DeclarationScope?
+	/// True for a declaration with `constant`: the initializer is computed
+	/// once, when the declaration is compiled.
+	public var isConstant: Bool
+	/// The type written in front of the name, if any; the value has to fit it.
+	public var type: TypeConstraint?
+	/// The name, without the backslash.
+	public var name: String
+	/// The source covered by the name, without the backslash.
+	public var nameRange: SourceRange
+	/// The initializer; a declaration of this kind always has one. For a
+	/// constant it is always ``Initializer/assign(_:)``.
+	public var initializer: Initializer
+	/// `is export`, when written; only a constant takes it.
+	public var export: ExportTrait?
+
+	/// Creates a term declaration node.
+	public init(
+		scope: DeclarationScope?,
+		isConstant: Bool,
+		type: TypeConstraint? = nil,
+		name: String,
+		nameRange: SourceRange,
+		initializer: Initializer,
+		export: ExportTrait? = nil
+	) {
+		self.scope = scope
+		self.isConstant = isConstant
+		self.type = type
+		self.name = name
+		self.nameRange = nameRange
+		self.initializer = initializer
+		self.export = export
+	}
 }
 
 /// A method call that names the type the method is taken from:
@@ -1106,6 +1501,11 @@ public enum DeclarationScope: String, Equatable, Sendable {
 	case my
 	/// `our`: an alias, visible in the enclosing block, of a variable of the current package.
 	case our
+	/// `state`: visible in the enclosing block like `my`, but one variable
+	/// for all the times the block of one closure runs: it keeps its value
+	/// from one run to the next, and its initializer runs only the first
+	/// time the declaration is reached. Only variables are declared this way.
+	case state
 }
 
 /// The initial value of a declared variable.
@@ -1126,13 +1526,40 @@ public struct VariableDeclaration: Equatable, Sendable {
 	public var variable: Variable
 	/// The initializer, if any.
 	public var initializer: Initializer?
+	/// `is export`, when written; only a variable declared with `our` takes it.
+	public var export: ExportTrait?
+	/// The expression in the parentheses of `is default(…)`, when written:
+	/// the value the variable has before anything is assigned to it and
+	/// gets back whenever `Nil` is assigned to it; for an array or a hash,
+	/// the value of every element that has none. Written twice, the last
+	/// one counts.
+	public var defaultValue: Expr? {
+		get {
+			return defaultValueStorage.first
+		}
+		set {
+			defaultValueStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``defaultValue``: empty or one element; kept out of line
+	/// because few declarations have one.
+	private var defaultValueStorage: [Expr]
 
 	/// Creates a declaration node.
-	public init(scope: DeclarationScope, type: TypeConstraint? = nil, variable: Variable, initializer: Initializer?) {
+	public init(
+		scope: DeclarationScope,
+		type: TypeConstraint? = nil,
+		variable: Variable,
+		initializer: Initializer?,
+		export: ExportTrait? = nil,
+		defaultValue: Expr? = nil
+	) {
 		self.scope = scope
 		self.type = type
 		self.variable = variable
 		self.initializer = initializer
+		self.export = export
+		self.defaultValueStorage = defaultValue.map { [$0] } ?? []
 	}
 }
 
@@ -1161,14 +1588,25 @@ public struct PackageDeclaration: Equatable, Sendable {
 	public var nameRange: SourceRange
 	/// The body.
 	public var body: Block
+	/// The adverbs written directly after the name, in source order, as in
+	/// `module M:ver<0.0.1> { … }`.
+	public var adverbs: [PairLiteral]
 
 	/// Creates a package declaration node.
-	public init(keyword: PackageKeyword, scope: DeclarationScope?, name: Name, nameRange: SourceRange, body: Block) {
+	public init(
+		keyword: PackageKeyword,
+		scope: DeclarationScope?,
+		name: Name,
+		nameRange: SourceRange,
+		body: Block,
+		adverbs: [PairLiteral] = []
+	) {
 		self.keyword = keyword
 		self.scope = scope
 		self.name = name
 		self.nameRange = nameRange
 		self.body = body
+		self.adverbs = adverbs
 	}
 }
 
@@ -1185,6 +1623,10 @@ public struct PackageDeclaration: Equatable, Sendable {
 /// other statement is ordinary code of the block (`my`, `my sub`, `our`).
 /// The value of the term is the type object.
 public struct ClassDeclaration: Equatable, Sendable {
+	/// The name in the node of a class declared without one
+	/// (``ExprKind/anonymousClass(_:)``).
+	public static let anonymousName = Name("<anon>")
+
 	/// The declarator written in front of `class`, or nil when there is
 	/// none; the class is then visible like an `our` declaration.
 	public var scope: DeclarationScope?
@@ -1207,6 +1649,8 @@ public struct ClassDeclaration: Equatable, Sendable {
 	/// True for a class declared with `grammar`: without a parent written
 	/// with `is` it inherits from `Grammar`, not from `Any`.
 	public var isGrammar: Bool
+	/// `is export`, when written among the parents and roles.
+	public var export: ExportTrait?
 
 	/// Creates a class declaration node.
 	public init(
@@ -1216,7 +1660,8 @@ public struct ClassDeclaration: Equatable, Sendable {
 		parents: [TypeConstraint],
 		roles: [TypeConstraint] = [],
 		body: Block,
-		isGrammar: Bool = false
+		isGrammar: Bool = false,
+		export: ExportTrait? = nil
 	) {
 		self.scope = scope
 		self.name = name
@@ -1225,6 +1670,7 @@ public struct ClassDeclaration: Equatable, Sendable {
 		self.roles = roles
 		self.body = body
 		self.isGrammar = isGrammar
+		self.export = export
 	}
 }
 
@@ -1269,6 +1715,8 @@ public struct RoleDeclaration: Equatable, Sendable {
 	public var roles: [TypeConstraint]
 	/// The body. Its scope was opened in front of the parameters and holds them as well.
 	public var body: Block
+	/// `is export`, when written among the roles.
+	public var export: ExportTrait?
 
 	/// Creates a role declaration node.
 	public init(
@@ -1277,7 +1725,8 @@ public struct RoleDeclaration: Equatable, Sendable {
 		nameRange: SourceRange,
 		signature: Signature?,
 		roles: [TypeConstraint],
-		body: Block
+		body: Block,
+		export: ExportTrait? = nil
 	) {
 		self.scope = scope
 		self.name = name
@@ -1285,6 +1734,7 @@ public struct RoleDeclaration: Equatable, Sendable {
 		self.signature = signature
 		self.roles = roles
 		self.body = body
+		self.export = export
 	}
 }
 
@@ -1335,6 +1785,9 @@ public struct SubsetDeclaration: Equatable, Sendable {
 	/// The condition written after `where`; nil when none is written, which
 	/// means every value of the base type qualifies.
 	public var constraint: WhereClause?
+	/// `is export`, when written; it stands in front of `where`, on either
+	/// side of `of`.
+	public var export: ExportTrait?
 
 	/// Creates a subset declaration node.
 	public init(
@@ -1342,13 +1795,15 @@ public struct SubsetDeclaration: Equatable, Sendable {
 		name: Name,
 		nameRange: SourceRange,
 		baseType: TypeConstraint?,
-		constraint: WhereClause?
+		constraint: WhereClause?,
+		export: ExportTrait? = nil
 	) {
 		self.scope = scope
 		self.name = name
 		self.nameRange = nameRange
 		self.baseType = baseType
 		self.constraint = constraint
+		self.export = export
 	}
 }
 
@@ -1610,6 +2065,9 @@ public struct RoutineDeclaration: Equatable, Sendable {
 	/// included, but not in a routine or a method declared inside. A call
 	/// of such a routine has to let it know what the calling code can see.
 	public var usesCallerContext: Bool
+	/// `is export` with its tags; set exactly when ``traits`` contains
+	/// ``RoutineTraits/export``. Written more than once, the tags add up.
+	public var export: ExportTrait?
 
 	/// True when `is default` is written after the signature: among `multi`
 	/// candidates that fit a call equally well, this one is chosen.
@@ -1633,7 +2091,8 @@ public struct RoutineDeclaration: Equatable, Sendable {
 		signature: Signature?,
 		body: Block,
 		traits: RoutineTraits = [],
-		usesCallerContext: Bool = false
+		usesCallerContext: Bool = false,
+		export: ExportTrait? = nil
 	) {
 		self.scope = scope
 		self.multiplicity = multiplicity
@@ -1643,6 +2102,7 @@ public struct RoutineDeclaration: Equatable, Sendable {
 		self.body = body
 		self.traits = traits
 		self.usesCallerContext = usesCallerContext
+		self.export = export
 	}
 }
 
@@ -1702,11 +2162,30 @@ public struct Signature: Equatable, Sendable {
 	/// The source covered by the signature, parentheses included; for the
 	/// parameters after an arrow, which have none, the parameters alone.
 	public var range: SourceRange
+	/// The type written after `-->` at the end of the signature, as in
+	/// `($x --> Int:D)`: what the routine gives back has to be of it. Nil
+	/// when none is written.
+	public var returnType: TypeConstraint? {
+		get {
+			return returnTypeStorage.first
+		}
+		set {
+			returnTypeStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``returnType``: empty or one element.
+	private var returnTypeStorage: [TypeConstraint]
 
 	/// Creates a signature node.
-	public init(parameters: [Parameter], invocant: Parameter? = nil, range: SourceRange) {
+	public init(
+		parameters: [Parameter],
+		invocant: Parameter? = nil,
+		returnType: TypeConstraint? = nil,
+		range: SourceRange
+	) {
 		self.parameters = parameters
 		self.invocantStorage = invocant.map { [$0] } ?? []
+		self.returnTypeStorage = returnType.map { [$0] } ?? []
 		self.range = range
 	}
 }
@@ -1859,6 +2338,20 @@ public struct TypeCapture: Equatable, Sendable {
 	}
 }
 
+/// A name written without a sigil where a variable could stand: `\x`.
+public struct SigillessName: Equatable, Sendable {
+	/// The name, without the backslash.
+	public var name: String
+	/// The source covered by the name, without the backslash.
+	public var range: SourceRange
+
+	/// Creates a name node.
+	public init(name: String, range: SourceRange) {
+		self.name = name
+		self.range = range
+	}
+}
+
 /// One parameter of a signature.
 ///
 /// The node says everything about the parameter that a call has to know.
@@ -1911,6 +2404,41 @@ public struct Parameter: Equatable, Sendable {
 	/// Holds ``typeCapture``: empty or one element; kept out of line
 	/// because few parameters have one.
 	private var typeCaptureStorage: [TypeCapture]
+	/// The name of a parameter written without a sigil, as in `\x` and
+	/// `Int \x`: in the routine the name stands for the argument itself,
+	/// container included when the argument came with one
+	/// (``ExprKind/termName(_:)``). Such a parameter has no ``variable``;
+	/// it is declared as ``Declaration/term(_:)``. A parameter of the kind
+	/// ``ParameterKind/capture`` is named the same way, without the
+	/// backslash (`|c`): the name then stands for the whole remaining
+	/// argument list as one value.
+	public var sigilless: SigillessName? {
+		get {
+			return sigillessStorage.first
+		}
+		set {
+			sigillessStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``sigilless``: empty or one element.
+	private var sigillessStorage: [SigillessName]
+	/// The signature written in parentheses in the place of the variable or
+	/// after it, as in `Pair (:$key, :$value)`, `$p (:$key)` and
+	/// `:value((Str :key($k)))`: the argument is taken apart, and its parts
+	/// are bound to the parameters of this signature by name. The argument
+	/// has to pass ``type`` first. Every parameter in it is passed by name;
+	/// its variables are declared in the scope of the routine like those
+	/// of the outer signature, after the variable of this parameter.
+	public var subSignature: Signature? {
+		get {
+			return subSignatureStorage.first
+		}
+		set {
+			subSignatureStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``subSignature``: empty or one element.
+	private var subSignatureStorage: [Signature]
 	/// The source covered by the parameter.
 	public var range: SourceRange
 
@@ -1926,6 +2454,8 @@ public struct Parameter: Equatable, Sendable {
 		constraints: [WhereClause] = [],
 		isLiteral: Bool = false,
 		typeCapture: TypeCapture? = nil,
+		sigilless: SigillessName? = nil,
+		subSignature: Signature? = nil,
 		range: SourceRange
 	) {
 		self.kind = kind
@@ -1938,6 +2468,8 @@ public struct Parameter: Equatable, Sendable {
 		self.constraints = constraints
 		self.isLiteral = isLiteral
 		self.typeCaptureStorage = typeCapture.map { [$0] } ?? []
+		self.sigillessStorage = sigilless.map { [$0] } ?? []
+		self.subSignatureStorage = subSignature.map { [$0] } ?? []
 		self.range = range
 	}
 
@@ -1980,6 +2512,9 @@ public enum StatementPrefixKeyword: String, Equatable, Sendable {
 	/// may stand in the block or statement itself or in any routine called
 	/// from there.
 	case gather
+	/// Runs what follows once, where it stands; the value of the term is
+	/// the value of the block or the statement.
+	case `do`
 }
 
 /// What a statement prefix governs.

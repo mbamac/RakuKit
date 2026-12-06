@@ -85,6 +85,18 @@ private func makeCondition(_ runtime: inout Runtime) throws -> Value {
 	return makeRootedClosure(&runtime, of: code.ref)
 }
 
+// A condition of a subset that gives the same number for every value, so that
+// a test can make it refuse (0) or accept (1) without comparing anything.
+private func makeConstantCondition(_ runtime: inout Runtime, answer: Int64) throws -> Value {
+	var builder = CodeBuilder(name: "condition \(answer)", parameterCount: 1)
+	builder.declareParameter(0, name: "$_", type: .any)
+	let result = builder.newRegister()
+	builder.emitLoadInt(result, answer)
+	builder.emit(.ret, result)
+	let code = try assembleCode(&runtime, builder)
+	return makeRootedClosure(&runtime, of: code.ref)
+}
+
 // A class made by a mixin, its roles composed, with the attributes they
 // bring, ready for objects to take its type.
 private func makeMixin(
@@ -1293,6 +1305,99 @@ struct RoleTests {
 		#expect(before == .absent)
 		#expect(after == condition)
 		#expect(ofInt == .absent)
+	}
+
+	// MARK: Whether a value belongs to a subset
+
+	@Test(arguments: HeapMode.allCases)
+	func aValueOfTheBaseTypeBelongsToASubsetThatAcceptsIt(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let positive = runtime.declareSubset(name: "Pos", base: .int)
+		let accepting = try makeConstantCondition(&runtime, answer: 1)
+		try runtime.setSubsetRefinement(accepting, of: positive)
+		let text = rootedString(&runtime, "text")
+		let integer = try runtime.belongs(.int(5), to: positive)
+		let string = try runtime.belongs(text, to: positive)
+		let stringType = Value.object(runtime.types.typeObject(of: .str))
+		let typeObject = try runtime.belongs(stringType, to: positive)
+		#expect(integer)
+		#expect(!string)
+		#expect(!typeObject)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aValueTheConditionRefusesDoesNotBelong(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let positive = runtime.declareSubset(name: "Pos", base: .int)
+		let refusing = try makeConstantCondition(&runtime, answer: 0)
+		try runtime.setSubsetRefinement(refusing, of: positive)
+		let integer = try runtime.belongs(.int(5), to: positive)
+		#expect(!integer)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aSubsetWithoutAConditionTakesEveryValueOfItsBase(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let positive = runtime.declareSubset(name: "Pos", base: .int)
+		let integer = try runtime.belongs(.int(-5), to: positive)
+		let number = try runtime.belongs(.num(1.5), to: positive)
+		#expect(integer)
+		#expect(!number)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aSubsetOfASubsetNeedsTheConditionOfEachOfThem(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let outer = runtime.declareSubset(name: "Outer", base: .int)
+		let inner = runtime.declareSubset(name: "Inner", base: outer)
+		let accepting = try makeConstantCondition(&runtime, answer: 1)
+		let refusing = try makeConstantCondition(&runtime, answer: 0)
+		// The outer condition refuses: the inner one is not even asked.
+		try runtime.setSubsetRefinement(refusing, of: outer)
+		try runtime.setSubsetRefinement(accepting, of: inner)
+		let refusedByOuter = try runtime.belongs(.int(5), to: inner)
+		// The outer accepts and the inner refuses.
+		let other = runtime.declareSubset(name: "Other", base: .int)
+		let another = runtime.declareSubset(name: "Another", base: other)
+		try runtime.setSubsetRefinement(accepting, of: other)
+		try runtime.setSubsetRefinement(refusing, of: another)
+		let refusedByInner = try runtime.belongs(.int(5), to: another)
+		// Both accept.
+		let first = runtime.declareSubset(name: "First", base: .int)
+		let second = runtime.declareSubset(name: "Second", base: first)
+		try runtime.setSubsetRefinement(accepting, of: first)
+		try runtime.setSubsetRefinement(accepting, of: second)
+		let accepted = try runtime.belongs(.int(5), to: second)
+		let rejectedBase = try runtime.belongs(.num(1.5), to: second)
+		#expect(!refusedByOuter)
+		#expect(!refusedByInner)
+		#expect(accepted)
+		#expect(!rejectedBase)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aTypeThatIsNoSubsetIsAskedByTheTypeTable(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let text = rootedString(&runtime, "text")
+		let intIsInt = try runtime.belongs(.int(5), to: .int)
+		let strIsInt = try runtime.belongs(text, to: .int)
+		let anythingIsMu = try runtime.belongs(text, to: .mu)
+		let intIsAny = try runtime.belongs(.int(5), to: .any)
+		#expect(intIsInt)
+		#expect(!strIsInt)
+		#expect(anythingIsMu)
+		#expect(intIsAny)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aValueInAContainerIsReadThroughIt(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let positive = runtime.declareSubset(name: "Pos", base: .int)
+		let accepting = try makeConstantCondition(&runtime, answer: 1)
+		try runtime.setSubsetRefinement(accepting, of: positive)
+		let variable = try makeContainer(&runtime, holding: .int(5))
+		let belongs = try runtime.belongs(variable, to: positive)
+		#expect(belongs)
 	}
 
 	@Test(arguments: HeapMode.allCases)

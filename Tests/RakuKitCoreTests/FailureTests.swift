@@ -70,7 +70,7 @@ struct FailureValueTests {
 
 	@Test(arguments: HeapMode.allCases)
 	func theTypeObjectIsNoFailure(mode: HeapMode) throws {
-		var runtime = try makeVMRuntime(mode)
+		let runtime = try makeVMRuntime(mode)
 		let typeObject = Value.object(runtime.types.typeObject(of: .failure))
 		let isFailure = runtime.isFailure(typeObject)
 		let notAnObject = runtime.isFailure(.int(3))

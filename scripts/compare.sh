@@ -23,7 +23,8 @@
 # an empty standard input and a private HOME, so output that mentions the path
 # (TODO diagnostics of the Test module) or the home directory still matches.
 # The language version is pinned to 6.d; a "use v6.x" line inside a script wins
-# over that.
+# over that. Every run has its own process group; when the time limit passes the
+# whole group is stopped (TERM, then KILL), never anything outside it.
 
 # The script lives one level below the project root, here and in RakuKit.
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
@@ -130,16 +131,12 @@ RAKU_LANGUAGE_VERSION=v6.d
 export RAKU_LANGUAGE_VERSION
 
 # run LABEL DIR INTERPRETER SCRIPT - leaves DIR/LABEL.out, .err and .code.
-# perl arms the alarm and then becomes the interpreter, so a run that never
-# ends is stopped by SIGALRM (exit status 142) without a separate watchdog.
-# HOME changes only for the interpreter: perl itself may be found through it.
-# The braces swallow the shell's own "Alarm clock" notice about a stopped run.
+# run-limited.pl starts the interpreter in its own process group and, when the
+# time limit passes, stops the whole group (exit status 142), so processes that
+# the script spawned do not outlive it. HOME changes only for the interpreter.
 run() {
-	{
-		perl -e 'alarm shift; $ENV{HOME} = shift; exec @ARGV or exit 127' \
-			"$LIMIT" "$OUT/home" "$3" "$4" \
-			> "$2/$1.out" 2> "$2/$1.err" < /dev/null
-	} 2> /dev/null
+	perl "$ROOT/scripts/run-limited.pl" "$LIMIT" "$OUT/home" "$3" "$4" \
+		> "$2/$1.out" 2> "$2/$1.err" < /dev/null
 	echo $? > "$2/$1.code"
 }
 

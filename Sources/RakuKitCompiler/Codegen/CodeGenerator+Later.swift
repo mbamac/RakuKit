@@ -1,0 +1,834 @@
+// The code generator: constructs that came after the first ones and are
+// kept out of `emitExpression`, each in a function of its own, so that the
+// frame of that function, which every nested expression passes through,
+// does not grow with them.
+//
+// Method calls that assign (`.=`), declarations of several variables and of
+// variables without a name, `state` variables and `is default`, argument
+// lists as values, types narrowed by `:D` and `:U`, lookups in `CORE::`,
+// enumerations, `m//`, `CALLER::` written several times, code written with
+// a Whatever star, classes without a name, `do`, `andthen` and its
+// relatives, the method `EVAL`, and the check of a return type.
+
+import RakuKitCore
+import RakuKitSyntax
+
+extension CodeGenerator {
+	// The name the invocant of `.=` is found under while its method call
+	// is generated. No variable of a program has a space in its name.
+	static let assignmentInvocantName = " invocant"
+
+	// The name a routine keeps the context of its caller under for the
+	// blocks nested in it; see `emitCallerChain`.
+	static let callerChainName = "caller chain context"
+
+	// The operators that go on to their next operand by whether the value
+	// so far is defined.
+	static let definednessOperators: Set<String> = ["andthen", "notandthen", "orelse"]
+
+	// MARK: Dispatch
+
+	@inline(never)
+	mutating func emitLaterExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
+		case .methodCallAssignment(let call):
+			try emitMethodCallAssignment(call, at: position, into: target, &runtime)
+		case .declarationList(let list):
+			try emitDeclarationList(list, at: position, into: target, &runtime)
+		case .anonymousVariable(let declaration):
+			try emitAnonymousVariable(declaration, at: position, into: target, &runtime)
+		case .capture(let arguments):
+			guard let native = runtime.findRoutine(Runtime.captureRoutineName) else {
+				throw notYetImplemented("Captures", at: position)
+			}
+			// The routine gets the arguments as a call would pass them,
+			// flattened ones included, and keeps them.
+			try emitCall(.native(native), arguments, at: position, into: target, &runtime)
+		case .definiteType(let constraint):
+			try emitDefiniteType(constraint, at: position, into: target, &runtime)
+		case .packageLookup(let lookup):
+			try emitPackageLookup(lookup, at: position, into: target, &runtime)
+		case .enumDeclaration(let declaration):
+			// The values of the keys were given at the entry of the scope;
+			// where the declaration stands it is its type object.
+			guard let type = enumTypes[declaration.nameRange.lowerBound] else {
+				throw notYetImplemented("An enumeration declared in code that runs while the program is read", at: position)
+			}
+			let pooled = builder.constant(typeObject: type)
+			builder.emit(.loadConst, target, pooled)
+		case .match(let literal):
+			try emitMatch(literal, at: position, into: target, &runtime)
+		case .callerChain:
+			try emitCallerChain(at: position, into: target, &runtime)
+		case .whateverCode(let code):
+			let function = try compileWhateverCode(code, at: position, &runtime)
+			setLine(position)
+			emitClosure(function, into: target)
+		case .whateverParameter(let index):
+			// The arguments of the function made for the expression lie
+			// in its first registers, without their containers.
+			builder.emit(.move, target, Register(index))
+		case .anonymousClass(let declaration):
+			try emitClassDeclaration(declaration, into: target, &runtime)
+		default:
+			throw internalError("Not an expression of this kind", at: position)
+		}
+	}
+
+	// Gives a name a meaning for the code generated until `popTopic`: the
+	// value in a register. What `pushTopic` does for `$_`.
+	mutating func pushName(_ name: String, _ register: Register) {
+		topicScopeCount += 1
+		let scope = ScopeID(-topicScopeCount)
+		scopeChain.append(scope)
+		variableRegisters[scope] = [name: register]
+	}
+
+	// MARK: Method calls that assign
+
+	// `invocant .= method(arguments)`: the invocant is evaluated once, to
+	// its container; the method is called on what it holds; the result is
+	// assigned to it. The value of the term is the invocant.
+	@inline(never)
+	mutating func emitMethodCallAssignment(_ call: MethodCall, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		try emitExpression(call.invocant, into: target, &runtime)
+		let mark = nextRegister
+		let value = try allocate(at: position)
+		// The method call is generated like any other, with a name in the
+		// place of its invocant that stands for the register above.
+		let alias = Variable(sigil: .scalar, name: CodeGenerator.assignmentInvocantName, range: call.invocant.range)
+		let rewritten = MethodCall(
+			invocant: Expr(kind: .variable(alias), range: call.invocant.range),
+			name: call.name,
+			nameRange: call.nameRange,
+			arguments: call.arguments
+		)
+		pushName(alias.text, target)
+		try emitExpression(Expr(kind: .methodCall(rewritten), range: call.nameRange), into: value, &runtime)
+		popTopic()
+		setLine(call.nameRange.lowerBound)
+		if isReadonlyTarget(call.invocant) {
+			builder.emitCallNative(runtime.intrinsics.readonlyAssignment, value, argumentCount: 0)
+		} else {
+			try emitStore(value, into: target, of: call.invocant, at: position, &runtime)
+		}
+		release(to: mark)
+	}
+
+	// MARK: Declarations
+
+	// A new container by a sigil, as a declaration without a name makes
+	// one.
+	mutating func emitFreshContainer(sigil: Sigil, type: TypeConstraint?, into target: Register, at position: Int, _ runtime: inout Runtime) throws {
+		switch sigil {
+		case .scalar, .code:
+			var descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: "")
+			if let type {
+				if let native = type.native {
+					let kind: ParameterInfo.Native
+					switch native {
+					case .int:
+						kind = .int
+					case .num:
+						kind = .num
+					case .str:
+						kind = .str
+					}
+					descriptor = builder.constant(nativeDescriptor: kind, name: "")
+				} else {
+					guard let found = typeID(named: type.name.text, runtime) else {
+						throw notYetImplemented("The type '\(type.name.text)'", at: type.range.lowerBound)
+					}
+					descriptor = builder.constant(descriptorWithConstraint: found, defaultType: found, name: "")
+				}
+			}
+			builder.emit(.newScalar, target, descriptor)
+		case .array, .hash:
+			if let type {
+				throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
+			}
+			let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: "")
+			if sigil == .array {
+				builder.emit(.newArray, target, descriptor)
+			} else {
+				builder.emit(.loadConst, target, descriptor)
+				builder.emitCallNative(runtime.intrinsics.newHash, target, argumentCount: 1)
+			}
+		}
+	}
+
+	// The storage of a `state` variable: one container for all the times
+	// its scope is entered, made now and held by the code as a constant.
+	// Every closure made of the code shares it.
+	mutating func makeStateStorage(name: String, type: TypeConstraint?, at position: Int, _ runtime: inout Runtime) throws -> Value {
+		let storage: Value
+		if name.hasPrefix("@") || name.hasPrefix("%") {
+			if let type {
+				throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
+			}
+			storage = name.hasPrefix("@") ? runtime.makeArray() : runtime.makeHash()
+		} else if let type {
+			guard type.native == nil else {
+				throw notYetImplemented("A state variable of a native type", at: type.range.lowerBound)
+			}
+			guard let found = typeID(named: type.name.text, runtime) else {
+				throw notYetImplemented("The type '\(type.name.text)'", at: type.range.lowerBound)
+			}
+			let initial = Value.object(runtime.types.typeObject(of: found))
+			let descriptor = runtime.makeDescriptor(constraint: found, defaultValue: initial, name: name)
+			runtime.heap.protect(.object(descriptor))
+			storage = runtime.makeScalar(descriptor: descriptor)
+		} else {
+			storage = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
+		}
+		// Held by the scope of roots of the whole generation.
+		runtime.heap.protect(storage)
+		return storage
+	}
+
+	// The register of a `state` variable at the entry of its scope.
+	@inline(never)
+	mutating func emitStateVariableStorage(_ variable: DeclaredVariable, type: TypeConstraint?, into register: Register, at position: Int, _ runtime: inout Runtime) throws {
+		let storage = try makeStateStorage(name: variable.name, type: type, at: position, &runtime)
+		let pooled = builder.constant(rooted: storage)
+		builder.emit(.loadConst, register, pooled)
+	}
+
+	// Emits the test that lets the code up to the label it returns run
+	// once for the code object: the first time it is reached. What `state`
+	// asks of an initializer.
+	mutating func emitOnceGuard(at position: Int, _ runtime: inout Runtime) throws -> Label {
+		let flag = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
+		runtime.heap.protect(flag)
+		let pooled = builder.constant(rooted: flag)
+		let mark = nextRegister
+		let holder = try allocate(at: position)
+		let seen = try allocate(at: position)
+		let skip = builder.newLabel()
+		builder.emit(.loadConst, holder, pooled)
+		builder.emit(.decont, seen, holder)
+		builder.emitJump(.jumpIfTrue, seen, to: skip)
+		builder.emitLoadBool(seen, true)
+		builder.emit(.assign, holder, seen)
+		release(to: mark)
+		return skip
+	}
+
+	// `is default(value)`: the container of the variable is told what it
+	// holds before anything is assigned and after `Nil` is.
+	mutating func emitVariableDefault(_ variable: Variable, _ value: Expr, at position: Int, _ runtime: inout Runtime) throws {
+		guard variable.sigil == .scalar else {
+			throw notYetImplemented("'is default' on a variable that is not a scalar", at: position)
+		}
+		guard let native = runtime.findRoutine(Runtime.variableDefaultRoutineName) else {
+			throw notYetImplemented("'is default' on a variable", at: position)
+		}
+		guard let location = locate(variable.text) else {
+			throw internalError("Variable '\(variable.text)' has no storage", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		emitLoadVariable(variable.text, location, into: window)
+		try emitValue(value, into: window.advanced(by: 1), &runtime)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 2)
+		release(to: mark)
+	}
+
+	// A declaration with `state` or with `is default`. What is special
+	// about it happens here; the rest is the plain declaration.
+	@inline(never)
+	mutating func emitSpecialDeclaration(_ declaration: VariableDeclaration, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let isState = declaration.scope == .state
+		var plain = declaration
+		plain.defaultValue = nil
+		if isState {
+			plain.scope = .my
+		}
+		let range = declaration.variable.range
+		var skip: Label?
+		if isState && (declaration.initializer != nil || declaration.defaultValue != nil) {
+			// The initializer and the default run the first time the
+			// declaration is reached, and never again.
+			skip = try emitOnceGuard(at: position, &runtime)
+		}
+		if let value = declaration.defaultValue {
+			try emitVariableDefault(declaration.variable, value, at: position, &runtime)
+		}
+		try emitExpression(Expr(kind: .declaration(plain), range: range), into: target, &runtime)
+		if let skip {
+			let end = builder.newLabel()
+			builder.emitJump(to: end)
+			builder.bind(skip)
+			plain.initializer = nil
+			try emitExpression(Expr(kind: .declaration(plain), range: range), into: target, &runtime)
+			builder.bind(end)
+		}
+	}
+
+	// `my ($a, @b) = …`: the list of the variables, to which the
+	// initializer is assigned the way a list is assigned to a list of
+	// variables. The value of the term is that list.
+	@inline(never)
+	mutating func emitDeclarationList(_ list: VariableListDeclaration, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		// Not the comma: that takes apart a `Slip` a variable holds, and
+		// a variable of a `state` declaration may hold one from an
+		// earlier call.
+		let maker = runtime.intrinsics.variableList
+		let mark = nextRegister
+		let window = try allocate(max(list.elements.count, 1), at: position)
+		for (index, element) in list.elements.enumerated() {
+			let slot = window.advanced(by: index)
+			guard let variable = element.variable else {
+				// A sigil alone takes its part of the values and keeps it
+				// to itself.
+				try emitFreshContainer(sigil: element.sigil, type: element.type, into: slot, at: element.range.lowerBound, &runtime)
+				continue
+			}
+			if let twigil = variable.twigil, twigil != .dynamic {
+				throw notYetImplemented("Variables with the twigil '\(twigil.rawValue)'", at: variable.range.lowerBound)
+			}
+			// The container was made when the scope was entered.
+			guard let location = locate(variable.text) else {
+				throw internalError("Variable '\(variable.text)' has no storage", at: variable.range.lowerBound)
+			}
+			emitLoadVariable(variable.text, location, into: slot)
+		}
+		setLine(position)
+		builder.emitCallNative(maker, window, argumentCount: list.elements.count)
+		if let initializer = list.initializer {
+			var skip: Label?
+			if list.scope == .state {
+				skip = try emitOnceGuard(at: position, &runtime)
+			}
+			let value = try allocate(at: position)
+			// As in a list assignment: the right side as it is.
+			try emitExpression(initializer, into: value, &runtime)
+			setLine(position)
+			builder.emit(.assign, window, value)
+			if let skip {
+				builder.bind(skip)
+			}
+		}
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// `my $ = …`: a container nobody can name; the value of the term is
+	// the only way to it.
+	@inline(never)
+	mutating func emitAnonymousVariable(_ declaration: AnonymousVariableDeclaration, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		var skip: Label?
+		if declaration.scope == .state {
+			let storage = try makeStateStorage(name: declaration.sigil.rawValue, type: declaration.type, at: position, &runtime)
+			let pooled = builder.constant(rooted: storage)
+			builder.emit(.loadConst, target, pooled)
+			if declaration.initializer != nil {
+				skip = try emitOnceGuard(at: position, &runtime)
+			}
+		} else {
+			try emitFreshContainer(sigil: declaration.sigil, type: declaration.type, into: target, at: position, &runtime)
+		}
+		if let initializer = declaration.initializer {
+			switch initializer {
+			case .assign(let initial):
+				let mark = nextRegister
+				let value = try allocate(at: position)
+				if declaration.sigil == .array || declaration.sigil == .hash {
+					try emitExpression(initial, into: value, &runtime)
+				} else {
+					try emitValue(initial, into: value, &runtime)
+				}
+				setLine(position)
+				builder.emit(.assign, target, value)
+				release(to: mark)
+			case .bind(let bound):
+				guard declaration.scope != .state else {
+					throw notYetImplemented("Binding a state variable without a name", at: position)
+				}
+				// Bound to nothing that has a name: the term is what the
+				// right side gives.
+				try emitExpression(bound, into: target, &runtime)
+			}
+		}
+		if let skip {
+			builder.bind(skip)
+		}
+	}
+
+	// MARK: Types narrowed by :D and :U
+
+	// `Type:D`, `Type:U`, `Type:_` as a value: with `:_` the type itself,
+	// otherwise an object that accepts what the type accepts when it is
+	// defined, or not defined.
+	@inline(never)
+	mutating func emitDefiniteType(_ constraint: TypeConstraint, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if constraint.arguments != nil {
+			var bare = constraint
+			bare.definedness = nil
+			try emitParameterizedType(bare, into: target, &runtime)
+		} else if !emitTypeCapture(constraint.name, into: target) {
+			guard let type = typeID(named: constraint.name.text, runtime) else {
+				throw notYetImplemented("The type '\(constraint.name.text)'", at: position)
+			}
+			let pooled = builder.constant(typeObject: type)
+			builder.emit(.loadConst, target, pooled)
+		}
+		guard let definedness = constraint.definedness, definedness != .any else {
+			return
+		}
+		guard let native = runtime.findRoutine(Runtime.definiteTypeRoutineName) else {
+			throw notYetImplemented("A type with ':\(definedness.rawValue)' as a value", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		builder.emit(.move, window, target)
+		builder.emitLoadInt(window.advanced(by: 1), definedness == .defined ? 1 : 0)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 2)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// MARK: Lookups in a pseudo-package
+
+	// Emits code that fails with `X::NYI` when it runs: for a construct
+	// that compiles in code no program has to run.
+	mutating func emitNotYetImplemented(_ feature: String, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Runtime.notYetImplementedRoutineName) else {
+			throw notYetImplemented(feature, at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(at: position)
+		let text = builder.constant(string: feature)
+		builder.emit(.loadConst, window, text)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 1)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// `CORE::<&name>`: the routine of the library itself, whatever the
+	// program declared under the name. An operator and a routine of the
+	// core prelude are values; a routine written in Swift is none yet,
+	// and asking for one fails when the lookup runs.
+	@inline(never)
+	mutating func emitPackageLookup(_ lookup: PackageLookup, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let package = lookup.package.text
+		guard package == "CORE", lookup.symbol.hasPrefix("&") else {
+			throw notYetImplemented("Lookups in the pseudo-package '\(package)'", at: position)
+		}
+		let name = String(lookup.symbol.dropFirst())
+		var found = runtime.operatorValue(named: name)
+		if found == nil {
+			found = runtime.exportedRoutine(named: name, ofModule: Compiler.coreModule)
+		}
+		if let value = found {
+			let pooled = builder.constant(rooted: value)
+			builder.emit(.loadConst, target, pooled)
+			return
+		}
+		if runtime.findRoutine(name) != nil {
+			try emitNotYetImplemented("The built-in routine '\(name)' as a value", at: lookup.symbolRange.lowerBound, into: target, &runtime)
+			return
+		}
+		// A name the package does not have gives no value.
+		builder.emit(.loadNil, target)
+	}
+
+	// MARK: Enumerations
+
+	// Declares every enumeration of the unit in the runtime. The scope a
+	// declaration stands in knows the type under the name as written.
+	mutating func declareEnums(_ statements: [Statement], _ runtime: inout Runtime) throws {
+		for declaration in TreeSurvey.enums(in: statements, everywhere: true) {
+			let position = declaration.nameRange.lowerBound
+			let outer = environment.scope(ofTypeDeclaredAt: position) ?? environment.unitScope
+			let name = environment.packagePrefix(of: outer) + declaration.name.text
+			guard let type = try? runtime.declareEnumeration(name: name) else {
+				throw internalError("The enumeration '\(declaration.name.text)' cannot be declared", at: position)
+			}
+			environment.setClass(type, named: declaration.name.text, in: outer)
+			enumTypes[position] = type
+		}
+	}
+
+	// The keys of an enumeration with the value written for each, in
+	// source order; nil for a key that takes the value after the one in
+	// front of it.
+	func enumItems(_ declaration: EnumDeclaration) throws -> [(key: String, value: Expr?)] {
+		let position = declaration.values.range.lowerBound
+		var items: [(key: String, value: Expr?)] = []
+		switch declaration.values.kind {
+		case .wordList(let list):
+			for word in list.words {
+				items.append((key: word, value: nil))
+			}
+		case .parentheses(let statements):
+			if statements.isEmpty {
+				break
+			}
+			guard statements.count == 1, case .expression(let content) = statements[0].kind else {
+				throw notYetImplemented("An enumeration whose values are more than one list", at: position)
+			}
+			var elements = [content]
+			if case .listInfix(let reference, let operands) = content.kind, reference.canonicalSymbol == "," {
+				elements = operands
+			}
+			for element in elements {
+				switch element.kind {
+				case .string(let key):
+					items.append((key: key, value: nil))
+				case .pair(let pair):
+					items.append((key: pair.key, value: pair.value))
+				case .infix(let reference, let left, let right):
+					guard reference.canonicalSymbol == "=>", case .string(let key) = left.kind else {
+						throw notYetImplemented("An enumeration with a key that is not written out", at: element.range.lowerBound)
+					}
+					items.append((key: key, value: right))
+				case .wordList(let list):
+					for word in list.words {
+						items.append((key: word, value: nil))
+					}
+				default:
+					throw notYetImplemented("An enumeration with a key that is not written out", at: element.range.lowerBound)
+				}
+			}
+		default:
+			throw notYetImplemented("An enumeration with values of this form", at: position)
+		}
+		guard items.count == declaration.keys.count else {
+			throw notYetImplemented("An enumeration with values of this form", at: position)
+		}
+		return items
+	}
+
+	// Gives the keys of the enumerations a scope declares their values,
+	// at the entry of the scope: a key is a name without a sigil, kept in
+	// a cell like a constant. A key without a value of its own gets the
+	// value after that of the key in front of it, the first one zero.
+	@inline(never)
+	mutating func emitEnumValues(of scope: ScopeID, _ statements: [Statement], _ runtime: inout Runtime) throws {
+		for declaration in TreeSurvey.enums(in: statements, everywhere: false) {
+			let position = declaration.nameRange.lowerBound
+			let items = try enumItems(declaration)
+			let mark = nextRegister
+			let window = try allocate(2, at: position)
+			let last = try allocate(at: position)
+			var hasLast = false
+			for item in items {
+				guard let location = locate(item.key) else {
+					throw internalError("The name '\(item.key)' has no storage", at: position)
+				}
+				setLine(position)
+				if let value = item.value {
+					try emitValue(value, into: last, &runtime)
+				} else if hasLast {
+					builder.emit(.addImm, last, last, immediate: 1)
+				} else {
+					builder.emitLoadInt(last, 0)
+				}
+				hasLast = true
+				// The cell itself, from the register or from the captures.
+				emitLoad(location, into: window)
+				builder.emit(.move, window.advanced(by: 1), last)
+				builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+			}
+			release(to: mark)
+		}
+	}
+
+	// MARK: m// and the value of a smartmatch
+
+	// A regex written with `m` on the right side of a smartmatch is the
+	// regex: the smartmatch matches it against the left side.
+	static func patternOperand(_ expression: Expr) -> Expr {
+		if case .match(let literal) = expression.kind {
+			return Expr(kind: .regex(literal), range: expression.range)
+		}
+		return expression
+	}
+
+	// `m/…/`: the regex matched against the topic where it stands. The
+	// value is the result of the match, which is also stored in `$/`.
+	@inline(never)
+	mutating func emitMatch(_ literal: RegexLiteral, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		guard let topic = locate("$_") else {
+			throw internalError("A match has no topic", at: position)
+		}
+		let mark = nextRegister
+		let left = try allocate(at: position)
+		let right = try allocate(at: position)
+		emitLoadVariable("$_", topic, into: left)
+		builder.emit(.decont, left, left)
+		try emitRegexLiteral(literal, at: position, into: right, &runtime)
+		try emitSmartmatch(negated: false, left, right, at: position, into: target, &runtime)
+		release(to: mark)
+	}
+
+	// What `left ~~ right` gives, once `ACCEPTS` has answered into
+	// `target`: the truth of the answer, except that a regex answers with
+	// its match, which is the value. Whether the right side is a regex is
+	// known for most of the ways it is written; for the others a routine
+	// looks at it when the match runs.
+	@inline(never)
+	mutating func emitSmartmatchValue(of pattern: Expr, _ right: Register, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		switch pattern.kind {
+		case .integer, .decimal, .floating, .string, .interpolated, .typeName, .wordList, .regex, .definiteType, .parameterizedType:
+			// A regex, or something whose answer is a truth value already.
+			return
+		case .block, .arrowBlock, .routine, .whateverCode:
+			builder.emit(.toBool, target, target)
+		default:
+			guard let native = runtime.findRoutine(Runtime.smartmatchValueRoutineName) else {
+				return
+			}
+			let mark = nextRegister
+			let window = try allocate(2, at: position)
+			builder.emit(.move, window, target)
+			builder.emit(.move, window.advanced(by: 1), right)
+			setLine(position)
+			builder.emitCallNative(native, window, argumentCount: 2)
+			builder.emit(.move, target, window)
+			release(to: mark)
+		}
+	}
+
+	// MARK: CALLER:: written several times
+
+	// At the entry of a routine in which `CALLER::CALLER::` stands: the
+	// context its caller handed over, kept in a register the blocks
+	// nested in the routine capture like a variable.
+	mutating func emitCallerChainRegister(scope: ScopeID, at position: Int, _ runtime: inout Runtime) throws {
+		// Never given back: it holds the context for as long as the frame
+		// runs.
+		let register = try allocate(at: position)
+		try emitCallerContext(at: position, into: register, &runtime)
+		variableRegisters[scope, default: [:]][CodeGenerator.callerChainName] = register
+	}
+
+	// `CALLER::CALLER::…`: the context of the code that called the
+	// routine the term is written in.
+	//
+	// Each `CALLER::` steps from a frame to the one that called it, and
+	// such a chain is written to get from a block, through the routines
+	// that run the block, back to the caller of the routine around it.
+	// How many frames lie in between depends on how those routines are
+	// written, and a block that is a statement has no frame here at all,
+	// so the steps are not counted: the routine keeps the context its
+	// caller handed over, and the term, wherever in the routine it
+	// stands, gives that.
+	@inline(never)
+	mutating func emitCallerChain(at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if let location = locate(CodeGenerator.callerChainName) {
+			emitLoad(location, into: target)
+			return
+		}
+		try emitCallerContext(at: position, into: target, &runtime)
+	}
+
+	// MARK: Code written with a Whatever star
+
+	// `* + 1`, `*.so`: a function of as many arguments as there are stars,
+	// which gives the value of the expression. It has no scope and no
+	// topic of its own: every name in it is one of the code around it,
+	// reached as a capture.
+	@inline(never)
+	mutating func compileWhateverCode(_ code: WhateverCode, at position: Int, _ runtime: inout Runtime) throws -> CompiledFunction {
+		let type = runtime.findType(named: Runtime.whateverCodeTypeName) ?? .block
+		beginFunction(kind: .block, name: "", parameterCount: code.parameterCount, closureType: type, at: position)
+		defer { endFunction() }
+		var index = 0
+		while index < code.parameterCount {
+			builder.declareParameter(index, ParameterInfo(name: "", type: .mu))
+			// The operators and methods of the expression get values.
+			builder.emit(.decont, Register(index), Register(index))
+			index += 1
+		}
+		let result = try allocate(at: position)
+		let statement = Statement(kind: .expression(code.body), range: code.body.range)
+		try emitDetachedEntry([statement], at: position, &runtime)
+		try emitExpression(code.body, into: result, &runtime)
+		builder.emit(.ret, result)
+		let made = try builder.finish(&runtime)
+		runtime.heap.protect(.object(made))
+		return CompiledFunction(code: made, captureNames: captureNames)
+	}
+
+	// MARK: Placeholder variables
+
+	// The signature the placeholder variables of a block stand for: one
+	// required positional parameter for each, in the order the block
+	// lists them, under the name without the twigil. Nil for a block
+	// without any.
+	static func placeholderSignature(of body: Block) -> Signature? {
+		if body.placeholders.isEmpty {
+			return nil
+		}
+		var parameters: [Parameter] = []
+		for placeholder in body.placeholders {
+			let plain = Variable(sigil: placeholder.sigil, name: placeholder.name, range: placeholder.range)
+			parameters.append(Parameter(kind: .positional, type: nil, variable: plain, range: placeholder.range))
+		}
+		return Signature(parameters: parameters, range: body.range)
+	}
+
+	// MARK: do
+
+	// `do`: what it governs runs once, where it stands, and its value is
+	// the value of the term.
+	@inline(never)
+	mutating func emitDo(_ prefix: StatementPrefix, into target: Register, _ runtime: inout Runtime) throws {
+		// The value of what a `do` governs is read: by the `do`.
+		let outerBlockIsUnread = blockValueIsUnread
+		blockValueIsUnread = false
+		defer { blockValueIsUnread = outerBlockIsUnread }
+		switch prefix.body {
+		case .block(let block):
+			try emitBlock(block, into: target, &runtime)
+		case .statement(let statement):
+			try emitStatement(statement, into: target, &runtime)
+		}
+	}
+
+	// MARK: andthen, notandthen, orelse
+
+	// `a andthen b`: `b` when `a` is defined, the empty slip otherwise.
+	// `a notandthen b`: `b` when `a` is not defined, the empty slip
+	// otherwise. `a orelse b`: `a` when it is defined, `b` otherwise. In
+	// each of them `b` runs with `a` as its topic, and a block or other
+	// code written in the place of `b` is called with `a`. Several
+	// operands go from left to right, each deciding about the value so far.
+	@inline(never)
+	mutating func emitDefinednessChain(_ reference: OperatorReference, _ operands: [Expr], into target: Register, _ runtime: inout Runtime) throws {
+		let position = reference.range.lowerBound
+		guard let first = operands.first else {
+			throw internalError("An operator without operands", at: position)
+		}
+		let symbol = reference.canonicalSymbol
+		try emitExpression(first, into: target, &runtime)
+		let end = builder.newLabel()
+		let mark = nextRegister
+		// The operand, or the code to call, and above it the value so far:
+		// the topic of the operand and the argument of the call.
+		let window = try allocate(2, at: position)
+		let topic = window.advanced(by: 1)
+		let empty = builder.constant(rooted: runtime.emptyValue)
+		for operand in operands.dropFirst() {
+			setLine(position)
+			let run = builder.newLabel()
+			switch symbol {
+			case "andthen":
+				builder.emitJump(.jumpIfDefined, target, to: run)
+				builder.emit(.loadConst, target, empty)
+				builder.emitJump(to: end)
+			case "notandthen":
+				let stop = builder.newLabel()
+				builder.emitJump(.jumpIfDefined, target, to: stop)
+				builder.emitJump(to: run)
+				builder.bind(stop)
+				builder.emit(.loadConst, target, empty)
+				builder.emitJump(to: end)
+			default:
+				builder.emitJump(.jumpIfDefined, target, to: end)
+			}
+			builder.bind(run)
+			builder.emit(.move, topic, target)
+			pushTopic(topic)
+			try emitExpression(operand, into: window, &runtime)
+			popTopic()
+			switch operand.kind {
+			case .block, .arrowBlock, .routine, .whateverCode:
+				setLine(operand.range.lowerBound)
+				builder.emitCall(window, argumentCount: 1)
+			default:
+				break
+			}
+			builder.emit(.move, target, window)
+		}
+		builder.bind(end)
+		release(to: mark)
+	}
+
+	// MARK: The method EVAL
+
+	// `$text.EVAL`: the text compiled where the call stands, like
+	// `EVAL $text`. Returns false, having emitted nothing, for a call
+	// with arguments and in a runtime that has no compiler: such a call
+	// is a method call like any other.
+	@inline(never)
+	mutating func emitEvalMethod(_ call: MethodCall, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		guard call.arguments.arguments.isEmpty else {
+			return false
+		}
+		let arguments = ArgumentList(arguments: [.positional(call.invocant)], range: call.arguments.range)
+		let routine = Call(name: Name("EVAL"), nameRange: call.nameRange, arguments: arguments)
+		return try emitEval(routine, at: position, into: target, &runtime)
+	}
+
+	// MARK: Return types
+
+	// Checks the value in a register against the type a routine wrote
+	// after `-->`. `Nil` and a failure pass; anything else that does not
+	// fit ends the routine with the failure of a return value of the
+	// wrong type.
+	@inline(never)
+	mutating func emitReturnTypeCheck(_ value: Register, _ constraint: TypeConstraint, at position: Int, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Runtime.returnTypeCheckRoutineName) else {
+			return
+		}
+		guard constraint.arguments == nil, constraint.native == nil else {
+			throw notYetImplemented("The return type '\(constraint.text)'", at: constraint.range.lowerBound)
+		}
+		guard let found = typeID(named: constraint.name.text, runtime) else {
+			throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
+		}
+		// A subset stands for the type it refines, as it does for a
+		// parameter; its condition is not asked here.
+		let type = runtime.types.subsetBase(of: found)
+		var definedness: Int64 = 0
+		switch constraint.definedness {
+		case .defined?:
+			definedness = 1
+		case .undefined?:
+			definedness = 2
+		case .any?, nil:
+			break
+		}
+		let mark = nextRegister
+		let window = try allocate(4, at: position)
+		builder.emit(.move, window, value)
+		let wanted = builder.constant(typeObject: type)
+		builder.emit(.loadConst, window.advanced(by: 1), wanted)
+		builder.emitLoadInt(window.advanced(by: 2), definedness)
+		let written = builder.constant(string: constraint.text)
+		builder.emit(.loadConst, window.advanced(by: 3), written)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 4)
+		release(to: mark)
+	}
+
+	// MARK: Routines and methods of the core prelude
+
+	// A routine of the core prelude by its name: what a call by name
+	// means when neither the program nor a module it uses declared a
+	// routine of the name.
+	func coreRoutine(named name: String, _ runtime: borrowing Runtime) -> Value? {
+		runtime.exportedRoutine(named: name, ofModule: Compiler.coreModule)
+	}
+
+	// The type a class of a unit of the core prelude stands for, when
+	// its name says so: `RakuKit::Core::Any` stands for `Any`. Nil for
+	// every other class and every other unit.
+	func coreExtensionTarget(of declaration: ClassDeclaration, _ runtime: borrowing Runtime) -> TypeID? {
+		guard extendsCoreTypes else {
+			return nil
+		}
+		let name = declaration.name.text
+		guard name.hasPrefix(Compiler.coreExtensionPrefix) else {
+			return nil
+		}
+		return runtime.findType(named: String(name.dropFirst(Compiler.coreExtensionPrefix.count)))
+	}
+}

@@ -110,12 +110,37 @@ let coreRoleExceptionClassNames: [String] = [
 	"X::Attribute::Undeclared",
 ]
 
+/// The types defined right after the type of metaobjects of classes: the
+/// types of the metaobjects of roles, subsets and enumerations (each under
+/// `Perl6::Metamodel::ClassHOW`) and the type the values of an enumeration
+/// descend from (under `Any`).
+let coreMetaobjectTypeNames: [String] = [
+	"Perl6::Metamodel::ParametricRoleGroupHOW",
+	"Perl6::Metamodel::SubsetHOW",
+	"Perl6::Metamodel::EnumHOW",
+	"Enumeration",
+]
+
+/// The exception classes of the host interface, each directly under
+/// `Exception`.
+let coreHostExceptionClassNames: [String] = [
+	"X::RakuKit::Denied",
+]
+
+/// The types defined last of all, each with the type it descends from: the
+/// type of the code a Whatever star stands for and the type of junctions.
+let coreLastTypeCases: [(name: String, parent: String)] = [
+	(name: "WhateverCode", parent: "Block"),
+	(name: "Junction", parent: "Mu"),
+]
+
 /// The number of types a new runtime starts with: the fixed ones, the
 /// exception classes the core defines after them, the names of roles, the
-/// type of metaobjects (`Perl6::Metamodel::ClassHOW`), the exception classes
-/// of roles, the type of attribute objects (`Attribute`) and, last, the type
-/// of grammars (`Grammar`).
-let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreRoleExceptionClassNames.count + 1 + 1
+/// type of metaobjects (`Perl6::Metamodel::ClassHOW`) with the types that
+/// follow it, the exception classes of roles, the type of attribute objects
+/// (`Attribute`), the type of grammars (`Grammar`), the exception classes of
+/// the host interface and, last, the types of `coreLastTypeCases`.
+let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreMetaobjectTypeNames.count + coreRoleExceptionClassNames.count + 1 + 1 + coreHostExceptionClassNames.count + coreLastTypeCases.count
 
 struct SubtypeCase: Sendable {
 	let type: TypeID
@@ -180,6 +205,48 @@ struct CoreTypesTests {
 			#expect(runtime.types.name(of: id) == name)
 			#expect(parents == [.any], "\(name)")
 			#expect(mro == [id, .any, .mu], "\(name)")
+		}
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func hostExceptionClassesAreDefinedLastUnderException(mode: HeapMode) throws {
+		let runtime = try makeRuntime(mode)
+		let first = startingTypeCount - coreLastTypeCases.count - coreHostExceptionClassNames.count + 1
+		for (index, name) in coreHostExceptionClassNames.enumerated() {
+			let found = runtime.findType(named: name)
+			let id = try #require(found, "\(name)")
+			let parents = runtime.types.parents(of: id)
+			#expect(id.raw == UInt32(first + index), "\(name)")
+			#expect(parents == [.exception], "\(name)")
+		}
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func theLastTypesFollowTheHostExceptionClasses(mode: HeapMode) throws {
+		let runtime = try makeRuntime(mode)
+		let first = startingTypeCount - coreLastTypeCases.count + 1
+		for (index, testCase) in coreLastTypeCases.enumerated() {
+			let found = runtime.findType(named: testCase.name)
+			let id = try #require(found, "\(testCase.name)")
+			let parentFound = runtime.findType(named: testCase.parent)
+			let parent = try #require(parentFound, "\(testCase.parent)")
+			let parents = runtime.types.parents(of: id)
+			#expect(id.raw == UInt32(first + index), "\(testCase.name)")
+			#expect(parents == [parent], "\(testCase.name)")
+		}
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func theMetaobjectTypesFollowTheTypeOfClassMetaobjects(mode: HeapMode) throws {
+		let runtime = try makeRuntime(mode)
+		let classFound = runtime.findType(named: "Perl6::Metamodel::ClassHOW")
+		let classType = try #require(classFound)
+		for (index, name) in coreMetaobjectTypeNames.enumerated() {
+			let found = runtime.findType(named: name)
+			let id = try #require(found, "\(name)")
+			let parents = runtime.types.parents(of: id)
+			#expect(id.raw == classType.raw + UInt32(index + 1), "\(name)")
+			#expect(parents == (name == "Enumeration" ? [.any] : [classType]), "\(name)")
 		}
 	}
 
@@ -555,9 +622,15 @@ struct CoreTypesTests {
 		runtime.addMethod("one", to: .mu) { _, _ in Value.int(1) }
 		runtime.addMethod("two", to: .mu) { _, _ in Value.int(2) }
 		let names = runtime.types.ownMethodNames(of: .mu)
-		let none = runtime.types.ownMethodNames(of: .any)
+		let ofAny = runtime.types.ownMethodNames(of: .any)
+		// `Any` has only the four methods that make a junction of the
+		// invocant, in the order the runtime installs them.
+		var junctionMethods: [Symbol] = []
+		for name in ["any", "all", "one", "none"] {
+			junctionMethods.append(runtime.symbols.intern(name))
+		}
 		#expect(names == builtIn + [one, two])
-		#expect(none.isEmpty)
+		#expect(ofAny == junctionMethods)
 	}
 
 	@Test func symbolsAreInternedOncePerName() throws {

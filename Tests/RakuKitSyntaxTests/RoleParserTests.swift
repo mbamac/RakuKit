@@ -129,8 +129,29 @@ struct RoleDeclarationParserTests {
 		#expect(rejected?.primary.message == "Attribute $!x not declared in role R")
 	}
 
+	@Test("a role takes the export trait among its roles, with the tags and the range of the trait")
+	func exportTrait() throws {
+		let plain = try expressions("role R is export { }")
+		guard case .roleDeclaration(let declaration) = plain[0].kind else {
+			Issue.record("not a role")
+			return
+		}
+		#expect(declaration.export?.tags == ["DEFAULT"])
+		#expect(declaration.export?.range != nil)
+
+		let all = try expressions("role P { }\nrole R[::T] does P is export(:a) { }")
+		guard case .roleDeclaration(let parametric) = all[1].kind else {
+			Issue.record("not a role")
+			return
+		}
+		#expect(parametric.export?.tags == ["a"])
+		#expect(parametric.signature != nil)
+		#expect(parametric.roles.count == 1)
+		#expect(try tree("role R is export(:a, :b) { }") == "(role R (is export) (tags a b) (block))")
+	}
+
 	@Test("forms of roles outside the supported subset are not yet implemented", arguments: [
-		"role { }", "role R is Int { }", "role R:ver<1> { }", "role R is export { }", "role R[Int ::T] { }",
+		"role { }", "role R is Int { }", "role R:ver<1> { }", "role R is Int { }", "role R[Int ::T] { }",
 		"role A { }; role R does A:D { }",
 	])
 	func notYetImplemented(code: String) {
@@ -496,7 +517,7 @@ struct ConstrainedParameterParserTests {
 	}
 
 	@Test("forms of conditions and literals outside the supported subset are not yet implemented", arguments: [
-		"sub f($v where * > 0) { }", "sub f($v where *.elems) { }", #"multi f("a$x") { }"#,
+		#"multi f("a$x") { }"#,
 		"class A { method m($s where 1: $v) { } }",
 	])
 	func notYetImplemented(code: String) {
@@ -558,6 +579,20 @@ struct SubsetParserTests {
 		try expectTree(testCase)
 	}
 
+	@Test("a subset takes the export trait on either side of the type it narrows, in front of the condition", arguments: [
+		TreeCase("subset S of Int is export", "(subset S of Int (is export))"),
+		TreeCase("subset S is export of Int", "(subset S of Int (is export))"),
+		TreeCase("subset S is export(:a) of Int", "(subset S of Int (is export) (tags a))"),
+		TreeCase("subset S is export", "(subset S (is export))"),
+		TreeCase("my subset S of Int is export", "(my subset S of Int (is export))"),
+		TreeCase(
+			"subset S of Int is export where { $_ > 0 }",
+			"(subset S of Int (is export) (where (block (chain (var $_) > (int 0)))))"),
+	])
+	func exportTrait(_ testCase: TreeCase) throws {
+		try expectTree(testCase)
+	}
+
 	@Test("the name of a subset is a type once the declaration has been read", arguments: [
 		TreeCase("subset Pos of Int; sub f(Pos $v) { }", "(subset Pos of Int)\n(sub f (sig (param Pos $v)) (block))"),
 		TreeCase("subset Pos of Int; Pos", "(subset Pos of Int)\n(type Pos)"),
@@ -607,7 +642,7 @@ struct SubsetParserTests {
 	}
 
 	@Test("forms of subsets outside the supported subset are not yet implemented", arguments: [
-		"subset Pos of Int is export", "subset Pos of Int where * > 0", "subset :: of Int", "subset Pos:ver<1> of Int",
+		"subset :: of Int", "subset Pos:ver<1> of Int",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")

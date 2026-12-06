@@ -146,17 +146,23 @@ enum CoreHashes {
 	}
 
 	// `{…}`: a new `Hash` holding what the expression between the braces
-	// gives, taken by the rule of assignment to a hash.
+	// gives. The arguments are flattened the way a collecting parameter
+	// flattens its own, and the elements that come out of it are taken by
+	// the rule of assignment to a hash: `{ a => 1, <b c> }` has the keys
+	// `a` and `b`, where `%h = a => 1, <b c>` has a list for a key.
 	static func hashLiteral(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let hash = runtime.heap.keep(runtime.makeHash())
-		if arguments.count == 1 {
-			try runtime.hashAssign(hash.ref, from: arguments[0])
-		} else if arguments.count > 1 {
-			let made = try CoreLists.makeList(&runtime, arguments)
-			let list = runtime.heap.keep(made)
-			try runtime.hashAssign(hash.ref, from: list)
+		if arguments.count > 0 {
+			let elements = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+			var index = 0
+			while index < arguments.count {
+				let argument = runtime.withoutSlipHolder(arguments[index])
+				try runtime.flattenHashElements(argument, heldByArray: false, into: elements)
+				index += 1
+			}
+			try runtime.hashFill(hash.ref, from: elements)
 		}
 		return hash
 	}
@@ -265,10 +271,13 @@ enum CoreHashes {
 	// What a `for` loop walks: a positional object whose slots are the
 	// values of the turns. A container is one turn, whatever it holds, and
 	// the turn gets the container; a positional value gives its slots; a
-	// hash gives its pairs; any other value is one turn.
+	// hash gives its pairs; any other value is one turn. The one thing a
+	// container does not keep together is a `Slip`: the one turn would be
+	// a list of that container, and a list takes a `Slip` apart, so the
+	// turns are its elements, and none when it is empty.
 	static func forSource(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(1, arguments, "for-source", &runtime)
-		let source = arguments[0]
+		let source = runtime.withoutSlipHolder(arguments[0])
 		if runtime.heap.isList(source) {
 			return source
 		}
@@ -687,29 +696,125 @@ extension Runtime {
 		return typeName(of: content)
 	}
 
+	// Adds one element to the list a hash is filled from. The list holds
+	// plain values, with one exception: a hash that stands for one item
+	// (it was in a container, or `item` says its holder keeps items) gets
+	// a container of its own, because a bare hash in that list gives its
+	// keys and values and an item is a key or a value. `slot` lies in
+	// rooted memory, `elements` too.
+	mutating func pushHashElement(_ slot: Value, item: Bool, into elements: Value) {
+		let content = slot.isAbsent ? nilValue : heap.decont(slot)
+		if (item || slot.isContainer) && heap.isHash(content) {
+			let scope = heap.openScope()
+			defer { heap.closeScope(scope) }
+			let holder = heap.keep(makeItemHolder(content))
+			listPush(elements, holder)
+			return
+		}
+		listPush(elements, content)
+	}
+
+	// Flattens an argument of `{…}` into the list the hash is filled from,
+	// by the rule of a collecting parameter: a positional value outside of
+	// a container gives its elements, each by the same rule; a sequence
+	// or a range gives its values, produced to the end here; a hash gives
+	// its pairs; everything else is one element, and so is whatever a
+	// container or an array holds. Both values lie in rooted memory.
+	mutating func flattenHashElements(_ argument: Value, heldByArray: Bool, into elements: Value) throws(Raise) {
+		if argument.isContainer || heldByArray || argument.isAbsent {
+			pushHashElement(argument, item: heldByArray, into: elements)
+			return
+		}
+		if isSeq(argument) || isRange(argument) {
+			let scope = heap.openScope()
+			defer { heap.closeScope(scope) }
+			let produced = heap.keep(try reify(argument))
+			var index = 0
+			while index < heap.listCount(produced.ref) {
+				try flattenHashElements(heap.listSlot(produced.ref, Int64(index)), heldByArray: false, into: elements)
+				index += 1
+			}
+			return
+		}
+		if heap.isList(argument) {
+			// The elements of an array are items even when a slot holds
+			// a value without a container.
+			let holdsItems = heap.isArray(argument)
+			var index = 0
+			// Counted every turn: producing a sequence further in runs
+			// code, which can change the list.
+			while index < heap.listCount(argument.ref) {
+				try flattenHashElements(heap.listSlot(argument.ref, Int64(index)), heldByArray: holdsItems, into: elements)
+				index += 1
+			}
+			return
+		}
+		if heap.isHash(argument) {
+			let scope = heap.openScope()
+			defer { heap.closeScope(scope) }
+			let pairs = heap.keep(hashPairs(argument.ref))
+			var index = 0
+			while index < heap.listCount(pairs.ref) {
+				listPush(elements, heap.listSlot(pairs.ref, Int64(index)))
+				index += 1
+			}
+			return
+		}
+		listPush(elements, argument)
+	}
+
 	// `%h = …`: the hash gets new containers. The right side is taken as a
-	// list: a pair gives a key and a value, a hash gives all of its own,
-	// and anything else is a key followed by its value. The hash is changed
+	// list, one level deep and whether or not it is in a container; a
+	// sequence or a range is produced to its end first. A pair gives a key
+	// and a value, a hash outside of a container gives all of its own, and
+	// anything else, a list included, is a key followed by its value. The
+	// elements are read before anything is stored, and the hash is changed
 	// only once everything has been accepted, so the right side may read
 	// the hash it is assigned to.
 	mutating func hashAssign(_ hash: ObjRef, from source: Value) throws(Raise) {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(.object(hash))
-		let values = heap.keep(snapshotElements(of: source))
+		heap.protect(source)
+		let content = heap.keep(heap.decont(source))
+		let whole = heap.keep(try reify(content))
+		var elements = Value.absent
+		if heap.isList(whole) {
+			let count = heap.listCount(whole.ref)
+			let holdsItems = heap.isArray(whole)
+			elements = heap.keep(makeEmptyList(type: .list, capacity: count))
+			var index = 0
+			while index < count {
+				pushHashElement(heap.listSlot(whole.ref, Int64(index)), item: holdsItems, into: elements)
+				index += 1
+			}
+		} else {
+			elements = heap.keep(makeEmptyList(type: .list, capacity: 1))
+			listPush(elements, whole)
+		}
+		try hashFill(hash, from: elements)
+	}
+
+	// Gives a hash the keys and values of a list made by
+	// `pushHashElement`, which nothing else refers to. `hash` and `values`
+	// lie in rooted memory.
+	mutating func hashFill(_ hash: ObjRef, from values: Value) throws(Raise) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
 		let count = heap.listCount(values.ref)
 		let own = heap.field(hash, HashLayout.descriptor)
 		let fresh = heap.keep(makeHash(descriptor: own.isObject ? own.ref : .null))
 		var index = 0
 		while index < count {
-			let element = heap.listSlot(values.ref, Int64(index))
+			let slot = heap.listSlot(values.ref, Int64(index))
+			let element = heap.decont(slot)
 			if heap.isPair(element) {
 				let key = try hashKey(heap.pairKey(element.ref))
 				try hashStore(fresh.ref, key: key, heap.pairValue(element.ref))
 				index += 1
 				continue
 			}
-			if heap.isHash(element) {
+			if !slot.isContainer && heap.isHash(element) {
 				var entry = 0
 				while entry < heap.hashEntryCount(element.ref) {
 					let key = heap.hashEntryKey(element.ref, entry)

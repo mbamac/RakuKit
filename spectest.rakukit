@@ -1,0 +1,25 @@
+# Roast test files that RakuKit passes. The format is that of spectest.data:
+# one path relative to the Roast root per line; empty lines and lines
+# beginning with # are ignored. After a # on a path line come markers:
+#
+#     stress - outside the ordinary run; scripts/roast-run.sh needs -S
+#     slow   - information only; the file runs in the ordinary run
+#
+# A file is added when it passes. A file that stops passing stays here: it is
+# a regression.
+S24-testing/0-compile.t
+S24-testing/1-basic.t
+S24-testing/2-force_todo.t
+S24-testing/3-output.t
+S24-testing/7-bail_out.t
+S24-testing/8-die_on_fail.t
+S24-testing/9-is_deeply.t
+S24-testing/10-is-approx.t
+S24-testing/11-plan-skip-all-subtests.t
+S24-testing/11-plan-skip-all.t            # stress
+S24-testing/12-subtest-todo.t
+S24-testing/13-cmp-ok.t
+S24-testing/14-like-unlike.t
+S24-testing/15-done-testing.t
+S24-testing/fails-like.t
+S24-testing/line-numbers.t

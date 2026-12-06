@@ -38,11 +38,14 @@ extension CodeGenerator {
 		if let type = parameter.type, type.text != "Any" {
 			text = type.text + " "
 		}
-		let variable = parameter.variable?.text ?? ""
+		var variable = parameter.variable?.text ?? ""
+		if let sigilless = parameter.sigilless {
+			variable = "\\" + sigilless.name
+		}
 		switch parameter.kind {
 		case .positional:
 			text += variable
-			if parameter.variable == nil && parameter.type != nil {
+			if variable.isEmpty && parameter.type != nil {
 				// A parameter that is a type alone.
 				text = String(text.dropLast())
 			}
@@ -67,7 +70,7 @@ extension CodeGenerator {
 		case .slurpy(let slurpy):
 			text += slurpy.rawValue + variable
 		case .capture:
-			text += "|"
+			text += "|" + (parameter.sigilless?.name ?? "")
 		}
 		for trait in parameter.traits {
 			text += " is \(trait.rawValue)"
@@ -139,7 +142,7 @@ extension CodeGenerator {
 	// take `Mu` where those of a routine take `Any`.
 	func parameterInfo(_ parameter: Parameter, ofBlock: Bool, _ runtime: inout Runtime) throws -> ParameterInfo {
 		let position = parameter.range.lowerBound
-		var info = ParameterInfo(name: parameter.variable?.text ?? "", type: ofBlock ? .mu : .any)
+		var info = ParameterInfo(name: parameter.variable?.text ?? parameter.sigilless?.name ?? "", type: ofBlock ? .mu : .any)
 		if let twigil = parameter.variable?.twigil {
 			guard twigil == .dynamic else {
 				throw notYetImplemented("Parameters with the twigil '\(twigil.rawValue)'", at: position)
@@ -181,10 +184,19 @@ extension CodeGenerator {
 				info.names.append(runtime.symbols.intern(name))
 			}
 		case .slurpy(let slurpy):
-			guard slurpy == .flattening else {
-				throw notYetImplemented("Parameters that collect arguments with '\(slurpy.rawValue)'", at: position)
+			// Only an array collects arguments any other way than `*`.
+			guard slurpy == .flattening || parameter.variable?.sigil == .array else {
+				throw notYetImplemented("Parameters that collect arguments with '\(slurpy.rawValue)' into a variable that is no array", at: position)
 			}
 			info.kind = parameter.collectsNamed ? .slurpyNamed : .slurpyPositional
+			switch slurpy {
+			case .flattening:
+				info.slurp = .flattening
+			case .unflattening:
+				info.slurp = .unflattening
+			case .singleArgument:
+				info.slurp = .singleArgument
+			}
 		case .capture:
 			info.kind = .capture
 		}
@@ -297,7 +309,19 @@ extension CodeGenerator {
 				// The call has made what the parameter holds.
 				break
 			case .positional, .named:
-				try emitParameterValue(parameter, from: register, into: register, scope: scope, &runtime)
+				if parameter.sigilless == nil {
+					try emitParameterValue(parameter, from: register, into: register, scope: scope, &runtime)
+				}
+			}
+			if let inner = parameter.subSignature {
+				// Taken apart before anything wraps the value.
+				guard !isCandidate else {
+					throw notYetImplemented("A sub-signature in a multi candidate", at: position)
+				}
+				try emitSubSignature(inner, of: register, scope: scope, &runtime)
+			}
+			if let sigilless = parameter.sigilless {
+				try emitSigillessParameter(sigilless, register, scope: scope, &runtime)
 			}
 			if let variable = parameter.variable {
 				variableRegisters[scope]?[variable.text] = register

@@ -1,0 +1,13 @@
+my $e = run '/bin/sh', '-c', 'echo "$RK_X"', :env(RK_X => 'envval'), :out;
+say $e.out.slurp(:close).raku;
+my $d = run '/bin/sh', '-c', 'pwd', :cwd('/'), :out;
+say $d.out.slurp(:close).raku;
+my $z = run '/bin/sh', '-c', 'cat; echo done', :!in, :out;
+say $z.out.slurp(:close).raku;
+%*ENV<RK_Y> = 'program-set';
+say qqx{/bin/sh -c 'echo \$RK_Y'}.raku;
+say run('/bin/sh', '-c', 'pwd', :out).out.slurp(:close).chomp eq $*CWD.Str;
+mkdir 'sub';
+chdir 'sub';
+say run('/bin/sh', '-c', 'pwd', :out).out.slurp(:close).chomp eq $*CWD.Str;
+say run('/bin/sh', '-c', 'pwd', :out).out.slurp(:close).chomp.IO.basename;

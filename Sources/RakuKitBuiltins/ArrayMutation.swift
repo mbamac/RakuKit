@@ -117,9 +117,14 @@ enum ArrayMutation {
 
 	// The values an argument stands for: a slip gives its elements, a
 	// positional argument too when `spread` is set, anything else is one
-	// value. Everything returned is held by the argument, so it stays alive.
-	static func values(_ runtime: inout Runtime, of argument: Value, spread: Bool) -> [Value] {
-		let content = runtime.heap.decont(argument)
+	// value. A `Seq` or a `Range` spread gives all it holds. Everything
+	// returned is held by the argument (a `Seq` keeps what it produced),
+	// or is a number of a range, so it stays alive.
+	static func values(_ runtime: inout Runtime, of argument: Value, spread: Bool) throws(Raise) -> [Value] {
+		var content = runtime.heap.decont(argument)
+		if spread && (runtime.isSeq(content) || runtime.isRange(content)) {
+			content = try runtime.reify(content)
+		}
 		guard runtime.heap.isList(content), spread || runtime.heap.isSlip(content) else {
 			return [argument]
 		}
@@ -135,7 +140,7 @@ enum ArrayMutation {
 	static func appendValues(_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments, spread: Bool) throws(Raise) {
 		var position = 1
 		while position < arguments.count {
-			for value in values(&runtime, of: arguments[position], spread: spread) {
+			for value in try values(&runtime, of: arguments[position], spread: spread) {
 				try runtime.arrayPush(array, value)
 			}
 			position += 1

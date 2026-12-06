@@ -88,6 +88,13 @@ extension Runtime {
 	/// nobody reads: one argument. No program can write the name.
 	public static let sinkRoutineName = "sink value"
 
+	/// The name of the routine that looks at the value nobody reads of a
+	/// call whose result may have something to say about that even when
+	/// it is defined (a process that ended badly): one argument. A value
+	/// whose type has a method `sink` is asked; any other passes. No
+	/// program can write the name.
+	public static let sinkResultRoutineName = "sink result"
+
 	/// The name of the routine that ends a `try` whose governed code gave
 	/// a value: two arguments, the value and the container of `$!`.
 	public static let tryValueRoutineName = "try value"
@@ -311,10 +318,34 @@ enum CoreFailures {
 		return runtime.makeFailure(exception, trace: trace)
 	}
 
-	// The value of a statement nobody reads.
+	// The value of a statement nobody reads. A sequence outside of a
+	// container is run for what its producer does.
 	static func sinkValue(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		if arguments.count > 0 {
 			try runtime.sink(arguments[0])
+			if runtime.isSeq(arguments[0]) {
+				try runtime.drain(arguments[0])
+			}
+		}
+		return runtime.nilValue
+	}
+
+	// The value nobody reads of a call whose result knows what being
+	// unread means: a `Failure` is thrown like anywhere else, and an
+	// instance of a type with a method `sink` is asked.
+	static func sinkResult(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count > 0 else {
+			return runtime.nilValue
+		}
+		try runtime.sink(arguments[0])
+		let content = runtime.heap.decont(arguments[0])
+		guard content.isObject, !runtime.heap.header(of: content.ref).isTypeObject else {
+			return runtime.nilValue
+		}
+		let name = runtime.symbols.intern("sink")
+		if runtime.findMethod(name, on: content).isPresent {
+			// The argument lies in a register, which keeps it alive.
+			_ = try runtime.callMethod(name, on: content)
 		}
 		return runtime.nilValue
 	}
@@ -440,6 +471,7 @@ extension Runtime {
 	mutating func installCoreFailures() {
 		registerRoutine(Runtime.failRoutineName, CoreFailures.failValue)
 		registerRoutine(Runtime.sinkRoutineName, CoreFailures.sinkValue)
+		registerRoutine(Runtime.sinkResultRoutineName, CoreFailures.sinkResult)
 		registerRoutine(Runtime.tryValueRoutineName, CoreFailures.tryValue)
 		addMethod("new", to: .failure, CoreFailures.new)
 		addMethod("exception", to: .failure, CoreFailures.exception)

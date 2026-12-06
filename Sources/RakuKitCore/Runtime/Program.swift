@@ -359,10 +359,20 @@ extension Runtime {
 		guard let source = environmentProvider else {
 			return hash
 		}
+		// A value that reads as a number is an allomorph, as `val` makes
+		// it, when the library has the routine.
+		let allomorph = findRoutine("val")
 		// The hash is a variable of a package, which keeps it alive.
 		for entry in source() {
 			let scope = heap.openScope()
-			let text = heap.keep(heap.makeStr(entry.value))
+			var text = heap.keep(heap.makeStr(entry.value))
+			if let allomorph {
+				do {
+					text = heap.keep(try callNative(allomorph, [text]))
+				} catch {
+					clearPendingFailure()
+				}
+			}
 			do {
 				try hashStore(hash.ref, key: entry.name, text)
 			} catch {
@@ -494,6 +504,26 @@ extension Runtime {
 			result.append((name: entry.name, routine: heap.permanentRoot(entry.root)))
 		}
 		return result
+	}
+
+	/// The routine a module exports under a name; of several exported
+	/// under one name the one exported last. `nil` when there is none.
+	///
+	/// - Parameters:
+	///   - name: The name of the routine, without `&`.
+	///   - module: The name of the module.
+	public func exportedRoutine(named name: String, ofModule module: String) -> Value? {
+		guard let entries = moduleExports[module] else {
+			return nil
+		}
+		var index = entries.count - 1
+		while index >= 0 {
+			if entries[index].name == name {
+				return heap.permanentRoot(entries[index].root)
+			}
+			index -= 1
+		}
+		return nil
 	}
 
 	/// Installs the routines of this file. Called once, when the runtime

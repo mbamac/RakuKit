@@ -89,6 +89,65 @@ struct ItemInstructionTests {
 		#expect(content == list)
 	}
 
+	// MARK: Ranges and hashes: anything that can be walked is an item too
+
+	@Test(arguments: HeapMode.allCases)
+	func aParameterTakesARangeAndAHashInAReadOnlyContainer(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let item = try assembleItem(&runtime, c: 0)
+		let range = keepValue(&runtime, runtime.makeRange(min: 1, max: 3))
+		let hash = keepValue(&runtime, runtime.makeHash())
+		let ofRange = runCodeKeepingResult(&runtime, item, [range])
+		let ofHash = runCodeKeepingResult(&runtime, item, [hash])
+		let wrappedRange = try #require(ofRange.returned)
+		let wrappedHash = try #require(ofHash.returned)
+		#expect(wrappedRange.isContainer)
+		#expect(wrappedHash.isContainer)
+		#expect(runtime.heap.decont(wrappedRange) == range)
+		#expect(runtime.heap.decont(wrappedHash) == hash)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aResultThatWasInAContainerKeepsARangeAndAHashAsItems(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let item = try assembleItem(&runtime, c: 1)
+		let range = keepValue(&runtime, runtime.makeRange(min: 1, max: 3))
+		let hash = keepValue(&runtime, runtime.makeHash())
+		let rangeVariable = try makeContainer(&runtime, holding: range)
+		let hashVariable = try makeContainer(&runtime, holding: hash)
+		let ofRange = runCodeKeepingResult(&runtime, item, [rangeVariable])
+		let ofHash = runCodeKeepingResult(&runtime, item, [hashVariable])
+		let wrappedRange = try #require(ofRange.returned)
+		let wrappedHash = try #require(ofHash.returned)
+		#expect(wrappedRange.isContainer)
+		#expect(wrappedHash.isContainer)
+		#expect(wrappedRange != rangeVariable)
+		#expect(wrappedHash != hashVariable)
+		#expect(runtime.heap.decont(wrappedRange) == range)
+		#expect(runtime.heap.decont(wrappedHash) == hash)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aResultThatWasNotInAContainerStaysBareForARangeAndAHash(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let item = try assembleItem(&runtime, c: 1)
+		let range = keepValue(&runtime, runtime.makeRange(min: 1, max: 3))
+		let hash = keepValue(&runtime, runtime.makeHash())
+		let ofRange = runCode(&runtime, item, [range])
+		let ofHash = runCode(&runtime, item, [hash])
+		#expect(ofRange == .value(range))
+		#expect(ofHash == .value(hash))
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func theTypeObjectOfARangeIsNotAnItem(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let item = try assembleItem(&runtime, c: 0)
+		let typeObject = Value.object(runtime.types.typeObject(of: .range))
+		let outcome = runCode(&runtime, item, [typeObject])
+		#expect(outcome == .value(typeObject))
+	}
+
 	@Test(arguments: HeapMode.allCases)
 	func aResultThatWasNotInAContainerStaysBare(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)

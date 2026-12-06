@@ -291,16 +291,46 @@ extension CodeGenerator {
 
 	// The names of the routines whose call, as a statement, never leaves
 	// a failure behind: the words that are no calls at all, and the
-	// routines that write.
+	// built-in routines that write. See `mayLeaveFailure`: a routine of
+	// the program under one of these names is not one of them.
 	static let neverFailing: Set<String> = [
 		"return", "next", "last", "redo", "die", "fail", "exit", "take", "say", "print", "put", "note",
 	]
+
+	// The names of the routines whose result, left unread, is asked what
+	// it thinks of that even when it is defined: the ones that start a
+	// process, whose result throws when the process ended badly.
+	static let sinkingResults: Set<String> = ["run", "shell"]
+
+	// Tells whether a statement is the call of one of `sinkingResults`:
+	// of the built-in routine, not of a routine the program declared or
+	// imported under the same name, whose result is whatever it is.
+	func resultSpeaksWhenUnread(_ statement: Statement) -> Bool {
+		if case .modified(let modified) = statement.kind, modified.loop == nil {
+			return resultSpeaksWhenUnread(modified.body)
+		}
+		guard case .expression(let expression) = statement.kind, case .call(let call) = expression.kind else {
+			return false
+		}
+		let name = call.name.text
+		guard CodeGenerator.sinkingResults.contains(name) else {
+			return false
+		}
+		if let scope = innermostProgramScope, environment.declaringScope(of: "&" + name, from: scope) != nil {
+			return false
+		}
+		return true
+	}
 
 	// Tells whether the value of a statement nobody reads has to be
 	// looked at: whether the statement is a call or an operation, which
 	// can give a failure. A declaration, an assignment and a literal
 	// cannot leave one unread: what they give is in a variable, or was
 	// written by the program.
+	//
+	// The same statements, and a `gather`, can give a sequence, whose
+	// values nobody would ever ask for: unread, it is run for what its
+	// producer does.
 	func mayLeaveFailure(_ statement: Statement) -> Bool {
 		if case .modified(let modified) = statement.kind, modified.loop == nil {
 			// The value of a statement with a condition is that of the
@@ -312,23 +342,45 @@ extension CodeGenerator {
 		}
 		switch expression.kind {
 		case .call(let call):
-			return !CodeGenerator.neverFailing.contains(call.name.text)
+			let name = call.name.text
+			guard CodeGenerator.neverFailing.contains(name) else {
+				return true
+			}
+			// The words and the built-in routines are meant, not a routine
+			// the program declared or imported under one of their names,
+			// whose result is whatever it is.
+			return environment.declaringScope(of: "&" + name, from: lexicalScope) != nil
 		case .methodCall, .invocation, .indirectMethodCall, .infix, .prefix:
 			return true
+		case .statementPrefix(let prefix):
+			return prefix.keyword == .gather
 		default:
 			return false
 		}
 	}
 
 	// Looks at the value of a statement nobody reads: a failure that has
-	// not been handled is thrown. Only an undefined value can be one, so
-	// every other value passes with one test and no call.
-	mutating func emitSink(_ value: Register, at position: Int, _ runtime: inout Runtime) {
+	// not been handled is thrown, and a sequence outside of a container
+	// is run to its end. Only an undefined value can be a failure, so
+	// every value that is neither passes with one test and no call of a
+	// routine. The test is a control instruction: it leaves the code of
+	// the machine's loop as it is, at the price of one call out of it.
+	//
+	// The result of a few routines has something to say about being
+	// unread although it is defined; see `sinkingResults`. After a call of
+	// one of them the value is always handed over.
+	mutating func emitSink(_ value: Register, of statement: Statement, _ runtime: inout Runtime) {
+		let position = statement.range.lowerBound
+		if resultSpeaksWhenUnread(statement), let sink = runtime.findRoutine(Runtime.sinkResultRoutineName) {
+			setLine(position)
+			builder.emitCallNative(sink, value, argumentCount: 1)
+			return
+		}
 		guard let sink = runtime.findRoutine(Runtime.sinkRoutineName) else {
 			return
 		}
 		let read = builder.newLabel()
-		builder.emitJump(.jumpIfDefined, value, to: read)
+		builder.emitJumpIfSunk(value, to: read)
 		setLine(position)
 		builder.emitCallNative(sink, value, argumentCount: 1)
 		builder.bind(read)

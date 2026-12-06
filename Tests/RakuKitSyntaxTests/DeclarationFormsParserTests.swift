@@ -1,0 +1,286 @@
+// Tests of the declaration forms and the terms that stand for a value of a
+// kind of their own: the method assignment, lists of variables, variables
+// without a name, `state`, enumerations, captures, definite types, lookups in
+// a pseudo-package and the match term.
+
+import RakuKitSyntax
+import Testing
+
+// MARK: - Method assignment
+
+@Suite("Parser: the method assignment")
+struct MethodAssignmentParserTests {
+	@Test("the result of the method is assigned to the invocant", arguments: [
+		TreeCase("@a .= sort", "(method= sort (var @a))"),
+		TreeCase("$x.=trim", "(method= trim (var $x))"),
+		TreeCase("$x .= foo(1, 2)", "(method= foo (var $x) (int 1) (int 2))"),
+		TreeCase("$x .= a .= b", "(method= b (method= a (var $x)))"),
+		TreeCase("-$x .= abs", "(method= abs (prefix - (var $x)))"),
+	])
+	func forms(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("the assignment before anything but a method name is not yet implemented", arguments: ["$x .= 1", "$x .= $a"])
+	func notYetImplemented(code: String) {
+		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+}
+
+// MARK: - Lists of variables and variables without a name
+
+@Suite("Parser: lists of variables and variables without a name")
+struct VariableListParserTests {
+	@Test("a list of variables is declared as a whole", arguments: [
+		TreeCase("my ($p, $q) = 1, 2", "(my (vars $p $q) (= (list , (int 1) (int 2))))"),
+		TreeCase("my ($p, $q)", "(my (vars $p $q))"),
+		TreeCase("my ($p, Int $q, $) = 1, 2, 3", "(my (vars $p Int $q $) (= (list , (int 1) (int 2) (int 3))))"),
+		TreeCase("my ($p, @q) = 1, 2", "(my (vars $p @q) (= (list , (int 1) (int 2))))"),
+		TreeCase("state ($p, $q) = 1, 2", "(state (vars $p $q) (= (list , (int 1) (int 2))))"),
+		TreeCase(
+			"my ($p, $q) = 1, 2 if 1",
+			"(mod (my (vars $p $q) (= (list , (int 1) (int 2)))) (if (int 1)))"),
+	])
+	func lists(_ testCase: TreeCase) throws {
+		try expectParsed(testCase, declared: [])
+	}
+
+	@Test("the variables are declared in the order they are written")
+	func listDeclares() throws {
+		let environment = TestEnvironment()
+		_ = try Parser.parse("my ($p, $q, $) = 1, 2, 3", environment: environment)
+		#expect(environment.declarationLog == ["my $p", "my $q"])
+	}
+
+	@Test("a variable without a name is a fresh container and declares nothing", arguments: [
+		TreeCase("my $ = 5", "(my $ (= (int 5)))"),
+		TreeCase("state $ = 5", "(state $ (= (int 5)))"),
+		TreeCase("my @ = 1, 2", "(my @ (= (list , (int 1) (int 2))))"),
+		TreeCase("my Int $ = 5", "(my Int $ (= (int 5)))"),
+		TreeCase("my $ = do { 1 }", "(my $ (= (do (block (int 1)))))"),
+	])
+	func anonymous(_ testCase: TreeCase) throws {
+		try expectParsed(testCase, declared: [])
+		let environment = TestEnvironment()
+		_ = try Parser.parse(testCase.code, environment: environment)
+		#expect(environment.declarationLog.isEmpty, "parsing \(testCase.code)")
+	}
+
+	@Test("forms of lists outside the supported subset are not yet implemented", arguments: [
+		"my ($p, $q) := 1, 2", "my Int ($p, $q)", "my ($p = 1)", "my $y .= new",
+	])
+	func notYetImplemented(code: String) {
+		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+}
+
+// MARK: - state
+
+@Suite("Parser: the state declarator")
+struct StateDeclaratorParserTests {
+	@Test("a state variable is declared like a lexical one", arguments: [
+		TreeCase("state $p = 1", "(state $p (= (int 1)))"),
+		TreeCase("state @p", "(state @p)"),
+		TreeCase("state Int $p = 1", "(state Int $p (= (int 1)))"),
+	])
+	func variables(_ testCase: TreeCase) throws {
+		try expectParsed(testCase, declared: [])
+	}
+
+	@Test("the environment hears the declarator")
+	func declared() throws {
+		let environment = TestEnvironment()
+		_ = try Parser.parse("state $p = 1; my $q", environment: environment)
+		#expect(environment.declarationLog == ["state $p", "my $q"])
+	}
+
+	@Test("the declarator in front of something that is no variable is not yet implemented", arguments: [
+		"state sub f { }", "state class A { }", "state constant X = 1",
+	])
+	func notYetImplemented(code: String) {
+		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+}
+
+// MARK: - is default
+
+@Suite("Parser: the default value of a variable")
+struct DefaultValueParserTests {
+	@Test("the trait comes before the initializer", arguments: [
+		TreeCase("my $p is default(Nil) = 5", "(my $p (is default (group (type Nil))) (= (int 5)))"),
+		TreeCase("my $p is default(3)", "(my $p (is default (group (int 3))))"),
+		TreeCase("my @p is default(0)", "(my @p (is default (group (int 0))))"),
+	])
+	func defaultTrait(_ testCase: TreeCase) throws {
+		try expectParsed(testCase, declared: [])
+	}
+}
+
+// MARK: - Enumerations
+
+@Suite("Parser: enumerations")
+struct EnumerationParserTests {
+	@Test("the keys come in the order they are written, then the values", arguments: [
+		TreeCase("my enum A <a b c>", #"(my enum A (keys a b c) (words "a" "b" "c"))"#),
+		TreeCase("enum B <x y>", #"(enum B (keys x y) (words "x" "y"))"#),
+	])
+	func forms(_ testCase: TreeCase) throws {
+		try expectParsed(testCase, declared: [])
+	}
+
+	@Test("a list in parentheses gives the keys of its pairs and strings")
+	func parenthesesList() throws {
+		let shown = try tree("enum B (x => 3, 'y', :z(9))", declared: [])
+		#expect(shown.hasPrefix("(enum B (keys x y z) (group "), "\(shown)")
+	}
+
+	@Test("the type and every key are declared, and a key is a term from then on")
+	func declared() throws {
+		let environment = TestEnvironment()
+		let shown = try Parser.parse("my enum A <a b c>; say a", environment: environment).treeDescription
+		#expect(environment.declaredTypes.map { $0.symbol.name.text } == ["A"])
+		#expect(environment.declaredTerms.map { $0.symbol.name } == ["a", "b", "c"])
+		#expect(environment.declaredTerms.allSatisfy { $0.symbol.role == .enumValue })
+		#expect(shown.hasSuffix("(call say (name a))"), "\(shown)")
+	}
+
+	@Test("a second enumeration of a name is a redeclaration")
+	func redeclared() {
+		#expect(failure(of: "enum A <a>; enum A <b>")?.typeName == "X::Redeclaration")
+	}
+
+	@Test("forms outside the supported subset are not yet implemented", arguments: [
+		"enum <a b>", "enum A is export <a b>", "enum A of Int <a b>", "enum A «a b»",
+	])
+	func notYetImplemented(code: String) {
+		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+}
+
+// MARK: - Captures and return types
+
+@Suite("Parser: captures, return types and definite types")
+struct CaptureAndTypeParserTests {
+	@Test("a backslash before a list of arguments makes a capture", arguments: [
+		TreeCase("\\(1, 2)", "(capture (int 1) (int 2))"),
+		TreeCase("\\(1, a => 2)", "(capture (int 1) (named a (int 2)))"),
+		TreeCase("\\(|@a)", "(capture (flat (var @a)))"),
+		TreeCase("\\()", "(capture)"),
+		TreeCase("f(\\(1), 2)", "(call f (capture (int 1)) (int 2))"),
+	])
+	func captures(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a parameter that collects the whole argument list is a capture", arguments: [
+		TreeCase("sub f(|c) { }", #"(sub f (sig (param |\c)) (block))"#),
+		TreeCase("sub f(Capture |c) { }", #"(sub f (sig (param Capture |\c)) (block))"#),
+		TreeCase("sub f($p, |c) { }", #"(sub f (sig (param $p) (param |\c)) (block))"#),
+		TreeCase("sub f(|c) { g(|c) }", #"(sub f (sig (param |\c)) (block (call g (flat (name c)))))"#),
+	])
+	func captureParameter(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("the type after an arrow is the type of the value a routine returns", arguments: [
+		TreeCase("sub f(--> Int) { }", "(sub f (sig (returns Int)) (block))"),
+		TreeCase("sub f($p --> Int) { }", "(sub f (sig (param $p) (returns Int)) (block))"),
+		TreeCase("sub f($p, --> Int) { }", "(sub f (sig (param $p) (returns Int)) (block))"),
+		TreeCase("sub f(--> Int:D) { }", "(sub f (sig (returns Int:D)) (block))"),
+	])
+	func returnType(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a value after the arrow is not yet implemented", arguments: ["sub f(--> 42) { }", "sub f returns Int { }"])
+	func returnTypeNotYetImplemented(code: String) {
+		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a type with a colon and a letter in a term is a definite type", arguments: [
+		TreeCase("Int:D", "(definite Int:D)"),
+		TreeCase("Any:U", "(definite Any:U)"),
+		TreeCase("5 ~~ Int:D", "(chain (int 5) ~~ (definite Int:D))"),
+		TreeCase("Any:U|Blob", "(list | (definite Any:U) (type Blob))"),
+	])
+	func definiteType(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a colon pair after a type name is an adverb of the type, which cannot take one")
+	func adverbOnType() {
+		#expect(failure(of: "f Int :$x") != nil, "parsing f Int :$x")
+	}
+}
+
+// MARK: - Pseudo-packages
+
+@Suite("Parser: lookups in pseudo-packages and the chain of callers")
+struct PseudoPackageParserTests {
+	@Test("a symbol in angle brackets after the package is a lookup", arguments: [
+		TreeCase("CORE::<&run>", #"(lookup CORE "&run")"#),
+		TreeCase("MY::<$x>", #"(lookup MY "$x")"#),
+		TreeCase("CALLER::<$x>", #"(lookup CALLER "$x")"#),
+	])
+	func lookups(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a name of the pseudo-package written several times in a row counts the steps", arguments: [
+		TreeCase("CALLER::", "(caller-context)"),
+		TreeCase("CALLER::CALLER::", "(caller-context 2)"),
+		TreeCase("CALLER::CALLER::CALLER::CALLER::", "(caller-context 4)"),
+		TreeCase("sub g() { CALLER::CALLER:: }", "(sub g (sig) (block (caller-context 2)))"),
+	])
+	func callerChain(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("the chain of callers marks the routine it stands in")
+	func callerChainMarksRoutine() throws {
+		let program = try Parser.parse(
+			"sub f() { 1 }\nsub g() { CALLER::CALLER:: }", environment: TestEnvironment(declared: commonVariables))
+		var flags: [Bool] = []
+		for statement in program.statements {
+			guard case .expression(let expression) = statement.kind, case .routine(let declaration) = expression.kind else {
+				Issue.record("not a routine")
+				return
+			}
+			flags.append(declaration.usesCallerContext)
+		}
+		#expect(flags == [false, true])
+	}
+}
+
+// MARK: - The match term
+
+@Suite("Parser: the match term")
+struct MatchTermParserTests {
+	@Test("m and a delimiter is a match against the topic", arguments: [
+		TreeCase("m/x/", #"(match (lit "x"))"#),
+		TreeCase("m{x}", #"(match (lit "x"))"#),
+		TreeCase("m/^a/", #"(match (seq (anchor ^) (lit "a")))"#),
+	])
+	func forms(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a regex modifier after m is still a regex, not an adverb of the match")
+	func modifierIsNotMatchAdverb() throws {
+		let shown = try tree("m:i/X/")
+		#expect(shown.hasPrefix("(match"), "\(shown)")
+	}
+
+	@Test("a name m of the program is not a regex")
+	func shadowed() throws {
+		let shown = try tree("my \\m = 1;\nm / 2", declared: [])
+		#expect(shown == "(my \\m (= (int 1)))\n(infix / (name m) (int 2))")
+	}
+
+	@Test("a match with adverbs is not yet implemented", arguments: [
+		"m:g/x/", "m:ov/x/", "m:x(2)/x/", "m:2nd/x/", "m:nth(2)/x/", "m:p(1)/x/", "m:c/x/", "m:ex/x/", "m:i:g/X/",
+	])
+	func notYetImplemented(code: String) {
+		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+}

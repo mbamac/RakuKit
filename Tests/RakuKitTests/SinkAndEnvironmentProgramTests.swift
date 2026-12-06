@@ -103,7 +103,9 @@ struct EnvironmentProgramTests {
 
 	@Test("the environment of the process, exit through &*EXIT and operators as values", arguments: EnvironmentProgramTests.cases)
 	func program(_ testCase: PrintedCase) throws {
-		let host = try CollectedInterpreter()
+		// The first case reads the environment of the process, which only a
+		// program with full access to the system has.
+		let host = try CollectedInterpreter(configuration: fullAccessConfiguration())
 		let result = host.run(testCase.source)
 		#expect(result.error == nil, "\(testCase.source.debugDescription): \(String(describing: result.error))")
 		#expect(result.printed == testCase.printed, "\(testCase.source.debugDescription)")
@@ -113,7 +115,7 @@ struct EnvironmentProgramTests {
 	// keeps its own environment.
 	@Test("a write to %*ENV does not reach the environment of the process")
 	func writeStaysInTheProgram() throws {
-		let host = try CollectedInterpreter()
+		let host = try CollectedInterpreter(configuration: fullAccessConfiguration())
 		_ = host.run("%*ENV<RAKUKIT_TEST_Z> = 'inside'")
 		#expect(getenv("RAKUKIT_TEST_Z") == nil)
 	}

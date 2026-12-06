@@ -67,17 +67,22 @@ extension Parser {
 		/// A call of a method named by a quoted string; the range runs from
 		/// the dot to the end of the arguments.
 		case indirectMethodCall(name: Expr, arguments: ArgumentList, range: SourceRange)
+		/// A call of a routine written like a method call, with `.&`: the
+		/// term is the first argument.
+		case routineCall(MethodCallSuffix)
 
 		var precedence: Precedence {
 			switch self {
 			case .symbol(let entry, _): return entry.precedence
-			case .methodCall, .metaMethodCall, .subscripted, .invocation, .indirectMethodCall: return .methodCall
+			case .methodCall, .metaMethodCall, .subscripted, .invocation, .indirectMethodCall, .routineCall:
+				return .methodCall
 			}
 		}
 
 		var symbol: String {
 			switch self {
 			case .symbol(let entry, _): return entry.symbol
+			case .routineCall(let suffix): return ".&" + suffix.name
 			case .methodCall(let suffix): return "." + suffix.name
 			case .metaMethodCall(let suffix): return ".^" + suffix.name
 			case .subscripted(let kind, _, _, _): return kind == .positional ? "[ ]" : "{ }"
@@ -215,7 +220,23 @@ extension Parser {
 						operands.append(Operand(expression: expression, isItemTarget: target.isItemTarget, openChain: nil))
 					}
 				case .methodCallAssignment:
-					throw notYetImplemented("The .= operator", at: infixStart)
+					// Like the method call above, with the result assigned to the operand.
+					try lexer.skipWhitespace()
+					if lexer.peekIdentifier() == nil {
+						throw notYetImplemented("The .= operator in front of anything but a method name", at: infixStart)
+					}
+					let suffix = try parseMethodCallSuffix(dotStart: infixStart)
+					if suffix.qualifier != nil {
+						throw notYetImplemented("The .= operator with a package-qualified method name", at: infixStart)
+					}
+					if let target = operands.popLast() {
+						let call = MethodCall(
+							invocant: target.expression, name: suffix.name, nameRange: suffix.nameRange,
+							arguments: suffix.arguments)
+						let expression = Expr(
+							kind: .methodCallAssignment(call), range: target.expression.range.union(suffix.range))
+						operands.append(Operand(expression: expression, isItemTarget: target.isItemTarget, openChain: nil))
+					}
 				case .conditional:
 					let middle = try parseExpression(tighterThan: .itemAssignment, afterInfix: true)
 					try expectConditionalSeparator(openedAt: infixStart)
@@ -266,7 +287,7 @@ extension Parser {
 		guard let result = operands.first else {
 			throw makeError(.confused(reason: "Confused"), at: lexer.position)
 		}
-		return result.expression
+		return Parser.curryingWhatever(result.expression)
 	}
 
 	/// True at a place where a list may stop after a comma.
@@ -655,6 +676,14 @@ extension Parser {
 			let call = MethodCall(
 				invocant: expression, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
 			return Expr(kind: .metaMethodCall(call), range: expression.range.union(suffix.range))
+		case .routineCall(let suffix):
+			// `$x.&f(1)` is `f($x, 1)`: an ordinary call by name.
+			let name = Name(parts: (suffix.qualifier?.name.parts ?? []) + [suffix.name])
+			let range = expression.range.union(suffix.range)
+			let arguments = ArgumentList(arguments: [.positional(expression)] + suffix.arguments.arguments, range: range)
+			let nameStart = suffix.qualifier?.range.lowerBound ?? suffix.nameRange.lowerBound
+			let call = Call(name: name, nameRange: SourceRange(nameStart, suffix.nameRange.upperBound), arguments: arguments)
+			return Expr(kind: .call(call), range: range)
 		case .subscripted(let kind, let index, let range, let adverbs):
 			let node = Subscript(base: expression, kind: kind, index: index, bracketRange: range, adverbs: adverbs)
 			return Expr(kind: .subscripted(node), range: expression.range.union(range))

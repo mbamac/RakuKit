@@ -51,7 +51,8 @@ public protocol CompilationEnvironment: AnyObject {
 	/// after it as arguments.
 	func classify(_ name: Name) -> NameKind
 
-	/// Carries out a `use` statement.
+	/// Carries out a `use`, `need`, `import` or `no` statement; the keyword
+	/// is in the statement.
 	///
 	/// The parser calls this as soon as the statement has been read, before
 	/// it reads on: what a module declares is in effect for the text that
@@ -264,6 +265,81 @@ public enum Declaration: Equatable, Sendable {
 	/// the name; which type it stands for differs from one use of the role
 	/// to the next.
 	case typeCapture(TypeCapture)
+	/// A name without a sigil that stands for a value: `my \x = …`, a
+	/// parameter written as `\x`, or a constant. From here to the end of
+	/// the current scope ``CompilationEnvironment/classify(_:)`` answers
+	/// ``NameKind/term`` for the name. A parameter is declared in the order
+	/// of the signature, among the other parameters; the name of `my \x`
+	/// before its initializer is read, a constant after it. A second
+	/// declaration of the name in the same scope is a redeclaration,
+	/// reported just past the name.
+	case term(TermSymbol)
+	/// `unit module Name;`: from here on the outermost scope, which is the
+	/// current one, is the scope of the package, as if it had been opened
+	/// with ``ScopeKind/package(_:)``; the name stands for the package.
+	/// What was declared in the scope before belongs to no package.
+	case unitPackage(PackageSymbol)
+	/// A placeholder variable (`$^a`), declared where it is first used in
+	/// the block, routine or method whose scope is current. It is a
+	/// positional parameter of that scope; the parameters of a scope are
+	/// ordered by their names, not by their first uses, and the order is
+	/// only settled when the scope closes (``Block/placeholders``). The
+	/// variable is given as written, with its twigil; from here to the end
+	/// of the scope the same name without the twigil (`$a`) stands for the
+	/// same variable.
+	case placeholder(Variable)
+}
+
+/// What a name without a sigil is declared as.
+public enum TermRole: Equatable, Sendable {
+	/// `my \x = …`.
+	case lexical
+	/// A parameter of the routine whose scope is current.
+	case parameter
+	/// `constant X = …`.
+	case constant
+	/// A key of an enumeration (``EnumDeclaration``). The range of the
+	/// symbol is that of the whole list of values.
+	case enumValue
+}
+
+/// The name a value is declared under without a sigil.
+public struct TermSymbol: Equatable, Sendable {
+	/// The name, without the backslash.
+	public var name: String
+	/// The source covered by the name, without the backslash.
+	public var nameRange: SourceRange
+	/// `my` for a name visible in the enclosing block only; `our`, which is
+	/// also what a constant without a declarator means, for one that
+	/// belongs to the current package as well.
+	public var scope: DeclarationScope
+	/// What the name is declared as.
+	public var role: TermRole
+
+	/// Creates a term symbol.
+	public init(name: String, nameRange: SourceRange, scope: DeclarationScope, role: TermRole) {
+		self.name = name
+		self.nameRange = nameRange
+		self.scope = scope
+		self.role = role
+	}
+}
+
+/// The name a package is declared under for the rest of the file.
+public struct PackageSymbol: Equatable, Sendable {
+	/// The keyword after `unit`.
+	public var keyword: PackageKeyword
+	/// The name.
+	public var name: Name
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+
+	/// Creates a package symbol.
+	public init(keyword: PackageKeyword, name: Name, nameRange: SourceRange) {
+		self.keyword = keyword
+		self.name = name
+		self.nameRange = nameRange
+	}
 }
 
 /// The name a type is declared under.

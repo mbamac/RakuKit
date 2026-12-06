@@ -1,0 +1,10 @@
+say spurt('a.txt', "hello\nworld\n");
+say slurp('a.txt').raku;
+say 'a.txt'.IO.slurp.raku;
+say 'a.txt'.IO.spurt("replaced\n");
+say slurp('a.txt').raku;
+say spurt('a.txt', "more\n", :append);
+say slurp('a.txt').raku;
+say 'a.txt'.IO.e;
+say unlink('a.txt').raku;
+say 'a.txt'.IO.e;

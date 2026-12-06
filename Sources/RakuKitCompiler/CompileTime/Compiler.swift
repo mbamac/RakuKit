@@ -81,7 +81,30 @@ public enum Compiler {
 		in runtime: inout Runtime,
 		modules: ModuleProvider? = nil
 	) throws -> CompiledUnit {
-		try compile(text, name: name, asModule: nil, in: &runtime, modules: modules)
+		try compile(text, name: name, asModule: nil, isProgram: true, in: &runtime, modules: ModuleSources(bundled: modules))
+	}
+
+	/// Compiles one unit of a program whose modules come from directories
+	/// as well as from a provider: like ``compile(_:name:in:modules:)``,
+	/// with everything ``ModuleSources`` describes.
+	///
+	/// - Parameters:
+	///   - text: The source code.
+	///   - name: The name shown in diagnostics.
+	///   - runtime: The runtime the code will run in.
+	///   - sources: Where the source of a module named by `use` comes from.
+	///   - asScript: Whether nobody reads the value of the last statement;
+	///     see ``compileScript(_:name:in:modules:)``.
+	/// - Returns: The code object and the warnings.
+	/// - Throws: As ``compile(_:name:in:modules:)``.
+	public static func compile(
+		_ text: String,
+		name: String = "-e",
+		in runtime: inout Runtime,
+		sources: ModuleSources,
+		asScript: Bool = false
+	) throws -> CompiledUnit {
+		try compile(text, name: name, asModule: nil, valueIsUnread: asScript, isProgram: true, in: &runtime, modules: sources)
 	}
 
 	/// Compiles one unit that is run as a script: like
@@ -95,14 +118,18 @@ public enum Compiler {
 		in runtime: inout Runtime,
 		modules: ModuleProvider? = nil
 	) throws -> CompiledUnit {
-		try compile(text, name: name, asModule: nil, valueIsUnread: true, in: &runtime, modules: modules)
+		try compile(
+			text, name: name, asModule: nil, valueIsUnread: true, isProgram: true, in: &runtime,
+			modules: ModuleSources(bundled: modules))
 	}
 
 	// Compiles a unit; with a module name, the unit of that module, whose
 	// code hands the routines the module exports to the runtime when it
 	// runs. A unit of a program that does not keep its routines sees the
 	// routines the units before it left with the runtime and leaves none
-	// itself.
+	// itself. A unit that is a program by itself (`isProgram`), as opposed
+	// to a module, a text compiled while a program runs or a part of the
+	// library, first imports the modules the host names for every program.
 	static func compile(
 		_ text: String,
 		name: String,
@@ -111,8 +138,10 @@ public enum Compiler {
 		asRegexPattern: Bool = false,
 		context: [(name: String, value: Value)]? = nil,
 		valueIsUnread: Bool = false,
+		isProgram: Bool = false,
+		asCorePrelude: Bool = false,
 		in runtime: inout Runtime,
-		modules: ModuleProvider?
+		modules: ModuleSources
 	) throws -> CompiledUnit {
 		let source = Source(text, name: name)
 		// For the whole compilation the runtime is reached through one
@@ -121,7 +150,8 @@ public enum Compiler {
 		// itself. The two never overlap, and nothing else can touch the
 		// runtime in between: the caller has handed it over exclusively.
 		return try withUnsafeMutablePointer(to: &runtime) { (live: UnsafeMutablePointer<Runtime>) throws -> CompiledUnit in
-			let environment = CompilerEnvironment(source: source, liveRuntime: live, modules: modules)
+			let environment = CompilerEnvironment(source: source, liveRuntime: live, sources: modules)
+			environment.moduleName = module
 			// What ran while the unit was read left values the environment
 			// keeps alive; once the unit has its code, the code holds what
 			// it uses.
@@ -137,6 +167,19 @@ public enum Compiler {
 				// it declared; a module starts from nothing.
 				environment.importSessionRoutines(from: Compiler.sessionModule)
 			}
+			if isProgram {
+				// What the host has every program import: as if the program
+				// started with a `use` of each, written in a source of its
+				// own, which is what a module that is not there is reported
+				// against.
+				for preloaded in live.pointee.host.preloadedModules {
+					do {
+						try environment.preload(preloaded)
+					} catch let error as SyntaxError {
+						throw ParseFailure(panic: error, sorrows: [], worries: environment.worries)
+					}
+				}
+			}
 			var parser = Parser(source: source, environment: environment)
 			// A text that is a pattern is one regex from its first
 			// character to its last; any other text is statements.
@@ -147,6 +190,13 @@ public enum Compiler {
 			generator.exportingModule = module
 			generator.leavesRoutinesToSession = keepingRoutines
 			generator.unitValueIsUnread = valueIsUnread
+			if asCorePrelude {
+				// A unit of the core prelude leaves its routines to every
+				// unit, modules included, and may add methods to the
+				// types of the runtime.
+				generator.sessionModuleName = Compiler.coreModule
+				generator.extendsCoreTypes = true
+			}
 			if context != nil {
 				generator.isEvaluatedText = true
 				generator.compileTimeScope = environment.unitScope
@@ -166,10 +216,24 @@ public enum Compiler {
 		}
 	}
 
-	// The name under which a runtime keeps the named routines of the
-	// program units compiled for it, so that a later unit can call what an
-	// earlier one declared. No module of a program can have this name.
-	static let sessionModule = "RakuKit session"
+	/// The name under which a runtime keeps the named routines of the
+	/// program units compiled for it, so that a later unit can call what an
+	/// earlier one declared (``Runtime/exports(ofModule:)`` lists them). No
+	/// module of a program can have this name.
+	public static let sessionModule = "RakuKit session"
+
+	/// The name under which a runtime keeps the named routines of the
+	/// units of the core prelude: the routines of the library that are
+	/// written in the language. Every unit, a module included, calls them
+	/// by their names like built-in routines
+	/// (``CompilerEnvironment/coreRoutine(named:)``). No module of a
+	/// program can have this name.
+	public static let coreModule = "RakuKit core"
+
+	/// What the name of a class in a unit of the core prelude starts with
+	/// when the class stands for a type of the runtime: the methods of
+	/// `class RakuKit::Core::Any { … }` become methods of `Any`.
+	public static let coreExtensionPrefix = "RakuKit::Core::"
 
 	static func describe(_ error: CodeBuilderError) -> String {
 		switch error {

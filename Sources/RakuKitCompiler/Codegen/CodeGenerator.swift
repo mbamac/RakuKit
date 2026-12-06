@@ -270,6 +270,20 @@ struct CodeGenerator {
 	// The role whose body is the function being generated, from the start
 	// of that function until its members are emitted.
 	var pendingRole: RoleDeclaration?
+	// The name the runtime keeps the named routines of the unit under for
+	// the units compiled after it.
+	var sessionModuleName = Compiler.sessionModule
+	// True in the generator of a unit of the core prelude: a class named
+	// with `Compiler.coreExtensionPrefix` gives its methods to the type
+	// named behind the prefix.
+	var extendsCoreTypes = false
+	// The enumerations of the unit, by where their names stand.
+	var enumTypes: [Int: TypeID] = [:]
+	// The return type each routine around the code being generated wrote
+	// in its signature, innermost last; nil for a routine that wrote none.
+	var returnTypes: [TypeConstraint?] = []
+	// Number of classes without a name declared so far, for their names.
+	var anonymousClassCount = 0
 
 	init(source: Source, environment: CompilerEnvironment) {
 		self.source = source
@@ -644,6 +658,19 @@ struct CodeGenerator {
 				// Filled in below, once every name of the scope has its
 				// register.
 				registers[variable.name] = try allocate(at: position)
+			case .term:
+				// A name without a sigil is kept in a cell, which its
+				// declaration fills: a closure made before that shares
+				// the cell. One a `use` brought in is its value.
+				let register = try allocate(at: position)
+				registers[variable.name] = register
+				if let imported = environment.importedValue(named: variable.name, in: scope) {
+					let pooled = builder.constant(rooted: imported)
+					builder.emit(.loadConst, register, pooled)
+				} else {
+					let cell = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: variable.name)
+					builder.emit(.newScalar, register, cell)
+				}
 			case .variable:
 				let register = try allocate(at: position)
 				registers[variable.name] = register
@@ -690,6 +717,8 @@ struct CodeGenerator {
 		try emitInitPhasers(statements, &runtime)
 		try preEnterRoles(statements, &runtime)
 		try preEnterPackages(statements, &runtime)
+		try emitConstants(of: scope, statements, &runtime)
+		try emitEnumValues(of: scope, statements, &runtime)
 	}
 
 	// Tells whether a name with its sigil has the twigil of a dynamic
@@ -743,6 +772,16 @@ struct CodeGenerator {
 		// `$_`, `$/` and `$!` are not carried over: what such code left in
 		// them is its own business.
 		let isRoutineVariable = variable.name == "$_" || variable.name == "$/" || variable.name == "$!"
+		if let imported = environment.importedValue(named: variable.name, in: scope) {
+			// A variable a `use` brought in is the variable of its module.
+			let pooled = builder.constant(rooted: imported)
+			builder.emit(.loadConst, register, pooled)
+			return
+		}
+		if variable.scope == .state {
+			try emitStateVariableStorage(variable, type: type, into: register, at: position, &runtime)
+			return
+		}
 		guard variable.scope == .my, !isRoutineVariable, let prepared = environment.preparedStorage(of: variable.name, in: scope) else {
 			try emitNewVariableStorage(variable, type: type, scope: scope, into: register, at: position, &runtime)
 			return
@@ -782,6 +821,10 @@ struct CodeGenerator {
 			throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
 		}
 		switch variable.scope {
+		case .state:
+			// Made by `emitStateVariableStorage`, which every such
+			// variable goes to before it could get here.
+			throw internalError("A state variable asked for storage of its own", at: position)
 		case .my:
 			if let type {
 				// A typed scalar: a native type has a descriptor of its
@@ -869,16 +912,22 @@ struct CodeGenerator {
 		defer { runtime.heap.closeScope(roots) }
 		functionKind = .unit
 		try declareClasses(program.statements, &runtime)
+		try declareEnums(program.statements, &runtime)
 		boundNames = TreeSurvey.boundVariables(in: program.statements)
 		let start = program.range.lowerBound
 		let result = try allocate(at: start)
 		try emitFunctionEntry(program.statements, scope: environment.unitScope, at: start, &runtime)
 		if let module = exportingModule {
-			try emitExports(of: module, program.statements, onlyOur: true, at: start, &runtime)
+			try emitModuleExports(of: module, scope: environment.unitScope, program.statements, at: start, &runtime)
+			if environment.hasUnitPackage {
+				// The scope of the unit is the block of a package: its
+				// `our` routines are known under the name of the package.
+				try emitPackageRoutines(of: environment.unitScope, program.statements, at: start, &runtime)
+			}
 		} else if leavesRoutinesToSession {
 			// The named routines of a program's unit stay with the runtime
 			// for the units compiled after this one.
-			try emitExports(of: Compiler.sessionModule, program.statements, onlyOur: false, at: start, &runtime)
+			try emitExports(of: sessionModuleName, program.statements, onlyOur: false, at: start, &runtime)
 		}
 		// The `INIT` constructs of the unit, wherever they stand, run
 		// before its first statement. Which there are is known only once
@@ -919,10 +968,21 @@ struct CodeGenerator {
 		// The runtime runs them last queued first, so queueing them in the
 		// order they are written makes the last one written run first,
 		// however deep in routines or blocks each of them stands.
-		for phaser in endPhasers.sorted(by: { $0.position < $1.position }) {
-			runtime.addEndPhaser(phaser.closure)
-		}
+		queueEndPhasers(&runtime)
 		return code
+	}
+
+	// Hands the `END` blocks compiled so far over: those of a program to
+	// the queue of what runs at its end, those of a module to the module,
+	// which every program that uses it queues them from.
+	mutating func queueEndPhasers(_ runtime: inout Runtime) {
+		for phaser in endPhasers.sorted(by: { $0.position < $1.position }) {
+			if let module = exportingModule {
+				runtime.addModuleEndPhaser(phaser.closure, module: module)
+			} else {
+				runtime.addEndPhaser(phaser.closure)
+			}
+		}
 	}
 
 	// Compiles a `BEGIN` construct to a code object that takes no arguments
@@ -978,9 +1038,7 @@ struct CodeGenerator {
 		let code = try builder.finish(&runtime)
 		// An `END` block written in the construct belongs to the program
 		// from now on.
-		for phaser in endPhasers.sorted(by: { $0.position < $1.position }) {
-			runtime.addEndPhaser(phaser.closure)
-		}
+		queueEndPhasers(&runtime)
 		return code
 	}
 
@@ -1029,14 +1087,14 @@ struct CodeGenerator {
 			if isLast {
 				try emitStatement(statement, into: target, &runtime)
 				if unread && mayLeaveFailure(statement) {
-					emitSink(target, at: statement.range.lowerBound, &runtime)
+					emitSink(target, of: statement, &runtime)
 				}
 			} else {
 				let mark = nextRegister
 				let scratch = try allocate(at: statement.range.lowerBound)
 				try emitStatement(statement, into: scratch, &runtime)
 				if mayLeaveFailure(statement) {
-					emitSink(scratch, at: statement.range.lowerBound, &runtime)
+					emitSink(scratch, of: statement, &runtime)
 				}
 				release(to: mark)
 			}
@@ -1060,7 +1118,7 @@ struct CodeGenerator {
 			return listIsUnread
 		case .modified(let modified):
 			return modified.loop != nil || unread
-		case .expression, .use, .handler:
+		case .expression, .use, .handler, .unit:
 			return false
 		}
 	}
@@ -1082,7 +1140,7 @@ struct CodeGenerator {
 			try emitForLoop(loop, label: label, at: statement.range.lowerBound, into: target, &runtime)
 		case .modified(let modified):
 			try emitModified(modified, at: statement.range.lowerBound, into: target, &runtime)
-		case .use:
+		case .use, .unit:
 			// The environment acted on the statement while the program was
 			// read; where it stands it has no effect and no value.
 			builder.emit(.loadNil, target)
@@ -1273,6 +1331,11 @@ struct CodeGenerator {
 	// arrow.
 	mutating func emitBlock(_ block: Block, placing placed: [String: Register] = [:], into target: Register, _ runtime: inout Runtime) throws {
 		let mark = nextRegister
+		if !block.placeholders.isEmpty {
+			// The block of a statement runs in the frame around it and is
+			// handed no arguments of its own.
+			throw notYetImplemented("Placeholder variables in the block of a statement", at: block.placeholders[0].range.lowerBound)
+		}
 		if !placed.isEmpty {
 			variableRegisters[block.scope] = placed
 		}
@@ -1289,6 +1352,12 @@ struct CodeGenerator {
 	}
 
 	mutating func emitConditional(_ conditional: Conditional, into target: Register, _ runtime: inout Runtime) throws {
+		if conditional.branches.contains(where: { $0.keyword.testsDefinedness }) {
+			// `with`, `orwith` and `without` hand the value they test to
+			// their block.
+			try emitConditionalTestingDefinedness(conditional, into: target, &runtime)
+			return
+		}
 		if conditional.elseSignature != nil || conditional.branches.contains(where: { $0.signature != nil }) {
 			// A block with an arrow takes the value of the condition, so
 			// the conditions cannot become fused jumps.

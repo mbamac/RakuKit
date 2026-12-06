@@ -30,12 +30,23 @@ public func installBuiltins(into runtime: inout Runtime) {
 	ListOrdering.install(into: &runtime)
 	ObjectForms.install(into: &runtime)
 	HashMethods.install(into: &runtime)
+	Captures.install(into: &runtime)
 	RationalParts.install(into: &runtime)
 	Allomorphs.install(into: &runtime)
 	StringMethods.install(into: &runtime)
+	TextLines.install(into: &runtime)
 	MatchMethods.install(into: &runtime)
 	CharacterMethods.install(into: &runtime)
 	ArrayMutation.install(into: &runtime)
 	FileInput.install(into: &runtime)
+	// Paths first: handles add methods to `IO::Path`, and everything
+	// after them makes paths and handles.
+	Paths.install(into: &runtime)
+	FileHandles.install(into: &runtime)
+	ProcessVariables.install(into: &runtime)
+	Processes.install(into: &runtime)
+	SleepAndRandom.install(into: &runtime)
 	installCodeIntrospectionBuiltins(into: &runtime)
+	// Last: a stand-in is declared only for a name no type has.
+	StubTypes.install(into: &runtime)
 }

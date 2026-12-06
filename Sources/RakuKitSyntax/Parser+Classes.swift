@@ -31,22 +31,38 @@ extension Parser {
 		let keywordEnd = lexer.position
 		try lexer.skipWhitespace()
 		let nameStart = lexer.position
-		guard let (name, nameEnd) = peekQualifiedName() else {
-			if lexer.peek() == "{" {
-				throw notYetImplemented("Classes without a name", at: nameStart)
-			}
-			throw makeError(.malformed(what: "class"), at: keywordEnd)
+		// Without a name the class is a value and nothing else: it is
+		// declared nowhere, and its body follows the keyword at once.
+		let isAnonymous = lexer.peek() == "{"
+		if isAnonymous && (scope != nil || isGrammar) {
+			throw notYetImplemented("Classes without a name that have a declarator, and grammars without a name", at: nameStart)
 		}
-		if lexer.scalar(at: nameEnd) == ":" {
-			throw notYetImplemented("Adverbs on the name of a class", at: nameEnd)
+		let name: Name
+		let nameEnd: Int
+		if isAnonymous {
+			name = ClassDeclaration.anonymousName
+			nameEnd = nameStart
+		} else {
+			guard let (written, writtenEnd) = peekQualifiedName() else {
+				throw makeError(.malformed(what: "class"), at: keywordEnd)
+			}
+			name = written
+			nameEnd = writtenEnd
+			if lexer.scalar(at: nameEnd) == ":" {
+				throw notYetImplemented("Adverbs on the name of a class", at: nameEnd)
+			}
 		}
 		let nameRange = SourceRange(nameStart, nameEnd)
-		try checkPackageScope(scope, declaring: "class", at: nameStart)
-		lexer.position = nameEnd
-		try declare(.type(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
+		if !isAnonymous {
+			try checkPackageScope(scope, declaring: "class", at: nameStart)
+			lexer.position = nameEnd
+			try declare(.type(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
+			hasDeclaredPackage = true
+		}
 
 		var parents: [TypeConstraint] = []
 		var roles: [TypeConstraint] = []
+		var export: ExportTrait? = nil
 		while true {
 			try lexer.skipWhitespace()
 			guard let trait = lexer.peekIdentifier(), Parser.traitKeywords.contains(trait.text),
@@ -69,6 +85,13 @@ extension Parser {
 			let parentStart = lexer.position
 			guard let (parentName, parentEnd) = peekQualifiedName() else {
 				throw makeError(.malformed(what: "trait"), at: parentStart)
+			}
+			if parentName.text == "export" && lexer.scalar(at: parentEnd) != ":"
+				&& environment.classify(parentName) != .type
+			{
+				lexer.position = parentEnd
+				export = try parseExportTrait(traitStart: traitStart, adding: export)
+				continue
 			}
 			if CharacterClass.isOne(lexer.scalar(at: parentEnd), of: ":(") {
 				// `is repr('…')` and a parent with an adverb.
@@ -129,9 +152,9 @@ extension Parser {
 
 		let declaration = ClassDeclaration(
 			scope: scope, name: name, nameRange: nameRange, parents: parents, roles: roles, body: body,
-			isGrammar: isGrammar)
-		return TermResult(
-			expression: Expr(kind: .classDeclaration(declaration), range: SourceRange(start, lexer.position)))
+			isGrammar: isGrammar, export: export)
+		let kind: ExprKind = isAnonymous ? .anonymousClass(declaration) : .classDeclaration(declaration)
+		return TermResult(expression: Expr(kind: kind, range: SourceRange(start, lexer.position)))
 	}
 
 	/// The attributes the roles of the given names bring along, or nil
@@ -257,6 +280,7 @@ extension Parser {
 		try checkPackageScope(scope, declaring: "role", at: nameStart)
 		lexer.position = nameEnd
 		try declare(.role(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
+		hasDeclaredPackage = true
 
 		let bodyScope = openScope(.roleBody(name))
 		classContexts.append(ClassContext(name: name, kind: .role))
@@ -267,12 +291,19 @@ extension Parser {
 		}
 
 		var roles: [TypeConstraint] = []
+		var export: ExportTrait? = nil
 		while true {
 			try lexer.skipWhitespace()
 			guard let trait = lexer.peekIdentifier(), Parser.traitKeywords.contains(trait.text),
 				isKeywordEnd(at: trait.end)
 			else {
 				break
+			}
+			if trait.text == "is", let exportEnd = exportTraitWordEnd(after: trait.end) {
+				let traitStart = lexer.position
+				lexer.position = exportEnd
+				export = try parseExportTrait(traitStart: traitStart, adding: export)
+				continue
 			}
 			guard trait.text == "does" else {
 				throw notYetImplemented(trait.text == "is" ? "Parents and traits on roles" : "Traits on roles", at: lexer.position)
@@ -314,9 +345,26 @@ extension Parser {
 		}
 
 		let declaration = RoleDeclaration(
-			scope: scope, name: name, nameRange: nameRange, signature: signature, roles: roles, body: body)
+			scope: scope, name: name, nameRange: nameRange, signature: signature, roles: roles, body: body,
+			export: export)
 		return TermResult(
 			expression: Expr(kind: .roleDeclaration(declaration), range: SourceRange(start, lexer.position)))
+	}
+
+	/// The offset just past the word `export` of the trait `is export`,
+	/// when that is what follows the `is` that ends at `isEnd`; nil when
+	/// something else follows. A type the program named `export` is not
+	/// the trait, and neither is the word with an adverb.
+	func exportTraitWordEnd(after isEnd: Int) -> Int? {
+		var probe = lexer
+		probe.position = isEnd
+		guard (try? probe.skipWhitespace()) != nil, let word = probe.peekIdentifier(), word.text == "export",
+			!CharacterClass.isOne(lexer.scalar(at: word.end), of: ":<["),
+			environment.classify(Name(word.text)) != .type
+		else {
+			return nil
+		}
+		return word.end
 	}
 
 	// MARK: Subsets
@@ -324,7 +372,8 @@ extension Parser {
 	/// Parses a `subset` declaration; the cursor is just past the keyword.
 	///
 	/// The parts after the name: `of` and the type that is narrowed, then
-	/// `where` and the condition; either may be left out. The condition
+	/// `where` and the condition; either may be left out. `is export`
+	/// stands anywhere in front of `where`. The condition
 	/// runs to the next loose operator, commas included.
 	mutating func parseSubsetDeclaration(start: Int, scope: DeclarationScope?) throws -> TermResult {
 		let keywordEnd = lexer.position
@@ -346,20 +395,29 @@ extension Parser {
 		var constraint: WhereClause? = nil
 		// The cursor stays just past the last part read: the space after it
 		// belongs to the declaration only when another part follows.
+		var export: ExportTrait? = nil
 		var probe = lexer
 		try probe.skipWhitespace()
-		if let word = probe.peekIdentifier(), word.text == "of", isKeywordEnd(at: word.end) {
-			lexer.position = word.end
-			try lexer.skipWhitespace()
-			let typeStart = lexer.position
-			guard let (typeName, typeEnd) = peekQualifiedName() else {
-				throw makeError(.malformed(what: "trait"), at: typeStart)
+		// `of` and `is export` come in either order, both in front of `where`.
+		while let word = probe.peekIdentifier(), isKeywordEnd(at: word.end) {
+			if word.text == "of" && baseType == nil {
+				lexer.position = word.end
+				try lexer.skipWhitespace()
+				let typeStart = lexer.position
+				guard let (typeName, typeEnd) = peekQualifiedName() else {
+					throw makeError(.malformed(what: "trait"), at: typeStart)
+				}
+				guard isTypeName(typeName), let type = try parseTypeConstraint() else {
+					throw invalidTypeName(typeName, at: typeEnd)
+				}
+				baseType = type
+				lexer.position = type.range.upperBound
+			} else if word.text == "is", let exportEnd = exportTraitWordEnd(after: word.end) {
+				lexer.position = exportEnd
+				export = try parseExportTrait(traitStart: probe.position, adding: export)
+			} else {
+				break
 			}
-			guard isTypeName(typeName), let type = try parseTypeConstraint() else {
-				throw invalidTypeName(typeName, at: typeEnd)
-			}
-			baseType = type
-			lexer.position = type.range.upperBound
 			probe = lexer
 			try probe.skipWhitespace()
 		}
@@ -377,7 +435,8 @@ extension Parser {
 
 		try declare(.type(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
 		let declaration = SubsetDeclaration(
-			scope: scope, name: name, nameRange: nameRange, baseType: baseType, constraint: constraint)
+			scope: scope, name: name, nameRange: nameRange, baseType: baseType, constraint: constraint,
+			export: export)
 		return TermResult(
 			expression: Expr(kind: .subsetDeclaration(declaration), range: SourceRange(start, lexer.position)),
 			acceptsPostfix: false)
@@ -389,38 +448,10 @@ extension Parser {
 	/// value being checked.
 	/// - Parameter limit: Only operators that bind tighter than it belong to the condition.
 	mutating func parseWhereClause(tighterThan limit: Precedence) throws -> WhereClause {
-		let start = lexer.position
 		let scope = openScope(.constraint)
 		let expression = try parseExpression(tighterThan: limit, afterInfix: true)
 		closeScope()
-		if Parser.isWhateverClosure(expression) {
-			throw notYetImplemented("Conditions written with the Whatever star", at: start)
-		}
 		return WhereClause(expression: expression, scope: scope)
-	}
-
-	/// True for an expression that a star among its operands turns into a
-	/// routine, as in `* > 0` and `*.elems + 1`. A star alone is a plain
-	/// value, and parentheses keep a star from reaching outside them.
-	static func isWhateverClosure(_ expression: Expr) -> Bool {
-		func isStar(_ operand: Expr) -> Bool {
-			if case .term("*") = operand.kind {
-				return true
-			}
-			return isWhateverClosure(operand)
-		}
-		switch expression.kind {
-		case .prefix(_, let operand), .postfix(_, let operand):
-			return isStar(operand)
-		case .infix(_, let left, let right):
-			return isStar(left) || isStar(right)
-		case .chain(let chain):
-			return chain.operands.contains(where: isStar)
-		case .methodCall(let call):
-			return isStar(call.invocant)
-		default:
-			return false
-		}
 	}
 
 	// MARK: Attributes
@@ -590,7 +621,11 @@ extension Parser {
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
 		}
-		let traits = try parseRoutineTraits(unsupported: "Traits on methods")
+		let traitsStart = lexer.position
+		let (traits, export) = try parseRoutineTraits(unsupported: "Traits on methods")
+		if let export, export.tags != [ExportTrait.defaultTag] {
+			throw notYetImplemented("Export tags on methods", at: traitsStart)
+		}
 		guard lexer.peek() == "{" else {
 			throw makeError(.missing(what: "block"), at: headEnd)
 		}

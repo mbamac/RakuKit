@@ -98,7 +98,7 @@ extension CodeGenerator {
 	func mayYieldContainer(_ expression: Expr) -> Bool {
 		switch expression.kind {
 		case .variable, .declaration, .assignment, .compoundAssignment, .parentheses, .ternary, .listInfix, .subscripted, .statementPrefix, .binding,
-			.attributeVariable, .contextualizer:
+			.attributeVariable, .contextualizer, .methodCallAssignment, .anonymousVariable:
 			return true
 		case .infix(let reference, _, _):
 			let row = OperatorLowering.infix[reference.canonicalSymbol]
@@ -189,7 +189,7 @@ extension CodeGenerator {
 				builder.emit(.loadConst, target, pooled)
 				break
 			}
-			if let twigil = variable.twigil {
+			if let twigil = variable.twigil, twigil != .positionalPlaceholder {
 				guard twigil == .dynamic else {
 					throw notYetImplemented("Variables with the twigil '\(twigil.rawValue)'", at: position)
 				}
@@ -214,6 +214,13 @@ extension CodeGenerator {
 					// An operator named as a routine: code the runtime
 					// makes once and keeps, which calls the built-in.
 					let pooled = builder.constant(rooted: operatorValue)
+					builder.emit(.loadConst, target, pooled)
+					break
+				}
+				if variable.sigil == .code, let routine = coreRoutine(named: variable.name, runtime) {
+					// A routine of the library that is written in the
+					// language is a value the runtime keeps.
+					let pooled = builder.constant(rooted: routine)
 					builder.emit(.loadConst, target, pooled)
 					break
 				}
@@ -245,12 +252,23 @@ extension CodeGenerator {
 				let empty = builder.constant(rooted: runtime.emptyValue)
 				builder.emit(.loadConst, target, empty)
 			default:
-				throw notYetImplemented("The term '\(name.text)'", at: position)
+				// A name the program declared without a sigil.
+				try emitTermName(name.text, at: position, into: target, &runtime)
 			}
+
+		case .termDeclaration(let declaration):
+			try emitTermDeclaration(declaration, at: position, into: target, &runtime)
 
 		case .term(let symbol):
 			guard symbol == "*" else {
-				throw notYetImplemented("The term '\(symbol)'", at: position)
+				// A term without an instruction of its own (`rand`, `time`,
+				// `now`) is the built-in routine of its name, called
+				// without arguments.
+				guard let routine = runtime.findRoutine(symbol) else {
+					throw notYetImplemented("The term '\(symbol)'", at: position)
+				}
+				try emitRoutineCall(routine, [], at: position, into: target, &runtime)
+				return
 			}
 			// The star as a value: what the upper end of `1..*` is.
 			let pooled = builder.constant(typeObject: .whatever)
@@ -335,6 +353,9 @@ extension CodeGenerator {
 				builder.emitCallNative(native, target, argumentCount: 1)
 				break
 			}
+			if call.name == "EVAL", try emitEvalMethod(call, at: position, into: target, &runtime) {
+				break
+			}
 			if call.arguments.arguments.contains(where: { argument in
 				if case .positional = argument {
 					return false
@@ -383,6 +404,12 @@ extension CodeGenerator {
 			release(to: mark)
 
 		case .declaration(let declaration):
+			if declaration.scope == .state || declaration.defaultValue != nil {
+				// Kept out of this function: what these need would lie
+				// in its frame.
+				try emitSpecialDeclaration(declaration, at: position, into: target, &runtime)
+				break
+			}
 			if let twigil = declaration.variable.twigil, twigil != .dynamic {
 				throw notYetImplemented("Variables with the twigil '\(twigil.rawValue)'", at: position)
 			}
@@ -542,6 +569,8 @@ extension CodeGenerator {
 				builder.emit(.loadConst, target, pooled)
 			case .gather:
 				try emitGather(prefix, at: position, into: target, &runtime)
+			case .do:
+				try emitDo(prefix, into: target, &runtime)
 			}
 
 		case .callerContext:
@@ -577,8 +606,8 @@ extension CodeGenerator {
 			release(to: mark)
 
 		case .hashComposer(let composer):
-			// A new hash from what the braces hold: one value, taken by the
-			// rule of assignment to a hash. The scope of the braces
+			// A new hash from what the braces hold: one value, which the
+			// native flattens before it fills the hash. The scope of the braces
 			// declares nothing, so it is not entered.
 			let mark = nextRegister
 			let window = try allocate(at: position)
@@ -681,6 +710,12 @@ extension CodeGenerator {
 
 		case .contextualizer(let contextualizer):
 			try emitContextualizer(contextualizer, at: position, into: target, &runtime)
+
+		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup,
+			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass:
+			// Kept out of this function, which every nested expression
+			// passes through: what these need would lie in its frame.
+			try emitLaterExpression(expression, into: target, &runtime)
 		}
 	}
 
@@ -1131,6 +1166,10 @@ extension CodeGenerator {
 
 	mutating func emitListInfix(_ reference: OperatorReference, _ operands: [Expr], into target: Register, _ runtime: inout Runtime) throws {
 		let position = reference.range.lowerBound
+		if CodeGenerator.definednessOperators.contains(reference.canonicalSymbol) {
+			try emitDefinednessChain(reference, operands, into: target, &runtime)
+			return
+		}
 		if let row = OperatorLowering.listInfix[reference.canonicalSymbol] {
 			switch row {
 			case .exclusiveOr:
@@ -1205,12 +1244,18 @@ extension CodeGenerator {
 		for (index, reference) in chain.operators.enumerated() {
 			if reference.canonicalSymbol == "~~" || reference.canonicalSymbol == "!~~" {
 				// The right side is computed with the left one as the topic,
-				// and then asked whether it accepts it.
-				try emitSmartmatchOperand(chain.operands[index + 1], topic: left, into: right, &runtime)
+				// and then asked whether it accepts it. A regex written
+				// with `m` is here the regex, not its match against the
+				// topic: the smartmatch does the matching.
+				let pattern = CodeGenerator.patternOperand(chain.operands[index + 1])
+				try emitSmartmatchOperand(pattern, topic: left, into: right, &runtime)
 				// A subset is no type a value has: a match against one is
 				// the check of its base type and of its condition.
-				if !(try emitSubsetSmartmatch(chain.operands[index + 1], left, negated: reference.canonicalSymbol == "!~~", at: reference.range.lowerBound, into: target, &runtime)) {
+				if !(try emitSubsetSmartmatch(pattern, left, negated: reference.canonicalSymbol == "!~~", at: reference.range.lowerBound, into: target, &runtime)) {
 					try emitSmartmatch(negated: reference.canonicalSymbol == "!~~", left, right, at: reference.range.lowerBound, into: target, &runtime)
+					if reference.canonicalSymbol == "~~" {
+						try emitSmartmatchValue(of: pattern, right, at: reference.range.lowerBound, into: target, &runtime)
+					}
 				}
 			} else if reference.canonicalSymbol == "=:=" {
 				try emitExpression(chain.operands[index + 1], into: right, &runtime)

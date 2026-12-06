@@ -315,8 +315,8 @@ public struct ListFlags: OptionSet, BitwiseCopyable, Sendable {
 	/// element can be assigned to, and reading one that does not exist
 	/// gives a container that creates it when assigned.
 	public static let array = ListFlags(rawValue: 1 << 0)
-	/// The object is a `Slip`: put into a list being built, outside of a
-	/// container, it gives the list its elements instead of itself.
+	/// The object is a `Slip`: put into a list being built, it gives the
+	/// list its elements instead of itself.
 	public static let slip = ListFlags(rawValue: 1 << 1)
 }
 
@@ -489,6 +489,10 @@ public struct CoreIntrinsics: BitwiseCopyable, Sendable {
 	/// Makes an `Array` from the value of the expression between square
 	/// brackets; without an argument, an empty one.
 	public var arrayLiteral: NativeID
+	/// Makes the `List` of the variables a declaration of several
+	/// variables names: the arguments as they are, containers included,
+	/// with no `Slip` taken apart.
+	public var variableList: NativeID
 	/// `die` written without arguments. One argument: the `$!` of the
 	/// routine, whose exception is thrown again; when it holds none, the
 	/// exception is `X::AdHoc` with the message `Died`.
@@ -550,6 +554,11 @@ public struct CoreIntrinsics: BitwiseCopyable, Sendable {
 	/// as the block takes. Three arguments: the fewest and the most the
 	/// block takes, and the number there is. Always fails.
 	public var wrongElementCount: NativeID
+	/// Makes the array a parameter of a loop's block that collects
+	/// arguments holds in one turn. One or two arguments: the raw value
+	/// of ``ParameterInfo/Slurp``, and the element of the turn when the
+	/// parameter takes it. Returns the array.
+	public var loopSlurpy: NativeID
 	/// Checks the type of a parameter that compiled code binds itself.
 	/// Three arguments: the value, the type object of the parameter's
 	/// type, the name of the parameter. Returns the value.
@@ -604,6 +613,7 @@ public struct CoreIntrinsics: BitwiseCopyable, Sendable {
 		noDispatcher = NativeID(raw: 0)
 		returnOutside = NativeID(raw: 0)
 		wrongElementCount = NativeID(raw: 0)
+		loopSlurpy = NativeID(raw: 0)
 		checkParameterType = NativeID(raw: 0)
 		assignVariable = NativeID(raw: 0)
 		exportRoutine = NativeID(raw: 0)
@@ -619,6 +629,7 @@ public struct CoreIntrinsics: BitwiseCopyable, Sendable {
 		addCandidate = NativeID(raw: 0)
 		setCapture = NativeID(raw: 0)
 		arrayLiteral = NativeID(raw: 0)
+		variableList = NativeID(raw: 0)
 		dieAgain = NativeID(raw: 0)
 		blockTopic = NativeID(raw: 0)
 	}

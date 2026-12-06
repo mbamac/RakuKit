@@ -43,6 +43,26 @@ extension DescriptorFlags {
 
 	// Any of the three.
 	static let native: DescriptorFlags = [.nativeInt, .nativeNum, .nativeStr]
+
+	/// The container turns a value that is not of its type into one that
+	/// is, by calling the method named in ``DescriptorLayout/coercion`` on
+	/// the value (`my IO() $x`). Such a descriptor is never
+	/// `unconstrained`, so the inline path of an assignment leaves the
+	/// container to the full one.
+	public static let coercing = DescriptorFlags(rawValue: 1 << 7)
+}
+
+extension DescriptorLayout {
+	/// Only in a descriptor marked ``DescriptorFlags/coercing``: the name
+	/// of the method that makes a value of the constraint's type, a
+	/// string object.
+	@inlinable @inline(__always)
+	public static var coercion: Int { 3 }
+
+	/// Number of fields of a descriptor marked
+	/// ``DescriptorFlags/coercing``.
+	@inlinable @inline(__always)
+	public static var coercingFieldCount: Int { 4 }
 }
 
 extension ExceptionName {
@@ -152,8 +172,21 @@ enum CoreVariables {
 			// The environment exists without anybody having made it.
 			return runtime.environmentHash()
 		}
+		if plain == "@ARGS" {
+			// So do the arguments of the program.
+			return runtime.argumentsArray()
+		}
 		if let global = runtime.existingGlobalVariable(plain) {
 			return global
+		}
+		// The variables of the process (`$*CWD`, `$*PROGRAM`, …) are made
+		// by a built-in routine the first time a program names them; it
+		// returns nothing for a name it does not know.
+		if let maker = runtime.findRoutine(Runtime.processVariableRoutineName) {
+			let made = try runtime.callNative(maker, [.int(Int64(name))])
+			if !made.isAbsent {
+				return made
+			}
 		}
 		throw runtime.raise(.dynamicNotFound, "Dynamic variable \(text) not found")
 	}
@@ -262,6 +295,17 @@ enum CoreVariables {
 }
 
 extension Runtime {
+	/// The name of the built-in routine that makes a variable of the
+	/// process the first time a program names it with the twigil `*`
+	/// and nothing else declares it.
+	///
+	/// The routine gets one argument, the symbol of the name with sigil
+	/// and twigil as an `Int`, and returns what the variable stands for:
+	/// a variable of the package `GLOBAL` under the name without the
+	/// twigil, which later lookups find by themselves; ``Value/absent``
+	/// for a name it does not make. No program can write the name.
+	public static let processVariableRoutineName = "process variable"
+
 	// MARK: Dynamic variables
 
 	// Tells whether a register content is a variable declared under a
@@ -333,6 +377,97 @@ extension Runtime {
 			return nil
 		}
 		return heap.permanentRoot(slot)
+	}
+
+	// MARK: Coercing variables
+
+	/// Makes a variable turn what is assigned to it into a value of one
+	/// type: a value of another type is replaced by what a method of it
+	/// gives, as in `my IO() $x`. The content the variable has now stays.
+	///
+	/// ```swift
+	/// let container = runtime.globalVariable("$CWD")
+	/// runtime.makeCoercing(container, to: pathType, by: "IO")
+	/// ```
+	///
+	/// - Parameters:
+	///   - container: The container of a scalar variable, in rooted
+	///     memory; anything else is left alone.
+	///   - type: The type the variable holds.
+	///   - method: The name of the method called on a value of any other
+	///     type; what it returns has to be of the type.
+	public mutating func makeCoercing(_ container: Value, to type: TypeID, by method: String) {
+		guard container.isContainer else {
+			return
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let old = heap.field(container.ref, ScalarLayout.descriptor)
+		// The fields of the old descriptor are alive through the
+		// container; the two strings are new.
+		let methodName = heap.keep(heap.makeStr(method))
+		let descriptor = heap.allocate(
+			type: .containerDescriptor,
+			fieldCount: DescriptorLayout.coercingFieldCount,
+			aux: DescriptorFlags([.rw, .coercing]).rawValue
+		)
+		heap.setField(descriptor, DescriptorLayout.constraint, .object(types.typeObject(of: type)))
+		heap.setField(descriptor, DescriptorLayout.defaultValue, .object(types.typeObject(of: type)))
+		heap.setField(descriptor, DescriptorLayout.name, heap.field(old.ref, DescriptorLayout.name))
+		heap.setField(descriptor, DescriptorLayout.coercion, methodName)
+		heap.setField(container.ref, ScalarLayout.descriptor, .object(descriptor))
+	}
+
+	// The assignment of a value that is not of the type a coercing
+	// container holds: the method of the descriptor is called on the
+	// value, and what it gives is stored when it is of the type. The
+	// method is code of the program or of the library, so everything the
+	// assignment still needs is protected for the call.
+	@inline(never)
+	mutating func assignCoerced(_ value: Value, to container: ObjRef, _ descriptor: ObjRef) throws(Raise) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(value)
+		heap.protect(.object(container))
+		heap.protect(.object(descriptor))
+		let method = heap.string(of: heap.field(descriptor, DescriptorLayout.coercion))
+		let constraint = heap.typeID(of: heap.field(descriptor, DescriptorLayout.constraint))
+		let made = heap.keep(heap.decont(try callMethod(symbols.intern(method), on: value)))
+		guard types.isSubtype(heap.typeID(of: made), of: constraint) else {
+			let name = heap.string(of: heap.field(descriptor, DescriptorLayout.name))
+			let shown = describeAsWritten(made, expected: constraint)
+			throw fail(
+				.typeCheckFailed,
+				"Type check failed in assignment to \(name); expected \(types.name(of: constraint)) but got \(shown)")
+		}
+		heap.setField(container, ScalarLayout.value, made)
+	}
+
+	// The check of an assignment to a container typed with a subset:
+	// whether the value belongs to it. False at once for a constraint
+	// that is no subset. The conditions are code of the program, so
+	// everything the assignment still needs is protected for the calls;
+	// `settled` is null when the container keeps its descriptor.
+	@inline(never)
+	mutating func assignedBelongsToSubset(
+		_ value: Value,
+		_ constraint: TypeID,
+		to container: ObjRef,
+		_ descriptor: ObjRef,
+		_ settled: ObjRef
+	) throws(Raise) -> Bool {
+		guard types.isSubset(constraint) else {
+			return false
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(value)
+		heap.protect(.object(container))
+		heap.protect(.object(descriptor))
+		if !settled.isNull {
+			heap.protect(.object(settled))
+		}
+		return try belongs(value, to: constraint)
 	}
 
 	// MARK: Natively typed variables

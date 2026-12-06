@@ -356,6 +356,7 @@ struct BytecodeTests {
 		}
 		builder.emitJumpIfPresent(p0, to: end)
 		builder.emitLeave(to: end)
+		builder.emitJumpIfSunk(p0, to: end)
 		builder.emitCall(t0, argumentCount: 1)
 		builder.emitCallNative(plus, t0, argumentCount: 2)
 		builder.emitCallMethod(method, t0, argumentCount: 1)
@@ -438,6 +439,7 @@ struct BytecodeTests {
 			"jumpIfNotGe r0, r1,",
 			"jumpIfPresent r0,",
 			"leaveTo r0,",
+			"jumpIfSunk r0,",
 		]
 		let tail: [String] = [
 			"call r2, 1",

@@ -303,10 +303,16 @@ struct HashSubscriptParserTests {
 		#expect(try subscripted("@a[1]").kind == .positional)
 	}
 
-	@Test("an angle bracket directly after a term that nothing closes is a comparison missing its space", arguments: ["$x<5", "%h<a", "$x<5 and 6"])
+	@Test("an angle bracket directly after a term that nothing closes is a comparison missing its space", arguments: ["$x<5", "$x<5 and 6"])
 	func unclosedAngle(code: String) {
 		let rejected = failure(of: code, declared: syntaxVariables)
 		#expect(rejected?.primary.kind == .adHoc(payload: "Whitespace required before < operator"), "parsing \(code)")
+	}
+
+	@Test("an angle bracket directly after a term followed by a word that nothing closes is an unclosed subscript")
+	func unclosedAngleWords() {
+		let rejected = failure(of: "%h<a", declared: syntaxVariables)
+		#expect(rejected?.primary.kind == .quoteWordsMissingCloser(opener: "<", closer: ">", openerLine: 1))
 	}
 
 	@Test("an angle bracket after a space is a comparison")
@@ -324,7 +330,7 @@ struct HashSubscriptParserTests {
 		#expect(keyed?.primary.kind == .undeclared(what: "Variable", symbol: "%g"))
 	}
 
-	@Test("subscripts that are not handled yet", arguments: ["%h«a»", "%h<<a>>", "%h{1; 2}", "$x.{'a'}", "$x.<a>"])
+	@Test("subscripts that are not handled yet", arguments: ["%h«a»", "%h<<a>>", "%h{1; 2}"])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code, declared: syntaxVariables)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")

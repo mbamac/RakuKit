@@ -109,7 +109,7 @@ struct ArrayParserTests {
 	}
 
 	@Test("forms of subscripts and arrays outside the supported subset are not yet implemented", arguments: [
-		"@a[0; 1]", "$x.{'a'}", "$x.<a>", "my @a[3]", "[+] 1, 2", "<<a b>>",
+		"@a[0; 1]", "my @a[3]", "[+] 1, 2", "<<a b>>",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code, declared: arrayVariables)

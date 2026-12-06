@@ -1,0 +1,73 @@
+# How a hash is built from a list. Each line is a program; see
+# scripts/vectors/program-vectors.pl. There are two rules. Braces flatten
+# their elements the way a parameter `*@` does and then read the result one
+# level deep; assignment, `%( )` and the hash of a list read the right side
+# one level deep without flattening. What is in a container (`$(...)`, a
+# scalar variable, an element of an array) is one element in both rules.
+
+# Braces: what is flattened
+my $h = { nums => 1, <a b c d> }; say $h
+my $h = { nums => 1, (<a b>, <c d>) }; say $h
+my $h = { nums => 1, ((<a b>), (<c d>,)) }; say $h
+my $h = { nums => 1, (1, (2, (3, 4))) }; say $h
+my $h = { nums => 1, [<a b>] }; say $h
+my $h = { nums => 1, ([1,2],[3,4]) }; say $h
+my @arr = <p q>; my $h = { nums => 1, @arr }; say $h
+my $h = { nums => 1, 1..4 }; say $h
+my $h = { nums => 1, (1..4).map(* + 1) }; say $h
+my %src = u => 1; my $h = { nums => 1, %src }; say $h
+my $h = { nums => 1, (a => 1, b => 2) }; say $h
+my $h = { nums => 1, [a => 1, b => 2] }; say $h
+my $h = { nums => 1, |<a b> }; say $h
+my $l := <m n>; my $h = { nums => 1, $l }; say $h
+my $h = { k => (1,2) }; say $h
+my $h = { x => 0, 1..200 }; say $h.elems
+# Braces: what is in a container is one element
+my $h = { nums => 1, $(<a b>), 3 }; say $h
+my $sc = <s t>; my $h = { nums => 1, $sc, 3 }; say $h
+my $h = { nums => 1, ($(1,2), 3) }; say $h
+my %src = u => 1; my $item-hash = %src; my $h = { nums => 1, $item-hash, 3 }; say $h
+my %src = u => 1; my $item-hash = %src; my $h = { a => 1, $item-hash, 3 }; say $h.elems
+# Braces: errors
+my $h = { nums => 1, [<a b>], 3 }; say $h
+my $h = { nums => 1, $(<a b>) }; say $h
+my $sc = <s t>; my $h = { nums => 1, $sc }; say $h
+my %src = u => 1; my $item-hash = %src; my $h = { nums => 1, $item-hash }; say $h
+my $h = { nums => 1, $(a => 1, b => 2) }; say $h
+my $h = { nums => 1, (1,2), 5 }; say $h
+# Assignment: nothing is flattened
+my %h = nums => 1, <a b c d>; say %h
+my %h = nums => 1, [<a b>]; say %h
+my @arr = <p q>; my %h = nums => 1, @arr; say %h
+my %h = nums => 1, 1..4; say %h
+my %h = nums => 1, (a => 1, b => 2); say %h
+my %h = nums => 1, [a => 1, b => 2]; say %h
+my %h = nums => 1, (1, (2, (3, 4))); say %h
+my %src = u => 1; my $item-hash = %src; my %h = nums => 1, $item-hash; say %h
+my %h = nums => 1, [<a b>], 3; say %h
+my %h = nums => 1, $(<a b>), 3; say %h
+my %src = u => 1; my $item-hash = %src; my %h = nums => 1, $item-hash, 3; say %h
+my %src = u => 1; my %h = nums => 1, %src; say %h
+my %h = 'k', (1,2), 'z', 4; say %h
+my %h = (1,2), 'v'; say %h
+my %h = 'a', 1, (1,2), 'v'; say %h
+# Assignment: a single right side is read even in a container
+my $sc = <s t>; my %h = $sc; say %h
+my %h = [<a b>]; say %h
+my %src = u => 1; my $item-hash = %src; my %h = $item-hash; say %h
+my $sc = <s t>; say %( $sc )
+say %( <a b c d> )
+say %( [<a b>] )
+say %( nums => 1, $(<a b>), 3 )
+say %( nums => 1, <a b c d> )
+say %( nums => 1, [<a b>] )
+# Assignment: the source is an array or a Seq
+my @p = a => 1, b => 2; my %h = @p; say %h
+my @p = [1,2],[3,4]; my %h = @p; say %h
+my @p = (1,2),(3,4); my %h = @p; say %h
+my %a = u => 1; my @p = %a, 'x'; my %h = @p; say %h.elems
+my %h = (<a b>, <c d>).map({ $_ }); say %h
+# The hash is read while it is being replaced
+my %h = a => 5; %h = z => %h<a>, y => 2; say %h
+my %h = a => 1; %h = %h, b => 2; say %h
+my %h = a => 1, b => 2; my %g = %h; %g<a> = 9; say %h<a>

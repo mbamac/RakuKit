@@ -59,7 +59,12 @@ let package = Package(
 		// products of the two modules would otherwise share their paths.
 		.executableTarget(
 			name: "rakuswift",
-			dependencies: ["RakuKit"]
+			dependencies: ["RakuKit"],
+			// One directory per language; copied whole so that each
+			// language keeps its own `help.txt`.
+			resources: [
+				.copy("Resources"),
+			]
 		),
 		// Measurement program for the VM loop. It is not a product: clients of
 		// the package never build it. It depends on the core alone so that the

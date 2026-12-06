@@ -3,15 +3,24 @@
 # the informative lines of a subtest, the diagnostics go to the standard
 # output, so that a TAP consumer can attach them to the test.
 #
-# The routines declared with `our` are what a program that says `use Test`
-# gets; the plain `sub`s are private. Every routine that reports a result is
+# The routines marked `is export` are what a program that says `use Test`
+# gets; the others are private. Every routine that reports a result is
 # marked `test-assertion`: the place printed after a failure is the call of
 # the outermost such routine, found by `callframe-of-assertion`.
+#
+# The module is loaded once per interpreter, and its state outlives a
+# program. Its `END` block runs at the end of every program that used it
+# and sets the state back, so that the next program starts with no plan,
+# no tests and no failures.
+
+unit module Test;
 
 # Thrown by `plan :skip-all` inside a subtest to leave its code.
 my class SubtestsSkipped is Exception {
 }
 
+# Every variable below has the value it starts with set again by
+# `reset-state`; a new one goes there too.
 my $planned = 0;
 my $no_plan = 1;
 my $run = 0;
@@ -42,8 +51,31 @@ my $die_var = 'PERL6';
 # The context `throws-like` evaluates a string in, when `fails-like` is
 # the one that was called from the program.
 my $throws_context;
-# The operators `cmp-ok` finds by name.
+# The operators `cmp-ok` finds by name; a table that is the same for
+# every program, so it is not set back.
 my %operators;
+
+# Sets the state back to what a program finds before its first test.
+sub reset-state() {
+	$planned = 0;
+	$no_plan = 1;
+	$run = 0;
+	$failed = 0;
+	$done = 0;
+	$todo_upto = 0;
+	$todo_reason = '';
+	$indents = '';
+	$subtest_level = 0;
+	$subtest_todo_reason = '';
+	$pseudo_fails = 0;
+	$subtest_kind = '';
+	@saved = ();
+	$forced = 0;
+	$env_read = False;
+	$die_on_fail = False;
+	$die_var = 'PERL6';
+	$throws_context = Any;
+}
 
 sub load-environment() {
 	$env_read = True;
@@ -323,9 +355,9 @@ sub stringify($value) {
 	$text;
 }
 
-# The test routines declared with `our` follow.
+# The exported test routines follow.
 
-our sub plan($count?, :$skip-all) {
+sub plan($count?, :$skip-all) is export {
 	if $skip-all.defined {
 		say($indents ~ '1..0 # Skipped: ' ~ $skip-all);
 		if !$subtest_level {
@@ -351,35 +383,35 @@ our sub plan($count?, :$skip-all) {
 	}
 }
 
-our sub pass($desc?) is test-assertion is hidden-from-backtrace {
+sub pass($desc?) is export is test-assertion is hidden-from-backtrace {
 	finish(proclaim(True, $desc // '', ''));
 }
 
-our sub flunk($desc?) is test-assertion is hidden-from-backtrace {
+sub flunk($desc?) is export is test-assertion is hidden-from-backtrace {
 	finish(proclaim(False, $desc // '', ''));
 }
 
-our multi sub ok($cond) is test-assertion is hidden-from-backtrace {
+multi sub ok($cond) is export is test-assertion is hidden-from-backtrace {
 	finish(proclaim($cond, '', ''));
 }
 
-our multi sub ok($cond, $desc) is test-assertion is hidden-from-backtrace {
+multi sub ok($cond, $desc) is export is test-assertion is hidden-from-backtrace {
 	finish(proclaim($cond, $desc, ''));
 }
 
-our multi sub nok($cond) is test-assertion is hidden-from-backtrace {
+multi sub nok($cond) is export is test-assertion is hidden-from-backtrace {
 	finish(proclaim(!$cond, '', ''));
 }
 
-our multi sub nok($cond, $desc) is test-assertion is hidden-from-backtrace {
+multi sub nok($cond, $desc) is export is test-assertion is hidden-from-backtrace {
 	finish(proclaim(!$cond, $desc, ''));
 }
 
-our multi sub is($got, $expected) is test-assertion is hidden-from-backtrace {
+multi sub is($got, $expected) is export is test-assertion is hidden-from-backtrace {
 	check-is($got, $expected, '');
 }
 
-our multi sub is($got, $expected, $desc) is test-assertion is hidden-from-backtrace {
+multi sub is($got, $expected, $desc) is export is test-assertion is hidden-from-backtrace {
 	check-is($got, $expected, $desc);
 }
 
@@ -414,15 +446,15 @@ sub check-isnt($got, $expected, $desc) {
 	finish($ok);
 }
 
-our multi sub isnt($got, $expected) is test-assertion is hidden-from-backtrace {
+multi sub isnt($got, $expected) is export is test-assertion is hidden-from-backtrace {
 	check-isnt($got, $expected, '');
 }
 
-our multi sub isnt($got, $expected, $desc) is test-assertion is hidden-from-backtrace {
+multi sub isnt($got, $expected, $desc) is export is test-assertion is hidden-from-backtrace {
 	check-isnt($got, $expected, $desc);
 }
 
-our sub cmp-ok($got, $op, $expected, $desc?) is test-assertion is hidden-from-backtrace {
+sub cmp-ok($got, $op, $expected, $desc?) is export is test-assertion is hidden-from-backtrace {
 	if $got ~~ Failure {
 		# Looking at a failure marks it as handled.
 		$got.defined;
@@ -494,7 +526,7 @@ sub check-approx($got, $expected, $abs_tol, $rel_tol, $desc) {
 # Without a tolerance, a value near zero is compared by the absolute
 # difference, any other by the relative one. A numeric third argument is
 # the absolute tolerance, the description comes after it.
-our sub is-approx($got, $expected, $third?, $fourth?, :$rel-tol, :$abs-tol) is test-assertion is hidden-from-backtrace {
+sub is-approx($got, $expected, $third?, $fourth?, :$rel-tol, :$abs-tol) is export is test-assertion is hidden-from-backtrace {
 	if $rel-tol.defined || $abs-tol.defined {
 		return check-approx($got, $expected, $abs-tol, $rel-tol, $third // '');
 	}
@@ -507,14 +539,15 @@ our sub is-approx($got, $expected, $third?, $fourth?, :$rel-tol, :$abs-tol) is t
 	check-approx($got, $expected, Nil, 1e-6, $third // '');
 }
 
-our sub is-deeply($got, $expected, $desc?) is test-assertion is hidden-from-backtrace {
-	# A sequence is compared as the list it makes.
+sub is-deeply($got, $expected, $desc?) is export is test-assertion is hidden-from-backtrace {
+	# A sequence is compared as the list it makes; the type object `Seq`
+	# has no values and is compared as it is.
 	my $left = $got;
 	my $right = $expected;
-	if $left ~~ Seq {
+	if $left.defined && $left ~~ Seq {
 		$left = $left.cache;
 	}
-	if $right ~~ Seq {
+	if $right.defined && $right ~~ Seq {
 		$right = $right.cache;
 	}
 	my $test = $left eqv $right;
@@ -535,7 +568,7 @@ our sub is-deeply($got, $expected, $desc?) is test-assertion is hidden-from-back
 	finish($ok);
 }
 
-our sub isa-ok($var, $type, $desc?) is test-assertion is hidden-from-backtrace {
+sub isa-ok($var, $type, $desc?) is export is test-assertion is hidden-from-backtrace {
 	my $text = $desc.defined ?? $desc !! "The object is-a '" ~ $type.raku() ~ "'";
 	my $result;
 	if $type.defined && $type ~~ Str {
@@ -551,7 +584,7 @@ our sub isa-ok($var, $type, $desc?) is test-assertion is hidden-from-backtrace {
 	finish($ok);
 }
 
-our sub does-ok($var, $type, $desc?) is test-assertion is hidden-from-backtrace {
+sub does-ok($var, $type, $desc?) is export is test-assertion is hidden-from-backtrace {
 	my $text = $desc.defined ?? $desc !! "The object does role '" ~ $type.raku() ~ "'";
 	my $ok = proclaim($var.does($type), $text, '');
 	if !$ok {
@@ -560,7 +593,7 @@ our sub does-ok($var, $type, $desc?) is test-assertion is hidden-from-backtrace 
 	finish($ok);
 }
 
-our sub can-ok($var, $meth, $desc?) is test-assertion is hidden-from-backtrace {
+sub can-ok($var, $meth, $desc?) is export is test-assertion is hidden-from-backtrace {
 	my $text = $desc;
 	if !$desc.defined {
 		$text = ($var.defined ?? "An object of type '" !! "The type '") ~ $var.WHAT.raku() ~ "' can do the method '" ~ $meth ~ "'";
@@ -572,7 +605,7 @@ our sub can-ok($var, $meth, $desc?) is test-assertion is hidden-from-backtrace {
 	finish(proclaim($can, $text, ''));
 }
 
-our sub like($got, $expected, $desc?) is test-assertion is hidden-from-backtrace {
+sub like($got, $expected, $desc?) is export is test-assertion is hidden-from-backtrace {
 	my $text = $got.Str;
 	my $ok = proclaim(?($text ~~ $expected), $desc // 'text matches ' ~ $expected.raku(), '');
 	if !$ok {
@@ -581,7 +614,7 @@ our sub like($got, $expected, $desc?) is test-assertion is hidden-from-backtrace
 	finish($ok);
 }
 
-our sub unlike($got, $expected, $desc?) is test-assertion is hidden-from-backtrace {
+sub unlike($got, $expected, $desc?) is export is test-assertion is hidden-from-backtrace {
 	my $text = $got.Str;
 	my $ok = proclaim(!($text ~~ $expected), $desc // 'text does not match ' ~ $expected.raku(), '');
 	if !$ok {
@@ -590,8 +623,7 @@ our sub unlike($got, $expected, $desc?) is test-assertion is hidden-from-backtra
 	finish($ok);
 }
 
-# Only the module of this file can be loaded by `use-ok`.
-our sub use-ok($code, $desc?) is test-assertion is hidden-from-backtrace {
+sub use-ok($code, $desc?) is export is test-assertion is hidden-from-backtrace {
 	my $lived = False;
 	try {
 		EVAL('use ' ~ $code);
@@ -605,7 +637,7 @@ our sub use-ok($code, $desc?) is test-assertion is hidden-from-backtrace {
 	finish($ok);
 }
 
-our multi sub dies-ok($code) is hidden-from-backtrace {
+multi sub dies-ok($code) is export is hidden-from-backtrace {
 	my $died = True;
 	try {
 		$code();
@@ -614,7 +646,7 @@ our multi sub dies-ok($code) is hidden-from-backtrace {
 	finish(proclaim($died, '', ''));
 }
 
-our multi sub dies-ok($code, $desc) is hidden-from-backtrace {
+multi sub dies-ok($code, $desc) is export is hidden-from-backtrace {
 	my $died = True;
 	try {
 		$code();
@@ -623,7 +655,7 @@ our multi sub dies-ok($code, $desc) is hidden-from-backtrace {
 	finish(proclaim($died, $desc, ''));
 }
 
-our sub lives-ok($code, $desc?) is hidden-from-backtrace {
+sub lives-ok($code, $desc?) is export is hidden-from-backtrace {
 	my $lived = False;
 	try {
 		$code();
@@ -651,12 +683,12 @@ sub eval-exception($code) {
 	$!;
 }
 
-our sub eval-dies-ok($code, $desc?) is test-assertion is hidden-from-backtrace {
+sub eval-dies-ok($code, $desc?) is export is test-assertion is hidden-from-backtrace {
 	my $error = eval-exception($code);
 	finish(proclaim($error.defined, $desc // '', ''));
 }
 
-our sub eval-lives-ok($code, $desc?) is test-assertion is hidden-from-backtrace {
+sub eval-lives-ok($code, $desc?) is export is test-assertion is hidden-from-backtrace {
 	my $error = eval-exception($code);
 	my $ok = proclaim(!$error.defined, $desc // '', '');
 	if !$ok {
@@ -667,7 +699,7 @@ our sub eval-lives-ok($code, $desc?) is test-assertion is hidden-from-backtrace 
 
 # Runs the code with an exit handler that records the status instead of
 # ending the program.
-our sub exits-ok($code, $exit = 0, $desc?) is hidden-from-backtrace {
+sub exits-ok($code, $exit = 0, $desc?) is export is hidden-from-backtrace {
 	my $got;
 	my $seen = False;
 	my &*EXIT = { $seen = True; $got = $_ };
@@ -675,15 +707,15 @@ our sub exits-ok($code, $exit = 0, $desc?) is hidden-from-backtrace {
 	finish(proclaim($seen && $got == $exit, $desc // 'Checking for exit(' ~ $exit ~ ')', ''));
 }
 
-our multi sub skip() is test-assertion is hidden-from-backtrace {
+multi sub skip() is export is test-assertion is hidden-from-backtrace {
 	proclaim(True, '', '# SKIP');
 }
 
-our multi sub skip($reason) is test-assertion is hidden-from-backtrace {
+multi sub skip($reason) is export is test-assertion is hidden-from-backtrace {
 	proclaim(True, $reason, '# SKIP ');
 }
 
-our multi sub skip($reason, $count) is test-assertion is hidden-from-backtrace {
+multi sub skip($reason, $count) is export is test-assertion is hidden-from-backtrace {
 	unless $count ~~ Int {
 		die 'skip() was passed a non-integer number of tests.  Did you get the arguments backwards or use a non-integer number?';
 	}
@@ -694,7 +726,7 @@ our multi sub skip($reason, $count) is test-assertion is hidden-from-backtrace {
 	}
 }
 
-our sub skip-rest($reason = '<unknown>') is test-assertion is hidden-from-backtrace {
+sub skip-rest($reason = '<unknown>') is export is test-assertion is hidden-from-backtrace {
 	if $no_plan {
 		die 'A plan is required in order to use skip-rest';
 	}
@@ -703,21 +735,21 @@ our sub skip-rest($reason = '<unknown>') is test-assertion is hidden-from-backtr
 
 # The next `$count` tests are expected to fail. The space in front of the
 # marker keeps it out of the description escaping.
-our multi sub todo($reason) {
+multi sub todo($reason) is export {
 	$todo_upto = $run + 1;
 	$todo_reason = ' # TODO ' ~ $reason;
 }
 
-our multi sub todo($reason, $count) {
+multi sub todo($reason, $count) is export {
 	$todo_upto = $run + $count;
 	$todo_reason = ' # TODO ' ~ $reason;
 }
 
-our sub diag($message) is hidden-from-backtrace {
+sub diag($message) is export is hidden-from-backtrace {
 	emit-diag($message, 1);
 }
 
-our sub bail-out($desc?) is hidden-from-backtrace {
+sub bail-out($desc?) is export is hidden-from-backtrace {
 	say('Bail out!' ~ ($desc ?? ' ' ~ $desc !! ''));
 	$done = 1;
 	$forced = 255;
@@ -726,7 +758,7 @@ our sub bail-out($desc?) is hidden-from-backtrace {
 
 # Closes the plan when there was none, and reports a plan that was not met
 # and the failed tests. Returns whether everything was in order.
-our sub done-testing() {
+sub done-testing() is export {
 	$done = 1;
 	if $no_plan {
 		$planned = $run;
@@ -747,7 +779,7 @@ our sub done-testing() {
 # Runs the code as a test of its own, with its own plan, counters and
 # lines indented by four spaces, and reports one test for the whole. The
 # arguments are the description and the code, in either order, or a pair.
-our sub subtest($first, $second?) is hidden-from-backtrace {
+sub subtest($first, $second?) is export is hidden-from-backtrace {
 	my $code;
 	my $desc = '';
 	if $first ~~ Pair {
@@ -817,7 +849,7 @@ sub check-matchers($matchers) {
 	}
 }
 
-our sub throws-like($code, $type, $reason?, *%matcher) is hidden-from-backtrace {
+sub throws-like($code, $type, $reason?, *%matcher) is export is hidden-from-backtrace {
 	check-matchers(%matcher);
 	# The context of the program, so that a string sees its variables.
 	my $context = $throws_context;
@@ -879,7 +911,7 @@ our sub throws-like($code, $type, $reason?, *%matcher) is hidden-from-backtrace 
 	}, $reason // 'did we throws-like ' ~ $type.^name ~ '?');
 }
 
-our sub fails-like($test, $type, $reason?, *%matcher) is hidden-from-backtrace {
+sub fails-like($test, $type, $reason?, *%matcher) is export is hidden-from-backtrace {
 	check-matchers(%matcher);
 	$throws_context = CALLER::;
 	my $outcome = subtest(sub {
@@ -909,17 +941,25 @@ our sub fails-like($test, $type, $reason?, *%matcher) is hidden-from-backtrace {
 # The exit status is the number of failed tests, at most 254, or 255 when
 # the plan was not met, or when the program ended by a bail-out or a fatal
 # failure. A program with a plan does not have to say `done-testing`.
+#
+# `exit` leaves this block, so the state is set back for the next program
+# before it is called.
 END {
 	if !$no_plan && !$done {
 		done-testing();
 	}
+	my $status = 0;
 	if $forced {
-		exit($forced);
+		$status = $forced;
 	}
-	if $failed > 0 {
-		exit($failed < 254 ?? $failed !! 254);
+	elsif $failed > 0 {
+		$status = $failed < 254 ?? $failed !! 254;
 	}
-	if !$no_plan && ($planned || $run) && $planned != $run {
-		exit(255);
+	elsif !$no_plan && ($planned || $run) && $planned != $run {
+		$status = 255;
+	}
+	reset-state();
+	if $status {
+		exit($status);
 	}
 }

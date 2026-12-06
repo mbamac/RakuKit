@@ -54,15 +54,23 @@ extension Statement {
 			}
 			return TreeText.list("mod", parts)
 		case .use(let statement):
+			// The keyword, the name with its adverbs, then every tag after
+			// a colon and at last the other values.
+			let keyword = statement.keyword.rawValue
 			switch statement.target {
 			case .module(let name):
+				var parts = TreeText.adverbs(statement.adverbs)
+				parts += statement.tags.map { ":" + $0.name }
 				if let arguments = statement.arguments {
-					return "(use \(name.text) \(arguments.treeDescription))"
+					parts.append(arguments.treeDescription)
 				}
-				return "(use \(name.text))"
+				return TreeText.list("\(keyword) \(name.text)", parts)
 			case .version(let version):
-				return "(use v\(version))"
+				return "(\(keyword) v\(version))"
 			}
+		case .unit(let declaration):
+			return TreeText.list(
+				"unit \(declaration.keyword.rawValue) \(declaration.name.text)", TreeText.adverbs(declaration.adverbs))
 		case .handler(let handler):
 			return "(\(handler.kind.rawValue) \(handler.body.treeDescription))"
 		case .when(let statement):
@@ -77,9 +85,15 @@ extension Statement {
 }
 
 extension Block {
-	/// The block in parenthesized prefix form: `(block …)`.
+	/// The block in parenthesized prefix form: `(block …)`. Placeholder
+	/// variables come first, in the order of the parameters they are:
+	/// `(block (placeholders $^a $^b) …)`.
 	public var treeDescription: String {
-		return TreeText.list("block", statements.map { $0.treeDescription })
+		var parts: [String] = []
+		if !placeholders.isEmpty {
+			parts.append(TreeText.list("placeholders", placeholders.map { $0.text }))
+		}
+		return TreeText.list("block", parts + statements.map { $0.treeDescription })
 	}
 }
 
@@ -153,15 +167,11 @@ extension Expr {
 			return TreeText.list(
 				"method \(call.name)", [call.invocant.treeDescription] + TreeText.arguments(call.arguments))
 		case .declaration(let declaration):
-			var parts: [String] = []
-			if let initializer = declaration.initializer {
-				switch initializer {
-				case .assign(let value):
-					parts.append("(= \(value.treeDescription))")
-				case .bind(let value):
-					parts.append("(:= \(value.treeDescription))")
-				}
+			var parts = TreeText.export(declaration.export)
+			if let defaultValue = declaration.defaultValue {
+				parts.append("(is default \(defaultValue.treeDescription))")
 			}
+			parts += TreeText.initializer(declaration.initializer)
 			var head = [declaration.scope.rawValue]
 			if let type = declaration.type {
 				head.append(type.name.text)
@@ -204,6 +214,7 @@ extension Expr {
 				parts.append(signature.treeDescription)
 			}
 			parts += TreeText.traits(routine.traits)
+			parts += TreeText.exportTags(routine.export)
 			parts.append(routine.body.treeDescription)
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .statementPrefix(let prefix):
@@ -238,10 +249,12 @@ extension Expr {
 			}
 			head.append(package.keyword.rawValue)
 			head.append(package.name.text)
-			return "(\(head.joined(separator: " ")) \(package.body.treeDescription))"
-		case .classDeclaration(let declaration):
+			let parts = TreeText.adverbs(package.adverbs) + [package.body.treeDescription]
+			return TreeText.list(head.joined(separator: " "), parts)
+		case .classDeclaration(let declaration), .anonymousClass(let declaration):
 			// The head lists what was written: a declarator, `class`, the
 			// name, every parent after `is` and then every role after `does`.
+			// A class without a name shows the name its node has: `<anon>`.
 			var head: [String] = []
 			if let scope = declaration.scope {
 				head.append(scope.rawValue)
@@ -254,7 +267,8 @@ extension Expr {
 			for role in declaration.roles {
 				head.append("does \(role.text)")
 			}
-			return "(\(head.joined(separator: " ")) \(declaration.body.treeDescription))"
+			let parts = TreeText.export(declaration.export) + [declaration.body.treeDescription]
+			return TreeText.list(head.joined(separator: " "), parts)
 		case .attributeDeclaration(let attribute):
 			var head = ["has"]
 			if let type = attribute.type {
@@ -319,7 +333,7 @@ extension Expr {
 			for role in declaration.roles {
 				head.append("does \(role.text)")
 			}
-			var parts: [String] = []
+			var parts = TreeText.export(declaration.export)
 			if let signature = declaration.signature {
 				parts.append(signature.treeDescription)
 			}
@@ -336,7 +350,7 @@ extension Expr {
 			if let baseType = declaration.baseType {
 				head.append("of \(baseType.text)")
 			}
-			var parts: [String] = []
+			var parts = TreeText.export(declaration.export)
 			if let constraint = declaration.constraint {
 				parts.append("(where \(constraint.expression.treeDescription))")
 			}
@@ -357,6 +371,74 @@ extension Expr {
 				[call.invocant.treeDescription] + TreeText.arguments(call.arguments))
 		case .callerContext:
 			return "(caller-context)"
+		case .termDeclaration(let declaration):
+			// The head lists what was written: a declarator, `constant`,
+			// a type and the name after its backslash.
+			var head: [String] = []
+			if let scope = declaration.scope {
+				head.append(scope.rawValue)
+			}
+			if declaration.isConstant {
+				head.append("constant")
+			}
+			if let type = declaration.type {
+				head.append(type.text)
+			}
+			head.append("\\" + declaration.name)
+			let parts = TreeText.export(declaration.export) + TreeText.initializer(declaration.initializer)
+			return TreeText.list(head.joined(separator: " "), parts)
+		case .methodCallAssignment(let call):
+			// `(method= sort invocant arguments…)`.
+			return TreeText.list(
+				"method= \(call.name)", [call.invocant.treeDescription] + TreeText.arguments(call.arguments))
+		case .declarationList(let declaration):
+			// `(my (vars $a Int $b @) (= …))`: a sigil alone has no name.
+			var names: [String] = []
+			for element in declaration.elements {
+				if let type = element.type {
+					names.append(type.text)
+				}
+				names.append(element.variable?.text ?? element.sigil.rawValue)
+			}
+			var parts = [TreeText.list("vars", names)]
+			if let initializer = declaration.initializer {
+				parts.append("(= \(initializer.treeDescription))")
+			}
+			return TreeText.list(declaration.scope.rawValue, parts)
+		case .anonymousVariable(let declaration):
+			// Like a declaration, with the sigil alone in the place of the variable.
+			var head = [declaration.scope.rawValue]
+			if let type = declaration.type {
+				head.append(type.name.text)
+			}
+			head.append(declaration.sigil.rawValue)
+			return TreeText.list(head.joined(separator: " "), TreeText.initializer(declaration.initializer))
+		case .capture(let arguments):
+			return TreeText.list("capture", TreeText.arguments(arguments))
+		case .definiteType(let type):
+			// `(definite Int:D)`, with the arguments after it when there are any.
+			return TreeText.list("definite \(type.text)", type.arguments.map { TreeText.arguments($0.list) } ?? [])
+		case .packageLookup(let lookup):
+			return "(lookup \(lookup.package.text) \(TreeText.quoted(lookup.symbol)))"
+		case .enumDeclaration(let declaration):
+			// `(my enum A (keys a b c) values)`.
+			var head: [String] = []
+			if let scope = declaration.scope {
+				head.append(scope.rawValue)
+			}
+			head.append("enum")
+			head.append(declaration.name.text)
+			return TreeText.list(
+				head.joined(separator: " "), [TreeText.list("keys", declaration.keys), declaration.values.treeDescription])
+		case .match(let literal):
+			return "(match \(literal.pattern.treeDescription))"
+		case .callerChain(let levels):
+			return "(caller-context \(levels))"
+		case .whateverCode(let code):
+			// `(whatever-code 2 body)`: the number of arguments, then the body.
+			return "(whatever-code \(code.parameterCount) \(code.body.treeDescription))"
+		case .whateverParameter(let index):
+			return "(whatever-param \(index))"
 		}
 	}
 }
@@ -406,7 +488,11 @@ extension Signature {
 				words.append("::" + capture.name.text)
 			}
 			let unnamed = parameter.isLiteral ? "literal" : "anonymous"
-			words.append(prefix + (parameter.variable?.text ?? unnamed) + (parameter.mark?.rawValue ?? ""))
+			let name = parameter.variable?.text ?? parameter.sigilless.map { "\\" + $0.name } ?? unnamed
+			words.append(prefix + name + (parameter.mark?.rawValue ?? ""))
+			if let nested = parameter.subSignature {
+				words.append(nested.treeDescription)
+			}
 			for trait in parameter.traits {
 				words.append("is \(trait.rawValue)")
 			}
@@ -417,6 +503,10 @@ extension Signature {
 				words.append("(= \(defaultValue.treeDescription))")
 			}
 			parts.append("(\(words.joined(separator: " ")))")
+		}
+		// The type after the arrow comes last: `(returns Int:D)`.
+		if let returnType {
+			parts.append("(returns \(returnType.text))")
 		}
 		return TreeText.list("sig", parts)
 	}
@@ -519,6 +609,40 @@ enum TreeText {
 			return "(\(head))"
 		}
 		return "(\(head) \(parts.joined(separator: " ")))"
+	}
+
+	/// The adverbs after the name of a module or a package, one part each: `(adverb ver (words "1.0"))`.
+	static func adverbs(_ adverbs: [PairLiteral]) -> [String] {
+		return adverbs.map { "(adverb \($0.key) \($0.value.treeDescription))" }
+	}
+
+	/// `is export` on a declaration that is no routine: `(is export)`,
+	/// followed by `(tags a b)` when tags are written; nothing without the trait.
+	static func export(_ export: ExportTrait?) -> [String] {
+		guard let export else {
+			return []
+		}
+		return ["(is export)"] + exportTags(export)
+	}
+
+	/// The initializer of a declaration, when there is one: `(= value)` or `(:= value)`.
+	static func initializer(_ initializer: Initializer?) -> [String] {
+		switch initializer {
+		case .assign(let value)?:
+			return ["(= \(value.treeDescription))"]
+		case .bind(let value)?:
+			return ["(:= \(value.treeDescription))"]
+		case nil:
+			return []
+		}
+	}
+
+	/// The tags of `is export` when any are written: `(tags a b)`.
+	static func exportTags(_ export: ExportTrait?) -> [String] {
+		guard let export, export.tags != [ExportTrait.defaultTag] else {
+			return []
+		}
+		return ["(tags \(export.tags.joined(separator: " ")))"]
 	}
 
 	/// A block with the parameters written in front of it, if any: `(sig …) (block …)`.

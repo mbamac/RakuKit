@@ -292,26 +292,29 @@ struct ModuleSemanticsTests {
 		#expect(result.run.says == [["program end"], ["module end"]], "\(result.run.summary)")
 	}
 
-	@Test("a module that is not there is not yet implemented", arguments: HeapMode.allCases)
+	@Test("a module that is not there is an unsatisfied dependency that names it", arguments: HeapMode.allCases)
 	func unknownModule(_ mode: HeapMode) throws {
 		let result = try runEnding(["1;\nuse Nonesuch"], modules: Self.table, mode)
 		let failure = try #require(result.run.failure, "\(result.run.summary)")
-		#expect(failure.primary.typeName == "X::NYI")
+		#expect(failure.primary.typeName == "X::CompUnit::UnsatisfiedDependency", "\(result.run.summary)")
+		#expect(failure.primary.message.hasPrefix("Could not find Nonesuch in:"), "\(failure.primary.message)")
 	}
 
-	@Test("without a provider every use is not yet implemented", arguments: HeapMode.allCases)
+	@Test("without a provider every use is an unsatisfied dependency", arguments: HeapMode.allCases)
 	func noProvider(_ mode: HeapMode) throws {
 		let result = try runEnding(["use M"], mode)
 		let failure = try #require(result.run.failure, "\(result.run.summary)")
-		#expect(failure.primary.typeName == "X::NYI")
+		#expect(failure.primary.typeName == "X::CompUnit::UnsatisfiedDependency", "\(result.run.summary)")
 	}
 
-	@Test("a module with an error of the syntax is reported with its name", arguments: HeapMode.allCases)
+	@Test("a module with an error of the syntax fails with the whole report of the module", arguments: HeapMode.allCases)
 	func brokenModule(_ mode: HeapMode) throws {
 		let result = try runEnding(["use Broken; 1"], modules: Self.table, mode)
 		let failure = try #require(result.run.failure, "\(result.run.summary)")
 		#expect(failure.primary.typeName == "X::Comp::AdHoc", "\(result.run.summary)")
 		#expect(failure.primary.message.contains("Broken"), "\(failure.primary.message)")
+		// The payload is the report of the module, the heading included.
+		#expect(failure.primary.message.contains("Error while compiling"), "\(failure.primary.message)")
 	}
 
 	@Test("a module whose code throws makes the program fail", arguments: HeapMode.allCases)

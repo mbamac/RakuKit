@@ -88,12 +88,21 @@ func locateTool() -> URL? {
 	return nil
 }
 
-/// Runs the tool with arguments, standard input empty, and its output in
-/// files so that neither stream can fill a pipe and block the tool.
+/// Runs the tool with arguments, standard input empty unless `input` is
+/// given, and its output in files so that neither stream can fill a pipe and
+/// block the tool.
 ///
-/// - Parameter standardOutput: Where the tool's standard output goes; the
-///   default is a file of the sandbox.
-func runTool(_ tool: URL, _ arguments: [String], in sandbox: ToolSandbox, standardOutput: FileHandle? = nil) throws -> ToolResult? {
+/// - Parameters:
+///   - standardOutput: Where the tool's standard output goes; the default
+///     is a file of the sandbox.
+///   - input: The text the tool reads from its standard input, served from
+///     a file of the sandbox; the null device when `nil`.
+///   - environment: Variables added to the environment of the tool, which
+///     has only a home, a path and a language otherwise.
+func runTool(
+	_ tool: URL, _ arguments: [String], in sandbox: ToolSandbox, standardOutput: FileHandle? = nil, input: String? = nil,
+	environment: [String: String] = [:]
+) throws -> ToolResult? {
 	// The process has an interpreter of its own, so it takes a slot of the limit for the length of the run.
 	InterpreterLimit.semaphore.wait()
 	defer { InterpreterLimit.semaphore.signal() }
@@ -116,8 +125,17 @@ func runTool(_ tool: URL, _ arguments: [String], in sandbox: ToolSandbox, standa
 		"HOME": sandbox.home.path,
 		"PATH": "/usr/bin:/bin",
 		"LANG": "en_US.UTF-8",
-	]
-	process.standardInput = FileHandle.nullDevice
+	].merging(environment) { _, added in added }
+	var inputHandle: FileHandle?
+	if let input {
+		let inputURL = sandbox.root.appendingPathComponent("stdin.txt")
+		try input.write(to: inputURL, atomically: true, encoding: .utf8)
+		inputHandle = try FileHandle(forReadingFrom: inputURL)
+	}
+	defer {
+		try? inputHandle?.close()
+	}
+	process.standardInput = inputHandle ?? FileHandle.nullDevice
 	process.standardOutput = standardOutput ?? outputHandle
 	process.standardError = errorHandle
 
@@ -143,7 +161,7 @@ func runTool(_ tool: URL, _ arguments: [String], in sandbox: ToolSandbox, standa
 }
 
 /// Runs the tool, or does nothing when it is not built.
-private func run(_ arguments: [String], files: [String: String] = [:]) throws -> ToolResult? {
+private func run(_ arguments: [String], files: [String: String] = [:], input: String? = nil) throws -> ToolResult? {
 	guard let tool = locateTool() else {
 		return nil
 	}
@@ -151,7 +169,7 @@ private func run(_ arguments: [String], files: [String: String] = [:]) throws ->
 	for (name, text) in files {
 		try sandbox.write(name, text)
 	}
-	return try runTool(tool, arguments, in: sandbox)
+	return try runTool(tool, arguments, in: sandbox, input: input)
 }
 
 @Suite("The command-line tool: the binary")
@@ -237,6 +255,75 @@ struct ToolRunTests {
 		#expect(result.status == 0)
 	}
 
+	@Test("without a program the standard input is the program")
+	func programFromStandardInput() throws {
+		guard let result = try run([], input: "say 'from input';\nsay 1 + 2;\n") else {
+			return
+		}
+		#expect(result.standardOutput == "from input\n3\n")
+		#expect(result.standardError.isEmpty, "\(result.standardError.debugDescription)")
+		#expect(result.status == 0)
+	}
+
+	@Test("a dash names the standard input as the program")
+	func dashIsStandardInput() throws {
+		guard let result = try run(["-"], input: "say 'dash'\n") else {
+			return
+		}
+		#expect(result.standardOutput == "dash\n")
+		#expect(result.standardError.isEmpty, "\(result.standardError.debugDescription)")
+		#expect(result.status == 0)
+	}
+
+	@Test("an empty standard input is an empty program: nothing printed, exit code 0")
+	func emptyStandardInput() throws {
+		guard let result = try run([]) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty)
+		#expect(result.standardError.isEmpty, "\(result.standardError.debugDescription)")
+		#expect(result.status == 0)
+	}
+
+	@Test("a program from the standard input that fails reports it and exits with 1")
+	func failingStandardInput() throws {
+		guard let result = try run([], input: "die 'from input'\n") else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty)
+		#expect(result.standardError.hasPrefix("from input\n"), "\(result.standardError.debugDescription)")
+		#expect(result.status == 1)
+	}
+
+	@Test("the arguments after the program file are the arguments of the program")
+	func argumentsAfterFile() throws {
+		guard let result = try run(["args.raku", "one", "two words", "-x"], files: ["args.raku": "say @*ARGS.join('|'); say @*ARGS.elems\n"]) else {
+			return
+		}
+		#expect(result.standardOutput == "one|two words|-x\n3\n")
+		#expect(result.standardError.isEmpty, "\(result.standardError.debugDescription)")
+		#expect(result.status == 0)
+	}
+
+	@Test("the arguments after the code of -e are the arguments of the program")
+	func argumentsAfterCode() throws {
+		guard let result = try run(["-e", "say @*ARGS.join('|')", "a", "b"]) else {
+			return
+		}
+		#expect(result.standardOutput == "a|b\n")
+		#expect(result.standardError.isEmpty, "\(result.standardError.debugDescription)")
+		#expect(result.status == 0)
+	}
+
+	@Test("a program without arguments has an empty @*ARGS")
+	func noArguments() throws {
+		guard let result = try run(["-e", "say @*ARGS.elems"]) else {
+			return
+		}
+		#expect(result.standardOutput == "0\n")
+		#expect(result.status == 0)
+	}
+
 	@Test("the tool does not read or write the home directory of its user")
 	func homeIsNotTouched() throws {
 		guard let tool = locateTool() else {
@@ -261,6 +348,17 @@ struct ToolFailureTests {
 		#expect(result.standardOutput.isEmpty)
 		#expect(!result.standardError.isEmpty)
 		#expect(result.standardError.contains("no-such-file.raku"), "\(result.standardError.debugDescription)")
+		#expect(result.standardError.hasPrefix("Could not open no-such-file.raku"), "\(result.standardError.debugDescription)")
+		#expect(result.status == 1)
+	}
+
+	@Test("a second file name is an argument of the program, so a missing one is not a usage error")
+	func secondFileIsAnArgument() throws {
+		guard let result = try run(["missing.raku", "other.raku"]) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty)
+		#expect(result.standardError.hasPrefix("Could not open missing.raku"), "\(result.standardError.debugDescription)")
 		#expect(result.status == 1)
 	}
 
@@ -414,35 +512,115 @@ struct UsageCase: Sendable, CustomTestStringConvertible {
 @Suite("The command-line tool: usage")
 struct ToolUsageTests {
 	static let misuses: [UsageCase] = [
-		UsageCase([]),
 		UsageCase(["--bogus"]),
 		UsageCase(["-x"]),
-		UsageCase(["-e"]),
-		UsageCase(["a.raku", "b.raku"]),
-		UsageCase(["-e", "say 1", "extra"]),
-		UsageCase(["--version", "extra"]),
+		UsageCase(["-Q", "say 1"]),
 	]
 
-	@Test("a wrong command line gives one line of usage on the standard error, nothing on the standard output, exit code 2", arguments: ToolUsageTests.misuses)
-	func usageError(_ testCase: UsageCase) throws {
+	static let versionText = "Welcome to RakuKit v\(rakuKitVersion).\nImplementing the Raku® Programming Language v\(rakuLanguageVersion).\n"
+
+	@Test("an unknown option gives one line on the standard error, nothing on the standard output, exit code 2", arguments: ToolUsageTests.misuses)
+	func unknownOption(_ testCase: UsageCase) throws {
 		guard let result = try run(testCase.arguments) else {
 			return
 		}
+		let option = testCase.arguments[0]
 		#expect(result.standardOutput.isEmpty, "\(testCase.testDescription): \(result.standardOutput.debugDescription)")
-		#expect(result.standardError.hasPrefix("usage:"), "\(testCase.testDescription): \(result.standardError.debugDescription)")
+		#expect(result.standardError.hasPrefix("rakuswift: unknown option \(option)."), "\(testCase.testDescription): \(result.standardError.debugDescription)")
 		let lines = result.standardError.split(separator: "\n", omittingEmptySubsequences: true)
 		#expect(lines.count == 1, "\(testCase.testDescription): \(result.standardError.debugDescription)")
 		#expect(result.standardError.hasSuffix("\n"))
 		#expect(result.status == 2, "\(testCase.testDescription)")
 	}
 
-	@Test("--version prints the version of the library and succeeds")
+	@Test("an option that needs a value and has none is a usage error", arguments: ["-e", "-I", "-M"])
+	func missingValue(_ option: String) throws {
+		guard let result = try run([option]) else {
+			return
+		}
+		#expect(result.standardOutput.isEmpty)
+		#expect(result.standardError.hasPrefix("rakuswift: the option \(option) needs a value."), "\(result.standardError.debugDescription)")
+		#expect(result.status == 2)
+	}
+
+	@Test("--version prints two lines about the tool and the language on the standard output, and succeeds")
 	func version() throws {
 		guard let result = try run(["--version"]) else {
 			return
 		}
-		#expect(result.standardOutput == "\(rakuKitVersion)\n")
+		#expect(result.standardOutput == ToolUsageTests.versionText, "\(result.standardOutput.debugDescription)")
 		#expect(result.standardError.isEmpty)
+		#expect(result.status == 0)
+	}
+
+	@Test("-v is --version")
+	func shortVersion() throws {
+		guard let result = try run(["-v"]) else {
+			return
+		}
+		#expect(result.standardOutput == ToolUsageTests.versionText, "\(result.standardOutput.debugDescription)")
+		#expect(result.standardError.isEmpty)
+		#expect(result.status == 0)
+	}
+
+	@Test("-v in front of -e wins: the version is shown and the code does not run")
+	func versionBeforeCode() throws {
+		guard let result = try run(["-v", "-e", "say 'ran'"]) else {
+			return
+		}
+		#expect(result.standardOutput == ToolUsageTests.versionText, "\(result.standardOutput.debugDescription)")
+		#expect(result.standardError.isEmpty)
+		#expect(result.status == 0)
+	}
+}
+
+// The expected output of these tests comes from running the same programs in
+// the language itself with the same standard input.
+@Suite("The command-line tool: the standard input as $*IN")
+struct ToolInputTests {
+	@Test("with -e the standard input is not the program: the program reads it as $*IN")
+	func getAndLines() throws {
+		guard let result = try run(["-e", "say $*IN.get; say $*IN.lines.elems; say $*IN.get.raku"], input: "first\nsecond\nthird\n") else {
+			return
+		}
+		#expect(result.standardOutput == "first\n2\nNil\n", "\(result.standardOutput.debugDescription)")
+		#expect(result.standardError.isEmpty, "\(result.standardError.debugDescription)")
+		#expect(result.status == 0)
+	}
+
+	@Test("$*IN.slurp gives everything the tool is fed, the last line end included")
+	func slurp() throws {
+		guard let result = try run(["-e", "say $*IN.slurp.raku"], input: "alpha\nbeta\n") else {
+			return
+		}
+		#expect(result.standardOutput == #""alpha\nbeta\n""# + "\n", "\(result.standardOutput.debugDescription)")
+		#expect(result.status == 0)
+	}
+
+	@Test("lines() without an object reads the standard input")
+	func bareLines() throws {
+		guard let result = try run(["-e", #"say lines().join("|")"#], input: "a\nb\nc\n") else {
+			return
+		}
+		#expect(result.standardOutput == "a|b|c\n", "\(result.standardOutput.debugDescription)")
+		#expect(result.status == 0)
+	}
+
+	@Test("a program file reads the standard input as $*IN too")
+	func programFile() throws {
+		guard let result = try run(["prog.raku"], files: ["prog.raku": "say $*IN.slurp.chars\n"], input: "abc") else {
+			return
+		}
+		#expect(result.standardOutput == "3\n", "\(result.standardOutput.debugDescription)")
+		#expect(result.status == 0)
+	}
+
+	@Test("an empty standard input gives Nil to get")
+	func emptyInput() throws {
+		guard let result = try run(["-e", "say $*IN.get.raku"], input: "") else {
+			return
+		}
+		#expect(result.standardOutput == "Nil\n", "\(result.standardOutput.debugDescription)")
 		#expect(result.status == 0)
 	}
 }

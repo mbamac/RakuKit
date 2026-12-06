@@ -64,11 +64,24 @@ struct CollectedInterpreter {
 	let output: OutputCollector
 	let errors: OutputCollector
 
-	/// - Parameter other: A host whose slot of the limit on working
-	///   interpreters this one shares; a test that holds two hosts at once
-	///   passes the first to the second (see `InterpreterSlots.swift`).
-	init(sharingSlotWith other: CollectedInterpreter? = nil) throws {
-		interpreter = try Interpreter(sharingSlotWith: other?.interpreter)
+	/// - Parameters:
+	///   - configuration: What the program may reach; `nil` makes the
+	///     interpreter the way `Interpreter()` of the library does.
+	///   - other: A host whose slot of the limit on working
+	///     interpreters this one shares; a test that holds two hosts at once
+	///     passes the first to the second (see `InterpreterSlots.swift`).
+	init(configuration: Interpreter.Configuration? = nil, sharingSlotWith other: CollectedInterpreter? = nil) throws {
+		interpreter = try Interpreter(configuration: configuration, sharingSlotWith: other?.interpreter)
+		output = OutputCollector()
+		errors = OutputCollector()
+		interpreter.output = output.handler
+		interpreter.errorOutput = errors.handler
+	}
+
+	/// The form for an `async` test (`try await`): the slot comes from the
+	/// asynchronous pool, without blocking a thread of the test pool.
+	init(configuration: Interpreter.Configuration? = nil, sharingSlotWith other: CollectedInterpreter? = nil) async throws {
+		interpreter = try await Interpreter(configuration: configuration, sharingSlotWith: other?.interpreter)
 		output = OutputCollector()
 		errors = OutputCollector()
 		interpreter.output = output.handler
@@ -81,6 +94,14 @@ struct CollectedInterpreter {
 	func evaluate(_ source: String) throws -> RakuValue {
 		try interpreter.evaluate(source)
 	}
+}
+
+/// The settings of an interpreter whose program reaches everything the
+/// process does: the environment, files.
+func fullAccessConfiguration() -> Interpreter.Configuration {
+	var configuration = Interpreter.Configuration()
+	configuration.systemAccess = .full
+	return configuration
 }
 
 /// What a throwing `evaluate` reported, for expectations.

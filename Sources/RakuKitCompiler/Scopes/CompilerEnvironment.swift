@@ -16,9 +16,14 @@ public struct DeclaredVariable: Equatable, Sendable {
 		case parameter
 		/// A routine; ``DeclaredVariable/name`` is its name after `&`.
 		case routine
+		/// A name without a sigil that stands for a value: `my \x`, a
+		/// constant, or one a `use` brought in. A parameter written
+		/// without a sigil is a ``parameter``.
+		case term
 	}
 
-	/// The name with its sigil, as it is looked up: `$x`, `@a`, `&f`.
+	/// The name with its sigil, as it is looked up: `$x`, `@a`, `&f`; a
+	/// name declared without a sigil is the bare name.
 	public let name: String
 	/// The declarator: `my` or `our`.
 	public let scope: DeclarationScope
@@ -57,6 +62,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// without `&`, and the routines themselves, which the runtime
 		// keeps alive.
 		var imports: [(name: String, routine: Value)] = []
+		// The variables and constants a `use` in this scope brought in,
+		// by the name they are declared under here: the container of a
+		// variable, the value of a constant. The record of the module
+		// keeps them alive.
+		var importedValues: [String: Value] = [:]
+		// The names declared here without a sigil.
+		var terms: Set<String> = []
 		// The labels declared here, in source order.
 		var labels: [StatementLabel] = []
 		// The storage code run while the unit was read was given for the
@@ -89,8 +101,12 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// The runtime the unit is compiled for, while it is being compiled;
 	// nil for an environment that answers from lists.
 	let runtime: UnsafeMutablePointer<Runtime>?
-	// Where the sources of modules come from; nil when there are none.
-	let modules: ModuleProvider?
+	// Where the sources of modules come from.
+	let modules: ModuleSources
+	// The name of the module whose unit this is; nil for any other unit.
+	var moduleName: String?
+	// The package the scope of the unit became with `unit module`.
+	var unitPackage: Name?
 	var scopes: [ScopeRecord]
 	var current = 0
 	// The scope around the scope of the unit, when the unit is a text
@@ -108,6 +124,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// Every permanent root slot this environment took, until the
 	// compilation is over.
 	var compileTimeRoots: [RootIndex] = []
+	// The scope each type was declared in, by where its name stands in
+	// the declaration: a declaration whose node holds no scope of its own
+	// (an enumeration) is placed by it.
+	var typeDeclarationScopes: [Int: Int] = [:]
 
 	/// Warnings about declarations, in source order.
 	public private(set) var worries: [SyntaxError] = []
@@ -128,7 +148,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		self.types = typeTable
 		self.routines = Set(routines)
 		runtime = nil
-		modules = nil
+		modules = ModuleSources()
 		scopes = [ScopeRecord(parent: -1, kind: nil, variables: [], routines: [:], outerUses: [])]
 	}
 
@@ -149,12 +169,19 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	///     asked anything; the compilation driver sees to both.
 	///   - modules: Where the source of a module named by `use` comes
 	///     from; without a provider there are no modules.
-	public init(source: Source, liveRuntime runtime: UnsafeMutablePointer<Runtime>, modules: ModuleProvider? = nil) {
+	public convenience init(source: Source, liveRuntime runtime: UnsafeMutablePointer<Runtime>, modules: ModuleProvider? = nil) {
+		self.init(source: source, liveRuntime: runtime, sources: ModuleSources(bundled: modules))
+	}
+
+	/// Creates the environment of a unit that asks a runtime, like
+	/// ``init(source:liveRuntime:modules:)``, with modules that come from
+	/// directories as well as from a provider.
+	public init(source: Source, liveRuntime runtime: UnsafeMutablePointer<Runtime>, sources: ModuleSources) {
 		self.source = source
 		types = [:]
 		routines = []
 		self.runtime = runtime
-		self.modules = modules
+		modules = sources
 		scopes = [ScopeRecord(parent: -1, kind: nil, variables: [], routines: [:], outerUses: [])]
 	}
 
@@ -266,6 +293,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
 			}
 			scopes[current].classNames.insert(name)
+			typeDeclarationScopes[symbol.nameRange.lowerBound] = current
 
 		case .role(let symbol):
 			let name = symbol.name.text
@@ -294,7 +322,57 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: variable.range.upperBound)
 			}
 			scopes[current].variables.append(DeclaredVariable(name: name, scope: .my, range: variable.range, role: .parameter))
+
+		case .term(let symbol):
+			// A name without a sigil: a declaration among the others of
+			// the scope, under the bare name, which no variable has.
+			let name = symbol.name
+			if indexOfVariable(name, in: current) != nil {
+				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
+			}
+			scopes[current].terms.insert(name)
+			scopes[current].variables.append(DeclaredVariable(
+				name: name,
+				scope: symbol.scope,
+				range: symbol.nameRange,
+				role: symbol.role == .parameter ? .parameter : .term
+			))
+
+		case .unitPackage(let symbol):
+			// The scope of the unit is the scope of the package from here
+			// on; no scope is opened for it.
+			unitPackage = symbol.name
+
+		case .placeholder(let variable):
+			// A parameter of the scope under two names: as written, with
+			// its twigil, and without it. Which register it lives in is
+			// settled when the scope closes; the generator places both
+			// names from the list the block carries.
+			let plain = variable.sigil.rawValue + variable.name
+			for name in [variable.text, plain] where indexOfVariable(name, in: current) == nil {
+				scopes[current].variables.append(DeclaredVariable(name: name, scope: .my, range: variable.range, role: .parameter))
+			}
 		}
+	}
+
+	/// Tells whether the unit has said that the rest of it is the body of
+	/// a package (`unit module`).
+	public var hasUnitPackage: Bool { unitPackage != nil }
+
+	/// Tells whether a name declared in a scope is one declared without a
+	/// sigil.
+	public func isTerm(_ name: String, in scope: ScopeID) -> Bool {
+		scopes[scope.rawValue].terms.contains(name)
+	}
+
+	/// What a `use` brought into a scope under a name: the container of a
+	/// variable or the value of a constant; `nil` for a name the scope did
+	/// not import.
+	public func importedValue(named name: String, in scope: ScopeID) -> Value? {
+		guard scope.rawValue >= 0, scope.rawValue < scopes.count else {
+			return nil
+		}
+		return scopes[scope.rawValue].importedValues[name]
 	}
 
 	// Tells whether a scope is the outermost one of a routine in the wide
@@ -372,6 +450,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			if scopes[scope].labels.contains(where: { $0.name == text }) {
 				return .label
 			}
+			if scopes[scope].terms.contains(text) {
+				noteOuterUse(of: text, foundIn: scope)
+				return .term
+			}
 			if scopes[scope].routines[text] != nil {
 				return .routine
 			}
@@ -421,22 +503,211 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			}
 			return
 		case .module(let name):
-			if name.text == "lib" {
-				// Where modules are looked for: nothing to act on while
-				// the only modules are the ones shipped with the library.
+			let place = Place(position: statement.targetRange.lowerBound, source: source)
+			if let pragma = CompilerEnvironment.pragmas[name.text] {
+				try apply(pragma, named: name.text, statement, at: place)
 				return
 			}
-			if name.text == "MONKEY-SEE-NO-EVAL" || name.text == "MONKEY" {
+			var tags: [String] = []
+			for tag in statement.tags {
+				tags.append(tag.name)
+			}
+			switch statement.keyword {
+			case .use:
+				try loadModule(name.text, at: place)
+				try importSymbols(of: name.text, tags: tags, hasArguments: statement.arguments != nil, at: place)
+				if CompilerEnvironment.modulesGrantingEval.contains(name.text) {
+					// A program that tests may compile the texts it tests,
+					// and so may those texts.
+					scopes[current].allowsEval = true
+					scopes[current].handsEvalConsentOn = true
+				}
+			case .need:
+				try loadModule(name.text, at: place)
+			case .import:
+				guard let runtime, runtime.pointee.moduleState(name.text) == .loaded else {
+					// A package declared in the same file would be the
+					// other thing the name can mean.
+					throw SyntaxError(
+						.adHoc(payload: "Could not find module \(name.text) to import symbols from"), at: place.position, in: place.source)
+				}
+				try importSymbols(of: name.text, tags: tags, hasArguments: statement.arguments != nil, at: place)
+			case .no:
+				throw SyntaxError(.notYetImplemented(feature: "'no \(name.text)'"), at: place.position, in: place.source)
+			}
+		}
+	}
+
+	// Where a statement about a module stands: the errors of loading and
+	// importing are reported there. It is not always in the text of the
+	// unit: the modules the host has every program import are written
+	// nowhere in it.
+	struct Place {
+		var position: Int
+		var source: Source
+	}
+
+	// What the names that are no modules mean after `use`.
+	enum Pragma {
+		// Texts may be compiled while the program runs.
+		case allowsEval
+		// Accepted, and nothing changes.
+		case accepted
+		// The directories modules are looked for in.
+		case lib
+		// Not available here.
+		case unsupported
+		// `fatal`: switched off with `no`, which is how things are
+		// anyway; switching it on is not available.
+		case fatal
+	}
+
+	// The pragmas, by name. A name that is not here is a module.
+	static let pragmas: [String: Pragma] = [
+		"lib": .lib,
+		"MONKEY-SEE-NO-EVAL": .allowsEval,
+		"MONKEY": .allowsEval,
+		"MONKEY-GUTS": .accepted,
+		"MONKEY-TYPING": .accepted,
+		"strict": .accepted,
+		"worries": .accepted,
+		"nqp": .unsupported,
+		"fatal": .fatal,
+	]
+
+	// The modules whose `use` lets the scope compile texts while the
+	// program runs, and the texts compiled from it too.
+	static let modulesGrantingEval: Set<String> = ["Test"]
+
+	func apply(_ pragma: Pragma, named name: String, _ statement: UseStatement, at place: Place) throws {
+		switch pragma {
+		case .allowsEval:
+			if statement.keyword == .use {
 				scopes[current].allowsEval = true
+			}
+		case .accepted:
+			break
+		case .lib:
+			guard statement.keyword == .use else {
+				throw SyntaxError(.adHoc(payload: "'no lib' is not an option."), at: place.position, in: place.source)
+			}
+			try useLibraries(statement, at: place)
+		case .unsupported:
+			throw SyntaxError(.notYetImplemented(feature: "'use \(name)'"), at: place.position, in: place.source)
+		case .fatal:
+			guard statement.keyword == .no else {
+				throw SyntaxError(.notYetImplemented(feature: "'use \(name)'"), at: place.position, in: place.source)
+			}
+		}
+	}
+
+	/// Acts as a `use` of a module at the start of the unit: what the
+	/// host has every program import. A module that is not there is
+	/// reported against a source of its own, named `-M`.
+	func preload(_ name: String) throws {
+		let place = Place(position: 4, source: Source("use " + name, name: "-M"))
+		let outer = current
+		current = 0
+		defer { current = outer }
+		try loadModule(name, at: place)
+		try importSymbols(of: name, tags: [], hasArguments: false, at: place)
+		if CompilerEnvironment.modulesGrantingEval.contains(name) {
+			scopes[0].allowsEval = true
+			scopes[0].handsEvalConsentOn = true
+		}
+	}
+
+	// `use lib`: the value after the name is computed now, and every
+	// directory it gives goes in front of the places modules are looked
+	// for in, for the whole runtime and from now on. A program that may
+	// not reach the system names only directories its host named.
+	func useLibraries(_ statement: UseStatement, at place: Place) throws {
+		guard let runtime, let arguments = statement.arguments else {
+			return
+		}
+		let prefix = StatementPrefix(
+			keyword: .begin,
+			body: .statement(Statement(kind: .expression(arguments), range: arguments.range)),
+			keywordRange: arguments.range
+		)
+		guard let id = try evaluateAtCompileTime(prefix, range: arguments.range), let value = compileTimeValue(id) else {
+			return
+		}
+		var directories: [String] = []
+		do {
+			try collectDirectories(of: value, into: &directories, &runtime.pointee)
+		} catch {
+			let fault = runtime.pointee.takeFault()
+			throw SyntaxError(.adHoc(payload: fault?.message ?? "The value after 'use lib' names no directory"), at: place.position, in: place.source)
+		}
+		for directory in directories {
+			if directory.isEmpty {
+				throw SyntaxError(
+					.custom(
+						typeName: "X::LibEmpty", fields: [],
+						message: "Repository specification can not be an empty string.  Did you mean 'use lib \".\"' ?"),
+					at: place.position, in: place.source)
+			}
+			var absolute = directory
+			if !absolute.hasPrefix("/") {
+				let base = runtime.pointee.host.workingDirectory
+				absolute = (base.hasSuffix("/") ? base : base + "/") + absolute
+			}
+			absolute = ModuleSources.normalized(absolute)
+			if !runtime.pointee.host.allowsSystemAccess {
+				var isAllowed = false
+				for allowed in runtime.pointee.host.modulePaths {
+					let root = ModuleSources.normalized(allowed)
+					if absolute == root || absolute.hasPrefix(root.hasSuffix("/") ? root : root + "/") {
+						isAllowed = true
+					}
+				}
+				if !isAllowed {
+					throw SyntaxError(
+						.custom(
+							typeName: ExceptionName.systemAccessDenied.name,
+							fields: [SyntaxError.Field("operation", .string("use lib"))],
+							message: "The host of this program does not let it use 'use lib' with a directory outside of its module paths"),
+						at: place.position, in: place.source)
+				}
+			}
+			runtime.pointee.prependLibrary(absolute)
+		}
+	}
+
+	// The directories a value after `use lib` names, in order: a string
+	// is a path, a list gives those of its elements, and anything else is
+	// asked for its absolute path. A relative string is left as it is
+	// when nothing in the runtime turns strings into paths.
+	func collectDirectories(of value: Value, into directories: inout [String], _ runtime: inout Runtime) throws(Raise) {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let content = runtime.heap.keep(runtime.heap.decont(value))
+		if runtime.heap.isList(content) {
+			var index = 0
+			while index < runtime.heap.listCount(content.ref) {
+				try collectDirectories(of: runtime.heap.listSlot(content.ref, Int64(index)), into: &directories, &runtime)
+				index += 1
+			}
+			return
+		}
+		let absolute = runtime.symbols.intern("absolute")
+		if runtime.heap.isStr(content) {
+			let text = runtime.heap.string(of: content)
+			let toPath = runtime.symbols.intern("IO")
+			if text.isEmpty || text.hasPrefix("/") || !runtime.findMethod(toPath, on: content).isPresent {
+				directories.append(text)
 				return
 			}
-			try loadModule(name.text, at: statement.targetRange.lowerBound)
-			if name.text == "Test" {
-				// A program that tests may compile the texts it tests,
-				// and so may those texts.
-				scopes[current].allowsEval = true
-				scopes[current].handsEvalConsentOn = true
-			}
+			// Relative to the directory the program is in right now.
+			let path = runtime.heap.keep(try runtime.callMethod(toPath, on: content))
+			directories.append(try runtime.stringify(try runtime.callMethod(absolute, on: path)))
+			return
+		}
+		if runtime.findMethod(absolute, on: content).isPresent {
+			directories.append(try runtime.stringify(try runtime.callMethod(absolute, on: content)))
+		} else {
+			directories.append(try runtime.stringify(content))
 		}
 	}
 
@@ -516,7 +787,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				record.variables.append(DeclaredVariable(name: entry.name, scope: .my, range: SourceRange(0, 0), role: .routine))
 				record.imports.append((name: bare, routine: entry.value))
 			} else {
-				record.variables.append(DeclaredVariable(name: entry.name, scope: .my, range: SourceRange(0, 0), role: .variable))
+				var role = DeclaredVariable.Role.variable
+				if let first = entry.name.unicodeScalars.first, first == "_" || first.properties.isAlphabetic {
+					// A name the calling code declared without a sigil.
+					record.terms.insert(entry.name)
+					role = .term
+				}
+				record.variables.append(DeclaredVariable(name: entry.name, scope: .my, range: SourceRange(0, 0), role: role))
 				record.compileTimeStorage[entry.name] = entry.value
 			}
 		}
@@ -633,6 +910,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		let position = phaser.keywordRange.lowerBound
 		var generator = CodeGenerator(source: source, environment: self)
 		generator.compileTimeScope = ScopeID(current)
+		// An `END` block written in the code belongs to the module, when
+		// this is the unit of one.
+		generator.exportingModule = moduleName
 		let code: ObjRef
 		do {
 			code = try generator.generateCompileTime(phaser, &runtime.pointee)
@@ -667,56 +947,166 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		return CompileTimeValueID(compileTimeValues.count - 1)
 	}
 
-	// The one place where a module enters a compilation: by the time this
-	// returns, the routines the module exports are names the rest of the
-	// scope can call.
+	// The one place where a module is loaded: by the time this returns,
+	// the runtime has the record of the module, with everything the module
+	// exports, and the module is part of the program that runs.
 	//
-	// A module is a unit of its own. The first `use` of it in a runtime
-	// compiles it and runs it, right here, while the unit that uses it is
-	// still being read: the runtime is free at this moment, because the
-	// parser is waiting for this call. What the module's code keeps in its
-	// own variables lives on in the closures of its routines; what it
-	// queues for the end of the program runs after everything the using
-	// unit queues. A later `use`, in this unit or in another, finds the
-	// module loaded and only takes its routines.
-	func loadModule(_ name: String, at position: Int) throws {
+	// A module is a unit of its own. The first `use` or `need` of it in a
+	// runtime compiles it and runs it, right here, while the unit that
+	// names it is still being read: the runtime is free at this moment,
+	// because the parser is waiting for this call. What the module's code
+	// keeps in its own variables lives on in the closures of its routines.
+	// A later statement, in this unit or in another, finds the record.
+	//
+	// A module that does not compile or fails while it runs is not tried
+	// again: every later statement gets the same error. A module that is
+	// asked for while it is being loaded closes a circle.
+	func loadModule(_ name: String, at place: Place) throws {
 		guard let runtime else {
-			throw SyntaxError(.notYetImplemented(feature: "Loading the module '\(name)'"), at: position, in: source)
+			throw SyntaxError(.notYetImplemented(feature: "Loading the module '\(name)'"), at: place.position, in: place.source)
 		}
-		if !runtime.pointee.isModuleLoaded(name) {
-			guard let module = modules?(name) else {
-				throw SyntaxError(.notYetImplemented(feature: "Loading the module '\(name)'"), at: position, in: source)
+		switch runtime.pointee.moduleState(name) {
+		case .loaded?:
+			break
+		case .loading?:
+			throw SyntaxError(
+				.adHoc(payload: "Circular module loading detected while loading '\(name)'"), at: place.position, in: place.source)
+		case .failed(let typeName, let message)?:
+			// The same failure as the first time, with the same fields.
+			if typeName == CompilerEnvironment.moduleFailureTypeName {
+				throw SyntaxError(.adHoc(payload: message), at: place.position, in: place.source)
 			}
-			let unit: CompiledUnit
-			do {
-				unit = try Compiler.compile(module.text, name: module.name, asModule: name, in: &runtime.pointee, modules: modules)
-			} catch let failure as ParseFailure {
-				let problem = failure.primary
-				let place = " (\(module.name) line \(problem.line))"
-				throw SyntaxError(.adHoc(payload: "The module '\(name)' does not compile\(place): \(problem.message)"), at: position, in: source)
-			}
-			// Loaded from here on, also when its code fails below: a
-			// second attempt would run the part that worked a second time.
-			runtime.pointee.beginModule(name)
-			do {
-				// The code object is called before anything else can
-				// allocate, which is all the rooting it needs.
-				_ = try runtime.pointee.call(.object(unit.code))
-			} catch {
-				let fault = runtime.pointee.takeFault()
-				let problem = fault?.message ?? "no description"
-				throw SyntaxError(.adHoc(payload: "The module '\(name)' failed while it was loaded: \(problem)"), at: position, in: source)
-			}
+			throw SyntaxError(.custom(typeName: typeName, fields: [], message: message), at: place.position, in: place.source)
+		case nil:
+			try loadNewModule(name, runtime, at: place)
 		}
-		for export in runtime.pointee.exports(ofModule: name) where scopes[current].routines[export.name] == nil {
-			scopes[current].routines[export.name] = .single
-			scopes[current].variables.append(DeclaredVariable(
-				name: "&" + export.name,
-				scope: .my,
-				range: SourceRange(position, position),
-				role: .routine
-			))
-			scopes[current].imports.append((name: export.name, routine: export.routine))
+		if let moduleName {
+			runtime.pointee.noteDependency(of: moduleName, on: name)
+		}
+		runtime.pointee.armModule(name)
+	}
+
+	// The class a module that does not compile or fails while it loads is
+	// recorded with: the class of the failure the `use` then throws.
+	static let moduleFailureTypeName = "X::Comp::AdHoc"
+
+	// Finds, compiles and runs a module nothing has tried to load yet.
+	@inline(never)
+	func loadNewModule(_ name: String, _ runtime: UnsafeMutablePointer<Runtime>, at place: Place) throws {
+		guard runtime.pointee.moduleLoadingDepth < Runtime.maximumModuleDepth else {
+			throw SyntaxError(
+				.adHoc(payload: "More than \(Runtime.maximumModuleDepth) modules are being loaded one inside the other, at '\(name)'"),
+				at: place.position, in: place.source)
+		}
+		let found = modules.search(name, in: runtime.pointee.librarySearchPath)
+		if let failure = found.failure {
+			// A directory claims the module and cannot give it, or its
+			// description cannot be read: nothing further is asked.
+			throw SyntaxError(.adHoc(payload: failure), at: place.position, in: place.source)
+		}
+		guard let module = found.source else {
+			var message = "Could not find \(name) in:"
+			for searched in found.searched {
+				message += "\n    " + searched
+			}
+			throw SyntaxError(
+				.custom(
+					typeName: "X::CompUnit::UnsatisfiedDependency",
+					// What was asked for: the name of the module.
+					fields: [SyntaxError.Field("specification", .string(name))],
+					message: message),
+				at: place.position, in: place.source)
+		}
+		// The record exists before the unit is read: a `use` of the same
+		// name inside finds the circle, and the unit's `END` blocks have
+		// somewhere to go.
+		runtime.pointee.beginModule(name, sourceName: module.name)
+		let unit: CompiledUnit
+		do {
+			unit = try Compiler.compile(module.text, name: module.name, asModule: name, in: &runtime.pointee, modules: modules)
+		} catch let failure as ParseFailure {
+			// The whole report of the module, with its heading, is what
+			// the unit that uses it fails with.
+			let message = failure.report(style: .plain)
+			runtime.pointee.failModule(name, typeName: "X::Comp::AdHoc", message: message)
+			throw SyntaxError(.adHoc(payload: message), at: place.position, in: place.source)
+		} catch {
+			runtime.pointee.failModule(name, typeName: "X::Comp::AdHoc", message: "The module '\(name)' ended the program while it was read")
+			throw error
+		}
+		// Kept alive by a root of its own until it has run: nothing here
+		// relies on what happens between the two calls.
+		let root = runtime.pointee.heap.addPermanentRoot(.object(unit.code))
+		defer { runtime.pointee.heap.removePermanentRoot(root) }
+		do {
+			_ = try runtime.pointee.call(.object(unit.code))
+		} catch {
+			if runtime.pointee.takeExit() {
+				runtime.pointee.failModule(name, typeName: "X::Comp::AdHoc", message: "The module '\(name)' ended the program while it was loaded")
+				throw CompileTimeExit()
+			}
+			let fault = runtime.pointee.takeFault()
+			let message = fault?.message ?? "no description"
+			runtime.pointee.failModule(name, typeName: "X::Comp::AdHoc", message: message)
+			throw SyntaxError(.adHoc(payload: message), at: place.position, in: place.source)
+		}
+		runtime.pointee.finishModule(name)
+	}
+
+	// Declares what a loaded module exports under the tags a statement
+	// names as names of the current scope. A name the scope has declared
+	// itself keeps its meaning.
+	func importSymbols(of name: String, tags: [String], hasArguments: Bool, at place: Place) throws {
+		guard let runtime else {
+			return
+		}
+		if runtime.pointee.exportRoutine(ofModule: name) != nil {
+			throw SyntaxError(
+				.notYetImplemented(feature: "Importing from the module '\(name)', which computes its exports with 'sub EXPORT',"),
+				at: place.position, in: place.source)
+		}
+		let known = runtime.pointee.exportTags(ofModule: name)
+		for tag in tags where !known.contains(tag) {
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Import::NoSuchTag",
+					fields: [SyntaxError.Field("source-package", .string(name)), SyntaxError.Field("tag", .string(tag))],
+					message: "Error while importing from '\(name)': no such tag '\(tag)'"),
+				at: place.position, in: place.source)
+		}
+		let range = SourceRange(place.position, place.position)
+		for export in runtime.pointee.exports(ofModule: name, tags: tags) {
+			switch export.kind {
+			case .routine:
+				let bare = String(export.name.dropFirst())
+				guard scopes[current].routines[bare] == nil else {
+					continue
+				}
+				scopes[current].routines[bare] = .single
+				scopes[current].variables.append(DeclaredVariable(name: export.name, scope: .my, range: range, role: .routine))
+				scopes[current].imports.append((name: bare, routine: export.value))
+			case .variable:
+				guard indexOfVariable(export.name, in: current) == nil else {
+					continue
+				}
+				scopes[current].variables.append(DeclaredVariable(name: export.name, scope: .my, range: range, role: .variable))
+				scopes[current].importedValues[export.name] = export.value
+			case .constant:
+				guard indexOfVariable(export.name, in: current) == nil else {
+					continue
+				}
+				scopes[current].terms.insert(export.name)
+				scopes[current].variables.append(DeclaredVariable(name: export.name, scope: .my, range: range, role: .term))
+				scopes[current].importedValues[export.name] = export.value
+			case .type:
+				// The runtime knows the type under its name with the
+				// packages around it; the importing scope knows it under
+				// the short one, like a class it declared itself.
+				guard !scopes[current].classNames.contains(export.name) else {
+					continue
+				}
+				setClass(runtime.pointee.heap.typeID(of: export.value), named: export.name, in: ScopeID(current))
+			}
 		}
 	}
 
@@ -761,9 +1151,21 @@ public final class CompilerEnvironment: CompilationEnvironment {
 
 	func hasBuiltinRoutine(_ name: String) -> Bool {
 		if let runtime {
-			return runtime.pointee.findRoutine(name) != nil
+			return runtime.pointee.findRoutine(name) != nil || coreRoutine(named: name) != nil
 		}
 		return routines.contains(name)
+	}
+
+	/// A routine the core prelude declared: one of the routines of the
+	/// library that are written in the language. Every unit can call it
+	/// by its name, like a built-in routine, unless the unit declares or
+	/// imports a routine of that name itself.
+	///
+	/// - Parameter name: The name without `&`.
+	/// - Returns: The routine, which the runtime keeps alive; `nil` when
+	///   the core prelude has none of the name.
+	public func coreRoutine(named name: String) -> Value? {
+		runtime?.pointee.exportedRoutine(named: name, ofModule: Compiler.coreModule)
 	}
 
 	// MARK: The finished tables
@@ -882,6 +1284,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			default:
 				break
 			}
+			if next == 0, let unitPackage {
+				// The scope of the unit is the scope of this package.
+				names.insert(unitPackage.text, at: 0)
+			}
 			next = scopes[next].parent
 		}
 		var prefix = ""
@@ -902,6 +1308,12 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	public func setClass(_ type: TypeID, named name: String, in scope: ScopeID) {
 		scopes[scope.rawValue].classes[name] = type
 		scopes[scope.rawValue].classNames.insert(name)
+	}
+
+	/// The scope a type was declared in, by where its name stands in the
+	/// declaration; `nil` when no type was declared there.
+	public func scope(ofTypeDeclaredAt position: Int) -> ScopeID? {
+		typeDeclarationScopes[position].map { ScopeID($0) }
 	}
 
 	/// The type of the class a name means when it is used in a scope: that
@@ -942,6 +1354,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				return scopes[next].kind
 			default:
 				break
+			}
+			if next == 0, let unitPackage {
+				return .package(unitPackage)
 			}
 			next = scopes[next].parent
 		}
@@ -1022,7 +1437,8 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				let bare = String(name.dropFirst())
 				return scopes[next].imports.first(where: { $0.name == bare })?.routine
 			}
-			return scopes[next].compileTimeStorage[name]
+			// What a `use` brought in exists already, kept by its module.
+			return scopes[next].compileTimeStorage[name] ?? scopes[next].importedValues[name]
 		}
 		return nil
 	}
@@ -1044,7 +1460,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				continue
 			}
 			let declared = scopes[next].variables[index]
-			if declared.role == .routine || scopes[next].compileTimeStorage[name] != nil {
+			if declared.role == .routine || scopes[next].compileTimeStorage[name] != nil || scopes[next].importedValues[name] != nil {
 				return
 			}
 			if declared.role == .variable && declared.scope == .our {

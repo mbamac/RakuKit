@@ -244,6 +244,9 @@ public struct SyntaxError: Error, Equatable, Sendable {
 		case unrecognizedBackslash(sequence: String, suggestion: String?)
 		/// `X::Comp::FailGoal`: the closing delimiter of a construct is missing.
 		case failGoal(dba: String, goal: String, lineReal: Int)
+		/// `X::QuoteWords::Missing::Closer`: a subscript of words taken as written that nothing closes.
+		/// `openerLine` is the line of the opening bracket; the message names it.
+		case quoteWordsMissingCloser(opener: String, closer: String, openerLine: Int)
 		/// `X::Parameter::InvalidType`: a word in front of a parameter that names no type.
 		case invalidParameterType(typename: String)
 		/// `X::Syntax::Regex::Unterminated`: the text ends inside a regex.
@@ -292,6 +295,7 @@ public struct SyntaxError: Error, Equatable, Sendable {
 			case .nonVariableDollar: return "X::Backslash::NonVariableDollar"
 			case .unrecognizedBackslash: return "X::Backslash::UnrecognizedSequence"
 			case .failGoal: return "X::Comp::FailGoal"
+			case .quoteWordsMissingCloser: return "X::QuoteWords::Missing::Closer"
 			case .invalidParameterType: return "X::Parameter::InvalidType"
 			case .regexUnterminated: return "X::Syntax::Regex::Unterminated"
 			case .regexNull: return "X::Syntax::Regex::NullRegex"
@@ -355,6 +359,8 @@ public struct SyntaxError: Error, Equatable, Sendable {
 				return [Field("sequence", .string(sequence)), Field("suggestion", suggested)]
 			case .failGoal(let dba, let goal, let lineReal):
 				return [Field("dba", .string(dba)), Field("goal", .string(goal)), Field("line-real", .integer(lineReal))]
+			case .quoteWordsMissingCloser(let opener, let closer, _):
+				return [Field("opener", .string(opener)), Field("closer", .string(closer))]
 			case .undeclared(let what, let symbol):
 				return [Field("what", .string(what)), Field("symbol", .string(symbol))]
 			case .obsolete(let old, let replacement, let when):
@@ -452,6 +458,9 @@ public struct SyntaxError: Error, Equatable, Sendable {
 				return base
 			case .failGoal(let dba, let goal, let lineReal):
 				return "Unable to parse expression in \(dba); couldn't find final \(goal) (corresponding starter was at line \(lineReal))"
+			case .quoteWordsMissingCloser(let opener, let closer, let openerLine):
+				return Kind.wrapped(
+					"Unable to parse quote-words subscript; couldn't find '\(closer)' (corresponding '\(opener)' was at line \(openerLine))")
 			case .invalidParameterType(let typename):
 				return Kind.wrapped("Invalid typename '\(typename)' in parameter declaration.")
 			case .regexUnterminated:

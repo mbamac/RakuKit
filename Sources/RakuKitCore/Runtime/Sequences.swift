@@ -246,6 +246,40 @@ extension Runtime {
 		return .object(seq)
 	}
 
+	/// Makes a `Seq` of values that exist already: a sequence whose
+	/// producer is over, with everything it would have produced. This is
+	/// what a built-in returns that has all its values at hand and has to
+	/// give a `Seq` (the lines of a file).
+	///
+	/// - Parameter list: A `List` or an `Array`; its elements are copied
+	///   as they are. It does not have to be rooted. Any other value
+	///   gives an empty sequence.
+	/// - Returns: The `Seq`; not rooted.
+	public mutating func makeSeq(of list: Value) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let source = heap.keep(heap.decont(list))
+		let count = heap.isList(source) ? heap.listCount(source.ref) : 0
+		let produced = heap.keep(makeEmptyList(type: .list, capacity: count))
+		var index = 0
+		while index < count {
+			listPush(produced, heap.listSlot(source.ref, Int64(index)))
+			index += 1
+		}
+		let producer = Producer()
+		producer.state = .done
+		let seq = heap.allocateWithPayload(
+			type: .seq,
+			payload: ProducerPayload(link: ProducerLink(producer)),
+			kind: producers.kind,
+			fieldCount: SeqLayout.fieldCount
+		)
+		producer.owner = seq
+		heap.setField(seq, SeqLayout.body, .absent)
+		heap.setField(seq, SeqLayout.produced, produced)
+		return .object(seq)
+	}
+
 	// The producer of a `Seq`.
 	func producer(of seq: Value) -> Producer {
 		heap.payload(of: seq.ref, as: ProducerPayload.self).pointee.link.producer
@@ -456,9 +490,49 @@ extension Runtime {
 			if value.isAbsent {
 				return .absent
 			}
+			if heap.isSlip(value) {
+				// A `Slip` handed over gives its elements, as it does in
+				// any list; an empty one gives nothing, and the producer
+				// is asked again.
+				pushSlip(value, onto: produced)
+				continue
+			}
 			listPush(produced, value)
 		}
 		return heap.listSlot(produced.ref, Int64(index))
+	}
+
+	/// Runs the producer of a `Seq` to its end and keeps none of the
+	/// values it hands over: what happens to a sequence nobody reads.
+	/// The values produced before stay; a producer that never ends keeps
+	/// this from returning.
+	///
+	/// - Parameter seq: A `Seq`, in rooted memory.
+	/// - Throws: ``Raise`` for what the producer throws.
+	public mutating func drain(_ seq: Value) throws(Raise) {
+		while true {
+			let value = try resumeProducer(seq)
+			if value.isAbsent {
+				return
+			}
+		}
+	}
+
+	// Puts the elements of a `Slip` a producer handed over at the end of
+	// the values of its `Seq`. `produced` lies in rooted memory; the slip
+	// does not have to.
+	@inline(never)
+	mutating func pushSlip(_ slip: Value, onto produced: Value) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let source = heap.keep(slip)
+		let count = heap.listCount(source.ref)
+		var index = 0
+		while index < count {
+			let element = heap.listSlot(source.ref, Int64(index))
+			listPush(produced, element.isAbsent ? .object(core.anyObject) : element)
+			index += 1
+		}
 	}
 
 	/// Everything a `Seq` or a `Range` holds, as a `List`: the producer of
@@ -693,6 +767,12 @@ enum CoreSequences {
 	// The four range operators.
 	static func range(_ runtime: inout Runtime, _ arguments: Arguments, _ flags: RangeFlags, _ name: String) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, name, &runtime)
+		let low = runtime.heap.decont(arguments[0])
+		let high = runtime.heap.decont(arguments[1])
+		if runtime.heap.isStr(low) && runtime.heap.isStr(high) && runtime.heap.typeID(of: low) == .str && runtime.heap.typeID(of: high) == .str {
+			// Two strings: the strings between them, made at once.
+			return try runtime.stringRange(from: runtime.heap.string(of: low), to: runtime.heap.string(of: high), flags: flags)
+		}
 		guard let min = try runtime.rangeEnd(arguments[0], upper: false) else {
 			throw runtime.raise(.notYetImplemented, "Ranges without a lower end not yet implemented. Sorry.")
 		}

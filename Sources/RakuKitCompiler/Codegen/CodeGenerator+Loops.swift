@@ -272,7 +272,8 @@ extension CodeGenerator {
 		let count = try allocate(at: position)
 		let index = try allocate(at: position)
 		let element = try allocate(at: position)
-		// As it is: a variable with `$` is one turn, whatever it holds.
+		// As it is: a variable with `$` is one turn, whatever it holds
+		// (but a `Slip`, which the native that follows takes apart).
 		try emitExpression(source, into: list, &runtime)
 		setLine(position)
 		builder.emitCallNative(runtime.intrinsics.forSource, list, argumentCount: 1)
@@ -347,7 +348,16 @@ extension CodeGenerator {
 	mutating func emitForLoopBinding(_ loop: ForLoop, _ signature: Signature, label: Value? = nil, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		let parameters = signature.parameters
 		var required = 0
-		for parameter in parameters {
+		// The last parameter may collect: alone it takes the element of
+		// the turn by its rule, behind others it finds nothing left.
+		var taken = parameters.count
+		for (offset, parameter) in parameters.enumerated() {
+			if case .slurpy = parameter.kind, offset == parameters.count - 1, parameter.variable?.sigil == .array,
+				parameter.variable?.twigil == nil, parameter.type == nil
+			{
+				taken = max(parameters.count - 1, 1)
+				continue
+			}
 			guard parameter.kind == .positional, parameter.variable?.twigil == nil else {
 				throw notYetImplemented("Parameters of a loop's block other than positional ones", at: parameter.range.lowerBound)
 			}
@@ -355,6 +365,9 @@ extension CodeGenerator {
 			// conditions.
 			guard !isConstrained(parameter, runtime), parameter.typeCapture == nil else {
 				throw notYetImplemented("A condition on a parameter of a loop's block", at: parameter.range.lowerBound)
+			}
+			guard parameter.subSignature == nil else {
+				throw notYetImplemented("A sub-signature on a parameter of a loop's block", at: parameter.range.lowerBound)
 			}
 			if !parameter.isOptional {
 				required += 1
@@ -387,25 +400,47 @@ extension CodeGenerator {
 		let element = try allocate(at: position)
 		let body = builder.newLabel()
 		let test = builder.newLabel()
+		let done = builder.newLabel()
 		builder.emitJump(to: test)
 		builder.bind(body)
 
 		// The parameters become names of the block's scope one by one, so
 		// that a default value sees the ones in front of it.
+		//
+		// A source that produces its values on demand has no count: the
+		// instruction that takes an element finds out that there is none,
+		// and says so the way `last` does. Each such instruction has a
+		// handler of its own, since the turn is not in the body yet: for
+		// the first element of a turn the loop is over, for a later one
+		// the element is missing, as it is past the end of a list.
 		let scope = loop.body.scope
 		scopeChain.append(scope)
 		variableRegisters[scope] = [:]
 		for (offset, parameter) in parameters.enumerated() {
 			let home = homes.advanced(by: offset)
 			setLine(parameter.range.lowerBound)
+			if case .slurpy(let slurpy) = parameter.kind {
+				try emitLoopSlurpy(
+					slurpy, parameter, takesElement: offset == 0, list: list, index: index, into: home, scope: scope, exhausted: done, &runtime)
+				continue
+			}
 			if offset == 0 {
-				// The test of the loop has made sure there is one.
+				// The test of the loop has made sure there is one, when
+				// the source has a count.
+				let fetch = builder.newLabel()
+				let fetched = builder.newLabel()
+				builder.bind(fetch)
 				builder.emit(.atPos, element, list, index)
+				builder.bind(fetched)
+				builder.addLoopHandler(from: fetch, to: fetched, target: done, categories: .last)
 			} else {
 				let present = builder.newLabel()
+				let missing = builder.newLabel()
+				let fetched = builder.newLabel()
 				let bind = builder.newLabel()
 				builder.emit(.addImm, place, index, immediate: offset)
 				builder.emitJump(.jumpIfLt, place, count, to: present)
+				builder.bind(missing)
 				if let value = parameter.defaultValue {
 					try emitExpression(value, into: element, &runtime)
 				} else if parameter.isOptional {
@@ -413,11 +448,13 @@ extension CodeGenerator {
 					let undefined = builder.constant(typeObject: type)
 					builder.emit(.loadConst, element, undefined)
 				} else {
-					try emitWrongElementCount(fewest: required, most: parameters.count, got: offset, at: parameter.range.lowerBound, &runtime)
+					try emitWrongElementCount(fewest: required, most: taken, got: offset, at: parameter.range.lowerBound, &runtime)
 				}
 				builder.emitJump(to: bind)
 				builder.bind(present)
 				builder.emit(.atPos, element, list, place)
+				builder.bind(fetched)
+				builder.addLoopHandler(from: present, to: fetched, target: missing, categories: .last)
 				builder.bind(bind)
 			}
 			if let type = try parameterType(parameter, runtime) {
@@ -426,10 +463,17 @@ extension CodeGenerator {
 				builder.emit(.move, window, element)
 				let wanted = builder.constant(typeObject: type)
 				builder.emit(.loadConst, window.advanced(by: 1), wanted)
-				let name = builder.constant(string: parameter.variable?.text ?? "")
+				let name = builder.constant(string: parameter.variable?.text ?? parameter.sigilless?.name ?? "")
 				builder.emit(.loadConst, window.advanced(by: 2), name)
 				builder.emitCallNative(runtime.intrinsics.checkParameterType, window, argumentCount: 3)
 				release(to: inner)
+			}
+			if let sigilless = parameter.sigilless {
+				// A name without a sigil keeps the slot of the turn as it
+				// is, in a cell of its own for every turn.
+				builder.emit(.move, home, element)
+				try emitSigillessParameter(sigilless, home, scope: scope, &runtime)
+				continue
 			}
 			try emitParameterValue(parameter, from: element, into: home, scope: scope, &runtime)
 			if let variable = parameter.variable {
@@ -441,7 +485,6 @@ extension CodeGenerator {
 
 		let again = builder.newLabel()
 		let step = builder.newLabel()
-		let done = builder.newLabel()
 		builder.bind(again)
 		enterLoop(label: label, redo: again, next: step, last: done)
 		let scratch = try allocate(at: position)
@@ -449,12 +492,63 @@ extension CodeGenerator {
 
 		builder.bind(step)
 		leaveLoop(from: again, to: step)
-		builder.emit(.addImm, index, index, immediate: parameters.count)
+		builder.emit(.addImm, index, index, immediate: taken)
 		builder.bind(test)
 		builder.emitJump(.jumpIfLt, index, count, to: body)
 		builder.bind(done)
 		builder.emit(.loadNil, target)
 		release(to: mark)
+	}
+
+	// Gives a parameter of a loop's block that collects arguments its
+	// array of the turn. The parameter that stands alone takes the element
+	// of the turn, by the rule a call applies to a single argument; behind
+	// other parameters it is empty. This is the loop's own binding of what
+	// a call binds in `Runtime.bind`, and the two follow one rule.
+	//
+	// `exhausted` is where the loop ends: a source without a count has no
+	// element left when the instruction that takes one says so.
+	@inline(never)
+	mutating func emitLoopSlurpy(
+		_ slurpy: SlurpyKind,
+		_ parameter: Parameter,
+		takesElement: Bool,
+		list: Register,
+		index: Register,
+		into home: Register,
+		scope: ScopeID,
+		exhausted: Label,
+		_ runtime: inout Runtime
+	) throws {
+		let position = parameter.range.lowerBound
+		let how: ParameterInfo.Slurp
+		switch slurpy {
+		case .flattening:
+			how = .flattening
+		case .unflattening:
+			how = .unflattening
+		case .singleArgument:
+			how = .singleArgument
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		builder.emitLoadInt(window, Int64(how.rawValue))
+		if takesElement {
+			// The test of the loop has made sure there is one, when the
+			// source has a count.
+			let fetch = builder.newLabel()
+			let fetched = builder.newLabel()
+			builder.bind(fetch)
+			builder.emit(.atPos, window.advanced(by: 1), list, index)
+			builder.bind(fetched)
+			builder.addLoopHandler(from: fetch, to: fetched, target: exhausted, categories: .last)
+		}
+		builder.emitCallNative(runtime.intrinsics.loopSlurpy, window, argumentCount: takesElement ? 2 : 1)
+		builder.emit(.move, home, window)
+		release(to: mark)
+		if let variable = parameter.variable {
+			variableRegisters[scope]?[variable.text] = home
+		}
 	}
 
 	// Emits the failure of a turn that cannot give the block of a loop the
@@ -471,16 +565,121 @@ extension CodeGenerator {
 
 	// MARK: Statement modifiers
 
+	// A statement under a condition modifier. `if` and `unless` test the
+	// truth of the expression; `with` and `without` test whether its value
+	// is defined, and that value is the topic of the statement. With
+	// `emptyWhenSkipped` the target holds the empty slip when the
+	// statement did not run; without it the target is then left alone.
+	@inline(never)
+	mutating func emitUnderCondition(
+		_ condition: StatementModifier,
+		_ body: Statement,
+		into target: Register,
+		emptyWhenSkipped: Bool,
+		_ runtime: inout Runtime
+	) throws {
+		let skip = builder.newLabel()
+		switch condition.keyword {
+		case .with, .without:
+			let mark = nextRegister
+			let topic = try allocate(at: condition.keywordRange.lowerBound)
+			// As it is: a topic that is a variable can be assigned to.
+			try emitExpression(condition.expression, into: topic, &runtime)
+			setLine(condition.keywordRange.lowerBound)
+			if condition.keyword == .with {
+				let run = builder.newLabel()
+				builder.emitJump(.jumpIfDefined, topic, to: run)
+				builder.emitJump(to: skip)
+				builder.bind(run)
+			} else {
+				builder.emitJump(.jumpIfDefined, topic, to: skip)
+			}
+			pushTopic(topic)
+			try emitStatement(body, into: target, &runtime)
+			popTopic()
+			release(to: mark)
+		case .if, .unless:
+			try emitBranch(on: condition.expression, to: skip, when: condition.keyword == .unless, &runtime)
+			try emitStatement(body, into: target, &runtime)
+		case .while, .until, .for, .given:
+			throw internalError("A loop in the place of a condition modifier", at: condition.keywordRange.lowerBound)
+		}
+		guard emptyWhenSkipped else {
+			builder.bind(skip)
+			return
+		}
+		let end = builder.newLabel()
+		builder.emitJump(to: end)
+		builder.bind(skip)
+		let empty = builder.constant(rooted: runtime.emptyValue)
+		builder.emit(.loadConst, target, empty)
+		builder.bind(end)
+	}
+
+	// `if`, `unless`, `with`, `orwith` and `without` in one statement.
+	// The value of the condition tested last stays in one register for
+	// the whole statement. A branch that tests whether the value is
+	// defined gives it to its block as the topic, or as the parameter
+	// after an arrow; the block after `else` gets it the same way when
+	// the branch in front of it was one of those.
+	@inline(never)
+	mutating func emitConditionalTestingDefinedness(_ conditional: Conditional, into target: Register, _ runtime: inout Runtime) throws {
+		let mark = nextRegister
+		let position = conditional.branches.first?.range.lowerBound ?? 0
+		let value = try allocate(at: position)
+		let end = builder.newLabel()
+		var lastHandsValue = false
+		for branch in conditional.branches {
+			let next = builder.newLabel()
+			try emitExpression(branch.condition, into: value, &runtime)
+			setLine(branch.range.lowerBound)
+			switch branch.keyword {
+			case .if, .elsif:
+				builder.emitJump(.jumpIfFalse, value, to: next)
+			case .unless:
+				builder.emitJump(.jumpIfTrue, value, to: next)
+			case .with, .orwith:
+				let run = builder.newLabel()
+				builder.emitJump(.jumpIfDefined, value, to: run)
+				builder.emitJump(to: next)
+				builder.bind(run)
+			case .without:
+				builder.emitJump(.jumpIfDefined, value, to: next)
+			}
+			lastHandsValue = branch.keyword.testsDefinedness
+			if branch.signature != nil || !lastHandsValue {
+				try emitArrowBlock(branch.body, signature: branch.signature, argument: value, into: target, &runtime)
+			} else {
+				pushTopic(value)
+				try emitBlock(branch.body, into: target, &runtime)
+				popTopic()
+			}
+			builder.emitJump(to: end)
+			builder.bind(next)
+		}
+		if let elseBlock = conditional.elseBlock {
+			if conditional.elseSignature != nil || !lastHandsValue {
+				try emitArrowBlock(elseBlock, signature: conditional.elseSignature, argument: value, into: target, &runtime)
+			} else {
+				pushTopic(value)
+				try emitBlock(elseBlock, into: target, &runtime)
+				popTopic()
+			}
+		} else {
+			let empty = builder.constant(rooted: runtime.emptyValue)
+			builder.emit(.loadConst, target, empty)
+		}
+		builder.bind(end)
+		release(to: mark)
+	}
+
 	// The statement of a modified statement, under its condition if it has
 	// one, for its effect.
 	mutating func emitGuardedStatement(_ modified: ModifiedStatement, _ runtime: inout Runtime) throws {
 		let mark = nextRegister
 		let scratch = try allocate(at: modified.body.range.lowerBound)
 		if let condition = modified.condition {
-			let skip = builder.newLabel()
-			try emitBranch(on: condition.expression, to: skip, when: condition.keyword == .unless, &runtime)
-			try emitStatement(modified.body, into: scratch, &runtime)
-			builder.bind(skip)
+			try emitUnderCondition(condition, modified.body, into: scratch, emptyWhenSkipped: false, &runtime)
 		} else {
 			try emitStatement(modified.body, into: scratch, &runtime)
 		}
@@ -497,16 +696,9 @@ extension CodeGenerator {
 				try emitStatement(modified.body, into: target, &runtime)
 				return
 			}
-			let skip = builder.newLabel()
-			let end = builder.newLabel()
-			try emitBranch(on: condition.expression, to: skip, when: condition.keyword == .unless, &runtime)
-			try emitStatement(modified.body, into: target, &runtime)
-			builder.emitJump(to: end)
-			builder.bind(skip)
-			// The statement did not run: the value is the empty slip.
-			let empty = builder.constant(rooted: runtime.emptyValue)
-			builder.emit(.loadConst, target, empty)
-			builder.bind(end)
+			// When the statement does not run, the value is the empty
+			// slip.
+			try emitUnderCondition(condition, modified.body, into: target, emptyWhenSkipped: true, &runtime)
 			return
 		}
 		switch loop.keyword {
@@ -538,21 +730,13 @@ extension CodeGenerator {
 			try emitExpression(loop.expression, into: topic, &runtime)
 			pushTopic(topic)
 			if let condition = modified.condition {
-				let skip = builder.newLabel()
-				let end = builder.newLabel()
-				try emitBranch(on: condition.expression, to: skip, when: condition.keyword == .unless, &runtime)
-				try emitStatement(modified.body, into: target, &runtime)
-				builder.emitJump(to: end)
-				builder.bind(skip)
-				let empty = builder.constant(rooted: runtime.emptyValue)
-				builder.emit(.loadConst, target, empty)
-				builder.bind(end)
+				try emitUnderCondition(condition, modified.body, into: target, emptyWhenSkipped: true, &runtime)
 			} else {
 				try emitStatement(modified.body, into: target, &runtime)
 			}
 			popTopic()
 			release(to: mark)
-		case .if, .unless:
+		case .if, .unless, .with, .without:
 			throw internalError("A condition in the place of a loop modifier", at: position)
 		}
 	}

@@ -61,6 +61,15 @@ role X::Control {
 role X::Pod {
 }
 
+# An error the operating system reported, in its words.
+role X::OS {
+	has $.os-error;
+	has $.error-code;
+}
+
+role X::IO does X::OS {
+}
+
 # Numbers and strings.
 
 class X::Str::Numeric is Exception {
@@ -479,6 +488,11 @@ class X::Comp::FailGoal is Exception does X::Comp {
 	has $.filename-real;
 }
 
+class X::QuoteWords::Missing::Closer is Exception does X::Comp {
+	has $.opener;
+	has $.closer;
+}
+
 class X::Eval::NoSuchLang is Exception {
 	has $.lang;
 	method message() {
@@ -500,6 +514,69 @@ class X::Match::Bool is Exception {
 	method message() {
 		"Cannot use Bool as Matcher with '" ~ $.type ~ "'.  Did you mean to use \$_ inside a block?"
 	}
+}
+
+# Modules.
+
+class X::CompUnit::UnsatisfiedDependency is Exception {
+	has $.specification;
+}
+
+class X::Import::NoSuchTag is Exception {
+	has $.source-package;
+	has $.tag;
+}
+
+class X::LibEmpty is Exception does X::Comp {
+}
+
+# Files, directories and processes.
+
+class X::IO::DoesNotExist is Exception does X::IO {
+	has $.path;
+	has $.trying;
+}
+
+class X::IO::Directory is Exception does X::IO {
+	has $.path;
+	has $.trying;
+	has $.use;
+}
+
+class X::IO::Chdir is Exception does X::IO {
+	has $.path;
+}
+
+class X::IO::Unlink is Exception does X::IO {
+	has $.path;
+}
+
+class X::IO::Mkdir is Exception does X::IO {
+	has $.path;
+	has $.mode;
+}
+
+class X::IO::Chmod is Exception does X::IO {
+	has $.path;
+	has $.mode;
+}
+
+class X::IO::Rmdir is Exception does X::IO {
+	has $.path;
+}
+
+class X::IO::Closed is Exception does X::IO {
+	has $.trying;
+}
+
+class X::Proc::Unsuccessful is Exception {
+	has $.proc;
+}
+
+# The host of the program did not let it reach the system: `operation`
+# names what the program tried, as it wrote it.
+class X::RakuKit::Denied is Exception {
+	has $.operation;
 }
 
 # Syntax errors.
@@ -585,6 +662,15 @@ class X::Syntax::DuplicatedPrefix is Exception does X::Syntax {
 
 class X::Syntax::InfixInTermPosition is Exception does X::Syntax {
 	has $.infix;
+}
+
+# Made by programs with `.new`; the interpreter does not throw it.
+class X::Syntax::Reserved is Exception does X::Syntax {
+	has $.reserved;
+	has $.instead = '';
+	method message() {
+		"The $.reserved is reserved$.instead"
+	}
 }
 
 class X::Syntax::Signature::InvocantMarker is Exception does X::Syntax {

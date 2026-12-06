@@ -1,0 +1,134 @@
+# What `$( )` and a container do to a Range, a Seq, a hash and a Slip, what a
+# Slip does among the arguments of a slurpy parameter, and how a Slip, a
+# Range and an array of one element are written. Each line is a program; see
+# scripts/vectors/program-vectors.pl.
+
+# $( ) keeps anything that can be walked as one element
+say join(',', 1..3)
+say join(',', $(1..3), 4)
+my %h = a => 1; say join('|', $(%h), 4)
+for 1..3 { say $_ }
+for $(1..3) { say $_ }
+for $((1,2).map(* + 1)) { say $_ }
+for $((1,2).Slip) { say $_ }
+my %h = a => 1; for $(%h) { say .WHAT }
+my %h = a => 1; for %h { say .WHAT }
+my @a = 1, $(1..3), 4; say @a.elems
+my @a = 1, 1..3, 4; say @a.elems
+say (1, $(1..3), 4).elems
+# The result of a routine and a parameter
+my $r = 1..3; for $r { say $_ }
+sub f { my $r = 1..3; $r }; for f() { say $_ }
+sub f { my $r = 1..3; return $r }; for f() { say $_ }
+sub f { 1..3 }; for f() { say $_ }
+sub g($x) { for $x { say $_ } }; g(1..3)
+sub g($x) { for $x { say $_ } }; g((1,2))
+my $f = -> $x { for $x { say $_ } }; $f(1..3)
+# A Slip among the arguments of a slurpy parameter
+sub s(*@a) { say @a.raku }; s((1,2).Slip, 3)
+sub s(*@a) { say @a.raku }; my $s = (1,2).Slip; s($s, 3)
+sub s(*@a) { say @a.raku }; my $s = (1,2).Slip; s($s)
+sub s(*@a) { say @a.raku }; s(Empty, 3)
+sub s(*@a) { say @a.raku }; s(Empty)
+sub s(*@a) { say @a.raku }; s(|((3,4),5))
+sub s(*@a) { say @a.raku }; s(|($(1,2),3))
+sub s(+@a) { say @a.raku }; s((1,2).Slip, 3)
+sub s(+@a) { say @a.raku }; my $s = (1,2).Slip; s($s, 3)
+sub s(+@a) { say @a.raku }; my $s = (1,2).Slip; s($s)
+sub s(+@a) { say @a.raku }; s(Empty, 3)
+sub s(+@a) { say @a.raku }; s(Empty)
+sub s(+@a) { say @a.raku }; s(Empty, (1,2))
+sub s(**@a) { say @a.raku }; s((1,2).Slip, 3)
+sub s(**@a) { say @a.raku }; my $s = (1,2).Slip; s($s, 3)
+sub s(**@a) { say @a.raku }; my $s = (1,2).Slip; s($s)
+sub s(**@a) { say @a.raku }; s(Empty, 3)
+sub s(**@a) { say @a.raku }; s(Empty)
+# A parameter that is not slurpy takes the Slip whole
+sub p($x, *@r) { say @r.raku }; p(0, (1,2).Slip, 3)
+# An element of an array that holds a Slip stays one element
+sub s(*@a) { say @a.raku }; my @a; @a[0] = (1,2).Slip; @a[1] = 3; s(@a)
+my @a; @a[0] = (1,2).Slip; @a[1] = 3; for @a -> *@x { say @x.raku }
+my @a; @a[0] = (1,2).Slip; @a[1] = 3; for @a -> +@x { say @x.raku }
+my @a; @a[0] = (1,2).Slip; @a[1] = 3; for @a -> **@x { say @x.raku }
+my $s = (1,2).Slip; say (1, $s, 3).raku
+# A Slip held by a container dissolves where a comma makes a list ...
+my $s = (1,2).Slip; say ($s, 3).raku
+my $s = (1,2).Slip; say ($s,).raku
+my $s = (1,2).Slip; say [1, $s, 3].raku
+my $s = (1,2).Slip; say [$s,].raku
+my $s = (1,2).Slip; my @a = 1, $s, 3; say @a.raku
+my $s = (1,2).Slip; my @e = $s,; say @e.raku
+my $s = (1,2).Slip; say (1, $s, 3).elems
+my $e = Empty; say (1, $e, 3).raku
+my @b; @b[0] = (1,2).Slip; @b[1] = 3; say (0, @b[0], 9).raku
+my $s = (1,2).Slip; say (1, $($s), 3).raku
+my $s = (1,2).Slip; say (1, $s.item, 3).raku
+say (1, $((1,2).Slip), 3).raku
+sub r { my $s = (1,2).Slip; $s }; say (0, r(), 9).raku
+my $s = (1,2).Slip; sub pf($x) { say (0, $x, 9).raku }; pf($s)
+# ... and as the source of a for loop
+my $s = (1,2).Slip; for $s { say $_ }
+my $s = (1,2).Slip; say $_ for $s
+my @b; @b[0] = (1,2).Slip; @b[1] = 3; for @b[0] { say $_ }
+for $(Empty) { say 'turn' }
+my $e = Empty; for $e { say 'turn' }
+# ... but stays one element where there is no comma, and in an array walked as an array
+my $s = (1,2).Slip; my @d = $s; say @d.elems
+my $s = (1,2).Slip; say [$s].elems
+my @b; @b[0] = (1,2).Slip; @b[1] = 3; for @b { say .elems }
+my @b; @b[0] = (1,2).Slip; @b[1] = 3; my @c = @b; say @c.elems
+my @b; @b[0] = (1,2).Slip; @b[1] = 3; say (0, @b, 9).elems
+my $s = (1,2).Slip; sub two($a, $b) { say $a.elems, ' ', $b.elems }; two($s, 3)
+my $s = (1,2).Slip; say {a => $s}.elems
+my $s = (1,2).Slip; say (a => $s).elems
+# .Slip
+say (1,2,3).Slip.raku
+say 5.Slip.raku
+say ().Slip.raku
+say Empty.Slip.raku
+say Empty.raku
+say List.Slip.raku
+say (1 => 2).Slip.raku
+my %h = a => 1; say %h.Slip.raku
+say (1,2).Slip.Slip.raku
+say (1,2).Slip
+say Empty
+say {a => (1,2).Slip}.raku
+# Range
+say (1..3).raku
+say (1..3).gist
+say (1..3).Str
+say (1..^3).raku
+say (1^..3).raku
+say (1^..^3).raku
+say (^3).raku
+say (0..^3).raku
+say (^0).raku
+say (0..0).raku
+say (5..1).raku
+say (-1..2).raku
+say (1..*).raku
+say (1..^*).raku
+say $(1..3).raku
+say Range.raku
+say Range.gist
+say (1..^3).Str
+say (3..1).Str
+say (1..*).Str
+say (1^..*).Str
+# An array of one element that can be walked is written with a comma
+my @a; @a.push((1,2)); say @a.raku
+my @a; @a.push([1,2]); say @a.raku
+my @a; @a.push(1..2); say @a.raku
+my @a; @a.push({a => 1}); say @a.raku
+my @a; @a.push(()); say @a.raku
+my @a; @a.push([]); say @a.raku
+my @a; @a.push((1,2).Seq); say @a.raku
+my @a; @a.push(List); say @a.raku
+my @a; @a.push(1); say @a.raku
+my @a; @a.push((a => 1)); say @a.raku
+my @a; @a.push(1..2); say @a.Str
+say (1,).raku
+say ((1,2),).raku
+say (1..3,).raku
+say ().raku

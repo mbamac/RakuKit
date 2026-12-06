@@ -16,12 +16,18 @@ enum ListOrdering {
 
 	// MARK: Elements
 
-	// The elements of a value: a positional object itself, a hash as the
-	// list of its pairs, anything else (a type object too) as a list of
-	// the one value. The result can be fresh and is not rooted.
-	static func elements(_ runtime: inout Runtime, _ value: Value) -> Value {
+	// The elements of a value: a positional object itself, a `Seq` or a
+	// `Range` as the list of all it holds, a hash as the list of its
+	// pairs, anything else (a type object too) as a list of the one value.
+	// `value` lies in rooted memory; the result can be fresh and is not
+	// rooted.
+	static func elements(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Value {
 		if runtime.heap.isList(value) {
 			return value
+		}
+		let content = runtime.heap.decont(value)
+		if runtime.isSeq(content) || runtime.isRange(content) {
+			return try runtime.reify(content)
 		}
 		if runtime.heap.isHash(value) {
 			return runtime.hashPairs(value.ref)
@@ -53,7 +59,7 @@ enum ListOrdering {
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let source = runtime.heap.keep(elements(&runtime, arguments[0]))
+		let source = try runtime.heap.keep(elements(&runtime, arguments[0]))
 		let items = values(runtime, of: source)
 		let sorted = try mergeSort(&runtime, items)
 		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: sorted.count))
@@ -67,7 +73,7 @@ enum ListOrdering {
 	static func anyReverse(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let source = runtime.heap.keep(elements(&runtime, arguments[0]))
+		let source = try runtime.heap.keep(elements(&runtime, arguments[0]))
 		let count = runtime.heap.listCount(source.ref)
 		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
 		var index = count - 1
@@ -90,7 +96,7 @@ enum ListOrdering {
 		if arguments.count == 2 {
 			separator = try runtime.stringify(arguments[1])
 		}
-		let source = runtime.heap.keep(elements(&runtime, arguments[0]))
+		let source = try runtime.heap.keep(elements(&runtime, arguments[0]))
 		return try joinText(&runtime, source, separator)
 	}
 
@@ -103,7 +109,7 @@ enum ListOrdering {
 		let source = runtime.heap.keep(runtime.makeEmptyList(type: .list))
 		var index = 1
 		while index < arguments.count {
-			ListMethods.flatten(&runtime, arguments[index], into: source)
+			try ListMethods.flatten(&runtime, arguments[index], into: source)
 			index += 1
 		}
 		return try joinText(&runtime, source, separator)

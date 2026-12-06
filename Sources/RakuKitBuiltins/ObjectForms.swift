@@ -14,6 +14,7 @@ enum ObjectForms {
 			runtime.addMethod("raku", to: type, coreRaku)
 		}
 		BufferForms.install(into: &runtime)
+		RangeForms.install(into: &runtime)
 	}
 
 	// MARK: Raku
@@ -200,13 +201,28 @@ enum ObjectForms {
 			}
 			let body = parts.joined(separator: ", ")
 			if runtime.heap.isArray(value) {
-				return (itemized ? "$[" : "[") + body + "]"
+				// One element that holds values of its own keeps a comma
+				// after it: without it, the text makes an array of those
+				// values.
+				let single = parts.count == 1 && runtime.heap.listCount(value.ref) == 1
+				let comma = single && isIterable(runtime, runtime.listValue(value.ref, 0)) ? "," : ""
+				return (itemized ? "$[" : "[") + body + comma + "]"
 			}
+			if value == runtime.emptyValue {
+				return "Empty"
+			}
+			var list: String
 			if parts.isEmpty {
-				return itemized ? "$( )" : "()"
+				list = itemized ? "$( )" : "()"
+			} else {
+				list = parts.count == 1 ? "(" + body + ",)" : "(" + body + ")"
+				list = itemized ? "$" + list : list
 			}
-			let list = parts.count == 1 ? "(" + body + ",)" : "(" + body + ")"
-			return itemized ? "$" + list : list
+			// A slip shows as the call of `slip` that makes it.
+			if runtime.heap.isSlip(value) {
+				return itemized ? "$(slip" + String(list.dropFirst()) + ")" : "slip" + list
+			}
+			return list
 		}
 		if runtime.heap.isHash(value) {
 			let result = try HashMethods.sortedTexts(&runtime, value, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
@@ -215,6 +231,24 @@ enum ObjectForms {
 			return (itemized ? "${" : "{") + result.texts.joined(separator: ", ") + "}"
 		}
 		return nil
+	}
+
+	// Whether a value, or a type object, is of a type whose values hold
+	// values of their own: a list, a hash, a `Seq` or a `Range`. A buffer
+	// is not one.
+	static func isIterable(_ runtime: borrowing Runtime, _ operand: Value) -> Bool {
+		let value = runtime.heap.decont(operand)
+		guard value.isObject else {
+			return false
+		}
+		let type = runtime.heap.typeID(of: value)
+		if let blob = runtime.findType(named: "Blob"), runtime.types.isSubtype(type, of: blob) {
+			return false
+		}
+		for iterable in [TypeID.list, .map, .seq, .range] where runtime.types.isSubtype(type, of: iterable) {
+			return true
+		}
+		return false
 	}
 
 	// A pair as `.raku` shows it: `:key(value)` for a key that is a name,

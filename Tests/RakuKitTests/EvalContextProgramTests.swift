@@ -357,12 +357,25 @@ struct BoolAndLibraryProgramTests {
 		try expectPrinted(testCase)
 	}
 
-	@Test("use lib has no effect", arguments: [
+	@Test("use lib names directories that need not exist when the program may reach the system", arguments: [
 		PrintedCase("use lib 'x'; say 1", "1\n"),
 		PrintedCase("use lib <x y>; say 2", "2\n"),
 	])
 	func useLib(_ testCase: PrintedCase) throws {
-		try expectPrinted(testCase)
+		let host = try CollectedInterpreter(configuration: fullAccessConfiguration())
+		let result = host.interpreter.run(testCase.source)
+		#expect(result.error == nil, "\(String(describing: result.error))")
+		#expect(host.output.text == testCase.printed)
+	}
+
+	@Test("use lib with a directory the host did not name is denied when the program may not reach the system", arguments: [
+		"use lib 'x'; say 1", "use lib <x y>; say 2",
+	])
+	func useLibDenied(code: String) throws {
+		let host = try CollectedInterpreter()
+		let error = try raisedError(host.interpreter, code)
+		#expect(error.typeName == "X::RakuKit::Denied", "\(error)")
+		#expect(host.output.text.isEmpty)
 	}
 }
 

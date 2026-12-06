@@ -150,18 +150,20 @@ struct CallerContextParserTests {
 	}
 
 	@Test("a lookup in the pseudo-package, and any other pseudo-package as a value, is not yet implemented", arguments: [
-		"CALLER::<$x>", "CALLER::($x)", "CALLER::[1]", "MY::", "OUTER::", "OUR::", "CORE::", "CALLERS::", "DYNAMIC::",
+		"CALLER::($x)", "CALLER::[1]", "MY::", "OUTER::", "OUR::", "CORE::", "CALLERS::", "DYNAMIC::",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
 	}
 
+	@Test("a lookup in the pseudo-package is a node of its own")
+	func callerLookup() throws {
+		try expectParsed(TreeCase("CALLER::<$x>", #"(lookup CALLER "$x")"#))
+	}
+
 	@Test("the diagnostic says which of the two it is")
 	func notYetImplementedKinds() {
-		#expect(
-			failure(of: "CALLER::<$x>")?.primary.kind
-				== .notYetImplemented(feature: "Lookups in the pseudo-package 'CALLER'"))
 		#expect(
 			failure(of: "MY::")?.primary.kind
 				== .notYetImplemented(feature: "The pseudo-package 'MY' as a value"))
@@ -377,7 +379,7 @@ struct RoutineTraitsParserTests {
 	}
 
 	@Test("a trait with an argument and a trait the parser does not know are not yet implemented", arguments: [
-		"sub f is export(:DEFAULT) { }", "sub f is export(:MANDATORY) { }", "sub f is test-assertion(1) { }",
+		"sub f is test-assertion(1) { }",
 		"sub f is pure { }", "sub f is rw { }", "sub f is nonsense { }", "sub f is default(True) { }",
 		"sub f returns Int { }", "sub f is export is pure { }", "sub f is pure is export { }",
 		"class A { method m is rw { } }", "class A { method m is export(:ALL) { } }",
@@ -452,10 +454,16 @@ struct UseLibParserTests {
 		#expect(rejected?.primary.exceptionFields.map { $0.name } == ["filename", "line", "column", "pos", "pre", "post", "is-compile-time"])
 	}
 
-	@Test("a module other than lib still takes no arguments")
-	func otherModules() {
+	@Test("a module other than lib takes arguments, which stay unevaluated in the statement")
+	func otherModules() throws {
 		for code in ["use Foo 1", "use Test 'x'", "use Foo <a>"] {
-			#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+			let statements = try parsedStatements(code)
+			guard case .use(let statement) = try #require(statements.first).kind else {
+				Issue.record("expected a use statement for \(code)")
+				continue
+			}
+			#expect(statement.tags.isEmpty, "parsing \(code)")
+			#expect(statement.arguments != nil, "parsing \(code)")
 		}
 	}
 

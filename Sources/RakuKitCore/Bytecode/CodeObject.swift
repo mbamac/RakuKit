@@ -60,6 +60,20 @@ public struct ParameterInfo: Sendable, Equatable {
 		case str
 	}
 
+	/// What a parameter of kind ``Kind/slurpyPositional`` does with the
+	/// arguments it collects.
+	public enum Slurp: UInt8, Sendable {
+		/// `*@a`: every positional value outside of a container gives its
+		/// elements, however deep.
+		case flattening
+		/// `**@a`: every argument is one element, as it was passed.
+		case unflattening
+		/// `+@a`: a single argument outside of a container that can be
+		/// walked gives its elements, one level deep; several arguments
+		/// are one element each.
+		case singleArgument
+	}
+
 	/// What a parameter asks about its argument being defined.
 	public enum Definedness: UInt8, Sendable {
 		/// Nothing: an instance and a type object are both taken.
@@ -117,6 +131,9 @@ public struct ParameterInfo: Sendable, Equatable {
 	/// Whether the parameter is declared `is rw`: a `multi` candidate with
 	/// such a parameter takes only an argument that is a container.
 	public var isRW = false
+	/// What a parameter that collects positional arguments does with
+	/// them; read for no other kind.
+	public var slurp = Slurp.flattening
 
 	/// Describes a required positional parameter.
 	public init(name: String = "", type: TypeID = .any) {
@@ -165,6 +182,15 @@ struct ParameterBinding: BitwiseCopyable {
 	static let definedness: UInt8 = 12
 	// Bit 5: a `multi` candidate takes only a container for the parameter.
 	static let wantsContainer: UInt8 = 32
+	// Bit 6: a parameter that takes the rest of the arguments as one
+	// value has a name, so the value is made; without a name nothing is.
+	static let keepsCapture: UInt8 = 64
+	// The same bit 6 and bit 7, for a parameter that collects positional
+	// arguments, whose kind tells the meanings apart: a single argument
+	// is the list of arguments (`+@a`), and every argument stays one
+	// element (`**@a`). With neither the arguments are flattened.
+	static let slurpsOneArgument: UInt8 = 64
+	static let slurpsUnflattened: UInt8 = 128
 }
 
 // What the code object says about its signature as a whole, so that a call

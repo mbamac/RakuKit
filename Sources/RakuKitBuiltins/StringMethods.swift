@@ -1,5 +1,6 @@
-// `.split` with a string separator, `.words`, and the `.raku` of a `Str` and
-// of a type object.
+// `.split` with a string separator, `.words`, `.comb`, the searches
+// `.contains`, `.starts-with` and `.ends-with`, and the `.raku` of a `Str`
+// and of a type object.
 
 import RakuKitCore
 
@@ -12,17 +13,146 @@ enum StringMethods {
 		runtime.addMethod("chars", to: .cool, coolChars)
 		runtime.addMethod("substr", to: .cool, coolSubstr)
 		runtime.addMethod("comb", to: .cool, coolComb)
+		runtime.addMethod("contains", to: .cool, coolContains)
+		runtime.addMethod("starts-with", to: .cool, coolStartsWith)
+		runtime.addMethod("ends-with", to: .cool, coolEndsWith)
 	}
 
-	// `.comb` without arguments: a list of the characters (extended
-	// grapheme clusters) of the text, one string each. The forms with a
-	// matcher, a string or a count are not yet implemented.
+	// The adverbs of `.contains`, `.starts-with` and `.ends-with` that
+	// change the result and are not done yet; refused rather than ignored.
+	private static let pendingSearchAdverbs: Set<String> = ["i", "ignorecase", "m", "ignoremark"]
+
+	private static func refusePendingAdverbs(_ runtime: inout Runtime, _ arguments: Arguments, _ method: String) throws(Raise) {
+		var passed = 0
+		while passed < runtime.namedArgumentCount(of: arguments) {
+			let adverb = runtime.namedArgumentName(at: passed, of: arguments)
+			if pendingSearchAdverbs.contains(adverb) {
+				throw runtime.raise(.notYetImplemented, "The adverb :\(adverb) of \(method) is not yet implemented.")
+			}
+			passed += 1
+		}
+	}
+
+	// `.contains(NEEDLE)` and `.contains(NEEDLE, POSITION)`: whether the
+	// text has the needle (its text, or a match of a regex) at or after
+	// the position; a position outside the text has nothing.
+	static func coolContains(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 2 || arguments.count == 3 else {
+			throw runtime.fail(.wrongArgumentCount, "contains takes 1 or 2 arguments, but got \(arguments.count - 1)")
+		}
+		try refusePendingAdverbs(&runtime, arguments, "contains")
+		var text = try runtime.stringify(arguments[0])
+		if arguments.count == 3 {
+			let start = try wholeNumber(&runtime, arguments[2])
+			guard start >= 0 && start <= text.count else {
+				return .bool(false)
+			}
+			text = String(text.dropFirst(start))
+		}
+		let needle = runtime.heap.decont(arguments[1])
+		if MatchMethods.isRegex(runtime, needle) {
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			return .bool(!(try MatchMethods.regexMatches(&runtime, text, needle, global: false)).isEmpty)
+		}
+		let wanted = try runtime.stringify(needle)
+		return .bool(wanted.isEmpty || !occurrences(of: wanted, in: text).isEmpty)
+	}
+
+	// `.starts-with(NEEDLE)`: whether the text begins with the text of the
+	// needle.
+	static func coolStartsWith(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 2 else {
+			throw runtime.fail(.wrongArgumentCount, "starts-with takes 1 argument, but got \(arguments.count - 1)")
+		}
+		try refusePendingAdverbs(&runtime, arguments, "starts-with")
+		let text = Array(try runtime.stringify(arguments[0]))
+		let wanted = Array(try runtime.stringify(arguments[1]))
+		return .bool(text.starts(with: wanted))
+	}
+
+	// `.ends-with(NEEDLE)`: whether the text ends with the text of the
+	// needle.
+	static func coolEndsWith(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 2 else {
+			throw runtime.fail(.wrongArgumentCount, "ends-with takes 1 argument, but got \(arguments.count - 1)")
+		}
+		try refusePendingAdverbs(&runtime, arguments, "ends-with")
+		let text = Array(try runtime.stringify(arguments[0]))
+		let wanted = Array(try runtime.stringify(arguments[1]))
+		return .bool(text.reversed().starts(with: wanted.reversed()))
+	}
+
+	// `.comb`, `.comb(NEEDLE, LIMIT)` and `.comb(SIZE, LIMIT)`: without
+	// arguments a list of the characters (extended grapheme clusters) of
+	// the text, one string each; with a string, its occurrences that do
+	// not overlap, from the left (the empty string gives the characters);
+	// with a number, pieces of that many characters, the last one shorter;
+	// with a regex, the texts of its matches that do not overlap. At most
+	// LIMIT pieces; `*` is no limit.
 	static func coolComb(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if arguments.count != 1 {
-			throw runtime.raise(.notYetImplemented, "comb with arguments is not yet implemented.")
+		if arguments.count > 3 {
+			throw runtime.fail(.wrongArgumentCount, "comb takes at most 2 arguments, but got \(arguments.count - 1)")
 		}
 		let text = try runtime.stringify(arguments[0])
-		return makeStrList(&runtime, text.map { String($0) })
+		var limit = Int.max
+		if arguments.count == 3 {
+			let given = runtime.heap.decont(arguments[2])
+			let unlimited = runtime.heap.typeID(of: given) == .whatever || (given.isNum && given.numValue == .infinity)
+			if !unlimited {
+				limit = max(0, try wholeNumber(&runtime, given))
+			}
+		}
+		var pieces: [String] = []
+		if arguments.count == 1 {
+			pieces = text.map { String($0) }
+		} else {
+			let matcher = runtime.heap.decont(arguments[1])
+			if runtime.heap.isStr(matcher) {
+				pieces = occurrences(of: runtime.heap.string(of: matcher), in: text)
+			} else if MatchMethods.isRegex(runtime, matcher) {
+				let scope = runtime.heap.openScope()
+				defer { runtime.heap.closeScope(scope) }
+				for match in try MatchMethods.regexMatches(&runtime, text, matcher, global: true, limit: limit) {
+					pieces.append(try runtime.stringify(match))
+				}
+			} else if matcher.isInt || matcher.isNum || runtime.heap.isBigInt(matcher) {
+				let size = max(1, try wholeNumber(&runtime, matcher))
+				let characters = Array(text)
+				var start = 0
+				while start < characters.count {
+					pieces.append(String(characters[start ..< min(start + size, characters.count)]))
+					start += size
+				}
+			} else {
+				pieces = occurrences(of: try runtime.stringify(matcher), in: text)
+			}
+		}
+		if pieces.count > limit {
+			pieces.removeLast(pieces.count - limit)
+		}
+		return makeStrList(&runtime, pieces)
+	}
+
+	// The occurrences of a needle in a text that do not overlap, from the
+	// left, character by character; the empty needle gives the characters.
+	static func occurrences(of needle: String, in text: String) -> [String] {
+		if needle.isEmpty {
+			return text.map { String($0) }
+		}
+		let characters = Array(text)
+		let wanted = Array(needle)
+		var result: [String] = []
+		var index = 0
+		while index + wanted.count <= characters.count {
+			if Array(characters[index ..< index + wanted.count]) == wanted {
+				result.append(needle)
+				index += wanted.count
+			} else {
+				index += 1
+			}
+		}
+		return result
 	}
 
 	// MARK: Methods
@@ -61,7 +191,7 @@ enum StringMethods {
 	}
 
 	// An argument as a whole number, cut towards zero.
-	private static func wholeNumber(_ runtime: inout Runtime, _ argument: Value) throws(Raise) -> Int {
+	static func wholeNumber(_ runtime: inout Runtime, _ argument: Value) throws(Raise) -> Int {
 		// An `Int` object that fits 64 bits is one a role was mixed into.
 		let number = runtime.heap.plainInt(try runtime.numify(runtime.heap.decont(argument)))
 		if number.isInt {

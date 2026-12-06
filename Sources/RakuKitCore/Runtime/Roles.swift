@@ -129,6 +129,10 @@ public struct RoleIntrinsics: BitwiseCopyable, Sendable {
 	/// The condition of a subset. One argument: the subset. Returns the
 	/// closure, or nothing for a subset without one.
 	public var subsetRefinement: NativeID
+	/// Whether a value is of a type, by the type table alone: the type the
+	/// value has is the type, inherits from it or does it. Two arguments:
+	/// the value and the type object. Returns a `Bool`.
+	public var typeAccepts: NativeID
 	/// What compiled code calls when an argument fails a condition of its
 	/// parameter. Four arguments: the record of the call or nothing, the
 	/// name of the parameter, the argument, and the name of what was
@@ -176,6 +180,7 @@ public struct RoleIntrinsics: BitwiseCopyable, Sendable {
 		punType = none
 		setSubsetRefinement = none
 		subsetRefinement = none
+		typeAccepts = none
 		constraintFailed = none
 	}
 
@@ -393,6 +398,13 @@ enum CoreRoles {
 		try CoreOperators.expect(1, arguments, "subset-refinement", &runtime)
 		let type = try CoreClasses.typeArgument(&runtime, arguments[0], "subset-refinement")
 		return runtime.subsetRefinement(of: type)
+	}
+
+	static func typeAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, "type-accepts", &runtime)
+		let type = try CoreClasses.typeArgument(&runtime, arguments[1], "type-accepts")
+		let actual = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		return .bool(actual != .null && (type == .mu || runtime.typeConforms(actual, to: type)))
 	}
 
 	static func constraintFailed(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -1150,6 +1162,44 @@ extension Runtime {
 		return .object(info.pointee.refinement)
 	}
 
+	/// Tells whether a value belongs to a type, where the type may be a
+	/// subset: the value is then of the type the subset refines, itself
+	/// perhaps a subset, and the condition of each subset on the way says
+	/// so, the innermost one asked first.
+	///
+	/// A condition is code of the program, called here and now: this is
+	/// the check of a place that has no compiled code of its own to make
+	/// it, a container typed with a subset. A parameter and a smartmatch
+	/// call the condition from their own code.
+	///
+	/// - Parameters:
+	///   - value: The value; a container is replaced by its content. The
+	///     caller roots it.
+	///   - type: A type; for one that is not a subset the answer is that
+	///     of ``typeConforms(_:to:)``.
+	/// - Throws: ``Raise`` for what a condition throws.
+	public mutating func belongs(_ value: Value, to type: TypeID) throws(Raise) -> Bool {
+		let content = heap.decont(value)
+		let valueType = heap.typeID(of: content)
+		if valueType == .null {
+			return false
+		}
+		guard types.isSubset(type) else {
+			return type == .mu || typeConforms(valueType, to: type)
+		}
+		if !(try belongs(content, to: types.directSubsetBase(of: type))) {
+			return false
+		}
+		let condition = subsetRefinement(of: type)
+		if condition.isAbsent {
+			return true
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let verdict = heap.keep(try call(condition, [content]))
+		return try truth(of: verdict)
+	}
+
 	// MARK: Introspection
 
 	/// The parents of a type as `.^parents` lists them.
@@ -1398,6 +1448,7 @@ extension Runtime {
 		roleIntrinsics.punType = natives.register(name: "pun-type", CoreRoles.punType)
 		roleIntrinsics.setSubsetRefinement = natives.register(name: "set-subset-refinement", CoreRoles.setSubsetRefinement)
 		roleIntrinsics.subsetRefinement = natives.register(name: "subset-refinement", CoreRoles.subsetRefinement)
+		roleIntrinsics.typeAccepts = natives.register(name: "type-accepts", CoreRoles.typeAccepts)
 		roleIntrinsics.constraintFailed = natives.register(name: "constraint-failed", CoreRoles.constraintFailed)
 		roleIntrinsics.setMemberRole = natives.register(name: "set-member-role", CoreRoles.setMemberRole)
 		roleIntrinsics.attributeKeyByName = natives.register(name: "attribute-key-by-name", CoreRoles.attributeKeyByName)

@@ -193,6 +193,22 @@ public struct Runtime: ~Copyable {
 	// What is kept for regexes and grammars: the type `Grammar` and the
 	// automata of alternations. Behind everything the loop reads too.
 	var regexSupport = RegexSupport()
+	/// What whoever owns the runtime lets the program see of the world
+	/// outside: see ``HostSettings``. Behind everything the loop reads too.
+	public var host = HostSettings()
+	/// Where the standard input of the program comes from: asked for the
+	/// next piece of text whenever the program reads, `nil` at the end of
+	/// the input. Without a provider the input is empty. The runtime knows
+	/// nothing about the streams of the process.
+	public var inputProvider: (() -> String?)? = nil
+	// Whether `@*ARGS` has been filled from the settings of the host.
+	var argumentsAreLoaded = false
+	// The modules loaded so far and the directories `use lib` named; see
+	// `Modules.swift`. Behind everything the loop reads too.
+	var moduleRegistry = ModuleRegistry()
+	/// The native functions compiled code calls for modules. Behind
+	/// everything the loop reads too.
+	public internal(set) var moduleIntrinsics = ModuleIntrinsics()
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.
@@ -302,6 +318,10 @@ public struct Runtime: ~Copyable {
 		installLeaveCaller()
 		installCoreSequences()
 		installCoreFailures()
+		installCoreHost()
+		installCoreModules()
+		installCoreCaptures()
+		installCoreJunctions()
 	}
 
 	deinit {
@@ -810,7 +830,18 @@ public struct Runtime: ~Copyable {
 			stored = heap.field(descriptor, DescriptorLayout.defaultValue)
 		} else if !flags.contains(.unconstrained) {
 			let constraint = heap.typeID(of: heap.field(descriptor, DescriptorLayout.constraint))
-			if !types.isSubtype(heap.typeID(of: stored), of: constraint) {
+			// No value has a subset as its type, so a variable typed with
+			// one always comes this way, and the subset is asked on a slow
+			// path of its own, which runs its condition.
+			if !types.isSubtype(heap.typeID(of: stored), of: constraint),
+				try !assignedBelongsToSubset(stored, constraint, to: container, descriptor, settled)
+			{
+				if flags.contains(.coercing) {
+					// The variable makes a value of its type out of this
+					// one; a slow path of its own, which runs a method.
+					try assignCoerced(stored, to: container, descriptor)
+					return
+				}
 				let name = heap.string(of: heap.field(descriptor, DescriptorLayout.name))
 				// The value is the content of what was assigned, which the
 				// caller keeps alive.

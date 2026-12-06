@@ -45,6 +45,26 @@ public struct Lexer {
 
 	let scalars: [Unicode.Scalar]
 
+	/// Stretches of the source that are text announced on an earlier line
+	/// (`q:to/END/`) and have been read already. The table is shared by a
+	/// lexer and all its copies: a copy made before such text was found
+	/// must not read it as program text either.
+	final class TextRegions {
+		/// For the offset of the line break that ends the announcing line,
+		/// the offset of the line break that ends the closing line of the
+		/// last text announced there (the end of the source without one).
+		var ends: [Int: Int] = [:]
+	}
+
+	let textRegions = TextRegions()
+
+	/// Where the text announced on the line that ends at `lineEnd` ends:
+	/// the line break after its closing line, or `lineEnd` itself when
+	/// the line has announced none so far.
+	func textEnd(announcedAt lineEnd: Int) -> Int {
+		return textRegions.ends[lineEnd] ?? lineEnd
+	}
+
 	/// Creates a lexer.
 	/// - Parameters:
 	///   - source: The source to read.
@@ -102,7 +122,10 @@ public struct Lexer {
 		let start = position
 		while position < scalars.count {
 			let scalar = scalars[position]
-			if CharacterClass.isWhitespace(scalar) {
+			if let end = textRegions.ends[position], end > position {
+				// The lines after this one are text that was read from the line itself.
+				position = end
+			} else if CharacterClass.isWhitespace(scalar) {
 				position += 1
 			} else if scalar == "#" {
 				if peek(1) == "`", let closer = Lexer.closingBracket(for: peek(2)) {

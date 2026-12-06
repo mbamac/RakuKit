@@ -21,17 +21,65 @@ extension Parser {
 	/// The quoting keywords that are handled, with their languages.
 	static let quoteLanguages: [String: QuoteLanguage] = ["Q": .verbatim, "q": .single, "qq": .double]
 
+	/// The quoting keywords whose text is a command to run, with the
+	/// languages of their texts.
+	static let commandQuoteLanguages: [String: QuoteLanguage] = ["qx": .single, "qqx": .double]
+
 	/// What encloses a quoted text.
 	struct QuoteDelimiters {
 		var opener: Unicode.Scalar
 		var closer: Unicode.Scalar
 		/// How often the opener is repeated; the closer is repeated as often.
 		var width: Int
+		/// A second character that closes the text as well, for the quotes
+		/// that have two closing forms.
+		var alternateCloser: Unicode.Scalar? = nil
 
-		/// Brackets nest: an opener inside the text needs a closer of its own.
+		/// Brackets nest: an opener inside the text needs a closer of its
+		/// own. Quotes with two closing forms do not.
 		var nests: Bool {
-			return opener != closer
+			return opener != closer && alternateCloser == nil
 		}
+
+		/// True for a character that closes the text.
+		func closes(_ scalar: Unicode.Scalar) -> Bool {
+			return scalar == closer || scalar == alternateCloser
+		}
+	}
+
+	/// A quoting form whose delimiters are typographic quotes.
+	struct TypographicQuote {
+		var language: QuoteLanguage
+		var closer: Unicode.Scalar
+		var alternateCloser: Unicode.Scalar? = nil
+		/// How the form is named in the error for a text that never ends.
+		var name: String
+	}
+
+	/// The typographic quotes by their opening character. Curly quotes are
+	/// single and double quotes under another spelling; the low and the
+	/// high forms close with either curly quote. Corner brackets take their
+	/// text as it is.
+	static let typographicQuotes: [Unicode.Scalar: TypographicQuote] = [
+		"‘": TypographicQuote(language: .single, closer: "’", name: "curly single quotes"),
+		"‚": TypographicQuote(language: .single, closer: "’", alternateCloser: "‘", name: "low curly single quotes"),
+		"’": TypographicQuote(language: .single, closer: "’", alternateCloser: "‘", name: "high curly single quotes"),
+		"“": TypographicQuote(language: .double, closer: "”", name: "curly double quotes"),
+		"„": TypographicQuote(language: .double, closer: "”", alternateCloser: "“", name: "low curly double quotes"),
+		"”": TypographicQuote(language: .double, closer: "”", alternateCloser: "“", name: "high curly double quotes"),
+		"｢": TypographicQuote(language: .verbatim, closer: "｣", name: "corner quotes"),
+	]
+
+	/// Parses a string in typographic quotes; the cursor is on the opening quote.
+	mutating func parseTypographicQuote(_ quote: TypographicQuote) throws -> TermResult {
+		let start = lexer.position
+		let line = lexer.source.line(at: start)
+		let delimiters = QuoteDelimiters(
+			opener: lexer.peek(), closer: quote.closer, width: 1, alternateCloser: quote.alternateCloser)
+		lexer.advance()
+		return try parseQuotedText(
+			quote.language, delimiters, start: start,
+			unterminated: .failGoal(dba: quote.name, goal: "'\(quote.closer)'", lineReal: line))
 	}
 
 	/// The closing bracket for an opening one, or nil for any other character.
@@ -86,6 +134,14 @@ extension Parser {
 			return nil
 		}
 		if lexer.scalar(at: keywordEnd) == ":" {
+			for adverb in ["to", "heredoc"] {
+				let adverbEnd = keywordEnd + 1 + adverb.unicodeScalars.count
+				if lexer.identifierEnd(from: keywordEnd + 1) == adverbEnd
+					&& lexer.source.text(in: (keywordEnd + 1)..<adverbEnd) == adverb
+				{
+					return try parseHeredoc(language, start: start, adverbEnd: adverbEnd)
+				}
+			}
 			let after = lexer.scalar(at: keywordEnd + 1)
 			if CharacterClass.isIdentifierStart(after) || after == "!" {
 				throw notYetImplemented("Adverbs on the quoting construct '\(keyword)'", at: start)
@@ -122,15 +178,137 @@ extension Parser {
 				payload: "Couldn't find terminator \(closing) (corresponding \(opening) was at line \(line))"))
 	}
 
+	/// Where text announced with `:to` stands and how it is indented.
+	struct HeredocText {
+		/// The offset the text starts at: the start of a line.
+		var start: Int
+		/// The offset the text ends at: the start of its closing line.
+		var end: Int
+		/// How many characters of indentation the closing line has; as
+		/// many are taken away from the start of every line of the text.
+		var indentation: Int
+	}
+
+	/// Parses what follows `:to` in a quoting form and the text it
+	/// announces, as in `qq:to/END/`: the lines after the line the form
+	/// stands in, up to a line that holds nothing but the word between
+	/// the delimiters. The cursor is on the keyword and ends up just past
+	/// the closing delimiter; the lines of the text are skipped when the
+	/// line has been read.
+	///
+	/// A line indented less than the closing line gives up what
+	/// indentation it has.
+	/// - Parameters:
+	///   - start: Where the keyword starts.
+	///   - adverbEnd: The offset just past `:to`.
+	mutating func parseHeredoc(_ language: QuoteLanguage, start: Int, adverbEnd: Int) throws -> TermResult {
+		var index = adverbEnd
+		while CharacterClass.isHorizontalWhitespace(lexer.scalar(at: index)) {
+			index += 1
+		}
+		let opener = lexer.scalar(at: index)
+		if index >= lexer.source.count || CharacterClass.isWord(opener) || CharacterClass.isWhitespace(opener) {
+			throw makeError(.malformed(what: "quoting construct"), at: index)
+		}
+		let closer = Parser.closingDelimiter(for: opener) ?? opener
+		var wordEnd = index + 1
+		while wordEnd < lexer.source.count && lexer.scalar(at: wordEnd) != closer
+			&& !CharacterClass.isVerticalWhitespace(lexer.scalar(at: wordEnd))
+		{
+			wordEnd += 1
+		}
+		guard lexer.scalar(at: wordEnd) == closer else {
+			let line = lexer.source.line(at: index)
+			throw makeError(
+				.adHoc(payload: "Couldn't find terminator \(closer) (corresponding \(opener) was at line \(line))"),
+				at: wordEnd)
+		}
+		let terminator = Parser.trimmingHorizontalSpace(lexer.source.text(in: (index + 1)..<wordEnd))
+		let afterForm = wordEnd + 1
+
+		// The text starts on the line after this one, or after the text
+		// another form on this line has announced.
+		var lineEnd = afterForm
+		while lineEnd < lexer.source.count && !CharacterClass.isVerticalWhitespace(lexer.scalar(at: lineEnd)) {
+			lineEnd += 1
+		}
+		let textStart = offsetAfterLineBreak(at: lexer.textEnd(announcedAt: lineEnd))
+		let missing = SyntaxError.Kind.adHoc(payload: "Ending delimiter \(terminator) not found")
+
+		var lineStart = textStart
+		var found: (text: HeredocText, closingLineEnd: Int)? = nil
+		while lineStart < lexer.source.count {
+			var end = lineStart
+			while end < lexer.source.count && !CharacterClass.isVerticalWhitespace(lexer.scalar(at: end)) {
+				end += 1
+			}
+			if Parser.trimmingHorizontalSpace(lexer.source.text(in: lineStart..<end)) == terminator {
+				var indentation = 0
+				while CharacterClass.isHorizontalWhitespace(lexer.scalar(at: lineStart + indentation)) {
+					indentation += 1
+				}
+				found = (HeredocText(start: textStart, end: lineStart, indentation: indentation), end)
+				break
+			}
+			lineStart = offsetAfterLineBreak(at: end)
+		}
+		guard let found else {
+			throw makeError(missing, at: min(textStart, lexer.source.count))
+		}
+
+		lexer.position = textStart
+		let outerMark = statementEndMark
+		var term = try parseQuotedText(
+			language, QuoteDelimiters(opener: opener, closer: closer, width: 1), start: start, unterminated: missing,
+			heredoc: found.text)
+		statementEndMark = outerMark
+		lexer.position = afterForm
+		term.expression.range = SourceRange(start, afterForm)
+		lexer.textRegions.ends[lineEnd] = found.closingLineEnd
+		return term
+	}
+
+	/// The offset just past the line break at `index`; a carriage return
+	/// and a line feed together are one. Past the end of the source there
+	/// is nothing to step over.
+	func offsetAfterLineBreak(at index: Int) -> Int {
+		if index >= lexer.source.count {
+			return lexer.source.count
+		}
+		if lexer.scalar(at: index) == "\r" && lexer.scalar(at: index + 1) == "\n" {
+			return index + 2
+		}
+		return index + 1
+	}
+
+	/// The text without the spaces and tabs at its ends.
+	static func trimmingHorizontalSpace(_ text: String) -> String {
+		var scalars = Array(text.unicodeScalars)
+		while let last = scalars.last, CharacterClass.isHorizontalWhitespace(last) {
+			scalars.removeLast()
+		}
+		var first = 0
+		while first < scalars.count && CharacterClass.isHorizontalWhitespace(scalars[first]) {
+			first += 1
+		}
+		var view = String.UnicodeScalarView()
+		view.append(contentsOf: scalars[first...])
+		return String(view)
+	}
+
 	/// Parses quoted text up to its closing delimiter; the cursor is just past the opening one.
 	/// - Parameters:
 	///   - start: Where the whole literal starts.
 	///   - unterminated: The error for a text that never ends.
+	///   - heredoc: For text announced with `:to`: where it stands. The
+	///     delimiters then mean nothing in the text, and the cursor, which
+	///     is on the start of the text, ends up on the start of its closing line.
 	mutating func parseQuotedText(
 		_ language: QuoteLanguage,
 		_ delimiters: QuoteDelimiters,
 		start: Int,
-		unterminated: SyntaxError.Kind
+		unterminated: SyntaxError.Kind,
+		heredoc: HeredocText? = nil
 	) throws -> TermResult {
 		var segments: [StringSegment] = []
 		var text = String.UnicodeScalarView()
@@ -139,6 +317,20 @@ extension Parser {
 		let environment = self.environment
 
 		while true {
+			if let heredoc {
+				if lexer.position >= heredoc.end {
+					break
+				}
+				// At the start of a line the indentation of the closing line goes.
+				let lineStart = lexer.position
+				if lineStart == heredoc.start || CharacterClass.isVerticalWhitespace(lexer.scalar(at: lineStart - 1)) {
+					while lexer.position - lineStart < heredoc.indentation
+						&& CharacterClass.isHorizontalWhitespace(lexer.peek())
+					{
+						lexer.advance()
+					}
+				}
+			}
 			if lexer.isAtEnd {
 				throw makeError(unterminated, at: lexer.position)
 			}
@@ -147,7 +339,7 @@ extension Parser {
 
 			// The delimiters come first: braces that delimit the text are not
 			// blocks, and a quote that delimits it ends it.
-			if scalar == delimiters.closer && lexer.run(of: delimiters.closer, hasLength: delimiters.width) {
+			if heredoc == nil && delimiters.closes(scalar) && lexer.run(of: scalar, hasLength: delimiters.width) {
 				depth -= 1
 				lexer.advance(delimiters.width)
 				if depth == 0 {
@@ -158,7 +350,7 @@ extension Parser {
 				}
 				continue
 			}
-			if delimiters.nests && scalar == delimiters.opener
+			if heredoc == nil && delimiters.nests && scalar == delimiters.opener
 				&& lexer.run(of: delimiters.opener, hasLength: delimiters.width)
 			{
 				depth += 1
@@ -176,7 +368,7 @@ extension Parser {
 				lexer.advance()
 			case .single:
 				let next = lexer.peek(1)
-				if scalar == "\\" && (next == "\\" || next == delimiters.closer || next == delimiters.opener) {
+				if scalar == "\\" && (next == "\\" || delimiters.closes(next) || next == delimiters.opener) {
 					text.append(next)
 					lexer.advance(2)
 				} else if scalar == "\\" && startsEmbeddedQuote(at: position + 1) {
@@ -290,11 +482,26 @@ extension Parser {
 				let arguments = try parseParenthesizedArguments()
 				operation = .invocation(arguments, range: arguments.range)
 			case ".":
+				if CharacterClass.isOne(lexer.peek(1), of: "[{<") {
+					// A subscript written with a dot in front of its bracket.
+					lexer.advance()
+					continue
+				}
 				guard methodCallFollows(at: start) else {
 					return expression
 				}
 				lexer.advance()
-				operation = .methodCall(try parseMethodCallSuffix(dotStart: start))
+				if lexer.peek() == "^" {
+					// A method of the metaobject.
+					lexer.advance()
+					let suffix = try parseMethodCallSuffix(dotStart: start)
+					if suffix.qualifier != nil {
+						throw notYetImplemented("Package-qualified names of metaobject methods", at: start)
+					}
+					operation = .metaMethodCall(suffix)
+				} else {
+					operation = .methodCall(try parseMethodCallSuffix(dotStart: start))
+				}
 			default:
 				return expression
 			}
@@ -320,6 +527,9 @@ extension Parser {
 		if CharacterClass.isOne(lexer.scalar(at: index), of: "[{<(") {
 			return true
 		}
+		if lexer.scalar(at: index) == "." && CharacterClass.isOne(lexer.scalar(at: index + 1), of: "[{<") {
+			return true
+		}
 		return methodCallFollows(at: index)
 	}
 
@@ -329,7 +539,10 @@ extension Parser {
 	func methodCallFollows(at index: Int) -> Bool {
 		var position = index
 		var sawMethod = false
-		while lexer.scalar(at: position) == ".", let end = lexer.identifierEnd(from: position + 1) {
+		// A caret after the dot calls a method of the metaobject: `.^name()`.
+		while lexer.scalar(at: position) == ".",
+			let end = lexer.identifierEnd(from: position + (lexer.scalar(at: position + 1) == "^" ? 2 : 1))
+		{
 			position = end
 			// A type in front of the name, as in `.Foo::bar`, is part of the call.
 			while lexer.scalar(at: position) == ":" && lexer.scalar(at: position + 1) == ":",

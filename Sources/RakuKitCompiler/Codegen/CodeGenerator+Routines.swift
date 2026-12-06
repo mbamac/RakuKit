@@ -156,6 +156,9 @@ extension CodeGenerator {
 		_ runtime: inout Runtime
 	) throws -> CompiledFunction {
 		let position = body.range.lowerBound
+		// The placeholder variables of a block or a routine without a
+		// signature are its parameters.
+		let signature = signature ?? CodeGenerator.placeholderSignature(of: body)
 		let takesTopic = kind == .block && signature == nil
 		// A method takes its invocant in front of what its signature says,
 		// and the body of a role the class it is composed into.
@@ -187,6 +190,16 @@ extension CodeGenerator {
 		beginFunction(kind: kind, name: name, parameterCount: parameterCount, closureType: closureType, at: position)
 		defer { endFunction() }
 		builder.marks = marks
+		if kind == .routine {
+			// What a `return` in the routine, or in a block nested in it,
+			// checks its value against.
+			returnTypes.append(signature?.returnType)
+		}
+		defer {
+			if kind == .routine {
+				returnTypes.removeLast()
+			}
+		}
 
 		// Names the scope of the function starts out with.
 		if takesTopic {
@@ -228,6 +241,11 @@ extension CodeGenerator {
 				bindsInvocant: bindsInvocant,
 				&runtime
 			)
+			// A placeholder variable is known under its name with the
+			// twigil as well.
+			for (index, placeholder) in body.placeholders.enumerated() {
+				variableRegisters[body.scope]?[placeholder.text] = Register(index + offset)
+			}
 		}
 
 		let result = try allocate(at: position)
@@ -259,6 +277,9 @@ extension CodeGenerator {
 			builder.returnRegister = token
 			variableRegisters[body.scope, default: [:]][CodeGenerator.returnTokenName] = token
 		}
+		if kind == .routine && marks.contains(.usesCallerContext) && TreeSurvey.usesCallerChain(body.statements) {
+			try emitCallerChainRegister(scope: body.scope, at: position, &runtime)
+		}
 		try emitFunctionEntry(body.statements, scope: body.scope, at: position, &runtime)
 		if takesClass, let declaration = pendingRole, declaration.body.scope == body.scope {
 			try emitRoleMembers(declaration, &runtime)
@@ -272,6 +293,9 @@ extension CodeGenerator {
 		// in a variable hands out the variable, which the caller can
 		// assign to.
 		if kind == .routine {
+			if let returnType = signature?.returnType {
+				try emitReturnTypeCheck(result, returnType, at: position, &runtime)
+			}
 			builder.emit(.item, result, result, immediate: 1)
 		} else if kind != .block {
 			builder.emit(.decont, result, result)
@@ -935,6 +959,17 @@ extension CodeGenerator {
 				return
 			}
 		}
+		if runtime.findRoutine(name) == nil, let routine = coreRoutine(named: name, runtime) {
+			// A routine of the library that is written in the language:
+			// code the runtime keeps, called like any code.
+			let location = Location.constant(routine)
+			if calleeWantsContext(name, location, runtime) {
+				try emitCallHandingContext(location, call.arguments, at: position, into: target, &runtime)
+			} else {
+				try emitCall(.located(location), call.arguments, at: position, into: target, &runtime)
+			}
+			return
+		}
 		if try emitBuiltinCallWithNamed(call, at: position, into: target, &runtime) {
 			return
 		}
@@ -1070,6 +1105,10 @@ extension CodeGenerator {
 	// with the failure it made.
 	mutating func emitReturnOfValue(at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		setLine(position)
+		if let written = returnTypes.last, let returnType = written {
+			// Checked where the value is, before any frame is given up.
+			try emitReturnTypeCheck(target, returnType, at: position, &runtime)
+		}
 		if functionKind == .routine && !returnsThroughToken {
 			// As at the end of the body: a value, and an item as an item.
 			builder.emit(.item, target, target, immediate: 1)
@@ -1219,7 +1258,8 @@ extension CodeGenerator {
 	// has a topic of its own.
 	func rightSideSeesTopic(_ expression: Expr) -> Bool {
 		switch expression.kind {
-		case .integer, .decimal, .floating, .string, .typeName, .termName, .term, .wordList, .variable, .regex, .block, .routine:
+		case .integer, .decimal, .floating, .string, .typeName, .termName, .term, .wordList, .variable, .regex, .block, .routine,
+			.whateverCode:
 			return false
 		default:
 			return true

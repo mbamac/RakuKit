@@ -433,16 +433,26 @@ struct RangeTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func endsThatAreNotWholeNumbersAreNotImplementedYet(mode: HeapMode) throws {
+	func twoStringsGiveTheStringsBetweenThemAndFractionsAreNotImplementedYet(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
 		let found = runtime.findRoutine("infix:<..>")
 		let routine = try #require(found)
 		let forwarder = try assembleNativeForwarder(&runtime, routine, argumentCount: 2)
 		let low = rootedString(&runtime, "a")
 		let high = rootedString(&runtime, "e")
-		let text = runCode(&runtime, forwarder, [low, high])
+		let text = runCodeKeepingResult(&runtime, forwarder, [low, high])
 		let fraction = runCode(&runtime, forwarder, [.num(1.5), .int(3)])
-		#expect(text.failure?.typeName == "X::NYI")
+		let list = try #require(text.returned)
+		var strings: [String] = []
+		let count = runtime.heap.listCount(list.ref)
+		var index = 0
+		while index < count {
+			let slot = runtime.heap.listSlot(list.ref, Int64(index))
+			strings.append(runtime.heap.string(of: runtime.heap.decont(slot)))
+			index += 1
+		}
+		#expect(text.failure == nil)
+		#expect(strings == ["a", "b", "c", "d", "e"])
 		#expect(fraction.failure?.typeName == "X::NYI")
 	}
 

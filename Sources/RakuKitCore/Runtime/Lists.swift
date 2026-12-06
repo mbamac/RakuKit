@@ -83,14 +83,18 @@
 /// `infix:<,>` and `postcircumfix:<[ ]>`.
 enum CoreLists {
 	// `infix:<,>`: a `List` of the arguments as they are. A `Slip` among
-	// them, outside of a container, contributes its elements.
+	// them contributes its elements, and a container does not keep it from
+	// that: `(1, $s, 3)` has four elements when `$s` holds a `Slip` of
+	// two. Only an operand is looked at this way: a container that is an
+	// element of the `Slip` goes into the list as it is, whatever it
+	// holds.
 	static func makeList(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let list = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: arguments.count))
 		var index = 0
 		while index < arguments.count {
-			let argument = arguments[index]
+			let argument = runtime.withoutSlipHolder(arguments[index])
 			if runtime.heap.isSlip(argument) {
 				var inner = 0
 				while inner < runtime.heap.listCount(argument.ref) {
@@ -101,6 +105,21 @@ enum CoreLists {
 			} else {
 				runtime.listPush(list, argument)
 			}
+			index += 1
+		}
+		return list
+	}
+
+	// The list of the variables of `my ($a, $b)`: a `List` of the
+	// containers as they are. Nothing is looked into: a variable that
+	// holds a `Slip` is still the one variable to assign to.
+	static func variableList(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let list = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: arguments.count))
+		var index = 0
+		while index < arguments.count {
+			runtime.listPush(list, arguments[index])
 			index += 1
 		}
 		return list
@@ -213,6 +232,27 @@ extension Heap {
 	@inlinable @inline(__always)
 	public func isSlip(_ value: Value) -> Bool {
 		isList(value) && header(of: value.ref).aux & ListFlags.slip.rawValue != 0
+	}
+
+	/// Tells whether a value can be walked and so needs a container to pass
+	/// as one item: a positional object, an associative one, a `Seq`, a
+	/// `Range`. A container reference is not (read its content first), and
+	/// neither is a type object.
+	///
+	/// One read of the header and compares, nothing else: the instruction
+	/// loop asks this for every value it makes an item of.
+	@inlinable @inline(__always)
+	public func isIterable(_ value: Value) -> Bool {
+		guard value.isObject else {
+			return false
+		}
+		let cell = header(of: value.ref)
+		let kind = cell.payloadKind.raw
+		if kind == PayloadKind.list.raw || kind == PayloadKind.hash.raw {
+			return true
+		}
+		let type = cell.typeID.raw
+		return (type == TypeID.seq.raw || type == TypeID.range.raw) && !cell.isTypeObject
 	}
 
 	/// Number of elements of a positional object.
@@ -632,5 +672,6 @@ extension Runtime {
 		registerRoutine("infix:<,>", CoreLists.makeList)
 		registerRoutine("postcircumfix:<[ ]>", CoreLists.postcircumfixIndex)
 		intrinsics.arrayLiteral = natives.register(name: "array-literal", CoreLists.arrayLiteral)
+		intrinsics.variableList = natives.register(name: "variable-list", CoreLists.variableList)
 	}
 }

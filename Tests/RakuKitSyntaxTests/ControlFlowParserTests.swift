@@ -298,7 +298,7 @@ struct StatementModifierParserTests {
 	}
 
 	@Test("a modifier that is not handled yet is reported as such", arguments: [
-		"say 1 when $x", "say 1 with $x", "say 1 without $x", "say 1 if 1 when 2",
+		"say 1 when $x", "say 1 if 1 when 2",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
@@ -474,8 +474,8 @@ struct UseParserTests {
 		#expect(rejected?.primary.message == "Could not find Nonesuch")
 	}
 
-	@Test("a use statement with arguments, and the statements of the same family, are not handled yet", arguments: [
-		"use Test :all", "use Test <ok is>", "use v6.d :foo", "no strict", "need Foo", "import Foo",
+	@Test("a language version with a tag is not handled yet", arguments: [
+		"use v6.d :foo",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)

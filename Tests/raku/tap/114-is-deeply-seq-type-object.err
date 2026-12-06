@@ -1,0 +1,17 @@
+# Failed test 'a Seq type object against a number'
+# at 114-is-deeply-seq-type-object.t line 4
+# expected: 42
+#      got: Seq
+# Failed test 'a number against a Seq type object'
+# at 114-is-deeply-seq-type-object.t line 5
+# expected: Seq
+#      got: 42
+# Failed test 'a Seq with elements against the type object'
+# at 114-is-deeply-seq-type-object.t line 6
+# expected: Seq
+#      got: $(1, 2)
+# Failed test 'a Seq type object against List'
+# at 114-is-deeply-seq-type-object.t line 7
+# expected: List
+#      got: Seq
+# You failed 4 tests of 6

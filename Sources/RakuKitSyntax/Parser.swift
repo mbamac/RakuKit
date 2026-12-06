@@ -76,6 +76,14 @@ public struct Parser {
 	/// a regex. Inside parentheses and braces it does not count.
 	var expressionStopper: Unicode.Scalar? = nil
 
+	/// True once a package, a class or a role has been declared, with a
+	/// block or for the rest of the file: after that, no package can take
+	/// the rest of the file any more.
+	var hasDeclaredPackage = false
+
+	/// How many signatures nested in a parameter enclose the cursor.
+	var subSignatureDepth = 0
+
 	/// What a body that takes attributes and methods belongs to.
 	enum ClassContextKind: String {
 		case `class`
@@ -106,6 +114,13 @@ public struct Parser {
 		var usesTopic = false
 		/// Where each kind of handler block of the scope starts.
 		var handlers: [HandlerKind: Int] = [:]
+		/// What opened the scope; nil for the outermost one.
+		var kind: ScopeKind? = nil
+		/// Parameters were written for the scope: a signature or an arrow.
+		var hasSignature = false
+		/// The placeholder variables used in the scope, in the order of
+		/// their first uses.
+		var placeholders: [Variable] = []
 	}
 
 	/// Creates a parser.
@@ -201,7 +216,7 @@ public struct Parser {
 
 	/// Opens a scope in the compilation environment.
 	mutating func openScope(_ kind: ScopeKind) -> ScopeID {
-		scopeFacts.append(ScopeFacts())
+		scopeFacts.append(ScopeFacts(kind: kind))
 		return environment.enterScope(kind)
 	}
 
@@ -412,9 +427,14 @@ public struct Parser {
 			case "for":
 				lexer.position = word.end
 				return try parseForLoop(start: start)
-			case "use":
+			case "use", "need", "import", "no":
+				if let keyword = UseKeyword(rawValue: word.text) {
+					lexer.position = word.end
+					return try parseUse(keyword: keyword, start: start)
+				}
+			case "unit":
 				lexer.position = word.end
-				return try parseUse(start: start)
+				return try parseUnit(start: start)
 			case "CATCH", "CONTROL":
 				lexer.position = word.end
 				return try parseHandler(kind: word.text == "CATCH" ? .catch : .control, start: start)
@@ -427,6 +447,9 @@ public struct Parser {
 			case "given":
 				lexer.position = word.end
 				return try parseGiven(start: start)
+			case "with", "without":
+				lexer.position = word.end
+				return try parseConditional(keyword: word.text, start: start)
 			default:
 				break
 			}
@@ -604,6 +627,7 @@ public struct Parser {
 		}
 		lexer.advance(2)
 		let scope = openScope(.block)
+		scopeFacts[scopeFacts.count - 1].hasSignature = true
 		try lexer.skipWhitespace()
 		let signatureStart = lexer.position
 		var signatureEnd = signatureStart
@@ -715,67 +739,213 @@ public struct Parser {
 
 	// MARK: Use
 
-	/// Parses a `use` statement; the cursor is just past the keyword.
+	/// Parses a `use`, `need`, `import` or `no` statement; the cursor is
+	/// just past the keyword.
 	///
 	/// The environment is told at once: what a module brings into scope
 	/// changes how the text after the statement is read.
-	mutating func parseUse(start: Int) throws -> Statement {
+	mutating func parseUse(keyword: UseKeyword, start: Int) throws -> Statement {
 		let keywordEnd = lexer.position
 		try lexer.skipWhitespace()
 		let targetStart = lexer.position
 		let target: UseTarget
-		if lexer.peek() == "v" && CharacterClass.isDigit(lexer.peek(1)) {
+		var targetEnd = targetStart
+		var adverbs: [PairLiteral] = []
+		if keyword == .use && lexer.peek() == "v" && CharacterClass.isDigit(lexer.peek(1)) {
 			lexer.advance()
 			let versionStart = lexer.position
 			while CharacterClass.isWord(lexer.peek()) || CharacterClass.isOne(lexer.peek(), of: ".*+") {
 				lexer.advance()
 			}
 			target = .version(lexer.source.text(in: versionStart..<lexer.position))
-		} else if let word = lexer.peekIdentifier() {
-			var parts = [word.text]
-			var end = word.end
-			while lexer.scalar(at: end) == ":" && lexer.scalar(at: end + 1) == ":",
-				let next = lexer.identifierEnd(from: end + 2)
-			{
-				parts.append(lexer.source.text(in: (end + 2)..<next))
-				end = next
-			}
+			targetEnd = lexer.position
+		} else if let (name, end) = peekQualifiedName() {
 			lexer.position = end
-			target = .module(Name(parts: parts))
+			targetEnd = end
+			target = .module(name)
+			adverbs = try parseNameAdverbs()
 		} else {
-			throw makeError(.malformed(what: "use"), at: keywordEnd)
+			throw makeError(.malformed(what: keyword.rawValue), at: keywordEnd)
 		}
-		var statement = UseStatement(target: target, targetRange: SourceRange(targetStart, lexer.position))
+		var statement = UseStatement(
+			keyword: keyword, target: target, targetRange: SourceRange(targetStart, targetEnd), adverbs: adverbs)
 
 		var probe = lexer
 		try probe.skipWhitespace()
 		let endsThere = probe.isAtEnd || probe.peek() == ";" || Parser.isClosingBracket(probe.peek())
-		if case .module(let name) = target, name.text == "lib" {
-			// The directories to look for modules in follow the name.
-			if endsThere {
+		switch target {
+		case .version:
+			if !endsThere {
+				throw notYetImplemented("Arguments after a language version", at: probe.position)
+			}
+		case .module(let name):
+			let isLibrary = name.text == "lib"
+			if isLibrary && keyword == .use && endsThere {
+				// The directories to look for modules in follow the name.
 				throw makeError(
 					.custom(
 						typeName: "X::LibNone", fields: [],
 						message: "Must specify at least one repository.  Did you mean 'use lib \"lib\"' ?"),
 					at: lexer.position)
 			}
-			statement.arguments = try parseExpression()
-		} else if !endsThere {
-			throw notYetImplemented("Arguments of a use statement", at: probe.position)
+			if endsThere {
+				break
+			}
+			if keyword == .need {
+				// Only names of modules follow `need`.
+				if probe.peek() == "," {
+					throw notYetImplemented("Several modules in one need statement", at: probe.position)
+				}
+				throw makeError(.confused(reason: "Confused"), at: probe.position)
+			}
+			let expression = try parseExpression()
+			if isLibrary {
+				statement.arguments = expression
+			} else {
+				let (tags, arguments) = splitModuleArguments(expression)
+				statement.tags = tags
+				statement.arguments = arguments
+			}
 		}
 		try environment.use(statement)
 		return Statement(kind: .use(statement), range: SourceRange(start, lexer.position))
 	}
 
+	/// Tells the tags in the list after the name of a module from the
+	/// other values: a tag is a colon and a word with nothing after it.
+	/// - Returns: The tags, and the list without them; nil when nothing is left.
+	func splitModuleArguments(_ expression: Expr) -> (tags: [ModuleTag], arguments: Expr?) {
+		var members = [expression]
+		var comma: OperatorReference? = nil
+		if case .listInfix(let reference, let listed) = expression.kind, reference.canonicalSymbol == "," {
+			members = listed
+			comma = reference
+		}
+		var tags: [ModuleTag] = []
+		var others: [Expr] = []
+		for member in members {
+			// `:tag` has the value true, covering the very text of its key;
+			// `:tag(1)` and `:!tag` are values like any other.
+			if case .pair(let pair) = member.kind, case .termName(let value) = pair.value.kind, value.text == "True",
+				pair.value.range == pair.keyRange
+			{
+				tags.append(ModuleTag(name: pair.key, range: pair.keyRange))
+			} else {
+				others.append(member)
+			}
+		}
+		guard !tags.isEmpty else {
+			return ([], expression)
+		}
+		guard let first = others.first, let last = others.last else {
+			return (tags, nil)
+		}
+		guard others.count > 1, let comma else {
+			return (tags, first)
+		}
+		let range = SourceRange(first.range.lowerBound, last.range.upperBound)
+		return (tags, Expr(kind: .listInfix(comma, others), range: range))
+	}
+
+	/// Parses the adverbs written directly after the name of a module or a
+	/// package, as in `M:ver<1.0>:auth<me>`; the cursor is just past the
+	/// name. Each is a colon, a word and a value in brackets; anything else
+	/// is left where it stands.
+	mutating func parseNameAdverbs() throws -> [PairLiteral] {
+		var adverbs: [PairLiteral] = []
+		while lexer.peek() == ":", let wordEnd = lexer.identifierEnd(from: lexer.position + 1),
+			CharacterClass.isOne(lexer.scalar(at: wordEnd), of: "<(")
+		{
+			adverbs.append(try parseColonPair())
+		}
+		return adverbs
+	}
+
+	// MARK: Unit declarations
+
+	/// Parses `unit module Name;`; the cursor is just past `unit`.
+	///
+	/// The statement does not open a scope: the environment is told that
+	/// the outermost scope belongs to the package from here on.
+	mutating func parseUnit(start: Int) throws -> Statement {
+		let unitEnd = lexer.position
+		try lexer.skipWhitespace()
+		guard let word = lexer.peekIdentifier(), isKeywordEnd(at: word.end) else {
+			throw makeError(.malformed(what: "unit"), at: unitEnd)
+		}
+		guard let keyword = PackageKeyword(rawValue: word.text) else {
+			if ["class", "role", "grammar", "sub", "multi", "proto"].contains(word.text) {
+				throw notYetImplemented("Unit-scoped \(word.text) declarations", at: start)
+			}
+			throw makeError(.malformed(what: "unit"), at: unitEnd)
+		}
+		lexer.position = word.end
+		if !CharacterClass.isWhitespace(lexer.peek()) {
+			throw makeError(.adHoc(payload: "Whitespace required after keyword '\(word.text)'"), at: lexer.position)
+		}
+		try lexer.skipWhitespace()
+		let nameStart = lexer.position
+		guard let (name, nameEnd) = peekQualifiedName() else {
+			throw makeError(.malformed(what: word.text), at: word.end)
+		}
+		lexer.position = nameEnd
+		let adverbs = try parseNameAdverbs()
+		let afterName = lexer.position
+		try lexer.skipWhitespace()
+		if let trait = lexer.peekIdentifier(), Parser.traitKeywords.contains(trait.text), isKeywordEnd(at: trait.end) {
+			throw notYetImplemented("Traits on packages", at: lexer.position)
+		}
+		if lexer.peek() == "{" {
+			throw notYetImplemented("Unit-scoped packages with a block", at: lexer.position)
+		}
+		guard lexer.isAtEnd || lexer.peek() == ";" else {
+			throw makeError(.malformed(what: word.text), at: afterName)
+		}
+		lexer.position = afterName
+
+		if scopeFacts.count > 1 {
+			throw makeError(
+				.custom(
+					typeName: "X::UnitScope::Invalid",
+					fields: [
+						SyntaxError.Field("what", .string(word.text)),
+						SyntaxError.Field("where", .string("in a subscope")),
+						SyntaxError.Field("suggestion", .string("Please use the block form.")),
+					],
+					message: "A unit-scoped \(word.text) definition is not allowed in a subscope;\n"
+						+ "Please use the block form."),
+				at: afterName)
+		}
+		if hasDeclaredPackage {
+			throw makeError(
+				.custom(
+					typeName: "X::UnitScope::TooLate",
+					fields: [SyntaxError.Field("what", .string(word.text))],
+					message: "Too late for unit-scoped \(word.text) definition;\nPlease use the block form."),
+				at: afterName)
+		}
+		hasDeclaredPackage = true
+		let nameRange = SourceRange(nameStart, nameEnd)
+		try declare(.unitPackage(PackageSymbol(keyword: keyword, name: name, nameRange: nameRange)))
+		let declaration = UnitDeclaration(keyword: keyword, name: name, nameRange: nameRange, adverbs: adverbs)
+		return Statement(kind: .unit(declaration), range: SourceRange(start, lexer.position))
+	}
+
 	// MARK: Conditionals
 
-	/// Parses an `if` or `unless` statement; the cursor is just past the keyword.
+	/// Parses an `if`, `unless`, `with` or `without` statement; the cursor
+	/// is just past the keyword.
+	///
+	/// After `if` and `with`, branches written with `elsif` and `orwith`
+	/// follow in any order, and `else` ends them. `unless` and `without`
+	/// take no other branch.
 	mutating func parseConditional(keyword: String, start: Int) throws -> Statement {
 		let isUnless = keyword == "unless"
+		let isWithout = keyword == "without"
 		var branches: [ConditionalBranch] = []
 		var elseBlock: Block? = nil
 		var elseSignature: Signature? = nil
-		var branchKeyword: ConditionalKeyword = isUnless ? .unless : .`if`
+		var branchKeyword = ConditionalKeyword(rawValue: keyword) ?? .`if`
 		var branchStart = start
 
 		while true {
@@ -790,24 +960,34 @@ public struct Parser {
 			// does, the statement ends right after the block.
 			let afterBlock = lexer.position
 			try lexer.skipWhitespace()
-			guard let word = lexer.peekIdentifier(), word.text == "elsif" || word.text == "else" || word.text == "elif"
-			else {
+			guard let word = lexer.peekIdentifier(), ["elsif", "else", "elif", "orwith"].contains(word.text) else {
 				lexer.position = afterBlock
 				break
 			}
-			if word.text == "elif" {
+			if word.text == "elif" || word.text == "orwith" {
+				// As a name of the program's own these words continue nothing.
 				if !isKeywordEnd(at: word.end) {
 					lexer.position = afterBlock
 					break
 				}
-				throw makeError(.malformedElsif(what: "elif"), at: word.end)
+				if word.text == "elif" {
+					throw makeError(.malformedElsif(what: "elif"), at: word.end)
+				}
 			}
 			if isUnless {
 				throw makeError(.unlessElse(keyword: word.text), at: word.end)
 			}
-			if word.text == "elsif" {
+			if isWithout {
+				throw makeError(
+					.custom(
+						typeName: "X::Syntax::WithoutElse",
+						fields: [SyntaxError.Field("keyword", .string(word.text))],
+						message: "\"without\" does not take \"\(word.text)\", please rewrite using \"with\""),
+					at: word.end)
+			}
+			if word.text == "elsif" || word.text == "orwith" {
 				branchStart = lexer.position
-				branchKeyword = .elsif
+				branchKeyword = word.text == "elsif" ? .elsif : .orwith
 				lexer.position = word.end
 				continue
 			}
@@ -857,7 +1037,20 @@ public struct Parser {
 		lexer.advance()
 		operators = outerOperators
 		markStatementEnd()
-		return Block(statements: statements, scope: scope, range: SourceRange(start, lexer.position))
+		// The scope of the braces is the innermost open one again: every
+		// scope opened between them has been closed. Its placeholders are
+		// the parameters of the block, in the order of their names; of two
+		// with one name, the one used first comes first.
+		let placeholders = scopeFacts[scopeFacts.count - 1].placeholders.enumerated().sorted { first, second in
+			let firstName = Array(first.element.name.unicodeScalars)
+			let secondName = Array(second.element.name.unicodeScalars)
+			if firstName != secondName {
+				return firstName.lexicographicallyPrecedes(secondName)
+			}
+			return first.offset < second.offset
+		}.map { $0.element }
+		return Block(
+			statements: statements, scope: scope, range: SourceRange(start, lexer.position), placeholders: placeholders)
 	}
 
 	/// Records the cursor as a statement end when nothing but space or a

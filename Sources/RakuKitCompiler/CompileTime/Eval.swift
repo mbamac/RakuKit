@@ -19,7 +19,7 @@ import RakuKitSyntax
 final class EvalSession {
 	// Where the source of a module named by `use` in a compiled text comes
 	// from.
-	let modules: ModuleProvider?
+	let modules: ModuleSources
 	// How many texts are being compiled or run right now, one inside the
 	// other.
 	var depth = 0
@@ -32,7 +32,7 @@ final class EvalSession {
 	// compilation errors into an exception, once it has been made.
 	var compilationMixer: RootIndex?
 
-	init(modules: ModuleProvider?) {
+	init(modules: ModuleSources) {
 		self.modules = modules
 	}
 }
@@ -75,7 +75,19 @@ extension Compiler {
 	///   - modules: Where the source of a module named by `use` in a
 	///     compiled text comes from.
 	public static func installEval(into runtime: inout Runtime, modules: ModuleProvider? = nil) {
-		let session = EvalSession(modules: modules)
+		installEval(into: &runtime, sources: ModuleSources(bundled: modules))
+	}
+
+	/// Gives a runtime the routines that compile text while a program
+	/// runs, like ``installEval(into:modules:)``, for texts whose modules
+	/// come from directories as well as from a provider.
+	///
+	/// - Parameters:
+	///   - runtime: The runtime to extend.
+	///   - sources: Where the source of a module named by `use` in a
+	///     compiled text comes from.
+	public static func installEval(into runtime: inout Runtime, sources: ModuleSources) {
+		let session = EvalSession(modules: sources)
 		runtime.registerRoutine(Runtime.evalRoutineName) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 			try Compiler.evalRoutine(&runtime, arguments, session)
 		}

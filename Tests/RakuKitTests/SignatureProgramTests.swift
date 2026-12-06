@@ -147,7 +147,7 @@ struct SlurpProgramTests {
 		let scratch = try Scratch()
 		let file = scratch.url.appendingPathComponent("in.txt")
 		try Data("one\r\ntwo\r\n".utf8).write(to: file)
-		let host = try CollectedInterpreter()
+		let host = try CollectedInterpreter(configuration: fullAccessConfiguration())
 		let text = try host.evaluate("slurp('\(file.path)')")
 		#expect(text.string == "one\ntwo\n")
 		let length = try host.evaluate("my $t = slurp('\(file.path)'); $t.chars")
@@ -158,7 +158,7 @@ struct SlurpProgramTests {
 	func missing() throws {
 		let scratch = try Scratch()
 		let path = scratch.url.appendingPathComponent("nope.txt").path
-		let host = try CollectedInterpreter()
+		let host = try CollectedInterpreter(configuration: fullAccessConfiguration())
 		let error = try raisedError(host.interpreter, "slurp('\(path)')")
 		#expect(error.typeName == "X::AdHoc")
 		#expect(error.message == "Failed to open file \(path): No such file or directory", "\(error.message)")
@@ -168,7 +168,7 @@ struct SlurpProgramTests {
 	func caught() throws {
 		let scratch = try Scratch()
 		let path = scratch.url.appendingPathComponent("nope.txt").path
-		let host = try CollectedInterpreter()
+		let host = try CollectedInterpreter(configuration: fullAccessConfiguration())
 		try host.evaluate("try slurp('\(path)'); say 'after'")
 		#expect(host.output.text == "after\n")
 	}

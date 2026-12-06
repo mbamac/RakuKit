@@ -159,6 +159,13 @@ struct ClassSupport: BitwiseCopyable {
 	var new = Symbol.null
 	// The type of metaobjects.
 	var metaType = TypeID.null
+	// The types of the metaobjects of roles, subsets and enumerations,
+	// each derived from `metaType`, and the type every enumeration is
+	// derived from.
+	var roleMetaType = TypeID.null
+	var subsetMetaType = TypeID.null
+	var enumMetaType = TypeID.null
+	var enumerationType = TypeID.null
 	// The type of the objects that describe attributes.
 	var attributeType = TypeID.null
 	// The types that stand for the roles the sigils `@`, `%` and `&` ask
@@ -317,16 +324,20 @@ enum CoreClasses {
 	}
 
 	// `Mu.hash`, which is what `%( … )` calls: a hash is the answer
-	// itself; anything else gives a new hash, as braces around it would.
+	// itself; anything else gives a new hash, filled by the rule of
+	// assignment to a hash. Braces flatten what they hold and this does
+	// not: `%( a => 1, <b c> )` has a list for a key.
 	static func muHash(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(1, arguments, "hash", &runtime)
 		let value = runtime.heap.decont(arguments[0])
 		if runtime.heap.isHash(value) {
 			return value
 		}
-		arguments.base[0] = value
-		let literal = runtime.natives.function(runtime.intrinsics.hashLiteral)
-		return try literal(&runtime, arguments)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let hash = runtime.heap.keep(runtime.makeHash())
+		try runtime.hashAssign(hash.ref, from: arguments[0])
+		return hash
 	}
 
 	// MARK: Construction
@@ -1267,10 +1278,29 @@ extension Runtime {
 		if !existing.isNull {
 			return .object(existing)
 		}
-		let object = heap.allocate(type: classSupport.metaType, fieldCount: MetaObjectLayout.fieldCount)
+		var metaType = classSupport.metaType
+		if types.isSubset(type) {
+			metaType = classSupport.subsetMetaType
+		} else if types.isRole(type) || builtinRoles[type.raw] != nil {
+			metaType = classSupport.roleMetaType
+		} else if type != classSupport.enumerationType && types.isSubtype(type, of: classSupport.enumerationType) {
+			metaType = classSupport.enumMetaType
+		}
+		let object = heap.allocate(type: metaType, fieldCount: MetaObjectLayout.fieldCount)
 		heap.setField(object, MetaObjectLayout.type, .object(types.typeObject(of: type)))
 		types.setMetaObject(object, of: type)
 		return .object(object)
+	}
+
+	/// Declares an enumeration: a type of its own, derived from
+	/// `Enumeration`, whose metaobject says that it is one. The values of
+	/// its keys are kept by the code that declares it.
+	///
+	/// - Parameter name: The name with the packages around it.
+	/// - Returns: The type.
+	/// - Throws: ``TypeDefinitionError`` when the type cannot be defined.
+	public mutating func declareEnumeration(name: String) throws -> TypeID {
+		try declareClass(name: name, parents: [classSupport.enumerationType])
 	}
 
 	// MARK: Installation
@@ -1404,6 +1434,24 @@ extension Runtime {
 			fatalError("RakuKit: the type of metaobjects cannot be defined")
 		}
 		classSupport.metaType = metaType
+		// The metaobject of a role, a subset and an enumeration is of a
+		// type of its own, which has every method of the type above. All
+		// four are also known under the short names programs write.
+		let kinds: [(name: String, place: WritableKeyPath<ClassSupport, TypeID>)] = [
+			("ParametricRoleGroupHOW", \.roleMetaType), ("SubsetHOW", \.subsetMetaType), ("EnumHOW", \.enumMetaType),
+		]
+		for kind in kinds {
+			guard let type = try? defineType(name: "Perl6::Metamodel::" + kind.name, parents: [metaType]) else {
+				fatalError("RakuKit: the type of metaobjects cannot be defined")
+			}
+			classSupport[keyPath: kind.place] = type
+			typeNames[symbols.intern("Metamodel::" + kind.name)] = type
+		}
+		typeNames[symbols.intern("Metamodel::ClassHOW")] = metaType
+		guard let enumeration = try? defineType(name: "Enumeration", parents: [.any]) else {
+			fatalError("RakuKit: the type Enumeration cannot be defined")
+		}
+		classSupport.enumerationType = enumeration
 
 		classIntrinsics.beginClass = natives.register(name: "begin-class", CoreClasses.beginClass)
 		classIntrinsics.addMethod = natives.register(name: "add-method", CoreClasses.addMethod)

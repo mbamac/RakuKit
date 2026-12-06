@@ -743,7 +743,7 @@ struct PositionalObjectTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func aSlipInAContainerStaysOneElement(mode: HeapMode) throws {
+	func aSlipInAContainerDissolvesAsAnOperandOfTheComma(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
 		let comma = try assembleRoutineCall(&runtime, "infix:<,>", argumentCount: 3)
 		let slip = runtime.makeList([.int(7), .int(8)], type: .slip)
@@ -752,7 +752,33 @@ struct PositionalObjectTests {
 		let outcome = runCodeKeepingResult(&runtime, comma, [.int(1), container, .int(2)])
 		let list = try #require(outcome.returned)
 		let count = runtime.heap.listCount(list.ref)
-		#expect(count == 3)
+		let elements = listElements(&runtime, list)
+		#expect(count == 4)
+		#expect(elements == [.int(1), .int(7), .int(8), .int(2)])
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aSlipInAContainerAloneBeforeATrailingCommaDissolves(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let comma = try assembleRoutineCall(&runtime, "infix:<,>", argumentCount: 1)
+		let slip = runtime.makeList([.int(7), .int(8)], type: .slip)
+		keepValue(&runtime, slip)
+		let container = try makeContainer(&runtime, holding: slip)
+		let outcome = runCodeKeepingResult(&runtime, comma, [container])
+		let list = try #require(outcome.returned)
+		let elements = listElements(&runtime, list)
+		#expect(elements == [.int(7), .int(8)])
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func anEmptyInAContainerVanishesFromTheComma(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let comma = try assembleRoutineCall(&runtime, "infix:<,>", argumentCount: 3)
+		let container = try makeContainer(&runtime, holding: runtime.emptyValue)
+		let outcome = runCodeKeepingResult(&runtime, comma, [.int(1), container, .int(3)])
+		let list = try #require(outcome.returned)
+		let elements = listElements(&runtime, list)
+		#expect(elements == [.int(1), .int(3)])
 	}
 
 	// MARK: The brackets of an array composer

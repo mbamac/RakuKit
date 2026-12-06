@@ -11,7 +11,93 @@ func installCodeIntrospectionBuiltins(into runtime: inout Runtime) {
 enum CodeIntrospection {
 	static func install(into runtime: inout Runtime) {
 		runtime.addMethod("name", to: .code, codeName)
+		runtime.addMethod("ACCEPTS", to: .code, codeAccepts)
+		runtime.addMethod("count", to: .code, codeCount)
+		runtime.addMethod("arity", to: .code, codeArity)
 		runtime.addMethod("can", to: .mu, muCan)
+	}
+
+	// MARK: Signature counts
+
+	// How many positional arguments a piece of code takes: at least
+	// (`arity`) and at most (`count`, nil when there is no limit).
+	struct PositionalCounts {
+		var arity: Int
+		var count: Int?
+	}
+
+	// The counts of a closure, a code object or a dispatcher of `multi`
+	// candidates; nil for anything else. A block without a signature takes
+	// its topic and may be called without it; the invocant of a method
+	// counts as a positional parameter. A dispatcher has the counts of its
+	// `proto`, and one declared without a `proto` takes anything.
+	static func positionalCounts(_ runtime: borrowing Runtime, _ callable: Value) -> PositionalCounts? {
+		if runtime.heap.isDispatcher(callable) {
+			let proto = runtime.heap.field(callable.ref, DispatcherLayout.proto)
+			guard proto.isObject, runtime.heap.isClosure(proto) || runtime.heap.isCode(proto) else {
+				return PositionalCounts(arity: 0, count: nil)
+			}
+			return positionalCounts(runtime, proto)
+		}
+		guard runtime.heap.isClosure(callable) || runtime.heap.isCode(callable) else {
+			return nil
+		}
+		let code = runtime.heap.code(of: callable.ref)
+		let parameters = runtime.heap.parameters(of: code)
+		let collects = parameters.contains { $0.kind == .slurpyPositional || $0.kind == .capture }
+		let arity = runtime.heap.requiredParameterCount(of: code)
+		let count = runtime.heap.parameterCount(of: code)
+		return PositionalCounts(arity: arity, count: collects ? nil : count)
+	}
+
+	// The counts of the invocant of `.count` or `.arity`, which has to be
+	// an instance.
+	static func invocantCounts(_ runtime: inout Runtime, _ arguments: Arguments, _ method: String) throws(Raise) -> PositionalCounts {
+		try Support.expect(1, arguments, method, &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, method, "Code", invocant)
+		}
+		guard let counts = positionalCounts(runtime, invocant) else {
+			throw runtime.fail(.invalidOperand, "\(method) needs code, not \(runtime.typeName(of: invocant))")
+		}
+		return counts
+	}
+
+	// `.count`: the most positional arguments the code takes, `Inf` when
+	// a parameter collects the rest.
+	static func codeCount(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let counts = try invocantCounts(&runtime, arguments, "count")
+		guard let count = counts.count else {
+			return .num(.infinity)
+		}
+		return .int(Int64(count))
+	}
+
+	// `.arity`: the fewest positional arguments the code takes.
+	static func codeArity(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let counts = try invocantCounts(&runtime, arguments, "arity")
+		return .int(Int64(counts.arity))
+	}
+
+	// `.ACCEPTS(TOPIC)`, smartmatch against code: the code called with the
+	// topic, or without arguments when it takes no positional one; what it
+	// returns is the answer, as it is. The type object accepts as every
+	// type does.
+	static func codeAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "ACCEPTS", &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			return try TypeAndEquivalence.typeAccepts(&runtime, invocant, arguments[1])
+		}
+		var takesTopic = true
+		if runtime.heap.isClosure(invocant) || runtime.heap.isCode(invocant) {
+			let code = runtime.heap.code(of: invocant.ref)
+			let count = runtime.heap.parameterCount(of: code)
+			let parameters = runtime.heap.parameters(of: code)
+			takesTopic = count > 0 || parameters.contains { $0.kind == .slurpyPositional || $0.kind == .capture }
+		}
+		return try runtime.call(invocant, takesTopic ? [arguments[1]] : [], named: [])
 	}
 
 	// The name a routine, a method or a block was declared under; empty for

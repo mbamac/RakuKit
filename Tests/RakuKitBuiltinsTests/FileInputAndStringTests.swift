@@ -37,9 +37,17 @@ private final class ScratchDirectory {
 	}
 }
 
+/// A runtime whose host lets the program reach the system; a bare runtime
+/// refuses.
+private func makeOpenRuntime(_ mode: HeapMode, sink: OutputSink) throws -> Runtime {
+	var runtime = try makeBuiltinsRuntime(mode, sink: sink)
+	runtime.host.allowsSystemAccess = true
+	return runtime
+}
+
 private func slurp(_ mode: HeapMode, _ path: String) throws -> Reply {
 	let sink = OutputSink()
-	var runtime = try makeBuiltinsRuntime(mode, sink: sink)
+	var runtime = try makeOpenRuntime(mode, sink: sink)
 	let text = rootedText(&runtime, path)
 	return try callRoutine(&runtime, "slurp", values: [text])
 }
@@ -120,9 +128,21 @@ struct SlurpTests {
 	@Test("a type object is not a path", arguments: HeapMode.allCases)
 	func typeObject(_ mode: HeapMode) throws {
 		let sink = OutputSink()
-		var runtime = try makeBuiltinsRuntime(mode, sink: sink)
+		var runtime = try makeOpenRuntime(mode, sink: sink)
 		let reply = try callRoutine(&runtime, "slurp", [.typeObject("Str")])
 		#expect(reply.matches(.exception("X::Multi::NoMatch")), "\(reply)")
+	}
+
+	@Test("a runtime whose host gives no access refuses to read a file", arguments: HeapMode.allCases)
+	func refusedWithoutAccess(_ mode: HeapMode) throws {
+		let directory = try ScratchDirectory()
+		let path = try directory.write("closed.txt", Array("secret\n".utf8))
+		let sink = OutputSink()
+		var runtime = try makeBuiltinsRuntime(mode, sink: sink)
+		#expect(!runtime.host.allowsSystemAccess)
+		let text = rootedText(&runtime, path)
+		let reply = try callRoutine(&runtime, "slurp", values: [text])
+		#expect(reply.matches(.exception("X::RakuKit::Denied")), "\(reply)")
 	}
 
 	@Test("the same file read twice gives the same text", arguments: HeapMode.allCases)
@@ -130,7 +150,7 @@ struct SlurpTests {
 		let directory = try ScratchDirectory()
 		let path = try directory.write("again.txt", Array("one\ntwo\n".utf8))
 		let sink = OutputSink()
-		var runtime = try makeBuiltinsRuntime(mode, sink: sink)
+		var runtime = try makeOpenRuntime(mode, sink: sink)
 		let text = rootedText(&runtime, path)
 		let first = try callRoutine(&runtime, "slurp", values: [text])
 		let second = try callRoutine(&runtime, "slurp", values: [text])

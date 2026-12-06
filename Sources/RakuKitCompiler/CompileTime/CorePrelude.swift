@@ -34,8 +34,16 @@ extension Compiler {
 	/// The units of the core prelude, in the order they are loaded. Each
 	/// is asked of the module provider under this name, as a module named
 	/// by `use` would be. A unit sees what the units before it declared.
+	///
+	/// The named routines of the outermost scope of a unit are routines
+	/// of the library from then on: every unit compiled later, a module
+	/// included, calls them by name (``coreModule``). A class a unit
+	/// declares under a name that starts with ``coreExtensionPrefix``
+	/// gives its methods to the type named behind the prefix.
 	public static let corePreludeUnits = [
 		"core::Exception",
+		"core::Types",
+		"core::Lists",
 	]
 
 	/// Loads the core prelude into a runtime: compiles and runs every
@@ -52,29 +60,35 @@ extension Compiler {
 	///     `use` inside a unit is answered by.
 	/// - Throws: ``CorePreludeFailure`` when a unit is missing, does not
 	///   compile, or fails while it runs.
-	public static func loadCorePrelude(into runtime: inout Runtime, modules: @escaping ModuleProvider) throws {
+	public static func loadCorePrelude(into runtime: inout Runtime, modules provider: @escaping ModuleProvider) throws {
+		let modules = ModuleSources(bundled: provider)
 		for name in corePreludeUnits {
-			guard let source = modules(name) else {
+			guard let source = provider(name) else {
 				throw CorePreludeFailure(unit: name, problem: "no source")
 			}
-			let unit: CompiledUnit
-			do {
-				unit = try compile(source.text, name: source.name, asModule: nil, in: &runtime, modules: modules)
-			} catch let failure as ParseFailure {
-				let problem = failure.primary
-				throw CorePreludeFailure(unit: name, problem: "\(source.name) line \(problem.line): \(problem.message)")
-			} catch {
-				throw CorePreludeFailure(unit: name, problem: "\(error)")
-			}
-			do {
-				// The code object is called before anything else can
-				// allocate, which is all the rooting it needs.
-				_ = try runtime.call(.object(unit.code))
-			} catch {
-				let fault = runtime.takeFault()
-				throw CorePreludeFailure(unit: name, problem: fault?.message ?? "no description")
-			}
+			try loadCorePreludeUnit(name, source, into: &runtime, modules: modules)
 		}
 		runtime.adoptExceptionParents()
+	}
+
+	// Compiles and runs one unit of the core prelude.
+	static func loadCorePreludeUnit(_ name: String, _ source: ModuleSource, into runtime: inout Runtime, modules: ModuleSources) throws {
+		let unit: CompiledUnit
+		do {
+			unit = try compile(source.text, name: source.name, asModule: nil, asCorePrelude: true, in: &runtime, modules: modules)
+		} catch let failure as ParseFailure {
+			let problem = failure.primary
+			throw CorePreludeFailure(unit: name, problem: "\(source.name) line \(problem.line): \(problem.message)")
+		} catch {
+			throw CorePreludeFailure(unit: name, problem: "\(error)")
+		}
+		do {
+			// The code object is called before anything else can
+			// allocate, which is all the rooting it needs.
+			_ = try runtime.call(.object(unit.code))
+		} catch {
+			let fault = runtime.takeFault()
+			throw CorePreludeFailure(unit: name, problem: fault?.message ?? "no description")
+		}
 	}
 }

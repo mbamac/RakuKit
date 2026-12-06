@@ -1,5 +1,5 @@
 // The methods of `Match` that read its captures (`.list`, `.hash`, `.chars`,
-// `.elems`) and `.subst`.
+// `.elems`), `.subst` and `.match`.
 
 import RakuKitCore
 
@@ -10,6 +10,75 @@ enum MatchMethods {
 		runtime.addMethod("chars", to: .match, matchChars)
 		runtime.addMethod("elems", to: .match, matchElems)
 		runtime.addMethod("subst", to: .cool, coolSubst)
+		runtime.addMethod("match", to: .cool, coolMatch)
+	}
+
+	// MARK: Matching
+
+	/// Tells whether a value is a regex.
+	static func isRegex(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		value.isObject && !runtime.heap.header(of: value.ref).isTypeObject && runtime.heap.typeID(of: value) == .regex
+	}
+
+	/// The matches of a regex in a text, from the left: the first one, or
+	/// with `global` every one that does not overlap the one before. An
+	/// empty match is followed by the next character, so the search does
+	/// not stay in place.
+	///
+	/// - Parameters:
+	///   - regex: A regex, in rooted memory.
+	///   - limit: The most matches to look for.
+	/// - Returns: The matches, kept in the scope of the caller.
+	static func regexMatches(_ runtime: inout Runtime, _ text: String, _ regex: Value, global: Bool, limit: Int = Int.max) throws(Raise) -> [Value] {
+		let string = runtime.heap.keep(runtime.heap.makeStr(text))
+		let target = runtime.heap.keep(try runtime.makeMatchTarget(for: string))
+		let total = runtime.heap.graphemeCount(ofMatchTarget: target.ref)
+		var matches: [Value] = []
+		var position = 0
+		while position <= total && matches.count < limit {
+			let found = try runtime.matchRegex(regex, against: target, from: position, scanning: true)
+			guard runtime.isMatch(found) else {
+				break
+			}
+			let match = runtime.heap.keep(found)
+			matches.append(match)
+			if !global {
+				break
+			}
+			let range = runtime.matchRange(of: match)
+			position = range.to > range.from ? range.to : range.to + 1
+		}
+		return matches
+	}
+
+	// `.match(REGEX)` and `.match(REGEX, :g)`: the first match of the regex
+	// in the text, or `Nil`; with `:g` (`:global`), the list of the matches
+	// that do not overlap. The `$/` of the caller gets the result. A string
+	// pattern and the other adverbs are not yet implemented.
+	static func coolMatch(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 2 else {
+			throw runtime.fail(.wrongArgumentCount, "match takes 1 argument, but got \(arguments.count - 1)")
+		}
+		let isGlobal = try runtime.namedFlag("g", "global", of: arguments)
+		var passed = 0
+		while passed < runtime.namedArgumentCount(of: arguments) {
+			let adverb = runtime.namedArgumentName(at: passed, of: arguments)
+			if pendingAdverbs.contains(adverb) {
+				throw runtime.raise(.notYetImplemented, "The adverb :\(adverb) of match is not yet implemented.")
+			}
+			passed += 1
+		}
+		let pattern = runtime.heap.decont(arguments[1])
+		guard isRegex(runtime, pattern) else {
+			throw runtime.raise(.notYetImplemented, "match with a string pattern is not yet implemented.")
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let text = try runtime.stringify(arguments[0])
+		let matches = try regexMatches(&runtime, text, pattern, global: isGlobal)
+		let result = isGlobal ? runtime.heap.keep(runtime.makeList(matches)) : (matches.first ?? runtime.nilValue)
+		runtime.setCallerMatch(result)
+		return result
 	}
 
 	// MARK: Captures

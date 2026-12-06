@@ -274,6 +274,18 @@ public struct NativeTable: ~Copyable {
 		return NativeID(raw: UInt32(used - 1))
 	}
 
+	/// Puts another function in the place of a registered one. Method
+	/// tables and bytecode that refer to the identifier call the new
+	/// function from then on; the diagnostic name stays.
+	///
+	/// - Parameters:
+	///   - id: The identifier of a registered function.
+	///   - function: The function that takes its place.
+	public mutating func replace(_ id: NativeID, with function: @escaping NativeFunction) {
+		precondition(Int(id.raw) < used, "native function identifier out of range")
+		functions[Int(id.raw)] = function
+	}
+
 	/// The function with the given identifier.
 	public func function(_ id: NativeID) -> NativeFunction {
 		precondition(Int(id.raw) < used, "native function identifier out of range")

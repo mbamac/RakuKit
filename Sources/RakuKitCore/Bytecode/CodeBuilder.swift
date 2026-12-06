@@ -926,6 +926,13 @@ public struct CodeBuilder {
 		append(.control, sub: ControlOpcode.jumpIfPresent.rawValue, a: a.index, label: label.id)
 	}
 
+	/// Emits a jump taken when nothing has to be done about the value of a
+	/// register being read by nobody: when it is neither undefined nor a
+	/// `Seq`.
+	public mutating func emitJumpIfSunk(_ a: Register, to label: Label) {
+		append(.control, sub: ControlOpcode.jumpIfSunk.rawValue, a: a.index, label: label.id)
+	}
+
 	/// Emits the end of a handler block: the instruction the code of a
 	/// `CATCH` or `CONTROL` block ends with on every way out that is not a
 	/// throw, a `return` or a `.resume`.
@@ -1060,7 +1067,7 @@ public struct CodeBuilder {
 				case .leaveTo?, .endLeave?:
 					// Names no register.
 					reach = 0
-				case .jumpIfPresent?, .endHandler?, .leaveReturn?, nil:
+				case .jumpIfPresent?, .jumpIfSunk?, .endHandler?, .leaveReturn?, nil:
 					break
 				}
 			}
@@ -1333,6 +1340,19 @@ public struct CodeBuilder {
 			}
 			if parameter.isRW {
 				bits |= ParameterBinding.wantsContainer
+			}
+			if parameter.kind == .capture && !parameter.name.isEmpty {
+				bits |= ParameterBinding.keepsCapture
+			}
+			if parameter.kind == .slurpyPositional {
+				switch parameter.slurp {
+				case .flattening:
+					break
+				case .unflattening:
+					bits |= ParameterBinding.slurpsUnflattened
+				case .singleArgument:
+					bits |= ParameterBinding.slurpsOneArgument
+				}
 			}
 			bindingTable[index] = ParameterBinding(
 				kind: parameter.kind.rawValue,

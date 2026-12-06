@@ -285,8 +285,8 @@ struct TermTests {
 		TreeCase("False", "(name False)"),
 		TreeCase("Int", "(type Int)"),
 		TreeCase("Nil", "(type Nil)"),
-		TreeCase("now", "(term now)"),
-		TreeCase("1 + now", "(infix + (int 1) (term now))"),
+		TreeCase("now", "(call now)"),
+		TreeCase("1 + now", "(infix + (int 1) (call now))"),
 	])
 	func names(_ testCase: TreeCase) throws {
 		try expectTree(testCase)
@@ -924,13 +924,13 @@ struct ErrorTests {
 	}
 
 	@Test("constructs that are outside the supported language are reported as not yet implemented", arguments: [
-		"my ($a, $b) = 1, 2", "my Int:D $y", "my $y is rw", "my $y ::= 1",
-		"$x .= foo", "loop { }",
+		"my Int:D $y", "my $y is rw", "my $y ::= 1",
+		"loop { }",
 		"1 R- 2",
-		"do { }", "qw<a b>", "m/x/", "q:to/END/", "«a b»",
+		"qw<a b>", "«a b»",
 		"$x.?name", "1 Z+ 2", "4 !eq 5",
-		"with 1 { }", "constant X = 1", "LEAVE { }", "‘x’",
-		"@$x", "Foo::", "no strict",
+		"LEAVE { }",
+		"@$x", "Foo::",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
@@ -1079,7 +1079,7 @@ struct CompoundAssignmentParserTests {
 		#expect(comma?.primary.kind == .conditionalPrecedenceTooLoose(symbol: ",="))
 	}
 
-	@Test("the cross and zip forms and the method assignment are not yet implemented", arguments: ["$a X= 2", "$a Z= 2", "$a .= foo"])
+	@Test("the cross and zip forms of the assignment are not yet implemented", arguments: ["$a X= 2", "$a Z= 2"])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.primary.typeName == "X::NYI", "parsing \(code)")

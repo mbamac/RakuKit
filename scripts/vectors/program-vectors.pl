@@ -55,7 +55,8 @@ use JSON::PP;
 my $root = File::Spec->rel2abs(File::Spec->catdir(dirname($0), '..', '..'));
 my $raku = "$root/tools/rakudo/bin/raku";
 my $sources = "$root/scripts/vectors/programs";
-my $target = "$root/Tests/Vectors/programs";
+# VECTORS_TARGET redirects the output, to compare it with the files kept.
+my $target = $ENV{VECTORS_TARGET} // "$root/Tests/Vectors/programs";
 my $limit = 20;
 
 binmode(STDERR, ':encoding(UTF-8)');

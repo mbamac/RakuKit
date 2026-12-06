@@ -40,6 +40,9 @@ struct SyntaxErrorKindTests {
 		KindCase(kind: .nonVariableDollar, typeName: "X::Backslash::NonVariableDollar"),
 		KindCase(kind: .unrecognizedBackslash(sequence: "w", suggestion: nil), typeName: "X::Backslash::UnrecognizedSequence"),
 		KindCase(kind: .failGoal(dba: "d", goal: "g", lineReal: 1), typeName: "X::Comp::FailGoal"),
+		KindCase(
+			kind: .quoteWordsMissingCloser(opener: "<", closer: ">", openerLine: 1),
+			typeName: "X::QuoteWords::Missing::Closer"),
 		KindCase(kind: .invalidParameterType(typename: "Foo"), typeName: "X::Parameter::InvalidType"),
 		KindCase(kind: .regexUnterminated, typeName: "X::Syntax::Regex::Unterminated"),
 		KindCase(kind: .regexNull, typeName: "X::Syntax::Regex::NullRegex"),
@@ -73,6 +76,9 @@ struct SyntaxErrorKindTests {
 		#expect(
 			SyntaxError.Kind.failGoal(dba: "double quotes", goal: "'\"'", lineReal: 3).fields
 				== [Field("dba", .string("double quotes")), Field("goal", .string("'\"'")), Field("line-real", .integer(3))])
+		#expect(
+			SyntaxError.Kind.quoteWordsMissingCloser(opener: "<<", closer: ">>", openerLine: 7).fields
+				== [Field("opener", .string("<<")), Field("closer", .string(">>"))])
 		#expect(
 			SyntaxError.Kind.keywordAsFunction(word: "if", needParens: true).fields
 				== [Field("word", .string("if")), Field("needparens", .boolean(true))])
@@ -125,6 +131,13 @@ struct SyntaxErrorKindTests {
 		#expect(
 			SyntaxError.Kind.cannotMeta(meta: "assign", symbol: "eq", dba: "", reason: "too fiddly or diffy").message
 				== "Cannot assign eq because  operators are too fiddly or diffy")
+		// The text is broken into lines of at most 72 columns: before the quoted bracket for `<`, before the word in parentheses for `<<`
+		#expect(
+			SyntaxError.Kind.quoteWordsMissingCloser(opener: "<", closer: ">", openerLine: 1).message
+				== "Unable to parse quote-words subscript; couldn't find '>' (corresponding\n'<' was at line 1)")
+		#expect(
+			SyntaxError.Kind.quoteWordsMissingCloser(opener: "<<", closer: ">>", openerLine: 3).message
+				== "Unable to parse quote-words subscript; couldn't find '>>'\n(corresponding '<<' was at line 3)")
 		#expect(SyntaxError.Kind.notYetImplemented(feature: "Regexes").message == "Regexes not yet implemented. Sorry.")
 		#expect(
 			SyntaxError.Kind.invalidParameterType(typename: "Foo").message

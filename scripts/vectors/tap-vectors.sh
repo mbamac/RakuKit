@@ -16,7 +16,8 @@
 # inside t/, so that no cache of precompiled modules lands in the project.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 RAKU=$ROOT/tools/rakudo/bin/raku
-TARGET=$ROOT/Tests/raku/tap
+# TAP_VECTORS_TARGET redirects the output, to compare it with the files kept.
+TARGET=${TAP_VECTORS_TARGET:-$ROOT/Tests/raku/tap}
 SOURCE=$ROOT/scripts/vectors/tap/programs.tap
 SCRATCH=$ROOT/t/tap-vectors-home
 if [ ! -x "$RAKU" ]
@@ -36,7 +37,7 @@ N > 0 { print >> F; close(F) }
 for PROGRAM in [0-9]*-*.t
 do
 	BASE=${PROGRAM%.t}
-	perl -e 'alarm 20; exec @ARGV' "$RAKU" "$PROGRAM" >"$BASE.out" 2>"$BASE.err.raw" </dev/null
+	perl "$ROOT/scripts/run-limited.pl" 20 "$HOME" "$RAKU" "$PROGRAM" >"$BASE.out" 2>"$BASE.err.raw" </dev/null
 	echo $? >"$BASE.rc"
 	# The trace of an exception names files of the reference implementation
 	# by their full path; the directory of the project is written as a fixed

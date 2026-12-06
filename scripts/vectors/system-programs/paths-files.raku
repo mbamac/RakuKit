@@ -1,0 +1,16 @@
+say 'e.txt'.IO.e;
+spurt 'e.txt', 'data';
+mkdir 'dd';
+say 'e.txt'.IO.e, ' ', 'e.txt'.IO.f, ' ', 'e.txt'.IO.d;
+say 'dd'.IO.e, ' ', 'dd'.IO.f, ' ', 'dd'.IO.d;
+say 'e.txt'.IO.s;
+say 'e.txt'.IO ~~ :e;
+say 'e.txt'.IO ~~ :f;
+say 'dd'.IO ~~ :d;
+say 'dd'.IO ~~ :f;
+say 'nope'.IO ~~ :e;
+say 'e.txt'.IO.slurp;
+say 'dd'.IO.rmdir;
+say 'dd'.IO.e;
+say 'e.txt'.IO.unlink;
+say 'e.txt'.IO.e;

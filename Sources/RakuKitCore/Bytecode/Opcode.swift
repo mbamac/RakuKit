@@ -107,6 +107,11 @@ public enum ControlOpcode: UInt8, CaseIterable, Sendable {
 	/// runtime calls leave actions through holds it. Neither operand is
 	/// used.
 	case endLeave
+	/// jumps by `bc` when nothing has to be done about `r[a]` being read
+	/// by nobody: when it holds, outside of a container, neither a type
+	/// object nor a `Seq`. What the jump passes over hands the value to
+	/// the routine that looks at it.
+	case jumpIfSunk
 
 	/// How the instruction uses its operands.
 	public var shape: ControlOperandShape {
@@ -115,7 +120,7 @@ public enum ControlOpcode: UInt8, CaseIterable, Sendable {
 			return .registerConstant
 		case .returnFrom, .dispatch, .endHandler, .leaveReturn, .endLeave:
 			return .registerPair
-		case .jumpIfPresent, .leaveTo:
+		case .jumpIfPresent, .leaveTo, .jumpIfSunk:
 			return .registerJump
 		}
 	}

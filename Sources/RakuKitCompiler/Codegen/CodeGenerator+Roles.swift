@@ -331,7 +331,7 @@ extension CodeGenerator {
 		let window = try allocate(2, at: position)
 		try emitValue(condition, into: window, &runtime)
 		switch condition.kind {
-		case .block, .arrowBlock, .routine:
+		case .block, .arrowBlock, .routine, .whateverCode:
 			builder.emit(.move, window.advanced(by: 1), value)
 			setLine(position)
 			builder.emitCall(window, argumentCount: 1)
@@ -973,15 +973,18 @@ extension CodeGenerator {
 	mutating func emitSubsetCheck(_ value: Register, _ type: TypeID, ifNot failed: Label, at position: Int, _ runtime: inout Runtime) throws {
 		let base = runtime.types.directSubsetBase(of: type)
 		let mark = nextRegister
-		let verdict = try allocate(at: position)
 		let window = try allocate(2, at: position)
 		if runtime.types.isSubset(base) {
 			try emitSubsetCheck(value, base, ifNot: failed, at: position, &runtime)
 		} else if base != .mu {
+			// Asked of the type table, not of a method of the type: the
+			// answer is the one a container typed with the subset gets.
 			let baseObject = builder.constant(typeObject: base)
-			builder.emit(.loadConst, window, baseObject)
-			try emitSmartmatch(negated: false, value, window, at: position, into: verdict, &runtime)
-			builder.emitJump(.jumpIfFalse, verdict, to: failed)
+			builder.emit(.move, window, value)
+			builder.emit(.loadConst, window.advanced(by: 1), baseObject)
+			setLine(position)
+			builder.emitCallNative(runtime.roleIntrinsics.typeAccepts, window, argumentCount: 2)
+			builder.emitJump(.jumpIfFalse, window, to: failed)
 		}
 		let refine = builder.newLabel()
 		let passed = builder.newLabel()

@@ -68,6 +68,7 @@ extension Runtime {
 			while let root = endPhasers.popLast() {
 				heap.removePermanentRoot(root)
 			}
+			disarmModules()
 			return
 		}
 		var failures: [InternalFault] = []
@@ -86,6 +87,9 @@ extension Runtime {
 			}
 			heap.removePermanentRoot(root)
 		}
+		// The blocks of the modules the program used have run with it; the
+		// next program queues them again when it uses the modules.
+		disarmModules()
 		if !failures.isEmpty {
 			var report = "Some exceptions were thrown in END blocks:\n"
 			for fault in failures {

@@ -30,6 +30,14 @@ let rakuFormCases: [MethodCase] = [
 	MethodCase(.array([.int(1), .int(2)]), "raku", .text("[1, 2]")),
 	MethodCase(.array([]), "raku", .text("[]")),
 	MethodCase(.array([.int(1), .array([.int(2), .int(3)])]), "raku", .text("[1, [2, 3]]")),
+	// An array of one element that can be walked is written with a comma, the way a list of one is;
+	// one of anything else is not.
+	MethodCase(.array([.int(1)]), "raku", .text("[1]")),
+	MethodCase(.array([.list([.int(1), .int(2)])]), "raku", .text("[(1, 2),]")),
+	MethodCase(.array([.array([.int(1), .int(2)])]), "raku", .text("[[1, 2],]")),
+	MethodCase(.array([.list([])]), "raku", .text("[(),]")),
+	MethodCase(.array([.array([])]), "raku", .text("[[],]")),
+	MethodCase(.list([.list([.int(1), .int(2)])]), "raku", .text("((1, 2),)")),
 ]
 
 struct RakuFormMethodTests {

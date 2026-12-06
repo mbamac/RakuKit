@@ -299,7 +299,7 @@ struct TopicMethodParserTests {
 		#expect(try tree(".5") == "(rat 0.5)")
 	}
 
-	@Test("the forms that are not implemented on an explicit invocant are not implemented on the topic either", arguments: [".?abs", ".+abs", ".*abs", ".&say", ".=abs"])
+	@Test("the forms that are not implemented on an explicit invocant are not implemented on the topic either", arguments: [".?abs", ".+abs", ".*abs"])
 	func notImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
 	}

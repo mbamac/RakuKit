@@ -1,0 +1,13 @@
+my $start = $*CWD.Str;
+spurt 'rel.txt', 'top';
+my $r = chdir 'nope';
+say $r ~~ Failure;
+say $r.exception.^name;
+say $r.exception.message.contains('does not exist');
+say $*CWD.Str eq $start;
+my $f = chdir 'rel.txt';
+say $f ~~ Failure;
+say $f.exception.message.contains('is not a directory');
+my $i = indir 'nope', { 1 };
+say $i ~~ Failure;
+say $i.exception.^name;

@@ -1,10 +1,13 @@
-// `.Bool` and the loose-precedence truth operators `so` and `not`.
+// `.Bool`, `.so`, `.not` and the loose-precedence truth operators `so` and
+// `not`.
 
 import RakuKitCore
 
 enum Truth {
 	static func install(into runtime: inout Runtime) {
 		runtime.addMethod("Bool", to: .mu, muBool)
+		runtime.addMethod("so", to: .mu, muSo)
+		runtime.addMethod("not", to: .mu, muNot)
 		runtime.registerRoutine("prefix:<so>", prefixSo)
 		runtime.registerRoutine("prefix:<not>", prefixNot)
 	}
@@ -19,6 +22,17 @@ enum Truth {
 			return .bool(true)
 		}
 		return .bool(try runtime.truth(of: invocant))
+	}
+
+	// `.so` and `.not`: the truth of the invocant, and its opposite.
+	static func muSo(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "so", &runtime)
+		return .bool(try runtime.truth(of: arguments[0]))
+	}
+
+	static func muNot(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "not", &runtime)
+		return .bool(!(try runtime.truth(of: arguments[0])))
 	}
 
 	static func prefixSo(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {

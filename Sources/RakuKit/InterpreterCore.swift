@@ -89,31 +89,107 @@ final class OutputHandlers: @unchecked Sendable {
 	}
 }
 
+// Where the program's standard input comes from: the handler of the host,
+// set from any thread, or the standard input of the process when the host
+// has set none. Read by the interpreter's thread only.
+final class InputSource: @unchecked Sendable {
+	private let lock = NSLock()
+	private var handler: Interpreter.InputHandler?
+	// The bytes at the end of the last piece read from the process that
+	// did not make a whole character yet. Touched by the interpreter's
+	// thread only.
+	private var incomplete: [UInt8] = []
+
+	func currentHandler() -> Interpreter.InputHandler? {
+		lock.withLock { handler }
+	}
+
+	func setHandler(_ handler: Interpreter.InputHandler?) {
+		lock.withLock { self.handler = handler }
+	}
+
+	// The next piece of input; nil at its end. The handler runs outside
+	// the lock, so it may set handlers itself.
+	func read() -> String? {
+		if let handler = currentHandler() {
+			return handler()
+		}
+		while true {
+			let data = FileHandle.standardInput.availableData
+			if data.isEmpty {
+				// The end of the input: what was left over is all there
+				// will be of its character.
+				if incomplete.isEmpty {
+					return nil
+				}
+				let rest = String(decoding: incomplete, as: UTF8.self)
+				incomplete = []
+				return rest
+			}
+			var bytes = incomplete
+			bytes.append(contentsOf: data)
+			let whole = InputSource.wholeCharacters(in: bytes)
+			incomplete = Array(bytes[whole...])
+			if whole > 0 {
+				return String(decoding: bytes[..<whole], as: UTF8.self)
+			}
+		}
+	}
+
+	// The length of the longest prefix of UTF-8 bytes that does not end in
+	// the middle of a character.
+	static func wholeCharacters(in bytes: [UInt8]) -> Int {
+		var index = bytes.count - 1
+		var back = 0
+		// A character is at most four bytes, so its first byte is among
+		// the last four.
+		while index >= 0 && back < 4 {
+			let byte = bytes[index]
+			if byte & 0xC0 != 0x80 {
+				let needed = byte >= 0xF0 ? 4 : (byte >= 0xE0 ? 3 : (byte >= 0xC0 ? 2 : 1))
+				return needed > back + 1 ? index : bytes.count
+			}
+			index -= 1
+			back += 1
+		}
+		return bytes.count
+	}
+}
+
 // A slot one thread fills and another reads after being signalled.
 final class ResultBox<T>: @unchecked Sendable {
 	var value: T?
 }
 
 // What the host can read from a value without asking the interpreter.
-// `Int`, `Num`, `Str` and `Bool` values never change, so a copy taken when
-// the handle is made stays true.
-enum ValueSnapshot: Sendable {
-	case int(Int)
-	case double(Double)
-	case string(String)
-	case bool(Bool)
-	case other
-}
+// `Int`, `Num`, `Str` and `Bool` values never change, and neither does the
+// type of a value or whether it is defined, so a copy taken when the handle
+// is made stays true.
+struct ValueSnapshot: Sendable {
+	enum Content: Sendable {
+		case int(Int)
+		// An `Int` beyond 64 bits, as its decimal digits.
+		case bigInt(String)
+		case double(Double)
+		case string(String)
+		case bool(Bool)
+		case other
+	}
 
-enum EvaluationOutcome: Sendable {
-	case value(RootIndex, ValueSnapshot)
-	case failure(RakuError)
+	var content: Content
+	var isDefined: Bool
+	var typeName: String
 }
 
 // A value kept alive for the host, with what the host can read of it.
 struct RootedValue: Sendable {
 	var root: RootIndex
 	var snapshot: ValueSnapshot
+}
+
+enum EvaluationOutcome: Sendable {
+	case value(RootedValue)
+	case failure(RakuError)
 }
 
 // How a whole program ended.
@@ -128,6 +204,125 @@ struct ProgramOutcome: Sendable {
 	var exitStatus: Int? = nil
 }
 
+// What links the interpreter's thread with everything that wants work done
+// on it: the queue, the roots waiting to be released, and the runtime while
+// a procedure of the host runs.
+//
+// It is an object of its own because the thread and the native functions
+// that wrap the procedures of the host hold it for as long as the thread
+// lives, and must not hold the interpreter: the thread ends when the
+// interpreter is destroyed.
+final class ThreadBridge: @unchecked Sendable {
+	// What a call into the interpreter is.
+	enum Entry {
+		// A whole unit, or a change of what programs see (`evaluate`,
+		// `run`, `register`): never from inside the interpreter.
+		case program
+		// An operation on a handle: from a procedure of the host too.
+		case handle
+	}
+
+	// The key under which the interpreter's thread marks itself; the mark
+	// is the address of its bridge, which no other interpreter shares.
+	static let threadMarkKey = "RakuKit.interpreter.bridge"
+
+	let queue = JobQueue()
+	// The interpreter the thread works for. Set once, before the thread
+	// starts. Whenever a program runs, somebody waits for it holding the
+	// interpreter or one of its handles, so the reference is alive then.
+	weak var core: InterpreterCore?
+
+	// The two below belong to the interpreter's thread.
+	//
+	// The runtime, while a procedure of the host is running and has not
+	// called back into the interpreter: the one stretch in which code on
+	// the interpreter's thread may use it. Nil at every other time, in a
+	// handler of output or input in particular.
+	var hostRuntime: UnsafeMutablePointer<Runtime>? = nil
+	// Set when an operation a procedure of the host made ended with the
+	// program calling `exit`: the procedure is told, and whatever it does
+	// about it, the program ends when the procedure returns.
+	var exitIsPending = false
+
+	private let releaseLock = NSLock()
+	private var released: [RootIndex] = []
+
+	var mark: Int {
+		Int(bitPattern: Unmanaged.passUnretained(self).toOpaque())
+	}
+
+	var isOnInterpreterThread: Bool {
+		(Thread.current.threadDictionary[ThreadBridge.threadMarkKey] as? Int) == mark
+	}
+
+	// Gives up the root of a handle that died. The root table belongs to
+	// the interpreter's thread: a handle that dies there while a procedure
+	// of the host runs is released at once, and every other one waits for
+	// the next job. Nobody waits for the release: a handle can die on any
+	// thread.
+	func release(_ root: RootIndex) {
+		if isOnInterpreterThread, let runtime = hostRuntime {
+			runtime.pointee.heap.removePermanentRoot(root)
+			return
+		}
+		releaseLock.withLock { released.append(root) }
+	}
+
+	// Releases the roots of the handles that died since the last job.
+	func drainReleases(_ runtime: inout Runtime) {
+		let roots = releaseLock.withLock { () -> [RootIndex] in
+			if released.isEmpty {
+				return []
+			}
+			let taken = released
+			released.removeAll(keepingCapacity: true)
+			return taken
+		}
+		for root in roots {
+			runtime.heap.removePermanentRoot(root)
+		}
+	}
+
+	// Runs work on the interpreter's thread and waits for its result. The
+	// work is told whether it runs nested: inside a procedure of the host,
+	// at once, instead of as a job of its own.
+	func perform<T: Sendable>(_ entry: Entry, _ work: @escaping @Sendable (inout Runtime, _ nested: Bool) -> T) -> T {
+		if isOnInterpreterThread {
+			// A job would wait for the one that is running, which is
+			// waiting for the caller.
+			guard let runtime = hostRuntime else {
+				preconditionFailure("RakuKit: a handler of output or input called back into its own interpreter")
+			}
+			precondition(entry == .handle, "RakuKit: a procedure of the host called evaluate, run or register of its own interpreter")
+			// The work has the runtime to itself, like the procedure had.
+			hostRuntime = nil
+			defer { hostRuntime = runtime }
+			return work(&runtime.pointee, true)
+		}
+		let box = ResultBox<T>()
+		let done = DispatchSemaphore(value: 0)
+		queue.enqueue { runtime in
+			box.value = work(&runtime, false)
+			done.signal()
+		}
+		done.wait()
+		guard let value = box.value else {
+			fatalError("RakuKit: the interpreter's thread finished a job without a result")
+		}
+		return value
+	}
+
+	// Runs work on the interpreter's thread as a job in the same queue,
+	// and gives the thread of the caller back until the work is done.
+	func performAsync<T: Sendable>(_ work: @escaping @Sendable (inout Runtime, _ nested: Bool) -> T) async -> T {
+		await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
+			queue.enqueue { runtime in
+				continuation.resume(returning: work(&runtime, false))
+			}
+		}
+	}
+}
+
 // One interpreter: a runtime and the thread it lives on.
 final class InterpreterCore: @unchecked Sendable {
 	// The stack of the interpreter's thread. Raku calls do not use it:
@@ -138,24 +333,26 @@ final class InterpreterCore: @unchecked Sendable {
 	// many times larger than optimized ones.
 	static let stackSize = 256 << 20
 
-	// The key under which the interpreter's thread marks itself, and the
-	// mark: the address of its queue, which no other interpreter shares.
-	static let threadMarkKey = "RakuKit.interpreter.queue"
-
-	static func threadMark(of queue: JobQueue) -> Int {
-		Int(bitPattern: Unmanaged.passUnretained(queue).toOpaque())
-	}
-
 	let handlers = OutputHandlers()
-	private let queue = JobQueue()
+	let input = InputSource()
+	let bridge = ThreadBridge()
 
-	init() throws {
+	init(configuration: Interpreter.Configuration) throws {
 		let startup = ResultBox<RakuError>()
 		let ready = DispatchSemaphore(value: 0)
-		let queue = self.queue
+		let bridge = self.bridge
 		let handlers = self.handlers
+		let input = self.input
+		bridge.core = self
 		let thread = Thread {
-			InterpreterCore.run(queue: queue, handlers: handlers, startup: startup, ready: ready)
+			InterpreterCore.run(
+				bridge: bridge,
+				handlers: handlers,
+				input: input,
+				configuration: configuration,
+				startup: startup,
+				ready: ready
+			)
 		}
 		thread.name = "RakuKit interpreter"
 		thread.stackSize = InterpreterCore.stackSize
@@ -167,37 +364,41 @@ final class InterpreterCore: @unchecked Sendable {
 	}
 
 	deinit {
-		// The thread runs what is still queued (the release of roots held by
-		// handles that died just now) and then destroys the runtime itself.
-		queue.stop()
+		// The thread runs what is still queued and then destroys the
+		// runtime itself, the roots of the handles that died with it.
+		bridge.queue.stop()
 	}
 
 	// The body of the interpreter's thread. The runtime is created, used
 	// and destroyed here and nowhere else.
-	static func run(queue: JobQueue, handlers: OutputHandlers, startup: ResultBox<RakuError>, ready: DispatchSemaphore) {
-		Thread.current.threadDictionary[threadMarkKey] = threadMark(of: queue)
+	static func run(
+		bridge: ThreadBridge,
+		handlers: OutputHandlers,
+		input: InputSource,
+		configuration: Interpreter.Configuration,
+		startup: ResultBox<RakuError>,
+		ready: DispatchSemaphore
+	) {
+		Thread.current.threadDictionary[ThreadBridge.threadMarkKey] = bridge.mark
 		do {
 			var runtime = try Runtime()
 			installBuiltins(into: &runtime)
 			// Text compiled while a program runs finds its modules where
 			// the program itself does.
-			Compiler.installEval(into: &runtime, modules: InterpreterCore.preludeModule)
+			Compiler.installEval(into: &runtime, sources: InterpreterCore.moduleSources)
 			// The part of the core written in Raku comes last: it is
 			// compiled with everything above in place.
 			try Compiler.loadCorePrelude(into: &runtime, modules: InterpreterCore.preludeModule)
 			runtime.outputHandler = { channel, text in
 				handlers.deliver(text, to: channel)
 			}
-			// The program sees the environment of the process.
-			runtime.environmentProvider = {
-				var entries: [(name: String, value: String)] = []
-				for (name, value) in ProcessInfo.processInfo.environment {
-					entries.append((name: name, value: value))
-				}
-				return entries
+			runtime.inputProvider = {
+				input.read()
 			}
+			apply(configuration, to: &runtime)
 			ready.signal()
-			while let job = queue.next() {
+			while let job = bridge.queue.next() {
+				bridge.drainReleases(&runtime)
 				job(&runtime)
 			}
 		} catch {
@@ -210,29 +411,79 @@ final class InterpreterCore: @unchecked Sendable {
 		}
 	}
 
-	// Runs work on the interpreter's thread without waiting for it.
-	func enqueue(_ job: @escaping InterpreterJob) {
-		queue.enqueue(job)
+	// The built-in routines that reach the system without asking the
+	// runtime themselves; the check is put in front of each. Every routine
+	// of the library asks by itself today.
+	static let routinesNeedingSystemAccess: [String] = []
+
+	// Where modules come from: the directories the runtime keeps, read
+	// through the file system, and then the modules shipped with the
+	// library. Reading asks no permission of its own: the compiler asks
+	// only for files below the directories the host named and those a
+	// program was allowed to add.
+	static var moduleSources: ModuleSources {
+		ModuleSources(
+			bundled: InterpreterCore.preludeModule,
+			readFile: { path in
+				try? String(contentsOfFile: path, encoding: .utf8)
+			}
+		)
+	}
+
+	// The variables of the process that describe the program that runs;
+	// each is made anew the first time a program names it.
+	static let programVariables = ["$PROGRAM", "$PROGRAM-NAME"]
+
+	// Tells the runtime what the host lets the program see. Read once:
+	// the settings of an interpreter never change.
+	static func apply(_ configuration: Interpreter.Configuration, to runtime: inout Runtime) {
+		let isOpen = configuration.systemAccess == .full
+		runtime.host.allowsSystemAccess = isOpen
+		runtime.host.arguments = configuration.arguments
+		runtime.host.executablePath = configuration.executablePath
+		runtime.host.preloadedModules = configuration.preloadedModules
+		if let directory = configuration.workingDirectory {
+			runtime.host.workingDirectory = directory
+		} else if isOpen {
+			runtime.host.workingDirectory = FileManager.default.currentDirectoryPath
+		}
+		// The directories of modules are absolute from here on: a
+		// relative one is meant from the directory the program starts in.
+		var paths: [String] = []
+		for path in configuration.modulePaths where !path.isEmpty {
+			var absolute = path
+			if !absolute.hasPrefix("/") {
+				let base = runtime.host.workingDirectory
+				absolute = (base.hasSuffix("/") ? base : base + "/") + absolute
+			}
+			paths.append(ModuleSources.normalized(absolute))
+		}
+		runtime.host.modulePaths = paths
+		for name in routinesNeedingSystemAccess {
+			runtime.requireSystemAccess(forRoutine: name)
+		}
+		// The environment the host gave; without one, that of the process
+		// for a program that may reach the system, and an empty one for
+		// every other.
+		let environment = configuration.environment ?? (isOpen ? ProcessInfo.processInfo.environment : [:])
+		runtime.environmentProvider = {
+			var entries: [(name: String, value: String)] = []
+			for (name, value) in environment {
+				entries.append((name: name, value: value))
+			}
+			return entries
+		}
 	}
 
 	// Runs work on the interpreter's thread and waits for its result.
-	func perform<T: Sendable>(_ work: @escaping @Sendable (inout Runtime) -> T) -> T {
-		// A call from the interpreter's own thread (from an output handler)
-		// would wait for a job that can only start once the caller returns.
-		let mark = Thread.current.threadDictionary[InterpreterCore.threadMarkKey] as? Int
-		precondition(mark != InterpreterCore.threadMark(of: queue), "RakuKit: an output handler called back into its own interpreter")
+	func perform<T: Sendable>(_ entry: ThreadBridge.Entry, _ work: @escaping @Sendable (inout Runtime, _ nested: Bool) -> T) -> T {
+		bridge.perform(entry, work)
+	}
 
-		let box = ResultBox<T>()
-		let done = DispatchSemaphore(value: 0)
-		queue.enqueue { runtime in
-			box.value = work(&runtime)
-			done.signal()
-		}
-		done.wait()
-		guard let value = box.value else {
-			fatalError("RakuKit: the interpreter's thread finished a job without a result")
-		}
-		return value
+	// Runs work on the interpreter's thread without holding the thread of
+	// the caller.
+	func performAsync<T: Sendable>(_ work: @escaping @Sendable (inout Runtime, _ nested: Bool) -> T) async -> T {
+		await bridge.performAsync(work)
 	}
 
 	// MARK: Work done on the interpreter's thread
@@ -275,15 +526,17 @@ final class InterpreterCore: @unchecked Sendable {
 	static func run(_ source: String, name: String, asScript: Bool, _ runtime: inout Runtime) -> ProgramOutcome {
 		var outcome = ProgramOutcome()
 		runtime.exitStatus = nil
+		runtime.host.programName = name
+		// What the last program was told about itself is not true of this
+		// one.
+		for variable in programVariables {
+			runtime.forgetGlobalVariable(variable)
+		}
 		let unit: CompiledUnit
 		do {
-			if asScript {
-				// Nobody reads the value of a script: its code looks at
-				// the value of the last statement like at every other.
-				unit = try Compiler.compileScript(source, name: name, in: &runtime, modules: InterpreterCore.preludeModule)
-			} else {
-				unit = try Compiler.compile(source, name: name, in: &runtime, modules: InterpreterCore.preludeModule)
-			}
+			// Nobody reads the value of a script: its code looks at the
+			// value of the last statement like at every other.
+			unit = try Compiler.compile(source, name: name, in: &runtime, sources: InterpreterCore.moduleSources, asScript: asScript)
 		} catch {
 			// What a script writes about a program that did not compile:
 			// the errors with their places, as plain text.
@@ -298,7 +551,8 @@ final class InterpreterCore: @unchecked Sendable {
 				outcome.failure = RakuError(
 					typeName: RakuError.internalErrorTypeName,
 					message: "The compiler failed: \(error)",
-					line: nil
+					line: nil,
+					kind: .compilation
 				)
 			}
 			if asScript, let failure = outcome.failure {
@@ -313,7 +567,7 @@ final class InterpreterCore: @unchecked Sendable {
 		do {
 			let result = try runtime.call(.object(unit.code))
 			if !asScript {
-				outcome.value = RootedValue(root: runtime.heap.addPermanentRoot(result), snapshot: snapshot(of: result, runtime))
+				outcome.value = rooted(result, &runtime)
 			}
 		} catch {
 			// An `exit` is no failure. For anything else the description
@@ -347,25 +601,43 @@ final class InterpreterCore: @unchecked Sendable {
 			return .failure(failure)
 		}
 		if let value = outcome.value {
-			return .value(value.root, value.snapshot)
+			return .value(value)
 		}
-		return .value(runtime.heap.addPermanentRoot(runtime.nilValue), .other)
+		return .value(rooted(runtime.nilValue, &runtime))
+	}
+
+	// Keeps a value alive for the host and copies what the host can read
+	// of it. Neither step allocates in the heap, so a value fresh from a
+	// call is safe once it has been through here. A container is replaced
+	// by its content: the host holds values.
+	static func rooted(_ value: Value, _ runtime: inout Runtime) -> RootedValue {
+		let content = runtime.heap.decont(value)
+		return RootedValue(root: runtime.heap.addPermanentRoot(content), snapshot: snapshot(of: content, runtime))
 	}
 
 	static func snapshot(of value: Value, _ runtime: borrowing Runtime) -> ValueSnapshot {
+		let content: ValueSnapshot.Content
 		if value.isInt {
-			return .int(Int(value.intValue))
+			content = .int(Int(value.intValue))
+		} else if value.isNum {
+			content = .double(value.numValue)
+		} else if value.isBool {
+			content = .bool(value.boolValue)
+		} else if runtime.heap.isBigInt(value) {
+			// An `Int` is recognized by what it holds: one a role was
+			// mixed into is an object whatever its size.
+			let plain = runtime.heap.plainInt(value)
+			if plain.isInt {
+				content = .int(Int(plain.intValue))
+			} else {
+				content = .bigInt(runtime.heap.intDecimalString(value))
+			}
+		} else if runtime.heap.isStr(value) {
+			content = .string(runtime.heap.string(of: value))
+		} else {
+			content = .other
 		}
-		if value.isNum {
-			return .double(value.numValue)
-		}
-		if value.isBool {
-			return .bool(value.boolValue)
-		}
-		if runtime.heap.isStr(value) {
-			return .string(runtime.heap.string(of: value))
-		}
-		return .other
+		return ValueSnapshot(content: content, isDefined: runtime.heap.isDefined(value), typeName: runtime.typeName(of: value))
 	}
 }
 
@@ -373,7 +645,7 @@ extension RakuError {
 	// A program that did not compile. One error is reported under its own
 	// class; several under the class of the group, with every message.
 	init(_ failure: ParseFailure) {
-		self.init(typeName: failure.typeName, message: failure.message, line: failure.primary.line)
+		self.init(typeName: failure.typeName, message: failure.message, line: failure.primary.line, kind: .compilation)
 	}
 
 	// A program that ended with an exception nothing in it caught: the class

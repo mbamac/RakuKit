@@ -1,0 +1,7 @@
+1..6
+ok 1 - two Seq type objects
+not ok 2 - a Seq type object against a number
+not ok 3 - a number against a Seq type object
+not ok 4 - a Seq with elements against the type object
+not ok 5 - a Seq type object against List
+ok 6 - two Seq with the same elements

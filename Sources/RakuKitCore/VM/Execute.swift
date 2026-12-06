@@ -818,10 +818,11 @@ extension Runtime {
 				case .item:
 					let source = regs[Instruction.b(word)]
 					let value = heap.decont(source)
-					// Nearly every value is its own item. A positional one
-					// needs a container to stay one; for a result only if
-					// it came in one.
-					if !heap.isList(value) || (Instruction.c(word) != 0 && !source.isContainer) {
+					// Nearly every value is its own item. One that can be
+					// walked (a list, a hash, a sequence, a range) needs a
+					// container to stay one; for a result only if it came
+					// in one.
+					if !heap.isIterable(value) || (Instruction.c(word) != 0 && !source.isContainer) {
 						regs[a] = value
 						continue
 					}

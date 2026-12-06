@@ -352,14 +352,33 @@ struct InterpreterErrorTests {
 		#expect(host.output.text.isEmpty)
 	}
 
-	@Test("a RakuError compares by its type, message and line")
+	@Test("a RakuError compares by its type, message, line and kind")
 	func errorEquality() throws {
 		let host = try CollectedInterpreter()
 		let first = try raisedError(host.interpreter, "$nope")
 		let second = try raisedError(host.interpreter, "$nope")
 		let other = try raisedError(host.interpreter, "$other")
 		#expect(first == second)
+		#expect(first.kind == second.kind)
 		#expect(first != other)
+	}
+
+	@Test("two errors that differ in nothing but their kind are not equal")
+	func errorEqualityIncludesKind() throws {
+		let host = try CollectedInterpreter()
+		// The same undeclared variable: refused while the source compiles,
+		// and refused while the program runs, when a text it compiles itself
+		// holds it.
+		let compiled = try raisedError(host.interpreter, "$nope")
+		let evaluated = try raisedError(host.interpreter, "EVAL '$nope'")
+		#expect(compiled.kind == .compilation)
+		#expect(evaluated.kind == .execution)
+		#expect(compiled != evaluated)
+		// The error is never equal to itself with the other kind, whatever
+		// else the two have in common.
+		if compiled.typeName == evaluated.typeName, compiled.message == evaluated.message, compiled.line == evaluated.line {
+			#expect(compiled != evaluated, "equal in everything but the kind")
+		}
 	}
 }
 

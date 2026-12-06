@@ -13,13 +13,38 @@
 /// 	print(error.typeName, error.message)
 /// }
 /// ```
+///
+/// Two errors are equal when their type name, message, line and kind are.
 public struct RakuError: Error, Sendable, Equatable, CustomStringConvertible {
+	/// When a failure happened: while the source given to the call was
+	/// compiled, or while the program ran.
+	public enum Kind: Sendable, Equatable {
+		/// The source did not compile; none of its statements ran.
+		case compilation
+		/// The program was running. Every failure that is not one of the
+		/// source handed to the call is of this kind too: a text the
+		/// running program compiled itself (`EVAL`), a call or a method
+		/// call made by the host, a misuse of the API, and an interpreter
+		/// that could not be set up.
+		case execution
+	}
+
 	// The type name reported for a failure that is not a Raku exception.
 	static let internalErrorTypeName = "RakuKit::InternalError"
+	// The type name reported for a misuse of the API.
+	static let invalidArgumentTypeName = "RakuKit::InvalidArgument"
+	// The type name reported to a host procedure whose call into the
+	// program ended with the program calling `exit`.
+	static let exitTypeName = "RakuKit::Exit"
 
 	/// The name of the Raku exception type, for example `X::Syntax::Confused`
-	/// or `X::AdHoc`. A failure of the interpreter itself, which the program
-	/// could not have caught, is reported as `RakuKit::InternalError`.
+	/// or `X::AdHoc`. Three names stand for failures that are no Raku
+	/// exceptions: `RakuKit::InternalError`, a failure of the interpreter
+	/// itself, which the program could not have caught;
+	/// `RakuKit::InvalidArgument`, a use of the API that cannot work, for
+	/// example a call on a value that belongs to no interpreter; and
+	/// `RakuKit::Exit`, which tells a host procedure that the program it
+	/// called into has ended itself with `exit`.
 	public let typeName: String
 
 	/// The message of the exception, in English, as Raku words it.
@@ -29,10 +54,20 @@ public struct RakuError: Error, Sendable, Equatable, CustomStringConvertible {
 	/// `nil` when the error has no position.
 	public let line: Int?
 
-	init(typeName: String, message: String, line: Int?) {
+	/// Whether the source failed to compile or the program failed while
+	/// running.
+	public let kind: Kind
+
+	init(typeName: String, message: String, line: Int?, kind: Kind = .execution) {
 		self.typeName = typeName
 		self.message = message
 		self.line = line
+		self.kind = kind
+	}
+
+	// A use of the API that cannot work.
+	static func invalidArgument(_ message: String) -> RakuError {
+		RakuError(typeName: invalidArgumentTypeName, message: message, line: nil)
 	}
 
 	/// The message of the error.

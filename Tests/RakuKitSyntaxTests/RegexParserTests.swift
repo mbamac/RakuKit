@@ -180,7 +180,7 @@ struct RegexErrorTests {
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
 	}
 
-	@Test("the other quoting forms of a regex are not yet implemented", arguments: ["m/a/", "s/a/b/"])
+	@Test("the substitution form of a regex is not yet implemented", arguments: ["s/a/b/"])
 	func quotingConstructs(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")

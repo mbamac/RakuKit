@@ -16,11 +16,19 @@ import Testing
 private let unitName = "core::Exception"
 private let unitFile = "core/Exception.rakumod"
 
-// A provider that answers for the unit of the core prelude and for nothing
-// else.
+// A provider that answers for the first unit of the core prelude with the
+// given text and for every later unit with an empty source (the later units
+// are loaded whether or not the test is about them); for any other name it
+// answers nothing.
 private func provider(_ text: String) -> ModuleProvider {
 	{ name in
-		name == unitName ? ModuleSource(text: text, name: unitFile) : nil
+		if name == unitName {
+			return ModuleSource(text: text, name: unitFile)
+		}
+		if Compiler.corePreludeUnits.contains(name) {
+			return ModuleSource(text: "", name: name + ".rakumod")
+		}
+		return nil
 	}
 }
 

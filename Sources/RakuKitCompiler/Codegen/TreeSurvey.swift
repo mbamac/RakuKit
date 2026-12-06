@@ -42,6 +42,28 @@ enum TreeSurvey {
 		return found
 	}
 
+	/// The constants a scope declares, in source order.
+	static func constants(in statements: [Statement]) -> [TermDeclaration] {
+		var found: [TermDeclaration] = []
+		visit(statements, reach: .scope) { expression in
+			if case .termDeclaration(let declaration) = expression.kind, declaration.isConstant {
+				found.append(declaration)
+			}
+		}
+		return found
+	}
+
+	/// The variables a scope declares for export, in source order.
+	static func exportedVariables(in statements: [Statement]) -> [VariableDeclaration] {
+		var found: [VariableDeclaration] = []
+		visit(statements, reach: .scope) { expression in
+			if case .declaration(let declaration) = expression.kind, declaration.export != nil {
+				found.append(declaration)
+			}
+		}
+		return found
+	}
+
 	/// The blocks of packages and classes written directly in a scope, in
 	/// source order: blocks that run where they stand, and whose routines
 	/// and methods exist from the entry of the scope around them.
@@ -49,7 +71,7 @@ enum TreeSurvey {
 		var found: [Expr] = []
 		visit(statements, reach: .scope) { expression in
 			switch expression.kind {
-			case .package, .classDeclaration, .roleDeclaration, .subsetDeclaration:
+			case .package, .classDeclaration, .roleDeclaration, .subsetDeclaration, .anonymousClass:
 				found.append(expression)
 			default:
 				break
@@ -63,8 +85,37 @@ enum TreeSurvey {
 	static func classes(in statements: [Statement]) -> [ClassDeclaration] {
 		var found: [ClassDeclaration] = []
 		visit(statements, reach: .unit) { expression in
-			if case .classDeclaration(let declaration) = expression.kind {
+			switch expression.kind {
+			case .classDeclaration(let declaration), .anonymousClass(let declaration):
 				found.append(declaration)
+			default:
+				break
+			}
+		}
+		return found
+	}
+
+	/// The enumerations declared in the statements, in source order: with
+	/// `everywhere`, in whatever scope or nested function; without it,
+	/// directly in the scope of the statements.
+	static func enums(in statements: [Statement], everywhere: Bool) -> [EnumDeclaration] {
+		var found: [EnumDeclaration] = []
+		visit(statements, reach: everywhere ? .unit : .scope) { expression in
+			if case .enumDeclaration(let declaration) = expression.kind {
+				found.append(declaration)
+			}
+		}
+		return found
+	}
+
+	/// Tells whether `CALLER::` written several times in a row stands in
+	/// the routine whose body the statements are, blocks nested in it
+	/// included.
+	static func usesCallerChain(_ statements: [Statement]) -> Bool {
+		var found = false
+		visit(statements, reach: .routine) { expression in
+			if case .callerChain = expression.kind {
+				found = true
 			}
 		}
 		return found
@@ -215,6 +266,12 @@ enum TreeSurvey {
 				if declaration.variable.twigil == nil {
 					names.insert(declaration.variable.text)
 				}
+			case .declarationList(let list):
+				for element in list.elements {
+					if let variable = element.variable, variable.twigil == nil {
+						names.insert(variable.text)
+					}
+				}
 			default:
 				break
 			}
@@ -251,8 +308,19 @@ enum TreeSurvey {
 	static func declaredTypes(in statements: [Statement]) -> [String: TypeConstraint] {
 		var found: [String: TypeConstraint] = [:]
 		visit(statements, reach: .scope) { expression in
-			if case .declaration(let declaration) = expression.kind, let type = declaration.type {
-				found[declaration.variable.text] = type
+			switch expression.kind {
+			case .declaration(let declaration):
+				if let type = declaration.type {
+					found[declaration.variable.text] = type
+				}
+			case .declarationList(let list):
+				for element in list.elements {
+					if let type = element.type, let variable = element.variable {
+						found[variable.text] = type
+					}
+				}
+			default:
+				break
 			}
 		}
 		return found
@@ -355,7 +423,7 @@ enum TreeSurvey {
 			if let loop = modified.loop {
 				visit(loop.expression, reach: reach, body, each: each)
 			}
-		case .use:
+		case .use, .unit:
 			break
 		case .handler(let handler):
 			// A frame of its own, which belongs to the routine around it.
@@ -390,8 +458,18 @@ enum TreeSurvey {
 	static func callsEval(_ statements: [Statement]) -> Bool {
 		var found = false
 		visit(statements, reach: .routine) { expression in
-			if case .call(let call) = expression.kind, call.name.text == "EVAL" {
-				found = true
+			switch expression.kind {
+			case .call(let call):
+				if call.name.text == "EVAL" {
+					found = true
+				}
+			case .methodCall(let call):
+				// The method of the name compiles its invocant the same way.
+				if call.name == "EVAL" && call.arguments.arguments.isEmpty {
+					found = true
+				}
+			default:
+				break
 			}
 		}
 		return found
@@ -412,6 +490,11 @@ enum TreeSurvey {
 			}
 			if let arguments = parameter.type?.arguments {
 				visit(arguments.list, reach: reach, body, each: each)
+			}
+			// The parameters an argument is taken apart into are
+			// parameters of the same signature.
+			if let inner = parameter.subSignature {
+				visit(inner, reach: reach, body, each: each)
 			}
 		}
 	}
@@ -522,6 +605,11 @@ enum TreeSurvey {
 					visit(initial, reach: reach, body, each: each)
 				}
 			}
+		case .termDeclaration(let declaration):
+			switch declaration.initializer {
+			case .assign(let initial), .bind(let initial):
+				visit(initial, reach: reach, body, each: each)
+			}
 		case .binding(let binding):
 			visit(binding.target, reach: reach, body, each: each)
 			visit(binding.value, reach: reach, body, each: each)
@@ -553,7 +641,8 @@ enum TreeSurvey {
 			if prefix.keyword == .begin {
 				break
 			}
-			guard prefix.keyword == .try || reach == .unit || reach == .routine else {
+			// What `do` governs runs where it stands too.
+			guard prefix.keyword == .try || prefix.keyword == .do || reach == .unit || reach == .routine else {
 				break
 			}
 			switch prefix.body {
@@ -649,6 +738,64 @@ enum TreeSurvey {
 			visit(call.arguments, reach: reach, body, each: each)
 		case .contextualizer(let contextualizer):
 			visit(contextualizer.content, reach: reach, body, each: each)
+		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup, .enumDeclaration,
+			.match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass:
+			// Kept out of this function, like the expressions of roles.
+			visitLaterExpression(expression, reach: reach, body, each: each)
+		}
+	}
+
+	// What the later kinds of expressions contain.
+	@inline(never)
+	static func visitLaterExpression(_ expression: Expr, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void) {
+		switch expression.kind {
+		case .methodCallAssignment(let call):
+			visit(call.invocant, reach: reach, body, each: each)
+			visit(call.arguments, reach: reach, body, each: each)
+		case .declarationList(let list):
+			if let initializer = list.initializer {
+				visit(initializer, reach: reach, body, each: each)
+			}
+		case .anonymousVariable(let declaration):
+			if let initializer = declaration.initializer {
+				switch initializer {
+				case .assign(let initial), .bind(let initial):
+					visit(initial, reach: reach, body, each: each)
+				}
+			}
+		case .capture(let arguments):
+			visit(arguments, reach: reach, body, each: each)
+		case .definiteType(let constraint):
+			if let arguments = constraint.arguments {
+				visit(arguments.list, reach: reach, body, each: each)
+			}
+		case .enumDeclaration(let declaration):
+			// The values are computed in the scope around the declaration.
+			visit(declaration.values, reach: reach, body, each: each)
+		case .match(let literal):
+			// As for a regex literal: what the pattern needs of the
+			// program is evaluated where the regex stands.
+			for thunk in RegexCompiler.thunks(of: literal) {
+				visit(thunk.expression, reach: reach, body, each: each)
+			}
+		case .whateverCode(let code):
+			// A frame of its own, without a scope: its names are those
+			// of the code around it.
+			if reach == .unit || reach == .routine {
+				visit(code.body, reach: reach, body, each: each)
+			}
+		case .anonymousClass(let declaration):
+			// As for a class with a name.
+			for role in declaration.roles {
+				if let arguments = role.arguments {
+					visit(arguments.list, reach: reach, body, each: each)
+				}
+			}
+			if reach != .scope {
+				visit(declaration.body.statements, reach: reach, body, each: each)
+			}
+		default:
+			break
 		}
 	}
 }

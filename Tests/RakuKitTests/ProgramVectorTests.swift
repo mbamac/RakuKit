@@ -18,7 +18,7 @@ import RakuKit
 import Testing
 
 struct ProgramVectorTests {
-	static let groups = ["subs", "multi", "lists", "values", "exceptions", "regex", "control", "hashes", "binding", "quoting", "signatures", "dispatch", "arrows", "variables", "elements", "catch", "loopcontrol", "phasers"]
+	static let groups = ["subs", "multi", "lists", "values", "exceptions", "regex", "control", "hashes", "binding", "quoting", "signatures", "dispatch", "arrows", "variables", "elements", "catch", "loopcontrol", "phasers", "hash-building", "item-and-slip", "subsets-and-binding"]
 
 	@Test("every program prints the expected output, or fails with its class and message", arguments: ProgramVectorTests.groups)
 	func programs(_ group: String) throws {

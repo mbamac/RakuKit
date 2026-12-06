@@ -143,12 +143,15 @@ struct RangeProgramTests {
 		try expectOutput(PrintedCase("try { my @a = 1..*; }; say $!.^name", "X::Cannot::Lazy\n"))
 	}
 
-	// The language ranges over text and fractions; here only whole numbers.
-	@Test("a range whose ends are not whole numbers is not implemented yet", arguments: [
-		"try { my $r = 'a'..'e' }; say $!.^name",
-		"try { my $r = 1.5..3 }; say $!.^name",
-	])
-	func endsNotInt(source: String) throws {
-		try expectOutput(PrintedCase(source, "X::NYI\n"))
+	// Two strings give the strings between them; fractions are not
+	// implemented yet.
+	@Test("a range of two strings gives the strings between them")
+	func stringEnds() throws {
+		try expectOutput(PrintedCase("my @r = 'a'..'e'; say @r.elems; say @r[0]; say @r[4]", "5\na\ne\n"))
+	}
+
+	@Test("a range whose ends are fractions is not implemented yet")
+	func endsNotInt() throws {
+		try expectOutput(PrintedCase("try { my $r = 1.5..3 }; say $!.^name", "X::NYI\n"))
 	}
 }

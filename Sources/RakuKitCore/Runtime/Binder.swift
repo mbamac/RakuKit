@@ -170,6 +170,18 @@ enum CoreControl {
 		)
 	}
 
+	// What the parameter of a loop's block that collects arguments holds
+	// in one turn. The first argument is the raw value of
+	// `ParameterInfo.Slurp`; the second, when there is one, the element of
+	// the turn, as its slot holds it.
+	static func loopSlurpy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count >= 1, arguments[0].isInt else {
+			throw runtime.fail(.invalidOperand, "loop-slurpy needs the way the parameter collects")
+		}
+		let how = UInt8(truncatingIfNeeded: arguments[0].intValue)
+		return try runtime.collectLoopElement(arguments.count > 1 ? arguments[1] : .absent, how: how)
+	}
+
 	// The type check of a parameter that is bound by compiled code, not by
 	// a call: the parameter of a block that a loop runs in its own frame.
 	// Three arguments: the value, the type object of the parameter's type,
@@ -440,7 +452,12 @@ extension Runtime {
 				}
 			} else if let bound {
 				if kind == ParameterInfo.Kind.slurpyPositional.rawValue {
-					bound[slot] = slurpPositionals(arguments, from: most)
+					let how = parameter.pointee.flags & (ParameterBinding.slurpsOneArgument | ParameterBinding.slurpsUnflattened)
+					if how == 0 {
+						bound[slot] = slurpPositionals(arguments, from: most)
+					} else {
+						bound[slot] = try collectPositionals(arguments, from: most, how)
+					}
 				} else if kind == ParameterInfo.Kind.slurpyNamed.rawValue {
 					bound[slot] = slurpNamed(arguments, declaredBy: info)
 				} else if kind == ParameterInfo.Kind.arguments.rawValue {
@@ -449,6 +466,9 @@ extension Runtime {
 					} else {
 						bound[slot] = makeCallRecord(arguments, dispatcher: dispatcher)
 					}
+				} else if parameter.pointee.flags & ParameterBinding.keepsCapture != 0 {
+					// `|c`: what no parameter in front of it took.
+					bound[slot] = makeCapture(of: arguments, from: position, declaredBy: info)
 				} else {
 					// `|` keeps nothing.
 					bound[slot] = nilValue
@@ -820,9 +840,12 @@ extension Runtime {
 	@inline(never)
 	mutating func bindingTypeFailure(_ parameter: String, expected: String, type: TypeID? = nil, _ value: Value) -> Raise {
 		let shown = describeAsWritten(value, expected: type)
+		// A parameter that is a type alone, or a type in front of a
+		// sub-signature, has no name to show.
+		let name = parameter.isEmpty ? "<anon>" : parameter
 		return raiseTypeCheck(
 			.typeCheckBindingParameter,
-			"Type check failed in binding to parameter '\(parameter)'; expected \(expected) but got \(shown)",
+			"Type check failed in binding to parameter '\(name)'; expected \(expected) but got \(shown)",
 			expected: type,
 			got: value
 		)
@@ -895,9 +918,129 @@ extension Runtime {
 		let array = heap.keep(makeArray())
 		var index = start
 		while index < arguments.positionalCount {
-			slurp(arguments.positional[index], into: array)
+			slurp(withoutSlipHolder(arguments.positional[index]), into: array)
 			index += 1
 		}
+		return array
+	}
+
+	// A `Slip` among the arguments gives its elements to a collecting
+	// parameter whether or not it was passed in a container; only a
+	// positional parameter takes it whole. This takes such a `Slip` out
+	// of its container and leaves every other argument as it is. Only an
+	// argument is looked at this way: a `Slip` held by an element of an
+	// array that is passed stays one element.
+	func withoutSlipHolder(_ argument: Value) -> Value {
+		if argument.isContainer {
+			let content = heap.decont(argument)
+			if heap.isSlip(content) {
+				return content
+			}
+		}
+		return argument
+	}
+
+	// Adds an argument to the array of `**@a` or `+@a` as one element; a
+	// `Slip` adds its elements instead, each as one element, and an empty
+	// one adds nothing. Both values lie in rooted memory.
+	mutating func collect(_ argument: Value, into array: Value) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let slip = withoutSlipHolder(argument)
+		if heap.isSlip(slip) {
+			var index = 0
+			while index < heap.listCount(slip.ref) {
+				let element = heap.listSlot(slip.ref, Int64(index))
+				let holder = heap.keep(makeItemHolder(element.isAbsent ? .object(core.anyObject) : element))
+				listPush(array, holder)
+				index += 1
+			}
+			return
+		}
+		let holder = heap.keep(makeItemHolder(argument))
+		listPush(array, holder)
+	}
+
+	// `**@a` and `+@a`: a new array of the positional arguments from
+	// `start` on, each of them one element. `how` holds the bits of
+	// `ParameterBinding` that tell the two apart: with
+	// `slurpsOneArgument`, a single argument outside of a container that
+	// can be walked stands for the list of arguments, so the array gets
+	// its elements, one level deep: those of a positional value, the
+	// values of a sequence or a range, the pairs of a hash.
+	//
+	// Every element gets a container of its own, like those of `*@a`. A
+	// sequence is produced to its end here, so what its producer throws
+	// is thrown by the call.
+	@inline(never)
+	mutating func collectPositionals(_ arguments: CallArguments, from start: Int, _ how: UInt8) throws(Raise) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let array = heap.keep(makeArray())
+		if how & ParameterBinding.slurpsOneArgument != 0, arguments.positionalCount == start + 1,
+			try collectElements(of: arguments.positional[start], into: array)
+		{
+			return array
+		}
+		var index = start
+		while index < arguments.positionalCount {
+			collect(arguments.positional[index], into: array)
+			index += 1
+		}
+		return array
+	}
+
+	// The single argument of `+@a`: when it can be walked and stands
+	// outside of a container, its elements are added to the array, each
+	// as one element, and the result is true. Otherwise nothing is added.
+	// Both values lie in rooted memory.
+	mutating func collectElements(of single: Value, into array: Value) throws(Raise) -> Bool {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		var elements = Value.absent
+		if single.isContainer {
+			// An item is one thing, whatever it holds.
+			return false
+		} else if isSeq(single) || isRange(single) {
+			elements = heap.keep(try reify(single))
+		} else if heap.isHash(single) {
+			elements = heap.keep(hashPairs(single.ref))
+		} else if heap.isList(single) {
+			elements = single
+		} else {
+			return false
+		}
+		var index = 0
+		while index < heap.listCount(elements.ref) {
+			let element = heap.listSlot(elements.ref, Int64(index))
+			let holder = heap.keep(makeItemHolder(element.isAbsent ? .object(core.anyObject) : element))
+			listPush(array, holder)
+			index += 1
+		}
+		return true
+	}
+
+	// What a parameter of a loop's block that collects arguments holds in
+	// one turn. `how` is the raw value of `ParameterInfo.Slurp`; the
+	// element of the turn is collected by the same rule as the arguments
+	// of a call that passes it alone. Without an element the array is
+	// empty: the parameters in front took the elements of the turn.
+	// `element` lies in rooted memory.
+	mutating func collectLoopElement(_ element: Value, how: UInt8) throws(Raise) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let array = heap.keep(makeArray())
+		if element.isAbsent {
+			return array
+		}
+		if how == ParameterInfo.Slurp.flattening.rawValue {
+			slurp(withoutSlipHolder(element), into: array)
+			return array
+		}
+		if how == ParameterInfo.Slurp.singleArgument.rawValue, try collectElements(of: element, into: array) {
+			return array
+		}
+		collect(element, into: array)
 		return array
 	}
 
@@ -1091,6 +1234,16 @@ extension Runtime {
 		switch operation {
 		case .jumpIfPresent:
 			return regs[a].isAbsent ? pc : pc + Instruction.signedWide(word)
+
+		case .jumpIfSunk:
+			let value = regs[a]
+			// Numbers held in the value itself are neither. An undefined
+			// value may be a failure, also in a container; a sequence
+			// held in a container is an item nobody walks.
+			if value.isInt || value.isNum || (heap.isDefined(value) && !isSeq(value)) {
+				return pc + Instruction.signedWide(word)
+			}
+			return pc
 
 		case .callWith:
 			let record = task.pointee.frames[task.pointee.frameCount - 1]
@@ -1309,6 +1462,12 @@ extension Runtime {
 			let key = try hashKey(heap.pairKey(value.ref))
 			names.append(symbols.intern(key).id)
 			listPush(named, heap.pairValue(value.ref))
+			return
+		}
+		if isCapture(value) {
+			// The arguments a capture keeps go where they came from.
+			try flatten(heap.field(value.ref, CaptureObjectLayout.positional), positional, named, &names)
+			try flatten(heap.field(value.ref, CaptureObjectLayout.named), positional, named, &names)
 			return
 		}
 		listPush(positional, value)
@@ -1533,6 +1692,7 @@ extension Runtime {
 		intrinsics.noDispatcher = natives.register(name: "no-dispatcher", CoreControl.noDispatcher)
 		intrinsics.returnOutside = natives.register(name: "return-outside", CoreControl.returnOutside)
 		intrinsics.wrongElementCount = natives.register(name: "wrong-element-count", CoreControl.wrongElementCount)
+		intrinsics.loopSlurpy = natives.register(name: "loop-slurpy", CoreControl.loopSlurpy)
 		intrinsics.checkParameterType = natives.register(name: "check-parameter-type", CoreControl.checkParameterType)
 	}
 }
