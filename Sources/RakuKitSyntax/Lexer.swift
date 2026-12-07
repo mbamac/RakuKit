@@ -115,8 +115,14 @@ public struct Lexer {
 	// MARK: Whitespace and comments
 
 	/// Skips whitespace and comments.
+	///
+	/// A backslash in front of whitespace or a comment is skipped with
+	/// them: wherever whitespace may stand, hidden whitespace may stand
+	/// too. Where whitespace may not stand, the caller asks
+	/// ``skipHiddenWhitespace()`` instead.
 	/// - Returns: True when the cursor moved.
-	/// - Throws: ``SyntaxError`` for an embedded comment that is not closed and for documentation blocks.
+	/// - Throws: ``SyntaxError`` for an embedded comment that is not closed
+	///   or lacks its bracket, and for documentation blocks.
 	@discardableResult
 	public mutating func skipWhitespace() throws -> Bool {
 		let start = position
@@ -128,7 +134,16 @@ public struct Lexer {
 			} else if CharacterClass.isWhitespace(scalar) {
 				position += 1
 			} else if scalar == "#" {
-				if peek(1) == "`", let closer = Lexer.closingBracket(for: peek(2)) {
+				if peek(1) == "`" {
+					// Only a bracket may follow: a line comment that starts
+					// with this mark would hide a mistyped embedded one.
+					guard let closer = Brackets.closer(for: peek(2)) else {
+						throw SyntaxError(
+							.custom(
+								typeName: "X::Syntax::Comment::Embedded", fields: [],
+								message: "Opening bracket required for #` comment"),
+							at: position + 2, in: source)
+					}
 					try skipEmbeddedComment(opener: peek(2), closer: closer)
 				} else {
 					while position < scalars.count && !CharacterClass.isVerticalWhitespace(scalars[position]) {
@@ -137,11 +152,40 @@ public struct Lexer {
 				}
 			} else if scalar == "=" && CharacterClass.isIdentifierStart(peek(1)) && isFirstOnLine(position) {
 				try skipDocumentation()
+			} else if scalar == "\\" && hidesWhitespace(at: position) {
+				// What the backslash hides is skipped by the next rounds.
+				position += 1
 			} else {
 				break
 			}
 		}
 		return position > start
+	}
+
+	/// True when the backslash at `index` hides whitespace: whitespace or
+	/// a comment follows it directly.
+	public func hidesWhitespace(at index: Int) -> Bool {
+		guard scalar(at: index) == "\\", index + 1 < scalars.count else {
+			return false
+		}
+		let next = scalars[index + 1]
+		return CharacterClass.isWhitespace(next) || next == "#"
+	}
+
+	/// Skips whitespace hidden with a backslash, if the cursor is on such
+	/// a backslash: the backslash and all whitespace and comments after it.
+	///
+	/// This is for the places where whitespace would change the meaning,
+	/// such as between a term and what is applied to it: hidden whitespace
+	/// changes nothing there.
+	/// - Returns: True when the cursor moved.
+	/// - Throws: As ``skipWhitespace()``.
+	@discardableResult
+	public mutating func skipHiddenWhitespace() throws -> Bool {
+		guard hidesWhitespace(at: position) else {
+			return false
+		}
+		return try skipWhitespace()
 	}
 
 	/// True when only space stands between the start of the line and `index`.
@@ -299,17 +343,6 @@ public struct Lexer {
 		var view = String.UnicodeScalarView()
 		view.append(contentsOf: scalars)
 		return String(view)
-	}
-
-	private static func closingBracket(for opener: Unicode.Scalar) -> Unicode.Scalar? {
-		switch opener {
-		case "(": return ")"
-		case "[": return "]"
-		case "{": return "}"
-		case "<": return ">"
-		case "«": return "»"
-		default: return nil
-		}
 	}
 
 	/// Skips a comment of the form `` #`( … ) ``. The opening bracket may be

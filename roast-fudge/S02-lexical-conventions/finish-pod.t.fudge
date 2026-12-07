@@ -1,0 +1,9 @@
+# $=finish with a heredoc needs Pod support; the heredoc body goes with the statement.
+# Emit joins its text with the next line, so the closing parenthesis also hides
+# the second flunk (which would run without Pod =finish).
+@@ is $=finish,q:to/TEXT/, 'can read the lines after =finish';
+#?rakukit skip 'stage 57: $=finish (Pod =finish)'
+@@ flunk "=finish cannot work properly";
+#?rakukit emit #`(stage 57: heredoc body of the skipped $=finish test
+@@2 flunk "=finish cannot work properly";
+#?rakukit emit );#

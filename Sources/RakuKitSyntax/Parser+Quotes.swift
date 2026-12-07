@@ -84,14 +84,7 @@ extension Parser {
 
 	/// The closing bracket for an opening one, or nil for any other character.
 	static func closingDelimiter(for opener: Unicode.Scalar) -> Unicode.Scalar? {
-		switch opener {
-		case "(": return ")"
-		case "[": return "]"
-		case "{": return "}"
-		case "<": return ">"
-		case "«": return "»"
-		default: return nil
-		}
+		return Brackets.closer(for: opener)
 	}
 
 	/// Parses a string in single quotes; the cursor is on the opening quote.
@@ -158,7 +151,7 @@ extension Parser {
 		if opener == "#" {
 			throw makeError(.adHoc(payload: "# not allowed as delimiter"), at: index)
 		}
-		if CharacterClass.isOne(opener, of: ")]}>»") {
+		if Brackets.isCloser(opener) {
 			throw makeError(.adHoc(payload: "Use of a closing delimiter for an opener is reserved"), at: index)
 		}
 		var delimiters = QuoteDelimiters(opener: opener, closer: opener, width: 1)
@@ -617,7 +610,7 @@ extension Parser {
 			} else if scalar == "<" {
 				depth += 1
 			}
-			if CharacterClass.isWhitespace(scalar) {
+			if CharacterClass.isWordSeparator(scalar) {
 				if !word.isEmpty {
 					words.append(String(word))
 					word = String.UnicodeScalarView()

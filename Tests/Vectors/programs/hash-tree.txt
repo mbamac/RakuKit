@@ -1,0 +1,45 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/hash-tree.programs
+ok	say hash('a', 1).WHAT.raku	Hash\n
+ok	say hash('a', 1)<a>	1\n
+ok	say hash('a' => 1)<a>	1\n
+ok	say hash(a => 1)<a>	1\n
+ok	say hash(a => 2, 'a' => 1)<a>	2\n
+ok	say hash(a => 1, a => 2)<a>	2\n
+ok	say hash(<x y>, z => 3).keys.sort	(x z)\n
+ok	say hash(<a b c d>).keys.sort	(a c)\n
+ok	say hash((1,2),(3,4)).keys.sort	(1 3)\n
+ok	say hash(1..4).keys.sort	(1 3)\n
+ok	my @x = (1,2),(3,4); say hash(@x).keys	(1 2)\n
+ok	my $l = (1,2); say hash($l, 5).keys	(1 2)\n
+ok	say hash().elems	0\n
+ok	say hash.elems	0\n
+ok	say (try hash('a')) // $!.^name	X::Hash::Store::OddNumber\n
+ok	say (try hash('a')) // $!.message	Odd number of elements found where hash initializer expected:\nOnly saw: "a"\n
+ok	say Hash.new(a => 1, 'b', 2).keys	(b)\n
+ok	say Hash.new(a => 1)<a>	1\n
+ok	say Hash.new.elems	0\n
+ok	say {}.new.elems	0\n
+ok	say Map.new('k', 5).WHAT.raku	Map\n
+ok	say Map.new('k', 5)<k>	5\n
+ok	say Map.new(a => 1)<a>	1\n
+ok	say Map.new.elems	0\n
+ok	say (1, 2, (3, 4)).tree.flat.elems	3\n
+ok	say (1, 2, (3, 4)).tree.WHAT	(Seq)\n
+ok	say (1, (2, (3, 4))).tree(1).flat.elems	4\n
+ok	say ((1, 2), (3, 4)).tree(*.join(' '), *.join('|'))	1|2 3|4\n
+ok	say ((1, 2), (3, 4)).tree([*.join(' '), *.join('|')])	1|2 3|4\n
+ok	say 42.tree.raku	42\n
+ok	say 42.tree(*.say).raku	42\n
+ok	say "x".tree.raku	"x"\n
+ok	say List.tree.raku	List\n
+ok	say (1, 2).tree(0).raku	(1, 2)\n
+ok	say (1, 2).tree("1")[0].elems	1\n
+ok	say (1, 2).tree(True)[0].elems	1\n
+ok	say (1, 2).tree("1").WHAT	(Seq)\n
+ok	say (try (1, 2).tree("x")) // $!.^name	X::Str::Numeric\n
+ok	say (try (1, 2).tree(1, 2)) // $!.^name	X::Multi::NoMatch\n
+ok	say (try List.tree(1)) // $!.^name	X::Multi::NoMatch\n
+ok	say "foo".perl	"foo"\n
+ok	say (1, 2).perl	(1, 2)\n
+ok	say 42.perl	42\n
+ok	class P { method raku { "P!" } }; say P.new.perl	P!\n

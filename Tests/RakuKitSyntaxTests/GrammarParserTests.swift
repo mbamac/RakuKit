@@ -197,10 +197,17 @@ struct GrammarParserTests {
 		"grammar G { proto token t {a} }",
 		"grammar G { proto token t:sym<a> {*} }",
 		"grammar G { token t:foo<a> {a} }",
-		"grammar G { token {a} }",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a declarator and a pattern in braces with no name stand for a regex that is a value, also in the body of a grammar", arguments: [
+		"grammar G { token {a} }", "class C { regex { a } }",
+	])
+	func regexWithoutNameInABody(code: String) throws {
+		let shown = try tree(code)
+		#expect(shown.contains("(regex "), "parsing \(code.debugDescription): \(shown)")
 	}
 }

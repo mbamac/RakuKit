@@ -196,7 +196,11 @@ enum CoreVariables {
 	// that variable, anything else an element that cannot be assigned to.
 	static func bindPosition(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(3, arguments, "bind-position", &runtime)
-		let position = try runtime.elementIndex(arguments[1])
+		let place = try runtime.elementPlace(arguments[1], in: arguments[0])
+		guard place.position >= 0 else {
+			throw runtime.indexOutOfRange(place, ofItem: false)
+		}
+		let position = Int(place.position)
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		var object = runtime.heap.decont(arguments[0])
@@ -250,7 +254,12 @@ enum CoreVariables {
 	// is a list of itself.
 	static func existsPosition(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "exists-position", &runtime)
-		let position = try runtime.elementIndex(arguments[1])
+		let place = try runtime.elementPlace(arguments[1], in: arguments[0])
+		guard place.position >= 0 else {
+			// No element lies there, which is an answer, not a failure.
+			return .bool(false)
+		}
+		let position = Int(place.position)
 		let object = runtime.heap.decont(arguments[0])
 		if runtime.heap.isList(object) {
 			return .bool(!runtime.heap.listSlot(object.ref, Int64(position)).isAbsent)

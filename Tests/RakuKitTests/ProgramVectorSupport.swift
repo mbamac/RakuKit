@@ -112,7 +112,13 @@ func problem(of result: ProgramResult, against vector: ClassifiedVector) -> Stri
 		}
 		// A second routine of one name is reported as a single error, where
 		// the vector has a group of errors; the message is what they share.
-		if error.typeName != vector.typeName && vector.typeName != "X::Redeclaration" {
+		// A group of errors is stored in the vector as its first exception,
+		// as the script that writes the vectors does. The public error of a
+		// group has the class of the group and the messages of its errors,
+		// one per line, so the first line is the first exception's message;
+		// its class cannot be read from the public API and is not compared.
+		let isGroup = error.typeName == "X::Comp::Group" && vector.typeName != "X::Comp::Group"
+		if !isGroup && error.typeName != vector.typeName && vector.typeName != "X::Redeclaration" {
 			return "failed with the class \(error.typeName) (\(abbreviatedText(error.message))), expected \(vector.typeName)"
 		}
 		let firstLine = error.message.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""

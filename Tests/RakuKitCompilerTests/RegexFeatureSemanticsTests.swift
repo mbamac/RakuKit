@@ -364,8 +364,8 @@ struct RegexRefusedFormsTests {
 		RefusedCase("1;\n'ab' ~~ /a :: b/", "X::Comp::AdHoc", ":: not yet implemented"),
 		RefusedCase("1;\n'ab' ~~ /a ::: b/", "X::Comp::AdHoc", "::: not yet implemented"),
 		// Modifiers that do not exist
-		RefusedCase("1;\n'ab' ~~ /:perl5 a/", "X::Comp::AdHoc", "Unrecognized regex modifier :perl5"),
-		RefusedCase("1;\n'ab' ~~ /:x a/", "X::Comp::AdHoc", "Unrecognized regex modifier :x"),
+		RefusedCase("1;\n'ab' ~~ /:perl5 a/", "X::Syntax::Regex::UnrecognizedModifier", "Unrecognized regex modifier :perl5"),
+		RefusedCase("1;\n'ab' ~~ /:x a/", "X::Syntax::Regex::UnrecognizedModifier", "Unrecognized regex modifier :x"),
 		// A rule that looks around needs its pattern
 		RefusedCase("1;\n'ab' ~~ /a <before> b/", "X::Comp::AdHoc", "needs a pattern"),
 		RefusedCase("1;\n'ab' ~~ /a <after> b/", "X::Comp::AdHoc", "needs a pattern"),

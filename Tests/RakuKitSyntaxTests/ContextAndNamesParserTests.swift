@@ -233,11 +233,11 @@ struct PackageQualifiedNameParserTests {
 		#expect(environment.classify(Name(parts: ["X", "AdHoc"])) == .type)
 	}
 
-	@Test("two colons with no name after them stand for a package, which is not yet a value")
+	@Test("two colons after a name that is not declared as a package stand for a package that is not yet a value")
 	func packageAsValue() {
 		let rejected = failure(of: "Foo::")
 		#expect(rejected?.typeName == "X::NYI")
-		#expect(rejected?.primary.kind == .notYetImplemented(feature: "Packages as values"))
+		#expect(rejected?.primary.kind == .notYetImplemented(feature: "Packages that are not declared as values"))
 	}
 }
 

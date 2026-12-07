@@ -1,0 +1,36 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/stash-and-whatever.programs
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; say A::.^name	Stash\n
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; say A.WHO.^name	Stash\n
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; say A:: === A.WHO	True\n
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; say A.new.WHO === A.WHO	True\n
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; say A::<&foo>()	I am foo\n
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; say A::<$o>	3\n
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; A::<$o> = 4; say $A::o	4\n
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; say A::<$nope>:exists	False\n
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; say A::<$o>:exists	True\n
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; say A:: ~~ Hash	True\n
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; say A::.keys.sort	($o &foo)\n
+ok	class A { our sub foo() { 'I am foo' }; our $o = 3 }; say A::<&foo>.^name	Sub\n
+ok	class A { our $o = 3 }; $A::late = 1; say A::<$late>	1\n
+ok	class A { class Inner { } }; say A::<Inner>.^name	A::Inner\n
+ok	class A { }; say A.WHO.defined	True\n
+ok	class A { }; say A::.elems	0\n
+ok	role R { }; say R.WHO.^name	Stash\n
+ok	say Int.WHO.^name	Stash\n
+ok	my $B::x = 7; say $B::x	7\n
+ok	class A { }; my $A::y = 6; say $A::y	6\n
+ok	class A { }; my $A::y = 6; say A::<$y>	6\n
+ok	say $C::never.defined	False\n
+ok	my $w = *; say $w.defined	True\n
+ok	my $w = *; say $w.WHAT	(Whatever)\n
+ok	my $w = *; say $w ~~ Whatever:D	True\n
+ok	my $w = *; say $w ~~ Whatever:U	False\n
+ok	my $w = *; say $w.raku; say $w.gist; say "$w"	*\n*\n*\n
+ok	my $a = *; my $b = *; say $a === $b	True\n
+ok	say Whatever.defined; say Whatever.gist; say Whatever.raku	False\n(Whatever)\nWhatever\n
+ok	multi f(Whatever:D $) { 'D' }; multi f(Whatever:U $) { 'U' }; multi f($) { 'o' }; say f(*), f(Whatever), f(1)	DUo\n
+ok	sub g(Whatever $w) { $w.defined }; say g(*)	True\n
+ok	say (1..*).is-lazy; say (1..*)[2]	True\n3\n
+ok	my @a = 1,2,3; say @a[*-1]; say (* + 1)(2)	3\n3\n
+ok	say (1, 2).tree(*).elems	2\n
+ok	say "abc".lines(*).elems	1\n

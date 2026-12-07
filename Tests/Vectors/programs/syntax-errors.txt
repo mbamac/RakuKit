@@ -1,0 +1,29 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/syntax-errors.programs
+err	say 1; #` x		X::Syntax::Comment::Embedded	Opening bracket required for #` comment
+err	say 3 * #` (x) 2		X::Syntax::Comment::Embedded	Opening bracket required for #` comment
+err	say 1; #`!x!		X::Syntax::Comment::Embedded	Opening bracket required for #` comment
+err	say 1 #`		X::Syntax::Comment::Embedded	Opening bracket required for #` comment
+err	sub foo;		X::UnitScope::Invalid	A unit-scoped sub definition is not allowed except on a MAIN sub;
+err	sub foo($x);		X::UnitScope::Invalid	A unit-scoped sub definition is not allowed except on a MAIN sub;
+err	multi foo;		X::UnitScope::Invalid	A unit-scoped sub definition is not allowed except on a MAIN sub;
+err	say 'a' ~~ / : a /		X::Syntax::Regex::SolitaryBacktrackControl	Backtrack control ':' does not seem to have a preceding atom to control
+err	say 'a' ~~ / a ** 3..2 /		X::Syntax::Regex::QuantifierValue	Cannot use empty Range as quantifier
+err	say 'a' ~~ / a ** ^0 /		X::Syntax::Regex::QuantifierValue	Cannot use empty Range as quantifier
+err	say 'a' ~~ / a ** 2 .. 3 /		X::Syntax::Regex::SpacesInBareRange	Spaces not allowed in bare range.
+err	say 'a' ~~ / a ** 1..x /		X::Syntax::Regex::MalformedRange	Malformed Range. If attempting to use variables for end points, wrap the entire range in curly braces.
+err	say 'a' ~~ / a ** x /		X::Syntax::Regex::SolitaryQuantifier	Quantifier quantifies nothing
+err	say 'a' ~~ / :foo a /		X::Syntax::Regex::UnrecognizedModifier	Unrecognized regex modifier :foo
+err	say 42. i		X::Syntax::Number::IllegalDecimal	Decimal point must be followed by digit
+err	say 42.:all		X::Syntax::Number::IllegalDecimal	Decimal point must be followed by digit
+err	say 42.,		X::Syntax::Number::IllegalDecimal	Decimal point must be followed by digit
+err	my @a = 1; say @a [0]		X::Syntax::Missing	Missing infix inside []
+err	my $x = 1; say $x. ++		X::Obsolete	Unsupported use of . to concatenate strings. In Raku please use: ~.
+err	my $x = 1; say $x . ++		X::Obsolete	Unsupported use of . to concatenate strings. In Raku please use: ~.
+err	my $x = 1; say $x .++		X::Syntax::Malformed	Malformed postfix call (only basic method calls that exclusively use a dot can be detached)
+err	say 1 if+1		X::Comp::AdHoc	Whitespace required after keyword 'if'
+err	say 1 if		X::Comp::AdHoc	Whitespace required after keyword 'if'
+err	my @a = 1; for@a { }		X::Comp::AdHoc	Whitespace required after keyword 'for'
+err	my $x = 1; say $x\\ 'X'		X::Syntax::Confused	Bogus postfix
+err	my $x = 1; say $x.++ $x		X::Syntax::Confused	Two terms in a row
+err	say q’ a ’		X::Comp::AdHoc	Use of a closing delimiter for an opener is reserved
+err	say q⦍ a ⦎		X::Comp::AdHoc	Couldn't find terminator ⦐ (corresponding ⦍ was at line 1)

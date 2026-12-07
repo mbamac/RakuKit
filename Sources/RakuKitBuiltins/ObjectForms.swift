@@ -1,6 +1,6 @@
 // What every object answers: `DEFINITE`, the `.gist` and `.raku` of an
-// instance of a class as the call that makes it, and `clone` of the
-// positional and associative types.
+// instance of a class as the call that makes it, `.perl` as the older name
+// of `.raku`, and `clone` of the positional and associative types.
 
 import RakuKitCore
 
@@ -13,6 +13,7 @@ enum ObjectForms {
 		for type in [TypeID.int, .num, .bool, .pair, .list, .map] {
 			runtime.addMethod("raku", to: type, coreRaku)
 		}
+		runtime.addMethod("perl", to: .mu, muPerl)
 		BufferForms.install(into: &runtime)
 		RangeForms.install(into: &runtime)
 	}
@@ -28,6 +29,19 @@ enum ObjectForms {
 			return runtime.heap.makeStr(text)
 		}
 		return try StringMethods.muRaku(&runtime, arguments)
+	}
+
+	// `.perl`: the older name of `.raku`. It calls whatever `.raku` the
+	// invocant has, a method of its class included, with the same
+	// positional arguments.
+	static func muPerl(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		var rest: [Value] = []
+		var index = 1
+		while index < arguments.count {
+			rest.append(arguments[index])
+			index += 1
+		}
+		return try runtime.callMethod(runtime.symbols.intern("raku"), on: arguments[0], rest)
 	}
 
 	// MARK: DEFINITE

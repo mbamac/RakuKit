@@ -173,6 +173,16 @@ func resultString(_ outcome: RunOutcome, _ runtime: inout Runtime) -> String? {
 	return runtime.heap.string(of: content)
 }
 
+/// The class and the message of the exception inside a `Failure` that a run
+/// returned, `nil` when the run failed or returned anything else.
+func failureReport(_ runtime: inout Runtime, _ outcome: RunOutcome) -> (typeName: String, message: String)? {
+	guard let value = outcome.returned, runtime.isFailure(value) else {
+		return nil
+	}
+	let exception = runtime.heap.field(value.ref, FailureLayout.exception)
+	return (runtime.typeName(of: exception), runtime.exceptionMessage(of: exception))
+}
+
 /// A string object that stays alive for the rest of the test.
 func rootedString(_ runtime: inout Runtime, _ text: String) -> Value {
 	let value = runtime.heap.makeStr(text)

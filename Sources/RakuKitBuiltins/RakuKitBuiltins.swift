@@ -28,6 +28,7 @@ public func installBuiltins(into runtime: inout Runtime) {
 	installTypeAndEquivalenceBuiltins(into: &runtime)
 	ListMethods.install(into: &runtime)
 	ListOrdering.install(into: &runtime)
+	Trees.install(into: &runtime)
 	ObjectForms.install(into: &runtime)
 	HashMethods.install(into: &runtime)
 	Captures.install(into: &runtime)

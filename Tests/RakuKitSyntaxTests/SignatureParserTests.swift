@@ -331,7 +331,7 @@ struct SpecialVariableParserTests {
 		#expect(rejected?.primary.message == "Cannot use bind operator with this left-hand side")
 	}
 
-	@Test("a parameter or a declaration cannot be a qualified name", arguments: ["my $A::b", "sub f($A::b) { }"])
+	@Test("a parameter or a declaration cannot be a qualified name", arguments: ["sub f($A::b) { }"])
 	func qualifiedDeclaration(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")

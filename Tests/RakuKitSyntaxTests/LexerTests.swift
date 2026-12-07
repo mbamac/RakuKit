@@ -529,12 +529,40 @@ struct WhitespaceTests {
 		#expect(lexer.peek() == "x")
 	}
 
-	@Test("a backtick that is not followed by a bracket starts an ordinary comment")
-	func backtickWithoutBracket() throws {
-		var lexer = Lexer(source: Source("#`x y\nz"))
-		let moved13 = try lexer.skipWhitespace()
-		#expect(moved13)
-		#expect(lexer.peek() == "z")
+	@Test("a backtick that is not followed by a bracket is a typed error just past the backtick", arguments: [
+		"#`x y\nz", "#` (x) 1", "#`\n<x> 1", "#`\\ (x) 1", "#`!x! 1", "#`",
+	])
+	func backtickWithoutBracket(text: String) {
+		var lexer = Lexer(source: Source(text))
+		let error = syntaxError { _ = try lexer.skipWhitespace() }
+		#expect(error?.typeName == "X::Syntax::Comment::Embedded", "reading \(text.debugDescription)")
+		#expect(error?.position == 2, "reading \(text.debugDescription)")
+		#expect(error?.message == "Opening bracket required for #` comment", "reading \(text.debugDescription)")
+	}
+
+	@Test("an embedded comment may be opened by any of the paired brackets", arguments: [
+		"#`「 x 」 y", "#`（ x ） y", "#`《 x 》 y", "#`⦅ x ⦆ y", "#`〝 c 〞 y", "#`（（ x ）） y", "#`［ x ］ y",
+	])
+	func embeddedCommentWithUnicodeBrackets(text: String) throws {
+		var lexer = Lexer(source: Source(text))
+		let moved = try lexer.skipWhitespace()
+		#expect(moved)
+		#expect(lexer.peek() == "y", "reading \(text.debugDescription)")
+	}
+
+	@Test("an embedded comment whose bracket is closed by another character is never closed")
+	func embeddedCommentClosedByTheWrongBracket() {
+		var lexer = Lexer(source: Source("#`〝 c 〟 1"))
+		let error = syntaxError { _ = try lexer.skipWhitespace() }
+		#expect(error?.typeName == "X::Comp::FailGoal")
+	}
+
+	@Test("a doubled bracket of an embedded comment is balanced as it is")
+	func embeddedCommentWithRepeatedBraceKeepsInnerBrace() throws {
+		var lexer = Lexer(source: Source("#`{{ } }} x"))
+		let moved = try lexer.skipWhitespace()
+		#expect(moved)
+		#expect(lexer.peek() == "x")
 	}
 
 	@Test("an embedded comment that is never closed is a typed error")
@@ -639,6 +667,55 @@ struct WhitespaceTests {
 		let moved14 = try lexer.skipWhitespace()
 		#expect(moved14)
 		#expect(lexer.peek() == "=")
+	}
+}
+
+// MARK: - Whitespace hidden with a backslash
+
+@Suite("Lexer: whitespace hidden with a backslash")
+struct HiddenWhitespaceTests {
+	@Test("a backslash in front of whitespace or of a comment hides it", arguments: [
+		("\\ x", 0, true), ("\\\nx", 0, true), ("\\\tx", 0, true), ("\\#c\nx", 0, true), ("\\#`(c) x", 0, true),
+		("a\\ x", 1, true), ("\\x", 0, false), ("\\", 0, false), ("x\\", 1, false), ("a b", 1, false),
+	] as [(String, Int, Bool)])
+	func whichBackslashesHide(text: String, index: Int, hides: Bool) {
+		let lexer = Lexer(source: Source(text))
+		#expect(lexer.hidesWhitespace(at: index) == hides, "reading \(text.debugDescription)")
+	}
+
+	@Test("skipping whitespace skips a backslash that hides whitespace together with what it hides", arguments: [
+		"\\ x", "\\\nx", "\\ \\ x", "\\#c\nx", "\\ # c\n x", "\\#`(c) x", " \\ x", "\\\n=begin comment\nhidden\n=end comment\nx",
+	])
+	func whitespaceAndWhatItHidesAreSkipped(text: String) throws {
+		var lexer = Lexer(source: Source(text))
+		let moved = try lexer.skipWhitespace()
+		#expect(moved, "reading \(text.debugDescription)")
+		#expect(lexer.peek() == "x", "reading \(text.debugDescription)")
+	}
+
+	@Test("a backslash that hides nothing is left where it stands", arguments: ["\\x", "\\", "\\\\ x", "\\(x)"])
+	func aBareBackslashStays(text: String) throws {
+		var lexer = Lexer(source: Source(text))
+		let moved = try lexer.skipWhitespace()
+		#expect(!moved, "reading \(text.debugDescription)")
+		#expect(lexer.position == 0, "reading \(text.debugDescription)")
+	}
+
+	@Test("skipping hidden whitespace moves only on a backslash that hides whitespace")
+	func skipHiddenWhitespaceOnly() throws {
+		var hidden = Lexer(source: Source("\\ x"))
+		let movedHidden = try hidden.skipHiddenWhitespace()
+		var bare = Lexer(source: Source("\\x"))
+		let movedBare = try bare.skipHiddenWhitespace()
+		var plain = Lexer(source: Source(" x"))
+		let movedPlain = try plain.skipHiddenWhitespace()
+		#expect(movedHidden)
+		#expect(hidden.peek() == "x")
+		#expect(!movedBare)
+		#expect(bare.position == 0)
+		// Whitespace without a backslash is none of its business.
+		#expect(!movedPlain)
+		#expect(plain.position == 0)
 	}
 }
 

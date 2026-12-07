@@ -270,8 +270,9 @@ extension CodeGenerator {
 				try emitRoutineCall(routine, [], at: position, into: target, &runtime)
 				return
 			}
-			// The star as a value: what the upper end of `1..*` is.
-			let pooled = builder.constant(typeObject: .whatever)
+			// The star as a value: what the upper end of `1..*` is. It is
+			// the one instance of its type, which the runtime keeps alive.
+			let pooled = builder.constant(rooted: .object(runtime.core.whateverInstance))
 			builder.emit(.loadConst, target, pooled)
 
 		case .parentheses(let statements):

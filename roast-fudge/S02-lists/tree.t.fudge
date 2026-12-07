@@ -1,0 +1,3 @@
+# Z (zip) belongs to stage 21; compile error, so the whole block goes.
+@@ {
+#?rakukit skip 'stage 21: zip operator Z'

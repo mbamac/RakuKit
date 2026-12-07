@@ -1,0 +1,3 @@
+# [+] needs reduction operators; the second test must throw X::Syntax::Confused.
+@@ lives-ok { EVAL 'my @rt80330; [+] @rt80330' },
+#?rakukit 2 todo 'stage 21: reduction operator [+]'

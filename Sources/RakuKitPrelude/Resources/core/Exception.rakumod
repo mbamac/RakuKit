@@ -465,6 +465,16 @@ class X::UnitScope::MustHaveUnit is Exception does X::Syntax {
 	has $.what;
 }
 
+class X::UnitScope::Invalid is Exception does X::Syntax {
+	has $.what;
+	has $.where;
+	has $.suggestion = 'Please use the block form.';
+}
+
+class X::UnitScope::TooLate is Exception does X::Syntax {
+	has $.what;
+}
+
 # Compilation.
 
 class X::Comp::Group is Exception {
@@ -700,6 +710,29 @@ class X::Syntax::Regex::Unspace is Exception does X::Syntax {
 }
 
 class X::Syntax::Regex::Unterminated is Exception does X::Syntax {
+}
+
+class X::Syntax::Regex::SolitaryBacktrackControl is Exception does X::Syntax {
+}
+
+class X::Syntax::Regex::SpacesInBareRange is Exception does X::Syntax {
+}
+
+class X::Syntax::Regex::MalformedRange is Exception does X::Syntax {
+}
+
+class X::Syntax::Regex::QuantifierValue is Exception does X::Syntax {
+	has $.inf;
+	has $.non-numeric;
+	has $.non-numeric-range;
+	has $.empty-range;
+}
+
+class X::Syntax::Regex::UnrecognizedModifier is Exception does X::Syntax {
+	has $.modifier;
+}
+
+class X::Syntax::Comment::Embedded is Exception does X::Syntax {
 }
 
 class X::Backslash::NonVariableDollar is Exception does X::Syntax {

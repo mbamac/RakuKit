@@ -434,6 +434,8 @@ public struct CoreObjects: BitwiseCopyable, Sendable {
 	public var nilObject: ObjRef
 	/// The type object `Any`, the default content of an untyped variable.
 	public var anyObject: ObjRef
+	/// The one instance of `Whatever`: what `*` is as a value.
+	public var whateverInstance: ObjRef
 	/// The descriptor of an untyped, unnamed, writable container.
 	public var defaultDescriptor: ObjRef
 	/// The descriptor of a container that stands for an array element that
@@ -459,6 +461,7 @@ public struct CoreObjects: BitwiseCopyable, Sendable {
 	public init() {
 		nilObject = .null
 		anyObject = .null
+		whateverInstance = .null
 		defaultDescriptor = .null
 		vivifyDescriptor = .null
 		itemDescriptor = .null

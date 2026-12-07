@@ -1,0 +1,3 @@
+# @_ without a signature; the whole block goes (compile error otherwise).
+@@3 {
+#?rakukit skip 'stage 16: @_ in a routine without a signature'

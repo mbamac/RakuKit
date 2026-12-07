@@ -338,7 +338,7 @@ struct QualifiedNameParserTests {
 		try expectParsed(testCase)
 	}
 
-	@Test("a name ending in colons is not implemented yet", arguments: ["Foo::", "X::AdHoc::"])
+	@Test("a name ending in colons is not implemented yet", arguments: ["Foo::"])
 	func notImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
 	}

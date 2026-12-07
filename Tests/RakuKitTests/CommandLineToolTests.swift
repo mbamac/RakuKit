@@ -197,6 +197,16 @@ struct ToolRunTests {
 		#expect(result.reason == .exit)
 	}
 
+	@Test("a byte order mark in front of the code of -e is skipped")
+	func byteOrderMarkInCode() throws {
+		guard let result = try run(["-e", "\u{FEFF}say 2"]) else {
+			return
+		}
+		#expect(result.standardOutput == "2\n")
+		#expect(result.standardError.isEmpty, "\(result.standardError.debugDescription)")
+		#expect(result.status == 0)
+	}
+
 	@Test("a file argument runs the file with the same results")
 	func runsFile() throws {
 		guard let result = try run(["program.raku"], files: ["program.raku": "say 'from a file';\nsay 'second line';\n"]) else {

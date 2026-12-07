@@ -1,0 +1,52 @@
+# The routine `hash`, `Hash.new` and `Map.new`, the method `tree`, and `.perl`
+# as another name of `.raku`.
+# Each line is a program; see scripts/vectors/program-vectors.pl.
+
+# hash
+say hash('a', 1).WHAT.raku
+say hash('a', 1)<a>
+say hash('a' => 1)<a>
+say hash(a => 1)<a>
+say hash(a => 2, 'a' => 1)<a>
+say hash(a => 1, a => 2)<a>
+say hash(<x y>, z => 3).keys.sort
+say hash(<a b c d>).keys.sort
+say hash((1,2),(3,4)).keys.sort
+say hash(1..4).keys.sort
+my @x = (1,2),(3,4); say hash(@x).keys
+my $l = (1,2); say hash($l, 5).keys
+say hash().elems
+say hash.elems
+say (try hash('a')) // $!.^name
+say (try hash('a')) // $!.message
+# Hash.new and Map.new
+say Hash.new(a => 1, 'b', 2).keys
+say Hash.new(a => 1)<a>
+say Hash.new.elems
+say {}.new.elems
+say Map.new('k', 5).WHAT.raku
+say Map.new('k', 5)<k>
+say Map.new(a => 1)<a>
+say Map.new.elems
+# tree
+say (1, 2, (3, 4)).tree.flat.elems
+say (1, 2, (3, 4)).tree.WHAT
+say (1, (2, (3, 4))).tree(1).flat.elems
+say ((1, 2), (3, 4)).tree(*.join(' '), *.join('|'))
+say ((1, 2), (3, 4)).tree([*.join(' '), *.join('|')])
+say 42.tree.raku
+say 42.tree(*.say).raku
+say "x".tree.raku
+say List.tree.raku
+say (1, 2).tree(0).raku
+say (1, 2).tree("1")[0].elems
+say (1, 2).tree(True)[0].elems
+say (1, 2).tree("1").WHAT
+say (try (1, 2).tree("x")) // $!.^name
+say (try (1, 2).tree(1, 2)) // $!.^name
+say (try List.tree(1)) // $!.^name
+# perl
+say "foo".perl
+say (1, 2).perl
+say 42.perl
+class P { method raku { "P!" } }; say P.new.perl

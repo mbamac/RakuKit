@@ -208,8 +208,15 @@ extension Parser {
 				switch entry.role {
 				case .methodCall:
 					// Applies to the operand on the left like a postfix; no right operand follows.
-					try lexer.skipWhitespace()
+					let dotEnd = lexer.position
+					let skipped = try lexer.skipWhitespace()
 					if lexer.peekIdentifier() == nil {
+						if skipped {
+							// A dot with space around it and no name is how
+							// other languages join two strings.
+							throw makeError(
+								.obsolete(old: ". to concatenate strings", replacement: "~", when: "in Raku"), at: dotEnd)
+						}
 						throw makeError(
 							.malformed(what: "postfix call (only basic method calls that exclusively use a dot can be detached)"),
 							at: lexer.position)
@@ -299,7 +306,7 @@ extension Parser {
 		if next == ";" || Parser.isClosingBracket(next) {
 			return true
 		}
-		if let word = lexer.peekIdentifier(), Parser.statementModifiers.contains(word.text), isKeywordEnd(at: word.end) {
+		if let word = lexer.peekIdentifier(), Parser.statementModifiers.contains(word.text), isConditionKeyword(word) {
 			return true
 		}
 		return false
@@ -505,6 +512,14 @@ extension Parser {
 	func matchInfix() throws -> InfixMatch? {
 		let position = lexer.position
 		guard let match = infixOperator(at: position) else {
+			if lexer.peek() == "[" {
+				// Where an operator is expected, a bracket holds one. A
+				// subscript that was meant stands directly after its term.
+				if infixOperator(at: position + 1) != nil {
+					throw notYetImplemented("Infix operators in brackets", at: position)
+				}
+				throw makeError(.missing(what: "infix inside []"), at: position + 1)
+			}
 			// A metaoperator prefix in front of an operator, as in `!eq` or `R-`.
 			// `!!` is the second half of the conditional operator, not a negation.
 			if CharacterClass.isOne(lexer.peek(), of: "!RS") && lexer.peek(1) != "!" {

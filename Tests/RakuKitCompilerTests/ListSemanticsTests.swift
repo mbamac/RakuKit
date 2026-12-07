@@ -144,7 +144,9 @@ struct ListSemanticsTests {
 	}
 
 	static let faults: [RuntimeErrorCase] = [
-		RuntimeErrorCase(source: "my @a = 1,2,3; my $i = -1; @a[$i]", typeName: "X::OutOfRange", message: "Index out of range. Is: -1, should be in 0..^Inf"),
+		// The subscript itself gives a `Failure`; the error comes when the value is used.
+		RuntimeErrorCase(source: "my @a = 1,2,3; my $i = -1; @a[$i] + 1", typeName: "X::OutOfRange", message: "Index out of range. Is: -1, should be in 0..^Inf"),
+		RuntimeErrorCase(source: "my @a = 1,2,3; @a[*-9] + 1", typeName: "X::OutOfRange", message: "Effective index out of range. Is: -6, should be in 0..^Inf"),
 		RuntimeErrorCase(source: "my $l = (1,2,3); $l[0] = 9", typeName: "X::Assignment::RO", message: ""),
 	]
 

@@ -153,6 +153,9 @@ public struct Runtime: ~Copyable {
 	public internal(set) var noZeroArgumentMeaning: NativeID
 	// The containers of package variables, each in a permanent root slot.
 	var globals: [Symbol: RootIndex]
+	// The `Stash` of each package that was asked for one, by the name of
+	// the package, each in a permanent root slot.
+	var stashes: [Symbol: RootIndex]
 	// What the compiler is told about the parameters of built-in routines.
 	var routineSignatures: [NativeID: RoutineSignature]
 	// The types that stand for built-in roles, by type number.
@@ -299,6 +302,7 @@ public struct Runtime: ~Copyable {
 		// Replaced by `installCoreOperators` below.
 		noZeroArgumentMeaning = NativeID(raw: 0)
 		globals = [:]
+		stashes = [:]
 		routineSignatures = [:]
 		builtinRoles = [:]
 		defineCoreTypes()
@@ -322,6 +326,7 @@ public struct Runtime: ~Copyable {
 		installCoreModules()
 		installCoreCaptures()
 		installCoreJunctions()
+		installCoreStashes()
 	}
 
 	deinit {
@@ -514,6 +519,11 @@ public struct Runtime: ~Copyable {
 
 		core.nilObject = types.typeObject(of: .nilType)
 		core.anyObject = types.typeObject(of: .any)
+		// The star is a value like any other: defined, and the same object
+		// wherever it is written.
+		let star = heap.allocate(type: .whatever)
+		_ = heap.addPermanentRoot(.object(star))
+		core.whateverInstance = star
 		let descriptor = makeDescriptor(constraint: .mu, defaultValue: .object(core.anyObject), name: "")
 		_ = heap.addPermanentRoot(.object(descriptor))
 		core.defaultDescriptor = descriptor
@@ -774,6 +784,11 @@ public struct Runtime: ~Copyable {
 			if heap.isHash(target) {
 				try hashAssign(target.ref, from: value)
 				return
+			}
+			if isFailure(target) && !isHandled(target) {
+				// What was to be assigned to could not be found: the
+				// reason is worth more than "immutable Failure".
+				throw raise(failure: target)
 			}
 			let shown = describeForMessage(target)
 			throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")

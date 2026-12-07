@@ -844,7 +844,7 @@ extension CodeGenerator {
 	// The methods a role type object answers itself; every other method
 	// called on it is called on the class that stands in for the role.
 	static let methodsOfRoleItself: Set<String> = [
-		"does", "isa", "ACCEPTS", "gist", "raku", "perl", "Str", "defined", "DEFINITE", "WHAT", "HOW", "WHICH", "WHERE",
+		"does", "isa", "ACCEPTS", "gist", "raku", "perl", "Str", "defined", "DEFINITE", "WHAT", "HOW", "WHO", "WHICH", "WHERE",
 		"Bool", "so", "not", "say", "put", "print", "note", "REPR",
 	]
 

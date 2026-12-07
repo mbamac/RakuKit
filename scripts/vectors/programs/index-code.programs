@@ -1,0 +1,38 @@
+# Code as the index of a subscript (`@a[*-1]`), and an index that points at no
+# element, which is a Failure and not an error until it is used.
+# Each line is a program; see scripts/vectors/program-vectors.pl.
+
+# Code as the index
+say (42)[*/2]
+say (42)[*-1]
+my @a = 1,2,3; say @a[*-1]
+my @a = 1,2,3; @a[*-1] = 9; say @a
+my @a = 1,2; @a[*+0] = 7; say @a
+say <a b c>[*-1]
+say (1,2,3).[*-2]
+say (1..5)[*-1]
+my @n = [1,2],[3,4]; say @n[*-1][*-1]
+my @a = 1,2,3; my $c = * - 1; say @a[$c]
+my @a = 1,2,3; say @a[{ $_ - 2 }]
+my @a = 1,2,3; say @a[-> $x, $y { $x - 1 }]
+my @a = 1,2,3; say @a[* - *]
+my @a = 1,2,3; say @a[*/2]
+my @a = 1,2,3; say @a[{ *-1 }]
+my @a = 1,2,3; my $r = *-1; say @a[$r]; say @a[$r]
+my @a = 1,2,3; say @a[*-1]:exists
+my @a = 1,2,3; say @a[*-9]:exists
+# An index that points at no element
+my $r = (my @)[*-1]; say $r.^name
+my $r = (my @)[*-1]; say $r.exception.^name
+my $r = [4,8,15,16,23][* - 42]; say $r.exception.message
+my $r = (42)[1]; say $r.exception.message
+my $r = (42)[1]; say $r.exception.what, $r.exception.got, $r.exception.range
+my $r = (42)[*-2]; say $r.exception.message
+my @a = 1,2,3; my $i = -1; my $r = @a[$i]; say $r.defined
+my @a = 1,2,3; my $i = -1; say @a[$i]
+my @a = 1,2,3; my $i = -1; say @a[$i] + 1
+say ()[0] === Nil
+say (try (1..*)[*-1]) // $!.^name
+# A routine that is not declared, called with named arguments
+nonesuch(a => 1)
+my @a = 1; nonesuch(|@a)

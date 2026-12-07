@@ -26,6 +26,23 @@ private func shown(_ value: RakuValue) -> SimpleValueCase.Expected {
 	return .none
 }
 
+@Suite("A byte order mark in front of a program")
+struct ByteOrderMarkProgramTests {
+	@Test("EVAL of a text that starts with a byte order mark runs it")
+	func evalSkipsTheMark() throws {
+		let host = try CollectedInterpreter()
+		let value = try host.evaluate("EVAL \"\\x[FEFF]3 + 4\"")
+		#expect(value.int == 7)
+	}
+
+	@Test("a mark that is not the first character is an error")
+	func markInTheMiddle() throws {
+		let host = try CollectedInterpreter()
+		let error = try raisedError(host.interpreter, "1;\u{FEFF}2")
+		#expect(error.typeName == "X::Syntax::Confused", "\(error)")
+	}
+}
+
 @Suite("Lists: the value of a program")
 struct ListValueTests {
 	static let cases: [SimpleValueCase] = [
@@ -135,7 +152,8 @@ struct ListValueTests {
 	@Test("an index that is negative is X::OutOfRange, or a compile error when it is a literal")
 	func negativeIndex() throws {
 		let host = try CollectedInterpreter()
-		let viaVariable = try raisedError(host.interpreter, "my @a = 1,2,3; my $i = -1; @a[$i]")
+		// The subscript gives a `Failure`, which throws its exception when the value is used.
+		let viaVariable = try raisedError(host.interpreter, "my @a = 1,2,3; my $i = -1; @a[$i] + 1")
 		#expect(viaVariable.typeName == "X::OutOfRange", "\(viaVariable)")
 		#expect(viaVariable.message == "Index out of range. Is: -1, should be in 0..^Inf", "\(viaVariable.message)")
 		let literal = try raisedError(host.interpreter, "my @a = 1,2,3; @a[-1]")

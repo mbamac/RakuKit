@@ -1,0 +1,23 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/syntax-error-classes.programs
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[sub foo;] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::UnitScope::Invalid\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[sub foo($x);] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::UnitScope::Invalid\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[multi foo;] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::UnitScope::Invalid\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say 1; #` x] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Comment::Embedded\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say 3 * #` (x) 2] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Comment::Embedded\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say 1; #`!x!] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Comment::Embedded\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say "a" ~~ / : a /] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Regex::SolitaryBacktrackControl\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say "a" ~~ / a ** 3..2 /] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Regex::QuantifierValue\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say "a" ~~ / a ** 2 .. 3 /] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Regex::SpacesInBareRange\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say "a" ~~ / a ** 1..x /] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Regex::MalformedRange\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say "a" ~~ / a ** x /] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Regex::SolitaryQuantifier\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say "a" ~~ / :foo a /] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Regex::UnrecognizedModifier\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say 42. i] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Number::IllegalDecimal\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say 42.:all] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Number::IllegalDecimal\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say 42.,] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Comp::Group\nFalse\nFalse\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[my @a = 1; say @a [0]] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Missing\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[my $x = 1; say $x. ++] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Obsolete\nTrue\nFalse\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[my $x = 1; say $x .++] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Malformed\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say 1 if+1] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Comp::AdHoc\nTrue\nFalse\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[my @a = 1; for@a { }] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Comp::AdHoc\nTrue\nFalse\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[my $x = 1; say $x\\ q(X)] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Syntax::Confused\nTrue\nTrue\n
+ok	use MONKEY-SEE-NO-EVAL; try { EVAL q[say q’ a ’] }; say $!.^name; say $! ~~ X::Comp; say $! ~~ X::Syntax	X::Comp::AdHoc\nTrue\nFalse\n

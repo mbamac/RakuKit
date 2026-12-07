@@ -1,5 +1,6 @@
 // Methods of the associative types `Map` and `Hash` and of `Pair`: the
-// views of the contents (`keys`, `values`, `pairs`, `kv`) and the text forms.
+// views of the contents (`keys`, `values`, `pairs`, `kv`), the text forms,
+// and the making of a hash by `hash(…)` and `.new`.
 
 import RakuKitCore
 
@@ -15,6 +16,8 @@ enum HashMethods {
 		runtime.addMethod("gist", to: .pair, pairGist)
 		runtime.addMethod("Str", to: .pair, pairStr)
 		runtime.addMethod("kv", to: .pair, pairKV)
+		runtime.addMethod("new", to: .map, mapNew)
+		runtime.registerRoutine("hash", hashRoutine)
 	}
 
 	/// Number of pairs `.gist` of a hash shows before it ends with `...`.
@@ -93,6 +96,76 @@ enum HashMethods {
 			entry += 1
 		}
 		return result
+	}
+
+	// MARK: Construction
+
+	// `hash(…)`: a new `Hash` of what the arguments give. The positional
+	// arguments are flattened as a collecting parameter flattens its own
+	// and taken by the rule of assignment to a hash, which is what braces
+	// do with what they hold; each argument passed by name is one more
+	// pair after them, so that `hash(a => 1)` and `hash('a' => 1)` give
+	// the same hash.
+	static func hashRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try buildHash(&runtime, arguments, from: 0, named: true)
+	}
+
+	// `Map.new(…)` and `Hash.new(…)`: a new object of the invocant's type.
+	// The positional arguments are taken as `hash(…)` takes them; only
+	// when there are none, the arguments passed by name are the pairs. A
+	// `Map` holds its values without containers.
+	//
+	// A type derived from one of the two cannot be made this way yet; it
+	// gets the answer the constructor of every other type gives.
+	static func mapNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		guard type == .map || type == .hash else {
+			_ = try runtime.makeInstance(of: type)
+			throw runtime.raise(.notYetImplemented, "The default constructor of \(runtime.types.name(of: type)) not yet implemented. Sorry.")
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let hash = runtime.heap.keep(try buildHash(&runtime, arguments, from: 1, named: arguments.count == 1))
+		guard type == .map else {
+			return hash
+		}
+		let map = runtime.heap.keep(runtime.makeHash(type: .map))
+		var entry = 0
+		while entry < runtime.heap.hashEntryCount(hash.ref) {
+			let key = runtime.heap.hashEntryKey(hash.ref, entry)
+			if !key.isAbsent {
+				let slot = runtime.heap.hashEntrySlot(hash.ref, entry)
+				runtime.hashBind(map.ref, key: runtime.heap.string(of: key), runtime.heap.decont(slot))
+			}
+			entry += 1
+		}
+		return map
+	}
+
+	// A new `Hash` of the positional arguments from `first` on and, when
+	// `named` says so, a pair for each argument passed by name after them.
+	// The result is not rooted.
+	static func buildHash(_ runtime: inout Runtime, _ arguments: Arguments, from first: Int, named: Bool) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var values: [Value] = []
+		var index = first
+		while index < arguments.count {
+			// As passed: an argument in a container is one item.
+			values.append(arguments[index])
+			index += 1
+		}
+		if named {
+			let count = runtime.namedArgumentCount(of: arguments)
+			var entry = 0
+			while entry < count {
+				let key = runtime.heap.keep(runtime.heap.makeStr(runtime.namedArgumentName(at: entry, of: arguments)))
+				let value = runtime.namedArgumentValue(at: entry, of: arguments)
+				values.append(runtime.heap.keep(runtime.makePair(key: key, value: value)))
+				entry += 1
+			}
+		}
+		return try runtime.callNative(runtime.intrinsics.hashLiteral, values)
 	}
 
 	// MARK: Text forms

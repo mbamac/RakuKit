@@ -103,6 +103,25 @@ extension Parser {
 		}
 		let (traits, export) = try parseRoutineTraits(unsupported: "Traits on routines")
 		guard lexer.peek() == "{" else {
+			if lexer.peek() == ";" {
+				// A semicolon in place of the body would make the rest of
+				// the file the body, which only the entry point may ask for.
+				if name?.text == "MAIN" {
+					throw notYetImplemented("Unit-scoped sub declarations", at: start)
+				}
+				let suggestion = "Please use the block form. If you did not mean to declare a unit-scoped sub,\n"
+					+ "perhaps you accidentally placed a semicolon after routine's definition?"
+				throw makeError(
+					.custom(
+						typeName: "X::UnitScope::Invalid",
+						fields: [
+							SyntaxError.Field("what", .string("sub")),
+							SyntaxError.Field("where", .string("except on a MAIN sub")),
+							SyntaxError.Field("suggestion", .string(suggestion)),
+						],
+						message: "A unit-scoped sub definition is not allowed except on a MAIN sub;\n" + suggestion),
+					at: lexer.position + 1)
+			}
 			throw makeError(.missing(what: "block"), at: headEnd)
 		}
 		let body: Block

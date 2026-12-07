@@ -1,0 +1,56 @@
+# Unspace, a dot in front of a postfix operator, braces as the first thing in
+# an element of a list, regexes without a name, quoting with paired
+# characters, and words that look like keywords.
+# Each line is a program; see scripts/vectors/program-vectors.pl.
+
+# A backslash hides whitespace
+my $x = -4; say $x\ .abs
+my $x = -4; say $x\.abs
+my $x = -4; say $x\ \ .abs
+my $x = -4; say $x.\ abs
+say "abc"\ .uc
+say "abc"\#`(a comment).uc
+say "a"\ ~ "b"
+say 1 +\ 2
+my $x = 5; say $x\ ++; say $x
+sub foo($a) { $a * 2 }; say foo\ (4)
+sub foo($a) { $a * 2 }; say foo\(4)
+sub f($a, $b) { $a + $b }; say f(\ 5, 5)
+sub f($a, $b) { $a + $b }; say f( 5\ , 5)
+my @a = 1,2,3; say @a\ [1]
+my @a = 1,2,3; say @a\[1]
+my %h = a => 1; say %h\ <a>
+my %h = a => 1; say %h\{'a'}
+say (:foo\ ("bar")).raku
+say (:foo\ <bar>).raku
+sub foo { 'foo' }; say foo\ .uc
+# A dot in front of a postfix operator
+my $x = 4; $x.++; say $x
+my $x = 4; $x.--; say $x
+my $x = 4; say $x.++; say $x
+# Braces as the first thing in an element
+say [{ 42; }][0].WHAT
+say [{ 42 }][0].WHAT
+say ({ 42 }).()
+say ({ 42; }).()
+say [{ $^a + 1 }][0].(2)
+say [{ 42; }, 1][0].WHAT
+say ({ a => 1 }).WHAT
+say ({ }).WHAT
+say [{ 42 },].elems
+say ({ 42 },).elems
+# A regex without a name
+say 'xay' ~~ regex { a }
+say 'a b' ~~ rule { a b }
+say 'ab' ~~ token { a b }
+say 'xay' ~~ regex { <[ a ]> }
+# Quoting with paired characters
+say q〝 a 〞
+say q‘ a ’
+say q‚ a ’
+say q「 a 」
+say qq（ a ）
+# Words that look like keywords
+sub if() { 'called' }; say if;
+say 1 if 1
+say 1 if #`(c) 1

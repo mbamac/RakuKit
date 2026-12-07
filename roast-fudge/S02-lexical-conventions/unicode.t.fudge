@@ -1,0 +1,5 @@
+# tc is a Str method of stage 43.
+@@4 {
+#?rakukit skip 'stage 43: tc (Str.tc)'
+@@5 {
+#?rakukit skip 'stage 43: tc (Str.tc)'

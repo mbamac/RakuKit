@@ -1,0 +1,40 @@
+# Errors of the syntax that are told apart by their class: the class and the
+# first line of the message. Each line is a program; see
+# scripts/vectors/program-vectors.pl.
+
+# Embedded comments
+say 1; #` x
+say 3 * #` (x) 2
+say 1; #`!x!
+say 1 #`
+# A routine whose body is a semicolon
+sub foo;
+sub foo($x);
+multi foo;
+# Regexes
+say 'a' ~~ / : a /
+say 'a' ~~ / a ** 3..2 /
+say 'a' ~~ / a ** ^0 /
+say 'a' ~~ / a ** 2 .. 3 /
+say 'a' ~~ / a ** 1..x /
+say 'a' ~~ / a ** x /
+say 'a' ~~ / :foo a /
+# A decimal point with nothing after it
+say 42. i
+say 42.:all
+say 42.,
+# A bracket where an operator is expected, and a dot that joins strings
+my @a = 1; say @a [0]
+my $x = 1; say $x. ++
+my $x = 1; say $x . ++
+my $x = 1; say $x .++
+# Whitespace after a keyword
+say 1 if+1
+say 1 if
+my @a = 1; for@a { }
+# A backslash that hides nothing
+my $x = 1; say $x\ 'X'
+my $x = 1; say $x.++ $x
+# Quoting
+say q’ a ’
+say q⦍ a ⦎

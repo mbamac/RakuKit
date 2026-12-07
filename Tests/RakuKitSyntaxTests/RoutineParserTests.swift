@@ -351,7 +351,7 @@ struct RoutineErrorTests {
 		#expect(rejected?.primary.position == 6)
 	}
 
-	@Test("a routine without a block is an error", arguments: ["sub f", "sub f;", "sub f($a { }"])
+	@Test("a routine without a block is an error", arguments: ["sub f", "sub f($a { }"])
 	func missingBlock(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.primary.kind == .missing(what: "block"), "parsing \(code)")

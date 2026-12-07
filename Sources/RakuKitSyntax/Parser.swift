@@ -81,6 +81,12 @@ public struct Parser {
 	/// the rest of the file any more.
 	var hasDeclaredPackage = false
 
+	/// True while the statements directly between parentheses or square
+	/// brackets are parsed. Braces that start a statement there are a
+	/// value, a block or a hash, and never a block that runs where it
+	/// stands: what the brackets hold are the elements of a list.
+	var bracesAreValues = false
+
 	/// How many signatures nested in a parameter enclose the cursor.
 	var subSignatureDepth = 0
 
@@ -182,6 +188,13 @@ public struct Parser {
 	/// - Returns: The statement, or nil at the end of the source.
 	/// - Throws: ``ParseFailure`` for a syntax error; errors thrown by the environment pass through.
 	public mutating func parseNextStatement() throws -> Statement? {
+		if lexer.position == 0 && lexer.peek() == "\u{FEFF}" {
+			// A byte order mark at the very start of a program says how
+			// the text was stored and is no part of it. It stays in the
+			// source, so offsets count it. Anywhere else the character is
+			// neither whitespace nor part of a name.
+			lexer.advance()
+		}
 		do {
 			if let statement = try parseListedStatement() {
 				return statement
@@ -323,6 +336,10 @@ public struct Parser {
 			return makeError(
 				.confused(reason: "Strange text after block (missing semicolon or comma?)"), at: end, detectedAt: found)
 		}
+		if lexer.scalar(at: end) == "\\" {
+			// A backslash after a term announces something applied to it.
+			return makeError(.confused(reason: "Bogus postfix"), at: end)
+		}
 		let startsTerm = CharacterClass.isOne(next, of: "$@'\"") || CharacterClass.isWord(next)
 		let startsBracketedTerm = skipped && CharacterClass.isOne(next, of: "([{«.")
 		if startsTerm || startsBracketedTerm {
@@ -345,6 +362,42 @@ public struct Parser {
 			return false
 		}
 		return !isFollowedByFatArrow(at: end)
+	}
+
+	/// The keywords of conditions and loops, at the start of a statement or
+	/// after one. Whitespace has to follow them.
+	static let spacedKeywords: Set<String> = [
+		"if", "unless", "while", "until", "repeat", "for", "given", "when", "with", "without",
+	]
+
+	/// True when whitespace or a comment follows the word.
+	func isFollowedBySpace(_ word: IdentifierToken) -> Bool {
+		let next = lexer.scalar(at: word.end)
+		return word.end < lexer.source.count && (CharacterClass.isWhitespace(next) || next == "#")
+	}
+
+	/// True when a word of ``spacedKeywords`` is the keyword where it
+	/// stands. Without whitespace after it, the word is the keyword only
+	/// while the program has declared nothing of that name: once it has,
+	/// the word means that declaration.
+	func isConditionKeyword(_ word: IdentifierToken) -> Bool {
+		guard isKeywordEnd(at: word.end) else {
+			return false
+		}
+		return isFollowedBySpace(word) || environment.classify(Name(word.text)) == .unknown
+	}
+
+	/// Like ``isConditionKeyword(_:)``, for the place where the keyword is
+	/// about to be acted on: there the keyword without whitespace after it
+	/// is an error.
+	func requireConditionKeyword(_ word: IdentifierToken) throws -> Bool {
+		guard isConditionKeyword(word) else {
+			return false
+		}
+		if !isFollowedBySpace(word) {
+			throw makeError(.adHoc(payload: "Whitespace required after keyword '\(word.text)'"), at: word.end)
+		}
+		return true
 	}
 
 	/// True when only space on the same line separates `index` from a `=>`.
@@ -406,7 +459,7 @@ public struct Parser {
 			// on: then they are the first term of an expression.
 			let (block, facts) = try parseBlockWithFacts()
 			let continues = try blockContinuesAsExpression()
-			if !continues && !composesHash(block, facts: facts) {
+			if !continues && !bracesAreValues && !composesHash(block, facts: facts) {
 				return try parseStatementModifiers(after: Statement(kind: .block(block), range: block.range))
 			}
 			var expression = blockValue(block, facts: facts)
@@ -416,7 +469,15 @@ public struct Parser {
 			return try parseStatementModifiers(
 				after: Statement(kind: .expression(expression), range: expression.range))
 		}
+		// A word that only looks like the keyword of a condition or a loop
+		// is left for the expression parser.
+		var keyword: IdentifierToken? = nil
 		if let word = lexer.peekIdentifier(), isKeywordEnd(at: word.end) {
+			if try !Parser.spacedKeywords.contains(word.text) || requireConditionKeyword(word) {
+				keyword = word
+			}
+		}
+		if let word = keyword {
 			switch word.text {
 			case "while", "until":
 				lexer.position = word.end
@@ -468,7 +529,7 @@ public struct Parser {
 				}
 				return Statement(kind: .expression(expression), range: expression.range)
 			}
-			if isKeywordEnd(at: word.end) && (word.text == "if" || word.text == "unless") {
+			if keyword != nil && (word.text == "if" || word.text == "unless") {
 				lexer.position = word.end
 				return try parseConditional(keyword: word.text, start: start)
 			}
@@ -493,7 +554,7 @@ public struct Parser {
 		var probe = lexer
 		try probe.skipWhitespace()
 		guard let word = probe.peekIdentifier(), Parser.statementModifiers.contains(word.text),
-			isKeywordEnd(at: word.end)
+			try requireConditionKeyword(word)
 		else {
 			return nil
 		}
@@ -1029,7 +1090,10 @@ public struct Parser {
 		let outerOperators = operators
 		let outerStopper = expressionStopper
 		expressionStopper = nil
+		let outerBraces = bracesAreValues
+		bracesAreValues = false
 		let statements = try parseStatementList()
+		bracesAreValues = outerBraces
 		expressionStopper = outerStopper
 		guard lexer.peek() == "}" else {
 			throw makeError(.missing(what: "block"), at: lexer.position)

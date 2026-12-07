@@ -220,7 +220,7 @@ extension Runtime {
 		}
 		let word = (pc - 1).pointee
 		switch Instruction.opcode(word) {
-		case .callNative, .callMethod, .control, .add, .sub, .mul, .mod, .addImm, .mulImm, .modImm, .neg, .concat:
+		case .callNative, .callMethod, .control, .add, .sub, .mul, .mod, .addImm, .mulImm, .modImm, .neg, .concat, .atPos:
 			break
 		default:
 			return nil

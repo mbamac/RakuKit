@@ -153,6 +153,11 @@ enum CoreLists {
 	/// `Nil`. Every element of a container whose content is undefined is
 	/// such a creating container too: the assignment makes an array of the
 	/// content first. A value that is not positional is a list of itself.
+	///
+	/// Code as the index is called with the number of elements and gives
+	/// the index (`@a[*-1]`). An index that can point at no element, one
+	/// below zero or one past the only position of a value that is not
+	/// positional, makes the result a `Failure` of class `X::OutOfRange`.
 	@inline(never)
 	static func atPos(_ runtime: inout Runtime, _ target: Value, _ index: Value) throws(Raise) -> Value {
 		if target.isObject && runtime.heap.typeID(of: target) == .forIterator {
@@ -165,8 +170,18 @@ enum CoreLists {
 			}
 			return value
 		}
-		let position = try runtime.elementIndex(index)
+		// Code as the index is run first: it may store into the target.
+		let place = try runtime.elementPlace(index, in: target)
 		let object = runtime.heap.decont(target)
+		let holdsNothing = target.isContainer && !runtime.heap.isDefined(object) && object != runtime.nilValue
+		if place.position < 0 {
+			// There is no such element anywhere. The failure is the
+			// result of the subscript, thrown once somebody uses it.
+			let isItem = !(runtime.isSeq(object) || runtime.isRange(object) || runtime.heap.isList(object)
+				|| runtime.isMatch(object) || holdsNothing)
+			throw runtime.indexOutOfRange(place, ofItem: isItem)
+		}
+		let position = Int(place.position)
 		if runtime.isSeq(object) {
 			// Produced now, if it has not been yet. The `Seq` lies in the
 			// register of the operand, or in the container that does.
@@ -190,7 +205,7 @@ enum CoreLists {
 			}
 			return runtime.nilValue
 		}
-		if target.isContainer && !runtime.heap.isDefined(object) && object != runtime.nilValue {
+		if holdsNothing {
 			// A variable that holds nothing yet: assigning to the element
 			// makes an array of it. `Nil` is not nothing yet: it is what a
 			// failed match left, and its elements are `Nil`.
@@ -200,7 +215,7 @@ enum CoreLists {
 			return runtime.matchCapture(of: object, at: position)
 		}
 		guard position == 0 else {
-			throw runtime.raise(.outOfRange, "Index out of range. Is: \(position), should be in 0..0")
+			throw runtime.indexOutOfRange(place, ofItem: true)
 		}
 		return object
 	}
@@ -432,9 +447,116 @@ extension Runtime {
 		return heap.decont(slot)
 	}
 
+	// Where the index of a subscript points.
+	struct ElementPlace {
+		// The position; below zero when there can be no such element.
+		var position: Int64
+		// Whether code given as the index worked the position out.
+		var isComputed: Bool
+
+		// How many times in a row code given as an index may give code.
+		static let nestedCodeLimit = 16
+	}
+
+	// The place the index of `target[index]` stands for. Code as the index
+	// (`*-1`, a block, a routine) is called with the number of elements of
+	// the target, once for every positional parameter it has, and what it
+	// gives is the index. Nothing here is on the short path of the
+	// subscript instruction, which decides a small `Int` on its own.
+	//
+	// Both operands lie in rooted memory. The code may run for long and
+	// collect; nothing of the target is held across the call.
+	@inline(never)
+	mutating func elementPlace(_ index: Value, in target: Value) throws(Raise) -> ElementPlace {
+		var place = heap.decont(index)
+		guard place.isObject && (heap.isInvocable(place) || heap.isDispatcher(place)) else {
+			let position = try elementPosition(place)
+			return ElementPlace(position: position, isComputed: false)
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let elements = try positionCount(of: target)
+		let count = Value.int(elements)
+		// Code may give code again. The bound keeps code that gives itself
+		// from going on for ever: what is left then is no number, and the
+		// conversion below says so.
+		var turns = 0
+		while turns < ElementPlace.nestedCodeLimit && place.isObject && (heap.isInvocable(place) || heap.isDispatcher(place)) {
+			var wanted = 1
+			if !heap.isDispatcher(place) {
+				let code = heap.code(of: place.ref)
+				wanted = heap.parameterCount(of: code)
+				if wanted == 0 && heap.parameters(of: code).contains(where: { $0.kind == .slurpyPositional || $0.kind == .capture }) {
+					wanted = 1
+				}
+			}
+			let answer = try call(place, [Value](repeating: count, count: wanted))
+			place = heap.keep(heap.decont(answer))
+			turns += 1
+		}
+		let position = try elementPosition(place)
+		return ElementPlace(position: position, isComputed: true)
+	}
+
+	// The number of elements code given as an index is told: that of a
+	// positional object, a `Seq` (produced to its end), a `Range`, the
+	// keys of a hash, the groups of a match; anything else is a list of
+	// itself. The target lies in rooted memory.
+	mutating func positionCount(of target: Value) throws(Raise) -> Int64 {
+		let object = heap.decont(target)
+		if isSeq(object) {
+			let list = try reify(object)
+			return Int64(heap.listCount(list.ref))
+		}
+		if isRange(object) {
+			guard let last = rangeLast(object.ref) else {
+				throw raise(
+					ExceptionName("X::Cannot::Lazy"),
+					"Cannot .elems a lazy list",
+					fields: [FaultField("action", .string(".elems"))]
+				)
+			}
+			let first = rangeFirst(object.ref)
+			return last < first ? 0 : last - first + 1
+		}
+		if heap.isList(object) {
+			return Int64(heap.listCount(object.ref))
+		}
+		if heap.isHash(object) {
+			return Int64(heap.hashCount(object.ref))
+		}
+		if isMatch(object) {
+			let captures = matchPositionalCaptures(of: object)
+			return captures.isObject ? Int64(heap.listCount(captures.ref)) : 0
+		}
+		return 1
+	}
+
+	// The failure of a subscript whose index points at no element: of
+	// class `X::OutOfRange`, thrown so that the program gets it as a
+	// `Failure`, the result of the subscript. A value that is not
+	// positional is a list of itself and has the one position.
+	@inline(never)
+	mutating func indexOutOfRange(_ place: ElementPlace, ofItem: Bool) -> Raise {
+		let what = place.isComputed ? "Effective index" : "Index"
+		let range = ofItem ? "0..0" : "0..^Inf"
+		return asFailure(
+			raise(
+				.outOfRange,
+				"\(what) out of range. Is: \(place.position), should be in \(range)",
+				fields: [
+					FaultField("what", .string(what)),
+					FaultField("got", .integer(Int(place.position))),
+					FaultField("range", .string(range)),
+				]
+			)
+		)
+	}
+
 	// The position an index value stands for: an `Int` as it is, any other
 	// number cut off towards zero, anything else through its numeric value.
-	mutating func elementIndex(_ index: Value) throws(Raise) -> Int {
+	// A position below zero is for the caller to refuse.
+	mutating func elementPosition(_ index: Value) throws(Raise) -> Int64 {
 		var number = heap.decont(index)
 		if !number.isInt {
 			// An `Int` object that fits the small form is one a role was
@@ -453,10 +575,7 @@ extension Runtime {
 			}
 			position = whole
 		}
-		if position < 0 {
-			throw raise(.outOfRange, "Index out of range. Is: \(position), should be in 0..^Inf")
-		}
-		return Int(position)
+		return position
 	}
 
 	// MARK: Elements that do not exist yet

@@ -974,7 +974,12 @@ extension CodeGenerator {
 			return
 		}
 		// What is left is a call with positional arguments, or one of the
-		// words below, which take no others.
+		// words below, which take no others. A name nothing has is said to
+		// be that, whatever the arguments of the call are.
+		let isWord = name == "return" || name == "next" || name == "last" || name == "redo" || name == "die"
+		if !isWord && runtime.findRoutine(name) == nil {
+			throw undeclaredName(name, hasArguments: !call.arguments.arguments.isEmpty, at: call.nameRange.lowerBound)
+		}
 		let arguments = try positionalArguments(call.arguments)
 		if name == "return" {
 			try emitReturn(arguments, at: position, into: target, &runtime)

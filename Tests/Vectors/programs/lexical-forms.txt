@@ -1,0 +1,46 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/lexical-forms.programs
+ok	my $x = -4; say $x\\ .abs	4\n
+ok	my $x = -4; say $x\\.abs	4\n
+ok	my $x = -4; say $x\\ \\ .abs	4\n
+ok	my $x = -4; say $x.\\ abs	4\n
+ok	say "abc"\\ .uc	ABC\n
+ok	say "abc"\\#`(a comment).uc	ABC\n
+ok	say "a"\\ ~ "b"	ab\n
+ok	say 1 +\\ 2	3\n
+ok	my $x = 5; say $x\\ ++; say $x	5\n6\n
+ok	sub foo($a) { $a * 2 }; say foo\\ (4)	8\n
+ok	sub foo($a) { $a * 2 }; say foo\\(4)	8\n
+ok	sub f($a, $b) { $a + $b }; say f(\\ 5, 5)	10\n
+ok	sub f($a, $b) { $a + $b }; say f( 5\\ , 5)	10\n
+ok	my @a = 1,2,3; say @a\\ [1]	2\n
+ok	my @a = 1,2,3; say @a\\[1]	2\n
+ok	my %h = a => 1; say %h\\ <a>	1\n
+ok	my %h = a => 1; say %h\\{'a'}	1\n
+ok	say (:foo\\ ("bar")).raku	:foo("bar")\n
+ok	say (:foo\\ <bar>).raku	:foo("bar")\n
+ok	sub foo { 'foo' }; say foo\\ .uc	FOO\n
+ok	my $x = 4; $x.++; say $x	5\n
+ok	my $x = 4; $x.--; say $x	3\n
+ok	my $x = 4; say $x.++; say $x	4\n5\n
+ok	say [{ 42; }][0].WHAT	(Block)\n
+ok	say [{ 42 }][0].WHAT	(Block)\n
+ok	say ({ 42 }).()	42\n
+ok	say ({ 42; }).()	42\n
+ok	say [{ $^a + 1 }][0].(2)	3\n
+ok	say [{ 42; }, 1][0].WHAT	(Block)\n
+ok	say ({ a => 1 }).WHAT	(Hash)\n
+ok	say ({ }).WHAT	(Hash)\n
+ok	say [{ 42 },].elems	1\n
+ok	say ({ 42 },).elems	1\n
+ok	say 'xay' ~~ regex { a }	｢a｣\n
+ok	say 'a b' ~~ rule { a b }	｢a b｣\n
+ok	say 'ab' ~~ token { a b }	｢ab｣\n
+ok	say 'xay' ~~ regex { <[ a ]> }	｢a｣\n
+ok	say q〝 a 〞	 a \n
+ok	say q‘ a ’	 a \n
+ok	say q‚ a ’	 a \n
+ok	say q「 a 」	 a \n
+ok	say qq（ a ）	 a \n
+ok	sub if() { 'called' }; say if;	called\n
+ok	say 1 if 1	1\n
+ok	say 1 if #`(c) 1	1\n

@@ -129,7 +129,7 @@ extension Parser {
 		}
 		skipRegexWhitespace()
 		let opener = lexer.peek()
-		if lexer.isAtEnd || CharacterClass.isWord(opener) || CharacterClass.isOne(opener, of: ")]}>»") {
+		if lexer.isAtEnd || CharacterClass.isWord(opener) || Brackets.isCloser(opener) {
 			throw makeError(.adHoc(payload: "Use of a closing delimiter for an opener is reserved"), at: lexer.position)
 		}
 		context.terminator = Parser.closingDelimiter(for: opener) ?? opener
@@ -211,6 +211,9 @@ extension Parser {
 	mutating func parseRegexDeclaration(keyword: String, start: Int, scope: DeclarationScope) throws -> TermResult {
 		try lexer.skipWhitespace()
 		guard let nameEnd = lexer.identifierEnd(from: lexer.position) else {
+			if lexer.peek() == "{" {
+				return try parseAnonymousRegex(keyword: keyword, start: start)
+			}
 			throw notYetImplemented("Regexes declared with '\(keyword)' without a name", at: lexer.position)
 		}
 		let nameRange = SourceRange(lexer.position, nameEnd)
@@ -234,6 +237,21 @@ extension Parser {
 		let declaration = VariableDeclaration(scope: scope, variable: variable, initializer: .assign(body.expression))
 		let range = SourceRange(start, lexer.position)
 		return TermResult(expression: Expr(kind: .declaration(declaration), range: range), acceptsPostfix: false)
+	}
+
+	/// Parses `regex`, `token` or `rule` with a pattern in braces and no
+	/// name; the cursor is on the opening brace. Nothing is declared: the
+	/// term is the regex itself, like one written between slashes.
+	mutating func parseAnonymousRegex(keyword: String, start: Int) throws -> TermResult {
+		let bodyStart = lexer.position
+		lexer.advance()
+		var context = RegexContext(terminator: "}")
+		context.isRatchet = keyword != "regex"
+		context.isSigspace = keyword == "rule"
+		var term = try parseRegexBody(context, start: bodyStart)
+		markStatementEnd()
+		term.expression.range = SourceRange(start, lexer.position)
+		return term
 	}
 
 	/// True when the statement being read stands directly in the body of a
@@ -607,7 +625,9 @@ extension Parser {
 					continue
 				}
 				throw makeError(
-					.adHoc(payload: "Backtrack control ':' does not seem to have a preceding atom to control"),
+					.custom(
+						typeName: "X::Syntax::Regex::SolitaryBacktrackControl", fields: [],
+						message: "Backtrack control ':' does not seem to have a preceding atom to control"),
 					at: position + 1)
 			}
 			if next == "~" && lexer.peek(1) != "~" {
@@ -767,7 +787,12 @@ extension Parser {
 			return true
 		}
 		guard let name = RegexModifierName(word) else {
-			throw makeError(.adHoc(payload: "Unrecognized regex modifier :\(word)"), at: end)
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::Regex::UnrecognizedModifier",
+					fields: [SyntaxError.Field("modifier", .string(word))],
+					message: "Unrecognized regex modifier :\(word)"),
+				at: end)
 		}
 		if lexer.peek() == "(" {
 			// A number in parentheses switches the modifier on or off.
@@ -1244,13 +1269,17 @@ extension Parser {
 			return (0, nil, try parseRegexBlock())
 		}
 		let start = lexer.position
-		let emptyRange = SyntaxError.Kind.adHoc(payload: "Cannot use empty Range as quantifier")
-		let spaces = SyntaxError.Kind.adHoc(payload: "Spaces not allowed in bare range.")
+		let emptyRange = SyntaxError.Kind.custom(
+			typeName: "X::Syntax::Regex::QuantifierValue",
+			fields: [SyntaxError.Field("empty-range", .boolean(true))],
+			message: "Cannot use empty Range as quantifier")
+		let spaces = SyntaxError.Kind.custom(
+			typeName: "X::Syntax::Regex::SpacesInBareRange", fields: [], message: "Spaces not allowed in bare range.")
 		if lexer.peek() == "^" {
 			// `^N`: from none up to one less than N.
 			lexer.advance()
 			guard let limit = try scanRegexCount() else {
-				throw makeError(.adHoc(payload: "Quantifier quantifies nothing"), at: lexer.position)
+				throw makeError(.regexSolitaryQuantifier, at: lexer.position)
 			}
 			if limit == 0 {
 				throw makeError(emptyRange, at: start)
@@ -1258,7 +1287,7 @@ extension Parser {
 			return (0, limit - 1, nil)
 		}
 		guard var minimum = try scanRegexCount() else {
-			throw makeError(.adHoc(payload: "Quantifier quantifies nothing"), at: lexer.position)
+			throw makeError(.regexSolitaryQuantifier, at: lexer.position)
 		}
 		let afterNumber = lexer.position
 		if lexer.matches("^..") {
@@ -1286,7 +1315,12 @@ extension Parser {
 			return (minimum, nil, nil)
 		}
 		guard var maximum = try scanRegexCount() else {
-			throw makeError(.adHoc(payload: "Malformed Range"), at: lexer.position)
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::Regex::MalformedRange", fields: [],
+					message: "Malformed Range. If attempting to use variables for end points, "
+						+ "wrap the entire range in curly braces."),
+				at: lexer.position)
 		}
 		if excludesUpper {
 			maximum -= 1

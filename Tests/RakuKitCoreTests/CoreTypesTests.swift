@@ -139,8 +139,8 @@ let coreLastTypeCases: [(name: String, parent: String)] = [
 /// type of metaobjects (`Perl6::Metamodel::ClassHOW`) with the types that
 /// follow it, the exception classes of roles, the type of attribute objects
 /// (`Attribute`), the type of grammars (`Grammar`), the exception classes of
-/// the host interface and, last, the types of `coreLastTypeCases`.
-let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreMetaobjectTypeNames.count + coreRoleExceptionClassNames.count + 1 + 1 + coreHostExceptionClassNames.count + coreLastTypeCases.count
+/// the host interface, the types of `coreLastTypeCases` and, last, `Stash`.
+let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreMetaobjectTypeNames.count + coreRoleExceptionClassNames.count + 1 + 1 + coreHostExceptionClassNames.count + coreLastTypeCases.count + 1
 
 struct SubtypeCase: Sendable {
 	let type: TypeID
@@ -211,7 +211,7 @@ struct CoreTypesTests {
 	@Test(arguments: HeapMode.allCases)
 	func hostExceptionClassesAreDefinedLastUnderException(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
-		let first = startingTypeCount - coreLastTypeCases.count - coreHostExceptionClassNames.count + 1
+		let first = startingTypeCount - 1 - coreLastTypeCases.count - coreHostExceptionClassNames.count + 1
 		for (index, name) in coreHostExceptionClassNames.enumerated() {
 			let found = runtime.findType(named: name)
 			let id = try #require(found, "\(name)")
@@ -224,7 +224,7 @@ struct CoreTypesTests {
 	@Test(arguments: HeapMode.allCases)
 	func theLastTypesFollowTheHostExceptionClasses(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
-		let first = startingTypeCount - coreLastTypeCases.count + 1
+		let first = startingTypeCount - 1 - coreLastTypeCases.count + 1
 		for (index, testCase) in coreLastTypeCases.enumerated() {
 			let found = runtime.findType(named: testCase.name)
 			let id = try #require(found, "\(testCase.name)")
@@ -614,7 +614,7 @@ struct CoreTypesTests {
 		// The methods every object has, in the order the runtime installs
 		// them: first the two of the core methods, then those of classes.
 		var builtIn: [Symbol] = []
-		for name in ["defined", "WHAT", "CREATE", "new", "bless", "clone", "list", "hash", "HOW", "WHERE", "WHICH", "REPR", "!mixin-init", "does"] {
+		for name in ["defined", "WHAT", "CREATE", "new", "bless", "clone", "list", "hash", "HOW", "WHERE", "WHICH", "REPR", "!mixin-init", "does", "WHO"] {
 			builtIn.append(runtime.symbols.intern(name))
 		}
 		let one = runtime.symbols.intern("one")

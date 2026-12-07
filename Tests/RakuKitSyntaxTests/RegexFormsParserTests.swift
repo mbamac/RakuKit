@@ -461,13 +461,17 @@ struct RegexFormsErrorTests {
 
 	static let errors: [MessageCase] = [
 		// Counts and ranges
-		MessageCase("/a **/", "X::Comp::AdHoc", "Quantifier quantifies nothing"),
-		MessageCase("/a ** 3..2/", "X::Comp::AdHoc", "Cannot use empty Range as quantifier"),
-		MessageCase("/a ** ^0/", "X::Comp::AdHoc", "Cannot use empty Range as quantifier"),
-		MessageCase("/a ** 2 .. 3/", "X::Comp::AdHoc", "Spaces not allowed in bare range."),
+		MessageCase("/a **/", "X::Syntax::Regex::SolitaryQuantifier", "Quantifier quantifies nothing"),
+		MessageCase("/a ** x/", "X::Syntax::Regex::SolitaryQuantifier", "Quantifier quantifies nothing"),
+		MessageCase("/a ** ^x/", "X::Syntax::Regex::SolitaryQuantifier", "Quantifier quantifies nothing"),
+		MessageCase("/a ** 3..2/", "X::Syntax::Regex::QuantifierValue", "Cannot use empty Range as quantifier"),
+		MessageCase("/a ** ^0/", "X::Syntax::Regex::QuantifierValue", "Cannot use empty Range as quantifier"),
+		MessageCase("/a ** 2 .. 3/", "X::Syntax::Regex::SpacesInBareRange", "Spaces not allowed in bare range."),
+		MessageCase("/a ** 1..x/", "X::Syntax::Regex::MalformedRange", "Malformed Range"),
+		MessageCase("/ : a /", "X::Syntax::Regex::SolitaryBacktrackControl", "Backtrack control ':' does not seem"),
 		MessageCase("/a ** 0b10/", "X::Comp::AdHoc", "'0b10' is not a valid number"),
 		// A colon in front of a letter after an atom starts a modifier, and there is none of that name
-		MessageCase("/xa:!a/", "X::Comp::AdHoc", "Unrecognized regex modifier :a"),
+		MessageCase("/xa:!a/", "X::Syntax::Regex::UnrecognizedModifier", "Unrecognized regex modifier :a"),
 		// A name after an ampersand is a routine, not a conjunction
 		MessageCase("/a&b/", "X::NYI", "Calls of routines in regexes"),
 		// A closing `)>` wins over the closing parenthesis
@@ -477,9 +481,9 @@ struct RegexFormsErrorTests {
 		MessageCase("/a ::: b/", "X::Comp::AdHoc", "::: not yet implemented"),
 		MessageCase("/::/", "X::Comp::AdHoc", ":: not yet implemented"),
 		// Modifiers
-		MessageCase("/:x a/", "X::Comp::AdHoc", "Unrecognized regex modifier :x"),
-		MessageCase("/:perl5 a/", "X::Comp::AdHoc", "Unrecognized regex modifier :perl5"),
-		MessageCase("rx:perl5/a/", "X::Comp::AdHoc", "Unrecognized regex modifier :perl5"),
+		MessageCase("/:x a/", "X::Syntax::Regex::UnrecognizedModifier", "Unrecognized regex modifier :x"),
+		MessageCase("/:perl5 a/", "X::Syntax::Regex::UnrecognizedModifier", "Unrecognized regex modifier :perl5"),
+		MessageCase("rx:perl5/a/", "X::Syntax::Regex::UnrecognizedModifier", "Unrecognized regex modifier :perl5"),
 		// Classes
 		MessageCase("/<[z..a]>/", "X::Comp::AdHoc", "Illegal reversed character range"),
 		MessageCase("/<[a-z]>/", "X::Obsolete", "- as character range"),

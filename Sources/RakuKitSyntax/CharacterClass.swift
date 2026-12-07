@@ -106,6 +106,18 @@ enum CharacterClass {
 		return isWhitespace(scalar) && !isVerticalWhitespace(scalar)
 	}
 
+	/// Whitespace that separates the words of a quoted list. The spaces
+	/// that forbid a line break are part of a word: they are there to keep
+	/// its halves together.
+	static func isWordSeparator(_ scalar: Unicode.Scalar) -> Bool {
+		switch scalar.value {
+		case 0xA0, 0x2007, 0x202F:
+			return false
+		default:
+			return isWhitespace(scalar)
+		}
+	}
+
 	/// True when the scalar is one of the scalars of `set`.
 	static func isOne(_ scalar: Unicode.Scalar, of set: String) -> Bool {
 		return set.unicodeScalars.contains(scalar)

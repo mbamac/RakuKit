@@ -655,6 +655,16 @@ struct CompileErrorTests {
 		#expect(failure.primary.line == 1)
 	}
 
+	@Test("an unknown routine called with named or flattened arguments is the same error, not one about the arguments", arguments: [
+		"1;\n2;\nnonesuch(a => 1)", "1;\n2;\nnonesuch(:a)", "1;\n2;\nnonesuch(1, a => 1)", "1;\n2;\nmy @a = 1;\nnonesuch(|@a)",
+	])
+	func undeclaredRoutineWithNamedArguments(source: String) throws {
+		let run = try runProgram(source)
+		let failure = try #require(run.failure, "\(run.summary)")
+		#expect(failure.primary.typeName == "X::Undeclared::Symbols", "\(source.debugDescription)")
+		#expect(failure.primary.message.hasPrefix("Undeclared routine:\n    nonesuch used at line"), "\(source.debugDescription)")
+	}
+
 	@Test("an undeclared variable is an X::Undeclared error from the parser, on its line")
 	func undeclaredVariable() throws {
 		let run = try runProgram("1;\n2;\n$nope")

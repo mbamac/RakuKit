@@ -846,6 +846,20 @@ enum CoreSequences {
 		return max.isInt ? max : .num(.infinity)
 	}
 
+	// The star shows as it is written; the type object `Whatever` shows as
+	// every type object does.
+	static func whateverGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		runtime.heap.makeStr(runtime.heap.isDefined(arguments[0]) ? "*" : "(Whatever)")
+	}
+
+	static func whateverRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		runtime.heap.makeStr(runtime.heap.isDefined(arguments[0]) ? "*" : "Whatever")
+	}
+
+	static func whateverStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		runtime.heap.makeStr(runtime.heap.isDefined(arguments[0]) ? "*" : "")
+	}
+
 	// `.is-lazy`: whether the values have no end that is known.
 	static func isLazy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
@@ -881,5 +895,8 @@ extension Runtime {
 		}
 		addMethod("min", to: .range, CoreSequences.rangeMin)
 		addMethod("max", to: .range, CoreSequences.rangeMax)
+		addMethod("gist", to: .whatever, CoreSequences.whateverGist)
+		addMethod("raku", to: .whatever, CoreSequences.whateverRaku)
+		addMethod("Str", to: .whatever, CoreSequences.whateverStr)
 	}
 }
