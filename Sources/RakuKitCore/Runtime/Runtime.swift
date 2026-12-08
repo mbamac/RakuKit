@@ -316,6 +316,7 @@ public struct Runtime: ~Copyable {
 		installCoreHashes()
 		installCoreProgram()
 		installCoreVariables()
+		installCoreLocalizers()
 		installCoreRegexes()
 		installCorePhasers()
 		installCoreClasses()
@@ -715,8 +716,19 @@ public struct Runtime: ~Copyable {
 	///   - defaultValue: The initial content, restored by assigning `Nil`.
 	///   - name: The name of the variable, for messages.
 	///   - isRW: Whether the containers can be assigned to.
+	///   - definedness: Whether a value has to be an instance (`:D`) or a
+	///     type object (`:U`) on top of having the type. The default value
+	///     is not checked here: a container whose default does not pass
+	///     holds it until something is assigned, and assigning `Nil` to it
+	///     fails.
 	/// - Returns: The descriptor object; the caller roots it.
-	public mutating func makeDescriptor(constraint: TypeID, defaultValue: Value, name: String, isRW: Bool = true) -> ObjRef {
+	public mutating func makeDescriptor(
+		constraint: TypeID,
+		defaultValue: Value,
+		name: String,
+		isRW: Bool = true,
+		definedness: ParameterInfo.Definedness = .any
+	) -> ObjRef {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		// Two allocations follow, and each of them can collect: the default
@@ -725,8 +737,15 @@ public struct Runtime: ~Copyable {
 		let nameValue = heap.makeStr(name)
 		heap.protect(nameValue)
 		var flags: DescriptorFlags = isRW ? [.rw] : []
-		if constraint == .mu {
-			flags.insert(.unconstrained)
+		switch definedness {
+		case .any:
+			if constraint == .mu {
+				flags.insert(.unconstrained)
+			}
+		case .defined:
+			flags.insert(.definite)
+		case .undefined:
+			flags.insert(.undefinite)
 		}
 		let descriptor = heap.allocate(type: .containerDescriptor, fieldCount: DescriptorLayout.fieldCount, aux: flags.rawValue)
 		let constraintObject = Value.object(types.typeObject(of: constraint))
@@ -843,7 +862,16 @@ public struct Runtime: ~Copyable {
 		var stored = heap.decont(value)
 		if stored == nilValue {
 			stored = heap.field(descriptor, DescriptorLayout.defaultValue)
+			if !flags.isDisjoint(with: .asksDefinedness) {
+				// The default is what is stored, and it has to pass like
+				// any other value: a variable that takes only instances
+				// and has no default of its own cannot take `Nil`.
+				try checkDefinedness(of: stored, descriptor, flags)
+			}
 		} else if !flags.contains(.unconstrained) {
+			if !flags.isDisjoint(with: .asksDefinedness) {
+				try checkDefinedness(of: stored, descriptor, flags)
+			}
 			let constraint = heap.typeID(of: heap.field(descriptor, DescriptorLayout.constraint))
 			// No value has a subset as its type, so a variable typed with
 			// one always comes this way, and the subset is asked on a slow
@@ -896,5 +924,44 @@ public struct Runtime: ~Copyable {
 			heap.setField(container, ScalarLayout.descriptor, .object(settled))
 		}
 		heap.setField(container, ScalarLayout.value, stored)
+	}
+
+	// What a variable declared with `:D` or `:U` asks of a value on top
+	// of its type: an instance, or a type object. `stored` is the content
+	// of what was assigned, or the default of the descriptor, and stays
+	// alive through its owner. Nothing is stored when this throws.
+	@inline(never)
+	mutating func checkDefinedness(of stored: Value, _ descriptor: ObjRef, _ flags: DescriptorFlags) throws(Raise) {
+		let wantsInstance = flags.contains(.definite)
+		if heap.isDefined(stored) == wantsInstance {
+			return
+		}
+		let constraint = heap.typeID(of: heap.field(descriptor, DescriptorLayout.constraint))
+		let name = heap.string(of: heap.field(descriptor, DescriptorLayout.name))
+		let shown = describeAsWritten(stored, expected: constraint)
+		var message = "Type check failed in assignment to \(name); expected \(types.name(of: constraint)):\(wantsInstance ? "D" : "U") but got \(shown)"
+		if wantsInstance {
+			message += " (perhaps Nil was assigned to a :D which had no default?)"
+		}
+		guard types.classInfo(defineExceptionType(.typeCheckAssignment)) != nil else {
+			throw fail(.typeCheckFailed, message)
+		}
+		// The class is declared in Raku: its attributes hold what was
+		// assigned, what was expected and the name.
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(stored)
+		let symbol = heap.keep(heap.makeStr(name))
+		let made = heap.keep(
+			makeException(
+				.typeCheckAssignment,
+				message: message,
+				fields: [
+					(name: "got", value: stored),
+					(name: "expected", value: .object(types.typeObject(of: constraint))),
+					(name: "symbol", value: symbol),
+				]
+			))
+		throw raise(exception: made)
 	}
 }

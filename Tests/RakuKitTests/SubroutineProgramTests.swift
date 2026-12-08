@@ -134,7 +134,6 @@ struct SubroutineErrorTests {
 		"my $n = 'abs'; 5.\"$n\"(a => 1)",
 		"my %h; %h<a>:delete",
 		"my $x = &say",
-		"my Int @a",
 	]
 
 	@Test("a return outside of any routine is an error of the running program, with the line of the return")

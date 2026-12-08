@@ -94,6 +94,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// True when that consent reaches the texts compiled from the
 		// scope; see `handsEvalConsentOn(from:)`.
 		var handsEvalConsentOn = false
+		// What a pragma about definedness said in this scope, by the
+		// name of the pragma (`variables`).
+		var definedness: [String: TypeDefinedness] = [:]
+		// In the scope of a package, or of the unit: the constants
+		// without a sigil declared so far, in this scope or in a block
+		// inside it, that belong to the package.
+		var packageTerms: Set<String> = []
 	}
 
 	let source: Source
@@ -117,6 +124,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// The routines of the unit scope that earlier units of the same
 	// runtime left behind, by name, until this unit declares its own.
 	var sessionRoutines: Set<String> = []
+	// The names with a sigil declared as constants anywhere in the unit.
+	var constantVariableNames: Set<String> = []
+	// The names without a sigil declared anywhere in the unit.
+	public private(set) var declaredTermNames: Set<String> = []
 	// The values `BEGIN` constructs gave, in the order they ran, each
 	// kept alive by a permanent root. A `CompileTimeValueID` is an index
 	// here. The values are kept as they are, next to their roots, because
@@ -332,6 +343,25 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
 			}
 			scopes[current].terms.insert(name)
+			declaredTermNames.insert(name)
+			if symbol.role == .constant && symbol.scope == .our {
+				// A constant that is not declared with `my` belongs to
+				// the package around it too: from here on the name means
+				// it wherever that package reaches, outside of the block
+				// the declaration stands in as well.
+				var package = current
+				while package > 0 {
+					switch scopes[package].kind {
+					case .package?, .classBody?, .roleBody?:
+						break
+					default:
+						package = scopes[package].parent
+						continue
+					}
+					break
+				}
+				scopes[max(package, 0)].packageTerms.insert(name)
+			}
 			scopes[current].variables.append(DeclaredVariable(
 				name: name,
 				scope: symbol.scope,
@@ -353,7 +383,153 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			for name in [variable.text, plain] where indexOfVariable(name, in: current) == nil {
 				scopes[current].variables.append(DeclaredVariable(name: name, scope: .my, range: variable.range, role: .parameter))
 			}
+
+		case .constantVariable(let scope, let variable):
+			// A name with a sigil that stands for a value: kept in a cell
+			// like a name without one, which the generator fills when the
+			// constant is computed and reads without the cell.
+			let name = variable.text
+			if indexOfVariable(name, in: current) != nil {
+				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: variable.range.upperBound)
+			}
+			scopes[current].variables.append(DeclaredVariable(name: name, scope: scope ?? .our, range: variable.range, role: .term))
+			constantVariableNames.insert(name)
 		}
+	}
+
+	/// Tells whether a name with a sigil means a constant where it is
+	/// used: the nearest declaration of the name, from the scope
+	/// outwards, is one of a constant.
+	///
+	/// - Parameters:
+	///   - name: The name with its sigil.
+	///   - scope: The scope the name is used in.
+	public func isConstantVariable(_ name: String, from scope: ScopeID) -> Bool {
+		// Nearly every unit declares none, and never looks further.
+		guard constantVariableNames.contains(name) else {
+			return false
+		}
+		return role(of: name, from: scope) == .term
+	}
+
+	// The scope of the package that holds a constant of a name, seen from
+	// a scope: the nearest scope around that has the constant among those
+	// of its package.
+	func packageOfTerm(_ name: String, from scope: Int) -> Int? {
+		var next = scope
+		while next >= 0 {
+			if scopes[next].packageTerms.contains(name) {
+				return next
+			}
+			next = scopes[next].parent
+		}
+		return nil
+	}
+
+	/// The prefix of the names of the package that holds a constant
+	/// without a sigil, for a name no scope around its use declares: the
+	/// constant was declared in a block that the use stands outside of,
+	/// and is found through its package.
+	///
+	/// - Parameters:
+	///   - name: The name of the constant.
+	///   - scope: The scope the name is used in.
+	/// - Returns: The prefix (`A::`, or nothing for the outermost
+	///   package); nil when no package around has such a constant.
+	public func packagePrefix(ofTerm name: String, from scope: ScopeID) -> String? {
+		guard declaredTermNames.contains(name), let package = packageOfTerm(name, from: scope.rawValue) else {
+			return nil
+		}
+		return packagePrefix(of: ScopeID(package))
+	}
+
+	/// The name the runtime keeps a constant without a sigil under, when
+	/// a package around a scope, or the outermost package, has been given
+	/// one of that name by code that has run: the constant has its value.
+	/// Asked by the parser through ``classify(_:)``, while the runtime is
+	/// free.
+	///
+	/// - Parameters:
+	///   - name: The name of the constant, one word.
+	///   - scope: The scope the name is used in.
+	/// - Returns: The name with its packages; nil when there is none.
+	public func computedPackageTermKey(_ name: String, from scope: ScopeID) -> String? {
+		guard let runtime else {
+			return nil
+		}
+		for key in [packagePrefix(of: scope) + name, name] {
+			if let container = runtime.pointee.existingGlobalVariable(key),
+				runtime.pointee.heap.isDefined(container)
+			{
+				return key
+			}
+		}
+		return nil
+	}
+
+	/// What a `use` of a pragma about definedness said last, from the
+	/// current scope outwards.
+	public func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness? {
+		var scope = current
+		while scope >= 0 {
+			if let said = scopes[scope].definedness[kind.rawValue] {
+				return said
+			}
+			scope = scopes[scope].parent
+		}
+		return nil
+	}
+
+	// `use variables :D` and its kin: the scope remembers what a type
+	// written without `:D`, `:U` or `:_` means from here on.
+	func applyDefinedness(_ kind: DefinednessPragma, _ statement: UseStatement, at place: Place) throws {
+		let name = kind.rawValue
+		guard statement.keyword == .use else {
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Pragma::CannotWhat",
+					fields: [SyntaxError.Field("what", .string("no")), SyntaxError.Field("name", .string(name))],
+					message: "'no \(name)' is not an option."),
+				at: place.position, in: place.source)
+		}
+		if let arguments = statement.arguments {
+			// Anything but a word after a colon.
+			var written = place.source.text(in: arguments.range)
+			if case .string(let text) = arguments.kind {
+				written = text
+			}
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Pragma::UnknownArg",
+					fields: [SyntaxError.Field("name", .string(name)), SyntaxError.Field("arg", .string(written))],
+					message: "Unknown argument '\(place.source.text(in: arguments.range))' specified with the '\(name)' pragma."),
+				at: place.position, in: place.source)
+		}
+		guard let tag = statement.tags.first else {
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Pragma::MustOneOf",
+					fields: [SyntaxError.Field("name", .string(name)), SyntaxError.Field("alternatives", .string(":D, :U or :_"))],
+					message: "'\(name)' pragma expects one parameter out of :D, :U or :_."),
+				at: place.position, in: place.source)
+		}
+		guard statement.tags.count == 1 else {
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Pragma::OnlyOne",
+					fields: [SyntaxError.Field("name", .string(name))],
+					message: "The '\(name)' pragma only takes one argument."),
+				at: place.position, in: place.source)
+		}
+		guard let said = TypeDefinedness(rawValue: tag.name) else {
+			throw SyntaxError(
+				.custom(
+					typeName: "X::InvalidTypeSmiley",
+					fields: [SyntaxError.Field("name", .string(tag.name))],
+					message: "Invalid type smiley ':\(tag.name)' used, only ':D', ':U' and ':_' are allowed"),
+				at: tag.range.lowerBound, in: place.source)
+		}
+		scopes[current].definedness[name] = said
 	}
 
 	/// Tells whether the unit has said that the rest of it is the body of
@@ -463,6 +639,16 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			}
 			scope = scopes[scope].parent
 		}
+		if packageOfTerm(text, from: current) != nil {
+			// A constant of a package around, declared in a block that
+			// is closed by now.
+			return .term
+		}
+		if name.parts.count == 1, computedPackageTermKey(text, from: ScopeID(current)) != nil {
+			// A constant a package got from code that has run already:
+			// what a text compiled while the program runs can name.
+			return .term
+		}
 		if typeID(named: text) != nil {
 			return .type
 		}
@@ -561,6 +747,8 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// `fatal`: switched off with `no`, which is how things are
 		// anyway; switching it on is not available.
 		case fatal
+		// What a type written without `:D`, `:U` or `:_` means.
+		case definedness(DefinednessPragma)
 	}
 
 	// The pragmas, by name. A name that is not here is a module.
@@ -574,6 +762,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		"worries": .accepted,
 		"nqp": .unsupported,
 		"fatal": .fatal,
+		"variables": .definedness(.variables),
 	]
 
 	// The modules whose `use` lets the scope compile texts while the
@@ -599,6 +788,8 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			guard statement.keyword == .no else {
 				throw SyntaxError(.notYetImplemented(feature: "'use \(name)'"), at: place.position, in: place.source)
 			}
+		case .definedness(let kind):
+			try applyDefinedness(kind, statement, at: place)
 		}
 	}
 
@@ -1302,6 +1493,38 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			prefix += name + "::"
 		}
 		return prefix
+	}
+
+	/// The prefix of the names in a package that is named, where the name
+	/// is used, by the last part of its full name: a package declared in
+	/// the scope the name is used in or in a scope around that one.
+	/// Inside `package A { package B { … } }` the name `B` means `A::B`.
+	///
+	/// - Parameters:
+	///   - name: The name as written, one word.
+	///   - scope: The scope the name is used in.
+	/// - Returns: The prefix, `A::B::`; nil when no such package is
+	///   declared, and the name is a full one.
+	public func packagePrefix(ofPackageNamed name: String, from scope: ScopeID) -> String? {
+		var next = scope.rawValue
+		while next >= 0 {
+			var candidate = 0
+			while candidate < scopes.count {
+				if scopes[candidate].parent == next {
+					switch scopes[candidate].kind {
+					case .package(let declared)?, .classBody(let declared)?, .roleBody(let declared)?:
+						if declared.text == name {
+							return packagePrefix(of: ScopeID(candidate))
+						}
+					default:
+						break
+					}
+				}
+				candidate += 1
+			}
+			next = scopes[next].parent
+		}
+		return nil
 	}
 
 	// MARK: Classes

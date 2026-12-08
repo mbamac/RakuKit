@@ -286,11 +286,11 @@ extension Parser {
 					pending.append(.infix(infix))
 					continue parsing
 				case .binding:
-					if let target = operands.last?.expression, case .variable(let variable) = target.kind,
-						variable.isQualified
-					{
+					if let target = operands.last?.expression, !canBeBound(target) {
 						// The variable of a package has one container for
-						// everyone who names it; it cannot be made to mean another.
+						// everyone who names it; it cannot be made to mean
+						// another. A term that is restored when the block is
+						// left stands for the value it had, not for a name.
 						throw makeError(
 							.custom(
 								typeName: "X::Bind", fields: [SyntaxError.Field("target", .undefined)],
@@ -303,7 +303,7 @@ extension Parser {
 					infix.isBinding = true
 					pending.append(.infix(infix))
 					continue parsing
-				case .comma, .ordinary:
+				case .comma, .ordinary, .localizer:
 					let infix = PendingInfix(
 						entry: entry, range: range, comparisonPrecedence: entry.precedence,
 						conditionalMiddle: nil, assignmentKind: nil)
@@ -607,6 +607,19 @@ extension Parser {
 
 	// MARK: Folding
 
+	/// False for a left side that `:=` can never give a new meaning.
+	func canBeBound(_ target: Expr) -> Bool {
+		switch target.kind {
+		case .variable(let variable):
+			// A constant keeps the value it was declared with.
+			return !variable.isQualified && !isConstantVariable(variable.text)
+		case .localized:
+			return false
+		default:
+			return true
+		}
+	}
+
 	/// Applies the operator on top of the stack to its operands.
 	static func reduce(_ operands: inout [Operand], _ pending: inout [PendingOperator]) {
 		guard let top = pending.popLast() else {
@@ -617,9 +630,15 @@ extension Parser {
 			guard let operand = operands.popLast() else {
 				return
 			}
-			let reference = OperatorReference(entry: entry, range: range)
-			let expression = Expr(
-				kind: .prefix(reference, operand.expression), range: range.union(operand.expression.range))
+			let whole = range.union(operand.expression.range)
+			let expression: Expr
+			if entry.role == .localizer, let keyword = LocalizerKeyword(rawValue: entry.symbol) {
+				let localized = Localized(keyword: keyword, target: operand.expression, keywordRange: range)
+				expression = Expr(kind: .localized(localized), range: whole)
+			} else {
+				let reference = OperatorReference(entry: entry, range: range)
+				expression = Expr(kind: .prefix(reference, operand.expression), range: whole)
+			}
 			operands.append(Operand(expression: expression, isItemTarget: operand.isItemTarget, openChain: nil))
 		case .postfix(let operation):
 			guard let operand = operands.popLast() else {

@@ -1,0 +1,7 @@
+# Slip.new() needs the Slip constructor (stage 24). The generated line replaces
+# it with Empty, which flattens in the nested list the same way; the lines only
+# keep the modifier assertions reachable.
+@@ my @y = 41, (!$answer ?? 42 !! Slip.new()), 43;
+#?rakukit emit my @y = 41, (!$answer ?? 42 !! Empty), 43; #
+@@2 my @y = 41, (!$answer ?? 42 !! Slip.new()), 43;
+#?rakukit emit my @y = 41, (!$answer ?? 42 !! Empty), 43; #

@@ -1,0 +1,12 @@
+# The TEMP phaser is stage 17 (phasers). The line is commented out; assertions
+# (1)-(4) and (9)-(11) of the TEMP{} block only count calls and read $next, so
+# they do not depend on the phaser and stay (they pass without it).
+@@ TEMP {{ $next = $curr }}  # TEMP block returns the closure { $next = $curr }
+#?rakukit emit # stage 17: TEMP phaser
+# Inheriting from the built-in Int (class WierdTemp is Int) and constructing it
+# is stage 34 (class construction); the block has 4 assertions.
+@@21 {
+#?rakukit 4 skip 'stage 34: instance of a class inheriting from built-in Int'
+# Object hashes (my %h{Pair}) are stage 27; the whole block does not compile.
+@@27 {
+#?rakukit skip 'stage 27: object hash my %h{Pair}'

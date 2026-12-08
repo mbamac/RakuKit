@@ -29,6 +29,3 @@
 # The method form .note is stage 48 (IO handles).
 @@ is_run 'qx=' ~ $*EXECUTABLE ~  ' -e 42.note=',
 #?rakukit todo 'stage 48: .note method'
-# @_ without a signature is a compile error; the whole block goes.
-@@ { # q() is bad
-#?rakukit skip 'stage 16: @_ in a routine without a signature'

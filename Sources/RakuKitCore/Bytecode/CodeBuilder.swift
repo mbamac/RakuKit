@@ -121,7 +121,7 @@ public struct CodeBuilder {
 		case value(Value)
 		case string(String)
 		case typeObject(TypeID)
-		case descriptor(constraint: TypeID, defaultType: TypeID, name: String, isRW: Bool)
+		case descriptor(constraint: TypeID, defaultType: TypeID, name: String, isRW: Bool, definedness: ParameterInfo.Definedness)
 		case integer(digits: [UInt8], radix: Int, negative: Bool)
 		case rational(numerator: [UInt8], denominator: [UInt8], radix: Int, negative: Bool)
 		case bytes([UInt8])
@@ -172,6 +172,10 @@ public struct CodeBuilder {
 		var start: Int
 		var end: Int
 		var register: UInt16
+		var kind: LeaveInfo.Kind = .call
+		var argument: UInt16 = LeaveInfo.noRegister
+		var outcome: UInt16 = LeaveInfo.noRegister
+		var flags: LeaveInfo.Flags = []
 	}
 
 	let name: String
@@ -535,6 +539,90 @@ public struct CodeBuilder {
 		leaves.append(PendingLeave(start: start.id, end: end.id, register: register.index))
 	}
 
+	/// Declares a closure that runs whenever the frame leaves a range of
+	/// instructions, like ``addLeaveAction(from:to:running:)``, and says
+	/// what the closure is called with and when.
+	///
+	/// - Parameters:
+	///   - start: The first instruction of the range.
+	///   - end: The first instruction after it.
+	///   - register: The register that holds the closure. A register that
+	///     holds nothing callable when the range is left is passed over.
+	///   - argument: The register whose content the closure is called
+	///     with, as it is: a variable is passed as its container. Nil for
+	///     a closure that takes no arguments.
+	///   - outcome: For a closure that depends on how the scope ended and
+	///     whose range is not the body of the code: the register the code
+	///     stores the value of the scope in right before
+	///     ``emitLeave(to:)`` at the end of the scope, and clears at its
+	///     entry. The scope has succeeded when the register holds a
+	///     defined value.
+	///   - flags: When the closure runs; ``LeaveInfo/Flags/frameScope``
+	///     for a range that is the body of the code, whose outcome is the
+	///     value given to ``emitLeaveReturn(_:)`` or returned from further
+	///     in.
+	public mutating func addLeaveAction(
+		from start: Label,
+		to end: Label,
+		running register: Register,
+		passing argument: Register?,
+		outcome: Register? = nil,
+		flags: LeaveInfo.Flags = []
+	) {
+		leaves.append(PendingLeave(
+			start: start.id,
+			end: end.id,
+			register: register.index,
+			kind: .call,
+			argument: argument?.index ?? LeaveInfo.noRegister,
+			outcome: outcome?.index ?? LeaveInfo.noRegister,
+			flags: flags
+		))
+	}
+
+	/// Declares that what a scope has localized is put back whenever the
+	/// frame leaves a range of instructions: the values of the variables
+	/// and elements named to ``CoreIntrinsics/localize``,
+	/// ``CoreIntrinsics/localizeAtPosition`` and
+	/// ``CoreIntrinsics/localizeAtKey`` with the list of this scope. The
+	/// machine does that itself; no code of the program runs.
+	///
+	/// The order among the actions of the code is that of
+	/// ``addLeaveAction(from:to:running:)``: add this one before the
+	/// closures of the same range to have everything put back before any
+	/// of them runs.
+	///
+	/// - Parameters:
+	///   - start: The first instruction of the range.
+	///   - end: The first instruction after it.
+	///   - list: The register of the list
+	///     (``CoreIntrinsics/restoreList``). The code clears it at the
+	///     entry of the scope; a register that holds no list when the
+	///     range is left is passed over.
+	///   - outcome: As for a closure; what was localized only until the
+	///     scope succeeds is put back when the register holds no defined
+	///     value. Nil when nothing in the scope depends on its outcome.
+	///   - isFrameScope: Whether the range is the body of the code: a
+	///     return from inside the range then decides by the value
+	///     returned.
+	public mutating func addRestoreAction(
+		from start: Label,
+		to end: Label,
+		list: Register,
+		outcome: Register? = nil,
+		isFrameScope: Bool = false
+	) {
+		leaves.append(PendingLeave(
+			start: start.id,
+			end: end.id,
+			register: list.index,
+			kind: .restore,
+			argument: LeaveInfo.noRegister,
+			outcome: outcome?.index ?? LeaveInfo.noRegister,
+			flags: isFrameScope ? [.frameScope] : []
+		))
+	}
+
 	// MARK: Dynamic variables
 
 	/// Declares that a register of this code holds a dynamic variable
@@ -704,8 +792,16 @@ public struct CodeBuilder {
 	///   - defaultType: The type whose type object is the initial content.
 	///   - name: The name of the variable, for messages.
 	///   - isRW: Whether the containers can be assigned to.
-	public mutating func constant(descriptorWithConstraint constraint: TypeID, defaultType: TypeID, name: String, isRW: Bool = true) -> Constant {
-		addConstant(.descriptor(constraint: constraint, defaultType: defaultType, name: name, isRW: isRW))
+	///   - definedness: What the variable asks about a value being defined
+	///     (`Int:D`, `Int:U`); see ``DescriptorFlags/definite``.
+	public mutating func constant(
+		descriptorWithConstraint constraint: TypeID,
+		defaultType: TypeID,
+		name: String,
+		isRW: Bool = true,
+		definedness: ParameterInfo.Definedness = .any
+	) -> Constant {
+		addConstant(.descriptor(constraint: constraint, defaultType: defaultType, name: name, isRW: isRW, definedness: definedness))
 	}
 
 	/// The descriptor of the containers of a natively typed variable
@@ -1156,7 +1252,16 @@ public struct CodeBuilder {
 		}
 		for leave in leaves {
 			precondition(Int(leave.register) < registerCount, "a leave action uses a register outside the frame of \(registerCount)")
+			precondition(
+				leave.argument == LeaveInfo.noRegister || Int(leave.argument) < registerCount,
+				"the argument of a leave action lies outside the frame of \(registerCount)"
+			)
+			precondition(
+				leave.outcome == LeaveInfo.noRegister || Int(leave.outcome) < registerCount,
+				"the outcome of a leave action lies outside the frame of \(registerCount)"
+			)
 		}
+		validateLeaving()
 		if let matchRegister {
 			precondition(Int(matchRegister.index) < registerCount, "the register of $/ lies outside the frame of \(registerCount)")
 		}
@@ -1164,6 +1269,43 @@ public struct CodeBuilder {
 			precondition(Int(returnRegister.index) < registerCount, "the register of the activation token lies outside the frame of \(registerCount)")
 		}
 		precondition(optionalParameterCount >= 0 && optionalParameterCount <= parameterCount, "more optional parameters than parameters")
+	}
+
+	// Stops the process when a plain jump goes out of a range that has a
+	// leave action: the action would not run. Such a jump has to be
+	// `leaveTo`. The machine does not look, so the mistake of a code
+	// generator is caught here. A jump to the first instruction after the
+	// range leaves it too.
+	func validateLeaving() {
+		if leaves.isEmpty {
+			return
+		}
+		for (position, instruction) in instructions.enumerated() where instruction.label >= 0 {
+			switch instruction.opcode.shape {
+			case .jump, .registerJump, .registerPairJump:
+				break
+			case .control:
+				// `leaveTo` is the jump that runs the actions.
+				if instruction.sub == ControlOpcode.leaveTo.rawValue {
+					continue
+				}
+			default:
+				// A jump of a regex stays inside its regex.
+				continue
+			}
+			let target = labelPositions[instruction.label]
+			for leave in leaves {
+				let start = labelPositions[leave.start]
+				let end = labelPositions[leave.end]
+				guard position >= start && position < end else {
+					continue
+				}
+				precondition(
+					target >= start && target < end,
+					"instruction \(position) (\(instruction.opcode)) jumps out of a range with a leave action without leaving it"
+				)
+			}
+		}
 	}
 
 	/// Creates the code object.
@@ -1302,7 +1444,11 @@ public struct CodeBuilder {
 			leaveTable[index] = LeaveInfo(
 				start: UInt32(addresses[labelPositions[leave.start]]),
 				end: UInt32(addresses[labelPositions[leave.end]]),
-				register: leave.register
+				register: leave.register,
+				kind: leave.kind,
+				argument: leave.argument,
+				outcome: leave.outcome,
+				flags: leave.flags
 			)
 		}
 
@@ -1497,9 +1643,10 @@ public struct CodeBuilder {
 				value = runtime.heap.makeStr(string)
 			case .typeObject(let type):
 				value = .object(runtime.types.typeObject(of: type))
-			case .descriptor(let constraint, let defaultType, let name, let isRW):
+			case .descriptor(let constraint, let defaultType, let name, let isRW, let definedness):
 				let defaultValue = Value.object(runtime.types.typeObject(of: defaultType))
-				value = .object(runtime.makeDescriptor(constraint: constraint, defaultValue: defaultValue, name: name, isRW: isRW))
+				value = .object(
+					runtime.makeDescriptor(constraint: constraint, defaultValue: defaultValue, name: name, isRW: isRW, definedness: definedness))
 			case .integer(let digits, let radix, let negative):
 				value = runtime.makeInt(digits: digits, radix: radix, negative: negative)
 			case .rational(let numerator, let denominator, let radix, let negative):

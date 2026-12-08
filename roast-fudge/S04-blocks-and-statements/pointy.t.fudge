@@ -1,0 +1,21 @@
+# Block.line and Block.file are not implemented; the nearest item of the
+# specification is callframe (stage 32), the stage is a guess.
+@@ is $block.line, 25, 'correct .line';
+#?rakukit skip 'stage 32: Block.line'
+@@ like $block.file.IO.basename, /^ 'pointy.'/,  'correct .file';
+#?rakukit skip 'stage 32: Block.file'
+# $?FILE is a special variable of stage 38.
+@@ is $block.file.IO.absolute(), $?FILE.IO.absolute(), '.file matches $?FILE';
+#?rakukit skip 'stage 38: $?FILE'
+# &?ROUTINE is stage 32 (twigil ? does not compile).
+@@ is(&?ROUTINE.name, 'outer', 'pointy still sees outer\'s &?ROUTINE');
+#?rakukit skip 'stage 32: &?ROUTINE'
+# The yada body ... is stage 32 (stubs).
+@@ my $b = -> $x { ... };
+#?rakukit emit my $b = -> $x { 1 }; #
+# Block.signature and the return type check of a pointy block (--> Int) are
+# stage 31 (signatures).
+@@ ok $b.signature.raku !~~ /Any/,
+#?rakukit skip 'stage 31: Block.signature'
+@@ throws-like '(-> --> Int { |(1,2,3) })()', X::TypeCheck::Return;
+#?rakukit todo 'stage 31: return type check of a pointy block'

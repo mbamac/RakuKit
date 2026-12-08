@@ -43,7 +43,16 @@ extension Runtime {
 		var found: [(key: String, slot: Value)] = []
 		for (global, slot) in globals {
 			let full = symbols.name(of: global)
-			guard let sigil = full.first, sigil == "$" || sigil == "@" || sigil == "%" || sigil == "&" else {
+			guard let sigil = full.first else {
+				continue
+			}
+			guard sigil == "$" || sigil == "@" || sigil == "%" || sigil == "&" else {
+				// A name without a sigil: a constant of the package,
+				// kept among the variables under its bare name.
+				// A name that was only asked about holds nothing.
+				if let short = Runtime.shortName(Substring(full), inPackage: prefix), heap.isDefined(heap.permanentRoot(slot)) {
+					found.append((key: short, slot: heap.permanentRoot(slot)))
+				}
 				continue
 			}
 			guard let short = Runtime.shortName(full.dropFirst(), inPackage: prefix) else {

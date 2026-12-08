@@ -1,0 +1,11 @@
+# The pseudo-package MY:: is stage 38. The statements through it are replaced
+# (the first by a plain assignment, so the later assertions have a value) and
+# the two assertions about their effect are skipped.
+@@ MY::<$j> = 111;
+#?rakukit emit $j = 111; #
+@@ is $j, 111, 'instance assignment to Int:D via MY:: pseudo package works';
+#?rakukit skip 'stage 38: MY:: pseudo-package'
+@@ try MY::<$j> = Int;
+#?rakukit emit #
+@@ is $j, 111, 'typeobject assignment to Int:D via MY:: pseudo package fails';
+#?rakukit skip 'stage 38: MY:: pseudo-package'

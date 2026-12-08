@@ -46,6 +46,15 @@ private func termDeclaration(_ code: String) throws -> TermDeclaration {
 	return declaration
 }
 
+/// The constant declaration of the first statement.
+private func constantDeclaration(_ code: String) throws -> ConstantDeclaration {
+	guard case .constantDeclaration(let declaration) = try firstExpression(code).kind else {
+		Issue.record("not a constant declaration: \(code)")
+		throw UnexpectedShape()
+	}
+	return declaration
+}
+
 /// The value of an attribute of the exception a failure describes.
 private func field(_ name: String, of failure: ParseFailure?) -> SyntaxError.FieldValue? {
 	return failure?.primary.fields.first { $0.name == name }?.value
@@ -367,7 +376,7 @@ struct ExportTraitParserTests {
 			return
 		}
 		#expect(lexical.export?.tags == ["a"])
-		#expect(try termDeclaration("constant X is export(:a, :b) = 1").export?.tags == ["a", "b"])
+		#expect(try constantDeclaration("constant X is export(:a, :b) = 1").export?.tags == ["a", "b"])
 	}
 
 	@Test("the description of the tree for each kind of declaration", arguments: [
@@ -446,10 +455,8 @@ struct TermParserTests {
 	func lexicalNode() throws {
 		let declaration = try termDeclaration("my \\x = 1")
 		#expect(declaration.scope == .my)
-		#expect(declaration.isConstant == false)
 		#expect(declaration.name == "x")
 		#expect(declaration.type == nil)
-		#expect(declaration.export == nil)
 	}
 
 	@Test("a type in front of the name is kept")
@@ -495,12 +502,15 @@ struct TermParserTests {
 
 	@Test("a constant is computed once, and without a declarator it belongs to the package")
 	func constantNode() throws {
-		let bare = try termDeclaration("constant X = 1")
-		#expect(bare.isConstant)
+		let bare = try constantDeclaration("constant X = 1")
 		#expect(bare.scope == nil)
-		let lexical = try termDeclaration("my constant X = 1")
+		guard case .term(let name, _) = bare.target else {
+			Issue.record("not a name without a sigil: \(bare.target)")
+			return
+		}
+		#expect(name == "X")
+		let lexical = try constantDeclaration("my constant X = 1")
 		#expect(lexical.scope == .my)
-		#expect(lexical.isConstant)
 	}
 
 	@Test("the environment hears of a constant as an our term, or as the declarator says")
@@ -530,7 +540,7 @@ struct TermParserTests {
 	}
 
 	@Test("forms of constants and names that are not yet implemented", arguments: [
-		"constant $x = 1", "constant @a = 1", "constant Int X = 1", "our \\x = 1", "constant X is rw = 1",
+		"our \\x = 1", "constant X is rw = 1",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")

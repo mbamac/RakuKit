@@ -613,6 +613,12 @@ extension CodeGenerator {
 		let call = "Calling \(name)(\(shown.joined(separator: ", ")))"
 
 		if first.multiplicity == .single {
+			if first.signature == nil && !first.body.placeholders.isEmpty {
+				// The parameters of the routine are the placeholder
+				// variables of its body, `@_` and `%_` among them: what
+				// it takes is not written down here to be checked.
+				return
+			}
 			if verdict(on: known, against: first.signature, runtime) == .never {
 				throw callNeverWorks(name, "\(call) will never work with declared signature \(signatureGist(first.signature))", at: position)
 			}
@@ -620,6 +626,10 @@ extension CodeGenerator {
 		}
 		var candidates: [RoutineDeclaration] = []
 		for declaration in declarations {
+			if declaration.signature == nil && !declaration.body.placeholders.isEmpty {
+				// As above: this one takes what its body asks for.
+				return
+			}
 			if declaration.multiplicity == .proto {
 				if verdict(on: known, against: declaration.signature, runtime) == .never {
 					throw callNeverWorks(name, "\(call) will never work with signature of the proto \(signatureGist(declaration.signature))", at: position)

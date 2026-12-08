@@ -132,6 +132,9 @@ public enum OperatorRole: Sendable, Hashable {
 	case methodCallAssignment
 	/// `,`: the list separator; it may end a list without a right operand.
 	case comma
+	/// `temp` and `let`: the operand is what gets its value back when the
+	/// block is left, not a value to compute with.
+	case localizer
 }
 
 /// One operator: a line of the operator table.
@@ -223,11 +226,12 @@ public struct OperatorEntry: Equatable, Sendable {
 		_ symbol: String,
 		_ level: PrecedenceLevel,
 		traits: OperatorTraits = [],
+		role: OperatorRole = .ordinary,
 		aliasOf: String? = nil
 	) -> OperatorEntry {
 		return OperatorEntry(
 			category: .prefix, symbol: symbol, precedence: level.precedence,
-			associativity: .unary, traits: traits, aliasOf: aliasOf)
+			associativity: .unary, traits: traits, role: role, aliasOf: aliasOf)
 	}
 
 	/// A postfix operator of a standard level.

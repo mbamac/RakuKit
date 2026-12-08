@@ -1,0 +1,11 @@
+# The contextualizer @$x is not listed explicitly; the nearest item is context
+# forcing (stage 19). The generated line takes the length of the array instead.
+@@ $seensize = +@$seen;
+#?rakukit emit $seensize = $seen.elems; #
+# s/// is stage 40 (substitution); the whole block (it follows #?DOES 1) is skipped.
+@@10 {
+#?rakukit skip 'stage 40: s/// substitution'
+# Block.clone is a method of stage 34 (clone); it ends the file (the block
+# follows #?DOES 3).
+@@13 {
+#?rakukit skip 'stage 34: Block.clone'

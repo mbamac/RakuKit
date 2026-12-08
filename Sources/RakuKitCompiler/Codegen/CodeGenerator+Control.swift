@@ -246,7 +246,7 @@ extension CodeGenerator {
 				return false
 			}
 			setLine(position)
-			builder.emitJump(to: context.proceed)
+			emitJumpLeaving(to: context.proceed, from: context.leavingDepth)
 		} else {
 			let value = context.succeed.register
 			if arguments.isEmpty {
@@ -260,7 +260,7 @@ extension CodeGenerator {
 				try emitRoutineCall(list, arguments, at: position, into: value, &runtime)
 			}
 			setLine(position)
-			builder.emitJump(to: context.succeed.label)
+			emitJumpLeaving(to: context.succeed.label, from: context.leavingDepth)
 		}
 		// Never reached; the register has a value for whatever reads it.
 		builder.emit(.loadNil, target)
@@ -346,14 +346,14 @@ extension CodeGenerator {
 		}
 		setLine(position)
 		if let inner {
-			builder.emitJump(to: inner.label)
+			emitJumpLeaving(to: inner.label, from: inner.leavingDepth)
 			// Never reached; the register has a value for whatever reads
 			// it.
 			builder.emit(.loadNil, target)
 		} else if functionKind == .routine {
 			try emitReturnOfValue(at: position, into: target, &runtime)
 		} else {
-			builder.emit(.ret, target)
+			emitReturnLeaving(target)
 		}
 		return true
 	}

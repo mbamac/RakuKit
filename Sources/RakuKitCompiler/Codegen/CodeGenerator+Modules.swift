@@ -195,9 +195,8 @@ extension CodeGenerator {
 
 	// MARK: Names without a sigil
 
-	// Fills the cell of a name declared without a sigil with what its
-	// initializer gives: the value of a constant, and for any other name
-	// whatever the initializer is, container included.
+	// Fills the cell of a name declared without a sigil (`my \x = …`) with
+	// whatever its initializer is, container included.
 	@inline(never)
 	mutating func emitTermBinding(_ declaration: TermDeclaration, _ runtime: inout Runtime) throws {
 		let position = declaration.nameRange.lowerBound
@@ -211,11 +210,7 @@ extension CodeGenerator {
 		let window = try allocate(2, at: position)
 		switch declaration.initializer {
 		case .assign(let value), .bind(let value):
-			if declaration.isConstant {
-				try emitValue(value, into: window.advanced(by: 1), &runtime)
-			} else {
-				try emitExpression(value, into: window.advanced(by: 1), &runtime)
-			}
+			try emitExpression(value, into: window.advanced(by: 1), &runtime)
 		}
 		setLine(position)
 		// The cell itself, from the register or from the captures.
@@ -224,35 +219,215 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
-	// Computes the constants a scope declares, at its entry, in the order
-	// they are written, and exports those the unit of a module marks.
+	// MARK: Constants
+
+	// The name a constant is found under, with its sigil if it has one;
+	// nil for a constant without a name.
+	static func constantName(_ declaration: ConstantDeclaration) -> String? {
+		switch declaration.target {
+		case .term(let name, _):
+			return name
+		case .variable(let variable):
+			return variable.text
+		case .anonymous:
+			return nil
+		}
+	}
+
+	// The cell that holds the value of a constant, a constant of the code
+	// object, and the code that fills it: once for the code object, the
+	// first time control gets here, however often the scope of the
+	// constant is entered afterwards. So the initializer runs once, and
+	// every closure of the code sees the one value.
+	//
+	// `position` is where the declaration stands; a declaration is asked
+	// for once at the entry of its scope, and what is asked for again is
+	// the cell made then.
 	@inline(never)
-	mutating func emitConstants(of scope: ScopeID, _ statements: [Statement], _ runtime: inout Runtime) throws {
-		for declaration in TreeSurvey.constants(in: statements) {
-			try emitTermBinding(declaration, &runtime)
-			guard let export = declaration.export, let module = exportingModule, let location = locate(declaration.name) else {
+	mutating func constantCell(of declaration: ConstantDeclaration, at position: Int, _ runtime: inout Runtime) throws -> Value {
+		let cell = reserveConstantCell(at: position, &runtime)
+		if computedConstants.contains(position) {
+			return cell
+		}
+		computedConstants.insert(position)
+		guard let native = runtime.findRoutine(Runtime.constantValueRoutineName) else {
+			throw notYetImplemented("Constants", at: position)
+		}
+		var shape: Int64 = 0
+		var name = ""
+		switch declaration.target {
+		case .term(let written, _):
+			name = written
+		case .variable(let variable):
+			name = variable.text
+			shape = variable.sigil == .array ? 1 : (variable.sigil == .hash ? 2 : 0)
+		case .anonymous(let sigil):
+			name = sigil.rawValue
+			shape = sigil == .array ? 1 : (sigil == .hash ? 2 : 0)
+		}
+		let skip = try emitOnceGuard(at: position, &runtime)
+		let mark = nextRegister
+		// The cell, and above it the arguments of the call that makes the
+		// value; the first of them comes back as the value.
+		let window = try allocate(5, at: position)
+		let value = window.advanced(by: 1)
+		switch declaration.initializer {
+		case .assign(let initial), .bind(let initial):
+			// As it is: whether the value came in a container is for the
+			// routine to see, which takes it out.
+			try emitExpression(initial, into: value, &runtime)
+		}
+		builder.emitLoadInt(window.advanced(by: 2), shape)
+		if let type = declaration.type {
+			if type.arguments != nil {
+				// A type with arguments is computed where it stands, like
+				// the same type written as a term.
+				var bare = type
+				bare.definedness = nil
+				try emitParameterizedType(bare, into: window.advanced(by: 3), &runtime)
+			} else {
+				guard type.native == nil, let found = typeID(named: type.name.text, runtime) else {
+					throw notYetImplemented("The type '\(type.text)' on a constant", at: type.range.lowerBound)
+				}
+				let wanted = builder.constant(typeObject: found)
+				builder.emit(.loadConst, window.advanced(by: 3), wanted)
+			}
+		} else {
+			builder.emit(.loadNil, window.advanced(by: 3))
+		}
+		let written = builder.constant(string: name)
+		builder.emit(.loadConst, window.advanced(by: 4), written)
+		setLine(position)
+		builder.emitCallNative(native, value, argumentCount: 4)
+		let pooled = builder.constant(rooted: cell)
+		builder.emit(.loadConst, window, pooled)
+		builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+		if declaration.scope != .my, let key = packageConstantKey(of: declaration) {
+			// A constant that is not declared with `my` belongs to the
+			// package around it as well: a name written with the package
+			// finds it there. The call above left the value in place.
+			let container = runtime.globalVariable(key)
+			let home = builder.constant(rooted: container)
+			builder.emit(.loadConst, window, home)
+			builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+		}
+		release(to: mark)
+		builder.bind(skip)
+		return cell
+	}
+
+	// The cell of the constant declared at a position, made the first
+	// time it is asked for. No code is emitted: a name can be given the
+	// cell before the constant is computed.
+	mutating func reserveConstantCell(at position: Int, _ runtime: inout Runtime) -> Value {
+		if let made = constantCells[position] {
+			return made
+		}
+		let cell = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
+		// Held by the scope of roots of the whole generation.
+		runtime.heap.protect(cell)
+		constantCells[position] = cell
+		return cell
+	}
+
+	// The name the package around a constant keeps it under: the name with
+	// its packages, and in front of it the sigil of a constant declared
+	// with `$` or `&`, which is found like a variable or a routine of the
+	// package. Nil for a constant without a name, and for one with `@` or
+	// `%`, which a package has no place for yet.
+	func packageConstantKey(of declaration: ConstantDeclaration) -> String? {
+		let prefix = packagePrefix(of: lexicalScope)
+		switch declaration.target {
+		case .term(let name, _):
+			return prefix + name
+		case .variable(let variable):
+			guard variable.sigil == .scalar || variable.sigil == .code else {
+				return nil
+			}
+			return variable.sigil.rawValue + prefix + variable.name
+		case .anonymous:
+			return nil
+		}
+	}
+
+	// The name a package keeps a constant under, for a name written with
+	// its package (`P::yak`). A package declared inside another is named,
+	// in there, by its own name alone.
+	func packageTermKey(_ name: Name) -> String {
+		var parts = name.parts
+		if parts.count > 2 && parts[0] == "GLOBAL" {
+			parts.removeFirst()
+		} else if parts.count > 1, let prefix = environment.packagePrefix(ofPackageNamed: parts[0], from: lexicalScope) {
+			parts.removeFirst()
+			return prefix + parts.joined(separator: "::")
+		}
+		return parts.joined(separator: "::")
+	}
+
+	// Gives the names of the constants a scope declares their cells, at
+	// the entry of the scope and before anything else of it is made: a
+	// routine of the scope is a closure made at the entry too, and what it
+	// captures of a constant has to be the cell the constant is computed
+	// into.
+	@inline(never)
+	mutating func emitConstantHomes(_ statements: [Statement], in registers: [String: Register], _ runtime: inout Runtime) {
+		for expression in TreeSurvey.constants(in: statements) {
+			guard case .constantDeclaration(let declaration) = expression.kind,
+				let name = CodeGenerator.constantName(declaration), let home = registers[name]
+			else {
 				continue
 			}
-			let position = declaration.nameRange.lowerBound
+			let cell = reserveConstantCell(at: expression.range.lowerBound, &runtime)
+			let pooled = builder.constant(rooted: cell)
+			builder.emit(.loadConst, home, pooled)
+		}
+	}
+
+	// Computes the constants a scope declares, at its entry, in the order
+	// they are written, and exports those the unit of a module marks. The
+	// names have their cells already; see `emitConstantHomes`.
+	@inline(never)
+	mutating func emitConstants(of scope: ScopeID, _ statements: [Statement], _ runtime: inout Runtime) throws {
+		for expression in TreeSurvey.constants(in: statements) {
+			guard case .constantDeclaration(let declaration) = expression.kind else {
+				continue
+			}
+			let position = expression.range.lowerBound
+			let cell = try constantCell(of: declaration, at: position, &runtime)
+			guard let name = CodeGenerator.constantName(declaration) else {
+				continue
+			}
+			guard let export = declaration.export, let module = exportingModule else {
+				continue
+			}
 			let mark = nextRegister
 			let holder = try allocate(at: position)
-			emitLoad(location, into: holder)
+			let pooled = builder.constant(rooted: cell)
+			builder.emit(.loadConst, holder, pooled)
 			builder.emit(.decont, holder, holder)
 			try emitExport(
-				of: module, package: exportPackage(of: scope), name: declaration.name, kind: .constant, tags: export.tags,
+				of: module, package: exportPackage(of: scope), name: name, kind: .constant, tags: export.tags,
 				from: holder, at: position, &runtime)
 			release(to: mark)
 		}
 	}
 
+	// The declaration of a constant where it stands: the value it has had
+	// since the entry of its scope.
+	@inline(never)
+	mutating func emitConstantDeclaration(_ declaration: ConstantDeclaration, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let cell = try constantCell(of: declaration, at: position, &runtime)
+		let pooled = builder.constant(rooted: cell)
+		builder.emit(.loadConst, target, pooled)
+		builder.emit(.decont, target, target)
+	}
+
 	// The declaration of a name without a sigil where it stands: `my \x`
-	// is given its value here, a constant has it since the entry of the
-	// scope. The value of the term is what the name stands for.
+	// is given its value here. The value of the term is what the name
+	// stands for.
 	@inline(never)
 	mutating func emitTermDeclaration(_ declaration: TermDeclaration, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
-		if !declaration.isConstant {
-			try emitTermBinding(declaration, &runtime)
-		}
+		try emitTermBinding(declaration, &runtime)
 		try emitTermName(declaration.name, at: position, into: target, &runtime)
 	}
 
@@ -260,7 +435,40 @@ extension CodeGenerator {
 	// it is.
 	@inline(never)
 	mutating func emitTermName(_ name: String, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if locate(name) == nil, name.contains("::") {
+			// A constant named with its package: what the package holds
+			// under the name when the code runs.
+			var parts: [String] = []
+			for part in name.split(separator: ":", omittingEmptySubsequences: true) {
+				parts.append(String(part))
+			}
+			let container = runtime.globalVariable(packageTermKey(Name(parts: parts)))
+			let pooled = builder.constant(rooted: container)
+			builder.emit(.loadConst, target, pooled)
+			builder.emit(.decont, target, target)
+			return
+		}
 		guard let location = locate(name) else {
+			if let prefix = environment.packagePrefix(ofTerm: name, from: lexicalScope) {
+				// A constant declared in a block that is closed here: it
+				// belongs to its package, which holds what it was given.
+				let container = runtime.globalVariable(prefix + name)
+				let pooled = builder.constant(rooted: container)
+				builder.emit(.loadConst, target, pooled)
+				builder.emit(.decont, target, target)
+				return
+			}
+			for key in [packagePrefix(of: lexicalScope) + name, name] {
+				// A constant a package got from code that has run
+				// already, named in a text compiled while the program
+				// runs.
+				if let container = runtime.existingGlobalVariable(key), runtime.heap.isDefined(container) {
+					let pooled = builder.constant(rooted: container)
+					builder.emit(.loadConst, target, pooled)
+					builder.emit(.decont, target, target)
+					return
+				}
+			}
 			throw notYetImplemented("The term '\(name)'", at: position)
 		}
 		emitLoad(location, into: target)

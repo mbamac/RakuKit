@@ -115,6 +115,8 @@ extension CodeGenerator {
 		whenContexts = []
 		enclosing[enclosing.count - 1].leaveTargets = leaveTargets
 		leaveTargets = []
+		enclosing[enclosing.count - 1].leavingScopes = leavingScopes
+		leavingScopes = []
 	}
 
 	mutating func endFunction() {
@@ -140,6 +142,7 @@ extension CodeGenerator {
 		blockValueIsUnread = outer.blockValueIsUnread
 		whenContexts = outer.whenContexts
 		leaveTargets = outer.leaveTargets
+		leavingScopes = outer.leavingScopes
 	}
 
 	// Generates a nested function to its end and takes the function around
@@ -164,7 +167,7 @@ extension CodeGenerator {
 		let position = body.range.lowerBound
 		// The placeholder variables of a block or a routine without a
 		// signature are its parameters.
-		let signature = signature ?? CodeGenerator.placeholderSignature(of: body)
+		let signature = signature ?? body.implicitSignature
 		let takesTopic = kind == .block && signature == nil
 		// A method takes its invocant in front of what its signature says,
 		// and the body of a role the class it is composed into.
@@ -249,8 +252,10 @@ extension CodeGenerator {
 			)
 			// A placeholder variable is known under its name with the
 			// twigil as well.
-			for (index, placeholder) in body.placeholders.enumerated() {
-				variableRegisters[body.scope]?[placeholder.text] = Register(index + offset)
+			if !body.placeholders.isEmpty {
+				var placed = variableRegisters[body.scope] ?? [:]
+				CodeGenerator.placeWrittenPlaceholders(of: body, in: &placed)
+				variableRegisters[body.scope] = placed
 			}
 		}
 
@@ -982,6 +987,27 @@ extension CodeGenerator {
 			let routineName = parts.removeLast()
 			let package = parts.joined(separator: "::")
 			let container = runtime.globalVariable("&" + package + "::" + routineName)
+			var found: Label?
+			if call.arguments.arguments.isEmpty {
+				// Without arguments the name may be that of a constant of
+				// the package, which is its value. Whether the package
+				// has one is known when the code runs: a package may be
+				// declared further down, or by another unit. A constant
+				// holds a defined value; anything else goes on to the
+				// routine.
+				let constant = runtime.globalVariable(packageTermKey(call.name))
+				let pooled = builder.constant(rooted: constant)
+				let done = builder.newLabel()
+				builder.emit(.loadConst, target, pooled)
+				builder.emit(.decont, target, target)
+				builder.emitJump(.jumpIfDefined, target, to: done)
+				found = done
+			}
+			defer {
+				if let found {
+					builder.bind(found)
+				}
+			}
 			try emitCall(
 				.packageRoutine(container: container, name: routineName, package: package),
 				call.arguments,
@@ -1169,7 +1195,7 @@ extension CodeGenerator {
 		if functionKind == .routine && !returnsThroughToken {
 			// As at the end of the body: a value, and an item as an item.
 			builder.emit(.item, target, target, immediate: 1)
-			builder.emit(.ret, target)
+			emitReturnLeaving(target)
 			return
 		}
 		// In a routine with a `CONTROL` block the `return` is thrown from

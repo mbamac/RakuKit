@@ -65,13 +65,27 @@ extension CodeGenerator {
 	mutating func emitArrowBlock(_ block: Block, signature: Signature?, argument: Register, into target: Register, _ runtime: inout Runtime) throws {
 		let mark = nextRegister
 		var placed: [String: Register] = [:]
-		if let signature, let variable = try arrowParameter(signature) {
+		// The placeholder variables of a block without an arrow are its
+		// signature.
+		if let signature = signature ?? block.implicitSignature, let variable = try arrowParameter(signature) {
 			let parameter = try allocate(at: variable.range.lowerBound)
 			emitArrowArgument(variable, from: argument, into: parameter)
 			placed[variable.text] = parameter
 		}
+		CodeGenerator.placeWrittenPlaceholders(of: block, in: &placed)
 		try emitBlock(block, placing: placed, into: target, &runtime)
 		release(to: mark)
+	}
+
+	// A placeholder variable is known in its block under the name it is
+	// written with, twigil included, as well as under the name of the
+	// parameter it stands for: both get the register of the parameter.
+	static func placeWrittenPlaceholders(of block: Block, in placed: inout [String: Register]) {
+		for placeholder in block.placeholders {
+			if let plain = placeholder.parameter.variable?.text, let home = placed[plain] {
+				placed[placeholder.written.text] = home
+			}
+		}
 	}
 
 	// `if`/`elsif`/`unless`/`else` where a block takes the value of the
@@ -119,7 +133,7 @@ extension CodeGenerator {
 		// With an arrow the body gets the value of the condition; the
 		// register of the parameter lives as long as the loop.
 		var parameter: (variable: Variable, register: Register)? = nil
-		if let signature = loop.signature, let variable = try arrowParameter(signature) {
+		if let signature = loop.signature ?? loop.body.implicitSignature, let variable = try arrowParameter(signature) {
 			parameter = (variable: variable, register: try allocate(at: variable.range.lowerBound))
 		}
 		if loop.testsAfterBody {
@@ -142,6 +156,7 @@ extension CodeGenerator {
 		if let parameter {
 			placed[parameter.variable.text] = parameter.register
 		}
+		CodeGenerator.placeWrittenPlaceholders(of: loop.body, in: &placed)
 		try emitLoopBody(loop.body, placing: placed, valueIsRead: values != nil, into: scratch, &runtime)
 		// A turn that ends early gives no value: `next` goes past this.
 		emitCollectTurn(values, asValue: true, at: position, &runtime)
@@ -169,7 +184,10 @@ extension CodeGenerator {
 	// `leaveLoop`: its body. The labels are the three places loop control
 	// continues at.
 	mutating func enterLoop(label: Value?, redo: Label, next: Label, last: Label) {
-		loops.append(LoopContext(label: label, redo: redo, next: next, last: last, controlHandlers: openControlHandlers))
+		loops.append(
+			LoopContext(
+				label: label, redo: redo, next: next, last: last, controlHandlers: openControlHandlers,
+				leavingDepth: leavingScopes.count))
 	}
 
 	// Ends the body of the innermost loop and gives the range of its
@@ -229,11 +247,11 @@ extension CodeGenerator {
 		setLine(position)
 		switch name {
 		case "next":
-			builder.emitJump(to: loop.next)
+			emitJumpLeaving(to: loop.next, from: loop.leavingDepth)
 		case "last":
-			builder.emitJump(to: loop.last)
+			emitJumpLeaving(to: loop.last, from: loop.leavingDepth)
 		default:
-			builder.emitJump(to: loop.redo)
+			emitJumpLeaving(to: loop.redo, from: loop.leavingDepth)
 		}
 		// Never reached; the register has a value for whatever reads it.
 		builder.emit(.loadNil, target)
@@ -327,7 +345,10 @@ extension CodeGenerator {
 	// the element itself, which an assignment changes. With an arrow the
 	// parameter gets the value, which cannot be assigned to.
 	mutating func emitForLoop(_ loop: ForLoop, label: Value? = nil, collecting: Bool = false, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
-		if let signature = loop.signature, !isSinglePlainParameter(signature) {
+		// The placeholder variables of a body without an arrow are its
+		// signature.
+		let signature = loop.signature ?? loop.body.implicitSignature
+		if let signature, !isSinglePlainParameter(signature) {
 			try emitForLoopBinding(loop, signature, label: label, collecting: collecting, at: position, into: target, &runtime)
 			return
 		}
@@ -340,7 +361,7 @@ extension CodeGenerator {
 			// The value of the body is read: it is the value of the turn.
 			blockValueIsUnread = false
 		}
-		if let signature = loop.signature {
+		if let signature {
 			try emitArrowBlock(loop.body, signature: signature, argument: state.element, into: scratch, &runtime)
 		} else {
 			pushTopic(state.element)
@@ -567,7 +588,8 @@ extension CodeGenerator {
 				variableRegisters[scope]?[variable.text] = home
 			}
 		}
-		let placed = variableRegisters[scope] ?? [:]
+		var placed = variableRegisters[scope] ?? [:]
+		CodeGenerator.placeWrittenPlaceholders(of: loop.body, in: &placed)
 		scopeChain.removeLast()
 
 		let again = builder.newLabel()
@@ -743,7 +765,7 @@ extension CodeGenerator {
 				builder.emitJump(.jumpIfDefined, value, to: next)
 			}
 			lastHandsValue = branch.keyword.testsDefinedness
-			if branch.signature != nil || !lastHandsValue {
+			if branch.signature != nil || !branch.body.placeholders.isEmpty || !lastHandsValue {
 				try emitArrowBlock(branch.body, signature: branch.signature, argument: value, into: target, &runtime)
 			} else {
 				pushTopic(value)
@@ -754,7 +776,7 @@ extension CodeGenerator {
 			builder.bind(next)
 		}
 		if let elseBlock = conditional.elseBlock {
-			if conditional.elseSignature != nil || !lastHandsValue {
+			if conditional.elseSignature != nil || !elseBlock.placeholders.isEmpty || !lastHandsValue {
 				try emitArrowBlock(elseBlock, signature: conditional.elseSignature, argument: value, into: target, &runtime)
 			} else {
 				pushTopic(value)
@@ -798,6 +820,13 @@ extension CodeGenerator {
 	// the statement gave in its turns; a turn whose condition kept the
 	// statement from running gives none.
 	mutating func emitModified(_ modified: ModifiedStatement, collecting: Bool = false, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if let statement = statementRunningBlock(of: modified) {
+			// A block is run, or called, by the statement its modifier
+			// stands for.
+			loopValueIsRead = collecting
+			try emitStatement(statement, into: target, &runtime)
+			return
+		}
 		guard let loop = modified.loop else {
 			guard let condition = modified.condition else {
 				try emitStatement(modified.body, into: target, &runtime)

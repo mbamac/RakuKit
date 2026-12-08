@@ -100,7 +100,7 @@ extension Block {
 	public var treeDescription: String {
 		var parts: [String] = []
 		if !placeholders.isEmpty {
-			parts.append(TreeText.list("placeholders", placeholders.map { $0.text }))
+			parts.append(TreeText.list("placeholders", placeholders.map { $0.written.text }))
 		}
 		return TreeText.list("block", parts + statements.map { $0.treeDescription })
 	}
@@ -176,14 +176,13 @@ extension Expr {
 			return TreeText.list(
 				"method \(call.name)", [call.invocant.treeDescription] + TreeText.arguments(call.arguments))
 		case .declaration(let declaration):
+			// `(my Int:D $x (is default 0) (will leave (arrow …)) (= 1))`.
 			var parts = TreeText.export(declaration.export)
-			if let defaultValue = declaration.defaultValue {
-				parts.append("(is default \(defaultValue.treeDescription))")
-			}
+			parts += TreeText.variableTraits(declaration.traits)
 			parts += TreeText.initializer(declaration.initializer)
 			var head = [declaration.scope.rawValue]
 			if let type = declaration.type {
-				head.append(type.name.text)
+				head.append(type.text)
 			}
 			head.append(declaration.variable.text)
 			return TreeText.list(head.joined(separator: " "), parts)
@@ -381,35 +380,59 @@ extension Expr {
 		case .callerContext:
 			return "(caller-context)"
 		case .termDeclaration(let declaration):
-			// The head lists what was written: a declarator, `constant`,
-			// a type and the name after its backslash.
-			var head: [String] = []
-			if let scope = declaration.scope {
-				head.append(scope.rawValue)
-			}
-			if declaration.isConstant {
-				head.append("constant")
-			}
+			// The head lists what was written: the declarator, a type
+			// and the name after its backslash.
+			var head = [declaration.scope.rawValue]
 			if let type = declaration.type {
 				head.append(type.text)
 			}
 			head.append("\\" + declaration.name)
+			return TreeText.list(head.joined(separator: " "), TreeText.initializer(declaration.initializer))
+		case .constantDeclaration(let declaration):
+			// `(my constant Int \x (= 5))`: a declarator, the word, a
+			// type and what is declared; a name without a sigil is shown
+			// with a backslash, a sigil alone as it is.
+			var head: [String] = []
+			if let scope = declaration.scope {
+				head.append(scope.rawValue)
+			}
+			head.append("constant")
+			if let type = declaration.type {
+				head.append(type.text)
+			}
+			switch declaration.target {
+			case .term(let name, _):
+				head.append("\\" + name)
+			case .variable(let variable):
+				head.append(variable.text)
+			case .anonymous(let sigil):
+				head.append(sigil.rawValue)
+			}
 			let parts = TreeText.export(declaration.export) + TreeText.initializer(declaration.initializer)
 			return TreeText.list(head.joined(separator: " "), parts)
+		case .localized(let localized):
+			return "(\(localized.keyword.rawValue) \(localized.target.treeDescription))"
 		case .methodCallAssignment(let call):
 			// `(method= sort invocant arguments…)`.
 			return TreeText.list(
 				"method= \(call.name)", [call.invocant.treeDescription] + TreeText.arguments(call.arguments))
 		case .declarationList(let declaration):
-			// `(my (vars $a Int $b @) (= …))`: a sigil alone has no name.
+			// `(my (vars $a Int $b @ (= $c 5)) (= …))`: a sigil alone
+			// has no name; a default value wraps its variable.
 			var names: [String] = []
 			for element in declaration.elements {
 				if let type = element.type {
 					names.append(type.text)
 				}
-				names.append(element.variable?.text ?? element.sigil.rawValue)
+				let name = element.variable?.text ?? element.sigil.rawValue
+				if let defaultValue = element.defaultValue {
+					names.append("(= \(name) \(defaultValue.treeDescription))")
+				} else {
+					names.append(name)
+				}
 			}
 			var parts = [TreeText.list("vars", names)]
+			parts += TreeText.variableTraits(declaration.traits)
 			if let initializer = declaration.initializer {
 				parts.append("(= \(initializer.treeDescription))")
 			}
@@ -418,7 +441,7 @@ extension Expr {
 			// Like a declaration, with the sigil alone in the place of the variable.
 			var head = [declaration.scope.rawValue]
 			if let type = declaration.type {
-				head.append(type.name.text)
+				head.append(type.text)
 			}
 			head.append(declaration.sigil.rawValue)
 			return TreeText.list(head.joined(separator: " "), TreeText.initializer(declaration.initializer))
@@ -660,6 +683,19 @@ enum TreeText {
 		var parts: [String] = []
 		for known in RoutineTraits.words where traits.contains(known.trait) {
 			parts.append("(is \(known.word))")
+		}
+		return parts
+	}
+
+	/// `(is default …)` and one `(will leave (arrow …))` for each block, in source order.
+	static func variableTraits(_ traits: VariableTraits) -> [String] {
+		var parts: [String] = []
+		if let defaultValue = traits.defaultValue {
+			parts.append("(is default \(defaultValue.treeDescription))")
+		}
+		for phaser in traits.phasers {
+			let block = "(arrow \(phaser.block.signature.treeDescription) \(phaser.block.body.treeDescription))"
+			parts.append("(will \(phaser.phase.rawValue) \(block))")
 		}
 		return parts
 	}

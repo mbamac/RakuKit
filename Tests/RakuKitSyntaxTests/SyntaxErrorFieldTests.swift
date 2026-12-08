@@ -390,3 +390,151 @@ struct ParseFailureAccessTests {
 		#expect(ParseFailure(panic: panic, worries: [worry]).message == "Malformed my\nDuplicate 'is default' trait")
 	}
 }
+
+// MARK: - Declarations of variables and constants
+
+struct DeclarationErrorCase: Sendable, CustomTestStringConvertible {
+	let code: String
+	let typeName: String
+	let fields: [SyntaxError.Field]
+	var declared: [String] = []
+
+	var testDescription: String { code }
+}
+
+private let dynamicConstantReason = " because values cannot be constant and dynamic at the same time"
+
+@Suite("Syntax errors: declarations of variables, constants and parameters")
+struct DeclarationErrorFieldTests {
+	static let errorCases: [DeclarationErrorCase] = [
+		DeclarationErrorCase(
+			code: "my Int:D $q", typeName: "X::Syntax::Variable::MissingInitializer",
+			fields: [
+				Field("type", .string("Int:D")), Field("what", .string("variable")),
+				Field("implicit", .string("")), Field("maybe", .undefined),
+			]),
+		DeclarationErrorCase(
+			code: "my (Int:D $p, $q); my Int:D $r", typeName: "X::Syntax::Variable::MissingInitializer",
+			fields: [
+				Field("type", .string("Int:D")), Field("what", .string("variable")),
+				Field("implicit", .string("")), Field("maybe", .undefined),
+			]),
+		DeclarationErrorCase(
+			code: "my Int ($a, Str $b)", typeName: "X::Syntax::Variable::ConflictingTypes",
+			fields: [Field("outer", .string("Int")), Field("inner", .string("Str"))]),
+		DeclarationErrorCase(
+			code: "my Int constant @q = 1", typeName: "X::ParametricConstant", fields: []),
+		DeclarationErrorCase(
+			code: "constant $*q = 5", typeName: "X::Syntax::Variable::Twigil",
+			fields: [
+				Field("twigil", .string("*")), Field("name", .string("$*q")), Field("what", .string("constant")),
+				Field("scope", .string("")), Field("additional", .string(dynamicConstantReason)),
+			]),
+		DeclarationErrorCase(
+			code: "constant x", typeName: "X::Syntax::Missing",
+			fields: [Field("what", .string("initializer on constant declaration"))]),
+		DeclarationErrorCase(
+			code: "constant ($a, $b) = 1, 2", typeName: "X::Syntax::Missing",
+			fields: [Field("what", .string("initializer on constant declaration"))]),
+		DeclarationErrorCase(
+			code: "constant Foo::bar = 5", typeName: "X::Syntax::Missing",
+			fields: [Field("what", .string("initializer on constant declaration"))]),
+		DeclarationErrorCase(
+			code: "state sub f { }", typeName: "X::Declaration::Scope",
+			fields: [Field("scope", .string("state")), Field("declaration", .string("sub"))]),
+		DeclarationErrorCase(
+			code: "state constant x = 1", typeName: "X::Declaration::Scope",
+			fields: [Field("scope", .string("state")), Field("declaration", .string("constant"))]),
+		DeclarationErrorCase(
+			code: "my $q will foo { }", typeName: "X::Comp::Trait::Unknown",
+			fields: [
+				Field("type", .string("will")), Field("subtype", .string("foo")), Field("declaring", .string(" variable")),
+			]),
+		DeclarationErrorCase(
+			code: "my $q is rw", typeName: "X::Comp::Trait::Unknown",
+			fields: [
+				Field("type", .string("is")), Field("subtype", .string("rw")), Field("declaring", .string(" variable")),
+			]),
+		DeclarationErrorCase(
+			code: "my $q will leave;", typeName: "X::Syntax::Missing", fields: [Field("what", .string("block"))]),
+		DeclarationErrorCase(
+			code: "temp $a := 5", typeName: "X::Bind", fields: [Field("target", .undefined)], declared: ["$a"]),
+		DeclarationErrorCase(
+			code: "constant $k = 1; $k := 2", typeName: "X::Bind", fields: [Field("target", .undefined)]),
+		DeclarationErrorCase(
+			code: "say @_", typeName: "X::Placeholder::Mainline", fields: [Field("placeholder", .string("@_"))]),
+		DeclarationErrorCase(
+			code: "say %_", typeName: "X::Placeholder::Mainline", fields: [Field("placeholder", .string("%_"))]),
+		DeclarationErrorCase(
+			code: "say $:a", typeName: "X::Placeholder::Mainline", fields: [Field("placeholder", .string("$:a"))]),
+		DeclarationErrorCase(
+			code: "sub f($a) { @_ }", typeName: "X::Signature::Placeholder",
+			fields: [Field("placeholder", .string("@_"))]),
+		DeclarationErrorCase(
+			code: "sub f($a) { %_ }", typeName: "X::Signature::Placeholder",
+			fields: [Field("placeholder", .string("%_"))]),
+		DeclarationErrorCase(
+			code: "{ my $a; $^a }", typeName: "X::Redeclaration",
+			fields: [
+				Field("symbol", .string("$^a")), Field("postfix", .string("as a placeholder parameter")),
+				Field("what", .string("symbol")),
+			]),
+		DeclarationErrorCase(
+			code: "{YOU_ARE_HERE}", typeName: "X::Syntax::Reserved",
+			fields: [
+				Field("reserved", .string("use of {YOU_ARE_HERE} outside of a setting")),
+				Field(
+					"instead",
+					.string(" (use whitespace if not a setting, or rename file with .setting extension?)")),
+			]),
+	]
+
+	@Test("the error and its attributes", arguments: DeclarationErrorFieldTests.errorCases)
+	func attributes(_ errorCase: DeclarationErrorCase) {
+		let rejected = failure(of: errorCase.code, declared: errorCase.declared)
+		#expect(rejected?.typeName == errorCase.typeName, "parsing \(errorCase.code)")
+		#expect(rejected?.primary.kind.fields == errorCase.fields, "parsing \(errorCase.code)")
+	}
+
+	@Test("a type that nothing declares is two errors: the type is not declared and the declarator is malformed", arguments: [
+		("my F $q", "F"), ("my F ($a, $b)", "F"), ("my F constant x = 1", "F"), ("my Foo::Bar $q", "Foo::Bar"),
+	])
+	func unknownType(code: String, name: String) {
+		let rejected = failure(of: code)
+		#expect(rejected?.typeName == "X::Comp::Group", "parsing \(code)")
+		let kinds = rejected?.errors.map { $0.typeName }
+		#expect(kinds?.contains("X::Undeclared") == true, "parsing \(code)")
+		#expect(kinds?.contains("X::Syntax::Malformed") == true, "parsing \(code)")
+		let undeclared = rejected?.errors.first { $0.typeName == "X::Undeclared" }
+		#expect(undeclared?.kind.fields == [Field("what", .string("Type")), Field("symbol", .string(name))])
+		let malformed = rejected?.errors.first { $0.typeName == "X::Syntax::Malformed" }
+		#expect(malformed?.kind.fields == [Field("what", .string("my"))])
+	}
+
+	@Test("the phases of a variable that are left for later", arguments: [
+		"check", "init", "end", "enter", "keep", "undo", "first", "next", "last", "pre", "post",
+	])
+	func laterPhases(phase: String) {
+		let rejected = failure(of: "my $q will \(phase) { }")
+		#expect(rejected?.typeName == "X::NYI", "will \(phase)")
+		#expect(rejected?.primary.kind == .notYetImplemented(feature: "Variable trait 'will \(phase) {...}'"))
+	}
+
+	@Test("the phases that are handled")
+	func handledPhases() throws {
+		_ = try parsedStatements("my $q will leave { }", declared: [])
+		_ = try parsedStatements("my $q will begin { }", declared: [])
+	}
+
+	@Test("two phases that the language has and the parser does not take", arguments: ["compose", "final"])
+	func unnamedPhases(phase: String) {
+		let rejected = failure(of: "my $q will \(phase) { }")
+		#expect(rejected?.primary.kind == .notYetImplemented(feature: "Variable trait 'will \(phase) {...}'"))
+	}
+
+	@Test("an initializer with a dot on a constant without a type is left for later")
+	func dotInitializerOnConstant() {
+		let rejected = failure(of: "constant C .= new")
+		#expect(rejected?.primary.kind == .notYetImplemented(feature: "The initializer .= on a constant without a type"))
+	}
+}

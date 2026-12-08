@@ -250,6 +250,17 @@ public struct DescriptorFlags: OptionSet, BitwiseCopyable, Sendable {
 	/// never `unconstrained`, so the inline path of an assignment leaves the
 	/// container to the full one, which puts it into its array first.
 	public static let vivifying = DescriptorFlags(rawValue: 1 << 2)
+	/// The container takes only an instance (`my Int:D $x`). Such a
+	/// descriptor is never `unconstrained`, whatever its constraint, so
+	/// the inline path of an assignment leaves the container to the full
+	/// one, which looks at what is about to be stored.
+	public static let definite = DescriptorFlags(rawValue: 1 << 8)
+	/// The container takes only a type object (`my Int:U $x`). Never
+	/// `unconstrained` either.
+	public static let undefinite = DescriptorFlags(rawValue: 1 << 9)
+
+	// Either of the two.
+	static let asksDefinedness: DescriptorFlags = [.definite, .undefinite]
 }
 
 /// Field indices of a closure: an object of a type derived from `Code` with
@@ -592,6 +603,26 @@ public struct CoreIntrinsics: BitwiseCopyable, Sendable {
 	/// bits. One argument: the exact result. Returns it cut off above bit
 	/// 63; a value that is not a long `Int` comes back as it is.
 	public var wrapInt: NativeID
+	/// Gives the list a scope keeps of what it has localized. One
+	/// argument: the register of the list as the scope holds it. Returns
+	/// the list that is there, or a new, empty one when the register holds
+	/// anything else; the code stores the result back.
+	public var restoreList: NativeID
+	/// Notes what a variable holds, to be put back when its scope is left
+	/// (`temp`, `let`). Three arguments: the list of the scope
+	/// (``restoreList``), the target as it is, and `True` for a target
+	/// that is put back only when the scope fails. The target is a
+	/// container, an array or a hash; an array or a hash goes on with a
+	/// copy of its elements and gets the elements it had back. Returns the
+	/// target.
+	public var localize: NativeID
+	/// ``localize`` for an element named by one index. Four arguments: the
+	/// list of the scope, what is indexed, as it is, the index, and the
+	/// word of ``localize``. An element that does not exist is gone again
+	/// once the scope is left. Returns the container of the element.
+	public var localizeAtPosition: NativeID
+	/// ``localizeAtPosition`` for an element named by one key.
+	public var localizeAtKey: NativeID
 	/// What the code of a unit calls before the first of its `INIT`
 	/// blocks. No arguments. While the blocks run, the end of the program
 	/// runs no `END` block; see ``Runtime/runEndPhasers()``.
@@ -605,6 +636,10 @@ public struct CoreIntrinsics: BitwiseCopyable, Sendable {
 		beginInitPhasers = NativeID(raw: 0)
 		endInitPhasers = NativeID(raw: 0)
 		wrapInt = NativeID(raw: 0)
+		restoreList = NativeID(raw: 0)
+		localize = NativeID(raw: 0)
+		localizeAtPosition = NativeID(raw: 0)
+		localizeAtKey = NativeID(raw: 0)
 		vivifyArray = NativeID(raw: 0)
 		dynamicVariable = NativeID(raw: 0)
 		bindPosition = NativeID(raw: 0)

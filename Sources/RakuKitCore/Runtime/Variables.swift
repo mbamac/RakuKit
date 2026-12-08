@@ -396,6 +396,66 @@ extension Runtime {
 		return heap.permanentRoot(slot)
 	}
 
+	// MARK: The default of a variable
+
+	/// Gives a variable the value it holds before anything is assigned
+	/// and goes back to when `Nil` is assigned: `is default(value)`.
+	///
+	/// A scalar variable gets a descriptor of its own with that default
+	/// and holds the default from now on. An array or a hash gets the
+	/// default for its elements: an element that does not exist reads as
+	/// it, and assigning `Nil` to an element stores it. The elements the
+	/// array or the hash already has keep the default they were made with.
+	/// The type constraint of the variable, and what it asks about a value
+	/// being defined, stay as they are; the default itself is not checked
+	/// against them.
+	///
+	/// - Parameters:
+	///   - target: The variable as it is: the container of a scalar
+	///     variable, an array or a hash.
+	///   - value: The default; a container is replaced by its content.
+	/// - Throws: ``Raise`` when the target is none of the three.
+	public mutating func setDefault(of target: Value, to value: Value) throws(Raise) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(target)
+		let content = heap.keep(heap.decont(value))
+		if target.isContainer {
+			let old = heap.field(target.ref, ScalarLayout.descriptor).ref
+			let descriptor = makeDescriptor(like: old, defaultValue: content)
+			heap.setField(target.ref, ScalarLayout.descriptor, .object(descriptor))
+			heap.setField(target.ref, ScalarLayout.value, content)
+			return
+		}
+		if heap.isArray(target) && heap.isDefined(target) {
+			let descriptor = makeDescriptor(like: elementDescriptor(target.ref), defaultValue: content)
+			heap.setField(target.ref, ListLayout.descriptor, .object(descriptor))
+			return
+		}
+		if heap.isHash(target) && heap.isDefined(target) {
+			let descriptor = makeDescriptor(like: hashElementDescriptor(target.ref), defaultValue: content)
+			heap.setField(target.ref, HashLayout.descriptor, .object(descriptor))
+			return
+		}
+		throw raise(.adHoc, "Cannot give a default to \(describeForMessage(target))")
+	}
+
+	// A descriptor with the constraint, the name and the question about
+	// being defined of another, and a default of its own. Both arguments
+	// are kept alive by the caller.
+	mutating func makeDescriptor(like old: ObjRef, defaultValue: Value) -> ObjRef {
+		let flags = DescriptorFlags(rawValue: heap.aux(of: old))
+		let constraint = heap.typeID(of: heap.field(old, DescriptorLayout.constraint))
+		let name = heap.string(of: heap.field(old, DescriptorLayout.name))
+		var definedness = ParameterInfo.Definedness.any
+		if flags.contains(.definite) {
+			definedness = .defined
+		} else if flags.contains(.undefinite) {
+			definedness = .undefined
+		}
+		return makeDescriptor(constraint: constraint, defaultValue: defaultValue, name: name, definedness: definedness)
+	}
+
 	// MARK: Coercing variables
 
 	/// Makes a variable turn what is assigned to it into a value of one

@@ -230,20 +230,51 @@ public struct Block: Equatable, Sendable {
 	public var scope: ScopeID
 	/// The source covered by the block, braces included.
 	public var range: SourceRange
-	/// The placeholder variables (`$^a`) used directly in the block, each
-	/// once, as first written, in the order of their names without sigil
-	/// and twigil. They are the parameters of the block: it takes exactly
-	/// as many positional arguments, in this order, and no topic of its
-	/// own. Empty for a block without placeholders. A block, a routine or a
-	/// method that has a signature never has any.
-	public var placeholders: [Variable]
+	/// The parameters the block takes because of the variables used
+	/// directly in it: the placeholder variables (`$^a`, `$:a`) and the
+	/// two that collect what is left (`@_`, `%_`). Each stands once, in
+	/// the order of the signature they make up: the positional ones in the
+	/// order of their names without sigil and twigil, then the named ones
+	/// in the order of their names, then `@_`, then `%_`. With any of
+	/// them the block takes exactly these arguments and no topic of its
+	/// own. Empty for a block without them. A block, a routine or a method
+	/// that has a signature never has any.
+	public var placeholders: [Placeholder]
 
 	/// Creates a block node.
-	public init(statements: [Statement], scope: ScopeID, range: SourceRange, placeholders: [Variable] = []) {
+	public init(statements: [Statement], scope: ScopeID, range: SourceRange, placeholders: [Placeholder] = []) {
 		self.statements = statements
 		self.scope = scope
 		self.range = range
 		self.placeholders = placeholders
+	}
+
+	/// The signature ``placeholders`` stand for, or nil for a block
+	/// without any. Its range is the range of the block.
+	public var implicitSignature: Signature? {
+		if placeholders.isEmpty {
+			return nil
+		}
+		return Signature(parameters: placeholders.map { $0.parameter }, range: range)
+	}
+}
+
+/// A parameter a block has because a variable in it asks for one.
+public struct Placeholder: Equatable, Sendable {
+	/// The variable as first written in the block, twigil included:
+	/// `$^a`, `$:a`, `@_`, `%_`. In the block the parameter is known under
+	/// this name and under the name without the twigil.
+	public var written: Variable
+	/// The parameter, as a signature would spell it. Its variable has no
+	/// twigil. `$^a` gives a required positional parameter, `$:a` a
+	/// required named one, `@_` and `%_` the parameters that collect the
+	/// remaining positional and named arguments.
+	public var parameter: Parameter
+
+	/// Creates a placeholder node.
+	public init(written: Variable, parameter: Parameter) {
+		self.written = written
+		self.parameter = parameter
 	}
 }
 
@@ -459,6 +490,19 @@ public enum StatementModifierKeyword: String, Equatable, Sendable {
 		case .while, .until, .for, .given: return true
 		}
 	}
+
+	/// True for the modifiers under which a block written as the whole
+	/// statement is run, not taken as a value: bare braces are a
+	/// ``StatementKind/block(_:)`` even where braces are otherwise values,
+	/// and an arrow block is called with what the modifier hands on (the
+	/// value of the condition, the topic, the elements). This is the one
+	/// place that says which modifiers do so.
+	public var runsBlockBody: Bool {
+		switch self {
+		case .if, .unless, .with, .without, .given, .for, .while, .until: return true
+		case .when: return false
+		}
+	}
 }
 
 /// One modifier after a statement.
@@ -486,7 +530,11 @@ public struct StatementModifier: Equatable, Sendable {
 /// tested anew in every turn. No modifier opens a scope.
 public struct ModifiedStatement: Equatable, Sendable {
 	/// What the modifiers govern: an expression statement, or a bare block,
-	/// which is run (not taken as a value) each time.
+	/// which is run (not taken as a value) each time. Under a modifier
+	/// whose ``StatementModifierKeyword/runsBlockBody`` is true, braces
+	/// alone are always the latter, wherever the statement stands; a block
+	/// with ``Block/placeholders`` is then handed what the modifier has
+	/// (the value of the condition, the topic, the elements).
 	public var body: Statement
 	/// The `if`, `unless`, `with` or `without` modifier, if there is one.
 	/// After `with` and `without` the value of the expression is the topic
@@ -738,8 +786,7 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// routine or method that the term belongs to says so in
 	/// ``RoutineDeclaration/usesCallerContext``.
 	case callerContext
-	/// A name without a sigil declared for a value: `my \x = …` or
-	/// `constant X = …`.
+	/// A name without a sigil declared for a value: `my \x = …`.
 	case termDeclaration(TermDeclaration)
 	/// A method call written with `.=`, as in `@a .= sort` and
 	/// `$x.=trim`: the method is called on the invocant, and what it gives
@@ -790,6 +837,113 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// term is the only way to the class. Every evaluation of the
 	/// program text gives the same class.
 	case anonymousClass(ClassDeclaration)
+	/// `temp` or `let` in front of a term, as in `temp $x = 5`: the term
+	/// gets back the value it has now when the block around is left.
+	case localized(Localized)
+	/// A constant, as in `constant X = 5`, `my Int constant $x = 5` and
+	/// `constant @ = 1, 2`.
+	case constantDeclaration(ConstantDeclaration)
+}
+
+/// The words that put a value back when a block is left.
+public enum LocalizerKeyword: String, Equatable, Sendable {
+	/// The value comes back however the block is left.
+	case temp
+	/// The value comes back only when the block is left without success:
+	/// by an exception, a failure, a jump out of it, or with an undefined
+	/// value.
+	case `let`
+}
+
+/// `temp` or `let` applied to a term.
+///
+/// The target is evaluated as what it stands for, not as its value: a
+/// variable, an element of an array or of a hash, an attribute, or
+/// anything else that gives a container, an array or a hash. What it holds
+/// at that moment is remembered and put back when the innermost block
+/// around the term is left. The value of the term is the target itself, so
+/// it can be assigned to, incremented and called methods on. Whether the
+/// target can be restored is only known when the program runs.
+///
+/// The two words bind like a symbolic unary operator. Whether an `=` after
+/// the term assigns one value or a list follows from the target the way it
+/// would without the word.
+public struct Localized: Equatable, Sendable {
+	/// The word.
+	public var keyword: LocalizerKeyword
+	/// What is to be restored.
+	public var target: Expr
+	/// The source covered by the word.
+	public var keywordRange: SourceRange
+
+	/// Creates a localizer node.
+	public init(keyword: LocalizerKeyword, target: Expr, keywordRange: SourceRange) {
+		self.keyword = keyword
+		self.target = target
+		self.keywordRange = keywordRange
+	}
+}
+
+/// What a constant is declared as.
+public enum ConstantTarget: Equatable, Sendable {
+	/// A name without a sigil, as in `constant X` and `constant \x`; a use
+	/// of it is ``ExprKind/termName(_:)``. The range covers the name
+	/// without the backslash.
+	case term(name: String, nameRange: SourceRange)
+	/// A name with a sigil and without a twigil, as in `constant $x`; a
+	/// use of it is ``ExprKind/variable(_:)``. The sigil says what the
+	/// value has to be: anything after `$`, a positional value after `@`,
+	/// an associative one after `%`, a callable one after `&`.
+	case variable(Variable)
+	/// A sigil alone, as in `constant @ = 1, 2`: nothing is declared, and
+	/// only the value of the term gives access to the constant. The sigil
+	/// means what it means in ``variable(_:)``.
+	case anonymous(Sigil)
+}
+
+/// A constant: `constant X = 5`, `my Int constant $x = 5`,
+/// `our constant @list = 1, 2`, `my Foo constant F .= new`.
+///
+/// The name stands for the value itself, never for a container, and cannot
+/// be assigned or bound to afterwards. It is declared once the initializer
+/// has been read: the initializer cannot use the constant it defines. A
+/// second constant of the same name in one scope is an error. The value of
+/// the term is the value of the constant.
+///
+/// The initializer always takes the whole list that follows it. Written
+/// with `.=`, it is the call of the method on ``type``, and the parser
+/// hands it on as ``Initializer/assign(_:)`` of that call.
+public struct ConstantDeclaration: Equatable, Sendable {
+	/// The declarator. Nil when none is written: the constant then belongs
+	/// to the current package as well, like one declared with `our`. Never
+	/// ``DeclarationScope/state``.
+	public var scope: DeclarationScope?
+	/// The type written in front of the word `constant`, if any; the value
+	/// has to fit it. Only a constant with the sigil `$` or without a
+	/// sigil takes one.
+	public var type: TypeConstraint?
+	/// What is declared.
+	public var target: ConstantTarget
+	/// The initializer; a constant always has one. `=` and `:=` give the
+	/// same constant.
+	public var initializer: Initializer
+	/// `is export`, when written.
+	public var export: ExportTrait?
+
+	/// Creates a constant declaration node.
+	public init(
+		scope: DeclarationScope?,
+		type: TypeConstraint? = nil,
+		target: ConstantTarget,
+		initializer: Initializer,
+		export: ExportTrait? = nil
+	) {
+		self.scope = scope
+		self.type = type
+		self.target = target
+		self.initializer = initializer
+		self.export = export
+	}
 }
 
 /// A routine written as an expression with stars in it.
@@ -880,14 +1034,35 @@ public struct DeclaredVariable: Equatable, Sendable {
 	/// The variable, or nil for a sigil without a name, which takes its
 	/// part of the values and cannot be reached afterwards.
 	public var variable: Variable?
-	/// The source covered by the type and the variable.
+	/// The source covered by the type, the variable and the default value.
 	public var range: SourceRange
+	/// The expression written after `=` inside the list, as in
+	/// `my ($a = 5, $b)`: the value the variable starts with when the list
+	/// has no initializer. With an initializer after the list it is not
+	/// used at all, not even for a variable that no value is left for.
+	public var defaultValue: Expr? {
+		get {
+			return defaultValueStorage.first
+		}
+		set {
+			defaultValueStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``defaultValue``: empty or one element.
+	private var defaultValueStorage: [Expr]
 
 	/// Creates an element of a declaration list.
-	public init(type: TypeConstraint?, sigil: Sigil, variable: Variable?, range: SourceRange) {
+	public init(
+		type: TypeConstraint?,
+		sigil: Sigil,
+		variable: Variable?,
+		defaultValue: Expr? = nil,
+		range: SourceRange
+	) {
 		self.type = type
 		self.sigil = sigil
 		self.variable = variable
+		self.defaultValueStorage = defaultValue.map { [$0] } ?? []
 		self.range = range
 	}
 }
@@ -908,12 +1083,32 @@ public struct VariableListDeclaration: Equatable, Sendable {
 	/// The expression after `=`, or nil without one. With the declarator
 	/// `state` it runs only the first time the declaration is reached.
 	public var initializer: Expr?
+	/// What `is default(…)` and `will …` written after the closing
+	/// parenthesis say, as in `my ($a, $b) is default(7)`: they hold for
+	/// every variable of the list, each as if it stood after that variable
+	/// alone. Without either, ``VariableTraits/isEmpty`` is true.
+	public var traits: VariableTraits {
+		get {
+			return traitsStorage.first ?? VariableTraits()
+		}
+		set {
+			traitsStorage = newValue.isEmpty ? [] : [newValue]
+		}
+	}
+	/// Holds ``traits``: empty or one element.
+	private var traitsStorage: [VariableTraits]
 
 	/// Creates a declaration list node.
-	public init(scope: DeclarationScope, elements: [DeclaredVariable], initializer: Expr?) {
+	public init(
+		scope: DeclarationScope,
+		elements: [DeclaredVariable],
+		initializer: Expr?,
+		traits: VariableTraits = VariableTraits()
+	) {
 		self.scope = scope
 		self.elements = elements
 		self.initializer = initializer
+		self.traitsStorage = traits.isEmpty ? [] : [traits]
 	}
 }
 
@@ -940,8 +1135,7 @@ public struct AnonymousVariableDeclaration: Equatable, Sendable {
 	}
 }
 
-/// A name without a sigil declared for a value: `my \x = 3`, `my Int \x := $y`,
-/// `constant X = 5`, `my constant X = 5`.
+/// A name without a sigil declared for a value: `my \x = 3`, `my Int \x := $y`.
 ///
 /// The name stands for the value itself, not for a container: it cannot be
 /// assigned to afterwards, and when the value came with a container (the
@@ -949,45 +1143,33 @@ public struct AnonymousVariableDeclaration: Equatable, Sendable {
 /// the name is ``ExprKind/termName(_:)``. The value of the term is the
 /// value the name was given.
 ///
-/// The name of `my \x` is declared before the initializer is read, the
-/// name of a constant after it.
+/// The name is declared before the initializer is read. A constant is a
+/// node of its own (``ConstantDeclaration``).
 public struct TermDeclaration: Equatable, Sendable {
-	/// The declarator. Nil when none is written, which only a constant
-	/// allows; the constant then belongs to the current package as well,
-	/// like one declared with `our`.
-	public var scope: DeclarationScope?
-	/// True for a declaration with `constant`: the initializer is computed
-	/// once, when the declaration is compiled.
-	public var isConstant: Bool
+	/// The declarator.
+	public var scope: DeclarationScope
 	/// The type written in front of the name, if any; the value has to fit it.
 	public var type: TypeConstraint?
 	/// The name, without the backslash.
 	public var name: String
 	/// The source covered by the name, without the backslash.
 	public var nameRange: SourceRange
-	/// The initializer; a declaration of this kind always has one. For a
-	/// constant it is always ``Initializer/assign(_:)``.
+	/// The initializer; a declaration of this kind always has one.
 	public var initializer: Initializer
-	/// `is export`, when written; only a constant takes it.
-	public var export: ExportTrait?
 
 	/// Creates a term declaration node.
 	public init(
-		scope: DeclarationScope?,
-		isConstant: Bool,
+		scope: DeclarationScope,
 		type: TypeConstraint? = nil,
 		name: String,
 		nameRange: SourceRange,
-		initializer: Initializer,
-		export: ExportTrait? = nil
+		initializer: Initializer
 	) {
 		self.scope = scope
-		self.isConstant = isConstant
 		self.type = type
 		self.name = name
 		self.nameRange = nameRange
 		self.initializer = initializer
-		self.export = export
 	}
 }
 
@@ -1572,22 +1754,19 @@ public struct VariableDeclaration: Equatable, Sendable {
 	public var initializer: Initializer?
 	/// `is export`, when written; only a variable declared with `our` takes it.
 	public var export: ExportTrait?
-	/// The expression in the parentheses of `is default(…)`, when written:
-	/// the value the variable has before anything is assigned to it and
-	/// gets back whenever `Nil` is assigned to it; for an array or a hash,
-	/// the value of every element that has none. Written twice, the last
-	/// one counts.
-	public var defaultValue: Expr? {
+	/// What `is default(…)` and `will …` say about the variable. Without
+	/// either, ``VariableTraits/isEmpty`` is true.
+	public var traits: VariableTraits {
 		get {
-			return defaultValueStorage.first
+			return traitsStorage.first ?? VariableTraits()
 		}
 		set {
-			defaultValueStorage = newValue.map { [$0] } ?? []
+			traitsStorage = newValue.isEmpty ? [] : [newValue]
 		}
 	}
-	/// Holds ``defaultValue``: empty or one element; kept out of line
-	/// because few declarations have one.
-	private var defaultValueStorage: [Expr]
+	/// Holds ``traits``: empty or one element; kept out of line because
+	/// few declarations have any.
+	private var traitsStorage: [VariableTraits]
 
 	/// Creates a declaration node.
 	public init(
@@ -1596,14 +1775,95 @@ public struct VariableDeclaration: Equatable, Sendable {
 		variable: Variable,
 		initializer: Initializer?,
 		export: ExportTrait? = nil,
-		defaultValue: Expr? = nil
+		traits: VariableTraits = VariableTraits()
 	) {
 		self.scope = scope
 		self.type = type
 		self.variable = variable
 		self.initializer = initializer
 		self.export = export
-		self.defaultValueStorage = defaultValue.map { [$0] } ?? []
+		self.traitsStorage = traits.isEmpty ? [] : [traits]
+	}
+}
+
+/// The traits of a declared variable that change how it behaves.
+public struct VariableTraits: Equatable, Sendable {
+	/// The expression in the parentheses of `is default(…)`, when written:
+	/// the value the variable has before anything is assigned to it and
+	/// gets back whenever `Nil` is assigned to it; for an array or a hash,
+	/// the value of every element that has none. Written twice, the last
+	/// one counts.
+	public var defaultValue: Expr?
+	/// The blocks written after `will`, in source order, that run while
+	/// the program runs. A block that runs while the program is read
+	/// (`will begin`) has run by the time the node exists and is not here.
+	public var phasers: [VariablePhaser]
+
+	/// Creates a set of traits.
+	public init(defaultValue: Expr? = nil, phasers: [VariablePhaser] = []) {
+		self.defaultValue = defaultValue
+		self.phasers = phasers
+	}
+
+	/// True when no trait is written.
+	public var isEmpty: Bool {
+		return defaultValue == nil && phasers.isEmpty
+	}
+}
+
+/// The moments a block written after `will` can run at.
+public enum VariablePhase: String, Equatable, Sendable, CaseIterable {
+	/// At once, while the program is read.
+	case begin
+	/// When the reading of the unit is over.
+	case check
+	/// When the program starts.
+	case `init`
+	/// When the program ends.
+	case end
+	/// Every time the block around the declaration is entered.
+	case enter
+	/// Every time the block around the declaration is left.
+	case leave
+	/// When the block around the declaration is left with success.
+	case keep
+	/// When the block around the declaration is left without success.
+	case undo
+	/// Before the first turn of the loop around the declaration.
+	case first
+	/// At the end of every turn of the loop around the declaration.
+	case next
+	/// After the last turn of the loop around the declaration.
+	case last
+	/// Before the block around the declaration runs; its value has to be true.
+	case pre
+	/// After the block around the declaration has run; its value has to be true.
+	case post
+}
+
+/// A block written after `will` in a variable declaration, as in
+/// `my $x will leave { say $_ }`.
+///
+/// The block belongs to the block around the declaration and runs at the
+/// moment ``phase`` names, with the declared variable itself as its only
+/// argument: the container of a scalar, the array or the hash. Braces
+/// alone get that argument as their topic: the parser gives them the
+/// signature of one parameter `$_` that is bound without a copy. An arrow
+/// block (`will leave -> $v { }`) keeps the signature it is written with.
+/// The name of the variable is not visible in the block.
+public struct VariablePhaser: Equatable, Sendable {
+	/// When the block runs.
+	public var phase: VariablePhase
+	/// The block; its signature is never nil.
+	public var block: ArrowBlock
+	/// The source covered by `will` and the name of the phase.
+	public var keywordRange: SourceRange
+
+	/// Creates a variable phaser node.
+	public init(phase: VariablePhase, block: ArrowBlock, keywordRange: SourceRange) {
+		self.phase = phase
+		self.block = block
+		self.keywordRange = keywordRange
 	}
 }
 

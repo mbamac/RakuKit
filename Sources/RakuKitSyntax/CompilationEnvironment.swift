@@ -106,6 +106,32 @@ public protocol CompilationEnvironment: AnyObject {
 	/// - Returns: The class or role of the method, or nil for text that
 	///   stands on its own.
 	func enclosingObject() -> EnclosingObject?
+
+	/// Tells what a pragma such as `use variables :D` says, at this point
+	/// of the program, about the types of one kind of declaration that are
+	/// written without `:D`, `:U` or `:_`.
+	///
+	/// The pragma holds from its statement to the end of the block it
+	/// stands in; the environment, which is told of every `use` and of
+	/// every scope, keeps track of it and checks its arguments. The parser
+	/// asks for every declaration of the kind and writes the answer into
+	/// the type of the declaration, so nothing else has to know the pragma.
+	/// - Parameter kind: The kind of declaration.
+	/// - Returns: What the pragma in effect says, or nil without one.
+	func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness?
+}
+
+/// The pragmas that give a type written without `:D`, `:U` or `:_` one of
+/// the three, each for one kind of declaration.
+public enum DefinednessPragma: String, Equatable, Sendable {
+	/// `use variables`: variables declared with `my`, `our` and `state`.
+	case variables
+	/// `use attributes`: attributes of classes and roles.
+	case attributes
+	/// `use parameters`: parameters of routines and blocks.
+	case parameters
+	/// `use invocant`: invocants of methods.
+	case invocant
 }
 
 /// The class or role of the method that a text is compiled inside of; see
@@ -133,6 +159,11 @@ public struct EnclosingObject: Equatable, Sendable {
 extension CompilationEnvironment {
 	/// Nothing: text is taken to stand on its own.
 	public func enclosingObject() -> EnclosingObject? {
+		return nil
+	}
+
+	/// Nothing: an environment that keeps no pragmas leaves every type as written.
+	public func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness? {
 		return nil
 	}
 
@@ -293,15 +324,26 @@ public enum Declaration: Equatable, Sendable {
 	/// with ``ScopeKind/package(_:)``; the name stands for the package.
 	/// What was declared in the scope before belongs to no package.
 	case unitPackage(PackageSymbol)
-	/// A placeholder variable (`$^a`), declared where it is first used in
-	/// the block, routine or method whose scope is current. It is a
-	/// positional parameter of that scope; the parameters of a scope are
-	/// ordered by their names, not by their first uses, and the order is
+	/// A placeholder variable (`$^a`, `$:a`) or one of the two variables
+	/// that collect the remaining arguments (`@_`, `%_`), declared where
+	/// it is first used in the block or routine whose scope is current. It
+	/// is a parameter of that scope; the parameters of a scope are ordered
+	/// by their kinds and names, not by their first uses, and the order is
 	/// only settled when the scope closes (``Block/placeholders``). The
 	/// variable is given as written, with its twigil; from here to the end
 	/// of the scope the same name without the twigil (`$a`) stands for the
 	/// same variable.
 	case placeholder(Variable)
+	/// A constant with a sigil, as in `constant $x = 5`, declared once its
+	/// initializer has been read. From here to the end of the current
+	/// scope ``CompilationEnvironment/isDeclared(_:)`` answers true for the
+	/// variable, which stands for a value without a container; a constant
+	/// with the sigil `&` makes its name a routine as well. Unlike a
+	/// variable, a second constant of the name in the same scope is a
+	/// redeclaration, reported just past the declaration. `scope` is nil
+	/// when no declarator is written: the constant then belongs to the
+	/// current package too.
+	case constantVariable(scope: DeclarationScope?, variable: Variable)
 }
 
 /// What a name without a sigil is declared as.

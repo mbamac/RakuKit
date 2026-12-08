@@ -38,6 +38,11 @@
 // others; it is thrown once all of them have run, in place of what was
 // ending the scope.
 //
+// An action that is a list of localized variables (`LeaveInfo.Kind.restore`)
+// is carried out where it is met, without a call (`settleLeaveAction`,
+// `restoreLocalized`); so is the choice whether an action that depends on
+// how its scope ended runs at all.
+//
 // An unwinding inside a loop does not run its actions from here. It is a
 // record of the task (`Unwinding`) that says where it is going, and each
 // action is a frame of the loop: `continueUnwinding` enters the next one
@@ -1039,21 +1044,68 @@ extension Runtime {
 			if target >= Int(entry.start) && target < Int(entry.end) {
 				continue
 			}
+			// A frame that goes this way has not returned.
+			if settleLeaveAction(entry, task, record, returned: nil) {
+				continue
+			}
 			// The scope may be left before its closure exists.
 			let callable = heap.decont(task.pointee.registers[Int(record.base) + Int(entry.register)])
 			guard heap.isInvocable(callable) else {
 				continue
 			}
-			runLeaveAction(task, callable.ref, above: Int(record.limit), &failures)
+			var argument: UnsafePointer<Value>? = nil
+			if entry.argument != LeaveInfo.noRegister {
+				argument = UnsafePointer(task.pointee.registers) + (Int(record.base) + Int(entry.argument))
+			}
+			runLeaveAction(task, callable.ref, passing: argument, above: Int(record.limit), &failures)
 		}
+	}
+
+	// Does what a leave action asks for without a call, and tells whether
+	// that is all of it: a list of localized variables is put back here,
+	// and a closure that depends on how its scope ended is passed over
+	// when the scope ended the other way. `record` is the frame that
+	// leaves the range of the action; `returned` is the value that frame
+	// returns, nil when it ends any other way or does not end.
+	mutating func settleLeaveAction(
+		_ entry: LeaveInfo,
+		_ task: UnsafeMutablePointer<VMTask>,
+		_ record: FrameRecord,
+		returned: Value?
+	) -> Bool {
+		let conditions = LeaveInfo.Flags.onFailure.rawValue | LeaveInfo.Flags.onSuccess.rawValue
+		let isRestore = entry.kind == LeaveInfo.Kind.restore.rawValue
+		if !isRestore && entry.flags & conditions == 0 {
+			return false
+		}
+		// How the scope ended. The body of a code object whose frame
+		// returns has succeeded when the value returned is defined. Any
+		// other scope, and such a body left any other way, has succeeded
+		// when the code ran off its end and left a defined value in the
+		// register of its outcome, which holds nothing defined before.
+		var succeeded = false
+		if let returned, entry.flags & LeaveInfo.Flags.frameScope.rawValue != 0 {
+			succeeded = scopeSucceeded(with: returned)
+		} else if entry.outcome != LeaveInfo.noRegister {
+			succeeded = scopeSucceeded(with: task.pointee.registers[Int(record.base) + Int(entry.outcome)])
+		}
+		if isRestore {
+			restoreLocalized(task.pointee.registers[Int(record.base) + Int(entry.register)], succeeded: succeeded)
+			return true
+		}
+		let wanted = succeeded ? LeaveInfo.Flags.onSuccess.rawValue : LeaveInfo.Flags.onFailure.rawValue
+		return entry.flags & wanted == 0
 	}
 
 	// Calls one leave action, above the frame that is being left. Whatever
 	// is pending is set aside for the call; what the action throws is
-	// noted and does not get out.
+	// noted and does not get out. `argument` is where the one argument of
+	// the action lies, a register of the frame that is being left; nil
+	// for an action that takes none.
 	mutating func runLeaveAction(
 		_ task: UnsafeMutablePointer<VMTask>,
 		_ callable: ObjRef,
+		passing argument: UnsafePointer<Value>?,
 		above limit: Int,
 		_ failures: inout LeaveFailures
 	) {
@@ -1062,7 +1114,11 @@ extension Runtime {
 		let savedAbandoned = abandonedPC
 		task.pointee.top = limit
 		do {
-			_ = try callCode(callable, UnsafePointer(task.pointee.registers), 0)
+			if let argument {
+				_ = try callCode(callable, argument, 1)
+			} else {
+				_ = try callCode(callable, UnsafePointer(task.pointee.registers), 0)
+			}
 		} catch {
 			if takeExit() {
 				failures.exited = true
@@ -1279,6 +1335,12 @@ extension Runtime {
 		}
 		let at = (position - UnsafePointer(info.pointee.entry.instructions)) - 1
 		let registers = task.pointee.registers
+		// The value the frame returns, when this is the frame a return
+		// ends: its caller's slot holds it while the actions run.
+		var returned: Value? = nil
+		if unwinding.pointee.kind == .frameReturn && depth == Int(unwinding.pointee.count) {
+			returned = registers[Int(record.resultSlot)]
+		}
 		var index = Int(unwinding.pointee.nextAction)
 		while index < count {
 			let entry = info.pointee.leaves[index]
@@ -1287,6 +1349,9 @@ extension Runtime {
 				continue
 			}
 			if target >= Int(entry.start) && target < Int(entry.end) {
+				continue
+			}
+			if settleLeaveAction(entry, task, record, returned: returned) {
 				continue
 			}
 			// The scope may be left before its closure exists.
@@ -1298,21 +1363,29 @@ extension Runtime {
 			// The frames given up so far are out of reach from here on.
 			let slot = Int(record.limit)
 			task.pointee.top = slot
-			guard task.pointee.unwindingCount < task.pointee.unwindingCapacity, slot + 2 <= task.pointee.registerCapacity else {
+			let takesArgument = entry.argument != LeaveInfo.noRegister
+			guard task.pointee.unwindingCount < task.pointee.unwindingCapacity,
+				slot + (takesArgument ? 3 : 2) <= task.pointee.registerCapacity
+			else {
 				_ = stackExhausted()
 				noteLeaveActionOutcome(unwinding)
 				continue
 			}
 			// The action stays rooted in the register of the frame that
-			// is being left.
+			// is being left, and so does its argument.
 			registers[slot] = .absent
 			registers[slot + 1] = callable
+			var caller = controlSupport.leaveCaller
+			if takesArgument {
+				registers[slot + 2] = registers[Int(record.base) + Int(entry.argument)]
+				caller = controlSupport.leaveCallerWithArgument
+			}
 			do {
 				let first = try enterFrame(
 					task,
-					heap.permanentRoot(controlSupport.leaveCaller),
+					heap.permanentRoot(caller),
 					base: slot + 1,
-					argumentCount: 1,
+					argumentCount: takesArgument ? 2 : 1,
 					resultSlot: slot,
 					returnPC: position
 				)

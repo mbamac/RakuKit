@@ -42,12 +42,257 @@ enum TreeSurvey {
 		return found
 	}
 
-	/// The constants a scope declares, in source order.
-	static func constants(in statements: [Statement]) -> [TermDeclaration] {
-		var found: [TermDeclaration] = []
+	/// The declarations of constants in a scope, in source order, each as
+	/// the expression it is: its place in the source tells two constants
+	/// without a name apart.
+	static func constants(in statements: [Statement]) -> [Expr] {
+		var found: [Expr] = []
 		visit(statements, reach: .scope) { expression in
-			if case .termDeclaration(let declaration) = expression.kind, declaration.isConstant {
-				found.append(declaration)
+			if case .constantDeclaration = expression.kind {
+				found.append(expression)
+			}
+		}
+		return found
+	}
+
+	/// What leaving a scope has to do beyond ending it.
+	struct LeavingNeeds {
+		/// `temp` or `let` is applied to something in the scope.
+		var localizes = false
+		/// `let` is: how the scope ends matters.
+		var usesLet = false
+		/// Number of blocks variables of the scope are declared with to
+		/// run when it is left (`will leave`).
+		var leavePhasers = 0
+
+		var isEmpty: Bool { !localizes && leavePhasers == 0 }
+	}
+
+	/// What the statements of one scope ask of leaving it.
+	static func leavingNeeds(of statements: [Statement]) -> LeavingNeeds {
+		var needs = LeavingNeeds()
+		visit(statements, reach: .scope) { expression in
+			switch expression.kind {
+			case .localized(let localized):
+				needs.localizes = true
+				if localized.keyword == .let {
+					needs.usesLet = true
+				}
+			case .declaration(let declaration):
+				for phaser in declaration.traits.phasers where phaser.phase == .leave {
+					needs.leavePhasers += 1
+				}
+			case .declarationList(let list):
+				// A block written after a list runs once for every
+				// variable of it that has a name.
+				var named = 0
+				for element in list.elements where element.variable != nil {
+					named += 1
+				}
+				for phaser in list.traits.phasers where phaser.phase == .leave {
+					needs.leavePhasers += named
+				}
+			default:
+				break
+			}
+		}
+		return needs
+	}
+
+	/// Tells whether any scope of the statements, however deep, asks
+	/// anything of leaving it. A unit in which none does never looks at
+	/// its scopes one by one.
+	static func leavesScopes(_ statements: [Statement]) -> Bool {
+		var found = false
+		visit(statements, reach: .unit) { expression in
+			switch expression.kind {
+			case .localized:
+				found = true
+			case .declaration(let declaration):
+				if !declaration.traits.phasers.isEmpty {
+					found = true
+				}
+			case .declarationList(let list):
+				if !list.traits.phasers.isEmpty {
+					found = true
+				}
+			default:
+				break
+			}
+		}
+		return found
+	}
+
+	/// Tells whether a variable is declared with `state` anywhere in the
+	/// statements, however deep.
+	static func declaresState(_ statements: [Statement]) -> Bool {
+		var found = false
+		visit(statements, reach: .unit) { expression in
+			switch expression.kind {
+			case .declaration(let declaration):
+				if declaration.scope == .state {
+					found = true
+				}
+			case .declarationList(let list):
+				if list.scope == .state {
+					found = true
+				}
+			case .anonymousVariable(let declaration):
+				if declaration.scope == .state {
+					found = true
+				}
+			default:
+				break
+			}
+		}
+		return found
+	}
+
+	/// A variable declared with `state` in a block.
+	struct StateSite {
+		/// The scope of the block the declaration stands in.
+		var scope: ScopeID
+		/// The name with its sigil; for a variable without a name, the
+		/// sigil alone.
+		var name: String
+		/// The sigil.
+		var sigil: Sigil
+		/// The type the variable is declared with, if any.
+		var type: TypeConstraint?
+		/// Where the declaration stands, for a variable without a name:
+		/// what tells two of them apart. Nil for a variable with a name.
+		var anonymousAt: Int?
+		/// Where the expression of a declaration with an initializer
+		/// stands: what runs once is told apart by it. Nil without one.
+		var initializedAt: Int?
+	}
+
+	/// The blocks an expression holds itself, not those of the expressions
+	/// it contains: a block used as a value, the body of a routine, what a
+	/// statement prefix governs, a block in a string.
+	static func blocksHeld(by expression: Expr) -> [Block] {
+		switch expression.kind {
+		case .block(let block):
+			return [block]
+		case .arrowBlock(let arrow):
+			return [arrow.body]
+		case .routine(let declaration):
+			return [declaration.body]
+		case .statementPrefix(let prefix):
+			if case .block(let block) = prefix.body, prefix.keyword != .begin {
+				return [block]
+			}
+			return []
+		case .interpolated(let segments):
+			var held: [Block] = []
+			for segment in segments {
+				if case .block(let block) = segment {
+					held.append(block)
+				}
+			}
+			return held
+		default:
+			return []
+		}
+	}
+
+	/// The `state` variables of the blocks written directly in a scope:
+	/// those of the blocks one level in, whatever kind of block each is,
+	/// and of none further in. Such a variable lives as long as one entry
+	/// of the scope around its block does.
+	static func stateSites(inBlocksOf statements: [Statement]) -> [StateSite] {
+		var blocks: [Block] = []
+		// The conditions of the subsets declared in the scope. A condition
+		// is code of its own that runs once for every value it is asked
+		// about, and what it keeps has to outlast that: the condition and
+		// the blocks written in it count as blocks of this scope.
+		var conditions: [WhereClause] = []
+		visit(
+			statements, reach: .scope,
+			{ expression in
+				blocks.append(contentsOf: blocksHeld(by: expression))
+				if case .subsetDeclaration(let declaration) = expression.kind, let constraint = declaration.constraint {
+					conditions.append(constraint)
+				}
+			},
+			each: { statement in
+				switch statement.kind {
+				case .block(let block):
+					blocks.append(block)
+				case .conditional(let conditional):
+					for branch in conditional.branches {
+						blocks.append(branch.body)
+					}
+					if let elseBlock = conditional.elseBlock {
+						blocks.append(elseBlock)
+					}
+				case .whileLoop(let loop):
+					blocks.append(loop.body)
+				case .forLoop(let loop):
+					blocks.append(loop.body)
+				case .loop(let loop):
+					blocks.append(loop.body)
+				case .when(let when):
+					blocks.append(when.body)
+				case .given(let given):
+					blocks.append(given.body)
+				case .expression, .modified, .use, .handler, .unit:
+					break
+				}
+			})
+		for condition in conditions {
+			let expression = condition.expression
+			let statement = Statement(kind: .expression(expression), range: expression.range)
+			blocks.append(Block(statements: [statement], scope: condition.scope, range: expression.range))
+			visit(statement, reach: .scope) { inner in
+				blocks.append(contentsOf: blocksHeld(by: inner))
+			}
+		}
+		var found: [StateSite] = []
+		for block in blocks {
+			visit(block.statements, reach: .scope) { expression in
+				let position = expression.range.lowerBound
+				switch expression.kind {
+				case .declaration(let declaration):
+					guard declaration.scope == .state else {
+						break
+					}
+					let needsGuard = declaration.initializer != nil || declaration.traits.defaultValue != nil
+					found.append(StateSite(
+						scope: block.scope, name: declaration.variable.text, sigil: declaration.variable.sigil,
+						type: declaration.type, anonymousAt: nil, initializedAt: needsGuard ? position : nil))
+				case .declarationList(let list):
+					guard list.scope == .state else {
+						break
+					}
+					var isFirst = true
+					for element in list.elements {
+						// One guard for the whole list, noted with its
+						// first variable.
+						let guarded = isFirst && list.initializer != nil ? position : nil
+						if let variable = element.variable {
+							found.append(StateSite(
+								scope: block.scope, name: variable.text, sigil: element.sigil, type: element.type,
+								anonymousAt: nil, initializedAt: guarded))
+							isFirst = false
+						}
+					}
+					if isFirst, list.initializer != nil {
+						// No variable has a name: the guard still needs
+						// its place.
+						found.append(StateSite(
+							scope: block.scope, name: "", sigil: .scalar, type: nil, anonymousAt: nil, initializedAt: position))
+					}
+				case .anonymousVariable(let declaration):
+					guard declaration.scope == .state else {
+						break
+					}
+					found.append(StateSite(
+						scope: block.scope, name: declaration.sigil.rawValue, sigil: declaration.sigil, type: declaration.type,
+						anonymousAt: position, initializedAt: declaration.initializer != nil ? position : nil))
+				default:
+					break
+				}
 			}
 		}
 		return found
@@ -633,6 +878,12 @@ enum TreeSurvey {
 					visit(initial, reach: reach, body, each: each)
 				}
 			}
+			if !declaration.traits.isEmpty {
+				visitTraits(declaration.traits, reach: reach, body, each: each)
+			}
+		case .localized, .constantDeclaration:
+			// Kept out of this function, like the expressions of roles.
+			visitLaterExpression(expression, reach: reach, body, each: each)
 		case .termDeclaration(let declaration):
 			switch declaration.initializer {
 			case .assign(let initial), .bind(let initial):
@@ -775,6 +1026,23 @@ enum TreeSurvey {
 		}
 	}
 
+	// What the traits of a declared variable contain: the default value
+	// belongs to the scope of the declaration; a block after `will` is a
+	// frame of its own, like a block used as a value.
+	@inline(never)
+	static func visitTraits(_ traits: VariableTraits, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void) {
+		if let value = traits.defaultValue {
+			visit(value, reach: reach, body, each: each)
+		}
+		guard reach == .unit || reach == .routine else {
+			return
+		}
+		for phaser in traits.phasers {
+			visit(phaser.block.signature, reach: reach, body, each: each)
+			visit(phaser.block.body.statements, reach: reach, body, each: each)
+		}
+	}
+
 	// What the later kinds of expressions contain.
 	@inline(never)
 	static func visitLaterExpression(_ expression: Expr, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void) {
@@ -783,8 +1051,23 @@ enum TreeSurvey {
 			visit(call.invocant, reach: reach, body, each: each)
 			visit(call.arguments, reach: reach, body, each: each)
 		case .declarationList(let list):
+			for element in list.elements {
+				if let value = element.defaultValue {
+					visit(value, reach: reach, body, each: each)
+				}
+			}
 			if let initializer = list.initializer {
 				visit(initializer, reach: reach, body, each: each)
+			}
+			if !list.traits.isEmpty {
+				visitTraits(list.traits, reach: reach, body, each: each)
+			}
+		case .localized(let localized):
+			visit(localized.target, reach: reach, body, each: each)
+		case .constantDeclaration(let declaration):
+			switch declaration.initializer {
+			case .assign(let initial), .bind(let initial):
+				visit(initial, reach: reach, body, each: each)
 			}
 		case .anonymousVariable(let declaration):
 			if let initializer = declaration.initializer {

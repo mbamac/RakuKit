@@ -154,29 +154,14 @@ enum CoreCaptures {
 		runtime.heap.makeStr("(" + definiteText(&runtime, arguments[0]) + ")")
 	}
 
-	// `is default(value)` on a scalar variable. Two arguments: the
-	// container and the value. The container gets a descriptor of its own
-	// with that default, and holds the default from now on until
-	// something is assigned.
+	// `is default(value)` on a variable. Two arguments: the variable as it
+	// is, a container, an array or a hash, and the value; see
+	// `Runtime.setDefault(of:to:)`.
 	static func variableDefault(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "variable-default", &runtime)
-		let container = arguments[0]
-		guard container.isContainer else {
-			throw runtime.raise(
-				.notYetImplemented,
-				"'is default' on a variable that is not a scalar not yet implemented. Sorry.",
-				fields: [FaultField("feature", .string("'is default' on a variable that is not a scalar"))]
-			)
-		}
-		let value = runtime.heap.decont(arguments[1])
-		let old = runtime.heap.field(container.ref, ScalarLayout.descriptor).ref
-		let constraint = runtime.heap.typeID(of: runtime.heap.field(old, DescriptorLayout.constraint))
-		let name = runtime.heap.string(of: runtime.heap.field(old, DescriptorLayout.name))
-		// The value lies in a register of the caller for the whole call.
-		let descriptor = runtime.makeDescriptor(constraint: constraint, defaultValue: value, name: name)
-		runtime.heap.setField(container.ref, ScalarLayout.descriptor, .object(descriptor))
-		runtime.heap.setField(container.ref, ScalarLayout.value, value)
-		return container
+		// Both lie in registers of the caller for the whole call.
+		try runtime.setDefault(of: arguments[0], to: arguments[1])
+		return arguments[0]
 	}
 
 	// What `left ~~ right` gives once the right side has answered. Two
@@ -226,6 +211,89 @@ enum CoreCaptures {
 		)
 	}
 
+	// The value of a constant, out of what its initializer gave. Four
+	// arguments: that value; what the sigil of the constant asks for (0
+	// nothing, 1 a positional value, 2 an associative one); the type
+	// written in front of `constant`, or `Nil`; and the name of the
+	// constant, for the message.
+	//
+	// A constant with `@` keeps a positional value as it is, takes the
+	// values of a `Seq` as a list, and makes a list of anything else. One
+	// with `%` keeps an associative value and a pair as they are, and makes
+	// a `Map` of anything else, the way a hash is assigned to.
+	static func constantValue(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(4, arguments, "constant-value", &runtime)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var value = runtime.heap.keep(runtime.heap.decont(arguments[0]))
+		let shape = runtime.heap.decont(arguments[1])
+		if shape == .int(1) {
+			if runtime.isSeq(value) {
+				value = runtime.heap.keep(try runtime.reify(value))
+			} else if runtime.heap.isList(value) || runtime.isRange(value) {
+				// Positional already.
+			} else if runtime.heap.isHash(value) && runtime.heap.isDefined(value) {
+				// What a hash caches: the list of its pairs.
+				value = runtime.heap.keep(runtime.hashPairs(value.ref))
+			} else if runtime.findMethod(runtime.symbols.intern("cache"), on: value).kind == .code {
+				// An object whose class says what it caches.
+				var made = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("cache"), on: value))
+				made = runtime.heap.keep(runtime.heap.decont(made))
+				if runtime.isSeq(made) {
+					made = runtime.heap.keep(try runtime.reify(made))
+				}
+				guard runtime.heap.isList(made) || runtime.isRange(made) else {
+					let name = try runtime.stringify(arguments[3])
+					let shown = runtime.describeAsWritten(made)
+					throw runtime.raise(
+						ExceptionName("X::TypeCheck"),
+						"Type check failed in constant declaration of \(name); expected Positional but got \(shown)"
+					)
+				}
+				value = made
+			} else {
+				value = runtime.heap.keep(runtime.makeList([value]))
+			}
+		} else if shape == .int(2), !(runtime.heap.isHash(value) || runtime.heap.isPair(value)) {
+			if runtime.findMethod(runtime.symbols.intern("Map"), on: value).kind == .code {
+				// An object whose class says what `Map` it is.
+				var made = try runtime.callMethod(runtime.symbols.intern("Map"), on: value)
+				made = runtime.heap.keep(runtime.heap.decont(made))
+				guard (runtime.heap.isHash(made) && runtime.heap.isDefined(made)) || runtime.heap.isPair(made) else {
+					let name = try runtime.stringify(arguments[3])
+					let shown = runtime.describeAsWritten(made)
+					throw runtime.raise(
+						ExceptionName("X::TypeCheck"),
+						"Type check failed in constant declaration of \(name); expected Associative but got \(shown)"
+					)
+				}
+				value = made
+			} else {
+				// A `Map` filled by the rule of an assignment to a hash:
+				// one value alone is a key without its value, and fails
+				// as that.
+				let map = runtime.heap.keep(runtime.makeHash(type: .map))
+				try runtime.hashAssign(map.ref, from: value)
+				value = map
+			}
+		}
+		let wantedObject = runtime.heap.decont(arguments[2])
+		if wantedObject != runtime.nilValue {
+			let wanted = runtime.heap.typeID(of: wantedObject)
+			let type = runtime.heap.typeID(of: value)
+			let fits = wanted == .mu || type == wanted || (type != .null && runtime.typeConforms(type, to: wanted))
+			if !fits {
+				let name = try runtime.stringify(arguments[3])
+				let shown = runtime.describeAsWritten(value)
+				throw runtime.raise(
+					ExceptionName("X::Comp::TypeCheck"),
+					"Type check failed in constant declaration of \(name); expected \(runtime.types.name(of: wanted)) but got \(shown)"
+				)
+			}
+		}
+		return value
+	}
+
 	// Fails with `X::NYI`. One argument: what is not implemented. Compiled
 	// code calls it where a construct compiles but cannot run yet.
 	static func notYetImplemented(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -268,6 +336,12 @@ extension Runtime {
 	/// The name of the routine that fails with `X::NYI`. One argument:
 	/// the name of what is not implemented.
 	public static let notYetImplementedRoutineName = "not yet implemented"
+
+	/// The name of the routine that makes the value of a constant out of
+	/// what its initializer gave. Four arguments: the value; 0, 1 for a
+	/// constant with `@`, 2 for one with `%`; the type object of the type
+	/// written in front of `constant`, or `Nil`; the name of the constant.
+	public static let constantValueRoutineName = "constant value"
 
 	/// The name of the type of the code an expression with a Whatever
 	/// star stands for.
@@ -448,6 +522,7 @@ extension Runtime {
 		registerRoutine(Runtime.smartmatchValueRoutineName, CoreCaptures.smartmatchValue)
 		registerRoutine(Runtime.returnTypeCheckRoutineName, CoreCaptures.returnTypeCheck)
 		registerRoutine(Runtime.notYetImplementedRoutineName, CoreCaptures.notYetImplemented)
+		registerRoutine(Runtime.constantValueRoutineName, CoreCaptures.constantValue)
 		registerRoutine("prefix:<|>", CoreCaptures.slipPrefix)
 		if findType(named: Runtime.whateverCodeTypeName) == nil {
 			// Code like any block, of a type of its own.

@@ -286,7 +286,7 @@ struct BracesAsValuesParserTests {
 			Issue.record("expected a block value, got \(statement.treeDescription)")
 			return
 		}
-		#expect(block.placeholders.map { $0.text } == ["$^a"])
+		#expect(block.placeholders.map { $0.written.text } == ["$^a"])
 	}
 
 	@Test("braces that hold a pair or nothing are a hash that is a value", arguments: ["({ a => 1 })", "[{ }]", "({ })"])
@@ -312,7 +312,7 @@ struct BracesAsValuesParserTests {
 		#expect(operands.count == 2)
 	}
 
-	@Test("a statement modifier after braces governs a block that is a value")
+	@Test("a statement modifier after braces governs a block that runs where it stands")
 	func modifiedBlock() throws {
 		let inner = try elements(of: "({ 42 } if 1)")
 		let statement = try #require(inner.first)
@@ -320,7 +320,7 @@ struct BracesAsValuesParserTests {
 			Issue.record("expected a modified statement, got \(statement.treeDescription)")
 			return
 		}
-		#expect(shape(of: modified.body) == .blockValue)
+		#expect(shape(of: modified.body) == .blockStatement)
 	}
 
 	@Test("braces that end a line end the element, and the next braces are another element", arguments: [

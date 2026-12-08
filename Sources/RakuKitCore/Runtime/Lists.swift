@@ -762,14 +762,38 @@ extension Runtime {
 	}
 
 	// `(…) = …`: the targets take the elements of the right side in order.
-	// A container takes one, or `Nil` when none is left; an array takes all
-	// that are left.
+	// A container takes one, or `Nil` when none is left; an array or a hash
+	// takes all that are left.
 	mutating func listAssign(_ targets: ObjRef, from source: Value) throws(Raise) {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(.object(targets))
+		var source = source
+		if source.isContainer {
+			// The right side is one thing, and when that is a variable
+			// holding a list, a sequence or a range, the targets take its
+			// elements; a list written with a comma keeps such a variable
+			// as one element.
+			let content = heap.decont(source)
+			if heap.isDefined(content) && (heap.isList(content) || isSeq(content) || isRange(content)) {
+				source = content
+			}
+		}
 		heap.protect(source)
-		let whole = heap.keep(try reify(source))
+		let whole: Value
+		if let needed = containerCount(of: targets), isRange(source), rangeLast(source.ref) == nil {
+			// A range without an upper end cannot be read to its end, and
+			// does not have to be: every target takes one value.
+			let first = rangeFirst(source.ref)
+			whole = heap.keep(makeEmptyList(type: .list, capacity: needed))
+			var taken = 0
+			while taken < needed {
+				listPush(whole, .int(first &+ Int64(taken)))
+				taken += 1
+			}
+		} else {
+			whole = heap.keep(try reify(source))
+		}
 		let values = heap.keep(snapshotElements(of: whole))
 		let available = heap.listCount(values.ref)
 		var cursor = 0
@@ -787,12 +811,36 @@ extension Runtime {
 					cursor += 1
 				}
 				try arrayStore(target.ref, from: rest)
+			} else if heap.isHash(target) && heap.isDefined(target) {
+				// A hash takes all that are left too, by the rule of an
+				// assignment to a hash.
+				let rest = heap.keep(makeEmptyList(type: .list, capacity: max(available - cursor, 0)))
+				while cursor < available {
+					listPush(rest, heap.listSlot(values.ref, Int64(cursor)))
+					cursor += 1
+				}
+				try hashAssign(target.ref, from: rest)
 			} else {
 				let shown = describeForMessage(target)
 				throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")
 			}
 			index += 1
 		}
+	}
+
+	// The number of targets of a list assignment when every one of them
+	// is a container, which takes one value; nil when one of them takes
+	// all the values that are left, or cannot be assigned to.
+	func containerCount(of targets: ObjRef) -> Int? {
+		let count = heap.listCount(targets)
+		var index = 0
+		while index < count {
+			if !heap.listSlot(targets, Int64(index)).isContainer {
+				return nil
+			}
+			index += 1
+		}
+		return count
 	}
 
 	/// Installs the routines of positional objects. Called once, when the

@@ -67,7 +67,7 @@ struct VariableListParserTests {
 	}
 
 	@Test("forms of lists outside the supported subset are not yet implemented", arguments: [
-		"my ($p, $q) := 1, 2", "my Int ($p, $q)", "my ($p = 1)", "my $y .= new",
+		"my ($p, $q) := 1, 2", "my $y .= new",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
@@ -94,11 +94,16 @@ struct StateDeclaratorParserTests {
 		#expect(environment.declarationLog == ["state $p", "my $q"])
 	}
 
-	@Test("the declarator in front of something that is no variable is not yet implemented", arguments: [
-		"state sub f { }", "state class A { }", "state constant X = 1",
+	@Test("the declarator in front of something that is no variable is an error of its scope", arguments: [
+		("state sub f { }", "sub"), ("state class A { }", "class"), ("state constant X = 1", "constant"),
+		("state Int constant X = 1", "constant"),
 	])
-	func notYetImplemented(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	func scopeError(code: String, declaration: String) {
+		let rejected = failure(of: code)
+		#expect(rejected?.typeName == "X::Declaration::Scope", "parsing \(code)")
+		let fields = rejected?.primary.fields
+		#expect(fields?.first { $0.name == "scope" }?.value == .string("state"), "parsing \(code)")
+		#expect(fields?.first { $0.name == "declaration" }?.value == .string(declaration), "parsing \(code)")
 	}
 }
 
@@ -113,6 +118,61 @@ struct DefaultValueParserTests {
 	])
 	func defaultTrait(_ testCase: TreeCase) throws {
 		try expectParsed(testCase, declared: [])
+	}
+
+	@Test("the trait without a value makes the true value the default", arguments: [
+		TreeCase("my $p is default", "(my $p (is default (name True)))"),
+		TreeCase("my $p is default = 5", "(my $p (is default (name True)) (= (int 5)))"),
+		TreeCase("my @p is default", "(my @p (is default (name True)))"),
+	])
+	func bareDefaultTrait(_ testCase: TreeCase) throws {
+		try expectParsed(testCase, declared: [])
+	}
+
+	@Test("a trait after a list of variables belongs to the list", arguments: [
+		TreeCase("my ($p, $q) is default(7)", "(my (vars $p $q) (is default (group (int 7))))"),
+		TreeCase(
+			"my ($p, @q) is default(7) = 1, 2",
+			"(my (vars $p @q) (is default (group (int 7))) (= (list , (int 1) (int 2))))"),
+		TreeCase("my ($p, $q) is default", "(my (vars $p $q) (is default (name True)))"),
+	])
+	func listDefaultTrait(_ testCase: TreeCase) throws {
+		try expectParsed(testCase, declared: [])
+	}
+
+	@Test("the node of a list carries its traits, and a list without any has none")
+	func listTraitsField() throws {
+		let withTrait = try #require(try parsedStatements("my ($p, $q) is default(7)", declared: []).first)
+		guard case .expression(let first) = withTrait.kind, case .declarationList(let list) = first.kind else {
+			Issue.record("expected a declaration list, got \(withTrait.treeDescription)")
+			return
+		}
+		#expect(list.traits.defaultValue != nil)
+		#expect(list.traits.phasers.isEmpty)
+
+		let plain = try #require(try parsedStatements("my ($p, $q)", declared: []).first)
+		guard case .expression(let second) = plain.kind, case .declarationList(let bare) = second.kind else {
+			Issue.record("expected a declaration list, got \(plain.treeDescription)")
+			return
+		}
+		#expect(bare.traits.isEmpty)
+	}
+
+	@Test("a block after will on a list is kept in the traits of the list")
+	func listPhaser() throws {
+		let statement = try #require(try parsedStatements("my ($p, $q) will leave { 1 }", declared: []).first)
+		guard case .expression(let expression) = statement.kind, case .declarationList(let list) = expression.kind else {
+			Issue.record("expected a declaration list, got \(statement.treeDescription)")
+			return
+		}
+		#expect(list.traits.phasers.map { $0.phase } == [.leave])
+	}
+
+	@Test("a phase that is put off is refused after a list as after a variable", arguments: ["keep", "undo", "pre", "end"])
+	func listPhaserNotYet(phase: String) throws {
+		#expect(throws: (any Error).self) {
+			_ = try parsedStatements("my ($p, $q) will \(phase) { 1 }", declared: [])
+		}
 	}
 }
 

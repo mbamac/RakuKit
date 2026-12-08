@@ -234,8 +234,17 @@ struct ProcedureErrorTests {
 		"my $n = 'abs'; 5.\"$n\"(a => 1)",
 		"my %h; %h<a>:delete",
 		"my $x = &say",
-		"my Int @a",
 	]
+
+	@Test("an array declared with a type of its elements is an empty array, and takes only values of that type", arguments: HeapMode.allCases)
+	func typedArrayDeclaration(_ mode: HeapMode) throws {
+		let empty = try runProgram("my Int @a; @a", mode)
+		#expect(empty.value == .array([]), "\(empty.summary)")
+		let filled = try runProgram("my Int @a; @a[1] = 5; @a", mode)
+		#expect(filled.value == .array([.type("Any"), 5]), "\(filled.summary)")
+		let refused = try runProgram("my Int @a; @a[0] = 'x'", mode)
+		#expect(refused.fault?.typeName == "X::TypeCheck::Assignment", "\(refused.summary)")
+	}
 
 	@Test("a named argument of a built-in routine is ignored and a flattened list is spread, as in the language", arguments: HeapMode.allCases)
 	func namedAndFlattenedArguments(_ mode: HeapMode) throws {

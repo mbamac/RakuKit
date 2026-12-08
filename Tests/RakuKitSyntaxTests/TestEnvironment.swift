@@ -172,7 +172,29 @@ final class TestEnvironment: CompilationEnvironment {
 			scopes[scopes.count - 1].insert(variable.text)
 			scopes[scopes.count - 1].insert(variable.sigil.rawValue + variable.name)
 			declarationLog.append("placeholder \(variable.text)")
+		case .constantVariable(let scope, let variable):
+			// A second constant of the name in the same scope is a
+			// redeclaration, reported just past the name.
+			let key = "constant:" + variable.text
+			if scopes[scopes.count - 1].contains(key) {
+				throw SyntaxError(
+					.custom(
+						typeName: "X::Redeclaration",
+						fields: [SyntaxError.Field("symbol", .string(variable.text))],
+						message: "Redeclaration of symbol '\(variable.text)'."),
+					at: variable.range.upperBound, in: Source(""))
+			}
+			scopes[scopes.count - 1].insert(key)
+			scopes[scopes.count - 1].insert(variable.text)
+			declarationLog.append("\(scope?.rawValue ?? "implied") constant \(variable.text)")
 		}
+	}
+
+	/// What `use variables` says in this environment; nil without the pragma.
+	var variablesDefinedness: TypeDefinedness?
+
+	func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness? {
+		return kind == .variables ? variablesDefinedness : nil
 	}
 
 	func evaluateAtCompileTime(_ phaser: StatementPrefix, range: SourceRange) throws -> CompileTimeValueID? {

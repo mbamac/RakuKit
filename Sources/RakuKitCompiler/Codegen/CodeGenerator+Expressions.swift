@@ -98,7 +98,7 @@ extension CodeGenerator {
 	func mayYieldContainer(_ expression: Expr) -> Bool {
 		switch expression.kind {
 		case .variable, .declaration, .assignment, .compoundAssignment, .parentheses, .ternary, .listInfix, .subscripted, .statementPrefix, .binding,
-			.attributeVariable, .contextualizer, .methodCallAssignment, .anonymousVariable:
+			.attributeVariable, .contextualizer, .methodCallAssignment, .anonymousVariable, .localized:
 			return true
 		case .infix(let reference, _, _):
 			let row = OperatorLowering.infix[reference.canonicalSymbol]
@@ -189,7 +189,7 @@ extension CodeGenerator {
 				builder.emit(.loadConst, target, pooled)
 				break
 			}
-			if let twigil = variable.twigil, twigil != .positionalPlaceholder {
+			if let twigil = variable.twigil, twigil != .positionalPlaceholder, twigil != .namedPlaceholder {
 				guard twigil == .dynamic else {
 					throw notYetImplemented("Variables with the twigil '\(twigil.rawValue)'", at: position)
 				}
@@ -230,18 +230,37 @@ extension CodeGenerator {
 				throw internalError("Variable '\(variable.text)' has no storage", at: position)
 			}
 			emitLoadVariable(variable.text, location, into: target)
+			if environment.isConstantVariable(variable.text, from: lexicalScope) {
+				// A constant with a sigil: the name stands for the value,
+				// not for the cell that keeps it, so nothing can be
+				// assigned to it.
+				builder.emit(.decont, target, target)
+			}
 
 		case .typeName(let name):
 			if emitTypeCapture(name, into: target) {
 				break
 			}
 			guard let type = typeID(named: name.text, runtime) else {
+				if name.parts.count > 1 {
+					// No type: a constant of the package the name is
+					// written with.
+					try emitTermName(name.text, at: position, into: target, &runtime)
+					break
+				}
 				throw notYetImplemented("The type '\(name.text)'", at: position)
 			}
 			let pooled = builder.constant(typeObject: type)
 			builder.emit(.loadConst, target, pooled)
 
 		case .termName(let name):
+			if environment.declaredTermNames.contains(name.text), locate(name.text) != nil {
+				// A name the program declared itself, where the
+				// declaration reaches: it hides a word of the language
+				// (`constant True = 42`).
+				try emitTermName(name.text, at: position, into: target, &runtime)
+				break
+			}
 			switch name.text {
 			case "True", "Bool::True":
 				builder.emitLoadBool(target, true)
@@ -412,7 +431,7 @@ extension CodeGenerator {
 			release(to: mark)
 
 		case .declaration(let declaration):
-			if declaration.scope == .state || declaration.defaultValue != nil {
+			if declaration.scope == .state || !declaration.traits.isEmpty {
 				// Kept out of this function: what these need would lie
 				// in its frame.
 				try emitSpecialDeclaration(declaration, at: position, into: target, &runtime)
@@ -726,7 +745,8 @@ extension CodeGenerator {
 			try emitContextualizer(contextualizer, at: position, into: target, &runtime)
 
 		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup,
-			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass:
+			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .localized,
+			.constantDeclaration:
 			// Kept out of this function, which every nested expression
 			// passes through: what these need would lie in its frame.
 			try emitLaterExpression(expression, into: target, &runtime)

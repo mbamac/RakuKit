@@ -1,0 +1,34 @@
+# Lookups in the pseudo-package COMPILING:: are stage 38. A todo does not
+# protect against the compile error, and fudge applies only the first of two
+# markers on a block, so the inherited todo is not copied and the three blocks
+# are skipped.
+~~12 {
+#?rakukit skip 'stage 38: COMPILING:: pseudo-package'
+~~14 {
+#?rakukit skip 'stage 38: COMPILING:: pseudo-package'
+~~16 {
+#?rakukit skip 'stage 38: COMPILING:: pseudo-package'
+# Qualified lookup of an enum member (F::B::c) is stage 36 (enums); the
+# lookup fails at run time and ends the file.
+@@27 {
+#?rakukit 2 skip 'stage 36: enum member lookup F::B::c'
+# sprintf is stage 44 (an undeclared routine is a compile error).
+@@30 {
+#?rakukit skip 'stage 44: sprintf'
+# The sequence operator ... is stage 21; the whole block does not compile.
+@@28 {
+#?rakukit skip 'stage 21: sequence operator ...'
+# The hyper method call >>. is stage 21 (metaoperators). The generated lines
+# use the equivalent map.
+@@ my @a = @x>>.Str;
+#?rakukit emit my @a = @x.map({ .Str }); #
+@@ my @b = @x>>.Str;
+#?rakukit emit my @b = @x.map({ .Str }); #
+# Operator synonyms through constant &infix:<...> and the user-defined
+# operators in the same blocks are stage 33.
+@@37 {
+#?rakukit 2 skip 'stage 33: constant &infix:<...> operator synonym'
+@@38 {
+#?rakukit skip 'stage 33: constant &postfix:<...> operator synonym'
+@@39 {
+#?rakukit 4 skip 'stage 33: user-defined operators and constant &infix:<...> synonym'

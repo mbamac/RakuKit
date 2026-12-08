@@ -159,6 +159,11 @@ class X::TypeCheck::Argument is X::TypeCheck {
 	has $.signature;
 }
 
+# A type check made while the program compiles, such as the value of a
+# typed constant; `operation` names what was checked.
+class X::Comp::TypeCheck is X::TypeCheck does X::Comp {
+}
+
 class X::Parameter::InvalidConcreteness is Exception {
 	has $.expected;
 	has $.got;
@@ -193,6 +198,11 @@ class X::Bind::NativeType is Exception does X::Comp {
 
 class X::Dynamic::NotFound is Exception {
 	has $.name;
+}
+
+# `temp` or `let` on a value without a container; `localizer` is the word.
+class X::Localizer::NoContainer is Exception {
+	has $.localizer;
 }
 
 class X::Hash::Store::OddNumber is Exception {
@@ -285,6 +295,9 @@ class X::NYI is Exception {
 	has $.workaround;
 }
 
+class X::Comp::NYI is X::NYI does X::Comp {
+}
+
 class X::Obsolete is Exception does X::Comp {
 	has $.old;
 	has $.replacement;
@@ -337,6 +350,35 @@ class X::Parameter::WrongOrder is Exception does X::Comp {
 	has $.after;
 }
 
+# A default value that the type of the variable or parameter rejects.
+class X::Parameter::Default::TypeCheck is Exception does X::Comp {
+	has $.what = "parameter";
+	has $.got;
+	has $.expected;
+}
+
+# An argument without a container, bound to a parameter that writes to it.
+class X::Parameter::RW is Exception {
+	has $.got;
+	has $.symbol;
+}
+
+# Placeholder parameters where no signature can take them. The subclasses
+# of `X::Placeholder::Block` name the kind of place.
+class X::Signature::Placeholder is Exception does X::Comp {
+	has $.placeholder;
+}
+
+class X::Placeholder::Block is Exception does X::Comp {
+	has $.placeholder;
+}
+
+class X::Placeholder::Mainline is X::Placeholder::Block {
+}
+
+class X::Placeholder::Attribute is X::Placeholder::Block {
+}
+
 # Declarations, packages, roles.
 
 class X::Undeclared is Exception does X::Comp {
@@ -383,6 +425,11 @@ class X::Redeclaration::Outer is Exception does X::Comp {
 }
 
 class X::Declaration::OurScopeInRole is Exception does X::Comp {
+	has $.declaration;
+}
+
+class X::Declaration::Scope is Exception does X::Comp {
+	has $.scope;
 	has $.declaration;
 }
 
@@ -462,6 +509,43 @@ class X::Trait::Invalid is Exception does X::Trait {
 	has $.reason;
 }
 
+class X::Trait::Unknown is Exception does X::Trait {
+}
+
+class X::Comp::Trait::Unknown is X::Trait::Unknown does X::Comp {
+}
+
+# A trait used on a declaration of a scope it does not apply to;
+# `supported` names the scopes it does apply to.
+class X::Trait::Scope is Exception does X::Trait {
+	has $.scope;
+	has $.supported;
+}
+
+class X::Comp::Trait::Scope is X::Trait::Scope does X::Comp {
+}
+
+# The arguments of a pragma: `name` is the pragma, the other attributes
+# what was wrong with what the program wrote after it.
+class X::Pragma::MustOneOf is Exception {
+	has $.name;
+	has $.alternatives;
+}
+
+class X::Pragma::CannotWhat is Exception {
+	has $.what;
+	has $.name;
+}
+
+class X::Pragma::UnknownArg is Exception {
+	has $.name;
+	has $.arg;
+}
+
+class X::Pragma::OnlyOne is Exception {
+	has $.name;
+}
+
 class X::Language::Unsupported is Exception {
 	has $.version;
 }
@@ -489,6 +573,11 @@ class X::Comp::Group is Exception {
 }
 
 class X::Comp::AdHoc is X::AdHoc does X::Comp {
+}
+
+# A type in front of a constant with `@` or `%`: the sigil already says
+# what the value is.
+class X::ParametricConstant is Exception {
 }
 
 class X::Comp::BeginTime is Exception does X::Comp {
@@ -641,6 +730,32 @@ class X::Syntax::Variable::Numeric is Exception does X::Syntax {
 	has $.what = "variable";
 }
 
+# A declaration whose type demands a defined value, without one; `implicit`
+# says where a `:D` the program did not write came from.
+class X::Syntax::Variable::MissingInitializer is Exception does X::Syntax {
+	has $.what;
+	has $.type;
+	has $.implicit;
+	has $.maybe;
+}
+
+class X::Syntax::Term::MissingInitializer is Exception does X::Syntax {
+}
+
+class X::Syntax::Variable::Twigil is Exception does X::Syntax {
+	has $.what = "variable";
+	has $.name;
+	has $.twigil;
+	has $.scope;
+	has $.additional = "";
+}
+
+# A type inside a list of variables that is declared with a type already.
+class X::Syntax::Variable::ConflictingTypes is Exception does X::Comp {
+	has $.outer;
+	has $.inner;
+}
+
 class X::Syntax::Self::WithoutObject is Exception does X::Syntax {
 }
 
@@ -695,7 +810,9 @@ class X::Syntax::InfixInTermPosition is Exception does X::Syntax {
 	has $.infix;
 }
 
-# Made by programs with `.new`; the interpreter does not throw it.
+# Made by programs with `.new`, and thrown by the parser. The message is
+# built from the attributes, so the parser fills them in to say exactly
+# what its own text says.
 class X::Syntax::Reserved is Exception does X::Syntax {
 	has $.reserved;
 	has $.instead = '';

@@ -1,5 +1,0 @@
-# $^a in the block of a statement is stage 16 (implicit parameters).
-@@ $tracker = $^a;
-#?rakukit emit #
-@@ ok $tracker === True, 'placeholders and "repeat while" mix';
-#?rakukit skip 'stage 16: $^a placeholder in a statement block'

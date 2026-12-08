@@ -405,8 +405,8 @@ public struct HandlerInfo: BitwiseCopyable, Sendable, Equatable {
 	}
 }
 
-/// One leave action of a code object: a closure that has to run when a
-/// frame of the code leaves a range of instructions, by whatever way.
+/// One leave action of a code object: what has to happen when a frame of
+/// the code leaves a range of instructions, by whatever way.
 ///
 /// Like handlers, leave actions are data of the code: entering the range
 /// costs nothing, and a program without them pays nothing. Code that leaves
@@ -415,24 +415,86 @@ public struct HandlerInfo: BitwiseCopyable, Sendable, Equatable {
 /// is given up, or cut back to a handler, the machine runs the actions that
 /// cover the position the frame is at.
 ///
+/// An action is one of two kinds. A closure is called, without arguments
+/// or with the content of one register of the frame. A list of what the
+/// scope has localized (``CoreIntrinsics/localize``) is put back by the machine
+/// itself, the entry made last first; no code of the program runs for it.
+///
 /// The actions of a code object are listed in the order they run: those of
 /// an inner range before those of a range around it, and within one range
 /// the one declared last first.
 public struct LeaveInfo: BitwiseCopyable, Sendable, Equatable {
+	/// What the machine does for an action.
+	public enum Kind: UInt8, BitwiseCopyable, Sendable {
+		/// Calls the closure in ``LeaveInfo/register``.
+		case call = 0
+		/// Puts back what the list in ``LeaveInfo/register`` names.
+		case restore = 1
+	}
+
+	/// What an action depends on.
+	public struct Flags: OptionSet, BitwiseCopyable, Sendable {
+		/// The raw bits.
+		public var rawValue: UInt8
+
+		/// Creates a set from raw bits.
+		public init(rawValue: UInt8) {
+			self.rawValue = rawValue
+		}
+
+		/// The range is the body of the code object: when the frame
+		/// returns from inside the range, how the scope ended is told by
+		/// the value returned. Left any other way, the range is judged
+		/// by ``LeaveInfo/outcome`` like every other.
+		public static let frameScope = Flags(rawValue: 1 << 0)
+		/// A closure that is called only when the scope has failed.
+		public static let onFailure = Flags(rawValue: 1 << 1)
+		/// A closure that is called only when the scope has succeeded.
+		public static let onSuccess = Flags(rawValue: 1 << 2)
+	}
+
+	/// The value of ``argument`` and ``outcome`` that names no register.
+	public static let noRegister = UInt16.max
+
 	/// Index of the first instruction word of the range.
 	public var start: UInt32
 	/// Index of the first instruction word after the range.
 	public var end: UInt32
-	/// The register that holds the closure to call, without arguments. A
-	/// register that holds nothing callable when the range is left is
-	/// passed over: the scope was left before the closure was made.
+	/// The register that holds the closure to call, or the list to put
+	/// back. A register that holds neither when the range is left is
+	/// passed over: the scope was left before the closure or the list was
+	/// made.
 	public var register: UInt16
+	/// The register whose content the closure is called with, as it is;
+	/// ``noRegister`` for a closure called without arguments.
+	public var argument: UInt16
+	/// The register that tells how a scope inside a frame ended: the code
+	/// stores the value of the scope there right before it leaves the
+	/// scope at its end, and whatever else leaves the scope finds what the
+	/// entry of the scope put there. ``noRegister`` when nothing asks.
+	public var outcome: UInt16
+	/// The raw value of the ``Kind``.
+	public var kind: UInt8
+	/// The raw value of the ``Flags``.
+	public var flags: UInt8
 
 	/// Describes a leave action.
-	public init(start: UInt32, end: UInt32, register: UInt16) {
+	public init(
+		start: UInt32,
+		end: UInt32,
+		register: UInt16,
+		kind: Kind = .call,
+		argument: UInt16 = LeaveInfo.noRegister,
+		outcome: UInt16 = LeaveInfo.noRegister,
+		flags: Flags = []
+	) {
 		self.start = start
 		self.end = end
 		self.register = register
+		self.argument = argument
+		self.outcome = outcome
+		self.kind = kind.rawValue
+		self.flags = flags.rawValue
 	}
 }
 

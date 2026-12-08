@@ -62,6 +62,10 @@ struct CodeGenerator {
 		/// where the loop starts. A jump from under one more has to be
 		/// thrown, so that the block sees it.
 		let controlHandlers: Int
+		/// Number of scopes with something to do when they are left that
+		/// were open, in this frame, where the loop starts. A jump from
+		/// under more of them leaves those; see `emitJumpLeaving`.
+		let leavingDepth: Int
 	}
 
 	/// Where a `when` or `default` statement goes once its block has run:
@@ -70,6 +74,28 @@ struct CodeGenerator {
 	struct SucceedTarget {
 		let label: Label
 		let register: Register
+		/// As in `LoopContext`: the count where the label belongs.
+		let leavingDepth: Int
+	}
+
+	/// A scope, open in the function being generated, that has something
+	/// to do when it is left: put back what `temp` and `let` localized in
+	/// it, run the blocks its variables were declared with (`will leave`).
+	/// The code object gets a range of instructions for it with leave
+	/// actions, so every way out of the scope has to say that it leaves:
+	/// a jump out of it is `leaveTo`, a return from under it
+	/// `leaveReturn`.
+	struct LeavingScope {
+		/// The register of the list `temp` and `let` add to.
+		let list: Register
+		/// The first of the registers that hold the closures of the
+		/// `will leave` blocks, and how many are taken so far.
+		let phasers: Register
+		let phaserCount: Int
+		var usedPhasers = 0
+		/// The closures made so far, each with the register of the
+		/// variable it is called with, in the order of the declarations.
+		var actions: [(closure: Register, argument: Register)] = []
 	}
 
 	/// A `when` or `default` block around the code being generated, in
@@ -82,6 +108,8 @@ struct CodeGenerator {
 		/// Number of `CONTROL` blocks whose scope was open, in this frame,
 		/// where the block starts; see `LoopContext.controlHandlers`.
 		let controlHandlers: Int
+		/// As in `LoopContext`: the count where the statement stands.
+		let leavingDepth: Int
 	}
 
 	/// An `INIT` construct after its code has been generated.
@@ -122,6 +150,7 @@ struct CodeGenerator {
 		var blockValueIsUnread = false
 		var whenContexts: [WhenContext] = []
 		var leaveTargets: [SucceedTarget] = []
+		var leavingScopes: [LeavingScope] = []
 	}
 
 	// The name under which the activation token of a routine is found by
@@ -223,6 +252,22 @@ struct CodeGenerator {
 	// Only then is a block asked whether it holds one; a unit without
 	// the word never looks.
 	var leaveIsUsed = false
+	// The scopes with something to do when they are left that are open
+	// in the function being generated, innermost last.
+	var leavingScopes: [LeavingScope] = []
+	// Whether any scope of the code being compiled has something to do
+	// when it is left. Only then is a scope asked; a unit without `temp`,
+	// `let` and `will` never looks.
+	var scopesAreLeft = false
+	// Whether a variable is declared with `state` anywhere in the code
+	// being compiled. Only then are the blocks of a scope looked through
+	// for one when the scope is entered.
+	var stateIsDeclared = false
+	// The cells of the constants computed so far, by where each
+	// declaration stands; see `constantCell`.
+	var constantCells: [Int: Value] = [:]
+	// The declarations among them whose computation has been emitted.
+	var computedConstants: Set<Int> = []
 	// Set right before a statement is emitted whose value, if it is a
 	// loop, is read: the statements between parentheses or brackets, and
 	// what `do` and `try` govern. A loop then gives the values of its
@@ -734,6 +779,10 @@ struct CodeGenerator {
 				noteDynamicVariable(variable.name, register, isBoxed: true, scope: scope, &runtime)
 			}
 		}
+		// What the blocks written in the scope keep from one run to the
+		// next lives as long as this entry of the scope.
+		try emitStateHomes(of: statements, in: scope, into: &registers, at: position, &runtime)
+		emitConstantHomes(statements, in: registers, &runtime)
 		variableRegisters[scope] = registers
 		if !boxed.isEmpty {
 			boxedVariables[scope] = boxed
@@ -790,6 +839,11 @@ struct CodeGenerator {
 		}
 		if parts.count > 1 && parts[0] == "GLOBAL" {
 			parts.removeFirst()
+		} else if parts.count > 1, let prefix = environment.packagePrefix(ofPackageNamed: parts[0], from: lexicalScope) {
+			// A package declared inside another is named, in there, by
+			// its own name alone.
+			parts.removeFirst()
+			return variable.sigil.rawValue + prefix + parts.joined(separator: "::")
 		}
 		return variable.sigil.rawValue + parts.joined(separator: "::")
 	}
@@ -851,7 +905,7 @@ struct CodeGenerator {
 		guard isArray || isHash || variable.name.hasPrefix("$") || variable.name.hasPrefix("&") else {
 			throw notYetImplemented("Variables with the sigil of '\(variable.name)'", at: position)
 		}
-		if let type, variable.scope == .our || isArray || isHash {
+		if let type, variable.scope == .our || ((isArray || isHash) && type.native != nil) {
 			throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
 		}
 		switch variable.scope {
@@ -880,12 +934,28 @@ struct CodeGenerator {
 						nativeIntVariables[scope, default: []].insert(variable.name)
 					}
 				} else {
-					guard let found = typeID(named: type.name.text, runtime) else {
-						throw notYetImplemented("The type '\(type.name.text)'", at: type.range.lowerBound)
+					guard type.arguments == nil, let found = typeID(named: type.name.text, runtime) else {
+						throw notYetImplemented("The type '\(type.text)'", at: type.range.lowerBound)
 					}
-					descriptor = builder.constant(descriptorWithConstraint: found, defaultType: found, name: variable.name)
+					// With `:D` or `:U` the containers take only instances,
+					// or only type objects; what they start with is the
+					// type object either way.
+					descriptor = builder.constant(
+						descriptorWithConstraint: found,
+						defaultType: found,
+						name: variable.name,
+						definedness: CodeGenerator.descriptorDefinedness(of: type)
+					)
 				}
-				builder.emit(.newScalar, register, descriptor)
+				if isArray {
+					// The type is that of the elements.
+					builder.emit(.newArray, register, descriptor)
+				} else if isHash {
+					builder.emit(.loadConst, register, descriptor)
+					builder.emitCallNative(runtime.intrinsics.newHash, register, argumentCount: 1)
+				} else {
+					builder.emit(.newScalar, register, descriptor)
+				}
 			} else if isArray {
 				let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: variable.name)
 				builder.emit(.newArray, register, descriptor)
@@ -949,6 +1019,8 @@ struct CodeGenerator {
 		try declareEnums(program.statements, &runtime)
 		boundNames = TreeSurvey.boundVariables(in: program.statements)
 		leaveIsUsed = TreeSurvey.calls("leave", in: program.statements)
+		scopesAreLeft = TreeSurvey.leavesScopes(program.statements)
+		stateIsDeclared = TreeSurvey.declaresState(program.statements)
 		let start = program.range.lowerBound
 		let result = try allocate(at: start)
 		try emitFunctionEntry(program.statements, scope: environment.unitScope, at: start, &runtime)
@@ -1057,6 +1129,8 @@ struct CodeGenerator {
 		}
 		boundNames = TreeSurvey.boundVariables(in: statements)
 		leaveIsUsed = TreeSurvey.calls("leave", in: statements)
+		scopesAreLeft = TreeSurvey.leavesScopes(statements)
+		stateIsDeclared = TreeSurvey.declaresState(statements)
 		let result = try allocate(at: position)
 		switch prefix.body {
 		case .block(let block):
@@ -1214,7 +1288,7 @@ struct CodeGenerator {
 		let mark = nextRegister
 		let topic = try allocate(at: position)
 		try emitExpression(given.topic, into: topic, &runtime)
-		if let signature = given.signature {
+		if let signature = given.signature ?? given.body.implicitSignature {
 			try emitArrowBlock(given.body, signature: signature, argument: topic, into: target, &runtime)
 		} else {
 			pushTopic(topic)
@@ -1254,10 +1328,29 @@ struct CodeGenerator {
 	// differently when a `when` of it ran.
 	//
 	// A scope without handlers and without `when` is its statements.
+	//
+	// A scope that has something to do when it is left gets a range of
+	// leave actions around all of this; see `emitLeavingScopeBody`.
 	mutating func emitScopeBody(
 		_ statements: [Statement],
 		into target: Register,
 		succeedAt: Label? = nil,
+		_ runtime: inout Runtime
+	) throws {
+		if scopesAreLeft {
+			let needs = TreeSurvey.leavingNeeds(of: statements)
+			if !needs.isEmpty {
+				try emitLeavingScopeBody(statements, needs, into: target, succeedAt: succeedAt, &runtime)
+				return
+			}
+		}
+		try emitPlainScopeBody(statements, into: target, succeedAt: succeedAt, &runtime)
+	}
+
+	mutating func emitPlainScopeBody(
+		_ statements: [Statement],
+		into target: Register,
+		succeedAt: Label?,
 		_ runtime: inout Runtime
 	) throws {
 		let handlers = TreeSurvey.handlers(in: statements)
@@ -1297,7 +1390,7 @@ struct CodeGenerator {
 		var succeed: Label?
 		if succeeds {
 			let label = succeedAt ?? builder.newLabel()
-			succeedTargets.append(SucceedTarget(label: label, register: target))
+			succeedTargets.append(SucceedTarget(label: label, register: target, leavingDepth: leavingScopes.count))
 			succeed = label
 		}
 		try emitStatements(statements, into: target, &runtime)
@@ -1357,7 +1450,8 @@ struct CodeGenerator {
 		let start = builder.newLabel()
 		let end = builder.newLabel()
 		builder.bind(start)
-		whenContexts.append(WhenContext(proceed: skip, succeed: succeed, controlHandlers: openControlHandlers))
+		whenContexts.append(
+			WhenContext(proceed: skip, succeed: succeed, controlHandlers: openControlHandlers, leavingDepth: leavingScopes.count))
 		try emitBlock(when.body, into: succeed.register, &runtime)
 		whenContexts.removeLast()
 		builder.bind(end)
@@ -1380,10 +1474,11 @@ struct CodeGenerator {
 	// arrow.
 	mutating func emitBlock(_ block: Block, placing placed: [String: Register] = [:], into target: Register, _ runtime: inout Runtime) throws {
 		let mark = nextRegister
-		if !block.placeholders.isEmpty {
-			// The block of a statement runs in the frame around it and is
-			// handed no arguments of its own.
-			throw notYetImplemented("Placeholder variables in the block of a statement", at: block.placeholders[0].range.lowerBound)
+		for placeholder in block.placeholders where placed[placeholder.written.text] == nil {
+			// The block of a statement runs in the frame around it: its
+			// parameters are bound by the statement, and this one hands
+			// the block nothing.
+			throw notYetImplemented("Placeholder variables in the block of a statement of this kind", at: placeholder.written.range.lowerBound)
 		}
 		if !placed.isEmpty {
 			variableRegisters[block.scope] = placed
@@ -1398,7 +1493,7 @@ struct CodeGenerator {
 			// Where a `leave` written in the block, in this frame, goes
 			// on. A block without one is not looked for by any.
 			let end = builder.newLabel()
-			leaveTargets.append(SucceedTarget(label: end, register: target))
+			leaveTargets.append(SucceedTarget(label: end, register: target, leavingDepth: leavingScopes.count))
 			try emitScopeBody(block.statements, into: target, &runtime)
 			leaveTargets.removeLast()
 			builder.bind(end)
@@ -1417,7 +1512,9 @@ struct CodeGenerator {
 			try emitConditionalTestingDefinedness(conditional, into: target, &runtime)
 			return
 		}
-		if conditional.elseSignature != nil || conditional.branches.contains(where: { $0.signature != nil }) {
+		let takesValue = conditional.branches.contains(where: { $0.signature != nil || !$0.body.placeholders.isEmpty })
+			|| !(conditional.elseBlock?.placeholders.isEmpty ?? true)
+		if conditional.elseSignature != nil || takesValue {
 			// A block with an arrow takes the value of the condition, so
 			// the conditions cannot become fused jumps.
 			try emitConditionalPassingValue(conditional, into: target, &runtime)

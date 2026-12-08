@@ -1,0 +1,5 @@
+# The pseudo-package OUR:: is stage 38.
+@@ is(@OUR::e1[1], 2, 'our-scoped array has correct value' );
+#?rakukit todo 'stage 38: OUR:: pseudo-package'
+@@ is(%OUR::e2<a>, 1, 'our-scoped hash has correct value' );
+#?rakukit todo 'stage 38: OUR:: pseudo-package'

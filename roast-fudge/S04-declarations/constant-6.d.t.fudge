@@ -1,0 +1,159 @@
+# is-deeply on two objects of the same class compares like === (eqv of the
+# library, stage 18).
+@@ is-deeply mts6, Foo::Bar[Ber::Meow].new, 'parametarized type with `::` in name';
+#?rakukit todo 'stage 18: eqv of two objects of the same class'
+@@ is-deeply ots6, Foo::Bar[Ber::Meow].new,
+#?rakukit todo 'stage 18: eqv of two objects of the same class'
+@@ is-deeply mtbs6, Foo::Bar[Ber::Meow].new,
+#?rakukit todo 'stage 18: eqv of two objects of the same class'
+@@ is-deeply otbs6, Foo::Bar[Ber::Meow].new, 'parametarized type with `::` in name';
+#?rakukit todo 'stage 18: eqv of two objects of the same class'
+@@ is-deeply $mtss6, Foo::Bar[Ber::Meow].new,
+#?rakukit todo 'stage 18: eqv of two objects of the same class'
+@@ is-deeply $otss6, Foo::Bar[Ber::Meow].new,
+#?rakukit todo 'stage 18: eqv of two objects of the same class'
+# List.head is a method of stage 24 (a missing method ends the file). The
+# statement has no terminating semicolon, so the skip is emitted as a call.
+@@ for iis2 { is-deeply $_, iis2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for mis2 { is-deeply $_, mis2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for ois2 { is-deeply $_, ois2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for mts2 { is-deeply $_, mts2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for ots2 { is-deeply $_, ots2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for iibs2 { is-deeply $_, iibs2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for mibs2 { is-deeply $_, mibs2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for oibs2 { is-deeply $_, oibs2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for mtbs2 { is-deeply $_, mtbs2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for otbs2 { is-deeply $_, otbs2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for $iiss2 { is-deeply $_, $iiss2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for $miss2 { is-deeply $_, $miss2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for $oiss2 { is-deeply $_, $oiss2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for $mtss2 { is-deeply $_, $mtss2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for $otss2 { is-deeply $_, $otss2.head, 'does not containerize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for @iias3 { is-deeply $_, @iias3.head, 'does not scalarize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for @mias3 { is-deeply $_, @mias3.head, 'does not scalarize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+@@ for @oias3 { is-deeply $_, @oias3.head, 'does not scalarize'; last }
+#?rakukit emit skip('stage 24: List.head', 1); #
+# Composing Positional / Associative into a class is stage 37 (roles); the
+# error ends the file. The EVAL statement is hidden by an embedded comment with
+# doubled brackets, opened and closed by emit (the statement has inner
+# semicolons, so a plain skip cannot be used).
+@@2 EVAL ｢
+#?rakukit emit skip('stage 37: Positional as a composable role', 1); #`{{
+@@3 ｣;
+#?rakukit emit }}#`('end of the skipped EVAL'); #
+@@4 EVAL ｢
+#?rakukit emit skip('stage 37: Positional as a composable role', 1); #`{{
+@@5 ｣;
+#?rakukit emit }}#`('end of the skipped EVAL'); #
+@@6 EVAL ｢
+#?rakukit emit skip('stage 37: Positional as a composable role', 1); #`{{
+@@7 ｣;
+#?rakukit emit }}#`('end of the skipped EVAL'); #
+@@8 EVAL ｢
+#?rakukit emit skip('stage 37: Associative as a composable role', 1); #`{{
+@@9 ｣;
+#?rakukit emit }}#`('end of the skipped EVAL'); #
+@@10 EVAL ｢
+#?rakukit emit skip('stage 37: Associative as a composable role', 1); #`{{
+@@11 ｣;
+#?rakukit emit }}#`('end of the skipped EVAL'); #
+@@12 EVAL ｢
+#?rakukit emit skip('stage 37: Associative as a composable role', 1); #`{{
+@@13 ｣;
+#?rakukit emit }}#`('end of the skipped EVAL'); #
+# Symbol lookup by interpolated name (::('name')) is stage 38; it does not
+# compile, so each such assertion is skipped.
+@@ ok ::('iis3'), 'implied scope declarator behaves like `our`';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ nok ::('mis3'), '`my` makes constants lexical';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('ois3'), '`our` gives right scope';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ nok ::('mts3'), '`my` makes constants lexical';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('ots3'), '`our` gives right scope';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('iibs3'), 'implied scope declarator behaves like `our`';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ nok ::('mibs3'), '`my` makes constants lexical';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('oibs3'), '`our` gives right scope';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ nok ::('mtbs3'), '`my` makes constants lexical';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('otbs3'), '`our` gives right scope';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('$iiss3'), 'implied scope declarator behaves like `our`';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ nok ::('$miss3'), '`my` makes constants lexical';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('$oiss3'), '`our` gives right scope';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ nok ::('$mtss3'), '`my` makes constants lexical';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('$otss3'), '`our` gives right scope';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('@iias6'), 'implied scope declarator behaves like `our`';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ nok ::('@mias6'), '`my` makes constants lexical';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('@oias6'), '`our` gives right scope';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('%iihs9'), 'implied scope declarator behaves like `our`';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ nok ::('%mihs9'), '`my` makes constants lexical';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+@@ ok ::('%oihs9'), 'implied scope declarator behaves like `our`';
+#?rakukit skip 'stage 38: ::(...) name lookup'
+# Pair.Pair is a method of stage 22 (Pair; a missing method ends the file).
+@@ is-deeply %iihs7, :42foo.Pair, 'Pair remains same';
+#?rakukit skip 'stage 22: Pair.Pair'
+@@ is-deeply   %mihs7, :42foo.Pair, 'Pair remains same';
+#?rakukit skip 'stage 22: Pair.Pair'
+@@ is-deeply    %oihs7, :42foo.Pair, 'Pair remains same';
+#?rakukit skip 'stage 22: Pair.Pair'
+# bag() is the Bag type of stage 23 (an undeclared routine ends the file); the
+# declarations are commented out and the assertions about them skipped.
+@@ constant  %iihs8 = bag(<a a a b c>);
+#?rakukit emit # stage 23: bag
+@@ is-deeply %iihs8, bag(<a a a b c>), 'Bag remains same';
+#?rakukit skip 'stage 23: bag'
+@@ my constant %mihs8 = bag(<a a a b c>);
+#?rakukit emit # stage 23: bag
+@@ is-deeply   %mihs8, bag(<a a a b c>), 'Bag remains same';
+#?rakukit skip 'stage 23: bag'
+@@ our constant %oihs8 = bag(<a a a b c>);
+#?rakukit emit # stage 23: bag
+@@ is-deeply    %oihs8, bag(<a a a b c>), 'Bag remains same';
+#?rakukit skip 'stage 23: bag'
+# The object hash literal :{...} is stage 27; each declaration is commented out
+# and the assertion about it is skipped.
+@@ constant  %iihs6 = :{:42foo, :70bar};
+#?rakukit emit # stage 27: object hash literal
+@@ is-deeply %iihs6, :{:42foo, :70bar}, 'Object Hash remains same';
+#?rakukit skip 'stage 27: object hash literal :{...}'
+@@ my constant %mihs6 = :{:42foo, :70bar};
+#?rakukit emit # stage 27: object hash literal
+@@ is-deeply   %mihs6, :{:42foo, :70bar}, 'Object Hash remains same';
+#?rakukit skip 'stage 27: object hash literal :{...}'
+@@ our constant %oihs6 = :{:42foo, :70bar};
+#?rakukit emit # stage 27: object hash literal
+@@ is-deeply    %oihs6, :{:42foo, :70bar}, 'Object Hash remains same';
+#?rakukit skip 'stage 27: object hash literal :{...}'

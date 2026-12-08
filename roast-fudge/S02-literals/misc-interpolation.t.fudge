@@ -1,3 +1,0 @@
-# A statement modifier as a value (list comprehension) is stage 16.
-@@ is "$($_ * $_ if $_ % 2 for 0..10)", '1 9 25 49 81', '$(...) list comprehension';
-#?rakukit 2 todo 'stage 16: statement modifiers as values (list comprehension)'

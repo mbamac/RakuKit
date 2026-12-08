@@ -193,8 +193,8 @@ extension OperatorTable {
 		// Symbolic unary.
 		entries += OperatorEntry.prefixes(.symbolicUnary, ["+", "-", "~", "?", "!", "|", "+^", "~^", "?^", "^", "⚛"])
 		entries.append(.prefix("−", .symbolicUnary, aliasOf: "-"))
-		// The level of these two is provisional; it is a line of its own so that only this line moves.
-		entries += OperatorEntry.prefixes(.symbolicUnary, ["temp", "let"])
+		// The two words that give a variable its value back when the block is left.
+		entries += ["temp", "let"].map { OperatorEntry.prefix($0, .symbolicUnary, role: .localizer) }
 
 		// Method calls written with space before the dot share the level of symbolic unary operators.
 		entries.append(.infix(".", .symbolicUnary, associativity: .left, traits: .fiddly, role: .methodCall))

@@ -84,6 +84,8 @@ struct ControlSupport {
 	// The permanent root of the code a leave action is called through
 	// (`Runtime.assembleLeaveCaller`).
 	var leaveCaller = RootIndex(raw: UInt32.max)
+	// The same for a leave action that takes an argument.
+	var leaveCallerWithArgument = RootIndex(raw: UInt32.max)
 }
 
 enum CoreControlExceptions {
@@ -426,9 +428,14 @@ extension Runtime {
 	// below, as any frame does, so that frame reads as waiting in a call
 	// to everything that walks the frames; and an action stays what it
 	// is everywhere else, a callable that ends with `ret`.
-	static func assembleLeaveCaller() -> CodeBuilder {
-		var builder = CodeBuilder(name: "!leave", parameterCount: 1)
-		builder.emitCall(builder.parameter(0), argumentCount: 0)
+	//
+	// With `takesArgument` the code has a second parameter, which it
+	// hands to the action as its one argument.
+	static func assembleLeaveCaller(takesArgument: Bool = false) -> CodeBuilder {
+		var builder = CodeBuilder(name: "!leave", parameterCount: takesArgument ? 2 : 1)
+		// The second parameter lies right after the first, where the
+		// argument of the call is read from.
+		builder.emitCall(builder.parameter(0), argumentCount: takesArgument ? 1 : 0)
 		builder.emitEndLeave()
 		return builder
 	}
@@ -436,16 +443,21 @@ extension Runtime {
 	// Called once, when the runtime is created, after everything code
 	// needs to be assembled is in place.
 	mutating func installLeaveCaller() {
+		controlSupport.leaveCaller = makeLeaveCaller(takesArgument: false)
+		controlSupport.leaveCallerWithArgument = makeLeaveCaller(takesArgument: true)
+	}
+
+	mutating func makeLeaveCaller(takesArgument: Bool) -> RootIndex {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let code: ObjRef
 		do {
-			code = try Runtime.assembleLeaveCaller().finish(&self)
+			code = try Runtime.assembleLeaveCaller(takesArgument: takesArgument).finish(&self)
 		} catch {
 			fatalError("RakuKit: the caller of leave actions cannot be assembled: \(error)")
 		}
 		heap.protect(.object(code))
 		let closure = makeClosure(of: code)
-		controlSupport.leaveCaller = heap.addPermanentRoot(closure)
+		return heap.addPermanentRoot(closure)
 	}
 }

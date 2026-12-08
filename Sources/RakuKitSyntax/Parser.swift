@@ -136,6 +136,24 @@ public struct Parser {
 		/// The variables and parameters declared directly in the scope,
 		/// each as it is written.
 		var variables: Set<String> = []
+		/// The constants with a sigil declared directly in the scope, each
+		/// as it is written.
+		var constants: Set<String> = []
+	}
+
+	/// True when the name, written with its sigil, stands for a constant
+	/// at this point: the innermost scope that declares the name declares
+	/// it as one.
+	func isConstantVariable(_ text: String) -> Bool {
+		for facts in scopeFacts.reversed() {
+			if facts.constants.contains(text) {
+				return true
+			}
+			if facts.variables.contains(text) {
+				return false
+			}
+		}
+		return false
 	}
 
 	/// Creates a parser.
@@ -261,6 +279,10 @@ public struct Parser {
 		switch declaration {
 		case .variable(_, let variable), .parameter(let variable):
 			scopeFacts[scopeFacts.count - 1].variables.insert(variable.text)
+			scopeFacts[scopeFacts.count - 1].constants.remove(variable.text)
+		case .constantVariable(_, let variable):
+			scopeFacts[scopeFacts.count - 1].constants.insert(variable.text)
+			scopeFacts[scopeFacts.count - 1].variables.remove(variable.text)
 		default:
 			break
 		}
@@ -643,7 +665,14 @@ public struct Parser {
 					when: "in Raku"),
 				at: lexer.position)
 		}
-		let modified = ModifiedStatement(body: statement, condition: condition, loop: loop)
+		var body = statement
+		let runsBlock = (condition?.keyword.runsBlockBody ?? false) || (loop?.keyword.runsBlockBody ?? false)
+		if runsBlock, case .expression(let expression) = statement.kind, case .block(let block) = expression.kind {
+			// Braces alone in front of a modifier are run each time, also
+			// between parentheses, where braces are otherwise a value.
+			body = Statement(kind: .block(block), range: statement.range)
+		}
+		let modified = ModifiedStatement(body: body, condition: condition, loop: loop)
 		return Statement(kind: .modified(modified), range: SourceRange(statement.range.lowerBound, lexer.position))
 	}
 
@@ -1277,11 +1306,31 @@ public struct Parser {
 		return (block, facts)
 	}
 
+	/// The block that no program may contain.
+	static let settingMarker = "{YOU_ARE_HERE}"
+
 	/// Parses the braces of a block and the statements between them; the
 	/// cursor is on the opening brace. The scope the statements belong to is
 	/// already open and stays open.
 	mutating func parseBraces(scope: ScopeID) throws -> Block {
 		let start = lexer.position
+		if lexer.matches(Parser.settingMarker) {
+			// The braces with this one word and no space mark the place
+			// where a program is put into the text that defines the language.
+			let message = "The use of {YOU_ARE_HERE} outside of a setting is reserved "
+				+ "(use whitespace if not a setting, or rename file with .setting extension?)"
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::Reserved",
+					fields: [
+						SyntaxError.Field("reserved", .string("use of {YOU_ARE_HERE} outside of a setting")),
+						SyntaxError.Field(
+							"instead",
+							.string(" (use whitespace if not a setting, or rename file with .setting extension?)")),
+					],
+					message: message),
+				at: start + Parser.settingMarker.unicodeScalars.count)
+		}
 		lexer.advance()
 		let outerOperators = operators
 		let outerStopper = expressionStopper
@@ -1304,18 +1353,58 @@ public struct Parser {
 		markStatementEnd()
 		// The scope of the braces is the innermost open one again: every
 		// scope opened between them has been closed. Its placeholders are
-		// the parameters of the block, in the order of their names; of two
-		// with one name, the one used first comes first.
-		let placeholders = scopeFacts[scopeFacts.count - 1].placeholders.enumerated().sorted { first, second in
+		// the parameters of the block.
+		let placeholders = Parser.placeholderParameters(scopeFacts[scopeFacts.count - 1].placeholders)
+		return Block(
+			statements: statements, scope: scope, range: SourceRange(start, lexer.position), placeholders: placeholders)
+	}
+
+	/// Where a placeholder stands in the signature it is part of:
+	/// positional parameters, named ones, then `@_`, then `%_`.
+	static func placeholderRank(_ variable: Variable) -> Int {
+		switch variable.twigil {
+		case .positionalPlaceholder:
+			return 0
+		case .namedPlaceholder:
+			return 1
+		default:
+			return variable.sigil == .hash ? 3 : 2
+		}
+	}
+
+	/// Turns the placeholder variables of a scope, given in the order of
+	/// their first uses, into the parameters they are, in the order of the
+	/// signature. Within one kind the names decide; of two with one name,
+	/// the one used first comes first.
+	static func placeholderParameters(_ used: [Variable]) -> [Placeholder] {
+		let ordered = used.enumerated().sorted { first, second in
+			let firstRank = placeholderRank(first.element)
+			let secondRank = placeholderRank(second.element)
+			if firstRank != secondRank {
+				return firstRank < secondRank
+			}
 			let firstName = Array(first.element.name.unicodeScalars)
 			let secondName = Array(second.element.name.unicodeScalars)
 			if firstName != secondName {
 				return firstName.lexicographicallyPrecedes(secondName)
 			}
 			return first.offset < second.offset
-		}.map { $0.element }
-		return Block(
-			statements: statements, scope: scope, range: SourceRange(start, lexer.position), placeholders: placeholders)
+		}
+		return ordered.map { entry in
+			let written = entry.element
+			let plain = Variable(sigil: written.sigil, name: written.name, range: written.range)
+			let parameter: Parameter
+			switch written.twigil {
+			case .positionalPlaceholder:
+				parameter = Parameter(kind: .positional, type: nil, variable: plain, range: written.range)
+			case .namedPlaceholder:
+				parameter = Parameter(
+					kind: .named([written.name]), type: nil, variable: plain, mark: .required, range: written.range)
+			default:
+				parameter = Parameter(kind: .slurpy(.flattening), type: nil, variable: plain, range: written.range)
+			}
+			return Placeholder(written: written, parameter: parameter)
+		}
 	}
 
 	/// Records the cursor as a statement end when nothing but space or a

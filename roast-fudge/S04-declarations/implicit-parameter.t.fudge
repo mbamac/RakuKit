@@ -1,0 +1,9 @@
+# The sequence operator ... is stage 21; the whole block does not compile.
+# Int.sqrt is stage 29 (a missing method ends the file).
+@@ is-approx $f2(4), 2, 'Block with implicit $_ has one formal parameter';
+#?rakukit skip 'stage 29: Int.sqrt'
+# The statement has no terminating semicolon, so skip is emitted as a call.
+@@ is (1.map: { .sqrt => .sqrt }), (1 => 1), 'hash like block with implicit parameter'
+#?rakukit emit skip('stage 29: Int.sqrt'); #
+@@6 {
+#?rakukit skip 'stage 21: sequence operator ...'

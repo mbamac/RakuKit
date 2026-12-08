@@ -71,6 +71,10 @@ extension CodeGenerator {
 			builder.emit(.move, target, Register(index))
 		case .anonymousClass(let declaration):
 			try emitClassDeclaration(declaration, into: target, &runtime)
+		case .localized(let localized):
+			try emitLocalized(localized, at: position, into: target, &runtime)
+		case .constantDeclaration(let declaration):
+			try emitConstantDeclaration(declaration, at: position, into: target, &runtime)
 		default:
 			throw internalError("Not an expression of this kind", at: position)
 		}
@@ -119,11 +123,18 @@ extension CodeGenerator {
 	// MARK: Declarations
 
 	// A new container by a sigil, as a declaration without a name makes
-	// one.
-	mutating func emitFreshContainer(sigil: Sigil, type: TypeConstraint?, into target: Register, at position: Int, _ runtime: inout Runtime) throws {
+	// one. `name` is what a failed assignment calls the variable.
+	mutating func emitFreshContainer(
+		sigil: Sigil,
+		type: TypeConstraint?,
+		name: String = "",
+		into target: Register,
+		at position: Int,
+		_ runtime: inout Runtime
+	) throws {
 		switch sigil {
 		case .scalar, .code:
-			var descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: "")
+			var descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: name)
 			if let type {
 				if let native = type.native {
 					let kind: ParameterInfo.Native
@@ -135,20 +146,28 @@ extension CodeGenerator {
 					case .str:
 						kind = .str
 					}
-					descriptor = builder.constant(nativeDescriptor: kind, name: "")
+					descriptor = builder.constant(nativeDescriptor: kind, name: name)
 				} else {
 					guard let found = typeID(named: type.name.text, runtime) else {
 						throw notYetImplemented("The type '\(type.name.text)'", at: type.range.lowerBound)
 					}
-					descriptor = builder.constant(descriptorWithConstraint: found, defaultType: found, name: "")
+					descriptor = builder.constant(
+						descriptorWithConstraint: found, defaultType: found, name: name,
+						definedness: CodeGenerator.descriptorDefinedness(of: type))
 				}
 			}
 			builder.emit(.newScalar, target, descriptor)
 		case .array, .hash:
+			var descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: name)
 			if let type {
-				throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
+				// The type is that of the elements.
+				guard type.native == nil, type.arguments == nil, let found = typeID(named: type.name.text, runtime) else {
+					throw notYetImplemented("Variables of this kind declared with the type '\(type.text)'", at: type.range.lowerBound)
+				}
+				descriptor = builder.constant(
+					descriptorWithConstraint: found, defaultType: found, name: name,
+					definedness: CodeGenerator.descriptorDefinedness(of: type))
 			}
-			let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: "")
 			if sigil == .array {
 				builder.emit(.newArray, target, descriptor)
 			} else {
@@ -158,9 +177,12 @@ extension CodeGenerator {
 		}
 	}
 
-	// The storage of a `state` variable: one container for all the times
-	// its scope is entered, made now and held by the code as a constant.
-	// Every closure made of the code shares it.
+	// The storage of a `state` variable whose block has no scope around
+	// it in the code being generated (the unit itself, a text compiled
+	// while a program runs, code that runs while the program is read):
+	// one container for all the times the block is entered, made now and
+	// held by the code as a constant. See `emitStateHomes` for every
+	// other `state` variable.
 	mutating func makeStateStorage(name: String, type: TypeConstraint?, at position: Int, _ runtime: inout Runtime) throws -> Value {
 		let storage: Value
 		if name.hasPrefix("@") || name.hasPrefix("%") {
@@ -190,14 +212,20 @@ extension CodeGenerator {
 	// The register of a `state` variable at the entry of its scope.
 	@inline(never)
 	mutating func emitStateVariableStorage(_ variable: DeclaredVariable, type: TypeConstraint?, into register: Register, at position: Int, _ runtime: inout Runtime) throws {
+		if let home = locate(CodeGenerator.stateHomeName(variable.name, in: lexicalScope)) {
+			// Made when the scope around this block was entered.
+			emitLoad(home, into: register)
+			return
+		}
 		let storage = try makeStateStorage(name: variable.name, type: type, at: position, &runtime)
 		let pooled = builder.constant(rooted: storage)
 		builder.emit(.loadConst, register, pooled)
 	}
 
 	// Emits the test that lets the code up to the label it returns run
-	// once for the code object: the first time it is reached. What `state`
-	// asks of an initializer.
+	// once for the code object: the first time it is reached. What a
+	// constant asks of its initializer, and a `state` variable whose
+	// storage is a constant of the code.
 	mutating func emitOnceGuard(at position: Int, _ runtime: inout Runtime) throws -> Label {
 		let flag = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
 		runtime.heap.protect(flag)
@@ -216,11 +244,9 @@ extension CodeGenerator {
 	}
 
 	// `is default(value)`: the container of the variable is told what it
-	// holds before anything is assigned and after `Nil` is.
+	// holds before anything is assigned and after `Nil` is; an array or a
+	// hash is told that about its elements.
 	mutating func emitVariableDefault(_ variable: Variable, _ value: Expr, at position: Int, _ runtime: inout Runtime) throws {
-		guard variable.sigil == .scalar else {
-			throw notYetImplemented("'is default' on a variable that is not a scalar", at: position)
-		}
 		guard let native = runtime.findRoutine(Runtime.variableDefaultRoutineName) else {
 			throw notYetImplemented("'is default' on a variable", at: position)
 		}
@@ -236,24 +262,28 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
-	// A declaration with `state` or with `is default`. What is special
-	// about it happens here; the rest is the plain declaration.
+	// A declaration with `state`, with `is default` or with `will`. What
+	// is special about it happens here; the rest is the plain declaration.
 	@inline(never)
 	mutating func emitSpecialDeclaration(_ declaration: VariableDeclaration, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		let isState = declaration.scope == .state
+		let traits = declaration.traits
 		var plain = declaration
-		plain.defaultValue = nil
+		plain.traits = VariableTraits()
 		if isState {
 			plain.scope = .my
 		}
 		let range = declaration.variable.range
+		for phaser in traits.phasers {
+			try emitVariablePhaser(phaser, of: declaration.variable, &runtime)
+		}
 		var skip: Label?
-		if isState && (declaration.initializer != nil || declaration.defaultValue != nil) {
+		if isState && (declaration.initializer != nil || traits.defaultValue != nil) {
 			// The initializer and the default run the first time the
 			// declaration is reached, and never again.
-			skip = try emitOnceGuard(at: position, &runtime)
+			skip = try emitStateOnceGuard(at: position, &runtime)
 		}
-		if let value = declaration.defaultValue {
+		if let value = traits.defaultValue {
 			try emitVariableDefault(declaration.variable, value, at: position, &runtime)
 		}
 		try emitExpression(Expr(kind: .declaration(plain), range: range), into: target, &runtime)
@@ -295,12 +325,60 @@ extension CodeGenerator {
 			}
 			emitLoadVariable(variable.text, location, into: slot)
 		}
+		let traits = list.traits
+		if !traits.isEmpty {
+			// A trait written after the list holds for every variable of
+			// it.
+			for phaser in traits.phasers {
+				for element in list.elements {
+					if let variable = element.variable {
+						try emitVariablePhaser(phaser, of: variable, &runtime)
+					}
+				}
+			}
+			if let value = traits.defaultValue {
+				guard let native = runtime.findRoutine(Runtime.variableDefaultRoutineName) else {
+					throw notYetImplemented("'is default' on a variable", at: position)
+				}
+				// Computed once, and given to each variable in turn.
+				let inner = nextRegister
+				let computed = try allocate(at: position)
+				let pair = try allocate(2, at: position)
+				try emitValue(value, into: computed, &runtime)
+				for index in list.elements.indices {
+					builder.emit(.move, pair, window.advanced(by: index))
+					builder.emit(.move, pair.advanced(by: 1), computed)
+					setLine(position)
+					builder.emitCallNative(native, pair, argumentCount: 2)
+				}
+				release(to: inner)
+			}
+		}
+		if list.initializer == nil {
+			// Without an initializer, a variable written with a value of
+			// its own in the list starts with that value.
+			for (index, element) in list.elements.enumerated() {
+				guard let initial = element.defaultValue else {
+					continue
+				}
+				let inner = nextRegister
+				let value = try allocate(at: element.range.lowerBound)
+				if element.sigil == .array || element.sigil == .hash {
+					try emitExpression(initial, into: value, &runtime)
+				} else {
+					try emitValue(initial, into: value, &runtime)
+				}
+				setLine(element.range.lowerBound)
+				builder.emit(.assign, window.advanced(by: index), value)
+				release(to: inner)
+			}
+		}
 		setLine(position)
 		builder.emitCallNative(maker, window, argumentCount: list.elements.count)
 		if let initializer = list.initializer {
 			var skip: Label?
 			if list.scope == .state {
-				skip = try emitOnceGuard(at: position, &runtime)
+				skip = try emitStateOnceGuard(at: position, &runtime)
 			}
 			let value = try allocate(at: position)
 			// As in a list assignment: the right side as it is.
@@ -321,11 +399,16 @@ extension CodeGenerator {
 	mutating func emitAnonymousVariable(_ declaration: AnonymousVariableDeclaration, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		var skip: Label?
 		if declaration.scope == .state {
-			let storage = try makeStateStorage(name: declaration.sigil.rawValue, type: declaration.type, at: position, &runtime)
-			let pooled = builder.constant(rooted: storage)
-			builder.emit(.loadConst, target, pooled)
+			if let home = locate(CodeGenerator.stateHomeName(anonymousAt: position)) {
+				// Made when the scope around this block was entered.
+				emitLoad(home, into: target)
+			} else {
+				let storage = try makeStateStorage(name: declaration.sigil.rawValue, type: declaration.type, at: position, &runtime)
+				let pooled = builder.constant(rooted: storage)
+				builder.emit(.loadConst, target, pooled)
+			}
 			if declaration.initializer != nil {
-				skip = try emitOnceGuard(at: position, &runtime)
+				skip = try emitStateOnceGuard(at: position, &runtime)
 			}
 		} else {
 			try emitFreshContainer(sigil: declaration.sigil, type: declaration.type, into: target, at: position, &runtime)
@@ -654,24 +737,6 @@ extension CodeGenerator {
 		let made = try builder.finish(&runtime)
 		runtime.heap.protect(.object(made))
 		return CompiledFunction(code: made, captureNames: captureNames)
-	}
-
-	// MARK: Placeholder variables
-
-	// The signature the placeholder variables of a block stand for: one
-	// required positional parameter for each, in the order the block
-	// lists them, under the name without the twigil. Nil for a block
-	// without any.
-	static func placeholderSignature(of body: Block) -> Signature? {
-		if body.placeholders.isEmpty {
-			return nil
-		}
-		var parameters: [Parameter] = []
-		for placeholder in body.placeholders {
-			let plain = Variable(sigil: placeholder.sigil, name: placeholder.name, range: placeholder.range)
-			parameters.append(Parameter(kind: .positional, type: nil, variable: plain, range: placeholder.range))
-		}
-		return Signature(parameters: parameters, range: body.range)
 	}
 
 	// MARK: do

@@ -1,0 +1,7 @@
+# slip() is a procedure of stage 24 (Slip). The generated line replaces it with
+# Empty, which flattens in the nested list as slip() does; the lines only keep
+# the modifier assertions reachable.
+@@ my @y = 41, ($answer ?? 42 !! slip()), 43;
+#?rakukit emit my @y = 41, ($answer ?? 42 !! Empty), 43; #
+@@2 my @y = 41, ($answer ?? 42 !! slip()), 43;
+#?rakukit emit my @y = 41, ($answer ?? 42 !! Empty), 43; #
