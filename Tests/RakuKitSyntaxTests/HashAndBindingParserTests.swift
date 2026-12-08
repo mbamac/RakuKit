@@ -330,10 +330,23 @@ struct HashSubscriptParserTests {
 		#expect(keyed?.primary.kind == .undeclared(what: "Variable", symbol: "%g"))
 	}
 
-	@Test("subscripts that are not handled yet", arguments: ["%h«a»", "%h<<a>>", "%h{1; 2}"])
+	@Test("subscripts that are not handled yet", arguments: ["%h{1; 2}"])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code, declared: syntaxVariables)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("keys in doubled angle brackets or guillemets are words that interpolate", arguments: [
+		TreeCase("%h«a»", #"(key (var %h) (words "a"))"#),
+		TreeCase("%h<<a>>", #"(key (var %h) (words "a"))"#),
+		TreeCase("%h<<a b>>", #"(key (var %h) (words "a" "b"))"#),
+		TreeCase("%h«$x b»", #"(key (var %h) (call QUOTEWORDS (name True) (call QUOTESPLIT (interp (var $x))) (str "b")))"#),
+		TreeCase("%h«'a b'»", #"(key (var %h) (call QUOTEWORDS (name True) (str "a b")))"#),
+		TreeCase("%h.<<a>>", #"(key (var %h) (words "a"))"#),
+		TreeCase("%h.«a»", #"(key (var %h) (words "a"))"#),
+	])
+	func interpolatingKeys(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
 	}
 }
 

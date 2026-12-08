@@ -279,6 +279,14 @@ enum CoreVariables {
 			if runtime.isMatch(object) {
 				return .bool(runtime.matchCapture(of: object, named: key) != runtime.nilValue)
 			}
+			if runtime.heap.isPair(object) {
+				// A pair has the one key it holds, compared as text.
+				return .bool(try runtime.hashKey(runtime.heap.pairKey(object.ref)) == key)
+			}
+			if runtime.isCapture(object) {
+				let named = runtime.heap.field(object.ref, CaptureObjectLayout.named)
+				return .bool(runtime.heap.isHash(named) && !runtime.hashFind(named.ref, key).isAbsent)
+			}
 			return .bool(false)
 		}
 		return .bool(!runtime.hashFind(object.ref, key).isAbsent)

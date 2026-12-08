@@ -1,0 +1,17 @@
+# Test::Idempotence (a package of Roast, left alone) uses s:g///, which does not
+# compile before stage 40, so the module and its 6 assertions are skipped; the
+# rest of the file runs. Emit joins its text with the next line: here it turns
+# the use line into a comment.
+@@ use Test::Idempotence;
+#?rakukit emit #'stage 40: Test::Idempotence needs s:g///' -
+# Subs that call WHAT($x) (function form) do not compile; they and the blocks
+# that use them (25 assertions) are hidden in an embedded comment with curly
+# brackets and replaced by skip.
+@@ sub f2 (:$a!) { WHAT($a) }
+#?rakukit emit skip('stage 35: WHAT($x) function form', 25); #`{subs with WHAT() and their blocks:
+@@11 {
+#?rakukit emit }#`('stage 35: end of the skipped subs and blocks')
+@@ is-perl-idempotent(((Int) => 42));
+#?rakukit 5 skip 'stage 40: Test::Idempotence needs s:g///'
+@@ is-perl-idempotent(((Nil) => 42));
+#?rakukit skip 'stage 40: Test::Idempotence needs s:g///'

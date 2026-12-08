@@ -74,7 +74,58 @@ enum CharacterClass {
 		if value >= 0x41 && value <= 0x46 {
 			return Int(value) - 0x41 + 10
 		}
+		// The fullwidth forms of the six letters are hexadecimal digits too.
+		if value >= 0xFF41 && value <= 0xFF46 {
+			return Int(value) - 0xFF41 + 10
+		}
+		if value >= 0xFF21 && value <= 0xFF26 {
+			return Int(value) - 0xFF21 + 10
+		}
 		return decimalDigitValue(scalar)
+	}
+
+	/// The value of a digit in a radix up to 36: a decimal digit of any
+	/// script, or a letter of the basic alphabet in its plain or its
+	/// fullwidth form, where `a` is ten. Nil for other scalars.
+	static func alphanumericDigitValue(_ scalar: Unicode.Scalar) -> Int? {
+		let value = scalar.value
+		switch value {
+		case 0x61...0x7A: return Int(value) - 0x61 + 10
+		case 0x41...0x5A: return Int(value) - 0x41 + 10
+		case 0xFF41...0xFF5A: return Int(value) - 0xFF41 + 10
+		case 0xFF21...0xFF3A: return Int(value) - 0xFF21 + 10
+		default: return decimalDigitValue(scalar)
+		}
+	}
+
+	/// What a character that is a number without being a decimal digit
+	/// stands for, such as a Roman numeral or a vulgar fraction: a fraction
+	/// in lowest terms. Nil for other scalars.
+	///
+	/// The property tables give the value as a floating-point number. The
+	/// fractions among these characters have small denominators, so the
+	/// fraction is found again by trying them in turn.
+	static func numeralValue(_ scalar: Unicode.Scalar) -> (numerator: Int, denominator: Int)? {
+		guard scalar.value >= 0x80 else {
+			return nil
+		}
+		switch scalar.properties.generalCategory {
+		case .letterNumber, .otherNumber:
+			break
+		default:
+			return nil
+		}
+		guard let number = scalar.properties.numericValue, number.isFinite, abs(number) < 1e18 else {
+			return nil
+		}
+		for denominator in 1...1000 {
+			let scaled = number * Double(denominator)
+			let rounded = scaled.rounded()
+			if abs(scaled - rounded) < 1e-9 * Swift.max(1, abs(scaled)) {
+				return (Int(rounded), denominator)
+			}
+		}
+		return nil
 	}
 
 	/// Any Unicode whitespace.

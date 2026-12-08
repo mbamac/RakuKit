@@ -966,7 +966,11 @@ extension Parser {
 			if context.outerTerminators.contains(next) {
 				throw regexMissingTerminator(context, at: start)
 			}
-			throw makeError(.regexUnrecognizedMetachar(metachar: String(next)), at: start)
+			// The character is wrong, but the pattern may go on: what
+			// follows decides whether this stays the only complaint.
+			let sorrow = makeError(.regexUnrecognizedMetachar(metachar: String(next)), at: start)
+			sorrows.append(sorrow)
+			lexer.advance()
 		}
 	}
 

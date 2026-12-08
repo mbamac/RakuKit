@@ -1,0 +1,7 @@
+# Both for loops call sprintf (an undeclared routine is a compile error), so
+# the loops are hidden in an embedded comment and replaced by skip of their
+# 9 assertions. Emit joins its text with the next line.
+@@ for @separators -> $sep {
+#?rakukit emit skip('stage 44: sprintf', 9); #`(sprintf in both loops:
+@@ is < foo
+#?rakukit emit );#`('stage 44: end of the skipped loops')

@@ -496,12 +496,35 @@ struct StringTests {
 		#expect(double?.primary.kind == .failGoal(dba: "double quotes", goal: "'\"'", lineReal: 1))
 	}
 
-	@Test("forms of interpolation that are not handled yet are reported as such", arguments: [
-		#""$(1)""#, #""$@a""#, #""&a()""#, #"'a\q[x]b'"#,
+	@Test("a sigil in front of a variable in a string is a contextualizer on that variable", arguments: [
+		TreeCase(#""$$x""#, "(interp (context $ (group (var $x))))"),
+		TreeCase(#""$@a""#, "(interp (context $ (group (var @a))))"),
+		TreeCase(#""$@a[0]""#, "(interp (index (context $ (group (var @a))) (int 0)))"),
+		TreeCase(#""@$x[]""#, "(interp (index (context @ (group (var $x)))))"),
+		TreeCase(#""%$x{}""#, "(interp (key (context % (group (var $x)))))"),
+		// Without a subscript the sigils @ and % in front stay text.
+		TreeCase(#""@$x""#, #"(interp "@" (var $x))"#),
 	])
-	func interpolationNotYetImplemented(code: String) {
+	func sigilChains(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a variable that is not declared inside a chain of sigils is reported with its name", arguments: [
+		(#""$$nope""#, "$nope"), (#""$@nope""#, "@nope"), (#""@$nope[]""#, "$nope"),
+	])
+	func undeclaredInSigilChain(code: String, symbol: String) {
 		let rejected = failure(of: code)
-		#expect(rejected?.typeName == "X::NYI")
+		#expect(rejected?.primary.kind == .undeclared(what: "Variable", symbol: symbol), "parsing \(code)")
+		#expect(rejected?.typeName == "X::Undeclared", "parsing \(code)")
+	}
+
+	@Test("a contextualizer, a call with the sigil & and an embedded quoting form interpolate", arguments: [
+		TreeCase(#""$(1)""#, "(interp (context $ (group (int 1))))"),
+		TreeCase(#""&a()""#, "(interp (invoke (var &a)))"),
+		TreeCase(#"'a\q[x]b'"#, #"(interp "a" (str "x") "b")"#),
+	])
+	func interpolationForms(_ testCase: TreeCase) throws {
+		try expectParsed(testCase, declared: commonVariables)
 	}
 
 	@Test("an undeclared variable in a string is reported with its name")
@@ -927,7 +950,6 @@ struct ErrorTests {
 		"my Int:D $y", "my $y is rw", "my $y ::= 1",
 		"loop { }",
 		"1 R- 2",
-		"qw<a b>", "«a b»",
 		"$x.?name", "1 Z+ 2", "4 !eq 5",
 		"LEAVE { }",
 		"@$x", "Foo::",

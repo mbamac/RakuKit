@@ -8,6 +8,9 @@ enum NumberConversions {
 		// `Rat` and `FatRat` have their own `Int` and `Num`.
 		runtime.addMethod("Int", to: .cool, coolInt)
 		runtime.addMethod("Num", to: .cool, coolNum)
+		runtime.addMethod("Rat", to: .cool, coolRat)
+		runtime.addMethod("FatRat", to: .cool, coolFatRat)
+		runtime.addMethod("Real", to: .cool, coolReal)
 	}
 
 	// MARK: Methods
@@ -38,6 +41,115 @@ enum NumberConversions {
 			return number
 		}
 		return .num(runtime.double(ofNumber: number))
+	}
+
+	// `.Rat` and `.FatRat` of any defined value: its numeric value as a
+	// fraction. An integer is over 1, a `Num` is approximated to within
+	// 1e-6. The type object counts as 0, with a warning.
+	static func coolRat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try rational(&runtime, arguments[0], fat: false)
+	}
+
+	static func coolFatRat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try rational(&runtime, arguments[0], fat: true)
+	}
+
+	static func rational(_ runtime: inout Runtime, _ invocant: Value, fat: Bool) throws(Raise) -> Value {
+		if Support.isTypeObject(runtime, invocant) {
+			Support.warnUndefinedNumeric(runtime, invocant)
+			return runtime.makeRational(numerator: .int(0), denominator: .int(1), fat: fat)
+		}
+		let number = try numifyKeepingFailure(&runtime, invocant)
+		if runtime.isFailure(number) {
+			return number
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(number)
+		if runtime.heap.isRational(number) {
+			if runtime.heap.isFatRational(number) == fat && runtime.heap.typeID(of: number) == (fat ? TypeID.fatRat : .rat) {
+				return number
+			}
+			let parts = runtime.rationalParts(of: number)
+			return runtime.makeRational(numerator: parts.numerator, denominator: parts.denominator, fat: fat)
+		}
+		if number.isNum {
+			return try approximate(&runtime, number.numValue, fat: fat)
+		}
+		let whole = try truncatedInteger(&runtime, number)
+		return runtime.makeRational(numerator: whole, denominator: .int(1), fat: fat)
+	}
+
+	/// The simplest fraction within 1e-6 of a `Num`: the first convergent
+	/// of its continued fraction that is close enough. A NaN is 0/0, an
+	/// infinity ±1/0.
+	static func approximate(_ runtime: inout Runtime, _ value: Double, fat: Bool) throws(Raise) -> Value {
+		if value.isNaN {
+			return runtime.makeRational(numerator: .int(0), denominator: .int(0), fat: fat)
+		}
+		if value.isInfinite {
+			return runtime.makeRational(numerator: .int(value > 0 ? 1 : -1), denominator: .int(0), fat: fat)
+		}
+		let epsilon = 1.0e-6
+		let magnitude = abs(value)
+		let floor = magnitude.rounded(.down)
+		if magnitude == floor || floor >= 9.0e15 {
+			guard let whole = runtime.intFromNum(value.rounded(.towardZero)) else {
+				throw runtime.raise(.numericCannotConvert, "Cannot convert \(NumText.format(value)) to Rat")
+			}
+			return runtime.makeRational(numerator: whole, denominator: .int(1), fat: fat)
+		}
+		// Convergents h/k of the continued fraction, with the two before.
+		var h = Int64(floor)
+		var previousH: Int64 = 1
+		var k: Int64 = 1
+		var previousK: Int64 = 0
+		var rest = magnitude - floor
+		while rest != 0 && abs(magnitude - Double(h) / Double(k)) > epsilon {
+			let inverse = 1 / rest
+			let term = inverse.rounded(.down)
+			rest = inverse - term
+			guard term < 9.0e15 else {
+				break
+			}
+			let step = Int64(term)
+			let nextH = step.multipliedReportingOverflow(by: h)
+			let nextK = step.multipliedReportingOverflow(by: k)
+			if nextH.overflow || nextK.overflow {
+				break
+			}
+			let sumH = nextH.partialValue.addingReportingOverflow(previousH)
+			let sumK = nextK.partialValue.addingReportingOverflow(previousK)
+			if sumH.overflow || sumK.overflow {
+				break
+			}
+			previousH = h
+			previousK = k
+			h = sumH.partialValue
+			k = sumK.partialValue
+		}
+		let numerator = Value.int(value < 0 ? -h : h)
+		return runtime.makeRational(numerator: numerator, denominator: .int(k), fat: fat)
+	}
+
+	// `.Real` of any defined value: its numeric value, or the `Failure` a
+	// string that is no number gives. A type object of a number counts as
+	// the zero of its kind, any other as 0, with a warning.
+	static func coolReal(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		if Support.isTypeObject(runtime, invocant) {
+			Support.warnUndefinedNumeric(runtime, invocant)
+			let type = runtime.heap.typeID(of: invocant)
+			if runtime.types.isSubtype(type, of: .num) {
+				return .num(0)
+			}
+			if runtime.types.isSubtype(type, of: .rat) || runtime.types.isSubtype(type, of: .fatRat) {
+				let fat = runtime.types.isSubtype(type, of: .fatRat)
+				return runtime.makeRational(numerator: .int(0), denominator: .int(1), fat: fat)
+			}
+			return .int(0)
+		}
+		return try numifyKeepingFailure(&runtime, invocant)
 	}
 
 	/// The numeric value of a value, or the `Failure` its `.Numeric` gave:

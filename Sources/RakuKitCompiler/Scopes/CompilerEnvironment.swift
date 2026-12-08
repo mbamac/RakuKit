@@ -3,6 +3,7 @@
 
 import RakuKitCore
 import RakuKitSyntax
+import RakuKitUnicode
 
 /// A name a program declares in a lexical scope: a variable, a parameter, or
 /// a routine, which is declared under its name with the sigil `&`.
@@ -751,6 +752,12 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			return indexOfVariable(CompilerEnvironment.contextEvalConsentName, in: contextScope) != nil
 		}
 		return false
+	}
+
+	/// Finds the characters a sequence name in `\c[…]` stands for, in the
+	/// names of sequences the Unicode layer knows.
+	public func unicodeSequence(named name: String) -> String? {
+		UnicodeSequences.characters(named: name)
 	}
 
 	/// Tells whether the context of the unit names the class it is

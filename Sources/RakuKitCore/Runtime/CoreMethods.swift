@@ -81,8 +81,36 @@ enum CoreMethods {
 		}
 		// The digits are a Swift string before the allocation, so a big
 		// invocant does not have to outlive it.
-		let digits = runtime.intDecimalString(invocant)
+		var digits = runtime.intDecimalString(invocant)
+		if runtime.namedArgumentCount(of: arguments) > 0 {
+			// `:superscript` and `:subscript` write the number with the
+			// raised or lowered digits and minus; the first one wins.
+			if try runtime.namedFlag("superscript", of: arguments) {
+				digits = shifted(digits, superscript: true)
+			} else if try runtime.namedFlag("subscript", of: arguments) {
+				digits = shifted(digits, superscript: false)
+			}
+		}
 		return runtime.heap.makeStr(digits)
+	}
+
+	// Decimal digits and a minus sign in their raised or lowered forms.
+	static func shifted(_ digits: String, superscript: Bool) -> String {
+		let raised: [UInt32] = [0x2070, 0xB9, 0xB2, 0xB3, 0x2074, 0x2075, 0x2076, 0x2077, 0x2078, 0x2079]
+		var result = ""
+		for scalar in digits.unicodeScalars {
+			var value = scalar.value
+			if value == 0x2D {
+				value = superscript ? 0x207B : 0x208B
+			} else if value >= 0x30 && value <= 0x39 {
+				let digit = Int(value - 0x30)
+				value = superscript ? raised[digit] : 0x2080 + UInt32(digit)
+			}
+			if let shiftedScalar = Unicode.Scalar(value) {
+				result.unicodeScalars.append(shiftedScalar)
+			}
+		}
+		return result
 	}
 
 	// What `Nil` answers to a method it does not have: `Nil` again,

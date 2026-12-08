@@ -1,0 +1,34 @@
+# cmp and Order are stage 18.
+@@ is  Qx[echo '\\\\'] cmp qx[echo '\\\\\\\\'], Same, 'Qx treats backslash literally, qx treats \\ as one backslash';
+#?rakukit skip 'stage 18: cmp and Order'
+# xx is stage 19.
+@@ is-deeply qww<a a ‘b b’ ‚b b’ ’b b‘ ’b b‘ ’b b’ ‚b b‘ ‚b b’ “b b” „b b”
+#?rakukit skip 'stage 19: operator xx'
+# Str.trim-trailing is a method of stage 43 (a missing method ends the file).
+@@20 {
+#?rakukit skip 'stage 43: Str.trim-trailing'
+@@21 {
+#?rakukit skip 'stage 43: Str.trim-trailing'
+# X::Syntax::Regex::Adverb (rx adverbs): the class does not exist yet.
+@@ throws-like { EVAL 'rx:unknown{foo}' },
+#?rakukit 2 skip 'stage 39: X::Syntax::Regex::Adverb (unknown rx adverbs)'
+# Str.trans is stage 40 (transliteration).
+@@ is qx/echo world/.trans('wd' => 'WD').chomp, "WorlD", "qx doesn't return a Parrot string";
+#?rakukit skip 'stage 40: Str.trans'
+# A regex literal in void context matches $_ (stage 40).
+@@ is $/, 'ab', '/.../ literals match in void context';
+#?rakukit todo 'stage 40: regex literal in void context matches $_'
+@@ is $/, 'bc', 'rx/.../ literals match in void context';
+#?rakukit todo 'stage 40: regex literal in void context matches $_'
+# List.kv is stage 26; the for loop is hidden in an embedded comment with curly
+# brackets (3 assertions). Emit joins its text with the next line.
+@@41 {
+#?rakukit emit skip('stage 26: List.kv', 3); #`{block:
+@@42 {
+#?rakukit emit }#`('stage 26: end of the skipped block')
+# The method form .note is stage 48 (IO handles).
+@@ is_run 'qx=' ~ $*EXECUTABLE ~  ' -e 42.note=',
+#?rakukit todo 'stage 48: .note method'
+# @_ without a signature is a compile error; the whole block goes.
+@@ { # q() is bad
+#?rakukit skip 'stage 16: @_ in a routine without a signature'

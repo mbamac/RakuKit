@@ -101,7 +101,11 @@ public struct SyntaxError: Error, Equatable, Sendable {
 	/// (``compilationFields``). A class that lacks one of the latter simply
 	/// does not get it.
 	public var exceptionFields: [Field] {
-		return kind.fields + compilationFields
+		// An attribute the class itself carries under the name of a
+		// compile-time one keeps its own meaning: the position in a text
+		// that could not be read as a number is a place in that text.
+		let own = kind.fields
+		return own + compilationFields.filter { field in !own.contains { $0.name == field.name } }
 	}
 
 	/// How a report marks the place of an error.
@@ -492,8 +496,11 @@ public struct SyntaxError: Error, Equatable, Sendable {
 				let moment = when.prefix(1).uppercased() + String(when.dropFirst())
 				return Kind.wrapped("Unsupported use of \(old). \(moment) please use: \(replacement).")
 			case .leadingZero(let value):
+				// Digits above seven cannot be what an octal number was meant to be.
+				let hint = value.contains("8") || value.contains("9")
+					? ", but note that \(value) is not a valid octal number" : "; like, '0o\(value)'"
 				return Kind.wrapped(
-					"Leading 0 has no meaning. If you meant to create an octal number, use '0o' prefix; like, '0o\(value)'. If you meant to create a string, please add quotation marks.")
+					"Leading 0 has no meaning. If you meant to create an octal number, use '0o' prefix\(hint). If you meant to create a string, please add quotation marks.")
 			case .notYetImplemented(let feature):
 				return "\(feature) not yet implemented. Sorry."
 			case .adHoc(let payload):

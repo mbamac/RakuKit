@@ -109,11 +109,23 @@ struct ArrayParserTests {
 	}
 
 	@Test("forms of subscripts and arrays outside the supported subset are not yet implemented", arguments: [
-		"@a[0; 1]", "my @a[3]", "[+] 1, 2", "<<a b>>",
+		"@a[0; 1]", "my @a[3]", "[+] 1, 2",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code, declared: arrayVariables)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a list of words in doubled brackets is a list of words", arguments: [
+		TreeCase("<<a b>>", #"(words "a" "b")"#),
+		TreeCase("<<a>>", #"(words "a")"#),
+		TreeCase("<<>>", "(words)"),
+		TreeCase("[<<a b>>]", #"(array (words "a" "b"))"#),
+		TreeCase("@a[<<0 1>>]", #"(index (var @a) (words "0" "1"))"#),
+	])
+	func doubledBrackets(_ testCase: TreeCase) throws {
+		let actual = try tree(testCase.code, declared: arrayVariables)
+		#expect(actual == testCase.tree, "parsing \(testCase.code.debugDescription)")
 	}
 }
 

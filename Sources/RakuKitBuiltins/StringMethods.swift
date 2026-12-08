@@ -16,6 +16,16 @@ enum StringMethods {
 		runtime.addMethod("contains", to: .cool, coolContains)
 		runtime.addMethod("starts-with", to: .cool, coolStartsWith)
 		runtime.addMethod("ends-with", to: .cool, coolEndsWith)
+		runtime.addMethod("flip", to: .cool, coolFlip)
+		runtime.registerRoutine("flip", coolFlip)
+	}
+
+	// `.flip` and `flip(TEXT)`: the characters of the text in reverse
+	// order; a character with combining marks stays whole.
+	static func coolFlip(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "flip", &runtime)
+		let text = try runtime.stringify(arguments[0])
+		return runtime.heap.makeStr(String(text.reversed()))
 	}
 
 	// The adverbs of `.contains`, `.starts-with` and `.ends-with` that

@@ -486,6 +486,9 @@ public struct Lexer {
 			return nil
 		}
 
+		if first == "0" && peek(1) == "x", let literal = scanHexadecimalFloat() {
+			return ScannedNumber(literal: .floating(literal), range: SourceRange(start, position), hasLeadingZero: false)
+		}
 		if first == "0", let radix = Lexer.radix(forPrefix: peek(1)) {
 			var digitsStart = start + 2
 			if scalar(at: digitsStart) == "_" {
@@ -551,6 +554,48 @@ public struct Lexer {
 		return ScannedNumber(literal: .integer(literal), range: SourceRange(start, position), hasLeadingZero: hasLeadingZero)
 	}
 
+	/// Reads a floating-point number written in hexadecimal digits with a
+	/// binary exponent, as in `0x1.8p+1`; the cursor is on the zero.
+	///
+	/// The exponent is what tells the form from a hexadecimal integer with
+	/// a method call after it, so without one nothing is read.
+	/// - Returns: The literal, or nil (with the cursor unmoved) when the
+	///   text is not of that form.
+	private mutating func scanHexadecimalFloat() -> FloatingLiteral? {
+		let start = position
+		position = start + 2
+		let integerDigits = scanDigits(hexadecimal: true)
+		var fractionDigits = ""
+		if peek() == "." && CharacterClass.hexDigitValue(peek(1)) != nil {
+			position += 1
+			fractionDigits = scanDigits(hexadecimal: true)
+		}
+		var index = position
+		let marker = scalar(at: index)
+		var sign = "+"
+		if marker == "p" || marker == "P" {
+			index += 1
+			let signScalar = scalar(at: index)
+			if signScalar == "+" || signScalar == "-" {
+				if signScalar == "-" {
+					sign = "-"
+				}
+				index += 1
+			}
+		}
+		guard marker == "p" || marker == "P", !(integerDigits.isEmpty && fractionDigits.isEmpty),
+			CharacterClass.isDigit(scalar(at: index))
+		else {
+			position = start
+			return nil
+		}
+		position = index
+		let exponent = scanDigits(hexadecimal: false)
+		let text = "0x" + (integerDigits.isEmpty ? "0" : integerDigits) + "." + (fractionDigits.isEmpty ? "0" : fractionDigits)
+			+ "p" + sign + exponent
+		return FloatingLiteral(text: text, value: Double(text) ?? .nan)
+	}
+
 	private static func radix(forPrefix letter: Unicode.Scalar) -> Int? {
 		switch letter {
 		case "x": return 16
@@ -603,11 +648,16 @@ public struct Lexer {
 	// MARK: Escape sequences
 
 	/// Reads one backslash sequence of an interpolating string; the cursor is on the backslash.
-	/// - Parameter characterNamed: Finds the character a name in `\c[…]` stands for.
+	/// - Parameters:
+	///   - characterNamed: Finds the character a name in `\c[…]` stands for.
+	///   - sequenceNamed: Finds the characters a name stands for that no
+	///     single character carries, such as the name of a sequence; asked
+	///     only when `characterNamed` does not know the name.
 	/// - Returns: The text the sequence stands for.
 	/// - Throws: ``SyntaxError`` for an unknown or malformed sequence.
 	public mutating func scanBackslashSequence(
-		characterNamed: (String) -> Unicode.Scalar? = UnicodeNames.scalar(named:)
+		characterNamed: (String) -> Unicode.Scalar? = UnicodeNames.scalar(named:),
+		sequenceNamed: (String) -> String? = { _ in nil }
 	) throws -> String {
 		let start = position
 		position += 1
@@ -627,7 +677,7 @@ public struct Lexer {
 		case "f": return "\u{0C}"
 		case "x": return try scanCodePoints(hexadecimal: true, letter: "x", start: start)
 		case "o": return try scanCodePoints(hexadecimal: false, letter: "o", start: start)
-		case "c": return try scanCharacterSpecification(characterNamed: characterNamed)
+		case "c": return try scanCharacterSpecification(characterNamed: characterNamed, sequenceNamed: sequenceNamed)
 		case "0":
 			return "\u{00}"
 		default:
@@ -660,7 +710,7 @@ public struct Lexer {
 		switch letter {
 		case "X": return try scanCodePoints(hexadecimal: true, letter: "X", start: start)
 		case "O": return try scanCodePoints(hexadecimal: false, letter: "O", start: start)
-		default: return try scanCharacterSpecification(characterNamed: characterNamed)
+		default: return try scanCharacterSpecification(characterNamed: characterNamed, sequenceNamed: { _ in nil })
 		}
 	}
 
@@ -708,7 +758,10 @@ public struct Lexer {
 	/// written as the character 64 places above it (`\cJ` is a line feed),
 	/// or a bracketed list in which each item is a number or the name of a
 	/// character.
-	private mutating func scanCharacterSpecification(characterNamed: (String) -> Unicode.Scalar?) throws -> String {
+	private mutating func scanCharacterSpecification(
+		characterNamed: (String) -> Unicode.Scalar?,
+		sequenceNamed: (String) -> String?
+	) throws -> String {
 		let afterLetter = position
 		let first = peek()
 		if CharacterClass.isDigit(first) {
@@ -743,6 +796,8 @@ public struct Lexer {
 				result.append(try character(numbered: number.digits, radix: number.radix))
 			} else if let scalar = characterNamed(item) {
 				result.append(scalar)
+			} else if let sequence = sequenceNamed(item) {
+				result.append(contentsOf: sequence.unicodeScalars)
 			} else {
 				throw SyntaxError(.adHoc(payload: "Unrecognized character name [\(item)]"), at: itemEnd, in: source)
 			}

@@ -78,7 +78,14 @@ enum Numification {
 			Support.warnUndefinedNumeric(runtime, invocant)
 			return .int(0)
 		}
-		return try numeric(ofText: runtime.heap.string(of: invocant), &runtime)
+		let text = runtime.heap.string(of: invocant)
+		let number = try numeric(ofText: text, &runtime)
+		// A vulgar fraction alone keeps its text: `'½'.Numeric` is the
+		// `RatStr` of 1/2.
+		if text.count == 1, let character = text.first, NumberReader.vulgarFraction(character) != nil {
+			return Allomorphs.make(&runtime, text: text, number: number) ?? number
+		}
+		return number
 	}
 
 	// `Match.Numeric`: the text of the match read as a number, exactly as
@@ -103,23 +110,34 @@ enum Numification {
 		case .num(let value):
 			return .num(value)
 		case .malformed(let reason, let position):
-			let characters = Array(text)
-			let before = String(characters[..<position])
-			let after = String(characters[position...])
-			// A text that is no number gives a `Failure`: whoever uses it
-			// as a number throws it, whoever tests it gets a false value.
-			throw runtime.asFailure(runtime.raise(
-				.strNumeric,
-				"Cannot convert string to number: \(reason) in '\(before)<HERE>\(after)' (indicated by <HERE>)",
-				fields: [
-					FaultField("source", .string(text)),
-					FaultField("pos", .integer(position)),
-					FaultField("reason", .string(reason)),
-				]
-			))
+			throw strNumericFailure(&runtime, text: text, position: position, reason: reason)
 		case .unsupported(let what):
 			throw runtime.raise(.notYetImplemented, "Cannot convert string '\(text)' to a number: \(what) is not implemented yet")
 		}
+	}
+
+	/// The failure of a text that is no number: an `X::Str::Numeric` as a
+	/// `Failure`, so that whoever uses it as a number throws it and whoever
+	/// tests it gets a false value.
+	///
+	/// - Parameters:
+	///   - text: The text, as the message shows it.
+	///   - position: Where reading stopped, in characters of the text.
+	///   - reason: Why.
+	static func strNumericFailure(_ runtime: inout Runtime, text: String, position: Int, reason: String) -> Raise {
+		let characters = Array(text)
+		let cut = min(max(position, 0), characters.count)
+		let before = String(characters[..<cut])
+		let after = String(characters[cut...])
+		return runtime.asFailure(runtime.raise(
+			.strNumeric,
+			"Cannot convert string to number: \(reason) in '\(before)<HERE>\(after)' (indicated by <HERE>)",
+			fields: [
+				FaultField("source", .string(text)),
+				FaultField("pos", .integer(position)),
+				FaultField("reason", .string(reason)),
+			]
+		))
 	}
 
 	// MARK: Values of what was read
@@ -234,6 +252,9 @@ enum NumberReader {
 
 	static func read(_ text: String) -> Outcome {
 		let characters = Array(text)
+		if characters.count == 1, let fraction = vulgarFraction(characters[0]) {
+			return fraction
+		}
 		var start = 0
 		var end = characters.count
 		while start < end && isBlank(characters[start]) {
@@ -492,6 +513,44 @@ enum NumberReader {
 			}
 			return outcome
 		}
+	}
+
+	// A vulgar fraction written as one character (`½`, `⅔`, `↉`) is the
+	// fraction it shows, when it is the whole string: no blanks, no sign.
+	// These are the characters of Latin-1 and of the number forms whose
+	// value is a fraction with a denominator up to ten.
+	static func vulgarFraction(_ character: Character) -> Outcome? {
+		let scalars = character.unicodeScalars
+		guard scalars.count == 1, let scalar = scalars.first else {
+			return nil
+		}
+		switch scalar.value {
+		case 0xBC...0xBE, 0x2150...0x215F, 0x2189:
+			break
+		default:
+			return nil
+		}
+		guard scalar.properties.numericType == .numeric, let value = scalar.properties.numericValue,
+			value >= 0, value < 1
+		else {
+			return nil
+		}
+		var denominator = 2
+		while denominator <= 10 {
+			let numerator = (value * Double(denominator)).rounded()
+			if abs(numerator / Double(denominator) - value) < 1e-9 {
+				let top = Digits(values: asciiDigitValues(Int(numerator)), radix: 10, negative: false)
+				let bottom = Digits(values: asciiDigitValues(denominator), radix: 10, negative: false)
+				return .quotient(.integer(top), .integer(bottom))
+			}
+			denominator += 1
+		}
+		return nil
+	}
+
+	// The decimal digit values of a number that is not negative.
+	static func asciiDigitValues(_ number: Int) -> [UInt8] {
+		String(number).unicodeScalars.map { UInt8($0.value - 0x30) }
 	}
 
 	static func isBlank(_ character: Character) -> Bool {

@@ -31,6 +31,12 @@ public struct Parser {
 	/// Variables whose initializer is being parsed, written with their sigil.
 	var initializingVariables: [String] = []
 
+	/// Variables that text announced with `:to` may not use although they
+	/// are declared where the announcing form stands: the text belongs to
+	/// the place where its line ends, and the scopes that close before
+	/// that have taken these variables with them.
+	var hiddenVariables: Set<String> = []
+
 	/// What the parser has seen directly in each open scope, innermost last.
 	/// Braces are a hash or a block depending on it, and the answer is only
 	/// known when the braces close.
@@ -127,6 +133,9 @@ public struct Parser {
 		/// The placeholder variables used in the scope, in the order of
 		/// their first uses.
 		var placeholders: [Variable] = []
+		/// The variables and parameters declared directly in the scope,
+		/// each as it is written.
+		var variables: Set<String> = []
 	}
 
 	/// Creates a parser.
@@ -249,6 +258,12 @@ public struct Parser {
 	mutating func declare(_ declaration: Declaration) throws {
 		try environment.declare(declaration)
 		scopeFacts[scopeFacts.count - 1].declares = true
+		switch declaration {
+		case .variable(_, let variable), .parameter(let variable):
+			scopeFacts[scopeFacts.count - 1].variables.insert(variable.text)
+		default:
+			break
+		}
 	}
 
 	// MARK: Statement lists

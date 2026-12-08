@@ -28,7 +28,7 @@ let package = Package(
 		),
 		.target(
 			name: "RakuKitCompiler",
-			dependencies: ["RakuKitSyntax", "RakuKitCore"]
+			dependencies: ["RakuKitSyntax", "RakuKitCore", "RakuKitUnicode"]
 		),
 		.target(
 			name: "RakuKitBuiltins",

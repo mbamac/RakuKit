@@ -13,8 +13,9 @@ enum ValueIdentity {
 	}
 
 	/// Two values are identical when they are the same object, or when both
-	/// are values of the same type with the same content: numbers, strings
-	/// and rationals compare by what they hold, not by where they live.
+	/// are values of the same type with the same content: numbers, strings,
+	/// allomorphs, rationals and versions compare by what they hold, not by
+	/// where they live.
 	/// Types differ for `1 === 1.0` and `1 === True`; a `Num` compares its
 	/// bits, so `0e0` and `-0e0` differ while every NaN is identical.
 	static func identical(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) -> Bool {
@@ -41,7 +42,18 @@ enum ValueIdentity {
 			return false
 		}
 		if runtime.heap.isStr(a) && runtime.heap.isStr(b) {
-			return runtime.heap.string(of: a) == runtime.heap.string(of: b)
+			guard runtime.heap.string(of: a) == runtime.heap.string(of: b) else {
+				return false
+			}
+			// An allomorph is also its number: `IntStr.new(1, "x")` and
+			// `IntStr.new(2, "x")` differ.
+			if Allomorphs.isAllomorph(runtime, a) && Allomorphs.isAllomorph(runtime, b) {
+				return identical(&runtime, Allomorphs.numericPart(runtime, a), Allomorphs.numericPart(runtime, b))
+			}
+			return true
+		}
+		if Versions.isVersion(runtime, a) && Versions.isVersion(runtime, b) {
+			return Versions.identical(runtime, a, b)
 		}
 		if runtime.heap.isBigInt(a) && runtime.heap.isBigInt(b) {
 			return runtime.intCompare(a, b) == 0

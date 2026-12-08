@@ -750,13 +750,15 @@ struct HashTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func aValueThatCannotBeIndexedByKeyIsAnError(mode: HeapMode) throws {
+	func aValueThatCannotBeIndexedByKeyGivesAFailure(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
 		let atKey = try assembleAtKey(&runtime)
 		let outcome = runWithKey(&runtime, atKey, .int(5), key: "a")
-		let fault = try #require(outcome.failure)
-		#expect(fault.typeName == "X::AdHoc")
-		#expect(fault.message == "Type Int does not support associative indexing.")
+		// Reading gives a `Failure` and throws nothing; assigning to such an element still throws.
+		#expect(outcome.failure == nil)
+		let returned = try #require(outcome.returned)
+		let isFailure = runtime.isFailure(returned)
+		#expect(isFailure)
 	}
 
 	// MARK: Typed hashes

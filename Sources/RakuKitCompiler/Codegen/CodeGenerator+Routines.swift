@@ -907,8 +907,43 @@ extension CodeGenerator {
 
 	// A call of the value of an expression.
 	mutating func emitInvocation(_ invocation: Invocation, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if try emitBuiltinInvocation(invocation, at: position, into: target, &runtime) {
+			return
+		}
 		try emitCall(.value(invocation.callee), invocation.arguments, at: position, into: target, &runtime)
 	}
+
+	// `&name(…)` where the name is a routine written in Swift: there is
+	// no value to load for the callee, and none is needed, because
+	// calling the routine by its name does the same. False for every
+	// other callee: a routine or variable of the program, an operator and
+	// a routine of the prelude are values, and the words the generator
+	// turns into jumps are no routines at all.
+	@inline(never)
+	mutating func emitBuiltinInvocation(_ invocation: Invocation, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		guard case .variable(let variable) = invocation.callee.kind,
+			variable.sigil == .code, variable.twigil == nil, !variable.isQualified
+		else {
+			return false
+		}
+		let name = variable.name
+		if locate(variable.text) != nil || CodeGenerator.wordsWithoutRoutineValue.contains(name) {
+			return false
+		}
+		if runtime.operatorValue(named: name) != nil || coreRoutine(named: name, runtime) != nil {
+			return false
+		}
+		guard runtime.findRoutine(name) != nil else {
+			return false
+		}
+		let call = Call(name: Name(name), nameRange: variable.range, arguments: invocation.arguments)
+		try emitNamedCall(call, at: position, into: target, &runtime)
+		return true
+	}
+
+	// Names a call by name gives a meaning of its own, which a call
+	// through `&name` must not take over.
+	static let wordsWithoutRoutineValue: Set<String> = ["return", "next", "last", "redo", "die", "fail", "EVAL"]
 
 	// A call of a routine by name. A routine of the program hides a
 	// built-in of the same name; `return` and a `die` without arguments

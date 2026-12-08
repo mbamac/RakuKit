@@ -62,6 +62,7 @@ struct IntegerLiteralTests {
 		IntegerCase(text: "0d16", digits: "16", radix: 10, value: 16),
 		// One underscore may follow the radix prefix and separate digits.
 		IntegerCase(text: "0x_f", digits: "f", radix: 16, value: 15),
+		IntegerCase(text: "0x_ff", digits: "ff", radix: 16, value: 255),
 		IntegerCase(text: "0x0000_000f", digits: "f", radix: 16, value: 15),
 		IntegerCase(text: "0x1_f", digits: "1f", radix: 16, value: 31),
 		IntegerCase(text: "1_000", digits: "1000", radix: 10, value: 1000),
@@ -128,7 +129,7 @@ struct IntegerLiteralTests {
 	}
 
 	@Test("a number stops before a doubled underscore and before a trailing one", arguments: [
-		("1__0", 1), ("1_", 1), ("0b1_", 3), ("0x1__f", 3),
+		("1__0", 1), ("1_", 1), ("0b1_", 3), ("0x1__f", 3), ("1_000_", 5), ("0x1_", 3),
 	])
 	func underscoreEndsNumber(text: String, end: Int) throws {
 		let (scanned, position) = try scanNumber(text)
@@ -230,6 +231,7 @@ struct DecimalLiteralTests {
 		DecimalCase(text: "0.25", integerDigits: "0", fractionDigits: "25"),
 		DecimalCase(text: ".5", integerDigits: "0", fractionDigits: "5"),
 		DecimalCase(text: "1_0.5", integerDigits: "10", fractionDigits: "5"),
+		DecimalCase(text: "1_000.000_1", integerDigits: "1000", fractionDigits: "0001"),
 		DecimalCase(text: "3.1_4", integerDigits: "3", fractionDigits: "14"),
 		DecimalCase(text: "12.3450", integerDigits: "12", fractionDigits: "3450"),
 	]

@@ -1,0 +1,8 @@
+# The for loop (61 assertions: 62 pairs minus the '(' pair) calls sprintf in a
+# test name, an undeclared routine is a compile error. The loop is hidden in an
+# embedded comment with curly brackets (its text has unbalanced parentheses;
+# emit joins its text with the next line) and replaced by skip.
+@@ for @ps_pe {
+#?rakukit emit skip('stage 44: sprintf', 61); #`{sprintf in the test names:
+@@7 }
+#?rakukit emit }#`('stage 44: end of the skipped loop')

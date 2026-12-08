@@ -1,0 +1,386 @@
+# Literals: allomorphs and val, numbers written with a radix, versions, Inf
+# and NaN, characters that are numbers, word lists and the quoting adverbs,
+# interpolation of calls and contextualizers, names of characters. Each line
+# is a program; see scripts/vectors/program-vectors.pl. A heredoc needs
+# several lines and is covered by the parser tests.
+
+# Allomorphs from angle brackets
+say <42>.WHAT
+say <1.5>.WHAT
+say <1e2>.WHAT
+say <abc>.WHAT
+say <1/3>.WHAT
+say <-1/3>.WHAT
+say <42>.Str
+say <1.5>.Str
+say <1e2>.Str
+say <42> + 1
+say <1.5> + 1
+say <1e2> + 1
+say +<42>
+say ~<42>
+say <42> ~ 'x'
+say <42> == 42
+say <42> eq '42'
+say <42> === 42
+say <42>.Numeric.WHAT
+say <42>.Int
+say <1.5>.Rat.WHAT
+say <1 2.5 abc>[0].WHAT
+say <1 2.5 abc>[1].WHAT
+say <1 2.5 abc>[2].WHAT
+say <0x10>.WHAT
+say <0x10> + 1
+say <0b11> + 0
+
+# val
+say val('42').WHAT
+say val('1.5').WHAT
+say val('1e2').WHAT
+say val('abc').WHAT
+say val('42') + 1
+say val('abc') ~ 'd'
+say val('    -42').WHAT
+say val('    -42') + 0
+say val(" -0.7\t") + 0
+say val(" -0.7\t").WHAT
+say val('0x10') + 1
+
+# Numbers written with a radix
+say :16<FF>
+say :16<ff>
+say :16<FF>.WHAT
+say :2<1010>
+say :8<777>
+say :10<42>
+say :16<dead_beef>
+say :2<1_0>
+say :3<12>
+say :36<unicodez>
+say :16<ff.8>
+say :16<ff.8>.WHAT
+say :16<dead_beef.face>
+say :2<1.1*2**10>
+say :16<dead_beef*16**-1>
+say :16('FF')
+say :16('ff')
+say :16('0b1110')
+say :16('0d37')
+say :16('0o377')
+say :10('0x20')
+say :8(':2<1110>')
+say :2[1,0,1]
+say :60[12,34,56]
+say :100[3,'.',14,16]
+say :4294967296[1,1]
+my $a = 1; my $b = 2; say :10[1, +$a, $b, ++$a * 2, 0]
+my $t = 'ff'; say :16($t)
+say :16<ＣＡＦＥ>
+say :10(42)
+say :2()
+say :2<2>
+say :2<1__0>
+try EVAL ':2<2>'; say $!.^name, ' ', $!.pos
+try EVAL ':3<1a1.111>'; say $!.^name, ' ', $!.pos
+try EVAL ':3<111.a11>'; say $!.^name, ' ', $!.pos
+try EVAL ':2<1__0>'; say $!.^name
+say :37<1>
+say :0<1>
+say :3<1a1.111>
+say (:42nd)
+say (:42nd).key
+say (:42nd).value
+say :16<FF> + 1
+say :16<FF>.Str
+
+# Versions
+say v1.2.3
+say (v1.2.3).Str
+say (v1.2.3).gist
+say (v1.2.3).parts
+say (v1.2.3).parts.elems
+say (v1.2.3).WHAT
+say v1.2.3.Str
+say v6.d
+say (v6.d).parts
+say v1.*
+say (v1.*).parts
+say v1.*.3
+say v1.2+
+say v1.0-
+say v1.2.3 ~~ v1.*
+say v1.2.3 ~~ v2.*
+say v1.2.3 ~~ v1.2+
+say v1.2.3 eq v1.2.3
+say Version.new('1.2.3')
+say (v1.2.3).Str.WHAT
+say v1
+
+# Inf and NaN
+say Inf
+say -Inf
+say NaN
+say ∞
+say Inf.WHAT
+say NaN.WHAT
+say Inf.Str
+say NaN.Str
+say (-Inf).Str
+say NaN == NaN
+say NaN === NaN
+say Inf == ∞
+say Inf + 1
+say Inf > 1e300
+say Inf - Inf
+say Inf * 0
+say ∞.Str
+
+# Characters that are numbers and values of characters
+say ⅷ
+say ⅷ + 1
+say ↈ
+say ⓿
+say ፼
+say ⅔
+say ⅔.WHAT
+say ⅐
+say ༳
+say ༳.WHAT
+say '½'.Numeric
+say '½'.Numeric.WHAT
+say 'Ⅷ'.Numeric
+say '⅔'.Numeric
+say '٣'.Numeric
+say 'a'.ord
+say 'abc'.ord
+say '½'.ord
+say 'é'.ord
+
+# Hexadecimal floating-point numbers
+say 0x1.8p+1
+say 0x1P-2
+say 0x.8p1
+say 0x1p3
+say 0x1.8p+1.WHAT
+say 0xff
+say 0xff.WHAT
+
+# Word lists and quoting adverbs
+say <<a b>>
+say «a b»
+say <<a b>>.WHAT
+say «a b».elems
+say <<1 2>>.map({ .WHAT })
+say <<a 'b c'>>.elems
+say <<a "b c">>.elems
+say << a   b >>.elems
+my $x = '5 6'; say << $x >>
+my $x = '5 6'; say << $x >>.elems
+my $x = '5 6'; say << $x >>.map({ .WHAT })
+my $x = '5 6'; say << "$x" >>
+my $x = '5 6'; say << "$x" >>.WHAT
+my $x = '5 6'; say << z$x >>
+my $x = '5 6'; say << z$x >>.elems
+say << {21*2} >>
+say << {21*2} >>.WHAT
+say <<:p(1) junk>>
+say <<:p(1) junk>>.elems
+say <<:def>>
+my $x = '5 6'; say qqww{ $x }
+my $x = '5 6'; say qq:w/$x/
+my $x = '5 6'; say qq:w/z$x/
+my $x = '5 6'; say qq:ww/z$x/
+my $x = '5 6'; say qqw/$x end/
+say qw/a b c/
+say qw/a b c/.WHAT
+say qw/1 2/.WHAT
+say qw//
+say qw//.elems
+say q:w/a b/
+say q:w:v/1 2 a/
+say q:w:v/1 2 a/.map({ .WHAT })
+say q:words/a b/
+say q:quotewords/a 'b c'/
+say qww/a 'b c'/.elems
+say qqww/a "b c"/.elems
+say Qw/a $x b/
+my $x = 'X'; say qs/a $x/
+my @a = 1, 2; say qa/a @a[]/
+my %h = a => 1; say qh/%h<a>/
+sub f { 'F' }; say qf/a &f()/
+say qc/a {1+1} b/
+say qb/a\tb/
+say Qb/a\tb/
+say Q:b/a\tb/
+say qq:!b/a\tb/
+my $x = 'X'; say qq:!s/$x/
+say qq:!c/{1}/
+say q:s:b/a\tb/
+say q:single/a\tb/
+say q:double/a\tb/
+say q:backslash/a\tb/
+say q :w /a b/
+say q:scalar/a/
+say q:closure/{1+1}/
+my $x = 'X'; say q:scalar/$x/
+my $x = 'X'; say q:s/$x/
+my $x = 'X'; say q:c/{1+1}/
+my $x = 'X'; say q:array/$x/
+my %h = a => 'A'; say %h«a»
+my %h = a => 'A'; say %h<<a>>
+my %h = a => 'A', b => 'B'; say %h«a b»
+my %h = a => 'A', b => 'B'; my $k = 'a b'; say %h«$k»
+my %h = a => 'A'; say %h.<<a>>
+my %h = a => 'A'; say %h.«a»
+
+# Interpolation of calls, contextualizers and methods
+say "$(1 + 2)"
+say "a$(1 + 2)b"
+say "@(1, 2)"
+say "@(1, 2).elems()"
+say "%(a => 1)"
+say "$()"
+my $x = 'abc'; say "$x.'uc'()"
+my $x = 'abc'; say qq{$x."uc"()}
+my $x = 'abc'; say "$x.'substr'(1)"
+sub f { 'X' }; say "a&f()b"
+sub f($a) { "X$a" }; say "a&f(1)b"
+my @a = 1, 2; say "@a[0]"
+say 'a\q[x]b'
+say 'cost: \qq[{1+1}]'
+my $x = 'X'; say 'a\qq[$x]b'
+
+# Characters named in strings and written by number
+say "\c[LATIN SMALL LETTER A]"
+say "\c[LATIN SMALL LETTER A, LATIN SMALL LETTER B]"
+say "\c[LATIN SMALL LETTER A WITH MACRON AND GRAVE]".ords
+say "\c[woman gesturing OK]".ords
+say "\c[woman gesturing OK]".chars
+say "\c[65,66]"
+say "\x[41,42]"
+say "\o[101,102]"
+say "\x[41]"
+say "\c[NO SUCH NAME]"
+
+# A term kept as an argument list
+sub f(|c) { c.elems }; say f(\(1, 2))
+sub f(|c) { c.elems }; my $x = 1; say f(\$x)
+my \c = \1; say c.WHAT
+say "@(1, 2)[0]"
+say "@(1, 2).elems()"
+say "@(1,2).elems"
+say "%(a => 1)<a>"
+my $p = :a :b; say $p.elems	=> 2\n
+my $p = :a :b; say $p[1].key	=> b\n
+my $p = :a :b; say $p[0].value
+
+# Index on a Pair and on a Capture
+say (a => 5)<a>
+say (a => 5)<b>
+say (a => 5){"a"}
+say (a => 5)<a b>
+say ("1" => 2){1}
+say (1 => 2){"01"}
+say (:a{ 42 + 24 })<a>()
+say (a => 5)<a>:exists
+say (a => 5)<b>:exists
+say (a => 5)[0]
+say (\(1, a => 2))<a>
+say (\(1, a => 2))[0]
+say (\(1, a => 2))<zz>
+say (\(1, a => 2))[5]
+say (\(1, a => 2))<a>:exists
+say (\(1, a => 2))<zz>:exists
+
+# Underscores in numbers
+say 1_000
+say 0x_ff
+say 1_000.000_1
+say 1e1_0
+say 0b1_0_1
+say 0o1_7
+say 1_0e1_0
+say 1_000.WHAT
+say 1_000.000_1.WHAT
+say 1__0
+say 1_
+say 0x_
+say 0x1__f
+say 0b1_
+say 1_000_
+say 1._5
+say 1.5_
+
+# Allomorphs, more forms
+say <1/2>.WHAT
+say <1/2>.Str
+say <1/2>.Numeric
+say <1/2> + 1
+say <1/2> ~ 'x'
+say < 42 >.WHAT
+say < 42 > + 1
+say <42>.Numeric
+say <1.5>.Numeric
+say <1e2>.Numeric
+say <1.5>.Int
+say <1e2>.Int
+say <1/2>.Int
+say +<1.5>
+say +<1e2>
+say +<1/2>
+say ~<1.5>
+say ~<1e2>
+say ~<1/2>
+say val('0x10').WHAT
+say val('0x10').Str
+say val('0x10').Int
+say val('0x10').Numeric
+say ~val('0x10')
+say +val('0x10')
+say val('1/2').WHAT
+
+# Interpolation of calls with qq:f and Q:f
+sub f { 1 }; say qq:f/&f()/
+sub f { 1 }; say Q:f/&f()/
+sub f { 1 }; say Q:f/a &f() b $x/
+sub f { 1 }; say qf/&f()/
+sub f { 1 }; say q:f/&f()/
+sub f { 1 }; say qq:!f/&f()/
+sub f($a) { "<$a>" }; say qq:f/&f(5)/
+sub f { 1 }; say qq:f/&f/
+sub f { 1 }; say "&f()"
+sub f { 1 }; say 'a\qf[&f()]b'
+
+# Call of a built-in routine through its code variable
+say &uc("z")
+say "&uc("z")"
+say "&uc('z')"
+say Q:f/&uc("z")/
+say &uc.("z")
+say "a &uc b"
+sub uc($) { "mine" }; say &uc("z")
+
+# A prefix operator called like a method, pairs in a chain, sigils in strings, <STDIN>, heredocs in blocks
+say 42.:<->
+my $x = 5; say $x.:<->
+say 42.:«~»
+say 42.:["~"]
+say 42.:<~>.WHAT
+my @a = :a:!b:42c; say @a.elems	=> 3\n
+my @a = :a:!b:42c; say @a[2].value	=> 42\n
+my @a = :a:!b:42c; say @a[1].value	=> False\n
+my $aref = [1, 2]; say "$$aref"
+my @arry = 3, 4; say "$@arry[0]"
+my $aref = [1, 2]; say "@$aref[]"
+my $aref = [1, 2]; say "@$aref"
+my %h = a => 1; say "$%h{}"
+my $hr = {a => 1}; say "%$hr{}"
+say "$$nope"	!! X::Undeclared	Variable '$nope' is not declared
+say "$@nope"	!! X::Undeclared	Variable '@nope' is not declared
+try EVAL '<STDIN>'; say $!.^name
+say <STDIN >.elems
+say < STDIN>.elems
+say <STDIN x>.elems
+use MONKEY-SEE-NO-EVAL; my $x = 'X'; my $c = '{ my $y = 1; say qq:to/END/ }' ~ "\n" ~ '$x' ~ "\n" ~ "END\n"; EVAL $c
+use MONKEY-SEE-NO-EVAL; my $c = '{ my $y = 1; say qq:to/END/ }' ~ "\n" ~ '$y' ~ "\n" ~ "END\n"; try EVAL $c; say $!.^name
+use MONKEY-SEE-NO-EVAL; my $c = '{ my $y = 1; say qq:to/END/;' ~ "\n" ~ '$y' ~ "\n" ~ "END\n}\n"; EVAL $c

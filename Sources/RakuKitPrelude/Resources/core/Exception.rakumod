@@ -95,6 +95,11 @@ class X::Numeric::CannotConvert is Exception {
 	has $.source;
 }
 
+class X::Numeric::Confused is Exception {
+	has $.num;
+	has $.base;
+}
+
 class X::Numeric::Overflow is Exception {
 }
 
@@ -624,6 +629,10 @@ class X::Syntax::Variable::Initializer is Exception does X::Syntax {
 	has $.name = "<anon>";
 }
 
+class X::Syntax::Variable::Numeric is Exception does X::Syntax {
+	has $.what = "variable";
+}
+
 class X::Syntax::Self::WithoutObject is Exception does X::Syntax {
 }
 
@@ -632,6 +641,10 @@ class X::Syntax::NoSelf is Exception does X::Syntax {
 }
 
 class X::Syntax::Number::IllegalDecimal is Exception does X::Syntax {
+}
+
+class X::Syntax::Number::RadixOutOfRange is Exception does X::Syntax {
+	has $.radix;
 }
 
 class X::Syntax::Number::LiteralType is X::TypeCheck::Assignment does X::Syntax {

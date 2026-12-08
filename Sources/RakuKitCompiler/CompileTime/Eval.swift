@@ -374,6 +374,12 @@ extension Compiler {
 			let unit = try compile(
 				text, name: name, asModule: nil, keepingRoutines: false, asRegexPattern: asRegexPattern, context: context,
 				in: &runtime, modules: session.modules)
+			// The warnings of a text that compiled go to the standard
+			// error, as those of a program do. Writing does not allocate on
+			// the heap, so the code needs no root for it.
+			if !unit.worries.isEmpty {
+				runtime.write(SyntaxError.report(worries: unit.worries, style: .plain), to: .standardError)
+			}
 			return unit.code
 		} catch let failure as ParseFailure {
 			throw raiseCompilationFailure(failure, session, &runtime)

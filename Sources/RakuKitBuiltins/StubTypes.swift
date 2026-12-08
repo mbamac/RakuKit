@@ -22,6 +22,8 @@ enum StubTypes {
 		("Distribution", "Distribution"),
 		("Distribution::Path", "Distribution::Path"),
 		("Proc::Async", "Proc::Async"),
+		("Complex", "Complex"),
+		("ComplexStr", "ComplexStr"),
 	]
 
 	// The name of each routine and the feature its failure names.

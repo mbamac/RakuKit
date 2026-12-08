@@ -1,0 +1,348 @@
+# Written by scripts/vectors/program-vectors.pl from scripts/vectors/programs/literals.programs
+ok	say <42>.WHAT	(IntStr)\n
+ok	say <1.5>.WHAT	(RatStr)\n
+ok	say <1e2>.WHAT	(NumStr)\n
+ok	say <abc>.WHAT	(Str)\n
+ok	say <1/3>.WHAT	(Rat)\n
+ok	say <-1/3>.WHAT	(Rat)\n
+ok	say <42>.Str	42\n
+ok	say <1.5>.Str	1.5\n
+ok	say <1e2>.Str	1e2\n
+ok	say <42> + 1	43\n
+ok	say <1.5> + 1	2.5\n
+ok	say <1e2> + 1	101\n
+ok	say +<42>	42\n
+ok	say ~<42>	42\n
+ok	say <42> ~ 'x'	42x\n
+ok	say <42> == 42	True\n
+ok	say <42> eq '42'	True\n
+ok	say <42> === 42	False\n
+ok	say <42>.Numeric.WHAT	(Int)\n
+ok	say <42>.Int	42\n
+ok	say <1.5>.Rat.WHAT	(Rat)\n
+ok	say <1 2.5 abc>[0].WHAT	(IntStr)\n
+ok	say <1 2.5 abc>[1].WHAT	(RatStr)\n
+ok	say <1 2.5 abc>[2].WHAT	(Str)\n
+ok	say <0x10>.WHAT	(IntStr)\n
+ok	say <0x10> + 1	17\n
+ok	say <0b11> + 0	3\n
+ok	say val('42').WHAT	(IntStr)\n
+ok	say val('1.5').WHAT	(RatStr)\n
+ok	say val('1e2').WHAT	(NumStr)\n
+ok	say val('abc').WHAT	(Str)\n
+ok	say val('42') + 1	43\n
+ok	say val('abc') ~ 'd'	abcd\n
+ok	say val('    -42').WHAT	(IntStr)\n
+ok	say val('    -42') + 0	-42\n
+ok	say val(" -0.7\\t") + 0	-0.7\n
+ok	say val(" -0.7\\t").WHAT	(RatStr)\n
+ok	say val('0x10') + 1	17\n
+ok	say :16<FF>	255\n
+ok	say :16<ff>	255\n
+ok	say :16<FF>.WHAT	(Int)\n
+ok	say :2<1010>	10\n
+ok	say :8<777>	511\n
+ok	say :10<42>	42\n
+ok	say :16<dead_beef>	3735928559\n
+ok	say :2<1_0>	2\n
+ok	say :3<12>	5\n
+ok	say :36<unicodez>	2402100600299\n
+ok	say :16<ff.8>	255.5\n
+ok	say :16<ff.8>.WHAT	(Rat)\n
+ok	say :16<dead_beef.face>	3735928559.979706\n
+ok	say :2<1.1*2**10>	1536\n
+err	say :16<dead_beef*16**-1>		X::Syntax::Malformed	Malformed radix number
+ok	say :16('FF')	255\n
+ok	say :16('ff')	255\n
+ok	say :16('0b1110')	725264\n
+ok	say :16('0d37')	3383\n
+ok	say :16('0o377')	255\n
+ok	say :10('0x20')	32\n
+ok	say :8(':2<1110>')	14\n
+ok	say :2[1,0,1]	5\n
+ok	say :60[12,34,56]	45296\n
+ok	say :100[3,'.',14,16]	3.1416\n
+ok	say :4294967296[1,1]	4294967297\n
+ok	my $a = 1; my $b = 2; say :10[1, +$a, $b, ++$a * 2, 0]	11240\n
+ok	my $t = 'ff'; say :16($t)	255\n
+ok	say :16<ＣＡＦＥ>	51966\n
+err	say :10(42)		X::Numeric::Confused	This call only converts base-10 strings to numbers; value 42 is of type Int, so cannot be converted!
+err	say :2()		X::Numeric::Confused	This call only converts base-2 strings to numbers; value $( ) is of type List, so cannot be converted!
+err	say :2<2>		X::Str::Numeric	Cannot convert string to number: malformed base-2 number in '<HERE>2' (indicated by <HERE>)
+err	say :2<1__0>		X::Syntax::Malformed	Malformed radix number
+ok	try EVAL ':2<2>'; say $!.^name, ' ', $!.pos	X::Str::Numeric+{X::Comp} 0\n
+ok	try EVAL ':3<1a1.111>'; say $!.^name, ' ', $!.pos	X::Str::Numeric+{X::Comp} 1\n
+ok	try EVAL ':3<111.a11>'; say $!.^name, ' ', $!.pos	X::Str::Numeric+{X::Comp} 4\n
+ok	try EVAL ':2<1__0>'; say $!.^name	X::Syntax::Malformed\n
+err	say :37<1>		X::Syntax::Number::RadixOutOfRange	Radix 37 out of range (allowed: 2..36)
+err	say :0<1>		X::Syntax::Number::RadixOutOfRange	Radix 0 out of range (allowed: 2..36)
+err	say :3<1a1.111>		X::Str::Numeric	Cannot convert string to number: malformed base-3 number in '1<HERE>a1.111' (indicated by <HERE>)
+ok	say (:42nd)	nd => 42\n
+ok	say (:42nd).key	nd\n
+ok	say (:42nd).value	42\n
+ok	say :16<FF> + 1	256\n
+ok	say :16<FF>.Str	255\n
+ok	say v1.2.3	v1.2.3\n
+ok	say (v1.2.3).Str	1.2.3\n
+ok	say (v1.2.3).gist	v1.2.3\n
+ok	say (v1.2.3).parts	(1 2 3)\n
+ok	say (v1.2.3).parts.elems	3\n
+ok	say (v1.2.3).WHAT	(Version)\n
+ok	say v1.2.3.Str	v1.2.3.Str\n
+ok	say v6.d	v6.d\n
+ok	say (v6.d).parts	(6 d)\n
+ok	say v1.*	v1.*\n
+ok	say (v1.*).parts	(1 *)\n
+ok	say v1.*.3	v1.*.3\n
+ok	say v1.2+	v1.2+\n
+ok	say v1.0-	v1.0-\n
+ok	say v1.2.3 ~~ v1.*	True\n
+ok	say v1.2.3 ~~ v2.*	False\n
+ok	say v1.2.3 ~~ v1.2+	True\n
+ok	say v1.2.3 eq v1.2.3	True\n
+ok	say Version.new('1.2.3')	v1.2.3\n
+ok	say (v1.2.3).Str.WHAT	(Str)\n
+ok	say v1	v1\n
+ok	say Inf	Inf\n
+ok	say -Inf	-Inf\n
+ok	say NaN	NaN\n
+ok	say ∞	Inf\n
+ok	say Inf.WHAT	(Num)\n
+ok	say NaN.WHAT	(Num)\n
+ok	say Inf.Str	Inf\n
+ok	say NaN.Str	NaN\n
+ok	say (-Inf).Str	-Inf\n
+ok	say NaN == NaN	False\n
+ok	say NaN === NaN	True\n
+ok	say Inf == ∞	True\n
+ok	say Inf + 1	Inf\n
+ok	say Inf > 1e300	True\n
+ok	say Inf - Inf	NaN\n
+ok	say Inf * 0	NaN\n
+ok	say ∞.Str	Inf\n
+ok	say ⅷ	8\n
+ok	say ⅷ + 1	9\n
+ok	say ↈ	100000\n
+ok	say ⓿	0\n
+ok	say ፼	10000\n
+ok	say ⅔	0.666667\n
+ok	say ⅔.WHAT	(Rat)\n
+ok	say ⅐	0.142857\n
+ok	say ༳	-0.5\n
+ok	say ༳.WHAT	(Rat)\n
+ok	say '½'.Numeric	½\n
+ok	say '½'.Numeric.WHAT	(RatStr)\n
+err	say 'Ⅷ'.Numeric		X::Str::Numeric	Cannot convert string to number: base-10 number must begin with valid digits or '.' in '<HERE>Ⅷ' (indicated by <HERE>)
+ok	say '⅔'.Numeric	⅔\n
+ok	say '٣'.Numeric	3\n
+ok	say 'a'.ord	97\n
+ok	say 'abc'.ord	97\n
+ok	say '½'.ord	189\n
+ok	say 'é'.ord	233\n
+ok	say 0x1.8p+1	3\n
+ok	say 0x1P-2	0.25\n
+ok	say 0x.8p1	1\n
+ok	say 0x1p3	8\n
+ok	say 0x1.8p+1.WHAT	(Num)\n
+ok	say 0xff	255\n
+ok	say 0xff.WHAT	(Int)\n
+ok	say <<a b>>	(a b)\n
+ok	say «a b»	(a b)\n
+ok	say <<a b>>.WHAT	(List)\n
+ok	say «a b».elems	2\n
+ok	say <<1 2>>.map({ .WHAT })	((IntStr) (IntStr))\n
+ok	say <<a 'b c'>>.elems	2\n
+ok	say <<a "b c">>.elems	2\n
+ok	say << a   b >>.elems	2\n
+ok	my $x = '5 6'; say << $x >>	(5 6)\n
+ok	my $x = '5 6'; say << $x >>.elems	2\n
+ok	my $x = '5 6'; say << $x >>.map({ .WHAT })	((IntStr) (IntStr))\n
+ok	my $x = '5 6'; say << "$x" >>	5 6\n
+ok	my $x = '5 6'; say << "$x" >>.WHAT	(Str)\n
+ok	my $x = '5 6'; say << z$x >>	(z 5 6)\n
+ok	my $x = '5 6'; say << z$x >>.elems	3\n
+ok	say << {21*2} >>	42\n
+ok	say << {21*2} >>.WHAT	(IntStr)\n
+ok	say <<:p(1) junk>>	(p => 1 junk)\n
+ok	say <<:p(1) junk>>.elems	2\n
+ok	say <<:def>>	def => True\n
+ok	my $x = '5 6'; say qqww{ $x }	(5 6)\n
+ok	my $x = '5 6'; say qq:w/$x/	(5 6)\n
+ok	my $x = '5 6'; say qq:w/z$x/	(z5 6)\n
+ok	my $x = '5 6'; say qq:ww/z$x/	(z 5 6)\n
+ok	my $x = '5 6'; say qqw/$x end/	(5 6 end)\n
+ok	say qw/a b c/	(a b c)\n
+ok	say qw/a b c/.WHAT	(List)\n
+ok	say qw/1 2/.WHAT	(List)\n
+ok	say qw//	()\n
+ok	say qw//.elems	0\n
+ok	say q:w/a b/	(a b)\n
+ok	say q:w:v/1 2 a/	(1 2 a)\n
+ok	say q:w:v/1 2 a/.map({ .WHAT })	((IntStr) (IntStr) (Str))\n
+ok	say q:words/a b/	(a b)\n
+ok	say q:quotewords/a 'b c'/	(a b c)\n
+ok	say qww/a 'b c'/.elems	2\n
+ok	say qqww/a "b c"/.elems	2\n
+ok	say Qw/a $x b/	(a $x b)\n
+ok	my $x = 'X'; say qs/a $x/	a X\n
+ok	my @a = 1, 2; say qa/a @a[]/	a 1 2\n
+ok	my %h = a => 1; say qh/%h<a>/	1\n
+ok	sub f { 'F' }; say qf/a &f()/	a F\n
+ok	say qc/a {1+1} b/	a 2 b\n
+ok	say qb/a\\tb/	a\tb\n
+ok	say Qb/a\\tb/	a\tb\n
+ok	say Q:b/a\\tb/	a\tb\n
+ok	say qq:!b/a\\tb/	a\\tb\n
+ok	my $x = 'X'; say qq:!s/$x/	$x\n
+ok	say qq:!c/{1}/	{1}\n
+ok	say q:s:b/a\\tb/	a\tb\n
+err	say q:single/a\\tb/		X::Comp::AdHoc	Too late for :q
+err	say q:double/a\\tb/		X::Comp::AdHoc	Too late for :qq
+ok	say q:backslash/a\\tb/	a\tb\n
+ok	say q :w /a b/	(a b)\n
+ok	say q:scalar/a/	a\n
+ok	say q:closure/{1+1}/	2\n
+ok	my $x = 'X'; say q:scalar/$x/	X\n
+ok	my $x = 'X'; say q:s/$x/	X\n
+ok	my $x = 'X'; say q:c/{1+1}/	2\n
+ok	my $x = 'X'; say q:array/$x/	$x\n
+ok	my %h = a => 'A'; say %h«a»	A\n
+ok	my %h = a => 'A'; say %h<<a>>	A\n
+ok	my %h = a => 'A', b => 'B'; say %h«a b»	(A B)\n
+ok	my %h = a => 'A', b => 'B'; my $k = 'a b'; say %h«$k»	(A B)\n
+ok	my %h = a => 'A'; say %h.<<a>>	A\n
+ok	my %h = a => 'A'; say %h.«a»	A\n
+ok	say "$(1 + 2)"	3\n
+ok	say "a$(1 + 2)b"	a3b\n
+ok	say "@(1, 2)"	@(1, 2)\n
+ok	say "@(1, 2).elems()"	2\n
+ok	say "%(a => 1)"	%(a => 1)\n
+ok	say "$()"	\n
+ok	my $x = 'abc'; say "$x.'uc'()"	ABC\n
+ok	my $x = 'abc'; say qq{$x."uc"()}	ABC\n
+ok	my $x = 'abc'; say "$x.'substr'(1)"	bc\n
+ok	sub f { 'X' }; say "a&f()b"	aXb\n
+ok	sub f($a) { "X$a" }; say "a&f(1)b"	aX1b\n
+ok	my @a = 1, 2; say "@a[0]"	1\n
+ok	say 'a\\q[x]b'	axb\n
+ok	say 'cost: \\qq[{1+1}]'	cost: 2\n
+ok	my $x = 'X'; say 'a\\qq[$x]b'	aXb\n
+ok	say "\\c[LATIN SMALL LETTER A]"	a\n
+ok	say "\\c[LATIN SMALL LETTER A, LATIN SMALL LETTER B]"	ab\n
+ok	say "\\c[LATIN SMALL LETTER A WITH MACRON AND GRAVE]".ords	(257 768)\n
+ok	say "\\c[woman gesturing OK]".ords	(128582 8205 9792 65039)\n
+ok	say "\\c[woman gesturing OK]".chars	1\n
+ok	say "\\c[65,66]"	AB\n
+ok	say "\\x[41,42]"	AB\n
+ok	say "\\o[101,102]"	AB\n
+ok	say "\\x[41]"	A\n
+err	say "\\c[NO SUCH NAME]"		X::Comp::AdHoc	Unrecognized character name [NO SUCH NAME]
+ok	sub f(|c) { c.elems }; say f(\\(1, 2))	1\n
+ok	sub f(|c) { c.elems }; my $x = 1; say f(\\$x)	1\n
+ok	my \\c = \\1; say c.WHAT	(Capture)\n
+ok	say "@(1, 2)[0]"	1\n
+ok	say "@(1, 2).elems()"	2\n
+ok	say "@(1,2).elems"	@(1,2).elems\n
+ok	say "%(a => 1)<a>"	1\n
+ok	my $p = :a :b; say $p.elems	2\n
+ok	my $p = :a :b; say $p[1].key	b\n
+ok	my $p = :a :b; say $p[0].value	True\n
+ok	say (a => 5)<a>	5\n
+ok	say (a => 5)<b>	Nil\n
+ok	say (a => 5){"a"}	5\n
+ok	say (a => 5)<a b>	(5 Nil)\n
+ok	say ("1" => 2){1}	2\n
+ok	say (1 => 2){"01"}	Nil\n
+ok	say (:a{ 42 + 24 })<a>()	66\n
+ok	say (a => 5)<a>:exists	True\n
+ok	say (a => 5)<b>:exists	False\n
+ok	say (a => 5)[0]	a => 5\n
+ok	say (\\(1, a => 2))<a>	2\n
+ok	say (\\(1, a => 2))[0]	1\n
+ok	say (\\(1, a => 2))<zz>	Nil\n
+ok	say (\\(1, a => 2))[5]	Nil\n
+ok	say (\\(1, a => 2))<a>:exists	True\n
+ok	say (\\(1, a => 2))<zz>:exists	False\n
+ok	say 1_000	1000\n
+ok	say 0x_ff	255\n
+ok	say 1_000.000_1	1000.0001\n
+ok	say 1e1_0	10000000000\n
+ok	say 0b1_0_1	5\n
+ok	say 0o1_7	15\n
+ok	say 1_0e1_0	100000000000\n
+ok	say 1_000.WHAT	(Int)\n
+ok	say 1_000.000_1.WHAT	(Rat)\n
+err	say 1__0		X::Comp::AdHoc	Only isolated underscores are allowed inside numbers
+err	say 1_		X::Syntax::Confused	Confused
+err	say 0x_		X::Syntax::Confused	Confused
+err	say 0x1__f		X::Syntax::Confused	Confused
+err	say 0b1_		X::Syntax::Confused	Confused
+err	say 1_000_		X::Syntax::Confused	Confused
+err	say 1._5		X::Method::NotFound	No such method '_5' for invocant of type 'Int'
+err	say 1.5_		X::Syntax::Confused	Confused
+ok	say <1/2>.WHAT	(Rat)\n
+ok	say <1/2>.Str	0.5\n
+ok	say <1/2>.Numeric	0.5\n
+ok	say <1/2> + 1	1.5\n
+ok	say <1/2> ~ 'x'	0.5x\n
+ok	say < 42 >.WHAT	(IntStr)\n
+ok	say < 42 > + 1	43\n
+ok	say <42>.Numeric	42\n
+ok	say <1.5>.Numeric	1.5\n
+ok	say <1e2>.Numeric	100\n
+ok	say <1.5>.Int	1\n
+ok	say <1e2>.Int	100\n
+ok	say <1/2>.Int	0\n
+ok	say +<1.5>	1.5\n
+ok	say +<1e2>	100\n
+ok	say +<1/2>	0.5\n
+ok	say ~<1.5>	1.5\n
+ok	say ~<1e2>	1e2\n
+ok	say ~<1/2>	0.5\n
+ok	say val('0x10').WHAT	(IntStr)\n
+ok	say val('0x10').Str	0x10\n
+ok	say val('0x10').Int	16\n
+ok	say val('0x10').Numeric	16\n
+ok	say ~val('0x10')	0x10\n
+ok	say +val('0x10')	16\n
+ok	say val('1/2').WHAT	(RatStr)\n
+ok	sub f { 1 }; say qq:f/&f()/	1\n
+ok	sub f { 1 }; say Q:f/&f()/	1\n
+ok	sub f { 1 }; say Q:f/a &f() b $x/	a 1 b $x\n
+ok	sub f { 1 }; say qf/&f()/	1\n
+ok	sub f { 1 }; say q:f/&f()/	1\n
+ok	sub f { 1 }; say qq:!f/&f()/	&f()\n
+ok	sub f($a) { "<$a>" }; say qq:f/&f(5)/	<5>\n
+ok	sub f { 1 }; say qq:f/&f/	&f\n
+ok	sub f { 1 }; say "&f()"	1\n
+ok	sub f { 1 }; say 'a\\qf[&f()]b'	a1b\n
+ok	say &uc("z")	Z\n
+ok	say "&uc("z")"	Z\n
+ok	say "&uc('z')"	Z\n
+ok	say Q:f/&uc("z")/	Z\n
+ok	say &uc.("z")	Z\n
+ok	say "a &uc b"	a &uc b\n
+ok	sub uc($) { "mine" }; say &uc("z")	mine\n
+ok	say 42.:<->	-42\n
+ok	my $x = 5; say $x.:<->	-5\n
+ok	say 42.:«~»	42\n
+ok	say 42.:["~"]	42\n
+ok	say 42.:<~>.WHAT	(Str)\n
+ok	my @a = :a:!b:42c; say @a.elems	3\n
+ok	my @a = :a:!b:42c; say @a[2].value	42\n
+ok	my @a = :a:!b:42c; say @a[1].value	False\n
+ok	my $aref = [1, 2]; say "$$aref"	1 2\n
+ok	my @arry = 3, 4; say "$@arry[0]"	3\n
+ok	my $aref = [1, 2]; say "@$aref[]"	1 2\n
+ok	my $aref = [1, 2]; say "@$aref"	@1 2\n
+ok	my %h = a => 1; say "$%h{}"	a\t1\n
+ok	my $hr = {a => 1}; say "%$hr{}"	a\t1\n
+errp	say "$$nope"		X::Undeclared	Variable '$nope' is not declared
+errp	say "$@nope"		X::Undeclared	Variable '@nope' is not declared
+ok	try EVAL '<STDIN>'; say $!.^name	X::Obsolete\n
+ok	say <STDIN >.elems	1\n
+ok	say < STDIN>.elems	1\n
+ok	say <STDIN x>.elems	2\n
+ok	use MONKEY-SEE-NO-EVAL; my $x = 'X'; my $c = '{ my $y = 1; say qq:to/END/ }' ~ "\\n" ~ '$x' ~ "\\n" ~ "END\\n"; EVAL $c	X\n\n
+ok	use MONKEY-SEE-NO-EVAL; my $c = '{ my $y = 1; say qq:to/END/ }' ~ "\\n" ~ '$y' ~ "\\n" ~ "END\\n"; try EVAL $c; say $!.^name	X::Undeclared\n
+ok	use MONKEY-SEE-NO-EVAL; my $c = '{ my $y = 1; say qq:to/END/;' ~ "\\n" ~ '$y' ~ "\\n" ~ "END\\n}\\n"; EVAL $c	1\n\n

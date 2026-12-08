@@ -739,6 +739,9 @@ extension Parser {
 				// A sigil alone is a parameter without a name.
 				let after = lexer.peek(1)
 				let endsThere = CharacterClass.isWhitespace(after) || CharacterClass.isOne(after, of: ",)]?!")
+				if let error = numericVariableError(what: "parameter") {
+					throw error
+				}
 				if !endsThere || variableGivesName {
 					throw notYetImplemented("Parameters of this form", at: lexer.position)
 				}

@@ -70,11 +70,14 @@ extension Parser {
 		/// A call of a routine written like a method call, with `.&`: the
 		/// term is the first argument.
 		case routineCall(MethodCallSuffix)
+		/// A prefix operator applied like a method, as in `$x.:<->`; the
+		/// range runs from the dot to the closing bracket.
+		case prefixCall(OperatorEntry, SourceRange)
 
 		var precedence: Precedence {
 			switch self {
 			case .symbol(let entry, _): return entry.precedence
-			case .methodCall, .metaMethodCall, .subscripted, .invocation, .indirectMethodCall, .routineCall:
+			case .methodCall, .metaMethodCall, .subscripted, .invocation, .indirectMethodCall, .routineCall, .prefixCall:
 				return .methodCall
 			}
 		}
@@ -82,6 +85,7 @@ extension Parser {
 		var symbol: String {
 			switch self {
 			case .symbol(let entry, _): return entry.symbol
+			case .prefixCall(let entry, _): return ".:<" + entry.symbol + ">"
 			case .routineCall(let suffix): return ".&" + suffix.name
 			case .methodCall(let suffix): return "." + suffix.name
 			case .metaMethodCall(let suffix): return ".^" + suffix.name
@@ -150,12 +154,33 @@ extension Parser {
 				}
 				let beforeInfix = lexer.position
 				try lexer.skipWhitespace()
-				guard let match = try matchInfix() else {
+				guard let match = try matchInfix() ?? impliedComma(after: operands.last) else {
 					lexer.position = beforeInfix
 					break parsing
 				}
 				let entry = match.entry
 				if let limit, !(entry.precedence > limit) {
+					if match.length == 0, let first = operands.popLast() {
+						// Pairs in a row where no comma may follow, as
+						// on the right of an item assignment: together
+						// they are one term, a list of their own.
+						var pairs = [first.expression]
+						var end = lexer.position
+						while adverbFollows(at: lexer.position) {
+							let start = lexer.position
+							let pair = try parseColonPair()
+							pairs.append(Expr(kind: .pair(pair), range: SourceRange(start, lexer.position)))
+							end = lexer.position
+							try lexer.skipWhitespace()
+						}
+						lexer.position = end
+						let range = SourceRange(first.expression.range.lowerBound, end)
+						let list = Expr(kind: .listInfix(OperatorReference(entry: entry, range: SourceRange(end, end)), pairs), range: range)
+						let statement = Statement(kind: .expression(list), range: range)
+						operands.append(
+							Operand(expression: Expr(kind: .parentheses([statement]), range: range), isItemTarget: false, openChain: nil))
+						continue
+					}
 					lexer.position = beforeInfix
 					break parsing
 				}
@@ -356,6 +381,11 @@ extension Parser {
 					postfixes[postfixes.count - 1] = .subscripted(kind: kind, index: index, range: extended, adverbs: adverbs)
 					continue
 				}
+				if case .pair = term.expression.kind, postfixes.isEmpty, adverbFollows(at: lexer.position) {
+					// A pair directly after a pair is the next element of
+					// the list, not something applied to the first.
+					break
+				}
 				guard let postfix = try parsePostfix(afterNumber: term.isNumber && postfixes.isEmpty) else {
 					break
 				}
@@ -429,6 +459,12 @@ extension Parser {
 		// A prefix spelled as a word is a routine call when `(` follows it directly.
 		if CharacterClass.isIdentifierStart(first) && !isKeywordEnd(at: end) {
 			return nil
+		}
+		// Doubled angle brackets or a guillemet directly after the symbol
+		// make the operator apply to every element; they open no word list.
+		let opensHyper = lexer.scalar(at: end) == "«" || (lexer.scalar(at: end) == "<" && lexer.scalar(at: end + 1) == "<")
+		if opensHyper && !CharacterClass.isIdentifierStart(first) {
+			throw notYetImplemented("Hyper operators", at: start)
 		}
 		lexer.position = end
 		return PendingPrefix(entry: match.entry, range: SourceRange(start, end))
@@ -506,6 +542,19 @@ extension Parser {
 			return InfixMatch(entry: assignment, length: match.length + 1, assignmentBase: entry)
 		}
 		return InfixMatch(entry: entry, length: match.length, assignmentBase: nil)
+	}
+
+	/// The comma that is understood between two pairs written with a colon
+	/// one after the other, as in `:a :b` and `:a:b`: an operator of no
+	/// width. Nil when the operand in front is no such pair or no pair
+	/// follows at the cursor.
+	func impliedComma(after operand: Operand?) -> InfixMatch? {
+		guard let operand, case .pair = operand.expression.kind, operand.pairKey == nil,
+			adverbFollows(at: lexer.position), let comma = operators.entry(.infix, ",")
+		else {
+			return nil
+		}
+		return InfixMatch(entry: comma, length: 0, assignmentBase: nil)
 	}
 
 	/// Finds the infix operator at the cursor without consuming it.
@@ -691,6 +740,10 @@ extension Parser {
 			let call = MethodCall(
 				invocant: expression, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
 			return Expr(kind: .metaMethodCall(call), range: expression.range.union(suffix.range))
+		case .prefixCall(let entry, let range):
+			// `$x.:<->` is `-$x`: the operator, applied where a method would be.
+			let reference = OperatorReference(entry: entry, range: range)
+			return Expr(kind: .prefix(reference, expression), range: expression.range.union(range))
 		case .routineCall(let suffix):
 			// `$x.&f(1)` is `f($x, 1)`: an ordinary call by name.
 			let name = Name(parts: (suffix.qualifier?.name.parts ?? []) + [suffix.name])

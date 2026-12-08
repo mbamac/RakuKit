@@ -218,7 +218,28 @@ enum CoreHashes {
 		if runtime.isMatch(object) {
 			return runtime.matchCapture(of: object, named: text)
 		}
-		throw runtime.noAssociativeIndexing(object)
+		if runtime.isCapture(object) {
+			// The named arguments of a capture; a name it lacks is `Nil`.
+			let named = runtime.heap.field(object.ref, CaptureObjectLayout.named)
+			if runtime.heap.isHash(named) {
+				let slot = runtime.hashFind(named.ref, text)
+				if !slot.isAbsent {
+					return slot
+				}
+			}
+			return runtime.nilValue
+		}
+		if runtime.heap.isPair(object) {
+			// A pair is a hash of one key, compared as text; its value is
+			// read, not a place to assign to. Any other key is `Nil`.
+			let ownKey = try runtime.hashKey(runtime.heap.pairKey(object.ref))
+			if ownKey == text {
+				return runtime.heap.decont(runtime.heap.pairValue(object.ref))
+			}
+			return runtime.nilValue
+		}
+		// The result of the subscript, thrown once somebody uses it.
+		throw runtime.asFailure(runtime.noAssociativeIndexing(object))
 	}
 
 	static func atKeyIntrinsic(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {

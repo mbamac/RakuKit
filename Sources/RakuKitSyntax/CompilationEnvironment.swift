@@ -87,6 +87,15 @@ public protocol CompilationEnvironment: AnyObject {
 	/// - Returns: The character, or nil when no character has that name.
 	func unicodeScalar(named name: String) -> Unicode.Scalar?
 
+	/// Finds the characters a name stands for that no single character
+	/// carries, as written in `\c[…]`: a named sequence, such as a letter
+	/// with a combining mark that has a name of its own, or a sequence of
+	/// emoji. Asked only for a name ``unicodeScalar(named:)`` does not know.
+	/// - Parameter name: The name as written, without the surrounding space;
+	///   letter case and the amount of space between its words do not matter.
+	/// - Returns: The characters in order, or nil when no sequence has that name.
+	func unicodeSequence(named name: String) -> String?
+
 	/// Tells whether the text being parsed stands inside a method although
 	/// it does not show one: text compiled while a method runs, at the
 	/// place of that call.
@@ -139,6 +148,11 @@ extension CompilationEnvironment {
 	/// Looks the name up in the character names the standard library knows.
 	public func unicodeScalar(named name: String) -> Unicode.Scalar? {
 		return UnicodeNames.scalar(named: name)
+	}
+
+	/// Knows no sequences: the standard library names single characters only.
+	public func unicodeSequence(named name: String) -> String? {
+		return nil
 	}
 }
 

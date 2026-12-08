@@ -214,6 +214,16 @@ enum CoreLists {
 		if runtime.isMatch(object) {
 			return runtime.matchCapture(of: object, at: position)
 		}
+		if runtime.isCapture(object) {
+			// The positional arguments of a capture; a position past them
+			// is `Nil`.
+			let positional = runtime.heap.field(object.ref, CaptureObjectLayout.positional)
+			guard positional.isObject else {
+				return runtime.nilValue
+			}
+			let slot = runtime.heap.listSlot(positional.ref, Int64(position))
+			return slot.isAbsent ? runtime.nilValue : slot
+		}
 		guard position == 0 else {
 			throw runtime.indexOutOfRange(place, ofItem: true)
 		}

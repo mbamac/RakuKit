@@ -1,0 +1,6 @@
+# Redeclaring a stub class is stage 34 (class stubs).
+@@ lives-ok { EVAL 'class G { ... }; class G { }' },
+#?rakukit todo 'stage 34: redeclaration of a stub class'
+# An unknown type in a variable declaration is stage 16 (typed declarations).
+@@ throws-like { EVAL 'my F $x;' },
+#?rakukit todo 'stage 16: unknown type in a variable declaration (X::Comp::Group)'

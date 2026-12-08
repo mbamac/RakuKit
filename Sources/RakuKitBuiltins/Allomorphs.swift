@@ -31,7 +31,9 @@ enum Allomorphs {
 		let ratStr = define(&runtime, ratStrName, parents: [allomorph, .rat])
 		define(&runtime, numStrName, parents: [allomorph, .num])
 
+		runtime.addMethod("new", to: allomorph, allomorphNew)
 		runtime.addMethod("Numeric", to: allomorph, allomorphNumeric)
+		runtime.addMethod("Real", to: allomorph, allomorphNumeric)
 		runtime.addMethod("Int", to: allomorph, allomorphInt)
 		runtime.addMethod("Num", to: allomorph, allomorphNum)
 		runtime.addMethod("Bool", to: allomorph, allomorphBool)
@@ -93,29 +95,59 @@ enum Allomorphs {
 		return .object(object)
 	}
 
+	/// Tells whether a value is a defined allomorph.
+	static func isAllomorph(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		guard value.isObject, !runtime.heap.header(of: value.ref).isTypeObject, runtime.heap.isStr(value),
+			runtime.heap.typeID(of: value) != .str, let type = runtime.findType(named: allomorphName)
+		else {
+			return false
+		}
+		return runtime.types.isSubtype(runtime.heap.typeID(of: value), of: type)
+	}
+
 	// `val`: each argument read as a number where it can be. A string that
 	// reads as a number becomes the allomorph of that number with the
 	// string as its text; any other string stays as it is. Several
-	// arguments give a list.
+	// arguments give a list; a list or a slip as the only argument gives
+	// one of its elements, of the same kind.
 	static func valRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		if arguments.count == 1 {
-			return try val(&runtime, arguments[0])
+			let single = runtime.heap.decont(arguments[0])
+			guard runtime.heap.isList(single) else {
+				return try val(&runtime, single)
+			}
+			let type: TypeID = runtime.heap.isSlip(single) ? .slip : .list
+			return try valElements(&runtime, ListOrdering.values(runtime, of: single), type: type)
 		}
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: arguments.count))
+		var values: [Value] = []
 		var index = 0
 		while index < arguments.count {
-			// The new element is pushed before the next allocation.
-			let element = try val(&runtime, arguments[index])
-			runtime.listPush(result, element)
+			values.append(arguments[index])
 			index += 1
+		}
+		return try valElements(&runtime, values, type: .list)
+	}
+
+	// The list of what `val` makes of each value. The values are rooted
+	// by the caller: they are arguments or elements of an argument.
+	static func valElements(_ runtime: inout Runtime, _ values: [Value], type: TypeID) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: type, capacity: values.count))
+		for value in values {
+			// The new element is pushed before the next allocation.
+			let element = try val(&runtime, value)
+			runtime.listPush(result, element)
 		}
 		return result
 	}
 
 	static func val(_ runtime: inout Runtime, _ argument: Value) throws(Raise) -> Value {
 		let value = runtime.heap.decont(argument)
+		// A pair comes from `:name(…)` in a word list and passes as it is.
+		if runtime.heap.isPair(value) {
+			return value
+		}
 		guard runtime.heap.isStr(value) else {
 			runtime.warn(uselessValMessage(runtime.typeName(of: value)))
 			return value
@@ -137,6 +169,10 @@ enum Allomorphs {
 			// Text that is not a number is not an error here.
 			_ = runtime.takeFault()
 			return value
+		}
+		// A vulgar fraction reads as its allomorph already.
+		if isAllomorph(runtime, number) {
+			return number
 		}
 		return make(&runtime, text: text, number: number) ?? value
 	}
@@ -171,11 +207,71 @@ enum Allomorphs {
 		return try runtime.callMethod(symbol, on: number, rest)
 	}
 
-	// `.Numeric`: the number; the type object counts as 0.
+	// `IntStr.new(NUMBER, TEXT)` and its kin: the allomorph of a number of
+	// the kind the type holds, with any text.
+	static func allomorphNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 3 else {
+			throw runtime.fail(.wrongArgumentCount, "new takes 2 arguments, but got \(arguments.count - 1)")
+		}
+		let type = runtime.heap.typeID(of: arguments[0])
+		let number = runtime.heap.decont(arguments[1])
+		let expected: String
+		let parameter: String
+		let fits: Bool
+		if runtime.types.isSubtype(type, of: .int) {
+			expected = "Int"
+			parameter = "$i"
+			fits = runtime.heap.isInteger(number) && !number.isBool
+		} else if runtime.types.isSubtype(type, of: .rat) {
+			expected = "Rat"
+			parameter = "$r"
+			fits = runtime.heap.isRational(number)
+		} else if runtime.types.isSubtype(type, of: .num) {
+			expected = "Num"
+			parameter = "$n"
+			fits = number.isNum
+		} else {
+			let name = runtime.typeName(of: arguments[0])
+			throw runtime.raise(.notYetImplemented, "\(name).new not yet implemented. Sorry.")
+		}
+		guard fits, runtime.heap.isDefined(number) else {
+			let got = runtime.typeName(of: number)
+			var shown = got
+			if runtime.heap.isDefined(number) {
+				shown = try runtime.stringify(number)
+			}
+			throw runtime.raise(
+				.typeCheckBindingParameter,
+				"Type check failed in binding to parameter '\(parameter)'; expected \(expected) but got \(got) (\(shown))"
+			)
+		}
+		let text = try runtime.stringify(arguments[2])
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(number)
+		let object = runtime.heap.allocateWithPayload(
+			type: type,
+			payload: StrPayload(string: text),
+			kind: .str,
+			fieldCount: AllomorphLayout.fieldCount
+		)
+		runtime.heap.setField(object, AllomorphLayout.numeric, number)
+		return .object(object)
+	}
+
+	// `.Numeric` and `.Real`: the number. The type object counts as the
+	// zero of the kind of number it holds, with a warning.
 	static func allomorphNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
 			Support.warnUndefinedNumeric(runtime, invocant)
+			let type = runtime.heap.typeID(of: invocant)
+			if runtime.types.isSubtype(type, of: .num) {
+				return .num(0)
+			}
+			if runtime.types.isSubtype(type, of: .rat) {
+				return runtime.makeRational(numerator: .int(0), denominator: .int(1), fat: false)
+			}
 			return .int(0)
 		}
 		return numericPart(runtime, invocant)

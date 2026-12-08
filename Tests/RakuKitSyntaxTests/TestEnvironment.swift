@@ -204,6 +204,17 @@ final class TestEnvironment: CompilationEnvironment {
 		return enclosing
 	}
 
+	/// The named sequences this environment knows, by name in capitals with single spaces.
+	static let namedSequences: [String: String] = [
+		"LATIN SMALL LETTER A WITH MACRON AND GRAVE": "\u{101}\u{300}",
+		"WOMAN GESTURING OK": "\u{1F646}\u{200D}\u{2640}\u{FE0F}",
+	]
+
+	func unicodeSequence(named name: String) -> String? {
+		let key = name.split(whereSeparator: { $0 == " " }).joined(separator: " ").uppercased()
+		return TestEnvironment.namedSequences[key]
+	}
+
 	func isDeclared(_ variable: Variable) -> Bool {
 		// The topic, the match and the exception variable are always there.
 		if variable.text == "$_" || variable.text == "$/" || variable.text == "$!" {

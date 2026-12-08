@@ -132,7 +132,7 @@ extension Parser {
 		case "/":
 			return try parseRegexLiteral()
 		case "«":
-			throw notYetImplemented("Quoted word lists that interpolate", at: start)
+			return try parseInterpolatingWords()
 		case ".":
 			// A postfix that starts with a dot and has nothing in front of
 			// it applies to the topic. The term is the topic itself, with
@@ -144,12 +144,15 @@ extension Parser {
 			let topic = Variable(sigil: .scalar, name: "_", range: SourceRange(start, start))
 			return TermResult(expression: try variableReference(topic))
 		case ":":
+			if let number = try parseRadixNumber() {
+				return number
+			}
 			let pair = try parseColonPair()
 			let range = SourceRange(start, lexer.position)
 			return TermResult(expression: Expr(kind: .pair(pair), range: range))
 		case "\\":
 			guard lexer.peek(1) == "(" else {
-				throw notYetImplemented("Captures of a single term", at: start)
+				return try parseTermCapture()
 			}
 			// An argument list kept as a value.
 			lexer.advance()
@@ -159,7 +162,7 @@ extension Parser {
 			if let quote = Parser.typographicQuotes[next] {
 				return try parseTypographicQuote(quote)
 			}
-			return nil
+			return try parseNumeralTerm()
 		}
 	}
 
@@ -175,7 +178,10 @@ extension Parser {
 		}
 
 		let next = lexer.peek()
-		if next == "_" && lexer.peek(1) == "_" {
+		// Doubled underscores after a decimal, binary or octal integer get their own
+		// complaint; after a hexadecimal integer, a fraction or an exponent they read
+		// as a word running into the number, which is the confusion below.
+		if next == "_" && lexer.peek(1) == "_", case .integer(let literal) = scanned.literal, literal.radix != 16 {
 			let sorrow = makeError(
 				.adHoc(payload: "Only isolated underscores are allowed inside numbers"), at: end)
 			sorrows.append(sorrow)
@@ -184,7 +190,7 @@ extension Parser {
 		if CharacterClass.isIdentifierStart(next) {
 			throw makeError(.confused(reason: "Confused"), at: end)
 		}
-		if next == ".", case .integer = scanned.literal {
+		if next == ".", case .integer = scanned.literal, !prefixCallFollows(at: end) {
 			// A point after an integer starts a method call or a fraction, never nothing.
 			let after = lexer.peek(1)
 			let atEnd = lexer.position + 1 >= lexer.source.count
@@ -442,6 +448,11 @@ extension Parser {
 			// The variable of a package: it exists from its first use on.
 			return Expr(kind: .variable(variable), range: variable.range)
 		}
+		if hiddenVariables.contains(variable.text) {
+			throw makeError(
+				.undeclared(what: "Variable", symbol: variable.text), at: variable.range.lowerBound,
+				detectedAt: variable.range.upperBound)
+		}
 		let isDeclared = environment.isDeclared(variable)
 		// A dynamic variable is looked for in the callers when the program
 		// runs, and a routine may be declared further down; neither can be
@@ -623,20 +634,21 @@ extension Parser {
 			lexer.position = end
 			return TermResult(expression: Expr(kind: .string(word.text), range: range), pairKey: range)
 		}
-		if let language = Parser.quoteLanguages[word.text],
+		if let language = Parser.quoteKeywordLanguage(word.text),
 			let quote = try parseKeywordQuote(language, keywordEnd: end)
 		{
 			return quote
 		}
-		if let language = Parser.commandQuoteLanguages[word.text],
-			let quote = try parseKeywordQuote(language, keywordEnd: end)
+		if let version = try parseVersionLiteral(word) {
+			return version
+		}
+		if let number = Parser.namedNumbers[word.text], !CharacterClass.isOne(next, of: "(\\"),
+			environment.classify(Name(word.text)) == .unknown
 		{
-			// The text is a command: the routine `QX` runs it and gives
-			// what it writes.
-			let range = quote.expression.range
-			let arguments = ArgumentList(arguments: [.positional(quote.expression)], range: range)
-			let call = Call(name: Name("QX"), nameRange: SourceRange(start, end), arguments: arguments)
-			return TermResult(expression: Expr(kind: .call(call), range: range))
+			// A number that has a name instead of digits.
+			lexer.position = end
+			let literal = FloatingLiteral(text: word.text, value: number)
+			return TermResult(expression: Expr(kind: .floating(literal), range: range))
 		}
 		if word.text == "my" || word.text == "our" {
 			lexer.position = end
@@ -787,6 +799,25 @@ extension Parser {
 
 		let name = Name(word.text)
 		var kind = environment.classify(name)
+		if next == ":" && (kind == .unknown || kind == .routine) && adverbFollows(at: end)
+			&& nameExtensionEnd(from: end) == nil
+		{
+			// A colon and a word directly after the name of a routine
+			// belong to the name, and no routine carries such a name.
+			var longEnd = end
+			while adverbFollows(at: longEnd),
+				let partEnd = lexer.identifierEnd(from: longEnd + (lexer.scalar(at: longEnd + 1) == "!" ? 2 : 1))
+			{
+				longEnd = partEnd
+			}
+			let longName = lexer.source.text(in: start..<longEnd)
+			throw makeError(
+				.custom(
+					typeName: "X::Undeclared::Symbols",
+					fields: [SyntaxError.Field("routine", .string(longName))],
+					message: "Undeclared routine:\n    \(longName) used at line \(lexer.source.line(at: start))"),
+				at: start)
+		}
 		if kind == .label && Parser.pseudoPackages.contains(word.text) {
 			// The package wins over a label of its name.
 			kind = .type
@@ -1030,7 +1061,29 @@ extension Parser {
 			return PairLiteral(key: key, keyRange: range, value: Expr(kind: .termName(Name("False")), range: range))
 		}
 
-		if Sigil(scalar: next) != nil {
+		if let sigil = Sigil(scalar: next) {
+			if sigil != .code, lexer.peek(1) == "<", let nameEnd = lexer.identifierEnd(from: lexer.position + 2),
+				lexer.scalar(at: nameEnd) == ">"
+			{
+				// `:$<name>`: a named capture of the last match under its
+				// own name; another sigil says how to take it.
+				let sigilStart = lexer.position
+				let name = lexer.source.text(in: (sigilStart + 2)..<nameEnd)
+				let keyRange = SourceRange(sigilStart + 2, nameEnd)
+				let match = Variable(sigil: .scalar, name: "/", range: SourceRange(sigilStart, sigilStart + 1))
+				let base = try variableReference(match)
+				lexer.position = nameEnd + 1
+				let bracketRange = SourceRange(sigilStart + 1, nameEnd + 1)
+				let index = Expr(kind: .wordList(WordList(words: [name])), range: bracketRange)
+				let subscripted = Subscript(base: base, kind: .associative, index: index, bracketRange: bracketRange)
+				var value = Expr(kind: .subscripted(subscripted), range: SourceRange(sigilStart, nameEnd + 1))
+				if sigil != .scalar {
+					let statement = Statement(kind: .expression(value), range: value.range)
+					let content = Expr(kind: .parentheses([statement]), range: value.range)
+					value = Expr(kind: .contextualizer(Contextualizer(sigil: sigil, content: content)), range: value.range)
+				}
+				return PairLiteral(key: name, keyRange: keyRange, value: value)
+			}
 			guard let variable = lexer.scanVariable() else {
 				throw notYetImplemented("Pairs of this form", at: start)
 			}
@@ -1045,20 +1098,20 @@ extension Parser {
 		guard let key = lexer.scanIdentifier() else {
 			if CharacterClass.isDigit(next) {
 				// `:42name`: decimal digits in front of the key are the value.
-				var digitsEnd = keyStart
-				while CharacterClass.isOne(lexer.scalar(at: digitsEnd), of: "0123456789") {
-					digitsEnd += 1
-				}
-				if digitsEnd > keyStart, let wordEnd = lexer.identifierEnd(from: digitsEnd) {
-					let written = lexer.source.text(in: keyStart..<digitsEnd)
-					let significant = String(written.drop { $0 == "0" })
-					let literal = IntegerLiteral(digits: significant.isEmpty ? "0" : significant, radix: 10)
+				let digits = decimalDigits(from: keyStart)
+				if let wordEnd = lexer.identifierEnd(from: digits.end) {
+					let literal = IntegerLiteral(digits: digits.text, radix: 10)
 					lexer.position = wordEnd
+					if CharacterClass.isOne(lexer.peek(), of: "(<[{«") {
+						throw makeError(
+							.adHoc(payload: "Extra argument not allowed; pair already has argument of \(digits.text)"),
+							at: wordEnd)
+					}
 					return PairLiteral(
-						key: lexer.source.text(in: digitsEnd..<wordEnd), keyRange: SourceRange(digitsEnd, wordEnd),
-						value: Expr(kind: .integer(literal), range: SourceRange(keyStart, digitsEnd)))
+						key: lexer.source.text(in: digits.end..<wordEnd), keyRange: SourceRange(digits.end, wordEnd),
+						value: Expr(kind: .integer(literal), range: SourceRange(keyStart, digits.end)))
 				}
-				throw notYetImplemented("Numbers written with a radix", at: start)
+				throw makeError(.malformed(what: "radix number"), at: digits.end)
 			}
 			throw notYetImplemented("Pairs of this form", at: start)
 		}
@@ -1083,7 +1136,7 @@ extension Parser {
 		case "{":
 			value = try parseBlockTerm().expression
 		case "«":
-			throw notYetImplemented("Quoted word lists that interpolate", at: lexer.position)
+			value = try parseInterpolatingWords().expression
 		default:
 			value = Expr(kind: .termName(Name("True")), range: keyRange)
 		}
@@ -1091,7 +1144,8 @@ extension Parser {
 	}
 
 	/// True when an adverb starts at `index`: a colon directly followed by
-	/// a word or by the `!` of a negated pair.
+	/// a word, by the `!` of a negated pair, or by the digits and the word
+	/// of a pair whose value is a number (`:42nd`).
 	func adverbFollows(at index: Int) -> Bool {
 		guard lexer.scalar(at: index) == ":" else {
 			return false
@@ -1100,7 +1154,70 @@ extension Parser {
 		if after == "!" {
 			return CharacterClass.isIdentifierStart(lexer.scalar(at: index + 2))
 		}
+		if CharacterClass.isDigit(after) {
+			return CharacterClass.isIdentifierStart(lexer.scalar(at: decimalDigits(from: index + 1).end))
+		}
 		return CharacterClass.isIdentifierStart(after)
+	}
+
+	/// True when a prefix operator applied like a method starts at
+	/// `index`: a dot, a colon and a bracket that holds the operator.
+	func prefixCallFollows(at index: Int) -> Bool {
+		return lexer.scalar(at: index) == "." && lexer.scalar(at: index + 1) == ":"
+			&& CharacterClass.isOne(lexer.scalar(at: index + 2), of: "<«[")
+	}
+
+	/// Parses a prefix operator applied like a method, as in `$x.:<->`;
+	/// the cursor is on the dot.
+	///
+	/// The operator stands in `<…>`, `<<…>>` or `«…»`, alone or in quotes,
+	/// or as a string literal in `[…]`. An operator computed when the
+	/// program runs is not read.
+	mutating func parsePrefixCall() throws -> PostfixOperation {
+		let start = lexer.position
+		let open = start + 2
+		let opener = lexer.scalar(at: open)
+		var width = 1
+		var closer: Unicode.Scalar = ">"
+		if opener == "«" {
+			closer = "»"
+		} else if opener == "[" {
+			closer = "]"
+		} else if lexer.scalar(at: open + 1) == "<" {
+			width = 2
+		}
+		var close = open + width
+		while close < lexer.source.count
+			&& !(lexer.scalar(at: close) == closer && (width == 1 || lexer.scalar(at: close + 1) == closer))
+		{
+			if CharacterClass.isVerticalWhitespace(lexer.scalar(at: close)) {
+				break
+			}
+			close += 1
+		}
+		guard close < lexer.source.count, lexer.scalar(at: close) == closer else {
+			throw makeError(.malformed(what: "postfix call"), at: open)
+		}
+		var symbol = Parser.trimmingHorizontalSpace(lexer.source.text(in: (open + width)..<close))
+		let scalars = Array(symbol.unicodeScalars)
+		let isQuoted = scalars.count >= 2 && (scalars[0] == "'" || scalars[0] == "\"") && scalars[scalars.count - 1] == scalars[0]
+		if isQuoted {
+			var inner = String.UnicodeScalarView()
+			inner.append(contentsOf: scalars[1..<(scalars.count - 1)])
+			symbol = String(inner)
+		} else if opener == "[" {
+			throw notYetImplemented("Prefix operators named by an expression in a method call", at: start)
+		}
+		lexer.position = close + width
+		guard let entry = operators.entry(.prefix, symbol) else {
+			throw makeError(
+				.custom(
+					typeName: "X::Undeclared::Symbols",
+					fields: [SyntaxError.Field("routine", .string("prefix:<\(symbol)>"))],
+					message: "Undeclared routine:\n    prefix:<\(symbol)> used at line \(lexer.source.line(at: start))"),
+				at: start)
+		}
+		return .prefixCall(entry, SourceRange(start, lexer.position))
 	}
 
 	// MARK: Arrow blocks and the dispatch term
@@ -1287,6 +1404,9 @@ extension Parser {
 			if after == "=" {
 				// `.=` is an infix operator, with or without space around it.
 				return nil
+			}
+			if prefixCallFollows(at: start) {
+				return try parsePrefixCall()
 			}
 			if after == "^" {
 				// A method of the metaobject; the name follows the caret directly.
@@ -1538,7 +1658,9 @@ extension Parser {
 					.quoteWordsMissingCloser(opener: "<<", closer: ">>", openerLine: lexer.source.line(at: open)),
 					at: open + 2)
 			}
-			throw notYetImplemented("Associative subscripts that interpolate", at: open)
+			// The keys are words that interpolate.
+			let keys = try parseInterpolatingWords().expression
+			return .subscripted(kind: .associative, index: keys, range: SourceRange(start, lexer.position))
 		}
 		if !angleWordsClose(after: open + 1) {
 			// The operator that was meant may carry equals signs: `<=`, `<==`.
@@ -1564,9 +1686,9 @@ extension Parser {
 		return .subscripted(kind: .associative, index: keys, range: SourceRange(start, lexer.position))
 	}
 
-	/// Refuses an associative subscript in guillemets, whose keys interpolate;
-	/// the cursor is on the opening guillemet. One that nothing closes is
-	/// an unfinished subscript, like the other bracket forms.
+	/// Parses an associative subscript in guillemets, whose keys are words
+	/// that interpolate; the cursor is on the opening guillemet. One that
+	/// nothing closes is an unfinished subscript, like the other bracket forms.
 	/// - Parameter start: Where the subscript starts: at the guillemet, or at the dot in front of it.
 	mutating func parseGuillemetSubscript(start: Int) throws -> PostfixOperation {
 		let open = lexer.position
@@ -1579,7 +1701,8 @@ extension Parser {
 				.quoteWordsMissingCloser(opener: "«", closer: "»", openerLine: lexer.source.line(at: open)),
 				at: open + 1)
 		}
-		throw notYetImplemented("Associative subscripts that interpolate", at: start)
+		let keys = try parseInterpolatingWords().expression
+		return .subscripted(kind: .associative, index: keys, range: SourceRange(start, lexer.position))
 	}
 
 	/// True when the words in angle brackets whose text starts at `index`
@@ -1800,6 +1923,14 @@ extension Parser {
 			if let sigil = Sigil(scalar: next), sigil != .code, endsAnonymousVariable(at: lexer.position + 1) {
 				return try parseAnonymousDeclaration(scope: scope, type: type, sigil: sigil, start: start)
 			}
+			if let error = numericVariableError(what: "variable") {
+				throw error
+			}
+			let mark = lexer.peek(1)
+			if CharacterClass.isWord(mark) && !CharacterClass.isIdentifierStart(mark) {
+				// A combining mark with no letter in front of it starts no name.
+				throw makeError(.malformed(what: scope.rawValue), at: keywordEnd)
+			}
 			throw notYetImplemented("Special variables in declarations", at: lexer.position)
 		}
 		if variable.isQualified && type == nil && scope != .state {
@@ -1993,6 +2124,8 @@ extension Parser {
 				variable = scanned
 			} else if sigil != .code && endsAnonymousVariable(at: lexer.position + 1) {
 				lexer.advance()
+			} else if let error = numericVariableError(what: "variable") {
+				throw error
 			} else {
 				throw notYetImplemented("Special variables in declarations", at: lexer.position)
 			}

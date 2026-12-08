@@ -176,10 +176,18 @@ struct AngleSubscriptParserTests {
 		#expect(try words(of: "$x.<bar>") == ["bar"])
 	}
 
-	@Test("a dotted subscript with a closing bracket that interpolates is not yet implemented", arguments: ["$x.«a»", "$x.<<a>>"])
-	func dottedNotYetImplemented(code: String) {
-		let rejected = failure(of: code, declared: angleDeclared)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	static let interpolatingKeyCases: [TreeCase] = [
+		TreeCase("$x.«a»", #"(key (var $x) (words "a"))"#),
+		TreeCase("$x.<<a>>", #"(key (var $x) (words "a"))"#),
+		TreeCase("$x«a»", #"(key (var $x) (words "a"))"#),
+		TreeCase("$x<<a b>>", #"(key (var $x) (words "a" "b"))"#),
+		TreeCase("$x.«a $y»", #"(key (var $x) (call QUOTEWORDS (name True) (str "a") (call QUOTESPLIT (interp (var $y)))))"#),
+		TreeCase("$x.<<'a b'>>", #"(key (var $x) (call QUOTEWORDS (name True) (str "a b")))"#),
+	]
+
+	@Test("a dotted subscript whose closing bracket interpolates holds the words as its keys", arguments: AngleSubscriptParserTests.interpolatingKeyCases)
+	func dottedInterpolatingKeys(_ testCase: TreeCase) throws {
+		try expectParsed(testCase, declared: angleDeclared)
 	}
 
 	@Test("the dotted forms inside a string follow the same rule")

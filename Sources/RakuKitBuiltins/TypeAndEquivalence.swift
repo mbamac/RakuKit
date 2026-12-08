@@ -37,7 +37,8 @@ enum TypeAndEquivalence {
 	/// equal content. Positional objects compare element by element, a
 	/// container counts as what it holds, and type objects are equal only
 	/// to themselves. Paths and captures compare by what they hold
-	/// (`Paths.equivalent`, `Captures.equivalent`). Anything else
+	/// (`Paths.equivalent`, `Captures.equivalent`), versions by their order
+	/// (`Versions.equivalent`). Anything else
 	/// compares as `===` does.
 	static func equivalent(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) -> Bool {
 		let a = runtime.heap.decont(lhs)
@@ -119,6 +120,9 @@ enum TypeAndEquivalence {
 		}
 		if Captures.isCapture(runtime, a) && Captures.isCapture(runtime, b) {
 			return Captures.equivalent(&runtime, a, b)
+		}
+		if Versions.isVersion(runtime, a) && Versions.isVersion(runtime, b) {
+			return Versions.equivalent(&runtime, a, b)
 		}
 		return ValueIdentity.identical(&runtime, a, b)
 	}

@@ -1,0 +1,6 @@
+# $=pod and Pod data blocks belong to stage 57 (Pod). The inherited marker of
+# the first block is replaced by an own one.
+~~ {
+#?rakukit skip 'stage 57: $=pod (Pod)'
+@@ is-deeply $=pod.grep(*.name eq 'SEE-ALSO').head.contents.head.contents.head,
+#?rakukit skip 'stage 57: $=pod (Pod)'

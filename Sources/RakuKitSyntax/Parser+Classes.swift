@@ -481,6 +481,9 @@ extension Parser {
 		}
 		let variableStart = lexer.position
 		guard let variable = lexer.scanVariable() else {
+			if let error = numericVariableError(what: "variable") {
+				throw error
+			}
 			throw notYetImplemented("Anonymous attributes", at: variableStart)
 		}
 		let hasTwigil = variable.twigil == .attribute || variable.twigil == .accessor

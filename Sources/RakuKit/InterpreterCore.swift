@@ -564,6 +564,13 @@ final class InterpreterCore: @unchecked Sendable {
 			outcome.exitStatus = runtime.exitStatus
 			return outcome
 		}
+		// The warnings of a program that compiled go to its standard error
+		// before it runs, in the plain form of the compilation errors.
+		// Writing does not allocate on the heap, so the code of the unit
+		// needs no root for it.
+		if !unit.worries.isEmpty {
+			runtime.write(SyntaxError.report(worries: unit.worries, style: .plain), to: .standardError)
+		}
 		do {
 			let result = try runtime.call(.object(unit.code))
 			if !asScript {

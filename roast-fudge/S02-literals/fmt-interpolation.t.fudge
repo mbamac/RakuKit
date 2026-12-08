@@ -1,0 +1,18 @@
+# .fmt belongs to stage 44 (sprintf). The EVAL assertion dies and its q[] body
+# holds a ';' at the end of a line, so it is hidden in an embedded comment
+# (emit joins its text with the next line) and replaced by skip.
+@@ lives-ok(sub { $y = "ord of \$x is $x.ord.fmt('%d')" },
+#?rakukit todo 'stage 44: .fmt'
+@@ is($y, 'ord of $x is 65', 'fmt and scalar interpolation behave well');
+#?rakukit todo 'stage 44: .fmt'
+@@ lives-ok(sub { $y = "hex-formatted ord of \$x is {$x.ord().fmt('%x')}" },
+#?rakukit todo 'stage 44: .fmt'
+@@3 is(
+#?rakukit todo 'stage 44: .fmt'
+@@4 is(
+#?rakukit emit skip('stage 44: .fmt inside EVAL (dies)', 1); #`(EVAL with .fmt:
+@@ ok($z, 'EVAL was *really* ok');
+#?rakukit emit );#`('stage 44: end of the skipped assertion')
+#?rakukit todo 'stage 44: .fmt'
+@@ is($y, $expected, 'fmt and code interpolation behave well');
+#?rakukit todo 'stage 44: .fmt'
