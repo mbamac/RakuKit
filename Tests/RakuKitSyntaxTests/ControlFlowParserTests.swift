@@ -150,7 +150,7 @@ struct ForParserTests {
 		TreeCase("for @a -> $v , $w { }", "(for (var @a) (sig (param $v) (param $w)) (block))"),
 		TreeCase("for @a -> { }", "(for (var @a) (sig) (block))"),
 		TreeCase("for 1, 2 -> $v { }", "(for (list , (int 1) (int 2)) (sig (param $v)) (block))"),
-		TreeCase("for @a->$v { }", "(for (var @a) (sig (param $v)) (block))"),
+		TreeCase("for @a ->$v { }", "(for (var @a) (sig (param $v)) (block))"),
 	])
 	func arrow(_ testCase: TreeCase) throws {
 		try expectParsed(testCase)
@@ -289,7 +289,7 @@ struct StatementModifierParserTests {
 
 	@Test("a second modifier of a kind that cannot follow the first reads like a missing semicolon", arguments: [
 		"say 1 if 1 if 1", "say 1 unless 1 if 1", "say 1 for 1 for 2", "say 1 for 1 if 1", "say 1 while 1 unless 1",
-		"say 1 if 1 for 1 if 1",
+		"say 1 if 1 for 1 if 1", "say 1 if 1 when 2", "say 1 when 1 when 2",
 	])
 	func rejectedChains(code: String) {
 		let rejected = failure(of: code)
@@ -297,12 +297,24 @@ struct StatementModifierParserTests {
 		#expect(rejected?.typeName == "X::Syntax::Confused", "parsing \(code)")
 	}
 
-	@Test("a modifier that is not handled yet is reported as such", arguments: [
-		"say 1 when $x", "say 1 if 1 when 2",
+	@Test("a when modifier tests the topic against its expression", arguments: [
+		TreeCase("say 1 when $x", "(mod (call say (int 1)) (when (var $x)))"),
+		TreeCase("say 1 when 2 + 3", "(mod (call say (int 1)) (when (infix + (int 2) (int 3))))"),
+		TreeCase("$a++ when 1;\nsay 2", "(mod (postfix ++ (var $a)) (when (int 1)))\n(call say (int 2))"),
 	])
-	func notYetImplemented(code: String) {
-		let rejected = failure(of: code)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	func whenModifier(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("the node of a when modifier is a condition, not a loop")
+	func whenModifierNode() throws {
+		let parsed = try parsedStatements("say 1 when 2")
+		guard case .modified(let node) = try #require(parsed.first).kind else {
+			Issue.record("expected a modified statement")
+			return
+		}
+		#expect(node.condition?.keyword == .when)
+		#expect(node.loop == nil)
 	}
 }
 
@@ -407,10 +419,36 @@ struct PointyConditionalParserTests {
 		try expectParsed(testCase)
 	}
 
-	@Test("an arrow that may write to its parameters is not handled yet", arguments: ["<-> $y { }", "for @a <-> $y { }"])
-	func readWriteArrow(code: String) {
+	// The arrow that may write makes every plain scalar parameter read-write;
+	// an optional one, an array and a hash are left as they are.
+	static let readWriteCases: [TreeCase] = [
+		TreeCase("<-> $y { }", "(arrow (sig (param $y is rw)) (block))"),
+		TreeCase("for @a <-> $y { }", "(for (var @a) (sig (param $y is rw)) (block))"),
+		TreeCase("for @a <-> $p, $q { }", "(for (var @a) (sig (param $p is rw) (param $q is rw)) (block))"),
+		TreeCase("for @a <-> $p, @q { }", "(for (var @a) (sig (param $p is rw) (param @q)) (block))"),
+		TreeCase("for @a <-> $p? { }", "(for (var @a) (sig (param $p?)) (block))"),
+		TreeCase("for @a <-> $p is copy { }", "(for (var @a) (sig (param $p is copy)) (block))"),
+		TreeCase("for @a <-> { }", "(for (var @a) (sig) (block))"),
+		TreeCase("for @a -> $p, $q { }", "(for (var @a) (sig (param $p) (param $q)) (block))"),
+	]
+
+	@Test("an arrow that may write to its parameters gives them the rw trait", arguments: PointyConditionalParserTests.readWriteCases)
+	func readWriteArrow(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a type after the arrow ends the parameters of a loop block", arguments: [
+		TreeCase("for @a -> $v --> Int { }", "(for (var @a) (sig (param $v) (returns Int)) (block))"),
+		TreeCase("for @a -> $v, $w --> Int { }", "(for (var @a) (sig (param $v) (param $w) (returns Int)) (block))"),
+	])
+	func returnTypeAfterArrow(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("an arrow glued to the expression in front of it is obsolete", arguments: ["for (1..3)->$n { }", "for @a-> $n { }"])
+	func gluedArrow(code: String) {
 		let rejected = failure(of: code, declared: syntaxVariables)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+		#expect(rejected?.typeName == "X::Obsolete", "parsing \(code)")
 	}
 }
 

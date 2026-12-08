@@ -616,6 +616,14 @@ class X::Syntax::UnlessElse is Exception does X::Syntax {
 	has $.keyword;
 }
 
+class X::Syntax::WithoutElse is Exception does X::Syntax {
+	has $.keyword;
+}
+
+class X::Syntax::BlockGobbled is Exception does X::Syntax {
+	has $.what = "";
+}
+
 class X::Syntax::KeywordAsFunction is Exception does X::Syntax {
 	has $.word;
 	has $.needparens;

@@ -503,6 +503,17 @@ public struct Parser {
 			case "for":
 				lexer.position = word.end
 				return try parseForLoop(start: start)
+			case "foreach":
+				// The loop over a list has one keyword only.
+				if environment.classify(Name(word.text)) == .unknown {
+					throw makeError(.obsolete(old: "'foreach'", replacement: "'for'", when: "in Raku"), at: word.end)
+				}
+			case "loop":
+				// A program that declares the word means its own symbol by it.
+				if environment.classify(Name(word.text)) == .unknown {
+					lexer.position = word.end
+					return try parseLoop(start: start)
+				}
 			case "use", "need", "import", "no":
 				if let keyword = UseKeyword(rawValue: word.text) {
 					lexer.position = word.end
@@ -583,6 +594,13 @@ public struct Parser {
 		}
 		lexer.position = found.word.end
 		let expression = try parseExpression()
+		if keyword == .when {
+			// The expression is matched against the topic, which the
+			// modifier uses without naming it.
+			scopeFacts[scopeFacts.count - 1].usesTopic = true
+			_ = environment.isDeclared(
+				Variable(sigil: .scalar, name: "_", range: SourceRange(found.start, found.word.end)))
+		}
 		return StatementModifier(
 			keyword: keyword, expression: expression, keywordRange: SourceRange(found.start, found.word.end))
 	}
@@ -613,6 +631,17 @@ public struct Parser {
 				throw notYetImplemented("The statement modifier '\(extra.word.text)'", at: extra.start)
 			}
 			throw makeError(.confused(reason: "Missing semicolon"), at: extra.start)
+		}
+		if let loop, case .expression(let expression) = statement.kind,
+			case .statementPrefix(let prefix) = expression.kind, prefix.keyword == .do
+		{
+			// A `do` block runs once; the loop that tests after its body
+			// has a keyword of its own.
+			throw makeError(
+				.obsolete(
+					old: "do...\(loop.keyword.rawValue)", replacement: "repeat...while or repeat...until",
+					when: "in Raku"),
+				at: lexer.position)
 		}
 		let modified = ModifiedStatement(body: statement, condition: condition, loop: loop)
 		return Statement(kind: .modified(modified), range: SourceRange(statement.range.lowerBound, lexer.position))
@@ -645,7 +674,7 @@ public struct Parser {
 			return Statement(kind: .whileLoop(loop), range: SourceRange(start, lexer.position))
 		}
 
-		let block = try parsePointyBlock()
+		let block = try parsePointyBlock(afterExpression: false)
 		let afterBody = lexer.position
 		// The keyword may stand on the line after the closing brace.
 		try lexer.skipWhitespace()
@@ -673,10 +702,115 @@ public struct Parser {
 
 	/// Parses a `for` loop; the cursor is just past the keyword.
 	mutating func parseForLoop(start: Int) throws -> Statement {
+		var probe = lexer
+		try probe.skipWhitespace()
+		if probe.peek() == "(" && countedLoopFollows(at: probe.position) {
+			throw makeError(
+				.obsolete(old: "C-style \"for (;;)\" loop", replacement: "\"loop (;;)\"", when: "in Raku"),
+				at: probe.position)
+		}
 		let source = try parseExpression()
 		let block = try parsePointyBlock()
 		let loop = ForLoop(source: source, signature: block.signature, body: block.body)
 		return Statement(kind: .forLoop(loop), range: SourceRange(start, lexer.position))
+	}
+
+	/// True when the parentheses that open at `open` hold two semicolons of
+	/// their own: the three expressions of a counted loop.
+	///
+	/// Only brackets and quotes are followed, which is enough to tell the
+	/// head of such a loop from a list in parentheses; nothing is parsed,
+	/// so nothing gets declared.
+	func countedLoopFollows(at open: Int) -> Bool {
+		var depth = 0
+		var semicolons = 0
+		var index = open
+		while index < lexer.source.count {
+			let scalar = lexer.scalar(at: index)
+			switch scalar {
+			case "(", "[", "{":
+				depth += 1
+			case ")", "]", "}":
+				depth -= 1
+				if depth == 0 {
+					return semicolons == 2
+				}
+			case ";":
+				if depth == 1 {
+					semicolons += 1
+				}
+			case "'", "\"":
+				// A quoted text may hold any of the characters counted here.
+				index += 1
+				while index < lexer.source.count && lexer.scalar(at: index) != scalar {
+					if lexer.scalar(at: index) == "\\" {
+						index += 1
+					}
+					index += 1
+				}
+			default:
+				break
+			}
+			index += 1
+		}
+		return false
+	}
+
+	/// Parses a `loop` statement; the cursor is just past the keyword.
+	///
+	/// The expressions in the parentheses are parsed in the scope the
+	/// statement stands in: what they declare outlives the loop.
+	mutating func parseLoop(start: Int) throws -> Statement {
+		let keywordRange = SourceRange(start, lexer.position)
+		try lexer.skipWhitespace()
+		var parts: [Expr?] = []
+		if lexer.peek() == "(" {
+			lexer.advance()
+			let outerStopper = expressionStopper
+			expressionStopper = nil
+			var partEnd = lexer.position
+			while true {
+				try lexer.skipWhitespace()
+				if lexer.isAtEnd || lexer.peek() == ";" || lexer.peek() == ")" {
+					parts.append(nil)
+				} else {
+					parts.append(try parseExpression())
+					partEnd = lexer.position
+					try lexer.skipWhitespace()
+				}
+				guard lexer.peek() == ";" && parts.count < 3 else {
+					break
+				}
+				lexer.advance()
+				partEnd = lexer.position
+			}
+			expressionStopper = outerStopper
+			let expected = "loop spec (expected 3 semicolon-separated expressions"
+			if lexer.peek() == ";" {
+				throw makeError(.malformed(what: expected + " but got more)"), at: partEnd)
+			}
+			guard lexer.peek() == ")" else {
+				throw makeError(.malformed(what: "loop spec"), at: partEnd)
+			}
+			if parts.count != 3 {
+				// Empty parentheses hold no expression to count.
+				let isEmpty = parts.count == 1 && parts[0] == nil
+				let found = isEmpty ? "" : " but got \(parts.count)"
+				throw makeError(.malformed(what: expected + found + ")"), at: partEnd)
+			}
+			lexer.advance()
+		}
+		let headEnd = lexer.position
+		try lexer.skipWhitespace()
+		guard lexer.peek() == "{" else {
+			// The body takes no parameters, so an arrow is no start of it.
+			throw makeError(.missing(what: "block"), at: headEnd)
+		}
+		let body = try parseBlock()
+		let loop = CountedLoop(
+			initializer: parts.count == 3 ? parts[0] : nil, condition: parts.count == 3 ? parts[1] : nil,
+			step: parts.count == 3 ? parts[2] : nil, body: body, keywordRange: keywordRange)
+		return Statement(kind: .loop(loop), range: SourceRange(start, lexer.position))
 	}
 
 	/// The block of a statement keyword with the parameters written in front of it.
@@ -689,19 +823,38 @@ public struct Parser {
 	/// arrow may put in front of it: `{ … }` or `-> $a, $b { … }`.
 	///
 	/// The parameters are declared in the scope of the block.
-	mutating func parsePointyBlock() throws -> PointyBlock {
+	/// - Parameter afterExpression: An expression stands directly in front
+	///   of the cursor (the condition of the statement, what a loop goes
+	///   through), not a keyword.
+	mutating func parsePointyBlock(afterExpression: Bool = true) throws -> PointyBlock {
 		let end = lexer.position
 		try lexer.skipWhitespace()
-		if lexer.matches("<->") {
-			throw notYetImplemented("Blocks with read-write parameters", at: lexer.position)
-		}
-		guard lexer.matches("->") else {
+		// `<->` is the arrow of a block that may write to what it is given.
+		let isReadWrite = lexer.matches("<->")
+		guard isReadWrite || lexer.matches("->") else {
 			guard lexer.peek() == "{" else {
+				if afterExpression && end > 0 && lexer.scalar(at: end - 1) == "}" {
+					// The expression ends in braces: it took the block
+					// that was meant for the statement, as in `for 1.. { }`.
+					let message = "Expression needs parens to avoid gobbling block"
+					sorrows.append(
+						makeError(.custom(typeName: "X::Syntax::BlockGobbled", fields: [], message: message), at: end))
+					throw makeError(.missing(what: "block (apparently claimed by expression)"), at: end)
+				}
 				throw makeError(.missing(what: "block"), at: end)
 			}
 			return PointyBlock(signature: nil, body: try parseBlock())
 		}
-		lexer.advance(2)
+		if afterExpression && !isReadWrite && lexer.position == end {
+			// An arrow glued to the expression is no start of a block.
+			throw makeError(
+				.obsolete(
+					old: "-> as postfix",
+					replacement: "either . to call a method, or whitespace to delimit a pointy block",
+					when: "in Raku"),
+				at: end + 2)
+		}
+		lexer.advance(isReadWrite ? 3 : 2)
 		let scope = openScope(.block)
 		scopeFacts[scopeFacts.count - 1].hasSignature = true
 		try lexer.skipWhitespace()
@@ -709,11 +862,38 @@ public struct Parser {
 		var signatureEnd = signatureStart
 		var parameters: [Parameter] = []
 		var zone = ParameterZone.required
+		var returnType: TypeConstraint? = nil
 		while lexer.peek() != "{" {
 			if lexer.isAtEnd {
 				throw makeError(.missing(what: "block"), at: signatureEnd)
 			}
-			let (parameter, hasInvocantMarker) = try parseParameter()
+			if lexer.matches("-->") {
+				// The type of what the block gives back ends the parameters.
+				let arrow = lexer.position
+				lexer.advance(3)
+				try lexer.skipWhitespace()
+				guard let type = try parseTypeConstraint() else {
+					throw notYetImplemented("Return values in signatures that are not the name of a type", at: arrow)
+				}
+				returnType = type
+				signatureEnd = lexer.position
+				try lexer.skipWhitespace()
+				guard lexer.peek() == "{" else {
+					throw makeError(.malformed(what: "return value"), at: signatureEnd)
+				}
+				break
+			}
+			let parsed = try parseParameter()
+			var parameter = parsed.0
+			let hasInvocantMarker = parsed.1
+			if isReadWrite && parameter.traits.isEmpty && !parameter.isOptional,
+				let variable = parameter.variable, variable.sigil == .scalar
+			{
+				// The arrow says for every parameter what `is rw` says for
+				// one. An array or a hash is writable as it is, and a
+				// parameter that may be left out has no container to get.
+				parameter.traits = [.rw]
+			}
 			try checkOrder(of: parameter, zone: &zone)
 			parameters.append(parameter)
 			signatureEnd = lexer.position
@@ -725,11 +905,12 @@ public struct Parser {
 			if lexer.peek() == "," {
 				lexer.advance()
 				try lexer.skipWhitespace()
-			} else if lexer.peek() != "{" {
+			} else if lexer.peek() != "{" && !lexer.matches("-->") {
 				throw makeError(.missing(what: "block"), at: signatureEnd)
 			}
 		}
-		let signature = Signature(parameters: parameters, range: SourceRange(signatureStart, signatureEnd))
+		let signature = Signature(
+			parameters: parameters, returnType: returnType, range: SourceRange(signatureStart, signatureEnd))
 		let body = try parseBraces(scope: scope)
 		closeScope()
 		return PointyBlock(signature: signature, body: body)
@@ -1073,7 +1254,7 @@ public struct Parser {
 			if let following = probe.peekIdentifier(), following.text == "if" {
 				throw makeError(.malformedElsif(what: "else if"), at: following.end)
 			}
-			let finalBlock = try parsePointyBlock()
+			let finalBlock = try parsePointyBlock(afterExpression: false)
 			elseBlock = finalBlock.body
 			elseSignature = finalBlock.signature
 			break
@@ -1107,7 +1288,12 @@ public struct Parser {
 		expressionStopper = nil
 		let outerBraces = bracesAreValues
 		bracesAreValues = false
+		// A block in an initializer may name the variable being declared:
+		// by the time the block runs, the variable is there.
+		let outerInitializing = initializingVariables
+		initializingVariables = []
 		let statements = try parseStatementList()
+		initializingVariables = outerInitializing
 		bracesAreValues = outerBraces
 		expressionStopper = outerStopper
 		guard lexer.peek() == "}" else {

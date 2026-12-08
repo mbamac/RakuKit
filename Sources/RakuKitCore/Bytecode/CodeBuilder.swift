@@ -328,6 +328,22 @@ public struct CodeBuilder {
 		return captureSources.count - 1
 	}
 
+	/// Declares a capture that is taken from nowhere: every closure
+	/// ``Opcode/closure`` makes of this code gets a new, untyped `Scalar`
+	/// in its place, which nothing else holds. This is where code keeps
+	/// what belongs to one closure and to no other, from one call of that
+	/// closure to the next.
+	///
+	/// A closure made from Swift (``Runtime/makeClosure(of:capturing:)``)
+	/// is handed a container for the capture like any other captured
+	/// variable.
+	///
+	/// - Returns: The index of the capture in this code.
+	public mutating func captureFresh() -> Int {
+		captureSources.append(CaptureSource.fresh)
+		return captureSources.count - 1
+	}
+
 	/// Number of captures declared so far.
 	public var captureCount: Int { captureSources.count }
 
@@ -387,6 +403,54 @@ public struct CodeBuilder {
 			register: HandlerInfo.noRegister,
 			action: .unwindAndJump,
 			label: label?.index ?? -1
+		))
+	}
+
+	/// Gives a range of instructions a handler that takes a value along:
+	/// a control exception of one of the categories, thrown from a frame
+	/// further in while this frame is inside the range, ends every frame
+	/// above this one, the value it was thrown with is put into
+	/// `register`, as it is, and this frame continues at `target`. This
+	/// is the handler of a `when` block for `succeed`.
+	///
+	/// - Parameters:
+	///   - start: The first instruction of the range.
+	///   - end: The first instruction after the range.
+	///   - target: Where the frame continues.
+	///   - categories: What the handler takes.
+	///   - register: The register that gets the value.
+	public mutating func addValueHandler(from start: Label, to end: Label, target: Label, categories: ExceptionCategories, deliveringInto register: Register) {
+		handlers.append(PendingHandler(
+			start: start.id,
+			end: end.id,
+			target: target.id,
+			categories: categories,
+			register: register.index,
+			action: .unwindAndDeliver
+		))
+	}
+
+	/// Gives a range of instructions a handler that silences: a control
+	/// exception of one of the categories, thrown while the frame is
+	/// inside the range, in this code or in anything it calls, is over at
+	/// once, and the code that threw it goes on behind the instruction
+	/// that threw. No frame is dropped and nothing is written. This is
+	/// `quietly`, for `.warn`.
+	///
+	/// - Parameters:
+	///   - start: The first instruction of the range.
+	///   - end: The first instruction after the range.
+	///   - categories: What the handler takes; only what can go on where
+	///     it was thrown makes sense here.
+	public mutating func addResumeHandler(from start: Label, to end: Label, categories: ExceptionCategories) {
+		handlers.append(PendingHandler(
+			start: start.id,
+			end: end.id,
+			// Never gone to; a handler has to name some place.
+			target: start.id,
+			categories: categories,
+			register: HandlerInfo.noRegister,
+			action: .resume
 		))
 	}
 
@@ -1085,7 +1149,7 @@ public struct CodeBuilder {
 			)
 			if handler.action == .invoke {
 				precondition(Int(handler.block) < registerCount, "the block of a handler lies outside the frame of \(registerCount)")
-			} else if handler.action == .unwindAndStore {
+			} else if handler.action == .unwindAndStore || handler.action == .unwindAndDeliver {
 				precondition(handler.register != HandlerInfo.noRegister, "a handler that stores the exception needs a register")
 			}
 			precondition(handler.label < constants.count, "a handler names a label outside the pool")

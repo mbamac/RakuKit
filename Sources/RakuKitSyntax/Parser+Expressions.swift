@@ -436,10 +436,7 @@ extension Parser {
 	/// Reads a prefix operator at the cursor, if one starts there.
 	mutating func matchPrefix() throws -> PendingPrefix? {
 		let start = lexer.position
-		if lexer.matches("<->") {
-			throw notYetImplemented("Blocks with read-write parameters", at: start)
-		}
-		if lexer.matches("->") {
+		if lexer.matches("->") || lexer.matches("<->") {
 			// The arrow of a block with parameters, which is a term; not a negation.
 			return nil
 		}

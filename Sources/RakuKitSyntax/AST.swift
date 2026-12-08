@@ -72,6 +72,8 @@ public indirect enum StatementKind: Equatable, Sendable {
 	case whileLoop(WhileLoop)
 	/// A `for` loop.
 	case forLoop(ForLoop)
+	/// A `loop` statement, with or without its three expressions.
+	case loop(CountedLoop)
 	/// An expression or a bare block governed by statement modifiers.
 	case modified(ModifiedStatement)
 	/// A `use` statement.
@@ -366,6 +368,43 @@ public struct WhileLoop: Equatable, Sendable {
 	}
 }
 
+/// A `loop` statement: `loop { … }` or `loop (first; condition; step) { … }`.
+///
+/// ``initializer`` runs once, in front of the first turn. ``condition`` is
+/// tested in front of every turn, the first included, and the loop ends
+/// when it is false; without one the loop goes on until something leaves
+/// it. ``step`` runs after every turn that is followed by another test of
+/// the condition: after the body has run to its end and after `next`, but
+/// not after `last`, and `redo` starts the body again without it.
+///
+/// The three expressions are no part of ``body``: they belong to the scope
+/// the statement stands in, so a variable declared in one of them is
+/// visible in the body and stays visible after the loop. The body takes no
+/// parameters. Like the other loops, the statement gives `Nil` as the last
+/// statement of a routine, and the values of its turns where a value is
+/// asked of it (in parentheses, after `do`).
+public struct CountedLoop: Equatable, Sendable {
+	/// The first expression in the parentheses, if written.
+	public var initializer: Expr?
+	/// The second expression in the parentheses, if written.
+	public var condition: Expr?
+	/// The third expression in the parentheses, if written.
+	public var step: Expr?
+	/// The body.
+	public var body: Block
+	/// The source covered by the keyword.
+	public var keywordRange: SourceRange
+
+	/// Creates a `loop` node.
+	public init(initializer: Expr?, condition: Expr?, step: Expr?, body: Block, keywordRange: SourceRange) {
+		self.initializer = initializer
+		self.condition = condition
+		self.step = step
+		self.body = body
+		self.keywordRange = keywordRange
+	}
+}
+
 /// A `for` loop.
 public struct ForLoop: Equatable, Sendable {
 	/// The expression whose values the loop goes through.
@@ -405,13 +444,18 @@ public enum StatementModifierKeyword: String, Equatable, Sendable {
 	/// The statement runs when the value of the expression is not defined,
 	/// with that value as the topic.
 	case without
+	/// The statement runs when the topic matches the value of the
+	/// expression, tested the way the `when` statement tests it. Nothing
+	/// else follows from the match: the block around the statement goes on
+	/// with its next statement.
+	case when
 
 	/// True for the modifiers that stand where a loop does: those that run
 	/// the statement repeatedly, and `given`, which may follow a condition
 	/// the same way (`say $_ if $_ > 1 given $x`).
 	public var isLoop: Bool {
 		switch self {
-		case .if, .unless, .with, .without: return false
+		case .if, .unless, .with, .without, .when: return false
 		case .while, .until, .for, .given: return true
 		}
 	}
@@ -2515,6 +2559,17 @@ public enum StatementPrefixKeyword: String, Equatable, Sendable {
 	/// Runs what follows once, where it stands; the value of the term is
 	/// the value of the block or the statement.
 	case `do`
+	/// Runs what follows the first time the term is reached, and never
+	/// again for the same closure: every later time the term is the value
+	/// it got then, without a container. A closure made anew from the code
+	/// around the term (another call of the routine the block stands in,
+	/// another turn of the loop that makes the block) starts over, exactly
+	/// like a variable declared with `state` there.
+	case once
+	/// Runs what follows once, where it stands, like `do`; warnings given
+	/// while it runs, however deep in the calls made from it, are dropped
+	/// and the code that gave them goes on.
+	case quietly
 }
 
 /// What a statement prefix governs.

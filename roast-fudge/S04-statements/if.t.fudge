@@ -1,0 +1,10 @@
+# Slurpy parameters of a pointy block (-> *@a) are stage 31 (binder).
+@@16 {
+#?rakukit skip 'stage 31: slurpy parameter of a pointy block'
+# The whole subtest uses them as well (and @_ in a block, stage 16). It is
+# hidden by an embedded comment with doubled brackets; emit joins its text with
+# the anchor line.
+@@ subtest 'slurpy parameters on block' => {
+#?rakukit emit skip('stage 31: slurpy parameters of a pointy block (@_ in a block is stage 16)', 1); #`{{
+@@ # vim: expandtab shiftwidth=4
+#?rakukit emit }}#`('end of the skipped subtest')

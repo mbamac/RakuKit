@@ -177,16 +177,29 @@ extension Runtime {
 				let source = sources[index]
 				let slot = Int(source & 0xFFFF)
 				let value: Value
-				if source & CaptureSource.fromCapture != 0 {
+				if source & CaptureSource.notRegister == 0 {
+					value = registers[slot]
+				} else if source & CaptureSource.fromCapture != 0 {
 					value = heap.field(record.callee, ClosureLayout.firstCapture + slot)
 				} else {
-					value = registers[slot]
+					value = makeFreshCapture(for: closure)
 				}
 				heap.setField(closure, ClosureLayout.firstCapture + index, value)
 				index += 1
 			}
 		}
 		return .object(closure)
+	}
+
+	// The container a closure gets for a capture that is its own
+	// (`CaptureSource.fresh`). The closure is held by nothing yet; the
+	// captures it has not been given so far are absent.
+	@inline(never)
+	mutating func makeFreshCapture(for closure: ObjRef) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(.object(closure))
+		return makeScalar(descriptor: core.defaultDescriptor)
 	}
 
 	/// Makes a closure from Swift code.

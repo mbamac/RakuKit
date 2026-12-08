@@ -202,6 +202,17 @@ extension Runtime {
 	/// the name; the compiler looks the routine up to emit its call.
 	public static let gatherRoutineName = "gather producer"
 
+	/// The name of the routine that adds the value of a turn to the
+	/// values of a loop whose value is read: two arguments, the list of
+	/// the values so far and the value of the turn. No program can write
+	/// the name; the compiler looks the routine up to emit its call.
+	public static let loopCollectRoutineName = "loop collect"
+
+	/// The name of the routine that makes the `Seq` of the values of a
+	/// loop: one argument, the list of them. No program can write the
+	/// name.
+	public static let loopSeqRoutineName = "loop seq"
+
 	// The message of a `take` that cannot suspend its producer, until the
 	// loop below the native code in between completes it with a name.
 	static let blockedTakeMessage = "take cannot suspend its gather through native code"
@@ -736,6 +747,28 @@ enum CoreSequences {
 		throw Raise()
 	}
 
+	// `take-rw`: as `take`, but a container is handed over as it is, so
+	// that whoever reads the sequence can assign to it.
+	static func takeRW(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		var value = runtime.nilValue
+		if arguments.count == 1 {
+			value = arguments[0]
+		} else if arguments.count > 1 {
+			var elements: [Value] = []
+			var index = 0
+			while index < arguments.count {
+				elements.append(arguments[index])
+				index += 1
+			}
+			// The arguments lie in registers until the list holds them.
+			value = runtime.makeList(elements)
+		}
+		_ = runtime.raise(.controlFlow, "take-rw without gather")
+		runtime.heap.setPermanentRoot(runtime.core.pendingLabel, to: value)
+		runtime.taking = true
+		throw Raise()
+	}
+
 	// What a `for` loop walks. A `Seq` or a `Range` that stands outside
 	// of a container is walked through an iterator object; everything
 	// else is what it was before there were such values.
@@ -808,6 +841,34 @@ enum CoreSequences {
 		try runtime.reify(arguments[0])
 	}
 
+	// Adds the value of one turn to the values of a loop whose value is
+	// read. Two arguments: the list of the values so far and the value of
+	// the turn, as the body left it. A `Slip` gives its elements, an
+	// empty one nothing. Anything else goes in as it is: a container
+	// stays the container, and the code of a loop that wants the value
+	// it holds reads it before the call. Returns the list.
+	static func loopCollect(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, "loop-collect", &runtime)
+		let list = arguments[0]
+		guard runtime.heap.isList(list) else {
+			throw runtime.fail(.invalidOperand, "loop-collect needs the list of the values of a loop")
+		}
+		let value = arguments[1]
+		if runtime.heap.isSlip(value) {
+			runtime.pushSlip(value, onto: list)
+			return list
+		}
+		runtime.listPush(list, value)
+		return list
+	}
+
+	// The value of a `while`, `until`, `repeat` or `loop` that is read:
+	// one argument, the list of the values of its turns; a `Seq` of them.
+	static func loopSeq(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, "loop-seq", &runtime)
+		return runtime.makeSeq(of: arguments[0])
+	}
+
 	// `.elems`: how many values there are.
 	static func elems(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
@@ -878,7 +939,10 @@ extension Runtime {
 		producers.kind = heap.registerPayloadKind(ProducerPayload.self)
 		_ = heap.addLateRootSource(context: Unmanaged.passUnretained(producers).toOpaque(), scan: Runtime.scanProducers)
 		registerRoutine(Runtime.gatherRoutineName, CoreSequences.gather)
+		registerRoutine(Runtime.loopCollectRoutineName, CoreSequences.loopCollect)
+		registerRoutine(Runtime.loopSeqRoutineName, CoreSequences.loopSeq)
 		registerRoutine("take", CoreSequences.take)
+		registerRoutine("take-rw", CoreSequences.takeRW)
 		// A `for` loop asks these in place of the ones it asked before.
 		intrinsics.forSource = natives.register(name: "for-source-lazy", CoreSequences.forSource)
 		intrinsics.forCount = natives.register(name: "for-count-lazy", CoreSequences.forCount)

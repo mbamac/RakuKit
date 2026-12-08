@@ -294,7 +294,7 @@ extension CodeGenerator {
 	// built-in routines that write. See `mayLeaveFailure`: a routine of
 	// the program under one of these names is not one of them.
 	static let neverFailing: Set<String> = [
-		"return", "next", "last", "redo", "die", "fail", "exit", "take", "say", "print", "put", "note",
+		"return", "next", "last", "redo", "die", "fail", "exit", "take", "say", "print", "put", "note", "succeed", "proceed",
 	]
 
 	// The names of the routines whose result, left unread, is asked what
@@ -369,7 +369,14 @@ extension CodeGenerator {
 	// The result of a few routines has something to say about being
 	// unread although it is defined; see `sinkingResults`. After a call of
 	// one of them the value is always handed over.
-	mutating func emitSink(_ value: Register, of statement: Statement, _ runtime: inout Runtime) {
+	//
+	// An object whose class has a method `sink` written in the program
+	// does not pass the test either, and the routine says so: the method
+	// is then called by an instruction of this code, in a frame of the
+	// machine, so that it can do what any code can (a `take`, for one).
+	// The call has registers of its own above everything in use, and the
+	// value stays where it is.
+	mutating func emitSink(_ value: Register, of statement: Statement, _ runtime: inout Runtime) throws {
 		let position = statement.range.lowerBound
 		if resultSpeaksWhenUnread(statement), let sink = runtime.findRoutine(Runtime.sinkResultRoutineName) {
 			setLine(position)
@@ -382,7 +389,15 @@ extension CodeGenerator {
 		let read = builder.newLabel()
 		builder.emitJumpIfSunk(value, to: read)
 		setLine(position)
-		builder.emitCallNative(sink, value, argumentCount: 1)
+		let mark = nextRegister
+		let window = try allocate(at: position)
+		builder.emit(.move, window, value)
+		builder.emitCallNative(sink, window, argumentCount: 1)
+		builder.emitJump(.jumpIfFalse, window, to: read)
+		builder.emit(.move, window, value)
+		let name = builder.constant(symbol: runtime.symbols.intern("sink"))
+		builder.emitCallMethod(name, window, argumentCount: 1)
+		release(to: mark)
 		builder.bind(read)
 	}
 

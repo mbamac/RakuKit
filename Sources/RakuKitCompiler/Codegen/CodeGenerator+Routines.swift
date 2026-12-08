@@ -111,6 +111,10 @@ extension CodeGenerator {
 		enclosing[enclosing.count - 1].blockValueIsUnread = blockValueIsUnread
 		valueIsUnread = false
 		blockValueIsUnread = false
+		enclosing[enclosing.count - 1].whenContexts = whenContexts
+		whenContexts = []
+		enclosing[enclosing.count - 1].leaveTargets = leaveTargets
+		leaveTargets = []
 	}
 
 	mutating func endFunction() {
@@ -134,6 +138,8 @@ extension CodeGenerator {
 		returnsThroughToken = outer.returnsThroughToken
 		valueIsUnread = outer.valueIsUnread
 		blockValueIsUnread = outer.blockValueIsUnread
+		whenContexts = outer.whenContexts
+		leaveTargets = outer.leaveTargets
 	}
 
 	// Generates a nested function to its end and takes the function around
@@ -608,7 +614,12 @@ extension CodeGenerator {
 		let result = try allocate(at: position)
 		try emitDetachedEntry([statement], at: position, &runtime)
 		builder.emit(.loadNil, result)
+		// The statement is not one of a list, so nobody has said yet what
+		// becomes of the value of the blocks it runs: the body of a loop
+		// gives its value to nobody, here as anywhere.
+		blockValueIsUnread = blocksAreUnread(in: statement, unread: false, listIsUnread: false)
 		try emitStatement(statement, into: result, &runtime)
+		blockValueIsUnread = false
 		builder.emit(.decont, result, result)
 		builder.emit(.ret, result)
 		let code = try builder.finish(&runtime)
@@ -988,6 +999,12 @@ extension CodeGenerator {
 		if name == "fail", try emitFail(call, at: position, into: target, &runtime) {
 			return
 		}
+		if name == "succeed" || name == "proceed", try emitWhenJump(call, at: position, into: target, &runtime) {
+			return
+		}
+		if name == "leave", runtime.findRoutine(name) == nil, try emitLeave(call, at: position, into: target, &runtime) {
+			return
+		}
 		if name == "EVAL" {
 			try checkEvalPolicy(call, at: position)
 			if try emitEval(call, at: position, into: target, &runtime) {
@@ -1258,6 +1275,8 @@ extension CodeGenerator {
 		case .block(let block):
 			try emitBlock(block, into: target, &runtime)
 		case .statement(let statement):
+			// A loop after `try` gives the values of its turns.
+			loopValueIsRead = true
 			try emitStatement(statement, into: target, &runtime)
 		}
 		builder.bind(end)

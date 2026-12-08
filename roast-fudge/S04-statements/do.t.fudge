@@ -1,0 +1,10 @@
+# now is stage 52 (time). The two blocks of lines that use it are hidden with a
+# line comment: emit joins its text with the anchor line.
+@@ $x = do if +now == +now + 15 { 1 } elsif +now == +now + 15 { 2 };
+#?rakukit emit #
+@@ ok !$x.defined, 'when if does not execute any branch, return undefined (unfolded)';
+#?rakukit emit skip('stage 52: now', 1); #
+@@ $x = (44, do if +now == +now + 15 { 1 } elsif +now == +now + 15 { 2 }, 45);
+#?rakukit emit #
+@@ is-deeply $x, $(44,45), 'when if does not execute any branch, returns empty Slip (unfolded)';
+#?rakukit emit skip('stage 52: now', 1); #

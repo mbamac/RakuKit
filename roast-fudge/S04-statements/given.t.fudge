@@ -1,0 +1,21 @@
+# The whole subtest uses signature unpacking in for loops (stage 31). It is
+# hidden by an embedded comment with doubled brackets; emit joins its text with
+# the anchor line.
+@@ subtest "given/when with junctions as topics and indirect condition" => {
+#?rakukit emit skip('stage 21: junction as the topic of given/when (all, any, one, none do not match)', 1); #`{{
+@@ subtest "given/when with explicit conditions" => {
+#?rakukit emit }}#`('end of the skipped junction subtest')
+#?rakukit emit skip('stage 31: signature unpacking -> (:key($condition), :value(@tests)) and -> ($match, \topic)', 1); #`{{
+@@ # given + objects
+#?rakukit emit }}#`('end of the skipped subtest')
+# The is rw trait on an attribute is stage 36. Six assertions after the class
+# line are hidden by an embedded comment with tripled brackets (the region has
+# "}}"), the last one is skipped by itself.
+@@ class TestIt { method passit { 1; }; has %.testing is rw; };
+#?rakukit emit skip('stage 36: is rw trait on an attribute', 6); #`{{{
+@@2 is($passed, 1,'when Type {}');
+#?rakukit emit }}}#`('end of the skipped assertions')
+#?rakukit skip 'stage 36: is rw trait on an attribute'
+# The yada statement ... is stage 32 (stubs); block 18.
+@@18 {
+#?rakukit skip 'stage 32: yada statement ...'

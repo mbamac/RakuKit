@@ -21,9 +21,9 @@ extension Parser {
 		"only", "macro", "regex", "token", "rule",
 		"unit", "also",
 		"use", "no", "need", "import", "require",
-		"while", "until", "for", "loop", "repeat", "given", "with", "without", "orwith",
-		"whenever", "react", "supply", "start", "quietly", "eager", "lazy", "hyper",
-		"race", "sink", "once", "anon", "augment", "supersede",
+		"while", "until", "for", "repeat", "given", "with", "without", "orwith",
+		"whenever", "react", "supply", "start", "hyper",
+		"race", "anon", "augment", "supersede",
 		"CHECK", "ENTER", "LEAVE", "KEEP", "UNDO", "FIRST", "NEXT", "LAST", "PRE",
 		"POST", "QUIT", "CLOSE", "DOC",
 	]
@@ -97,7 +97,7 @@ extension Parser {
 		if CharacterClass.isIdentifierStart(next) {
 			return try parseIdentifierTerm()
 		}
-		if lexer.matches("->") {
+		if lexer.matches("->") || lexer.matches("<->") {
 			return try parseArrowBlock()
 		}
 		if lexer.matches("{*}") {
@@ -233,11 +233,37 @@ extension Parser {
 			let node = Contextualizer(sigil: sigil, content: content)
 			return TermResult(expression: Expr(kind: .contextualizer(node), range: SourceRange(start, lexer.position)))
 		}
+		if CharacterClass.isOne(lexer.peek(1), of: "[{"), let sigil = Sigil(scalar: lexer.peek()), sigil != .code {
+			// A sigil directly in front of an array composer, a hash composer
+			// or a block does the same to the value of that term: `$[1, 2]`
+			// is one item, not a list of two.
+			lexer.advance()
+			guard let content = try parseTerm()?.expression else {
+				throw makeError(.confused(reason: "Confused"), at: start + 1)
+			}
+			let node = Contextualizer(sigil: sigil, content: content)
+			return TermResult(expression: Expr(kind: .contextualizer(node), range: SourceRange(start, lexer.position)))
+		}
 		guard var variable = lexer.scanVariable() else {
 			if lexer.peek(1) == "\\" && start + 2 >= lexer.source.count {
 				// A sigil alone, and a backslash with nothing left to hide:
 				// neither a variable nor anything that could follow one.
 				throw makeError(.confused(reason: "Confused"), at: start + 1)
+			}
+			// `$++` counts the times the place is reached.
+			let following = lexer.scalar(at: start + 1)
+			let isStepped = (following == "+" || following == "-") && lexer.scalar(at: start + 2) == following
+			if let sigil = Sigil(scalar: lexer.peek()), sigil != .code,
+				endsAnonymousVariable(at: start + 1) || isStepped
+			{
+				// A sigil alone is a variable without a name that keeps its
+				// value the way one declared with `state` does: every
+				// place it is written at has a container of its own.
+				lexer.advance()
+				let declaration = AnonymousVariableDeclaration(scope: .state, type: nil, sigil: sigil, initializer: nil)
+				return TermResult(
+					expression: Expr(kind: .anonymousVariable(declaration), range: SourceRange(start, start + 1)),
+					isItemTarget: sigil == .scalar)
 			}
 			throw notYetImplemented("Special variables and contextualizers", at: start)
 		}
@@ -745,6 +771,15 @@ extension Parser {
 			case "do":
 				lexer.position = end
 				return try parseStatementPrefix(.do, start: start)
+			case "once", "quietly", "lazy", "eager", "sink":
+				// A program that declares the word means its own symbol by it.
+				if environment.classify(Name(word.text)) == .unknown {
+					lexer.position = end
+					if word.text == "once" || word.text == "quietly" {
+						return try parseStatementPrefix(word.text == "once" ? .once : .quietly, start: start)
+					}
+					return try parseContextPrefix(word.text, start: start)
+				}
 			case "enum":
 				lexer.position = end
 				return try parseEnumDeclaration(start: start, scope: nil)
@@ -1226,7 +1261,7 @@ extension Parser {
 	/// expected; the cursor is on the arrow.
 	mutating func parseArrowBlock() throws -> TermResult {
 		let start = lexer.position
-		let block = try parsePointyBlock()
+		let block = try parsePointyBlock(afterExpression: false)
 		let signature = block.signature ?? Signature(parameters: [], range: SourceRange(start, start))
 		let node = ArrowBlock(signature: signature, body: block.body)
 		return TermResult(expression: Expr(kind: .arrowBlock(node), range: SourceRange(start, lexer.position)))
@@ -2027,6 +2062,7 @@ extension Parser {
 			case "=":
 				lexer.advance(match.length)
 				let limit: Precedence = sigil == .scalar ? Precedence.itemAssignment.looser : .listPrefix
+				try requireInitializerValue("initializer")
 				initializingVariables += names
 				let value = try parseExpression(tighterThan: limit, afterInfix: true)
 				initializingVariables.removeLast(names.count)
@@ -2034,6 +2070,7 @@ extension Parser {
 			case ":=":
 				lexer.advance(match.length)
 				// A binding takes one value whatever the sigil of the variable.
+				try requireInitializerValue("binding")
 				initializingVariables += names
 				let value = try parseExpression(tighterThan: Precedence.itemAssignment.looser, afterInfix: true)
 				initializingVariables.removeLast(names.count)
@@ -2047,6 +2084,16 @@ extension Parser {
 			lexer.position = afterName
 		}
 		return initializer
+	}
+
+	/// Reports a declaration whose `=` or `:=` has no value after it; the
+	/// cursor is just past the operator and is not moved.
+	func requireInitializerValue(_ what: String) throws {
+		var probe = lexer
+		try probe.skipWhitespace()
+		if probe.isAtEnd || probe.peek() == ";" || Parser.isClosingBracket(probe.peek()) {
+			throw makeError(.malformed(what: what), at: probe.position)
+		}
 	}
 
 	/// Declarators and keywords that `state` cannot stand in front of.
@@ -2160,6 +2207,7 @@ extension Parser {
 			switch match.entry.symbol {
 			case "=":
 				lexer.position = probe.position + match.length
+				try requireInitializerValue("initializer")
 				initializingVariables += names
 				initializer = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
 				initializingVariables.removeLast(names.count)

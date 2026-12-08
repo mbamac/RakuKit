@@ -1,0 +1,3 @@
+# Proc::Async (behind doesn't-hang) is stage 56; two iterations of the for loop.
+@@ doesn't-hang(
+#?rakukit skip 'stage 56: Proc::Async (subprocess in a test helper)'

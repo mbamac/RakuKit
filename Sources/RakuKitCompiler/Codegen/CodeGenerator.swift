@@ -72,6 +72,18 @@ struct CodeGenerator {
 		let register: Register
 	}
 
+	/// A `when` or `default` block around the code being generated, in
+	/// the same frame.
+	struct WhenContext {
+		/// Where `proceed` goes on: behind the statement.
+		let proceed: Label
+		/// Where `succeed` goes on, and the register its value goes to.
+		let succeed: SucceedTarget
+		/// Number of `CONTROL` blocks whose scope was open, in this frame,
+		/// where the block starts; see `LoopContext.controlHandlers`.
+		let controlHandlers: Int
+	}
+
 	/// An `INIT` construct after its code has been generated.
 	struct InitPhaser {
 		/// Where its keyword stands.
@@ -108,6 +120,8 @@ struct CodeGenerator {
 		var returnsThroughToken: Bool
 		var valueIsUnread = false
 		var blockValueIsUnread = false
+		var whenContexts: [WhenContext] = []
+		var leaveTargets: [SucceedTarget] = []
 	}
 
 	// The name under which the activation token of a routine is found by
@@ -196,6 +210,26 @@ struct CodeGenerator {
 	// The blocks a `when` or `default` can leave, innermost last, in the
 	// function being generated.
 	var succeedTargets: [SucceedTarget] = []
+	// The `when` and `default` blocks around the code being generated
+	// that run in the frame of the function being generated, innermost
+	// last: what a `succeed` or `proceed` written there leaves by a jump.
+	var whenContexts: [WhenContext] = []
+	// The blocks around the code being generated that run where they
+	// stand, in the frame of the function being generated, innermost
+	// last: the end of each and the register of its value. This is what
+	// `leave` leaves; with none, it leaves the function itself.
+	var leaveTargets: [SucceedTarget] = []
+	// Whether `leave` is written anywhere in the code being compiled.
+	// Only then is a block asked whether it holds one; a unit without
+	// the word never looks.
+	var leaveIsUsed = false
+	// Set right before a statement is emitted whose value, if it is a
+	// loop, is read: the statements between parentheses or brackets, and
+	// what `do` and `try` govern. A loop then gives the values of its
+	// turns; any other loop gives `Nil`, the last statement of a routine
+	// or a block included. `emitStatement` takes the word and clears it,
+	// so it never reaches a statement nested in the one it was meant for.
+	var loopValueIsRead = false
 	// Number of scopes with handler blocks the function being generated
 	// has had so far: each is a group of handlers in its code.
 	var handlerGroupCount = 0
@@ -914,6 +948,7 @@ struct CodeGenerator {
 		try declareClasses(program.statements, &runtime)
 		try declareEnums(program.statements, &runtime)
 		boundNames = TreeSurvey.boundVariables(in: program.statements)
+		leaveIsUsed = TreeSurvey.calls("leave", in: program.statements)
 		let start = program.range.lowerBound
 		let result = try allocate(at: start)
 		try emitFunctionEntry(program.statements, scope: environment.unitScope, at: start, &runtime)
@@ -1021,6 +1056,7 @@ struct CodeGenerator {
 			}
 		}
 		boundNames = TreeSurvey.boundVariables(in: statements)
+		leaveIsUsed = TreeSurvey.calls("leave", in: statements)
 		let result = try allocate(at: position)
 		switch prefix.body {
 		case .block(let block):
@@ -1078,6 +1114,10 @@ struct CodeGenerator {
 		// statements between parentheses for one, is read.
 		let listIsUnread = valueIsUnread
 		valueIsUnread = false
+		// Whether the last statement, if it is a loop, gives the values
+		// of its turns; said the same way, by whoever reads them.
+		let loopIsRead = loopValueIsRead
+		loopValueIsRead = false
 		let outerBlockIsUnread = blockValueIsUnread
 		defer { blockValueIsUnread = outerBlockIsUnread }
 		for (index, statement) in statements.enumerated() {
@@ -1085,16 +1125,17 @@ struct CodeGenerator {
 			let unread = !isLast || listIsUnread
 			blockValueIsUnread = blocksAreUnread(in: statement, unread: unread, listIsUnread: listIsUnread)
 			if isLast {
+				loopValueIsRead = loopIsRead
 				try emitStatement(statement, into: target, &runtime)
 				if unread && mayLeaveFailure(statement) {
-					emitSink(target, of: statement, &runtime)
+					try emitSink(target, of: statement, &runtime)
 				}
 			} else {
 				let mark = nextRegister
 				let scratch = try allocate(at: statement.range.lowerBound)
 				try emitStatement(statement, into: scratch, &runtime)
 				if mayLeaveFailure(statement) {
-					emitSink(scratch, of: statement, &runtime)
+					try emitSink(scratch, of: statement, &runtime)
 				}
 				release(to: mark)
 			}
@@ -1103,14 +1144,15 @@ struct CodeGenerator {
 
 	// Tells whether the value of the blocks a statement runs where it
 	// stands is read by nobody. The body of a loop gives its value to
-	// nobody, whoever reads the loop's. The block of a conditional, of a
+	// nobody, unless the loop is one whose value is read, which says so
+	// itself when it emits its body. The block of a conditional, of a
 	// `given` and a bare block give theirs to whoever reads the
 	// statement's. The block of a `when` gives its value to the block the
 	// `when` stands in. What stands inside an expression is read by the
 	// expression.
 	func blocksAreUnread(in statement: Statement, unread: Bool, listIsUnread: Bool) -> Bool {
 		switch statement.kind {
-		case .forLoop, .whileLoop:
+		case .forLoop, .whileLoop, .loop:
 			return true
 		case .block, .conditional, .given:
 			return unread
@@ -1125,6 +1167,9 @@ struct CodeGenerator {
 
 	mutating func emitStatement(_ statement: Statement, into target: Register, _ runtime: inout Runtime) throws {
 		builder.currentLine = source.line(at: statement.range.lowerBound)
+		// Meant for this statement and for nothing nested in it.
+		let collecting = loopValueIsRead
+		loopValueIsRead = false
 		switch statement.kind {
 		case .expression(let expression):
 			try emitExpression(expression, into: target, &runtime)
@@ -1134,12 +1179,15 @@ struct CodeGenerator {
 			try emitConditional(conditional, into: target, &runtime)
 		case .whileLoop(let loop):
 			let label = loopLabel(of: statement, &runtime)
-			try emitWhileLoop(loop, label: label, at: statement.range.lowerBound, into: target, &runtime)
+			try emitWhileLoop(loop, label: label, collecting: collecting, at: statement.range.lowerBound, into: target, &runtime)
 		case .forLoop(let loop):
 			let label = loopLabel(of: statement, &runtime)
-			try emitForLoop(loop, label: label, at: statement.range.lowerBound, into: target, &runtime)
+			try emitForLoop(loop, label: label, collecting: collecting, at: statement.range.lowerBound, into: target, &runtime)
+		case .loop(let loop):
+			let label = loopLabel(of: statement, &runtime)
+			try emitCountedLoop(loop, label: label, collecting: collecting, at: statement.range.lowerBound, into: target, &runtime)
 		case .modified(let modified):
-			try emitModified(modified, at: statement.range.lowerBound, into: target, &runtime)
+			try emitModified(modified, collecting: collecting, at: statement.range.lowerBound, into: target, &runtime)
 		case .use, .unit:
 			// The environment acted on the statement while the program was
 			// read; where it stands it has no effect and no value.
@@ -1300,21 +1348,22 @@ struct CodeGenerator {
 		}
 		let skip = builder.newLabel()
 		if let condition = when.condition {
-			guard let topic = locate("$_") else {
-				throw internalError("A 'when' statement has no topic", at: position)
-			}
-			let mark = nextRegister
-			let left = try allocate(at: position)
-			let right = try allocate(at: position)
-			emitLoadVariable("$_", topic, into: left)
-			builder.emit(.decont, left, left)
-			try emitValue(condition, into: right, &runtime)
-			try emitSmartmatch(negated: false, left, right, at: position, into: right, &runtime)
-			builder.emitJump(.jumpIfFalse, right, to: skip)
-			release(to: mark)
+			try emitTopicTest(condition, at: position, skippingTo: skip, &runtime)
 		}
+		// A `proceed` in the block goes on behind the statement, a
+		// `succeed` where the block itself ends. Written in this frame
+		// they are jumps; thrown from a frame further in, they arrive
+		// through the handlers of the block, which are data of the code.
+		let start = builder.newLabel()
+		let end = builder.newLabel()
+		builder.bind(start)
+		whenContexts.append(WhenContext(proceed: skip, succeed: succeed, controlHandlers: openControlHandlers))
 		try emitBlock(when.body, into: succeed.register, &runtime)
+		whenContexts.removeLast()
+		builder.bind(end)
 		builder.emitJump(to: succeed.label)
+		builder.addLoopHandler(from: start, to: end, target: skip, categories: .proceed)
+		builder.addValueHandler(from: start, to: end, target: succeed.label, categories: .succeed, deliveringInto: succeed.register)
 		builder.bind(skip)
 		if when.condition != nil {
 			// The topic did not match, and that is the value.
@@ -1345,7 +1394,17 @@ struct CodeGenerator {
 			builder.emit(.loadNil, target)
 		}
 		valueIsUnread = unread
-		try emitScopeBody(block.statements, into: target, &runtime)
+		if leaveIsUsed && TreeSurvey.calls("leave", in: block.statements, reach: .frame) {
+			// Where a `leave` written in the block, in this frame, goes
+			// on. A block without one is not looked for by any.
+			let end = builder.newLabel()
+			leaveTargets.append(SucceedTarget(label: end, register: target))
+			try emitScopeBody(block.statements, into: target, &runtime)
+			leaveTargets.removeLast()
+			builder.bind(end)
+		} else {
+			try emitScopeBody(block.statements, into: target, &runtime)
+		}
 		valueIsUnread = false
 		leaveScope()
 		release(to: mark)

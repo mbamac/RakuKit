@@ -1148,6 +1148,26 @@ extension Parser {
 		return TermResult(expression: Expr(kind: .statementPrefix(prefix), range: range), acceptsPostfix: false)
 	}
 
+	/// Parses what `lazy`, `eager` or `sink` governs; the cursor is just
+	/// past the keyword.
+	///
+	/// Each of them runs the block or statement after it the way `do` does
+	/// and calls the method of its own name on the value, so that is what
+	/// the tree holds: a method call on a `do` construct.
+	mutating func parseContextPrefix(_ keyword: String, start: Int) throws -> TermResult {
+		let keywordRange = SourceRange(start, lexer.position)
+		if !CharacterClass.isWhitespace(lexer.peek()) {
+			throw makeError(.adHoc(payload: "Whitespace required after keyword '\(keyword)'"), at: lexer.position)
+		}
+		var term = try parseStatementPrefix(.do, start: start)
+		let end = lexer.position
+		let call = MethodCall(
+			invocant: term.expression, name: keyword, nameRange: keywordRange,
+			arguments: ArgumentList(arguments: [], range: SourceRange(end, end)))
+		term.expression = Expr(kind: .methodCall(call), range: SourceRange(start, end))
+		return term
+	}
+
 	/// Hands a `BEGIN` construct to the compilation environment, which runs
 	/// it before the parser reads on, and stores the answer in the node.
 	/// Any other statement prefix runs when the program does.

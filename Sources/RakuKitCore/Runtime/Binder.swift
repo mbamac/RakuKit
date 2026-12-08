@@ -1241,6 +1241,12 @@ extension Runtime {
 			// value may be a failure, also in a container; a sequence
 			// held in a container is an item nobody walks.
 			if value.isInt || value.isNum || (heap.isDefined(value) && !isSeq(value)) {
+				// An object whose class has a method `sink` of its own
+				// is asked; no program that declares none gets past the
+				// count.
+				if classSupport.sinkMethodCount != 0 && hasSinkMethod(value) {
+					return pc
+				}
 				return pc + Instruction.signedWide(word)
 			}
 			return pc
@@ -1552,7 +1558,8 @@ extension Runtime {
 		if target < 0 {
 			throw raise(
 				.controlFlowReturn,
-				"Attempt to return outside of immediately-enclosing Routine (i.e. `return` execution is outside the dynamic scope of the Routine where `return` was used)"
+				"Attempt to return outside of immediately-enclosing Routine (i.e. `return` execution is outside the dynamic scope of the Routine where `return` was used)",
+				fields: [FaultField("out-of-dynamic-scope", .boolean(true))]
 			)
 		}
 		// A frame a running leave action was called above does not end

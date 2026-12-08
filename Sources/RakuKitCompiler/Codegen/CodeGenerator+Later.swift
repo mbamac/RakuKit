@@ -688,6 +688,8 @@ extension CodeGenerator {
 		case .block(let block):
 			try emitBlock(block, into: target, &runtime)
 		case .statement(let statement):
+			// A loop after `do` gives the values of its turns.
+			loopValueIsRead = true
 			try emitStatement(statement, into: target, &runtime)
 		}
 	}

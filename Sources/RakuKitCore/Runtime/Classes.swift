@@ -157,6 +157,11 @@ struct ClassSupport: BitwiseCopyable {
 	var tweak = Symbol.null
 	// `new`, for a construction started from Swift.
 	var new = Symbol.null
+	// `sink`, and the number of methods of that name code of a program
+	// has given to classes so far. While it is 0 no value nobody reads
+	// is asked whether it has such a method.
+	var sink = Symbol.null
+	var sinkMethodCount: Int32 = 0
 	// The type of metaobjects.
 	var metaType = TypeID.null
 	// The types of the metaobjects of roles, subsets and enumerations,
@@ -677,6 +682,10 @@ extension Runtime {
 	// Remembers a method as brought by the role whose body is adding its
 	// methods to the class, if one is.
 	mutating func noteRoleMethod(_ code: ObjRef, named name: String, in type: TypeID) {
+		// Every way code becomes a method of a class comes through here.
+		if name == "sink" {
+			classSupport.sinkMethodCount += 1
+		}
 		guard let info = types.classInfo(type), info.pointee.memberRole != .null else {
 			return
 		}
@@ -1430,6 +1439,7 @@ extension Runtime {
 		classSupport.build = symbols.intern("BUILD")
 		classSupport.tweak = symbols.intern("TWEAK")
 		classSupport.new = symbols.intern("new")
+		classSupport.sink = symbols.intern("sink")
 		guard let metaType = try? defineType(name: "Perl6::Metamodel::ClassHOW", parents: [.any]) else {
 			fatalError("RakuKit: the type of metaobjects cannot be defined")
 		}

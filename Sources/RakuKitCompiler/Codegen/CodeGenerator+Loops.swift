@@ -104,9 +104,12 @@ extension CodeGenerator {
 	// MARK: while, until, repeat
 
 	// A loop is a statement without a value of its own: as the last
-	// statement of a routine it gives `Nil`.
-	mutating func emitWhileLoop(_ loop: WhileLoop, label: Value? = nil, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+	// statement of a routine it gives `Nil`. Where its value is read
+	// (`collecting`) it gives the values of its turns; see
+	// `beginLoopValues`.
+	mutating func emitWhileLoop(_ loop: WhileLoop, label: Value? = nil, collecting: Bool = false, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		let mark = nextRegister
+		let values = try beginLoopValues(collecting, at: position, &runtime)
 		let body = builder.newLabel()
 		let test = builder.newLabel()
 		let done = builder.newLabel()
@@ -134,12 +137,14 @@ extension CodeGenerator {
 		// `next` goes on to the condition, `last` past it.
 		enterLoop(label: label, redo: body, next: test, last: done)
 		let inner = nextRegister
-		let scratch = try allocate(at: position)
+		let scratch = try values?.advanced(by: 1) ?? allocate(at: position)
 		var placed: [String: Register] = [:]
 		if let parameter {
 			placed[parameter.variable.text] = parameter.register
 		}
-		try emitBlock(loop.body, placing: placed, into: scratch, &runtime)
+		try emitLoopBody(loop.body, placing: placed, valueIsRead: values != nil, into: scratch, &runtime)
+		// A turn that ends early gives no value: `next` goes past this.
+		emitCollectTurn(values, asValue: true, at: position, &runtime)
 		release(to: inner)
 
 		builder.bind(test)
@@ -154,7 +159,7 @@ extension CodeGenerator {
 			try emitBranch(on: loop.condition, to: body, when: goesOn, &runtime)
 		}
 		builder.bind(done)
-		builder.emit(.loadNil, target)
+		emitLoopValue(values, asSeq: true, at: position, into: target, &runtime)
 		release(to: mark)
 	}
 
@@ -262,10 +267,11 @@ extension CodeGenerator {
 	//
 	// The loop walks a positional object by index, with the instructions
 	// of any other code: no closure is made and nothing is called per
-	// turn. The number of turns is read once, before the first.
+	// turn. The number of turns is read before the first, and again when
+	// they have run out (`emitForRecount`).
 	//
 	// From the head to the tail the loop is the innermost one. A turn
-	// that starts again reads its slot again, which is the same slot.
+	// that starts again goes on with the slot it has.
 	mutating func emitForHead(_ source: Expr, label: Value? = nil, at position: Int, _ runtime: inout Runtime) throws -> ForLoopState {
 		let mark = nextRegister
 		let list = try allocate(at: position)
@@ -287,16 +293,31 @@ extension CodeGenerator {
 		builder.emitJump(to: test)
 		builder.bind(body)
 		builder.emit(.atPos, element, list, index)
-		enterLoop(label: label, redo: body, next: step, last: done)
+		// A turn that starts again keeps its slot: taking it once more
+		// would give the next value of a source that produces its values
+		// on demand.
+		let again = builder.newLabel()
+		builder.bind(again)
+		enterLoop(label: label, redo: again, next: step, last: done)
 		return ForLoopState(mark: mark, list: list, count: count, index: index, element: element, body: body, test: test, step: step, done: done)
 	}
 
-	mutating func emitForTail(_ state: ForLoopState, into target: Register) {
+	// When the test of a `for` loop finds no slot left, the number of
+	// slots is read once more: an array the body added elements to goes
+	// on with them. A loop pays for this once, on its way out.
+	mutating func emitForRecount(list: Register, count: Register, index: Register, body: Label, _ runtime: inout Runtime) {
+		builder.emit(.move, count, list)
+		builder.emitCallNative(runtime.intrinsics.forCount, count, argumentCount: 1)
+		builder.emitJump(.jumpIfLt, index, count, to: body)
+	}
+
+	mutating func emitForTail(_ state: ForLoopState, into target: Register, _ runtime: inout Runtime) {
 		builder.bind(state.step)
 		leaveLoop(from: state.body, to: state.step)
 		builder.emit(.addImm, state.index, state.index, immediate: 1)
 		builder.bind(state.test)
 		builder.emitJump(.jumpIfLt, state.index, state.count, to: state.body)
+		emitForRecount(list: state.list, count: state.count, index: state.index, body: state.body, &runtime)
 		builder.bind(state.done)
 		builder.emit(.loadNil, target)
 		release(to: state.mark)
@@ -305,13 +326,20 @@ extension CodeGenerator {
 	// `for`. Without an arrow the slot of the turn is `$_` in the body:
 	// the element itself, which an assignment changes. With an arrow the
 	// parameter gets the value, which cannot be assigned to.
-	mutating func emitForLoop(_ loop: ForLoop, label: Value? = nil, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+	mutating func emitForLoop(_ loop: ForLoop, label: Value? = nil, collecting: Bool = false, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		if let signature = loop.signature, !isSinglePlainParameter(signature) {
-			try emitForLoopBinding(loop, signature, label: label, at: position, into: target, &runtime)
+			try emitForLoopBinding(loop, signature, label: label, collecting: collecting, at: position, into: target, &runtime)
 			return
 		}
+		let mark = nextRegister
+		let values = try beginLoopValues(collecting, at: position, &runtime)
 		let state = try emitForHead(loop.source, label: label, at: position, &runtime)
-		let scratch = try allocate(at: position)
+		let scratch = try values?.advanced(by: 1) ?? allocate(at: position)
+		let outerBlockIsUnread = blockValueIsUnread
+		if values != nil {
+			// The value of the body is read: it is the value of the turn.
+			blockValueIsUnread = false
+		}
 		if let signature = loop.signature {
 			try emitArrowBlock(loop.body, signature: signature, argument: state.element, into: scratch, &runtime)
 		} else {
@@ -319,7 +347,14 @@ extension CodeGenerator {
 			try emitBlock(loop.body, into: scratch, &runtime)
 			popTopic()
 		}
-		emitForTail(state, into: target)
+		blockValueIsUnread = outerBlockIsUnread
+		// A turn that ends early gives no value: `next` goes past this.
+		emitCollectTurn(values, at: position, &runtime)
+		emitForTail(state, into: target, &runtime)
+		if values != nil {
+			emitLoopValue(values, asSeq: false, at: position, into: target, &runtime)
+		}
+		release(to: mark)
 	}
 
 	// Tells whether the signature after an arrow is one variable and
@@ -344,8 +379,11 @@ extension CodeGenerator {
 	// the failure of a call with too few arguments. A block that takes
 	// nothing cannot be given an element at all.
 	//
-	// A turn that starts again keeps what its parameters were bound to.
-	mutating func emitForLoopBinding(_ loop: ForLoop, _ signature: Signature, label: Value? = nil, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+	// A turn that starts again (`redo`) binds its parameters again from what
+	// they were bound from: an `is copy` parameter gets a new copy of its
+	// element. A default value computed for a missing element is not
+	// computed again, and a parameter that collects keeps its array.
+	mutating func emitForLoopBinding(_ loop: ForLoop, _ signature: Signature, label: Value? = nil, collecting: Bool = false, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		let parameters = signature.parameters
 		var required = 0
 		// The last parameter may collect: alone it takes the element of
@@ -374,6 +412,7 @@ extension CodeGenerator {
 			}
 		}
 		let mark = nextRegister
+		let values = try beginLoopValues(collecting, at: position, &runtime)
 		let list = try allocate(at: position)
 		let count = try allocate(at: position)
 		let index = try allocate(at: position)
@@ -389,20 +428,45 @@ extension CodeGenerator {
 			builder.emitJump(.jumpIfNotLt, index, count, to: done)
 			try emitWrongElementCount(fewest: 0, most: 0, got: 1, at: position, &runtime)
 			builder.bind(done)
-			builder.emit(.loadNil, target)
+			emitLoopValue(values, asSeq: false, at: position, into: target, &runtime)
 			release(to: mark)
 			return
 		}
 
 		// The registers of the parameters live as long as the loop.
 		let homes = try allocate(parameters.count, at: position)
+		// What each parameter was bound from in this turn, for a turn that
+		// starts again: a source that produces its values on demand hands
+		// each one over only once, so the binding takes them from here then.
+		// `fetching` is 1 on the way in from the test, 0 after a `redo`.
+		//
+		// Only a loop in whose body `redo` is written pays for this, with
+		// instructions on every turn. In any other loop a `redo`, which
+		// then comes from a routine the body calls, starts the body again
+		// with the parameters as they are bound.
+		let rebinds = TreeSurvey.calls("redo", in: loop.body.statements)
+		let slots = try rebinds ? allocate(parameters.count, at: position) : homes
+		let fetching = try rebinds ? allocate(at: position) : homes
 		let place = try allocate(at: position)
 		let element = try allocate(at: position)
 		let body = builder.newLabel()
 		let test = builder.newLabel()
 		let done = builder.newLabel()
+		var rebind: Label?
 		builder.emitJump(to: test)
-		builder.bind(body)
+		if rebinds {
+			let start = builder.newLabel()
+			let binding = builder.newLabel()
+			builder.bind(start)
+			builder.emitLoadInt(fetching, 0)
+			builder.emitJump(to: binding)
+			builder.bind(body)
+			builder.emitLoadInt(fetching, 1)
+			builder.bind(binding)
+			rebind = start
+		} else {
+			builder.bind(body)
+		}
 
 		// The parameters become names of the block's scope one by one, so
 		// that a default value sees the ones in front of it.
@@ -418,11 +482,26 @@ extension CodeGenerator {
 		variableRegisters[scope] = [:]
 		for (offset, parameter) in parameters.enumerated() {
 			let home = homes.advanced(by: offset)
+			let slot = slots.advanced(by: offset)
+			var reuse: Label?
+			if rebinds {
+				reuse = builder.newLabel()
+			}
 			setLine(parameter.range.lowerBound)
 			if case .slurpy(let slurpy) = parameter.kind {
+				// After a `redo` the array of the turn is kept as it is.
+				if let reuse {
+					builder.emitJump(.jumpIfFalse, fetching, to: reuse)
+				}
 				try emitLoopSlurpy(
 					slurpy, parameter, takesElement: offset == 0, list: list, index: index, into: home, scope: scope, exhausted: done, &runtime)
+				if let reuse {
+					builder.bind(reuse)
+				}
 				continue
+			}
+			if let reuse {
+				builder.emitJump(.jumpIfFalse, fetching, to: reuse)
 			}
 			if offset == 0 {
 				// The test of the loop has made sure there is one, when
@@ -457,6 +536,14 @@ extension CodeGenerator {
 				builder.addLoopHandler(from: present, to: fetched, target: missing, categories: .last)
 				builder.bind(bind)
 			}
+			if let reuse {
+				let ready = builder.newLabel()
+				builder.emit(.move, slot, element)
+				builder.emitJump(to: ready)
+				builder.bind(reuse)
+				builder.emit(.move, element, slot)
+				builder.bind(ready)
+			}
 			if let type = try parameterType(parameter, runtime) {
 				let inner = nextRegister
 				let window = try allocate(3, at: parameter.range.lowerBound)
@@ -486,17 +573,20 @@ extension CodeGenerator {
 		let again = builder.newLabel()
 		let step = builder.newLabel()
 		builder.bind(again)
-		enterLoop(label: label, redo: again, next: step, last: done)
-		let scratch = try allocate(at: position)
-		try emitBlock(loop.body, placing: placed, into: scratch, &runtime)
+		enterLoop(label: label, redo: rebind ?? again, next: step, last: done)
+		let scratch = try values?.advanced(by: 1) ?? allocate(at: position)
+		try emitLoopBody(loop.body, placing: placed, valueIsRead: values != nil, into: scratch, &runtime)
+		// A turn that ends early gives no value: `next` goes past this.
+		emitCollectTurn(values, at: position, &runtime)
 
 		builder.bind(step)
 		leaveLoop(from: again, to: step)
 		builder.emit(.addImm, index, index, immediate: taken)
 		builder.bind(test)
 		builder.emitJump(.jumpIfLt, index, count, to: body)
+		emitForRecount(list: list, count: count, index: index, body: body, &runtime)
 		builder.bind(done)
-		builder.emit(.loadNil, target)
+		emitLoopValue(values, asSeq: false, at: position, into: target, &runtime)
 		release(to: mark)
 	}
 
@@ -567,7 +657,8 @@ extension CodeGenerator {
 
 	// A statement under a condition modifier. `if` and `unless` test the
 	// truth of the expression; `with` and `without` test whether its value
-	// is defined, and that value is the topic of the statement. With
+	// is defined, and that value is the topic of the statement; `when`
+	// tests whether the topic matches the value of the expression. With
 	// `emptyWhenSkipped` the target holds the empty slip when the
 	// statement did not run; without it the target is then left alone.
 	@inline(never)
@@ -600,6 +691,11 @@ extension CodeGenerator {
 			release(to: mark)
 		case .if, .unless:
 			try emitBranch(on: condition.expression, to: skip, when: condition.keyword == .unless, &runtime)
+			try emitStatement(body, into: target, &runtime)
+		case .when:
+			// The test of a `when` statement, and nothing of what such a
+			// statement does after its block: the block around goes on.
+			try emitTopicTest(condition.expression, at: condition.keywordRange.lowerBound, skippingTo: skip, &runtime)
 			try emitStatement(body, into: target, &runtime)
 		case .while, .until, .for, .given:
 			throw internalError("A loop in the place of a condition modifier", at: condition.keywordRange.lowerBound)
@@ -674,14 +770,21 @@ extension CodeGenerator {
 	}
 
 	// The statement of a modified statement, under its condition if it has
-	// one, for its effect.
+	// one, for its effect. Nobody reads its value: what a statement of a
+	// block would be asked about a value left unread, it is asked too.
 	mutating func emitGuardedStatement(_ modified: ModifiedStatement, _ runtime: inout Runtime) throws {
 		let mark = nextRegister
 		let scratch = try allocate(at: modified.body.range.lowerBound)
+		let sinks = mayLeaveFailure(modified.body)
 		if let condition = modified.condition {
-			try emitUnderCondition(condition, modified.body, into: scratch, emptyWhenSkipped: false, &runtime)
+			// A turn the condition skips leaves the empty slip to look
+			// at, not what the register held before.
+			try emitUnderCondition(condition, modified.body, into: scratch, emptyWhenSkipped: sinks, &runtime)
 		} else {
 			try emitStatement(modified.body, into: scratch, &runtime)
+		}
+		if sinks {
+			try emitSink(scratch, of: modified.body, &runtime)
 		}
 		release(to: mark)
 	}
@@ -690,7 +793,11 @@ extension CodeGenerator {
 	// declares belongs to the scope around it. With a condition and a
 	// loop, the loop is the outer one. A bare block as the statement runs
 	// on every turn, like any block that is a statement.
-	mutating func emitModified(_ modified: ModifiedStatement, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+	//
+	// Where the value of a loop is read (`collecting`), it is the values
+	// the statement gave in its turns; a turn whose condition kept the
+	// statement from running gives none.
+	mutating func emitModified(_ modified: ModifiedStatement, collecting: Bool = false, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		guard let loop = modified.loop else {
 			guard let condition = modified.condition else {
 				try emitStatement(modified.body, into: target, &runtime)
@@ -703,25 +810,34 @@ extension CodeGenerator {
 		}
 		switch loop.keyword {
 		case .for:
+			let mark = nextRegister
+			let values = try beginLoopValues(collecting, at: position, &runtime)
 			let state = try emitForHead(loop.expression, at: loop.keywordRange.lowerBound, &runtime)
 			// The condition sees the topic of the turn too.
 			pushTopic(state.element)
-			try emitGuardedStatement(modified, &runtime)
+			try emitTurnStatement(modified, values, at: position, &runtime)
 			popTopic()
-			emitForTail(state, into: target)
+			emitForTail(state, into: target, &runtime)
+			if values != nil {
+				emitLoopValue(values, asSeq: false, at: position, into: target, &runtime)
+			}
+			release(to: mark)
 		case .while, .until:
+			let mark = nextRegister
+			let values = try beginLoopValues(collecting, at: position, &runtime)
 			let body = builder.newLabel()
 			let test = builder.newLabel()
 			let done = builder.newLabel()
 			builder.emitJump(to: test)
 			builder.bind(body)
 			enterLoop(label: nil, redo: body, next: test, last: done)
-			try emitGuardedStatement(modified, &runtime)
+			try emitTurnStatement(modified, values, asValue: true, at: position, &runtime)
 			builder.bind(test)
 			leaveLoop(from: body, to: test)
 			try emitBranch(on: loop.expression, to: body, when: loop.keyword == .while, &runtime)
 			builder.bind(done)
-			builder.emit(.loadNil, target)
+			emitLoopValue(values, asSeq: true, at: position, into: target, &runtime)
+			release(to: mark)
 		case .given:
 			// One turn, with the value as the topic; the condition sees
 			// the topic too. The value of the statement is its own.
@@ -736,7 +852,7 @@ extension CodeGenerator {
 			}
 			popTopic()
 			release(to: mark)
-		case .if, .unless, .with, .without:
+		case .if, .unless, .with, .without, .when:
 			throw internalError("A condition in the place of a loop modifier", at: position)
 		}
 	}

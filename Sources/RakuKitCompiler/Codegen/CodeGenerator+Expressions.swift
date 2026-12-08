@@ -283,6 +283,9 @@ extension CodeGenerator {
 				}
 				try emitRoutineCall(list, [], at: position, into: target, &runtime)
 			} else {
+				// A loop that is the last thing between the parentheses
+				// gives the values of its turns.
+				loopValueIsRead = true
 				try emitStatements(statements, into: target, &runtime)
 			}
 
@@ -355,6 +358,10 @@ extension CodeGenerator {
 				break
 			}
 			if call.name == "EVAL", try emitEvalMethod(call, at: position, into: target, &runtime) {
+				break
+			}
+			if call.name == "return" && call.arguments.arguments.isEmpty {
+				try emitReturnMethod(call, at: position, into: target, &runtime)
 				break
 			}
 			if call.arguments.arguments.contains(where: { argument in
@@ -479,6 +486,8 @@ extension CodeGenerator {
 			let mark = nextRegister
 			let window = try allocate(at: position)
 			if !statements.isEmpty {
+				// As between parentheses: a loop gives its values.
+				loopValueIsRead = true
 				try emitStatements(statements, into: window, &runtime)
 			}
 			setLine(position)
@@ -572,6 +581,10 @@ extension CodeGenerator {
 				try emitGather(prefix, at: position, into: target, &runtime)
 			case .do:
 				try emitDo(prefix, into: target, &runtime)
+			case .once:
+				try emitOnce(prefix, into: target, &runtime)
+			case .quietly:
+				try emitQuietly(prefix, into: target, &runtime)
 			}
 
 		case .callerContext:

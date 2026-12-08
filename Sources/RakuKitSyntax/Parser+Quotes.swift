@@ -279,7 +279,9 @@ extension Parser {
 		let keyword = lexer.source.text(in: start..<keywordEnd)
 		var language = language
 		if !isEmbedded {
-			guard isKeywordEnd(at: keywordEnd) else {
+			// An apostrophe the word did not take in (no letter follows
+			// it) is a delimiter like any other.
+			guard isKeywordEnd(at: keywordEnd) || lexer.scalar(at: keywordEnd) == "'" else {
 				return nil
 			}
 			// A program that declares the word means its own symbol by it,

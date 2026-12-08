@@ -89,6 +89,8 @@ let coreExceptionClassCases: [ExceptionClassCase] = [
 	ExceptionClassCase(name: "CX::Redo", parent: "Exception"),
 	ExceptionClassCase(name: "CX::Return", parent: "Exception"),
 	ExceptionClassCase(name: "CX::Warn", parent: "Exception"),
+	ExceptionClassCase(name: "CX::Succeed", parent: "Exception"),
+	ExceptionClassCase(name: "CX::Proceed", parent: "Exception"),
 	ExceptionClassCase(name: "X::Hash::Store::OddNumber", parent: "Exception"),
 ]
 

@@ -1,0 +1,37 @@
+# Block 4: signature unpacking -> ($x, $y) (stage 31) over zip (stage 25).
+@@4 {
+#?rakukit skip 'stage 31: signature unpacking -> ($x, $y); zip is stage 25'
+# The method sign of Int is stage 29 (numbers); block 5.
+@@5 {
+#?rakukit skip 'stage 29: Int.sign'
+# The methods values and kv of Array are stage 26; blocks 22 and 23.
+@@22 {
+#?rakukit 2 skip 'stage 26: Array.values and Array.kv'
+# is raw on a slurpy parameter does not alias the arguments (stage 31).
+@@ is [$a, $b], [1, 1], 'is rw on slurpy parameters works (1)';
+#?rakukit 3 todo 'stage 31: is raw on a slurpy parameter'
+# The is rw trait on an attribute is stage 36; the class line is hidden with a
+# line comment (emit joins its text with the anchor line) and blocks 26 to 28
+# use the class.
+@@ class TestClass{ has $.key is rw  };
+#?rakukit emit #
+@@26 {
+#?rakukit 3 skip 'stage 36: is rw trait on an attribute'
+# Blocks 40 and 41: the Z operator.
+@@40 {
+#?rakukit 2 skip 'stage 21: Z operator'
+# The s/// substitution is stage 40; block 65, then blocks 67 and 68.
+@@65 {
+#?rakukit skip 'stage 40: s/// substitution'
+@@67 {
+#?rakukit 2 skip 'stage 40: s/// substitution'
+# Typed arrays (my Int @a) are stage 28; block 79.
+@@79 {
+#?rakukit skip 'stage 28: typed array my Int @a'
+# lazy for gives a lazy List (stage 22); block 78.
+@@78 {
+#?rakukit skip 'stage 22: lazy lists (lazy for)'
+# The labeled-next subtest (block 72) uses the bare sigil @ (stage 38), the %%
+# operator (stage 18) and --> in pointy blocks (stage 31).
+@@72 {
+#?rakukit skip 'stage 38: bare sigil @ as an anonymous array; %% is stage 18, --> in a pointy block is stage 31'

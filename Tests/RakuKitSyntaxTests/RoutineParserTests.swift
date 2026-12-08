@@ -393,7 +393,7 @@ struct RoutineErrorTests {
 		"sub f(Int:D() $a) { }", "sub f(\"a$x\") { }",
 		"sub infix:<+>($a, $b) { }",
 		"sub f(:$) { }", "sub f(($a, $b)) { }",
-		"<-> $a { }", "sub f(::T $a) { }", "module { }",
+		"sub f(::T $a) { }", "module { }",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)

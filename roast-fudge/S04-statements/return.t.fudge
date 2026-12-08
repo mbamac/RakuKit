@@ -1,0 +1,8 @@
+# INIT and CHECK phasers inside EVAL-ed code are stage 17.
+@@ throws-like Q[sub { INIT return }],
+#?rakukit skip 'stage 17: INIT phaser in compiled code'
+@@ throws-like Q[sub {CHECK return;}],
+#?rakukit skip 'stage 17: CHECK phaser'
+# &return as a value (my &r = &return) is stage 31.
+@@3 {
+#?rakukit skip 'stage 31: &return as a value'

@@ -44,6 +44,15 @@ extension Statement {
 			return "(\(head) \(loop.condition.treeDescription) \(TreeText.pointyBlock(loop.signature, loop.body)))"
 		case .forLoop(let loop):
 			return "(for \(loop.source.treeDescription) \(TreeText.pointyBlock(loop.signature, loop.body)))"
+		case .loop(let loop):
+			// The three expressions in their places, `_` for one left out;
+			// none of them for the loop written without parentheses.
+			var parts: [String] = []
+			if loop.initializer != nil || loop.condition != nil || loop.step != nil {
+				parts = [loop.initializer, loop.condition, loop.step].map { $0?.treeDescription ?? "_" }
+			}
+			parts.append(loop.body.treeDescription)
+			return TreeText.list("loop", parts)
 		case .modified(let modified):
 			// The body first, then the modifiers in the order they are written.
 			var parts = [modified.body.treeDescription]

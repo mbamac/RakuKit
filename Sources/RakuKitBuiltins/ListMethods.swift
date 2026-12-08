@@ -18,6 +18,20 @@ enum ListMethods {
 		runtime.addMethod("Seq", to: .seq, seqSeq)
 		runtime.addMethod("cache", to: .seq, seqCache)
 		runtime.addMethod("Slip", to: .any, anySlip)
+		runtime.addMethod("Array", to: .any, anyArray)
+		runtime.addMethod("List", to: .any, anyList)
+		runtime.addMethod("eager", to: .any, anyEager)
+		runtime.addMethod("values", to: .any, anyValues)
+		runtime.addMethod("AT-POS", to: .any, anyAtPos)
+		for type in [TypeID.list, TypeID.seq, TypeID.range, TypeID.map] {
+			runtime.addMethod("lazy", to: type, iterableLazy)
+		}
+		runtime.addMethod("is-lazy", to: .mu, muIsLazy)
+		// Takes the place of the method of the core, which knows no `Seq`
+		// marked by `.lazy`.
+		runtime.addMethod("is-lazy", to: .seq, seqIsLazy)
+		runtime.addMethod("sink", to: .mu, muSink)
+		runtime.addMethod("take", to: .mu, muTake)
 		runtime.addMethod("item", to: .mu, muItem)
 		runtime.registerRoutine("flat", flatRoutine)
 	}
@@ -82,6 +96,186 @@ enum ListMethods {
 			index += 1
 		}
 		return slip
+	}
+
+	// MARK: Conversions
+
+	// What `.list` of the invocant gives: the values the invocant stands
+	// for as a positional object. A list is itself, a `Seq` or a `Range`
+	// gives all its values, a hash its pairs, any other value is a list of
+	// itself; a class may say otherwise with a method `list` of its own.
+	// The result is not rooted.
+	static func listOf(_ runtime: inout Runtime, _ invocant: Value) throws(Raise) -> Value {
+		if runtime.heap.isList(invocant) && !Support.isTypeObject(runtime, invocant) {
+			return invocant
+		}
+		return runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("list"), on: invocant))
+	}
+
+	// `.Array`: a new array whose elements are new containers holding the
+	// values of `.list` of the invocant.
+	static func anyArray(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let source = runtime.heap.keep(try listOf(&runtime, invocant))
+		let array = runtime.heap.keep(runtime.makeArray())
+		guard runtime.heap.isList(source) && !Support.isTypeObject(runtime, source) else {
+			try runtime.arrayPush(array, source)
+			return array
+		}
+		var index = 0
+		while index < runtime.heap.listCount(source.ref) {
+			try runtime.arrayPush(array, runtime.listValue(source.ref, index))
+			index += 1
+		}
+		return array
+	}
+
+	// `.List`: a list is itself. A slip gives a list of the same elements,
+	// an array a list of the values its containers hold, with `Nil` for an
+	// element never assigned; anything else the list `.list` gives.
+	static func anyList(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let source = runtime.heap.keep(try listOf(&runtime, invocant))
+		guard runtime.heap.isList(source) && !Support.isTypeObject(runtime, source) else {
+			let single = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: 1))
+			runtime.listPush(single, source)
+			return single
+		}
+		let isArray = runtime.heap.isArray(source)
+		if !isArray && !runtime.heap.isSlip(source) {
+			return source
+		}
+		let count = runtime.heap.listCount(source.ref)
+		let list = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
+		var index = 0
+		while index < count && index < runtime.heap.listCount(source.ref) {
+			let slot = runtime.heap.listSlot(source.ref, Int64(index))
+			if slot.isAbsent {
+				runtime.listPush(list, runtime.nilValue)
+			} else {
+				runtime.listPush(list, isArray ? runtime.heap.decont(slot) : slot)
+			}
+			index += 1
+		}
+		return list
+	}
+
+	// `.eager`: the list `.list` gives, all of whose values exist. A `Seq`
+	// and a `Range` have a method of their own.
+	static func anyEager(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try listOf(&runtime, runtime.heap.decont(arguments[0]))
+	}
+
+	// `.values`: a positional object gives a sequence of its elements (an
+	// array its containers), a pair a sequence of its value, a `Seq` is its
+	// own values and none of its code runs here, a type object has none;
+	// anything else gives what `.list` gives. A hash has a method of its
+	// own.
+	static func anyValues(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			return runtime.makeEmptyList(type: .list)
+		}
+		if runtime.isSeq(invocant) {
+			return invocant
+		}
+		if runtime.heap.isList(invocant) {
+			return runtime.makeSeq(of: invocant)
+		}
+		if runtime.heap.isPair(invocant) {
+			// The pair lies in the register of the argument.
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let list = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: 1))
+			runtime.listPush(list, runtime.heap.pairValue(invocant.ref))
+			return runtime.makeSeq(of: list)
+		}
+		return try listOf(&runtime, invocant)
+	}
+
+	// `.AT-POS(index)`: the element at the index, as `[index]` gives it:
+	// the container of an array element, or of a `Seq` element handed over
+	// with `take-rw`, which can be assigned to. The subscript does not ask
+	// this method, so a class that has its own does not change `[ ]`.
+	static func anyAtPos(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "AT-POS", &runtime)
+		guard let index = runtime.findRoutine("postcircumfix:<[ ]>") else {
+			throw runtime.raise(.internalError, "The routine postcircumfix:<[ ]> is missing")
+		}
+		return try runtime.callNative(index, [runtime.heap.decont(arguments[0]), arguments[1]])
+	}
+
+	// MARK: Laziness
+
+	/// The bit of the header of a `Seq` that `.lazy` sets: the sequence
+	/// says it is lazy, whatever its values are.
+	static let lazySeqFlag: UInt16 = 1 << 0
+
+	// `.lazy` of a value that can be walked: a `Seq` of the same values
+	// that says it is lazy. A `Seq` is marked itself, so that none of its
+	// code runs here; a range without an end is lazy already and is its
+	// own answer. The values of the others are all there when the `Seq`
+	// is made: the lists are not lazy yet.
+	static func iterableLazy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, "lazy", runtime.typeName(of: invocant), invocant)
+		}
+		if runtime.isSeq(invocant) {
+			markLazy(&runtime, invocant)
+			return invocant
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var values = invocant
+		if runtime.isRange(invocant) {
+			if runtime.rangeLast(invocant.ref) == nil {
+				return invocant
+			}
+			values = runtime.heap.keep(try runtime.reify(invocant))
+		} else if runtime.heap.isHash(invocant) {
+			values = runtime.heap.keep(runtime.hashPairs(invocant.ref))
+		}
+		let seq = runtime.heap.keep(runtime.makeSeq(of: values))
+		markLazy(&runtime, seq)
+		return seq
+	}
+
+	static func markLazy(_ runtime: inout Runtime, _ seq: Value) {
+		runtime.heap.setAux(of: seq.ref, to: runtime.heap.aux(of: seq.ref) | lazySeqFlag)
+	}
+
+	// `.is-lazy` of a value that is not a sequence: false.
+	static func muIsLazy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		.bool(false)
+	}
+
+	// `.is-lazy` of a `Seq`: whether `.lazy` made or marked it.
+	static func seqIsLazy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard runtime.isSeq(invocant) else {
+			return .bool(false)
+		}
+		return .bool(runtime.heap.aux(of: invocant.ref) & lazySeqFlag != 0)
+	}
+
+	// `.sink`: what is done with a value nobody reads. For most values that
+	// is nothing; a type with something to do has a method of its own.
+	static func muSink(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		runtime.nilValue
+	}
+
+	// `.take`: the invocant handed over as `take` would, to the `gather`
+	// that runs the code.
+	static func muTake(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard let take = runtime.findRoutine("take") else {
+			throw runtime.raise(.internalError, "The routine take is missing")
+		}
+		return try runtime.callNative(take, [runtime.heap.decont(arguments[0])])
 	}
 
 	// MARK: Sequences

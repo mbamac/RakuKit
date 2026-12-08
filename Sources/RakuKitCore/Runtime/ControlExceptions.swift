@@ -61,6 +61,10 @@ extension ExceptionName {
 	public static let controlReturn = ExceptionName("CX::Return")
 	/// `CX::Warn`.
 	public static let controlWarn = ExceptionName("CX::Warn")
+	/// `CX::Succeed`.
+	public static let controlSucceed = ExceptionName("CX::Succeed")
+	/// `CX::Proceed`.
+	public static let controlProceed = ExceptionName("CX::Proceed")
 }
 
 // The types of control exceptions and the native functions whose call can
@@ -89,6 +93,31 @@ enum CoreControlExceptions {
 
 	// The categories a loop takes.
 	static let loopCategories = ExceptionCategories.next.rawValue | ExceptionCategories.last.rawValue | ExceptionCategories.redo.rawValue
+
+	// The categories a `when` block takes.
+	static let whenCategories = ExceptionCategories.succeed.rawValue | ExceptionCategories.proceed.rawValue
+
+	// `succeed`: ends the `when` block that is running and the block
+	// around it, whose value is the argument: without one `Nil`, several
+	// as the list of them. Code that stands in the frame of its `when`
+	// block does not get here: the compiler emits a jump.
+	static func succeed(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		var value = runtime.nilValue
+		if arguments.count == 1 {
+			value = runtime.heap.decont(arguments[0])
+		} else if arguments.count > 1 {
+			// The arguments lie in registers until the list holds them.
+			value = try CoreLists.makeList(&runtime, arguments)
+		}
+		throw runtime.raiseControl(.succeed, payload: value)
+	}
+
+	// `proceed`: ends the `when` block that is running; the block around
+	// it goes on with the statement after the `when`.
+	static func proceed(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(0, arguments, "proceed", &runtime)
+		throw runtime.raiseControl(.proceed, payload: .absent)
+	}
 
 	// `next`, `last`, `redo`: with one argument, the label of the loop
 	// that is meant.
@@ -235,6 +264,10 @@ extension Runtime {
 			return (.controlRedo, "redo")
 		case .return:
 			return (.controlReturn, "return")
+		case .succeed:
+			return (.controlSucceed, "succeed")
+		case .proceed:
+			return (.controlProceed, "proceed")
 		default:
 			return (.controlWarn, "warn")
 		}
@@ -368,6 +401,10 @@ extension Runtime {
 		controlSupport.redoType = defineExceptionType(.controlRedo)
 		controlSupport.returnType = defineExceptionType(.controlReturn)
 		controlSupport.warnType = defineExceptionType(.controlWarn)
+		defineExceptionType(.controlSucceed)
+		defineExceptionType(.controlProceed)
+		registerRoutine("succeed", CoreControlExceptions.succeed)
+		registerRoutine("proceed", CoreControlExceptions.proceed)
 		registerRoutine("next", CoreControlExceptions.next)
 		registerRoutine("last", CoreControlExceptions.last)
 		registerRoutine("redo", CoreControlExceptions.redo)

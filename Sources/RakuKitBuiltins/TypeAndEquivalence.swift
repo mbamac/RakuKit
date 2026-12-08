@@ -24,6 +24,8 @@ enum TypeAndEquivalence {
 		runtime.addMethod("ACCEPTS", to: .rat, numericAccepts)
 		runtime.addMethod("ACCEPTS", to: .fatRat, numericAccepts)
 		runtime.addMethod("ACCEPTS", to: .pair, pairAccepts)
+		runtime.addMethod("ACCEPTS", to: .list, listAccepts)
+		runtime.addMethod("defined", to: .slip, slipDefined)
 	}
 
 	// MARK: eqv
@@ -131,7 +133,22 @@ enum TypeAndEquivalence {
 
 	static func routineDefined(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "defined", &runtime)
-		return .bool(runtime.heap.isDefined(arguments[0]))
+		let content = runtime.heap.decont(arguments[0])
+		if runtime.heap.isSlip(content) && !Support.isTypeObject(runtime, content) {
+			return .bool(runtime.heap.listCount(content.ref) > 0)
+		}
+		return .bool(runtime.heap.isDefined(content))
+	}
+
+	// `.defined` of a `Slip`: an empty one, `Empty` above all, counts as
+	// undefined, so that a conditional that ran no branch gives a value
+	// that is not defined.
+	static func slipDefined(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isSlip(invocant), !Support.isTypeObject(runtime, invocant) else {
+			return .bool(false)
+		}
+		return .bool(runtime.heap.listCount(invocant.ref) > 0)
 	}
 
 	// `isa` takes a type object or the name of a type. A name nobody
@@ -319,6 +336,88 @@ enum TypeAndEquivalence {
 				]
 			))
 		return runtime.raise(exception: exception)
+	}
+
+	// A list accepts a topic that can be walked when it has as many
+	// elements and each of its elements accepts the one at the same place:
+	// `(1, Int) ~~ (1, 5)`, `() ~~ ()`. A `Seq` and a `Range` are walked
+	// to their end, a hash gives its pairs; a range without an end is not
+	// accepted, and neither is a type object of such a type. A topic that
+	// cannot be walked gets the list itself as the answer when the list is
+	// empty or starts with a match, and false otherwise.
+	static func listAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "ACCEPTS", &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			return try typeAccepts(&runtime, invocant, arguments[1])
+		}
+		let topic = runtime.heap.decont(arguments[1])
+		if topic == invocant {
+			return .bool(true)
+		}
+		if Support.isTypeObject(runtime, topic) {
+			let type = runtime.heap.typeID(of: topic)
+			if isWalkableType(runtime, type) {
+				return .bool(false)
+			}
+			return listAnswerForItem(&runtime, invocant)
+		}
+		guard runtime.heap.isIterable(topic) else {
+			return listAnswerForItem(&runtime, invocant)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var elements = topic
+		if runtime.isRange(topic) {
+			if runtime.rangeLast(topic.ref) == nil {
+				return .bool(false)
+			}
+			elements = runtime.heap.keep(try runtime.reify(topic))
+		} else if runtime.isSeq(topic) {
+			elements = try runtime.reify(topic)
+		} else if runtime.heap.isHash(topic) {
+			elements = runtime.heap.keep(runtime.hashPairs(topic.ref))
+		}
+		guard runtime.heap.isList(elements) else {
+			return .bool(false)
+		}
+		let count = runtime.heap.listCount(invocant.ref)
+		if count != runtime.heap.listCount(elements.ref) {
+			return .bool(false)
+		}
+		let accepts = runtime.symbols.intern("ACCEPTS")
+		var index = 0
+		// The counts are read again on every turn: `ACCEPTS` is a method
+		// call, and it may change either list.
+		while index < runtime.heap.listCount(invocant.ref) && index < runtime.heap.listCount(elements.ref) {
+			let pattern = runtime.listValue(invocant.ref, index)
+			let value = runtime.listValue(elements.ref, index)
+			let answer = try runtime.callMethod(accepts, on: pattern, [value])
+			if !(try runtime.truth(of: answer)) {
+				return .bool(false)
+			}
+			index += 1
+		}
+		return .bool(true)
+	}
+
+	// Whether instances of a type can be walked as a list of values.
+	static func isWalkableType(_ runtime: borrowing Runtime, _ type: TypeID) -> Bool {
+		type == .seq || type == .range || runtime.types.isSubtype(type, of: .list)
+			|| runtime.types.isSubtype(type, of: .map)
+	}
+
+	// What a list answers for a topic that is one item: itself when it is
+	// empty or its first element is a match, false otherwise.
+	static func listAnswerForItem(_ runtime: inout Runtime, _ list: Value) -> Value {
+		if runtime.heap.listCount(list.ref) == 0 {
+			return list
+		}
+		let first = runtime.listValue(list.ref, 0)
+		if first.isObject && !Support.isTypeObject(runtime, first) && runtime.heap.typeID(of: first) == .match {
+			return list
+		}
+		return .bool(false)
 	}
 
 	// A number accepts what is numerically equal to it. A topic that has no

@@ -209,6 +209,15 @@ enum CoreJunctions {
 		return runtime.heap.makeStr(junction.kind.name + "(" + texts.joined(separator: ", ") + ")")
 	}
 
+	// `.raku`: the type object gives its bare name (`Junction`, not the
+	// parenthesised gist form); a junction value reads as its gist.
+	static func raku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard parts(runtime, arguments[0]) != nil else {
+			return runtime.heap.makeStr(typeName)
+		}
+		return try gist(&runtime, arguments)
+	}
+
 	// `.any`, `.all`, `.one` and `.none` of a value: a junction of its
 	// elements.
 	static func methodAny(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -238,7 +247,7 @@ extension Runtime {
 		addMethod("ACCEPTS", to: type, CoreJunctions.accepts)
 		addMethod("Bool", to: type, CoreJunctions.bool)
 		addMethod("gist", to: type, CoreJunctions.gist)
-		addMethod("raku", to: type, CoreJunctions.gist)
+		addMethod("raku", to: type, CoreJunctions.raku)
 		addMethod("Str", to: type, CoreJunctions.gist)
 		addMethod("any", to: .any, CoreJunctions.methodAny)
 		addMethod("all", to: .any, CoreJunctions.methodAll)

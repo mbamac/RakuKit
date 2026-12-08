@@ -280,8 +280,9 @@ struct ControlBytecodeTests {
 	])
 	func plainLoop(_ source: String) throws {
 		let lines = try disassembly(of: source)
-		// A `for` asks for its source and its count once, before the loop.
-		let expectedCalls = source.contains("for ") ? 2 : 0
+		// A `for` asks for its source and its count once, before the loop, and
+		// for the count once more on its way out.
+		let expectedCalls = source.contains("for ") ? 3 : 0
 		#expect(lines.count(of: "callNative") == expectedCalls, "\(lines)")
 		for control in ["endHandler", "leaveTo", "leaveReturn"] {
 			#expect(lines.count(of: control) == 0, "\(control) in \(lines)")
@@ -296,9 +297,10 @@ struct ControlBytecodeTests {
 	])
 	func jumpInTheSameFrame(_ source: String) throws {
 		let lines = try disassembly(of: source)
-		// Only the two calls each `for` makes before its loop; the control is a jump.
+		// Only the two calls each `for` makes before its loop and the one it
+		// makes on its way out to read the count again; the control is a jump.
 		let loops = source.components(separatedBy: "for ").count - 1
-		#expect(lines.count(of: "callNative") == 2 * loops, "\(lines)")
+		#expect(lines.count(of: "callNative") == 3 * loops, "\(lines)")
 	}
 
 	@Test("a loop has a handler for each of next, last and redo, and nothing else", arguments: [

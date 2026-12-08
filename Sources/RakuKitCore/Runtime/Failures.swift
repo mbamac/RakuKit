@@ -95,6 +95,12 @@ extension Runtime {
 	/// program can write the name.
 	public static let sinkResultRoutineName = "sink result"
 
+	/// The name of the routine that tells whether the type of a value has
+	/// a method written in a program under a name: two arguments, the
+	/// value and the symbol of the name as an `Int`. No program can write
+	/// the name.
+	public static let hasCodeMethodRoutineName = "has code method"
+
 	/// The name of the routine that ends a `try` whose governed code gave
 	/// a value: two arguments, the value and the container of `$!`.
 	public static let tryValueRoutineName = "try value"
@@ -255,6 +261,23 @@ extension Runtime {
 		return error
 	}
 
+	// Tells whether a value nobody reads is to be asked what it thinks of
+	// that: an object, outside of a container, whose class has a method
+	// `sink` written in a program. A value in a container is an item
+	// somebody put away; the methods the library gives every value say
+	// nothing.
+	@inline(never)
+	func hasSinkMethod(_ value: Value) -> Bool {
+		guard value.isObject, !heap.header(of: value.ref).isTypeObject else {
+			return false
+		}
+		let type = heap.typeID(of: value)
+		guard type != .null else {
+			return false
+		}
+		return types.findMethod(classSupport.sink, in: type).kind == .code
+	}
+
 	/// Throws the exception of a value that is an unhandled `Failure`;
 	/// does nothing for any other value. This is what happens to the
 	/// value of a statement nobody reads.
@@ -320,14 +343,21 @@ enum CoreFailures {
 
 	// The value of a statement nobody reads. A sequence outside of a
 	// container is run for what its producer does.
+	//
+	// Returns whether the value is an object with a method `sink` written
+	// in a program. That method is for the code that asked to call, by an
+	// instruction of its own: called from here it would run on the native
+	// stack, and a `take` in it could not suspend its `gather`.
 	static func sinkValue(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if arguments.count > 0 {
-			try runtime.sink(arguments[0])
-			if runtime.isSeq(arguments[0]) {
-				try runtime.drain(arguments[0])
-			}
+		guard arguments.count > 0 else {
+			return .bool(false)
 		}
-		return runtime.nilValue
+		try runtime.sink(arguments[0])
+		if runtime.isSeq(arguments[0]) {
+			try runtime.drain(arguments[0])
+			return .bool(false)
+		}
+		return .bool(runtime.classSupport.sinkMethodCount != 0 && runtime.hasSinkMethod(arguments[0]))
 	}
 
 	// The value nobody reads of a call whose result knows what being
@@ -348,6 +378,25 @@ enum CoreFailures {
 			_ = try runtime.callMethod(name, on: content)
 		}
 		return runtime.nilValue
+	}
+
+	// Tells whether the type of a value, a type object included, has a
+	// method written in a program under a name. Two arguments: the value
+	// and the symbol of the name, as an `Int`. Compiled code asks before
+	// it gives a method call a meaning of its own (`.return`): a method
+	// a class declares under the name comes first.
+	static func hasCodeMethod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, "has-code-method", &runtime)
+		let value = runtime.heap.decont(arguments[0])
+		guard value.isObject, arguments[1].isInt else {
+			return .bool(false)
+		}
+		let type = runtime.heap.typeID(of: value)
+		guard type != .null else {
+			return .bool(false)
+		}
+		let name = Symbol(id: UInt32(truncatingIfNeeded: arguments[1].intValue))
+		return .bool(runtime.types.findMethod(name, in: type).kind == .code)
 	}
 
 	// The end of a `try` whose governed code gave a value: a `Failure`
@@ -472,6 +521,7 @@ extension Runtime {
 		registerRoutine(Runtime.failRoutineName, CoreFailures.failValue)
 		registerRoutine(Runtime.sinkRoutineName, CoreFailures.sinkValue)
 		registerRoutine(Runtime.sinkResultRoutineName, CoreFailures.sinkResult)
+		registerRoutine(Runtime.hasCodeMethodRoutineName, CoreFailures.hasCodeMethod)
 		registerRoutine(Runtime.tryValueRoutineName, CoreFailures.tryValue)
 		addMethod("new", to: .failure, CoreFailures.new)
 		addMethod("exception", to: .failure, CoreFailures.exception)

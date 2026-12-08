@@ -1,0 +1,6 @@
+# The NEXT and LAST phasers are stage 17.
+@@6 {
+#?rakukit skip 'stage 17: NEXT and LAST phasers'
+# Seq.from-loop (iterators) is stage 24; the bare sigil @ already works.
+@@7 {
+#?rakukit skip 'stage 24: Seq.from-loop (iterators)'

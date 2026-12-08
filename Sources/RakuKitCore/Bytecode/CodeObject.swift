@@ -313,6 +313,16 @@ public enum HandlerAction: UInt8, Sendable, BitwiseCopyable {
 	/// if it names one, and the frame continues at the handler's target.
 	/// This is `CATCH` and `CONTROL`.
 	case invoke = 2
+	/// Drops nothing: what was thrown is over, and the frame that threw
+	/// goes on after the instruction that threw, as it does when nobody
+	/// takes a warning, but nothing is written. This is `quietly`.
+	case resume = 3
+	/// Drops every frame above the frame of the handler, puts the value
+	/// that was thrown along into the handler's register, as it is and in
+	/// place of whatever the register held, and continues at the handler's
+	/// target. This is what a `when` block does with a `succeed` that
+	/// comes from a frame further in.
+	case unwindAndDeliver = 4
 }
 
 /// One handler of a code object: a range of instructions and what happens to
@@ -349,7 +359,7 @@ public struct HandlerInfo: BitwiseCopyable, Sendable, Equatable {
 	/// exception thrown with a label is taken only by the handler of the
 	/// loop with that very label object; one thrown without is taken by
 	/// the nearest loop, labelled or not. A handler that calls a block
-	/// takes both.
+	/// takes both. `succeed` and `proceed` are thrown without a label.
 	public var label: UInt32
 
 	/// The register number that stands for "no register".
@@ -627,6 +637,12 @@ struct CodePayload {
 
 enum CaptureSource {
 	static let fromCapture: UInt32 = 1 << 16
+	// The capture is taken from nowhere: every closure made of the code
+	// gets a new container of its own in its place.
+	static let fresh: UInt32 = 1 << 17
+	// Either of the two: not a register of the frame that makes the
+	// closure.
+	static let notRegister: UInt32 = fromCapture | fresh
 }
 
 extension Heap {

@@ -10,11 +10,13 @@
 // below looks among its own. A failure therefore crosses native code only
 // by unwinding, and what has crossed it cannot be resumed.
 //
-// **What a handler does** is one of three things (`HandlerAction`):
+// **What a handler does** is one of four things (`HandlerAction`):
 //
-// - `try` and the handlers of loops cut the stack back at once: the frames
-//   above the handler's frame are dropped and that frame goes on at the
-//   handler's target;
+// - `try` and the handlers of loops and of `when` blocks cut the stack back
+//   at once: the frames above the handler's frame are dropped and that
+//   frame goes on at the handler's target;
+// - the handler of `quietly` ends a warning where it is: nothing is
+//   dropped, and the thrower goes on;
 // - a handler block (`CATCH`, `CONTROL`) is called first, as a frame on
 //   top of everything that is alive, with the exception as its argument. A
 //   record of the task (`HandlerActivation`) says what the block is the
@@ -353,17 +355,18 @@ extension Runtime {
 			return enterHandler(task, found.depth, found.index, pc, floor: floor)
 		}
 		if category == ExceptionCategories.warn.rawValue {
-			return reportWarning(task, pc)
+			return resumeThrower(task, pc, reporting: true)
 		}
 		if category == ExceptionCategories.return.rawValue {
 			return carryOnReturn(task, pc, floor: floor)
 		}
-		if isLoopControl {
+		if isLoopControl || category & CoreControlExceptions.whenCategories != 0 {
 			// A loop further out may still take it, below native code;
 			// whether one does cannot be told from here, because the
 			// frames down there do not say where they wait. When none of
 			// them has a handler of the kind at all, the answer is known.
-			// No loop takes it through a leave action either.
+			// No loop takes it through a leave action either. A `succeed`
+			// or a `proceed` looks for its `when` block the same way.
 			if barrier < 0 && floor > 0 && loopHandlerBelow(task, floor: floor, category: category, label) {
 				return giveUp(task, pc, floor: floor)
 			}
@@ -514,6 +517,13 @@ extension Runtime {
 			return cutBack(task, to: depth, index, storing: exception, pc, floor: floor)
 		case .unwindAndJump:
 			return cutBack(task, to: depth, index, storing: .absent, pc, floor: floor)
+		case .unwindAndDeliver:
+			// The value travels where a label does. The unwinding keeps
+			// it from here on.
+			let payload = heap.permanentRoot(core.pendingLabel)
+			return cutBack(task, to: depth, index, storing: payload.isAbsent ? nilValue : payload, pc, floor: floor)
+		case .resume:
+			return resumeThrower(task, pc, reporting: false)
 		}
 	}
 
@@ -569,8 +579,9 @@ extension Runtime {
 			let slot = task.pointee.registers + Int(record.base) + Int(handler.register)
 			// The exception goes into the variable as it is: what was
 			// thrown is what the program finds there, whatever the
-			// variable would accept in an assignment.
-			if slot.pointee.isContainer {
+			// variable would accept in an assignment. A value that was
+			// thrown along takes the place of what the register held.
+			if slot.pointee.isContainer && handler.action != .unwindAndDeliver {
 				heap.setField(slot.pointee.ref, ScalarLayout.value, exception)
 			} else {
 				slot.pointee = exception
@@ -796,14 +807,17 @@ extension Runtime {
 
 	// MARK: What nobody takes
 
-	// A warning no handler took: its message and the place it was given
-	// at go to the standard error of the program, and the thrower goes on.
-	mutating func reportWarning(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>) -> UnsafePointer<UInt64>? {
-		var text = (pendingFault?.message ?? "") + "\n"
-		if task.pointee.frameCount > 0 {
-			text += traceLine(task, line: pendingFault?.line) + "\n"
+	// A warning no handler took, or one a handler silenced: the thrower
+	// goes on. With `reporting` its message and the place it was given at
+	// go to the standard error of the program first.
+	mutating func resumeThrower(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>, reporting: Bool) -> UnsafePointer<UInt64>? {
+		if reporting {
+			var text = (pendingFault?.message ?? "") + "\n"
+			if task.pointee.frameCount > 0 {
+				text += traceLine(task, line: pendingFault?.line) + "\n"
+			}
+			write(text, to: .standardError)
 		}
-		write(text, to: .standardError)
 		let resumable = pendingResumable
 		clearPendingFailure()
 		guard task.pointee.frameCount > 0 else {
@@ -890,15 +904,18 @@ extension Runtime {
 		return lines
 	}
 
-	// A `next`, `last` or `redo` that no loop takes is an error of the
-	// program, thrown where the control exception was: the pending
-	// failure becomes that exception, at the same place.
+	// A `next`, `last` or `redo` that no loop takes, and a `succeed` or
+	// `proceed` that no `when` block takes, is an error of the program,
+	// thrown where the control exception was: the pending failure becomes
+	// that exception, at the same place.
 	mutating func becomeControlFlowError(_ category: UInt32, labelled: Bool) {
 		let word = controlClass(ExceptionCategories(rawValue: category)).word
 		let line = pendingFault?.line
+		// What was missing around the word.
+		let enclosing = category & CoreControlExceptions.whenCategories != 0 ? "when clause" : "loop construct"
 		pendingFault = InternalFault(
 			code: .exception,
-			message: "\(labelled ? "labeled " : "")\(word) without loop construct",
+			message: "\(labelled ? "labeled " : "")\(word) without \(enclosing)",
 			line: line,
 			typeName: ExceptionName.controlFlow.name
 		)

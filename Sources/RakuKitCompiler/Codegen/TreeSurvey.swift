@@ -251,6 +251,19 @@ enum TreeSurvey {
 		}
 	}
 
+	/// Tells whether a call of a routine by the given name is written
+	/// anywhere in the statements within reach: unless told otherwise, in
+	/// whatever scope or nested function.
+	static func calls(_ name: String, in statements: [Statement], reach: Reach = .unit) -> Bool {
+		var found = false
+		visit(statements, reach: reach) { expression in
+			if case .call(let call) = expression.kind, call.name.text == name {
+				found = true
+			}
+		}
+		return found
+	}
+
 	/// The names, with sigil, of the lexical variables the statements name
 	/// anywhere, in whatever scope or nested function, whether they use or
 	/// declare them.
@@ -411,6 +424,21 @@ enum TreeSurvey {
 				if let signature = loop.signature {
 					visit(signature, reach: reach, body, each: each)
 				}
+				visit(loop.body.statements, reach: reach, body, each: each)
+			}
+		case .loop(let loop):
+			// The three expressions belong to the scope around the
+			// statement.
+			if let initializer = loop.initializer {
+				visit(initializer, reach: reach, body, each: each)
+			}
+			if let condition = loop.condition {
+				visit(condition, reach: reach, body, each: each)
+			}
+			if let step = loop.step {
+				visit(step, reach: reach, body, each: each)
+			}
+			if reach != .scope {
 				visit(loop.body.statements, reach: reach, body, each: each)
 			}
 		case .modified(let modified):
@@ -641,8 +669,10 @@ enum TreeSurvey {
 			if prefix.keyword == .begin {
 				break
 			}
-			// What `do` governs runs where it stands too.
-			guard prefix.keyword == .try || prefix.keyword == .do || reach == .unit || reach == .routine else {
+			// What `do`, `once` and `quietly` govern runs where it stands
+			// too.
+			let runsInPlace = prefix.keyword == .try || prefix.keyword == .do || prefix.keyword == .once || prefix.keyword == .quietly
+			guard runsInPlace || reach == .unit || reach == .routine else {
 				break
 			}
 			switch prefix.body {

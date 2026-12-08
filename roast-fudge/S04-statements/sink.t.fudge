@@ -1,0 +1,23 @@
+# take inside the block of map, caught by a gather around the map (stage 24).
+@@4 {
+#?rakukit skip 'stage 24: take from the block of map inside gather'
+# The is rw trait on a routine is stage 32.
+@@5 {
+#?rakukit skip 'stage 32: is rw trait on a routine'
+# (obj).=foo on an object with a STORE method needs own containers (stage 32);
+# blocks 6 and 7.
+@@6 {
+#?rakukit 2 skip 'stage 32: (obj).=foo with a STORE method'
+# unit package A and our sub (stage 38).
+@@ is_run ｢unit package A; our sub need() {}; for <s> { A::need }; print 'pass'｣,
+#?rakukit skip 'stage 38: unit package with our sub'
+# The Z+= metaoperator is stage 21; its lines are hidden with a line comment
+# (emit joins its text with the anchor line).
+@@ my $a; $a Z+= 2 for ^3;
+#?rakukit emit #
+@@ is-deeply $a, 6, 'postfix `for`, Z+= op';
+#?rakukit skip 'stage 21: Z+= metaoperator'
+@@ my $b; for ^3 { $b Z+= 2 }
+#?rakukit emit #
+@@ is-deeply $b, 6, 'block `for`, Z+= op';
+#?rakukit skip 'stage 21: Z+= metaoperator'
