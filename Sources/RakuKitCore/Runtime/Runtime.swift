@@ -212,6 +212,27 @@ public struct Runtime: ~Copyable {
 	/// The native functions compiled code calls for modules. Behind
 	/// everything the loop reads too.
 	public internal(set) var moduleIntrinsics = ModuleIntrinsics()
+	// Set by whoever throws something its caller can go on after
+	// (`resumable`), and read once, by the loop that sees the throw first.
+	// Every description of a new failure clears it. Behind everything the
+	// loop reads too.
+	var throwerResumes = false
+	/// Whether a block run at the end of the last program failed; see
+	/// ``runEndPhasers()``. Behind everything the loop reads too.
+	public internal(set) var endPhasersFailed = false
+	// The types `Backtrace` and `Backtrace::Frame`. Behind everything the
+	// loop reads too.
+	var backtraceSupport = BacktraceSupport()
+	// The pending exception was thrown again by `.rethrow`: its first
+	// throw is over, so it is too late to resume it. Set by `.rethrow`,
+	// cleared with the pending failure and by every throw of an object.
+	// Behind everything the loop reads too.
+	var pendingRethrown = false
+	// Where the exception thrown by code that ran while a unit was read
+	// is kept, from the moment the compiler takes it until whoever turns
+	// the failed compilation into an exception of the program asks for
+	// it; nil until the first one. Behind everything the loop reads too.
+	var compileTimeExceptionRoot: RootIndex?
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.
@@ -327,7 +348,12 @@ public struct Runtime: ~Copyable {
 		installCoreModules()
 		installCoreCaptures()
 		installCoreJunctions()
+		defineBacktraceTypes()
 		installCoreStashes()
+		// What follows registers no type, and its native functions come
+		// after every other: the numbers of those before stay as they are.
+		installCoreBacktraces()
+		installCorePhaserSupport()
 	}
 
 	deinit {

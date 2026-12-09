@@ -511,9 +511,7 @@ struct DeclarationErrorFieldTests {
 		#expect(malformed?.kind.fields == [Field("what", .string("my"))])
 	}
 
-	@Test("the phases of a variable that are left for later", arguments: [
-		"check", "init", "end", "enter", "keep", "undo", "first", "next", "last", "pre", "post",
-	])
+	@Test("the phases of a variable that are left for later", arguments: ["init", "end", "post"])
 	func laterPhases(phase: String) {
 		let rejected = failure(of: "my $q will \(phase) { }")
 		#expect(rejected?.typeName == "X::NYI", "will \(phase)")
@@ -522,8 +520,9 @@ struct DeclarationErrorFieldTests {
 
 	@Test("the phases that are handled")
 	func handledPhases() throws {
-		_ = try parsedStatements("my $q will leave { }", declared: [])
-		_ = try parsedStatements("my $q will begin { }", declared: [])
+		for phase in ["begin", "check", "enter", "leave", "keep", "undo", "first", "next", "last", "pre"] {
+			_ = try parsedStatements("my $q will \(phase) { }", declared: [])
+		}
 	}
 
 	@Test("two phases that the language has and the parser does not take", arguments: ["compose", "final"])

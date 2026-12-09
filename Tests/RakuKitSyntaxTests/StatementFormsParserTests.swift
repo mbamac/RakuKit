@@ -3,8 +3,8 @@
 // forms that are obsolete, the block an expression took, `without` with an
 // else, an initializer without a value, and the contextualizers written with
 // a sigil in front of brackets. Expected values come from running the
-// language; `t/agents/test-writer/e15/syntax.raku` and `syntax2.raku` print
-// the kinds and messages.
+// language; programs kept outside the repository print the kinds and
+// messages.
 
 import RakuKitSyntax
 import Testing

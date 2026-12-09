@@ -2,9 +2,7 @@
 // public API: what is put back, on which way out of a scope, and when.
 //
 // Expected output comes from running the language (default front-end); the
-// programs are in `t/agents/raku-oracle/e16/` (`b01-temp.raku`, `b02-let.raku`,
-// `a03-let-success.cases`) and `t/agents/test-writer/e16/spec-local*.txt`,
-// which `gen.pl` there runs. Three places differ from what the language does,
+// programs are kept outside the repository. Three places differ from what the language does,
 // and the tests pin what the rules of the project say instead: a key a hash
 // did not have and an index beyond the end of an array are removed again when
 // the scope is left, for `temp` and for `let`.
@@ -333,7 +331,7 @@ struct WillProgramTests {
 	}
 
 	@Test("a phase that is not handled is refused while the program is read, and its block does not run", arguments: [
-		"enter", "keep", "undo", "first", "next", "last", "pre", "post", "check", "init", "end",
+		"init", "post", "end",
 	])
 	func laterPhase(_ phase: String) throws {
 		let host = try CollectedInterpreter()

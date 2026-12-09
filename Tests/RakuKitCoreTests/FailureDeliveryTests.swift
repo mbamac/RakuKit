@@ -56,7 +56,8 @@ private func assembleCallerOf(
 
 private func traceText(_ runtime: inout Runtime, _ failure: Value) -> String {
 	let trace = runtime.heap.field(failure.ref, FailureLayout.trace)
-	return runtime.heap.isStr(trace) ? runtime.heap.string(of: trace) : ""
+	// The trace is a list of pairs (code, line), put into words on demand.
+	return runtime.traceText(of: trace)
 }
 
 // MARK: Failures from native functions

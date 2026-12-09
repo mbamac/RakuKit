@@ -144,6 +144,9 @@ extension CodeGenerator {
 	mutating func emitExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
 		let position = expression.range.lowerBound
 		setLine(position)
+		if tryDepth > 0 || environment.usesFatal {
+			noteFatalExemption(expression)
+		}
 		switch expression.kind {
 		case .integer(let literal):
 			if let value = literal.value {
@@ -383,6 +386,11 @@ extension CodeGenerator {
 				try emitReturnMethod(call, at: position, into: target, &runtime)
 				break
 			}
+			if call.name == "new" && call.arguments.arguments.isEmpty,
+				try emitFailureFromError(call, at: position, into: target, &runtime)
+			{
+				break
+			}
 			if call.arguments.arguments.contains(where: { argument in
 				if case .positional = argument {
 					return false
@@ -588,11 +596,11 @@ extension CodeGenerator {
 				let pooled = builder.constant(rooted: cell)
 				builder.emit(.loadConst, target, pooled)
 				builder.emit(.decont, target, target)
-			case .begin:
+			case .begin, .check:
 				// The construct ran while the program was read; where it
 				// stands it is the value it gave then.
 				guard let id = prefix.compileTimeValue, let value = environment.compileTimeValue(id) else {
-					throw notYetImplemented("BEGIN without a runtime to run it in", at: position)
+					throw notYetImplemented("\(prefix.keyword.rawValue) without a runtime to run it in", at: position)
 				}
 				let pooled = builder.constant(rooted: value)
 				builder.emit(.loadConst, target, pooled)
@@ -746,10 +754,15 @@ extension CodeGenerator {
 
 		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup,
 			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .localized,
-			.constantDeclaration:
+			.constantDeclaration, .phaser:
 			// Kept out of this function, which every nested expression
 			// passes through: what these need would lie in its frame.
 			try emitLaterExpression(expression, into: target, &runtime)
+		}
+		if tryDepth > 0 || environment.usesFatal {
+			// Where a `Failure` counts as thrown, a call that gave one
+			// throws it.
+			try emitFatalCheck(expression, target, &runtime)
 		}
 	}
 
@@ -947,6 +960,11 @@ extension CodeGenerator {
 			builder.emitJump(skip, target, to: end)
 			let mark = nextRegister
 			let value = try allocate(at: position)
+			if row == .definedOr {
+				// Asked and found undefined: a `Failure` is handled by
+				// that, which the test of its truth sees to.
+				builder.emit(.toBool, value, target)
+			}
 			try emitValue(compound.value, into: value, &runtime)
 			setLine(position)
 			try emitStore(value, into: target, of: compound.target, at: position, &runtime)
@@ -1171,6 +1189,7 @@ extension CodeGenerator {
 				// left operand stays in the target unless the right one
 				// replaces it.
 				let end = builder.newLabel()
+				fatalExemptPosition = left.range.lowerBound
 				try emitExpression(left, into: target, &runtime)
 				builder.emitJump(row == .and ? .jumpIfFalse : .jumpIfTrue, target, to: end)
 				try emitExpression(right, into: target, &runtime)
@@ -1181,9 +1200,14 @@ extension CodeGenerator {
 				// what it is: a variable on the left comes out as the
 				// variable.
 				let end = builder.newLabel()
+				fatalExemptPosition = left.range.lowerBound
 				try emitExpression(left, into: target, &runtime)
 				setLine(position)
 				builder.emitJump(.jumpIfDefined, target, to: end)
+				// Asked and found undefined: a `Failure` is handled by
+				// that, which the test of its truth sees to. The side
+				// that is defined pays nothing.
+				builder.emit(.toBool, target, target)
 				try emitExpression(right, into: target, &runtime)
 				builder.bind(end)
 			}

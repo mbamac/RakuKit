@@ -186,9 +186,11 @@ struct FailureUseTests {
 		}
 		let name = runtime.typeName(of: thrown)
 		let message = runtime.exceptionMessage(of: thrown)
+		// `handled` answers with a container (so that it can be assigned to).
+		let content = runtime.heap.decont(flag)
 		#expect(name == "X::AdHoc")
 		#expect(message == "bad")
-		#expect(flag == .bool(false))
+		#expect(content == .bool(false))
 		#expect(!after)
 	}
 

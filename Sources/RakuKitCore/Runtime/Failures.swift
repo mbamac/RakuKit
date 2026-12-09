@@ -13,9 +13,10 @@
 //
 // **Handled.** The methods that ask about it (`Bool`, `so`, `not`,
 // `defined`) and the test of truth of a condition mark it. The test of
-// definedness that `//` and `with` compile to does not call anything and
-// leaves it unmarked; the only thing that then differs is what a later use
-// of the same `Failure` does.
+// definedness that `//` and `with` compile to does not call anything;
+// compiled code follows it, on the side that found nothing defined, with a
+// test of truth, which marks. The program can also set the mark itself:
+// `.handled` gives it as something to assign to.
 //
 // **Use.** Turning it into a number or a text, showing it, listing it,
 // calling a method it does not have, leaving it as the value of a statement
@@ -36,12 +37,16 @@ public enum FailureLayout {
 	@inlinable @inline(__always)
 	public static var exception: Int { 0 }
 
-	/// Whether the failure has been handled, a `Bool`.
+	/// Whether the failure has been handled: a `Bool`, or a container of
+	/// the mark once the program has asked for it as something to assign
+	/// to. Read it with ``Runtime/isHandled(_:)``.
 	@inlinable @inline(__always)
 	public static var handled: Int { 1 }
 
-	/// Where the failure was made: the lines of an error report, each
-	/// with its line end, as one `Str`; absent when that is not known.
+	/// Where the failure was made: the calls that were running, as
+	/// ``Runtime/rawTrace(topLine:)`` lists them, or the lines of an
+	/// error report, each with its line end, as one `Str`; absent when
+	/// that is not known.
 	@inlinable @inline(__always)
 	public static var trace: Int { 2 }
 
@@ -105,6 +110,11 @@ extension Runtime {
 	/// a value: two arguments, the value and the container of `$!`.
 	public static let tryValueRoutineName = "try value"
 
+	/// The name of the routine that makes the `Failure` of a `Failure.new`
+	/// written without arguments: one argument, the container of the `$!`
+	/// of the routine it is written in. No program can write the name.
+	public static let failureFromErrorRoutineName = "failure from error"
+
 	/// Tells whether a value is a `Failure`: an instance, not the type
 	/// object. A container reference is not; read its content first.
 	public func isFailure(_ value: Value) -> Bool {
@@ -116,13 +126,37 @@ extension Runtime {
 	}
 
 	/// Tells whether a `Failure` has been handled.
+	///
+	/// The mark is a `Bool`, or, once the program has asked for it as
+	/// something to assign to, a container; whatever the program stored
+	/// there counts by its truth, as far as that can be told without
+	/// calling anything: a number other than 0 and any other defined value
+	/// are true.
 	public func isHandled(_ failure: Value) -> Bool {
-		heap.field(failure.ref, FailureLayout.handled) == .bool(true)
+		let mark = heap.decont(heap.field(failure.ref, FailureLayout.handled))
+		if mark.isBool {
+			return mark.boolValue
+		}
+		if mark.isInt {
+			return mark.intValue != 0
+		}
+		return mark.isObject && !heap.header(of: mark.ref).isTypeObject
 	}
 
 	/// Marks a `Failure` as handled.
 	public mutating func markHandled(_ failure: Value) {
-		heap.setField(failure.ref, FailureLayout.handled, .bool(true))
+		setHandled(failure, true)
+	}
+
+	// Sets the mark of a `Failure`, in the container the program has got
+	// hold of when there is one.
+	mutating func setHandled(_ failure: Value, _ handled: Bool) {
+		let mark = heap.field(failure.ref, FailureLayout.handled)
+		if mark.isContainer {
+			heap.setField(mark.ref, ScalarLayout.value, .bool(handled))
+		} else {
+			heap.setField(failure.ref, FailureLayout.handled, .bool(handled))
+		}
 	}
 
 	/// Makes a `Failure` that carries an exception.
@@ -137,11 +171,27 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		heap.protect(exception)
 		let text = trace.isEmpty ? Value.absent : heap.keep(heap.makeStr(trace))
+		return makeFailure(exception, rawTrace: text)
+	}
+
+	/// Makes a `Failure` that carries an exception and tells where it was
+	/// made by the calls that were running, not yet put into words.
+	///
+	/// - Parameters:
+	///   - exception: The exception; it does not have to be rooted.
+	///   - rawTrace: What ``rawTrace(topLine:)`` returned, or absent
+	///     when the place is not known; it does not have to be rooted.
+	/// - Returns: The `Failure`; not rooted.
+	public mutating func makeFailure(_ exception: Value, rawTrace: Value) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(exception)
+		heap.protect(rawTrace)
 		// Undefined and false to every test the machine makes inline.
 		let failure = heap.allocate(type: .failure, fieldCount: FailureLayout.fieldCount, flags: .typeObject)
 		heap.setField(failure, FailureLayout.exception, heap.decont(exception))
 		heap.setField(failure, FailureLayout.handled, .bool(false))
-		heap.setField(failure, FailureLayout.trace, text)
+		heap.setField(failure, FailureLayout.trace, rawTrace)
 		return .object(failure)
 	}
 
@@ -237,11 +287,8 @@ extension Runtime {
 			return nil
 		}
 		let exception = heap.keep(taken)
-		var trace = ""
-		for line in traceLines(task, from: pc, floor: 0) {
-			trace += line + "\n"
-		}
-		let made = makeFailure(exception, trace: trace)
+		let trace = rawTrace(task, top: task.pointee.frameCount - 1, from: pc, topLine: nil, floor: 0)
+		let made = makeFailure(exception, rawTrace: trace)
 		let frame = task.pointee.frames[task.pointee.frameCount - 1]
 		task.pointee.registers[Int(frame.base) + Instruction.a(word)] = made
 		return pc
@@ -255,10 +302,15 @@ extension Runtime {
 	public mutating func raise(failure: Value) -> Raise {
 		markHandled(failure)
 		let trace = heap.field(failure.ref, FailureLayout.trace)
-		let origin = heap.isStr(trace) ? heap.string(of: trace) : ""
+		let origin = traceText(of: trace)
 		let error = raiseObject(heap.field(failure.ref, FailureLayout.exception), keepingOrigin: false, asControl: false)
 		pendingFault?.originTrace = origin
-		return error
+		// The exception tells where the `Failure` was made from now on.
+		let thrown = heap.permanentRoot(core.pendingException)
+		if isException(thrown) && heap.isList(trace) {
+			heap.setField(thrown.ref, ExceptionLayout.backtrace, trace)
+		}
+		return resumable(error)
 	}
 
 	// Tells whether a value nobody reads is to be asked what it thinks of
@@ -294,8 +346,7 @@ extension Runtime {
 	// exception and where it was made.
 	mutating func failureText(_ failure: Value) -> String {
 		let message = exceptionMessage(of: heap.field(failure.ref, FailureLayout.exception))
-		let trace = heap.field(failure.ref, FailureLayout.trace)
-		return message + "\n" + (heap.isStr(trace) ? heap.string(of: trace) : "")
+		return message + "\n" + traceText(of: heap.field(failure.ref, FailureLayout.trace))
 	}
 
 	// The exception a `Failure` is made of from the arguments of `fail`
@@ -309,7 +360,18 @@ extension Runtime {
 		}
 		if count == 1 {
 			let value = heap.decont(arguments[first])
-			return isException(value) ? value : makeAdHoc(payload: value)
+			if isException(value) {
+				return value
+			}
+			if value.isObject && value != nilValue && heap.header(of: value.ref).isTypeObject
+				&& types.isSubtype(heap.typeID(of: value), of: .exception)
+			{
+				// The type object of an exception class: the message
+				// names it, as that of `die` with one does. Any other
+				// type object is a payload that says nothing.
+				return makeException(.adHoc, message: "Failed with undefined \(typeName(of: value))")
+			}
+			return makeAdHoc(payload: value)
 		}
 		var text = ""
 		var index = first
@@ -331,14 +393,22 @@ enum CoreFailures {
 			throw runtime.fail(.wrongArgumentCount, "fail needs the line it is written at")
 		}
 		let line = arguments[arguments.count - 1]
+		if arguments.count == 2 {
+			// A `Failure` that is failed with is the one returned, armed
+			// again: whoever handled it has not handled it for the caller.
+			let given = runtime.heap.decont(arguments[0])
+			if runtime.isFailure(given) {
+				runtime.setHandled(given, false)
+				return given
+			}
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let exception = runtime.heap.keep(try runtime.failureException(arguments, from: 0, count: arguments.count - 1))
-		var trace = ""
-		for entry in runtime.traceLines(runtime.task, from: nil, topLine: line.isInt ? Int(line.intValue) : nil, floor: 0) {
-			trace += entry + "\n"
-		}
-		return runtime.makeFailure(exception, trace: trace)
+		// Only the calls are written down; they are put into words when
+		// somebody asks.
+		let trace = runtime.rawTrace(topLine: line.isInt ? Int(line.intValue) : nil)
+		return runtime.makeFailure(exception, rawTrace: trace)
 	}
 
 	// The value of a statement nobody reads. A sequence outside of a
@@ -418,9 +488,43 @@ enum CoreFailures {
 	// `Failure.new`: with nothing "Failed", with a text or an exception a
 	// failure of that.
 	static func new(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		// Called on a failure nobody has handled, it is a use of that
+		// failure like any other method: its exception is thrown.
+		let invocant = runtime.heap.decont(arguments[0])
+		if runtime.isFailure(invocant) && !runtime.isHandled(invocant) {
+			throw runtime.raise(failure: invocant)
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
+		if arguments.count == 1 {
+			// The form a failure is written out in: the exception by
+			// name. What is passed as its backtrace is not kept; the
+			// failure tells of where this one is made.
+			let index = runtime.namedIndex("exception", of: arguments)
+			if index >= 0 {
+				let named = runtime.heap.decont(runtime.namedArgumentValue(at: index, of: arguments))
+				if runtime.isException(named) {
+					return runtime.makeFailure(named)
+				}
+			}
+		}
 		let exception = runtime.heap.keep(try runtime.failureException(arguments, from: 1, count: arguments.count - 1))
+		return runtime.makeFailure(exception)
+	}
+
+	// `Failure.new` written without arguments: the argument is the `$!` of
+	// the routine it stands in. The exception it holds is what the
+	// `Failure` carries; without one the `Failure` is as `new` makes it.
+	static func newFromError(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 1 {
+			let current = runtime.heap.decont(arguments[0])
+			if runtime.isException(current) {
+				return runtime.makeFailure(current)
+			}
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let exception = runtime.heap.keep(runtime.makeException(.adHoc, message: "Failed"))
 		return runtime.makeFailure(exception)
 	}
 
@@ -431,11 +535,24 @@ enum CoreFailures {
 		return runtime.heap.field(arguments[0].ref, FailureLayout.exception)
 	}
 
+	// `.handled`: the mark, as something the program can assign to. The
+	// container is made the first time somebody asks; a `Failure` nobody
+	// asks keeps a plain `Bool`.
 	static func handled(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		guard runtime.isFailure(arguments[0]) else {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard runtime.isFailure(invocant) else {
 			return .bool(false)
 		}
-		return .bool(runtime.isHandled(arguments[0]))
+		let mark = runtime.heap.field(invocant.ref, FailureLayout.handled)
+		if mark.isContainer {
+			return mark
+		}
+		// Nothing allocates between the container being made and the
+		// `Failure` holding it.
+		let container = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
+		runtime.heap.setField(container.ref, ScalarLayout.value, mark)
+		runtime.heap.setField(invocant.ref, FailureLayout.handled, container)
+		return container
 	}
 
 	// `.Bool` and `.so`, `.defined`: no, and asking handles it.

@@ -168,7 +168,24 @@ struct DefaultValueParserTests {
 		#expect(list.traits.phasers.map { $0.phase } == [.leave])
 	}
 
-	@Test("a phase that is put off is refused after a list as after a variable", arguments: ["keep", "undo", "pre", "end"])
+	@Test("every phase of a block is taken after a list as after a variable", arguments: [
+		VariablePhase.enter, .leave, .keep, .undo, .first, .next, .last, .pre,
+	])
+	func listBlockPhases(phase: VariablePhase) throws {
+		let program = try Parser.parse("my ($p, $q) will \(phase.rawValue) { 1 }", environment: TestEnvironment())
+		guard case .expression(let expression) = try #require(program.statements.first).kind,
+			case .declarationList(let list) = expression.kind
+		else {
+			Issue.record("expected a declaration list")
+			return
+		}
+		#expect(list.traits.phasers.map { $0.phase } == [phase])
+		// The one block is a phaser of the scope the list is declared in.
+		let blockPhase = try #require(phase.blockPhase)
+		#expect(program.phases == BlockPhaseSet(blockPhase))
+	}
+
+	@Test("a phase that is put off is refused after a list as after a variable", arguments: ["init", "post", "end"])
 	func listPhaserNotYet(phase: String) throws {
 		#expect(throws: (any Error).self) {
 			_ = try parsedStatements("my ($p, $q) will \(phase) { 1 }", declared: [])
@@ -250,6 +267,31 @@ struct CaptureAndTypeParserTests {
 	])
 	func returnType(_ testCase: TreeCase) throws {
 		try expectParsed(testCase)
+	}
+
+	@Test("a type between the declarator and sub is the type of the value the routine returns", arguments: [
+		TreeCase("our Int sub f { 1 }", "(our sub f (sig (returns Int)) (block (int 1)))"),
+		TreeCase("my Int sub f($p) { }", "(my sub f (sig (param $p) (returns Int)) (block))"),
+		TreeCase("my Int:D sub f() { }", "(my sub f (sig (returns Int:D)) (block))"),
+		TreeCase("our Int sub f { 1 }\nf()", "(our sub f (sig (returns Int)) (block (int 1)))\n(call f)"),
+	])
+	func returnTypeInFront(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a type in front of sub is refused where the routine says its type or its parameters another way", arguments: [
+		"my Int sub f(--> Str) { }", "my Int sub f { $^a }",
+	])
+	func returnTypeInFrontRefused(code: String) {
+		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a routine with a type in front is announced to the environment with that type in its signature")
+	func returnTypeInFrontAnnounced() throws {
+		let environment = TestEnvironment()
+		_ = try Parser.parse("our Int sub f { 1 }", environment: environment)
+		#expect(environment.completedRoutines.first?.signature?.returnType?.text == "Int")
+		#expect(environment.completedRoutines.first?.signature?.parameters.isEmpty == true)
 	}
 
 	@Test("a value after the arrow is not yet implemented", arguments: ["sub f(--> 42) { }", "sub f returns Int { }"])

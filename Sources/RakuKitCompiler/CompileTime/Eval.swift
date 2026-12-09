@@ -269,6 +269,9 @@ extension Compiler {
 			return runtime.raise(ExceptionName(groupName), failure.message)
 		}
 		let error = failure.primary
+		if let wrapped = raiseBeginTimeFailure(error, &runtime) {
+			return wrapped
+		}
 		if let mixed = raiseWithCompilationRole(error, session, &runtime) {
 			return mixed
 		}
@@ -287,6 +290,40 @@ extension Compiler {
 			}
 		}
 		return runtime.raise(ExceptionName(error.typeName), error.message, fields: fields)
+	}
+
+	// The class of the error for code that threw while a unit was read.
+	static let beginTimeTypeName = "X::Comp::BeginTime"
+
+	// Throws the error of code that threw while the text was read
+	// (`BEGIN`, `CHECK`) as an exception that carries what that code
+	// threw in its attribute `exception`. Returns nil, having done
+	// nothing, for any other error and when the runtime kept no
+	// exception or has no such class with attributes.
+	@inline(never)
+	static func raiseBeginTimeFailure(_ error: SyntaxError, _ runtime: inout Runtime) -> Raise? {
+		guard error.typeName == beginTimeTypeName, let cause = runtime.takeCompileTimeException() else {
+			return nil
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(cause)
+		let made = runtime.heap.keep(runtime.makeException(ExceptionName(beginTimeTypeName), message: error.message))
+		var fields: [(name: String, value: Value)] = [(name: "exception", value: cause)]
+		for field in error.exceptionFields {
+			switch field.value {
+			case .string(let text):
+				fields.append((name: field.name, value: runtime.heap.keep(runtime.heap.makeStr(text))))
+			case .integer(let number):
+				fields.append((name: field.name, value: .int(Int64(number))))
+			case .boolean(let flag):
+				fields.append((name: field.name, value: .bool(flag)))
+			case .undefined:
+				break
+			}
+		}
+		runtime.setAttributes(of: made, fields)
+		return runtime.raise(exception: made)
 	}
 
 	// The role every error of a compilation has.

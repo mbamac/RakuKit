@@ -11,8 +11,8 @@
 // and the arrays of one element are in
 // `Tests/Vectors/programs/item-and-slip.txt`. Expected values come from
 // running the language; the programs are in
-// `scripts/vectors/programs/item-and-slip.programs` and in
-// `t/agents/test-writer/e12c/z.programs`.
+// `scripts/vectors/programs/item-and-slip.programs` and in further program
+// lists kept outside the repository.
 
 import RakuKitCompiler
 import RakuKitCore

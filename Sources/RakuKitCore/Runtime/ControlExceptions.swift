@@ -65,22 +65,30 @@ extension ExceptionName {
 	public static let controlSucceed = ExceptionName("CX::Succeed")
 	/// `CX::Proceed`.
 	public static let controlProceed = ExceptionName("CX::Proceed")
+	/// `CX::Take`.
+	public static let controlTake = ExceptionName("CX::Take")
+	/// `CX::Emit`.
+	public static let controlEmit = ExceptionName("CX::Emit")
+	/// `CX::Done`.
+	public static let controlDone = ExceptionName("CX::Done")
+	/// `X::Phaser::PrePost`: a check made before or after a block failed.
+	public static let phaserPrePost = ExceptionName("X::Phaser::PrePost")
 }
 
-// The types of control exceptions and the native functions whose call can
-// be resumed, kept at hand so that nothing is looked up by name while an
-// exception is on its way.
+// The types of control exceptions, kept at hand so that nothing is looked
+// up by name while an exception is on its way.
+//
+// The runtime keeps this in front of what the interpreter loop reads of
+// it: a field added here moves all of that.
 struct ControlSupport {
 	var nextType = TypeID.null
 	var lastType = TypeID.null
 	var redoType = TypeID.null
 	var returnType = TypeID.null
 	var warnType = TypeID.null
-	// The numbers of the native functions `die`, `die` without arguments
-	// and `warn`. Their call is the one place a thrower can go on from.
-	var dieNative = UInt32.max
-	var dieAgainNative = UInt32.max
-	var warnNative = UInt32.max
+	var takeType = TypeID.null
+	var emitType = TypeID.null
+	var doneType = TypeID.null
 	// The permanent root of the code a leave action is called through
 	// (`Runtime.assembleLeaveCaller`).
 	var leaveCaller = RootIndex(raw: UInt32.max)
@@ -99,6 +107,15 @@ enum CoreControlExceptions {
 	// The categories a `when` block takes.
 	static let whenCategories = ExceptionCategories.succeed.rawValue | ExceptionCategories.proceed.rawValue
 
+	// The categories only a handler block of the program takes; without
+	// one, what was thrown is an error.
+	static let blockCategories = ExceptionCategories.take.rawValue | ExceptionCategories.emit.rawValue
+		| ExceptionCategories.done.rawValue | ExceptionCategories.otherControl.rawValue
+
+	// The role a class of the program does to make its instances control
+	// exceptions.
+	static let controlRoleName = "X::Control"
+
 	// `succeed`: ends the `when` block that is running and the block
 	// around it, whose value is the argument: without one `Nil`, several
 	// as the list of them. Code that stands in the frame of its `when`
@@ -111,14 +128,14 @@ enum CoreControlExceptions {
 			// The arguments lie in registers until the list holds them.
 			value = try CoreLists.makeList(&runtime, arguments)
 		}
-		throw runtime.raiseControl(.succeed, payload: value)
+		throw runtime.resumable(runtime.raiseControl(.succeed, payload: value))
 	}
 
 	// `proceed`: ends the `when` block that is running; the block around
 	// it goes on with the statement after the `when`.
 	static func proceed(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(0, arguments, "proceed", &runtime)
-		throw runtime.raiseControl(.proceed, payload: .absent)
+		throw runtime.resumable(runtime.raiseControl(.proceed, payload: .absent))
 	}
 
 	// `next`, `last`, `redo`: with one argument, the label of the loop
@@ -148,7 +165,28 @@ enum CoreControlExceptions {
 		if arguments.count == 0 {
 			text = "Warning: something's wrong"
 		}
-		throw runtime.raiseControl(.warn, message: text, payload: .absent)
+		throw runtime.resumable(runtime.raiseControl(.warn, message: text, payload: .absent))
+	}
+
+	// `emit`: hands a value to whoever receives the values of the block
+	// that runs. Nothing in the core receives them: what is thrown is a
+	// control exception for the handler blocks of the program, and an
+	// error when none takes it.
+	static func emit(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		var value = runtime.nilValue
+		if arguments.count == 1 {
+			value = runtime.heap.decont(arguments[0])
+		} else if arguments.count > 1 {
+			// The arguments lie in registers until the list holds them.
+			value = try CoreLists.makeList(&runtime, arguments)
+		}
+		throw runtime.resumable(runtime.raiseControl(.emit, payload: value))
+	}
+
+	// `done`: ends the block whose values somebody receives; thrown like
+	// `emit`.
+	static func done(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		throw runtime.resumable(runtime.raiseControl(.done, payload: .absent))
 	}
 
 	// `Exception.throw`: throws the object, as a new throw.
@@ -156,7 +194,7 @@ enum CoreControlExceptions {
 		guard runtime.isException(arguments[0]) else {
 			throw runtime.typeObjectInvocant("throw", arguments[0])
 		}
-		throw runtime.raiseObject(arguments[0], keepingOrigin: false, asControl: true)
+		throw runtime.resumable(runtime.raiseObject(arguments[0], keepingOrigin: false, asControl: true))
 	}
 
 	// `Exception.rethrow`: throws the object again; it goes on telling
@@ -165,7 +203,9 @@ enum CoreControlExceptions {
 		guard runtime.isException(arguments[0]) else {
 			throw runtime.typeObjectInvocant("rethrow", arguments[0])
 		}
-		throw runtime.raiseObject(arguments[0], keepingOrigin: true, asControl: true)
+		let raised = runtime.raiseObject(arguments[0], keepingOrigin: true, asControl: true)
+		runtime.pendingRethrown = true
+		throw raised
 	}
 
 	// `Exception.resume`: the frame that threw the exception goes on after
@@ -199,6 +239,9 @@ enum CoreControlExceptions {
 			index -= 1
 		}
 		guard found >= 0 else {
+			throw runtime.raise(.adHoc, "Too late to resume this exception")
+		}
+		guard task.pointee.activations[found].resumable != 2 else {
 			throw runtime.raise(.adHoc, "Too late to resume this exception")
 		}
 		guard task.pointee.activations[found].resumable != 0 else {
@@ -270,6 +313,12 @@ extension Runtime {
 			return (.controlSucceed, "succeed")
 		case .proceed:
 			return (.controlProceed, "proceed")
+		case .take:
+			return (.controlTake, "take")
+		case .emit:
+			return (.controlEmit, "emit")
+		case .done:
+			return (.controlDone, "done")
 		default:
 			return (.controlWarn, "warn")
 		}
@@ -292,6 +341,7 @@ extension Runtime {
 			message: message ?? "<\(named.word) control exception>",
 			typeName: named.name.name
 		)
+		throwerResumes = false
 		pendingThrowDepth = -1
 		pendingCategory = category.rawValue
 		heap.setPermanentRoot(core.pendingException, to: .absent)
@@ -299,6 +349,8 @@ extension Runtime {
 		return Raise()
 	}
 
+	// Such a jump cannot be resumed: the routine that made it has nothing
+	// to go on with. The object of one, thrown by the method `throw`, can.
 	mutating func raiseLoopControl(_ category: ExceptionCategories, _ arguments: Arguments) -> Raise {
 		var label = Value.absent
 		if arguments.count > 0 {
@@ -326,6 +378,21 @@ extension Runtime {
 		if type == controlSupport.warnType {
 			return .warn
 		}
+		if type == controlSupport.takeType {
+			return .take
+		}
+		if type == controlSupport.emitType {
+			return .emit
+		}
+		if type == controlSupport.doneType {
+			return .done
+		}
+		// A class of the program that does the role of control
+		// exceptions. The role is declared in Raku code loaded at start;
+		// a runtime without it has no such classes.
+		if type != .null, let role = findType(named: CoreControlExceptions.controlRoleName), typeConforms(type, to: role) {
+			return .otherControl
+		}
 		return nil
 	}
 
@@ -351,7 +418,10 @@ extension Runtime {
 		// The message is read before the exception becomes pending:
 		// reading it can call methods, and a failure in one of them would
 		// take the place of this one.
-		let message = exceptionMessage(of: thrown)
+		var message = exceptionMessage(of: thrown)
+		if heap.field(thrown.ref, ExceptionLayout.payload).isAbsent {
+			message = describedMessage(of: thrown)
+		}
 		var category = ExceptionCategories.catch
 		var label = Value.absent
 		if asControl, let control = controlCategory(of: thrown) {
@@ -359,11 +429,43 @@ extension Runtime {
 			label = heap.field(thrown.ref, ExceptionLayout.label)
 		}
 		pendingFault = InternalFault(code: .exception, message: message, typeName: typeName(of: thrown))
+		throwerResumes = false
+		pendingRethrown = false
 		pendingThrowDepth = -1
 		pendingCategory = category.rawValue
 		heap.setPermanentRoot(core.pendingException, to: thrown)
 		heap.setPermanentRoot(core.pendingLabel, to: label)
 		return Raise()
+	}
+
+	// What an error report says for an exception that carries no message
+	// in the machine's own field: what the method `message` its class
+	// wrote gives, and for a class that wrote none, that the program died
+	// with it. `exception` lies in rooted memory.
+	@inline(never)
+	mutating func describedMessage(of exception: Value) -> String {
+		let name = symbols.intern("message")
+		if findMethod(name, on: exception).kind == .code {
+			do {
+				// Nothing is pending yet: the caller describes the
+				// exception once it has the message.
+				let answer = try callMethod(name, on: exception)
+				return try stringify(answer)
+			} catch {
+				// A message that cannot be read must not take the place
+				// of the exception it belongs to.
+				clearPendingFailure()
+			}
+		}
+		let type = typeName(of: exception)
+		if heap.typeID(of: exception) == .adHoc {
+			return "Unexplained error"
+		}
+		// A control exception says what it is.
+		if let control = controlCategory(of: exception), control != .otherControl {
+			return "<\(controlClass(control).word) control exception>"
+		}
+		return "Died with \(type)"
 	}
 
 	// The failure of a method of exception objects called on a type
@@ -405,14 +507,16 @@ extension Runtime {
 		controlSupport.warnType = defineExceptionType(.controlWarn)
 		defineExceptionType(.controlSucceed)
 		defineExceptionType(.controlProceed)
+		controlSupport.takeType = defineExceptionType(.controlTake)
+		controlSupport.emitType = defineExceptionType(.controlEmit)
+		controlSupport.doneType = defineExceptionType(.controlDone)
+		defineExceptionType(.phaserPrePost)
 		registerRoutine("succeed", CoreControlExceptions.succeed)
 		registerRoutine("proceed", CoreControlExceptions.proceed)
 		registerRoutine("next", CoreControlExceptions.next)
 		registerRoutine("last", CoreControlExceptions.last)
 		registerRoutine("redo", CoreControlExceptions.redo)
-		controlSupport.warnNative = registerRoutine("warn", CoreControlExceptions.warn).raw
-		controlSupport.dieNative = findRoutine("die")?.raw ?? UInt32.max
-		controlSupport.dieAgainNative = intrinsics.dieAgain.raw
+		registerRoutine("warn", CoreControlExceptions.warn)
 		addMethod("throw", to: .exception, CoreControlExceptions.throwException)
 		addMethod("rethrow", to: .exception, CoreControlExceptions.rethrow)
 		addMethod("resume", to: .exception, CoreControlExceptions.resume)

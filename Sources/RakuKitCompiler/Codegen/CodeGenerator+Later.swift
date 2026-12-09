@@ -75,6 +75,8 @@ extension CodeGenerator {
 			try emitLocalized(localized, at: position, into: target, &runtime)
 		case .constantDeclaration(let declaration):
 			try emitConstantDeclaration(declaration, at: position, into: target, &runtime)
+		case .phaser(let phaser):
+			emitPhaserTerm(phaser, into: target)
 		default:
 			throw internalError("Not an expression of this kind", at: position)
 		}
@@ -788,6 +790,9 @@ extension CodeGenerator {
 			switch symbol {
 			case "andthen":
 				builder.emitJump(.jumpIfDefined, target, to: run)
+				// Asked and found undefined: a `Failure` is handled by
+				// that, which the test of its truth sees to.
+				builder.emit(.toBool, window, target)
 				builder.emit(.loadConst, target, empty)
 				builder.emitJump(to: end)
 			case "notandthen":
@@ -801,6 +806,10 @@ extension CodeGenerator {
 				builder.emitJump(.jumpIfDefined, target, to: end)
 			}
 			builder.bind(run)
+			if symbol != "andthen" {
+				// The value so far is not defined; see above.
+				builder.emit(.toBool, window, target)
+			}
 			builder.emit(.move, topic, target)
 			pushTopic(topic)
 			try emitExpression(operand, into: window, &runtime)

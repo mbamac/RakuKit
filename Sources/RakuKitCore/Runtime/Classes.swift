@@ -356,9 +356,23 @@ enum CoreClasses {
 		return try runtime.makeInstance(of: type)
 	}
 
-	// Number of steps of the object's construction plan.
+	// Number of steps of the object's construction plan. Arguments: the
+	// object and the hash of named arguments.
+	//
+	// What an `X::AdHoc` carries is a field of the machine, not an
+	// attribute a step of the plan could fill: the argument `payload`
+	// goes there now.
 	static func planLength(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let type = runtime.heap.typeID(of: arguments[0])
+		if arguments.count > 1, runtime.types.isSubtype(type, of: .adHoc), runtime.isException(arguments[0]) {
+			let named = runtime.heap.decont(arguments[1])
+			if runtime.heap.isHash(named) {
+				let found = runtime.hashFind(named.ref, "payload")
+				if !found.isAbsent {
+					runtime.heap.setField(arguments[0].ref, ExceptionLayout.payload, runtime.heap.decont(found))
+				}
+			}
+		}
 		return .int(Int64(runtime.constructionStepCount(of: type)))
 	}
 
@@ -1348,7 +1362,8 @@ extension Runtime {
 		builder.emit(.move, window, invocant)
 		builder.emitCallNative(create, window, argumentCount: 1)
 		builder.emit(.move, object, window)
-		builder.emitCallNative(planLength, window, argumentCount: 1)
+		builder.emit(.move, second, initializers)
+		builder.emitCallNative(planLength, window, argumentCount: 2)
 		builder.emit(.move, count, window)
 		builder.emitLoadInt(number, 0)
 		builder.emitLoadInt(zero, 0)

@@ -204,6 +204,10 @@ enum CoreHashes {
 			}
 			return runtime.makeVivifier(owner: object, key: text, from: key)
 		}
+		if runtime.isFailure(object) {
+			// An element of a failure is the failure itself.
+			return object
+		}
 		if !runtime.heap.isDefined(object) {
 			// `Nil` is what a failed match left, not a variable waiting to
 			// become a hash: its elements are `Nil`.

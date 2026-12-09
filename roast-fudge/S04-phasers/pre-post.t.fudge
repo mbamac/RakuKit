@@ -1,0 +1,8 @@
+# POST sees $! of an outer try when no exception left the block; this is not
+# required behaviour. The inherited todo of the block
+# is dropped and the assertion gets its own marker.
+~~10 {
+@@ is $str, 'ayeno', 'POST has undefined $! on no exception';
+#?rakukit todo 'excluded: $! in POST without an exception is not required behaviour'
+# RakuKit passes the next block, so its inherited todo is dropped.
+~~11 {

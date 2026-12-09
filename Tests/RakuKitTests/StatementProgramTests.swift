@@ -4,9 +4,8 @@
 // and with `<->`, the value of a loop used as an expression, `with`/`without`,
 // `redo` over a lazy source, an array that grows in a loop, the `sink` method
 // of an object and the `.return` method. Expected output comes from running
-// the language (both front-ends gave the same); the programs are in
-// `t/agents/test-writer/e15/cases.txt`, `cases2.txt` and `cases3.txt`, which
-// the driver `run-cases.pl` there runs.
+// the language (both front-ends gave the same); the programs are
+// kept outside the repository.
 
 import RakuKit
 import Testing

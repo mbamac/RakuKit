@@ -4,8 +4,8 @@
 // `CALLER::` as the context of an `EVAL`), run as whole programs through the
 // public API.
 //
-// Expected output comes from running the language; the programs are in
-// `t/agents/test-writer/e11eval/cases.txt`, which a script there runs. The
+// Expected output comes from running the language; the programs are
+// kept outside the repository. The
 // cases where this program follows one of two possible readings say which.
 
 import RakuKit

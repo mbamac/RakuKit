@@ -535,10 +535,15 @@ extension CodeGenerator {
 			return
 		}
 		compiledEndPhasers.insert(position)
-		guard case .block(let block) = prefix.body else {
-			throw notYetImplemented("END without a block", at: position)
+		let function: CompiledFunction
+		switch prefix.body {
+		case .block(let block):
+			function = try compileFunction(kind: .phaser, name: "END", body: block, signature: nil, closureType: .block, &runtime)
+		case .statement(let statement):
+			// A statement has no scope of its own: its names are those
+			// of the code around it.
+			function = try compileDetachedStatement(statement, name: "END", at: position, &runtime)
 		}
-		let function = try compileFunction(kind: .phaser, name: "END", body: block, signature: nil, closureType: .block, &runtime)
 
 		let standIns = makeStandIns(for: function.captureNames, &runtime)
 		let closure = runtime.makeClosure(of: function.code, capturing: standIns)
@@ -632,6 +637,45 @@ extension CodeGenerator {
 		return CompiledFunction(code: code, captureNames: captureNames)
 	}
 
+	// MARK: Routines of the program in code that runs while it is read
+
+	// The container of a closure of a routine the program has declared,
+	// for code that runs while the unit is read; nil when the routine has
+	// not been read to its end or has several candidates.
+	//
+	// The program makes its own closure of the routine when the scope of
+	// the declaration is entered; that scope has no frame yet. The one
+	// made here is compiled from the same declaration, once for all such
+	// code of the unit. The variables of the program it uses are the
+	// storage that code is given (`compileTimeLocation`), so what it
+	// stores is what the program finds. The container exists before the
+	// body is compiled: a routine that calls itself finds it.
+	@inline(never)
+	mutating func compileTimeRoutine(_ name: String, from scope: ScopeID, _ runtime: inout Runtime) throws -> Value? {
+		guard let found = environment.completedRoutine(named: name, from: scope) else {
+			return nil
+		}
+		if let container = environment.compileTimeRoutine(named: name, in: found.scope) {
+			return container
+		}
+		let container = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
+		environment.setCompileTimeRoutine(container, named: name, in: found.scope, &runtime)
+		// The storage of what the body names, as seen from where the
+		// routine stands and from where it is called.
+		for variable in TreeSurvey.variableNames(in: found.declaration.body.statements) {
+			environment.prepareCompileTimeStorage(of: variable, from: found.scope, &runtime)
+			environment.prepareCompileTimeStorage(of: variable, from: scope, &runtime)
+		}
+		let function = try compileRoutine(found.declaration, &runtime)
+		// Nothing of the code that calls it belongs to the routine: a
+		// name that happened to be found there gets a variable of its
+		// own.
+		let standIns = makeStandIns(for: function.captureNames, &runtime)
+		let closure = runtime.makeClosure(of: function.code, capturing: standIns)
+		runtime.heap.setField(container.ref, ScalarLayout.value, closure)
+		return container
+	}
+
 	// MARK: Handler blocks
 
 	// Compiles a `CATCH` or `CONTROL` block.
@@ -654,7 +698,11 @@ extension CodeGenerator {
 		let handled = builder.newLabel()
 		let end = builder.newLabel()
 		try emitFunctionEntry(body.statements, scope: body.scope, at: position, &runtime)
+		// A handler block whose own `CATCH` took what its statements
+		// threw has ended as one that dealt with its exception.
+		handlerCaughtTarget = handled
 		try emitScopeBody(body.statements, into: scratch, succeedAt: handled, &runtime)
+		handlerCaughtTarget = nil
 		leaveScope()
 		builder.emitLoadBool(flag, false)
 		builder.emitJump(to: end)
@@ -689,7 +737,10 @@ extension CodeGenerator {
 		if let cell = initCells[position] {
 			return cell
 		}
-		guard compileTimeScope == nil else {
+		// A text compiled while a program runs is a unit like any other:
+		// its constructs run before its first statement. Code that runs
+		// while a unit is read has no such moment.
+		guard compileTimeScope == nil || isEvaluatedText else {
 			throw notYetImplemented("INIT inside BEGIN", at: position)
 		}
 		let scope = lexicalScope
@@ -700,7 +751,24 @@ extension CodeGenerator {
 		case .statement(let statement):
 			function = try compileDetachedStatement(statement, name: "INIT", at: position, &runtime)
 		}
-		let standIns = makeStandIns(for: function.captureNames, &runtime)
+		var standIns = makeStandIns(for: function.captureNames, &runtime)
+		// A variable of a scope that is entered later, or many times, is
+		// the storage that scope starts its variable out from
+		// (`emitVariableStorage`): what the construct stores there is
+		// what the variable holds when the scope is entered.
+		for (index, name) in function.captureNames.enumerated() {
+			guard let declaring = environment.declaringScope(of: name, from: scope), declaring != environment.unitScope,
+				let prepared = environment.preparedStorage(of: name, in: declaring)
+			else {
+				continue
+			}
+			if isBoxed(name) {
+				// The stand-in is a cell that holds the container.
+				runtime.heap.setField(standIns[index].ref, ScalarLayout.value, prepared)
+			} else {
+				standIns[index] = prepared
+			}
+		}
 		let closure = runtime.makeClosure(of: function.code, capturing: standIns)
 		runtime.heap.protect(closure)
 		let cell = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
@@ -1019,7 +1087,14 @@ extension CodeGenerator {
 		}
 		if let scope = compileTimeScope, environment.role(of: "&" + name, from: scope) == .routine {
 			// Code that runs while the program is read: the routines the
-			// program declares have no code yet.
+			// program declares have no code yet. One that has been read
+			// to its end is compiled for this code.
+			if let container = try compileTimeRoutine(name, from: scope, &runtime) {
+				try emitCall(
+					.packageRoutine(container: container, name: name, package: "GLOBAL"),
+					call.arguments, at: position, into: target, &runtime)
+				return
+			}
 			throw notYetImplemented("Calling the routine '\(name)' of the program from BEGIN", at: position)
 		}
 		if name == "fail", try emitFail(call, at: position, into: target, &runtime) {
@@ -1279,6 +1354,21 @@ extension CodeGenerator {
 	// and `$!` is left as the block leaves it.
 	mutating func emitTry(_ prefix: StatementPrefix, into target: Register, _ runtime: inout Runtime) throws {
 		let position = prefix.keywordRange.lowerBound
+		// In the block of a `try` a call that gives a `Failure` throws
+		// it, as under `use fatal`. A statement after `try` is not such
+		// a place: only the value it leaves counts as thrown (below).
+		var isBlock = false
+		if case .block = prefix.body {
+			isBlock = true
+		}
+		if isBlock {
+			tryDepth += 1
+		}
+		defer {
+			if isBlock {
+				tryDepth -= 1
+			}
+		}
 		if case .block(let block) = prefix.body,
 			TreeSurvey.handlers(in: block.statements).contains(where: { $0.kind == .catch })
 		{

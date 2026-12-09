@@ -154,24 +154,46 @@ enum CoreExceptions {
 	// `die`. An exception is thrown as it is; any other single value
 	// becomes the payload of an `X::AdHoc`; several values are joined into
 	// its message.
+	//
+	// A `Failure` is thrown as the exception it carries, and is handled
+	// with that. A type object has nothing to say for itself: the message
+	// names it. `Nil` gives an empty message.
 	static func die(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		if arguments.count == 0 {
-			throw runtime.raise(.adHoc, "Died")
+			throw runtime.resumable(runtime.raise(.adHoc, "Died"))
 		}
 		if arguments.count == 1 {
 			let value = runtime.heap.decont(arguments[0])
 			if runtime.isException(value) {
-				throw runtime.raise(exception: value)
+				throw runtime.resumable(runtime.raise(exception: value))
 			}
-			throw runtime.raise(exception: runtime.makeAdHoc(payload: value))
+			if runtime.isFailure(value) {
+				runtime.markHandled(value)
+				throw runtime.resumable(runtime.raise(exception: runtime.heap.field(value.ref, FailureLayout.exception)))
+			}
+			if value == runtime.nilValue {
+				throw runtime.resumable(runtime.raise(.adHoc, ""))
+			}
+			if value.isObject && runtime.heap.header(of: value.ref).isTypeObject
+				&& runtime.types.isSubtype(runtime.heap.typeID(of: value), of: .exception)
+			{
+				// The type object of an exception class is no exception
+				// to throw: the message names it. Any other type object
+				// is a payload like any value, one that says nothing.
+				throw runtime.resumable(runtime.raise(.adHoc, "Died with undefined \(runtime.typeName(of: value))"))
+			}
+			throw runtime.resumable(runtime.raise(exception: runtime.makeAdHoc(payload: value)))
 		}
-		var text = ""
-		var index = 0
-		while index < arguments.count {
-			text += try runtime.stringify(arguments[index])
-			index += 1
-		}
-		throw runtime.raise(.adHoc, text)
+		// Several arguments: the payload is the list of them, and the
+		// message what they say one after the other, with nothing in
+		// between. The mark tells the list apart from a list that was
+		// the one argument.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let list = runtime.heap.keep(try CoreLists.makeList(&runtime, arguments))
+		let exception = runtime.heap.keep(runtime.makeAdHoc(payload: list))
+		runtime.heap.setField(exception.ref, ExceptionLayout.label, .bool(true))
+		throw runtime.resumable(runtime.raise(exception: exception))
 	}
 
 	// `die` written without arguments: the argument is the `$!` of the
@@ -181,10 +203,10 @@ enum CoreExceptions {
 		if arguments.count == 1 {
 			let current = runtime.heap.decont(arguments[0])
 			if runtime.isException(current) {
-				throw runtime.raise(exception: current)
+				throw runtime.resumable(runtime.raise(exception: current))
 			}
 		}
-		throw runtime.raise(.adHoc, "Died")
+		throw runtime.resumable(runtime.raise(.adHoc, "Died"))
 	}
 
 	// `Exception.message`: the message as a string.
@@ -229,6 +251,22 @@ enum CoreExceptions {
 			return runtime.heap.makeStr("(\(short))")
 		}
 		return try asAnyOther(runtime.names.gist, &runtime, arguments)
+	}
+
+	// `X::AdHoc.Numeric`: the number its payload is, so that an exception
+	// made of a number matches that number. A payload that is a number
+	// is the answer; any other is asked.
+	static func adHocNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard runtime.isException(invocant) else {
+			return try asAnyOther(runtime.symbols.intern("Numeric"), &runtime, arguments)
+		}
+		let payload = runtime.heap.field(invocant.ref, ExceptionLayout.payload)
+		if payload.isInt || payload.isAbsent {
+			return payload.isAbsent ? .int(0) : payload
+		}
+		// The exception keeps the payload alive.
+		return try runtime.callMethod(runtime.symbols.intern("Numeric"), on: payload)
 	}
 
 	// `X::AdHoc.payload`: the value `die` was given.
@@ -555,9 +593,29 @@ extension Runtime {
 			return heap.string(of: payload)
 		}
 		if payload.isAbsent {
+			// A control exception the program made itself says what it
+			// is, as one the machine threw does.
+			if let control = controlCategory(of: object), control != .otherControl {
+				return "<\(controlClass(control).word) control exception>"
+			}
+			return ""
+		}
+		if payload.isObject && payload != nilValue && heap.header(of: payload.ref).isTypeObject {
+			// A type object as the payload says nothing.
 			return ""
 		}
 		do {
+			if heap.field(object.ref, ExceptionLayout.label) == .bool(true), payload.isObject, heap.isList(payload) {
+				// The arguments of a `die` with several: joined as they
+				// are. The exception keeps the list alive.
+				var text = ""
+				var index = 0
+				while index < heap.listCount(payload.ref) {
+					text += try stringify(listValue(payload.ref, index))
+					index += 1
+				}
+				return text
+			}
 			return try stringify(payload)
 		} catch {
 			// A payload that cannot be shown must not replace the
@@ -583,6 +641,7 @@ extension Runtime {
 	/// - Returns: The error to throw.
 	public mutating func fail(_ code: InternalFault.Code, _ message: String) -> Raise {
 		pendingFault = InternalFault(code: code, message: message)
+		throwerResumes = false
 		pendingThrowDepth = -1
 		pendingCategory = ExceptionCategories.catch.rawValue
 		heap.setPermanentRoot(core.pendingException, to: .absent)
@@ -606,6 +665,7 @@ extension Runtime {
 	/// - Returns: The error to throw.
 	public mutating func raise(_ name: ExceptionName, _ message: String) -> Raise {
 		pendingFault = InternalFault(code: .exception, message: message, typeName: name.name)
+		throwerResumes = false
 		pendingThrowDepth = -1
 		pendingCategory = ExceptionCategories.catch.rawValue
 		heap.setPermanentRoot(core.pendingException, to: .absent)
@@ -652,6 +712,26 @@ extension Runtime {
 		raiseObject(exception, keepingOrigin: false, asControl: false)
 	}
 
+	/// Says of the failure just described that whoever threw it can go on
+	/// when a handler resumes it: the call that throws then returns, `Nil`
+	/// for an exception and 0 for a warning.
+	///
+	/// ```swift
+	/// throw runtime.resumable(runtime.raise(.adHoc, "Died"))
+	/// ```
+	///
+	/// It holds for a native function or a method called straight from
+	/// compiled code; a throw that passes through other native code first
+	/// cannot be resumed, whatever is said here.
+	///
+	/// - Parameter raise: What ``raise(_:_:)`` or a function like it
+	///   returned.
+	/// - Returns: The error to throw.
+	public mutating func resumable(_ raise: Raise) -> Raise {
+		throwerResumes = true
+		return raise
+	}
+
 	/// Returns the description of the pending failure and forgets the
 	/// failure. Whoever catches a ``Raise`` and does not pass it on calls
 	/// this, or ``takeException()``.
@@ -674,11 +754,40 @@ extension Runtime {
 		return exception
 	}
 
+	/// Keeps the exception that code run while a unit was read ended
+	/// with, for ``takeCompileTimeException()``. One is kept at a time: a
+	/// later one takes the place of an earlier one nobody asked for.
+	///
+	/// - Parameter exception: The exception; it need not be rooted, and
+	///   nothing is allocated before it is.
+	public mutating func keepCompileTimeException(_ exception: Value) {
+		if let root = compileTimeExceptionRoot {
+			heap.setPermanentRoot(root, to: exception)
+		} else {
+			compileTimeExceptionRoot = heap.addPermanentRoot(exception)
+		}
+	}
+
+	/// Returns the exception ``keepCompileTimeException(_:)`` kept and
+	/// forgets it.
+	///
+	/// - Returns: The exception, not rooted; `nil` when none is kept.
+	public mutating func takeCompileTimeException() -> Value? {
+		guard let root = compileTimeExceptionRoot else {
+			return nil
+		}
+		let kept = heap.permanentRoot(root)
+		heap.setPermanentRoot(root, to: .absent)
+		return kept.isAbsent ? nil : kept
+	}
+
 	mutating func clearPendingFailure() {
 		pendingFault = nil
 		pendingThrowDepth = -1
 		pendingCategory = ExceptionCategories.catch.rawValue
 		pendingResumable = false
+		throwerResumes = false
+		pendingRethrown = false
 		pendingSearchedFloor = -1
 		resumeRecord = -1
 		failureIsPending = false

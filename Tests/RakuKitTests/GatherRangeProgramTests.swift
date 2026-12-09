@@ -1,8 +1,8 @@
 // `gather` and `take`, the sequence they make, and ranges, run as whole
 // programs through the public API.
 //
-// Expected output comes from running the language; the programs are in
-// `t/agents/test-writer/e11eval/cases-gather.txt`, which a script there runs.
+// Expected output comes from running the language; the programs are
+// kept outside the repository.
 // The cases where this program differs from the language on purpose say so.
 
 import RakuKit

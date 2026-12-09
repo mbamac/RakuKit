@@ -5,9 +5,8 @@
 // `.&name`, anonymous classes, `andthen`/`orelse`, ranges of strings, the
 // result of `~~`, `EVAL` of a string and the smallest junctions.
 //
-// Expected output comes from running the language; the programs are in
-// `t/agents/test-writer/e12b/cases.txt` and `cases2.txt`, which a driver there
-// runs (both front-ends gave the same output). The cases where this program
+// Expected output comes from running the language; the programs are
+// kept outside the repository (both front-ends gave the same output). The cases where this program
 // differs from the language on purpose are left out: the text of an
 // enumeration value, the type of a missing `andthen` operand, autothreading.
 

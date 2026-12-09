@@ -1,9 +1,8 @@
 // `leave` as a routine, `lazy` and `eager` in front of a statement, `q'…'`,
 // `take-rw`, and a `redo` that a called routine throws in a loop with
 // parameters. Expected values of the programs that the reference does not
-// run (`leave`) come from the specification of the statement (`leave.t`
-// and the notes of the stage); the others come from running the language
-// (`t/agents/test-writer/e15/cases4.txt`, `cases5.txt`).
+// run (`leave`) come from the specification of the statement; the others
+// come from running the language with programs kept outside the repository.
 
 import RakuKit
 import Testing

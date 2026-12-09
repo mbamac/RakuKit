@@ -117,3 +117,26 @@ S04-declarations/our.t
 S04-declarations/smiley.t
 S04-declarations/state.t
 S04-declarations/will.t
+S04-phasers/ascending-order.t
+S04-phasers/begin.t
+S04-phasers/check.t
+S04-phasers/descending-order.t
+S04-phasers/end.t
+S04-phasers/enter-leave.t
+S04-phasers/first.t
+S04-phasers/in-eval.t
+S04-phasers/in-loop.t
+S04-phasers/init.t
+S04-phasers/interpolate.t
+S04-phasers/keep-undo.t
+S04-phasers/multiple.t
+S04-phasers/next.t
+S04-phasers/pre-post.t
+S04-phasers/rvalue.t
+S04-exceptions/control_across_runloop.t
+S04-exceptions/exceptions-alternatives.t
+S04-exceptions/fail.t
+S04-exceptions/pending.t
+S04-exception-handlers/catch.t            # stress
+S04-exception-handlers/control.t
+S04-exception-handlers/top-level.t

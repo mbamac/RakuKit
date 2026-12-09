@@ -13,11 +13,15 @@ public struct Program: Equatable, Sendable {
 	public var statements: [Statement]
 	/// The source covered by the unit.
 	public var range: SourceRange
+	/// The phasers that belong to the unit itself: those written directly
+	/// among its statements, as ``Block/phases`` tells for a block.
+	public var phases: BlockPhaseSet
 
 	/// Creates a program node.
-	public init(statements: [Statement], range: SourceRange) {
+	public init(statements: [Statement], range: SourceRange, phases: BlockPhaseSet = []) {
 		self.statements = statements
 		self.range = range
+		self.phases = phases
 	}
 }
 
@@ -240,13 +244,28 @@ public struct Block: Equatable, Sendable {
 	/// own. Empty for a block without them. A block, a routine or a method
 	/// that has a signature never has any.
 	public var placeholders: [Placeholder]
+	/// The phasers that belong to the block: the phases of every
+	/// ``ExprKind/phaser(_:)`` written directly in its scope, wherever in
+	/// a statement it stands (in parentheses, in the statement after
+	/// another phaser or a statement prefix, in the signature of the
+	/// block), and of every `will` block of a variable declared there
+	/// (``VariablePhase/blockPhase``). What is written in a block nested
+	/// in this one belongs to that block. Empty for a block without any.
+	public var phases: BlockPhaseSet
 
 	/// Creates a block node.
-	public init(statements: [Statement], scope: ScopeID, range: SourceRange, placeholders: [Placeholder] = []) {
+	public init(
+		statements: [Statement],
+		scope: ScopeID,
+		range: SourceRange,
+		placeholders: [Placeholder] = [],
+		phases: BlockPhaseSet = []
+	) {
 		self.statements = statements
 		self.scope = scope
 		self.range = range
 		self.placeholders = placeholders
+		self.phases = phases
 	}
 
 	/// The signature ``placeholders`` stand for, or nil for a block
@@ -704,6 +723,9 @@ public indirect enum ExprKind: Equatable, Sendable {
 	case routine(RoutineDeclaration)
 	/// A statement prefix such as `try` with the block or statement it governs.
 	case statementPrefix(StatementPrefix)
+	/// A phaser of the block around it, such as `LEAVE { … }`, written
+	/// where the term stands.
+	case phaser(Phaser)
 	/// A regex literal.
 	case regex(RegexLiteral)
 	/// A binding with `:=`.
@@ -1795,8 +1817,11 @@ public struct VariableTraits: Equatable, Sendable {
 	/// one counts.
 	public var defaultValue: Expr?
 	/// The blocks written after `will`, in source order, that run while
-	/// the program runs. A block that runs while the program is read
-	/// (`will begin`) has run by the time the node exists and is not here.
+	/// the program runs; each is a phaser of the block around the
+	/// declaration (``VariablePhase/blockPhase``, ``Block/phases``). A
+	/// block that runs while the program is compiled (`will begin`,
+	/// `will check`) was handed to the compilation environment when it
+	/// was read and is not here.
 	public var phasers: [VariablePhaser]
 
 	/// Creates a set of traits.
@@ -1839,6 +1864,33 @@ public enum VariablePhase: String, Equatable, Sendable, CaseIterable {
 	case pre
 	/// After the block around the declaration has run; its value has to be true.
 	case post
+
+	/// The phase of the block around the declaration that the moment is,
+	/// or nil for a moment in the life of the whole program.
+	public var blockPhase: BlockPhase? {
+		switch self {
+		case .begin, .check, .`init`, .end:
+			return nil
+		case .enter:
+			return .enter
+		case .leave:
+			return .leave
+		case .keep:
+			return .keep
+		case .undo:
+			return .undo
+		case .first:
+			return .first
+		case .next:
+			return .next
+		case .last:
+			return .last
+		case .pre:
+			return .pre
+		case .post:
+			return .post
+		}
+	}
 }
 
 /// A block written after `will` in a variable declaration, as in
@@ -2810,6 +2862,10 @@ public enum StatementPrefixKeyword: String, Equatable, Sendable {
 	/// Runs what follows once, before the first statement of the program;
 	/// the value it gave then is the value of the term.
 	case initial = "INIT"
+	/// Runs what follows once the whole unit has been read, before the
+	/// program starts; of several, the one written last runs first. The
+	/// value it gave then is the value of the term.
+	case check = "CHECK"
 	/// The value of the term is the sequence of the values that what
 	/// follows hands over with `take`, each computed only when it is asked
 	/// for. `take` is an ordinary routine call (``ExprKind/call(_:)``): it
@@ -2848,10 +2904,10 @@ public struct StatementPrefix: Equatable, Sendable {
 	public var body: StatementPrefixBody
 	/// The source covered by the keyword.
 	public var keywordRange: SourceRange
-	/// For `BEGIN`: what the compilation environment answered when the
-	/// parser handed it the construct to run. It names the value the term
-	/// stands for. Nil for every other keyword, and for `BEGIN` when the
-	/// environment runs no code.
+	/// For `BEGIN` and `CHECK`: what the compilation environment answered
+	/// when the parser handed it the construct. It names the value the
+	/// term stands for. Nil for every other keyword, and for these two
+	/// when the environment runs no code.
 	public var compileTimeValue: CompileTimeValueID?
 
 	/// Creates a statement prefix node.
@@ -2865,5 +2921,140 @@ public struct StatementPrefix: Equatable, Sendable {
 		self.body = body
 		self.keywordRange = keywordRange
 		self.compileTimeValue = compileTimeValue
+	}
+}
+
+// MARK: - Phasers of a block
+
+/// The moments in the life of a block that a phaser can name.
+public enum BlockPhase: String, Equatable, Sendable, CaseIterable {
+	/// Every time the block is entered.
+	case enter = "ENTER"
+	/// Every time the block is left, however that happens.
+	case leave = "LEAVE"
+	/// When the block is left with success.
+	case keep = "KEEP"
+	/// When the block is left without success.
+	case undo = "UNDO"
+	/// Before the first turn of the loop whose body the block is.
+	case first = "FIRST"
+	/// At the end of every turn of that loop that goes on to the next one.
+	case next = "NEXT"
+	/// After the last turn of that loop.
+	case last = "LAST"
+	/// Before the block runs; the value of the phaser has to be true.
+	case pre = "PRE"
+	/// After the block has run; the value of the phaser has to be true.
+	case post = "POST"
+
+	/// True for the phases whose phaser has a topic of its own, the value
+	/// the block is left with (``PhaserBody/topicBlock(_:)``).
+	public var hasOutcomeTopic: Bool {
+		return self == .post || self == .keep
+	}
+}
+
+/// A set of phases.
+public struct BlockPhaseSet: OptionSet, Equatable, Sendable {
+	/// One bit for every phase.
+	public let rawValue: UInt16
+
+	/// Creates a set from its bits.
+	public init(rawValue: UInt16) {
+		self.rawValue = rawValue
+	}
+
+	/// The set of one phase.
+	public init(_ phase: BlockPhase) {
+		switch phase {
+		case .enter:
+			self = .enter
+		case .leave:
+			self = .leave
+		case .keep:
+			self = .keep
+		case .undo:
+			self = .undo
+		case .first:
+			self = .first
+		case .next:
+			self = .next
+		case .last:
+			self = .last
+		case .pre:
+			self = .pre
+		case .post:
+			self = .post
+		}
+	}
+
+	/// The set of ``BlockPhase/enter``.
+	public static let enter = BlockPhaseSet(rawValue: 1 << 0)
+	/// The set of ``BlockPhase/leave``.
+	public static let leave = BlockPhaseSet(rawValue: 1 << 1)
+	/// The set of ``BlockPhase/keep``.
+	public static let keep = BlockPhaseSet(rawValue: 1 << 2)
+	/// The set of ``BlockPhase/undo``.
+	public static let undo = BlockPhaseSet(rawValue: 1 << 3)
+	/// The set of ``BlockPhase/first``.
+	public static let first = BlockPhaseSet(rawValue: 1 << 4)
+	/// The set of ``BlockPhase/next``.
+	public static let next = BlockPhaseSet(rawValue: 1 << 5)
+	/// The set of ``BlockPhase/last``.
+	public static let last = BlockPhaseSet(rawValue: 1 << 6)
+	/// The set of ``BlockPhase/pre``.
+	public static let pre = BlockPhaseSet(rawValue: 1 << 7)
+	/// The set of ``BlockPhase/post``.
+	public static let post = BlockPhaseSet(rawValue: 1 << 8)
+
+	/// The phases of the set, in the order of ``BlockPhase/allCases``.
+	public var members: [BlockPhase] {
+		return BlockPhase.allCases.filter { contains(BlockPhaseSet($0)) }
+	}
+}
+
+/// What a phaser runs.
+public enum PhaserBody: Equatable, Sendable {
+	/// A block. It shares the topic with the code around the phaser.
+	case block(Block)
+	/// A statement without a block of its own; it runs to the end of the
+	/// enclosing statement, and what it declares is declared in the scope
+	/// the phaser stands in.
+	case statement(Statement)
+	/// For `POST` and `KEEP`, always: a block with one parameter, `$_`,
+	/// bound without a copy to the value the block around the phaser is
+	/// left with. A statement after the keyword is the only statement of
+	/// such a block, whose range is that of the statement; unlike
+	/// ``statement(_:)``, what it declares stays in that block.
+	case topicBlock(ArrowBlock)
+}
+
+/// A phaser of a block: a keyword such as `ENTER` or `LEAVE` with the
+/// block or statement that runs at that moment in the life of the block
+/// the phaser belongs to.
+///
+/// The phaser belongs to the innermost block around it (``Block/phases``),
+/// never to a statement or to parentheses. The construct is a term: for
+/// `ENTER` and `FIRST` its value is the value its body gave the last time
+/// it ran, for every other phase it has no value.
+public struct Phaser: Equatable, Sendable {
+	/// When the body runs.
+	public var phase: BlockPhase
+	/// The block or statement after the keyword.
+	public var body: PhaserBody
+	/// The source covered by the keyword.
+	public var keywordRange: SourceRange
+	/// For `PRE` and `POST`: the condition as the program spells it, which
+	/// the error for a condition that does not hold quotes. A block with
+	/// its braces, a statement without the whitespace around it. Nil for
+	/// every other phase.
+	public var conditionText: String?
+
+	/// Creates a phaser node.
+	public init(phase: BlockPhase, body: PhaserBody, keywordRange: SourceRange, conditionText: String? = nil) {
+		self.phase = phase
+		self.body = body
+		self.keywordRange = keywordRange
+		self.conditionText = conditionText
 	}
 }

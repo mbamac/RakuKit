@@ -128,7 +128,6 @@ struct SubroutineErrorTests {
 	}
 
 	static let notImplemented: [String] = [
-		"END say 1",
 		"sub f(**%x) { 1 }",
 		"sub f(+$x) { 1 }",
 		"my $n = 'abs'; 5.\"$n\"(a => 1)",

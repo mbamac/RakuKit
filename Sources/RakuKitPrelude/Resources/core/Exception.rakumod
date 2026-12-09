@@ -304,22 +304,40 @@ class X::Obsolete is Exception does X::Comp {
 	has $.when = "in Raku";
 }
 
+# `illegal` is the word used where it means nothing, `enclosing` what
+# it needs around it: `next` without a loop construct.
 class X::ControlFlow is Exception {
 	has $.illegal;
 	has $.enclosing;
 	has $.backtrace;
+	# A trace given to the constructor is the place of the word; without
+	# one the exception tells where it was thrown, as every other does.
+	method backtrace() {
+		$!backtrace || self.Exception::backtrace
+	}
 }
 
 class X::ControlFlow::Return is X::ControlFlow {
 	has $.out-of-dynamic-scope;
+	method illegal() { 'return' }
+	method enclosing() { 'Routine' }
 }
 
 class X::Phaser::Multiple is Exception does X::Comp {
 	has $.block;
 }
 
+# Thrown when the leave actions of one scope throw more than one
+# exception; `exceptions` lists them in the order they were thrown.
 class X::PhaserExceptions is Exception {
 	has @.exceptions;
+}
+
+# A `PRE` or `POST` whose condition came out false. `phaser` is the word,
+# `condition` the source text of the condition as written after it.
+class X::Phaser::PrePost is Exception {
+	has $.phaser = 'PRE';
+	has $.condition;
 }
 
 # Parameters.

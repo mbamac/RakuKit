@@ -3,8 +3,7 @@
 // API.
 //
 // Expected output comes from running the language (default front-end); the
-// programs are in `t/agents/raku-oracle/e16/a04…a10` and
-// `t/agents/test-writer/e16/spec-decl.txt`, which `gen.pl` there runs. Where
+// programs are kept outside the repository. Where
 // the output of the language depends on what the library of this
 // implementation does not print the same way (the text of a typed `Array`,
 // the `.raku` of an itemized list), the program asks for a count or a joined

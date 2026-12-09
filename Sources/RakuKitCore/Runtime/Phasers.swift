@@ -58,8 +58,11 @@ extension Runtime {
 	/// A callable that fails does not stop the others and is not a failure
 	/// of the program: the failures are reported together, on the standard
 	/// error of the program, after the last callable has run. A callable
-	/// that calls `exit` sets ``exitStatus`` and ends there.
+	/// that calls `exit` sets ``exitStatus`` and ends there. Whether any
+	/// of them failed is left in ``endPhasersFailed``, for whoever turns
+	/// the end of a program into a status.
 	public mutating func runEndPhasers() {
+		endPhasersFailed = false
 		if runningInitPhasers {
 			// The program ended in one of the blocks that run before its
 			// first statement: it never started, so nothing runs at its
@@ -91,6 +94,7 @@ extension Runtime {
 		// next program queues them again when it uses the modules.
 		disarmModules()
 		if !failures.isEmpty {
+			endPhasersFailed = true
 			var report = "Some exceptions were thrown in END blocks:\n"
 			for fault in failures {
 				report += "  \(fault.typeName): \(fault.message)\n"

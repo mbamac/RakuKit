@@ -4,9 +4,8 @@
 // that take apart a `Seq` or a `Range`, run as whole programs through the
 // public API.
 //
-// Expected output comes from running the language; the programs are in
-// `t/agents/test-writer/e12b/cases.txt` and `cases2.txt`, which a driver there
-// runs (both front-ends gave the same output). The cases where this program
+// Expected output comes from running the language; the programs are
+// kept outside the repository (both front-ends gave the same output). The cases where this program
 // differs from the language on purpose are left out; the sink of a `Seq` in
 // the body of a statement modifier loop and in `do f()` is not checked.
 

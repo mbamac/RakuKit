@@ -96,11 +96,15 @@ extension Statement {
 extension Block {
 	/// The block in parenthesized prefix form: `(block …)`. Placeholder
 	/// variables come first, in the order of the parameters they are:
-	/// `(block (placeholders $^a $^b) …)`.
+	/// `(block (placeholders $^a $^b) …)`, then the phases of the phasers
+	/// that belong to the block: `(block (phases ENTER LEAVE) …)`.
 	public var treeDescription: String {
 		var parts: [String] = []
 		if !placeholders.isEmpty {
 			parts.append(TreeText.list("placeholders", placeholders.map { $0.written.text }))
+		}
+		if !phases.isEmpty {
+			parts.append(TreeText.list("phases", phases.members.map { $0.rawValue }))
 		}
 		return TreeText.list("block", parts + statements.map { $0.treeDescription })
 	}
@@ -232,6 +236,20 @@ extension Expr {
 			case .statement(let statement):
 				return "(\(prefix.keyword.rawValue) \(statement.treeDescription))"
 			}
+		case .phaser(let phaser):
+			var parts: [String]
+			switch phaser.body {
+			case .block(let block):
+				parts = [block.treeDescription]
+			case .statement(let statement):
+				parts = [statement.treeDescription]
+			case .topicBlock(let block):
+				parts = ["(arrow \(block.signature.treeDescription) \(block.body.treeDescription))"]
+			}
+			if let text = phaser.conditionText {
+				parts.append(TreeText.quoted(text))
+			}
+			return TreeText.list("phaser \(phaser.phase.rawValue)", parts)
 		case .regex(let literal):
 			return "(regex \(literal.pattern.treeDescription))"
 		case .binding(let binding):

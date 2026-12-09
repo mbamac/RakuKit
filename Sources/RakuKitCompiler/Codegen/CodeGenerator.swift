@@ -66,6 +66,17 @@ struct CodeGenerator {
 		/// were open, in this frame, where the loop starts. A jump from
 		/// under more of them leaves those; see `emitJumpLeaving`.
 		let leavingDepth: Int
+		/// While the body of the loop has `NEXT` phasers: where a `next`
+		/// written in the body goes on, in front of them, and the number
+		/// of scopes with something to do when they are left that are
+		/// open there.
+		var nextPhase: (label: Label, leavingDepth: Int)? = nil
+		/// The register that tells whether a turn of the loop has started;
+		/// nil in a unit without `FIRST` and `LAST`.
+		var phaseFlag: Register? = nil
+		/// The `LAST` phasers of the body, once they are emitted: where
+		/// they start, and where they go on when they are done.
+		var lastPhase: (section: Label, resume: Label)? = nil
 	}
 
 	/// Where a `when` or `default` statement goes once its block has run:
@@ -94,8 +105,9 @@ struct CodeGenerator {
 		let phaserCount: Int
 		var usedPhasers = 0
 		/// The closures made so far, each with the register of the
-		/// variable it is called with, in the order of the declarations.
-		var actions: [(closure: Register, argument: Register)] = []
+		/// variable it is called with, when it runs and where its keyword
+		/// stands, in the order of the declarations.
+		var actions: [(closure: Register, argument: Register, flags: LeaveInfo.Flags, position: Int)] = []
 	}
 
 	/// A `when` or `default` block around the code being generated, in
@@ -263,6 +275,36 @@ struct CodeGenerator {
 	// being compiled. Only then are the blocks of a scope looked through
 	// for one when the scope is entered.
 	var stateIsDeclared = false
+	// Whether `FIRST` or `LAST` is written anywhere in the code being
+	// compiled. Only then does a loop keep a register that tells whether
+	// a turn of it has started.
+	var loopPhasersAreUsed = false
+	// That register of the loop whose head is being emitted, from the
+	// start of the loop until its body is entered (`enterLoop`).
+	var pendingLoopFlag: Register?
+	// Set when a loop is entered and taken by the first block emitted
+	// after that: the body of the loop.
+	var loopBodyIsNext = false
+	// Set right before the statements of a block are emitted that is the
+	// body of the innermost loop; `emitScopeBody` takes the word and
+	// clears it.
+	var scopeIsLoopBody = false
+	// Number of `try` constructs around the code being generated, in the
+	// text: a call written under one throws the `Failure` it gives, as
+	// under `use fatal`. It follows the text, not the frames.
+	var tryDepth = 0
+	// Where the expression starts whose value is about to be tested for
+	// truth or definedness: a call there may give a `Failure` without
+	// throwing it, whatever `use fatal` says.
+	var fatalExemptPosition = -1
+	// The cells that keep the values `FIRST` phasers gave, by where the
+	// keyword of each stands.
+	var firstValueCells: [Int: Value] = [:]
+	// The loops whose bodies are complete and had `LAST` phasers, until
+	// the code behind each loop is emitted: the register that tells
+	// whether a turn ran, where the phasers start and where they go on,
+	// and how many functions were around the one the loop stands in.
+	var finishedLoopPhases: [(flag: Register, section: Label, resume: Label, depth: Int)] = []
 	// The cells of the constants computed so far, by where each
 	// declaration stands; see `constantCell`.
 	var constantCells: [Int: Value] = [:]
@@ -293,6 +335,18 @@ struct CodeGenerator {
 	// The cell that holds the value of each, by the position of its
 	// keyword.
 	var initCells: [Int: Value] = [:]
+	// The names of the variables the `INIT` constructs of the unit use.
+	// A variable of such a name in a scope other than the unit's starts
+	// out, each time its scope is entered, with what the construct left
+	// in storage that exists before the program runs; see
+	// `emitVariableStorage`. Empty in a unit without the construct.
+	var initVariableNames: Set<String> = []
+	// Set by whoever emits the statements of a handler block, right
+	// before: where the code goes on when a `CATCH` or `CONTROL` written
+	// directly in those statements has dealt with what they threw. The
+	// handler block has then dealt with its own exception too. Read and
+	// cleared by the scope it is meant for.
+	var handlerCaughtTarget: Label?
 	// In a generator that compiles a `BEGIN` construct: the scope the
 	// construct stands in. The names of the program around it are found
 	// from there; see `compileTimeLocation`. Nil in the generator of a
@@ -870,6 +924,16 @@ struct CodeGenerator {
 			try emitStateVariableStorage(variable, type: type, into: register, at: position, &runtime)
 			return
 		}
+		// A variable an `INIT` construct may use gets its storage here
+		// when no code that ran while the unit was read asked for it:
+		// the construct runs before this scope is entered, and what it
+		// stores has to be somewhere by then. The unit's own variables
+		// are handed to the construct directly (`emitInitSection`).
+		let servesInit = !initVariableNames.isEmpty && variable.scope == .my && !isRoutineVariable
+			&& scope != environment.unitScope && variable.role == .variable && initVariableNames.contains(variable.name)
+		if servesInit {
+			environment.prepareCompileTimeStorage(of: variable.name, from: scope, &runtime)
+		}
 		guard variable.scope == .my, !isRoutineVariable, let prepared = environment.preparedStorage(of: variable.name, in: scope) else {
 			try emitNewVariableStorage(variable, type: type, scope: scope, into: register, at: position, &runtime)
 			return
@@ -881,7 +945,7 @@ struct CodeGenerator {
 			return
 		}
 		try emitNewVariableStorage(variable, type: type, scope: scope, into: register, at: position, &runtime)
-		if isScalar && !runtime.heap.isDefined(prepared) {
+		if isScalar && !servesInit && !runtime.heap.isDefined(prepared) {
 			return
 		}
 		let mark = nextRegister
@@ -891,7 +955,20 @@ struct CodeGenerator {
 		if isScalar {
 			builder.emit(.decont, left, left)
 		}
-		builder.emit(.assign, register, left)
+		if isScalar && servesInit {
+			// Whether anything was stored is known only when the
+			// program runs; a variable nothing was stored in keeps what
+			// its own container starts with.
+			let copy = builder.newLabel()
+			let done = builder.newLabel()
+			builder.emitJump(.jumpIfDefined, left, to: copy)
+			builder.emitJump(to: done)
+			builder.bind(copy)
+			builder.emit(.assign, register, left)
+			builder.bind(done)
+		} else {
+			builder.emit(.assign, register, left)
+		}
 		release(to: mark)
 	}
 
@@ -1020,7 +1097,9 @@ struct CodeGenerator {
 		boundNames = TreeSurvey.boundVariables(in: program.statements)
 		leaveIsUsed = TreeSurvey.calls("leave", in: program.statements)
 		scopesAreLeft = TreeSurvey.leavesScopes(program.statements)
+		loopPhasersAreUsed = scopesAreLeft && TreeSurvey.usesLoopPhasers(program.statements)
 		stateIsDeclared = TreeSurvey.declaresState(program.statements)
+		initVariableNames = TreeSurvey.initVariableNames(in: program.statements)
 		let start = program.range.lowerBound
 		let result = try allocate(at: start)
 		try emitFunctionEntry(program.statements, scope: environment.unitScope, at: start, &runtime)
@@ -1082,13 +1161,30 @@ struct CodeGenerator {
 	// Hands the `END` blocks compiled so far over: those of a program to
 	// the queue of what runs at its end, those of a module to the module,
 	// which every program that uses it queues them from.
+	//
+	// The blocks written in code that ran while the unit was read are
+	// queued with them, each where it stands among the others: the order
+	// at the end of the program is that of the text, whenever the code
+	// around a block ran.
 	mutating func queueEndPhasers(_ runtime: inout Runtime) {
-		for phaser in endPhasers.sorted(by: { $0.position < $1.position }) {
-			if let module = exportingModule {
+		var queued: [(position: Int, closure: Value, module: String?)] = environment.takeCompileTimeEndPhasers()
+		for phaser in endPhasers {
+			queued.append((position: phaser.position, closure: phaser.closure, module: exportingModule))
+		}
+		for phaser in queued.sorted(by: { $0.position < $1.position }) {
+			if let module = phaser.module {
 				runtime.addModuleEndPhaser(phaser.closure, module: module)
 			} else {
 				runtime.addEndPhaser(phaser.closure)
 			}
+		}
+	}
+
+	// Leaves the `END` blocks of code that runs while the unit is read
+	// with the environment, until the unit queues its own.
+	mutating func deferEndPhasers(_ runtime: inout Runtime) {
+		for phaser in endPhasers {
+			environment.addCompileTimeEndPhaser(phaser.closure, at: phaser.position, module: exportingModule, &runtime)
 		}
 	}
 
@@ -1130,6 +1226,7 @@ struct CodeGenerator {
 		boundNames = TreeSurvey.boundVariables(in: statements)
 		leaveIsUsed = TreeSurvey.calls("leave", in: statements)
 		scopesAreLeft = TreeSurvey.leavesScopes(statements)
+		loopPhasersAreUsed = scopesAreLeft && TreeSurvey.usesLoopPhasers(statements)
 		stateIsDeclared = TreeSurvey.declaresState(statements)
 		let result = try allocate(at: position)
 		switch prefix.body {
@@ -1147,8 +1244,9 @@ struct CodeGenerator {
 		builder.emit(.ret, result)
 		let code = try builder.finish(&runtime)
 		// An `END` block written in the construct belongs to the program
-		// from now on.
-		queueEndPhasers(&runtime)
+		// from now on; the unit queues it with its own. The code object
+		// is not rooted yet, and keeping a closure allocates no object.
+		deferEndPhasers(&runtime)
 		return code
 	}
 
@@ -1338,9 +1436,11 @@ struct CodeGenerator {
 		_ runtime: inout Runtime
 	) throws {
 		if scopesAreLeft {
+			let isLoopBody = scopeIsLoopBody
+			scopeIsLoopBody = false
 			let needs = TreeSurvey.leavingNeeds(of: statements)
 			if !needs.isEmpty {
-				try emitLeavingScopeBody(statements, needs, into: target, succeedAt: succeedAt, &runtime)
+				try emitLeavingScopeBody(statements, needs, isLoopBody: isLoopBody, into: target, succeedAt: succeedAt, &runtime)
 				return
 			}
 		}
@@ -1353,6 +1453,9 @@ struct CodeGenerator {
 		succeedAt: Label?,
 		_ runtime: inout Runtime
 	) throws {
+		// Meant for this scope and for nothing nested in it.
+		let caughtTarget = handlerCaughtTarget
+		handlerCaughtTarget = nil
 		let handlers = TreeSurvey.handlers(in: statements)
 		let succeeds = TreeSurvey.hasWhen(statements)
 		if handlers.isEmpty && !succeeds {
@@ -1413,6 +1516,9 @@ struct CodeGenerator {
 		builder.emitJump(to: done)
 		builder.bind(caught)
 		builder.emit(.loadNil, target)
+		if let caughtTarget {
+			builder.emitJump(to: caughtTarget)
+		}
 		builder.bind(done)
 		// Added once the statements are complete, so that the handlers of
 		// a scope nested in this one stand in front of these.
@@ -1484,11 +1590,15 @@ struct CodeGenerator {
 			variableRegisters[block.scope] = placed
 		}
 		let unread = blockValueIsUnread
+		// The first block after the head of a loop is its body.
+		let isLoopBody = loopBodyIsNext
+		loopBodyIsNext = false
 		try enterScope(block.scope, block.statements, at: block.range.lowerBound, &runtime)
 		if block.statements.isEmpty {
 			builder.emit(.loadNil, target)
 		}
 		valueIsUnread = unread
+		scopeIsLoopBody = isLoopBody
 		if leaveIsUsed && TreeSurvey.calls("leave", in: block.statements, reach: .frame) {
 			// Where a `leave` written in the block, in this frame, goes
 			// on. A block without one is not looked for by any.
@@ -1500,6 +1610,7 @@ struct CodeGenerator {
 		} else {
 			try emitScopeBody(block.statements, into: target, &runtime)
 		}
+		scopeIsLoopBody = false
 		valueIsUnread = false
 		leaveScope()
 		release(to: mark)
@@ -1573,6 +1684,7 @@ struct CodeGenerator {
 		}
 		let mark = nextRegister
 		let value = try allocate(at: condition.range.lowerBound)
+		fatalExemptPosition = condition.range.lowerBound
 		try emitExpression(condition, into: value, &runtime)
 		builder.emitJump(outcome ? .jumpIfTrue : .jumpIfFalse, value, to: label)
 		release(to: mark)

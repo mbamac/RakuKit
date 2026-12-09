@@ -174,7 +174,7 @@ struct HandlerParserTests {
 		#expect(failure(of: "when 1 -> $t { }")?.typeName == "X::NYI")
 	}
 
-	@Test("the other phasers are not implemented yet", arguments: ["LEAVE { }", "ENTER { }", "FIRST { }", "CHECK { }"])
+	@Test("the phasers of other constructs are not implemented yet", arguments: ["QUIT { }", "CLOSE { }", "DOC BEGIN { }"])
 	func otherPhasers(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
 	}

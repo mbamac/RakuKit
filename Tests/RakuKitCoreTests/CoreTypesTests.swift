@@ -91,6 +91,10 @@ let coreExceptionClassCases: [ExceptionClassCase] = [
 	ExceptionClassCase(name: "CX::Warn", parent: "Exception"),
 	ExceptionClassCase(name: "CX::Succeed", parent: "Exception"),
 	ExceptionClassCase(name: "CX::Proceed", parent: "Exception"),
+	ExceptionClassCase(name: "CX::Take", parent: "Exception"),
+	ExceptionClassCase(name: "CX::Emit", parent: "Exception"),
+	ExceptionClassCase(name: "CX::Done", parent: "Exception"),
+	ExceptionClassCase(name: "X::Phaser::PrePost", parent: "Exception"),
 	ExceptionClassCase(name: "X::Hash::Store::OddNumber", parent: "Exception"),
 ]
 
@@ -130,10 +134,13 @@ let coreHostExceptionClassNames: [String] = [
 ]
 
 /// The types defined last of all, each with the type it descends from: the
-/// type of the code a Whatever star stands for and the type of junctions.
+/// type of the code a Whatever star stands for, the type of junctions and
+/// the types of backtraces and their frames.
 let coreLastTypeCases: [(name: String, parent: String)] = [
 	(name: "WhateverCode", parent: "Block"),
 	(name: "Junction", parent: "Mu"),
+	(name: "Backtrace", parent: "Any"),
+	(name: "Backtrace::Frame", parent: "Any"),
 ]
 
 /// The number of types a new runtime starts with: the fixed ones, the

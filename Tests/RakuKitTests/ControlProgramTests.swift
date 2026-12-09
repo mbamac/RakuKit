@@ -199,13 +199,4 @@ struct ResumeAndRethrowProgramTests {
 		#expect(result.printed == "2\n")
 	}
 
-	// The code of a BEGIN is compiled apart from the unit; a procedure of the
-	// unit is not known to it yet.
-	@Test("a BEGIN that calls a procedure of its own unit is not implemented yet")
-	func beginCallsProcedureOfTheUnit() throws {
-		let host = try CollectedInterpreter()
-		let error = try raisedError(host.interpreter, "sub f { 1 }; BEGIN { f() }")
-		#expect(error.typeName == "X::NYI")
-		#expect(host.output.text.isEmpty)
-	}
 }

@@ -1,0 +1,8 @@
+# BEGIN that uses a class or enum declared earlier in the same unit: the types
+# of the unit exist only after parsing.
+@@ BEGIN { $var = SomeClass };
+#?rakukit emit # debt: BEGIN using a type of the unit
+@@ isa-ok $var, SomeClass, 'use a class at BEGIN time';
+#?rakukit todo 'debt: BEGIN using a type of the unit'
+@@ lives-ok { enum A (a=>3); BEGIN for A.enums { } },
+#?rakukit skip 'debt: BEGIN using a type of the unit'

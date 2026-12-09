@@ -60,26 +60,49 @@ public protocol CompilationEnvironment: AnyObject {
 	/// - Throws: An error when the module or the version is not available.
 	func use(_ statement: UseStatement) throws
 
-	/// Runs a `BEGIN` construct.
+	/// Takes a `BEGIN` or a `CHECK` construct.
 	///
 	/// The parser calls this as soon as the block or the statement after
-	/// the keyword has been read, before it reads on: what the code does is
-	/// done before the rest of the text is looked at, even when that text
-	/// turns out to be wrong. The scope of a block body is closed by then;
-	/// the scopes around the construct are still open, and the code sees
-	/// what they have declared so far. A statement body has no scope of its
-	/// own: what it declares belongs to the scope the construct stands in.
+	/// the keyword has been read, before it reads on. The scope of a block
+	/// body is closed by then; the scopes around the construct are still
+	/// open, and the code sees what they have declared so far. A statement
+	/// body has no scope of its own: what it declares belongs to the scope
+	/// the construct stands in.
+	///
+	/// `BEGIN` runs here: what the code does is done before the rest of
+	/// the text is looked at, even when that text turns out to be wrong.
+	/// `CHECK` is only prepared here, while the scopes are open. It runs
+	/// when the whole unit has been read without an error, of several the
+	/// one handed over last first; whoever owns the environment starts
+	/// that, since the parser cannot tell which of its statements is the
+	/// last one. The block of `will begin` and `will check` in a variable
+	/// declaration arrives the same way, as a statement that calls it.
 	///
 	/// The node is in the syntax tree as well, at its place, with the
 	/// answer of this method in ``StatementPrefix/compileTimeValue``; the
-	/// value of the term is the value the code gave here.
+	/// value of the term is the value the code gave, or will have given by
+	/// the time the program starts.
 	/// - Parameters:
-	///   - phaser: The construct; its keyword is ``StatementPrefixKeyword/begin``.
+	///   - phaser: The construct; its keyword is ``StatementPrefixKeyword/begin``
+	///     or ``StatementPrefixKeyword/check``.
 	///   - range: The source covered by the construct, keyword included.
-	/// - Returns: A name for the value the code gave, or nil from an
+	/// - Returns: A name for the value of the code, or nil from an
 	///   environment that runs no code.
 	/// - Throws: An error when the code does not compile or throws.
 	func evaluateAtCompileTime(_ phaser: StatementPrefix, range: SourceRange) throws -> CompileTimeValueID?
+
+	/// Tells the environment that a routine declared with a name has been
+	/// read to its end.
+	///
+	/// The name was declared before the signature (``declare(_:)``); this
+	/// call hands over the whole node, signature and body, once the scope
+	/// of the routine is closed and the scope the declaration stands in is
+	/// the current one again. Code that runs while the rest of the text is
+	/// read may call the routine from then on. The node is in the syntax
+	/// tree as well, at its place. Methods and routines without a name are
+	/// not announced.
+	/// - Parameter declaration: The routine; its name is never nil.
+	func routineCompleted(_ declaration: RoutineDeclaration)
 
 	/// Finds a character by its Unicode name, as written in `\c[…]`.
 	/// - Parameter name: The name as written, without the surrounding space;
@@ -165,6 +188,10 @@ extension CompilationEnvironment {
 	/// Nothing: an environment that keeps no pragmas leaves every type as written.
 	public func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness? {
 		return nil
+	}
+
+	/// Does nothing: an environment that runs no code while it reads has no use for the routine.
+	public func routineCompleted(_ declaration: RoutineDeclaration) {
 	}
 
 	/// Does nothing: an environment that loads no modules accepts every `use`.

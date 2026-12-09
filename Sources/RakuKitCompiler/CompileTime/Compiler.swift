@@ -156,6 +156,10 @@ public enum Compiler {
 			// keeps alive; once the unit has its code, the code holds what
 			// it uses.
 			defer { environment.releaseCompileTimeRoots() }
+			// The `END` blocks of code that ran while the unit was read
+			// are queued by the code generator, among those of the unit;
+			// when the unit does not get that far, they are queued here.
+			defer { environment.queueLeftEndPhasers() }
 			if let context {
 				// A text compiled as a block of code that is running: what
 				// that code can see, the routines earlier units left
@@ -185,6 +189,13 @@ public enum Compiler {
 			// character to its last; any other text is statements.
 			let program = try asRegexPattern ? parser.parseRegexProgram() : parser.parseProgram()
 			let worries = parser.worries + environment.worries
+			// The unit has been read: what waits for that moment runs
+			// now, before any code of the unit exists.
+			do {
+				try environment.runCheckPhasers()
+			} catch let error as SyntaxError {
+				throw ParseFailure(panic: error, sorrows: [], worries: worries)
+			}
 
 			var generator = CodeGenerator(source: source, environment: environment)
 			generator.exportingModule = module

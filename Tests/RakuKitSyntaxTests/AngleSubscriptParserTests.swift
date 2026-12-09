@@ -5,9 +5,8 @@
 // position behind the bracket.
 //
 // Expected values come from running the language; the programs that were
-// tried are in `t/agents/parser-architect/e12-angle/cases.txt` and
-// `cases2.txt`, and the rule is the one those programs show in both
-// front-ends of the language.
+// tried are kept outside the repository, and the rule is the one those
+// programs show in both front-ends of the language.
 
 import RakuKitSyntax
 import Testing

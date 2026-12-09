@@ -36,7 +36,8 @@
 // the leave actions of the scopes its exception ends, and those run before
 // control arrives anywhere else. What an action throws does not stop the
 // others; it is thrown once all of them have run, in place of what was
-// ending the scope.
+// ending the scope, and when several threw, one exception names them all.
+// An `exit` calls none of the closures on its way out.
 //
 // An action that is a list of localized variables (`LeaveInfo.Kind.restore`)
 // is carried out where it is met, without a call (`settleLeaveAction`,
@@ -69,11 +70,15 @@
 
 // What the leave actions run in the course of one unwinding have thrown.
 struct LeaveFailures {
-	// The scoped root that keeps the first exception.
+	// The scoped root that keeps what was thrown: the exception of the one
+	// action that threw, or the list of the exceptions of all that did.
 	var first: ScopedRoot
 	var count = 0
-	// One of the actions called `exit`.
+	// One of the actions called `exit`, or an `exit` is what gives the
+	// frames up: no closure is called from then on.
 	var exited = false
+	// An exception is what gives the frames up.
+	var byException = false
 
 	var any: Bool { count > 0 || exited }
 }
@@ -143,27 +148,25 @@ extension Runtime {
 	// was thrown at, while the frame that threw is still the topmost:
 	// what that frame was running, and whether it can go on.
 	//
-	// A thrower can go on after a call of `die`, of `warn` or of the
-	// method `throw`: the call then simply returns. Anything else that
-	// fails, an operator or a call that could not be bound, has nothing to
-	// return, and neither has a native function that failed somewhere
-	// inside.
+	// Whether a thrower can go on is for whoever threw to say
+	// (`resumable`): `die`, `warn`, the method `throw`, the use of a
+	// `Failure`. The call then simply returns. That holds only when the
+	// throw came straight out of a call of a native function or of a
+	// method, which has a register for its result and nothing left to do;
+	// an operator that failed, or a call that could not be bound, has
+	// nothing to return.
 	mutating func noteThrowSite(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>) {
+		let declared = throwerResumes
+		throwerResumes = false
 		pendingResumable = false
 		guard task.pointee.frameCount > 0 else {
 			return
 		}
 		let record = task.pointee.frames[task.pointee.frameCount - 1]
 		heap.setPermanentRoot(core.pendingOrigin, to: .object(record.callee))
-		let word = (pc - 1).pointee
-		switch Instruction.opcode(word) {
-		case .callNative:
-			let native = UInt32(Instruction.c(word))
-			pendingResumable = native == controlSupport.dieNative || native == controlSupport.dieAgainNative
-				|| native == controlSupport.warnNative
-		case .callMethod:
-			let name = UInt32(truncatingIfNeeded: record.constants[Instruction.c(word)].rawPayload)
-			pendingResumable = name == names.throwMethod.id
+		switch Instruction.opcode((pc - 1).pointee) {
+		case .callNative, .callMethod:
+			pendingResumable = declared
 		default:
 			break
 		}
@@ -207,6 +210,17 @@ extension Runtime {
 			taking = false
 			if let suspended = suspendProducer(task, pc, floor: floor) {
 				return suspended
+			}
+			if !task.pointee.isProducer {
+				// No producer runs: the `take` is a control exception
+				// for the handler blocks of the program, and an error
+				// only when none of them takes it.
+				let message = pendingFault?.message
+				let value = heap.permanentRoot(core.pendingLabel)
+				_ = raiseControl(.take, message: message, payload: value)
+				// A handler block that resumes it lets the code go on
+				// behind the `take`.
+				throwerResumes = true
 			}
 		}
 		if failureIsPending {
@@ -360,19 +374,31 @@ extension Runtime {
 			return enterHandler(task, found.depth, found.index, pc, floor: floor)
 		}
 		if category == ExceptionCategories.warn.rawValue {
+			if let resumed = resumeRethrownWarning(task, pc, floor: floor) {
+				return resumed
+			}
 			return resumeThrower(task, pc, reporting: true)
 		}
 		if category == ExceptionCategories.return.rawValue {
 			return carryOnReturn(task, pc, floor: floor)
 		}
-		if isLoopControl || category & CoreControlExceptions.whenCategories != 0 {
+		let needsHandler = CoreControlExceptions.whenCategories | CoreControlExceptions.blockCategories
+		if isLoopControl || category & needsHandler != 0 {
 			// A loop further out may still take it, below native code;
 			// whether one does cannot be told from here, because the
 			// frames down there do not say where they wait. When none of
 			// them has a handler of the kind at all, the answer is known.
-			// No loop takes it through a leave action either. A `succeed`
-			// or a `proceed` looks for its `when` block the same way.
+			// A `succeed` or a `proceed` looks for its `when` block the
+			// same way, and a `take`, an `emit`, a `done` or a control
+			// exception of the program for a handler block.
 			if barrier < 0 && floor > 0 && loopHandlerBelow(task, floor: floor, category: category, label) {
+				return giveUp(task, pc, floor: floor)
+			}
+			if isLoopControl && barrier >= 0 {
+				// Thrown in a leave action: it ends the action, and is
+				// thrown again where the scope that is being left ends,
+				// for the loop around that scope
+				// (`raiseCollectedFailures`).
 				return giveUp(task, pc, floor: floor)
 			}
 			becomeControlFlowError(category, labelled: !label.isAbsent)
@@ -519,14 +545,22 @@ extension Runtime {
 		case .unwindAndStore:
 			// The object is made while every frame is still a root.
 			let exception = pendingExceptionObject()
-			return cutBack(task, to: depth, index, storing: exception, pc, floor: floor)
+			return cutBack(task, to: depth, index, storing: exception, category: pendingCategory, pc, floor: floor)
 		case .unwindAndJump:
-			return cutBack(task, to: depth, index, storing: .absent, pc, floor: floor)
+			return cutBack(task, to: depth, index, storing: .absent, category: pendingCategory, pc, floor: floor)
 		case .unwindAndDeliver:
 			// The value travels where a label does. The unwinding keeps
 			// it from here on.
 			let payload = heap.permanentRoot(core.pendingLabel)
-			return cutBack(task, to: depth, index, storing: payload.isAbsent ? nilValue : payload, pc, floor: floor)
+			return cutBack(
+				task,
+				to: depth,
+				index,
+				storing: payload.isAbsent ? nilValue : payload,
+				category: pendingCategory,
+				pc,
+				floor: floor
+			)
 		case .resume:
 			return resumeThrower(task, pc, reporting: false)
 		}
@@ -536,6 +570,10 @@ extension Runtime {
 	// that frame the target of its handler `index` lies outside of, and
 	// goes on at the target. `exception` is stored into the handler's
 	// container when both exist. The pending failure is over with that.
+	// `category` is the category of what the handler takes.
+	//
+	// The container gets the exception before anything is left, so that
+	// the leave actions of the scopes the exception ends find it there.
 	//
 	// The result is as that of `findHandler`: the target, or the first
 	// instruction of a leave action that runs first, or what came of a
@@ -545,6 +583,7 @@ extension Runtime {
 		to depth: Int,
 		_ index: Int,
 		storing exception: Value,
+		category: UInt32,
 		_ pc: UnsafePointer<UInt64>,
 		floor: Int
 	) -> UnsafePointer<UInt64>? {
@@ -556,6 +595,13 @@ extension Runtime {
 		record.pointee.handlerIndex = Int32(index)
 		record.pointee.leavesFinal = 1
 		record.pointee.keeping = Int32(handler.target)
+		record.pointee.byException = category == ExceptionCategories.catch.rawValue ? 1 : 0
+		if !exception.isAbsent && handler.register != HandlerInfo.noRegister && handler.action != .unwindAndDeliver {
+			let slot = task.pointee.registers[Int(owner.base) + Int(handler.register)]
+			if slot.isContainer {
+				heap.setField(slot.ref, ScalarLayout.value, exception)
+			}
+		}
 		clearPendingFailure()
 		return continueUnwinding(task)
 	}
@@ -629,10 +675,11 @@ extension Runtime {
 			return failedHandler(task, pc, floor: floor)
 		}
 		let category = pendingCategory
-		// Of the control exceptions only a warning goes on where it was
-		// thrown.
+		// Whoever threw it said whether it can go on where it was thrown:
+		// `next`, `last`, `redo` and `return` as the routines throw them
+		// cannot; a warning, a `take` and an object thrown by the method
+		// `throw` can.
 		let resumable = pendingResumable
-			&& (category == ExceptionCategories.catch.rawValue || category == ExceptionCategories.warn.rawValue)
 		registers[slot] = block
 		registers[slot + 1] = exception
 		task.pointee.activations[task.pointee.activationCount] = HandlerActivation(
@@ -644,7 +691,8 @@ extension Runtime {
 			blockDepth: Int32(top + 1),
 			category: category,
 			group: handler.group,
-			resumable: resumable ? 1 : 0
+			// 2: thrown again by `.rethrow`, which nothing resumes.
+			resumable: resumable ? 1 : (pendingRethrown ? 2 : 0)
 		)
 		task.pointee.activationCount += 1
 		// While its handler runs, the failure is on its way nowhere: the
@@ -711,7 +759,7 @@ extension Runtime {
 		pendingFault = fault
 		pendingThrowDepth = Int(record.blockDepth) - 1
 		pendingCategory = record.category
-		pendingResumable = record.resumable != 0
+		pendingResumable = record.resumable == 1
 		pendingSearchedFloor = -1
 		heap.setPermanentRoot(core.pendingException, to: exception)
 		heap.setPermanentRoot(core.pendingLabel, to: record.payload)
@@ -734,7 +782,15 @@ extension Runtime {
 		let floor = loopFloor(task)
 		let ownerDepth = Int(record.ownerDepth)
 		if handled {
-			return try continuing(cutBack(task, to: ownerDepth, Int(record.handlerIndex), storing: record.exception, pc, floor: floor))
+			return try continuing(cutBack(
+				task,
+				to: ownerDepth,
+				Int(record.handlerIndex),
+				storing: record.exception,
+				category: record.category,
+				pc,
+				floor: floor
+			))
 		}
 		// Not taken: the block's frame goes, and the search goes on with
 		// the handler after this one. The record of the block goes with
@@ -812,6 +868,47 @@ extension Runtime {
 
 	// MARK: What nobody takes
 
+	// A warning nobody took that is the exception of a handler block that
+	// is running: the block threw it again. It is written out as every
+	// warning nobody takes, and then the code that gave the warning goes
+	// on, not the block, which ends like one that resumed its exception.
+	// Nil when the pending warning is no such thing.
+	mutating func resumeRethrownWarning(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>, floor: Int) -> UnsafePointer<UInt64>? {
+		let exception = heap.permanentRoot(core.pendingException)
+		guard isException(exception) else {
+			return nil
+		}
+		var found = -1
+		var index = task.pointee.activationCount - 1
+		while index >= 0 {
+			let record = task.pointee.activations[index]
+			if record.exception == exception && Int(record.blockDepth) < task.pointee.frameCount {
+				found = index
+				break
+			}
+			index -= 1
+		}
+		guard found >= 0 else {
+			return nil
+		}
+		let record = task.pointee.activations[found]
+		guard record.resumable == 1, record.category == ExceptionCategories.warn.rawValue else {
+			return nil
+		}
+		// The place the warning was given at, which the exception knows.
+		var text = (pendingFault?.message ?? "") + "\n"
+		let origin = heap.field(exception.ref, ExceptionLayout.frame)
+		let line = heap.field(exception.ref, ExceptionLayout.line)
+		if origin.isObject {
+			text += traceLine(ofCode: heap.codeObject(of: origin.ref), line: line.isInt ? Int(line.intValue) : nil) + "\n"
+		}
+		write(text, to: .standardError)
+		clearPendingFailure()
+		pendingFault = InternalFault(code: .exception, message: "An exception is being resumed", typeName: CoreControlExceptions.resumeTypeName)
+		resumeRecord = found
+		return finishResume(task, pc, floor: floor)
+	}
+
 	// A warning no handler took, or one a handler silenced: the thrower
 	// goes on. With `reporting` its message and the place it was given at
 	// go to the standard error of the program first.
@@ -849,6 +946,16 @@ extension Runtime {
 	// its name, and where it was. A text compiled while the program ran
 	// is named without the directory it was given for its errors.
 	func traceLine(ofCode code: ObjRef, line: Int?) -> String {
+		let parts = traceParts(ofCode: code)
+		if let line {
+			return "  in \(parts.kind) \(parts.name) at \(parts.file) line \(line)"
+		}
+		return "  in \(parts.kind) \(parts.name) at \(parts.file)"
+	}
+
+	// What an error report says of a code object: the kind of code it is
+	// (`sub`, `method`, `block`), its name and the name of its source.
+	func traceParts(ofCode code: ObjRef) -> (kind: String, name: String, file: String) {
 		let type = heap.codePayload(code).pointee.closureType
 		var file = heap.sourceName(ofCode: code)
 		var name = heap.name(ofCode: code)
@@ -865,10 +972,7 @@ extension Runtime {
 			// The code of a whole source is named after it.
 			name = "<unit>"
 		}
-		if let line {
-			return "  in \(kind) \(name) at \(file) line \(line)"
-		}
-		return "  in \(kind) \(name) at \(file)"
+		return (kind, name, file)
 	}
 
 	// Tells whether an error report leaves the frames of a code object
@@ -913,17 +1017,51 @@ extension Runtime {
 	// `proceed` that no `when` block takes, is an error of the program,
 	// thrown where the control exception was: the pending failure becomes
 	// that exception, at the same place.
+	//
+	// So is a `take` outside of a `gather`, an `emit` or a `done` nothing
+	// is there to receive, and a control exception of a class of the
+	// program that no handler block takes.
 	mutating func becomeControlFlowError(_ category: UInt32, labelled: Bool) {
 		let word = controlClass(ExceptionCategories(rawValue: category)).word
 		let line = pendingFault?.line
-		// What was missing around the word.
-		let enclosing = category & CoreControlExceptions.whenCategories != 0 ? "when clause" : "loop construct"
+		var message: String
+		// What was thrown, and what was missing around it.
+		var illegal = word
+		var enclosing = ""
+		if category == ExceptionCategories.take.rawValue {
+			// `take` and `take-rw` each name themselves.
+			message = pendingFault?.message ?? ""
+			if !message.hasSuffix("without gather") {
+				message = "take without gather"
+			}
+			illegal = String(message.dropLast(" without gather".count))
+			enclosing = "gather"
+		} else if category == ExceptionCategories.emit.rawValue || category == ExceptionCategories.done.rawValue {
+			enclosing = "supply or react"
+			message = "\(word) without \(enclosing)"
+		} else if category == ExceptionCategories.otherControl.rawValue
+			|| (category & CoreControlExceptions.loopCategories != 0 && pendingResumable)
+		{
+			// An object of the program, or the object of a loop jump the
+			// program made and threw itself, which is the only loop jump
+			// that can be resumed: it names no word that was written
+			// without its construct.
+			illegal = "control exception"
+			enclosing = "handler"
+			message = "control exception without handler"
+		} else {
+			enclosing = category & CoreControlExceptions.whenCategories != 0 ? "when clause" : "loop construct"
+			message = "\(labelled ? "labeled " : "")\(word) without \(enclosing)"
+		}
 		pendingFault = InternalFault(
 			code: .exception,
-			message: "\(labelled ? "labeled " : "")\(word) without \(enclosing)",
+			message: message,
 			line: line,
 			typeName: ExceptionName.controlFlow.name
 		)
+		if !illegal.isEmpty {
+			pendingFault?.fields = [FaultField("illegal", .string(illegal)), FaultField("enclosing", .string(enclosing))]
+		}
 		pendingCategory = ExceptionCategories.catch.rawValue
 		pendingResumable = false
 		heap.setPermanentRoot(core.pendingException, to: .absent)
@@ -1010,6 +1148,11 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		var failures = LeaveFailures(first: heap.protect(.absent))
+		// An `exit` runs no closure of the scopes it ends; what they
+		// localized is put back all the same.
+		failures.exited = exiting
+		failures.byException = pendingFault != nil && !exiting && !returning && !resuming
+			&& pendingCategory == ExceptionCategories.catch.rawValue
 		dropFrames(task, to: count, from: abandonedPC, &failures)
 		abandonedPC = nil
 		if failures.any {
@@ -1048,17 +1191,56 @@ extension Runtime {
 			if settleLeaveAction(entry, task, record, returned: nil) {
 				continue
 			}
+			let isPost = entry.flags & LeaveInfo.Flags.isPost.rawValue != 0
+			if failures.exited || (isPost && failures.count > 0) {
+				continue
+			}
 			// The scope may be left before its closure exists.
 			let callable = heap.decont(task.pointee.registers[Int(record.base) + Int(entry.register)])
 			guard heap.isInvocable(callable) else {
 				continue
 			}
+			let scope = heap.openScope()
 			var argument: UnsafePointer<Value>? = nil
-			if entry.argument != LeaveInfo.noRegister {
+			if entry.flags & LeaveInfo.Flags.passesOutcome.rawValue != 0 {
+				// The value lies in a slot of its own while the action
+				// runs: the register may be written to meanwhile.
+				let outcome = leaveOutcome(entry, task, record, returned: nil)
+				let held = heap.protect(outcome)
+				argument = UnsafePointer(heap.scopedRootPointer(held))
+			} else if entry.argument != LeaveInfo.noRegister {
 				argument = UnsafePointer(task.pointee.registers) + (Int(record.base) + Int(entry.argument))
 			}
+			let before = failures.count
 			runLeaveAction(task, callable.ref, passing: argument, above: Int(record.limit), &failures)
+			heap.closeScope(scope)
+			if isPost && failures.byException && failures.count > before {
+				// A check that fails while an exception ends its scope
+				// says nothing the exception has not said. It can only
+				// have been the first to fail, see above.
+				failures.count = before
+				heap.setScopedRoot(failures.first, to: .absent)
+			}
 		}
+	}
+
+	// The value a scope ended with, for an action that is called with it
+	// (`LeaveInfo.Flags.passesOutcome`): what the frame returns, when the
+	// scope is the body of its code and the frame returns; otherwise what
+	// the register of the outcome holds, and `Nil` without one.
+	func leaveOutcome(
+		_ entry: LeaveInfo,
+		_ task: UnsafeMutablePointer<VMTask>,
+		_ record: FrameRecord,
+		returned: Value?
+	) -> Value {
+		var outcome = Value.absent
+		if let returned, entry.flags & LeaveInfo.Flags.frameScope.rawValue != 0 {
+			outcome = returned
+		} else if entry.outcome != LeaveInfo.noRegister {
+			outcome = task.pointee.registers[Int(record.base) + Int(entry.outcome)]
+		}
+		return outcome.isAbsent ? nilValue : outcome
 	}
 
 	// Does what a leave action asks for without a call, and tells whether
@@ -1084,10 +1266,23 @@ extension Runtime {
 		// when the code ran off its end and left a defined value in the
 		// register of its outcome, which holds nothing defined before.
 		var succeeded = false
+		var outcome = Value.absent
 		if let returned, entry.flags & LeaveInfo.Flags.frameScope.rawValue != 0 {
-			succeeded = scopeSucceeded(with: returned)
+			outcome = returned
 		} else if entry.outcome != LeaveInfo.noRegister {
-			succeeded = scopeSucceeded(with: task.pointee.registers[Int(record.base) + Int(entry.outcome)])
+			outcome = task.pointee.registers[Int(record.base) + Int(entry.outcome)]
+		}
+		if !outcome.isAbsent {
+			succeeded = scopeSucceeded(with: outcome)
+			if !isRestore && !succeeded {
+				// A closure that asks how its scope ended has looked at
+				// the value: a `Failure` among the answers counts as
+				// looked at, and does not throw when nobody reads it.
+				let content = heap.decont(outcome)
+				if isFailure(content) {
+					markHandled(content)
+				}
+			}
 		}
 		if isRestore {
 			restoreLocalized(task.pointee.registers[Int(record.base) + Int(entry.register)], succeeded: succeeded)
@@ -1126,9 +1321,8 @@ extension Runtime {
 				// Neither has anywhere to go from a scope that is ending.
 				clearPendingFailure()
 			} else if let exception = takeException() {
-				if failures.count == 0 {
-					heap.setScopedRoot(failures.first, to: exception)
-				}
+				let held = collectFailure(exception, into: heap.scopedRoot(failures.first), count: failures.count)
+				heap.setScopedRoot(failures.first, to: held)
 				failures.count += 1
 			}
 		}
@@ -1147,11 +1341,66 @@ extension Runtime {
 			pendingFault = InternalFault(code: .exception, message: "The program called exit", typeName: CoreProgram.exitTypeName)
 			return
 		}
-		if failures.count == 1 {
-			_ = raiseObject(heap.scopedRoot(failures.first), keepingOrigin: true, asControl: false)
-		} else {
-			_ = raise(.phaserExceptions, "Multiple exceptions were thrown by LEAVE/POST phasers")
+		raiseCollectedFailures(heap.scopedRoot(failures.first), count: failures.count)
+	}
+
+	// What leave actions have thrown so far, with one more exception:
+	// `held` is what `count` actions threw before, the exception of one or
+	// the list of those of several. Neither value has to be rooted; the
+	// result is not, and whoever keeps the failures stores it at once.
+	mutating func collectFailure(_ exception: Value, into held: Value, count: Int) -> Value {
+		if count == 0 {
+			return exception
 		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(held)
+		heap.protect(exception)
+		if count == 1 {
+			return makeList([held, exception])
+		}
+		listPush(held, exception)
+		return held
+	}
+
+	// Makes what leave actions threw the pending failure: the exception
+	// of the one that failed, or one exception that names all of them, in
+	// the order they were thrown. `failures` is as `collectFailure` left
+	// it and does not have to be rooted.
+	mutating func raiseCollectedFailures(_ failures: Value, count: Int) {
+		if count == 1 {
+			// A `next`, `last` or `redo` an action ended with is what it
+			// was: the loop around the scope takes it.
+			var asControl = false
+			if let control = controlCategory(of: heap.decont(failures)) {
+				asControl = control.rawValue & CoreControlExceptions.loopCategories != 0
+			}
+			_ = raiseObject(failures, keepingOrigin: true, asControl: asControl)
+			return
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(failures)
+		let exception = heap.keep(makeException(
+			.phaserExceptions,
+			message: "Multiple exceptions were thrown by LEAVE/POST phasers",
+			fields: [(name: "exceptions", value: failures)]
+		))
+		// A class that keeps them in an array attribute gets them there.
+		let type = heap.typeID(of: exception)
+		for member in types.mro(of: type) {
+			guard let index = types.attributeIndex(named: "exceptions", sigil: .array, in: member) else {
+				continue
+			}
+			do {
+				let target = try attribute(of: exception, declaredBy: member, index: index)
+				try assign(failures, to: target)
+			} catch {
+				clearPendingFailure()
+			}
+			break
+		}
+		_ = raiseObject(exception, keepingOrigin: false, asControl: false)
 	}
 
 	// The instruction `leaveTo`: leaves the scopes of the topmost frame
@@ -1214,6 +1463,8 @@ extension Runtime {
 			failedDropping: 0,
 			exited: 0,
 			carriedExit: 0,
+			byException: 0,
+			actionIsPost: 0,
 			failureCount: 0,
 			count: Int32(count),
 			nextAction: 0,
@@ -1341,6 +1592,8 @@ extension Runtime {
 		if unwinding.pointee.kind == .frameReturn && depth == Int(unwinding.pointee.count) {
 			returned = registers[Int(record.resultSlot)]
 		}
+		let skipsClosures = unwinding.pointee.exited != 0
+			|| (unwinding.pointee.kind == .actionEnded && unwinding.pointee.carriedExit != 0)
 		var index = Int(unwinding.pointee.nextAction)
 		while index < count {
 			let entry = info.pointee.leaves[index]
@@ -1354,16 +1607,25 @@ extension Runtime {
 			if settleLeaveAction(entry, task, record, returned: returned) {
 				continue
 			}
+			// An `exit` runs no closure of the scopes it ends, and a
+			// check made after a scope is not made once something else
+			// has failed.
+			let isPost = entry.flags & LeaveInfo.Flags.isPost.rawValue != 0
+			if skipsClosures || (isPost && unwinding.pointee.failureCount > 0) {
+				continue
+			}
 			// The scope may be left before its closure exists.
 			let callable = heap.decont(registers[Int(record.base) + Int(entry.register)])
 			guard heap.isInvocable(callable) else {
 				continue
 			}
 			unwinding.pointee.nextAction = Int32(index)
+			unwinding.pointee.actionIsPost = isPost ? 1 : 0
 			// The frames given up so far are out of reach from here on.
 			let slot = Int(record.limit)
 			task.pointee.top = slot
-			let takesArgument = entry.argument != LeaveInfo.noRegister
+			let passesOutcome = entry.flags & LeaveInfo.Flags.passesOutcome.rawValue != 0
+			let takesArgument = passesOutcome || entry.argument != LeaveInfo.noRegister
 			guard task.pointee.unwindingCount < task.pointee.unwindingCapacity,
 				slot + (takesArgument ? 3 : 2) <= task.pointee.registerCapacity
 			else {
@@ -1377,7 +1639,9 @@ extension Runtime {
 			registers[slot + 1] = callable
 			var caller = controlSupport.leaveCaller
 			if takesArgument {
-				registers[slot + 2] = registers[Int(record.base) + Int(entry.argument)]
+				registers[slot + 2] = passesOutcome
+					? leaveOutcome(entry, task, record, returned: returned)
+					: registers[Int(record.base) + Int(entry.argument)]
 				caller = controlSupport.leaveCallerWithArgument
 			}
 			do {
@@ -1410,12 +1674,17 @@ extension Runtime {
 			unwinding.pointee.exited = 1
 		} else if returning || resuming {
 			clearPendingFailure()
+		} else if unwinding.pointee.actionIsPost != 0 && unwinding.pointee.byException != 0 {
+			// A check that fails while an exception ends its scope says
+			// nothing the exception has not said.
+			clearPendingFailure()
 		} else if let exception = takeException() {
-			if unwinding.pointee.failureCount == 0 {
-				unwinding.pointee.firstFailure = exception
-			}
+			// The record is the topmost one, and a root of what it holds.
+			let held = collectFailure(exception, into: unwinding.pointee.firstFailure, count: Int(unwinding.pointee.failureCount))
+			unwinding.pointee.firstFailure = held
 			unwinding.pointee.failureCount += 1
 		}
+		unwinding.pointee.actionIsPost = 0
 	}
 
 	// The instruction `endLeave`: the leave action called from the topmost
@@ -1430,6 +1699,7 @@ extension Runtime {
 		task.pointee.frameCount = top
 		task.pointee.top = Int(task.pointee.frames[top - 1].limit)
 		task.pointee.unwindings[count - 1].actionDepth = -1
+		task.pointee.unwindings[count - 1].actionIsPost = 0
 		return try continuing(continueUnwinding(task))
 	}
 
@@ -1461,6 +1731,7 @@ extension Runtime {
 		let record = beginUnwinding(task, .actionEnded, to: barrier, from: pc, floor: loopFloor(task))
 		record.pointee.carried = carried
 		record.pointee.carriedExit = carriedExit
+		record.pointee.byException = carried.isAbsent ? 0 : 1
 		return continueUnwinding(task)
 	}
 
@@ -1472,6 +1743,8 @@ extension Runtime {
 		let parent = task.pointee.unwindings + (task.pointee.unwindingCount - 1)
 		parent.pointee.actionDepth = -1
 		task.pointee.top = Int(task.pointee.frames[task.pointee.frameCount - 1].limit)
+		let wasPost = parent.pointee.actionIsPost != 0
+		parent.pointee.actionIsPost = 0
 		var exception = unwinding.carried
 		var exited = unwinding.carriedExit != 0
 		if unwinding.exited != 0 {
@@ -1479,17 +1752,19 @@ extension Runtime {
 		} else if unwinding.failureCount == 1 {
 			exception = unwinding.firstFailure
 		} else if unwinding.failureCount > 1 {
-			_ = raise(.phaserExceptions, "Multiple exceptions were thrown by LEAVE/POST phasers")
+			// The record that held the exceptions is gone, and nothing
+			// has allocated since; making the one that names them all
+			// protects them first.
+			raiseCollectedFailures(unwinding.firstFailure, count: Int(unwinding.failureCount))
 			exception = takeException() ?? .absent
 		}
 		// Whichever exception it is, nothing has allocated since it was
 		// last rooted or made.
 		if exited {
 			parent.pointee.exited = 1
-		} else if !exception.isAbsent {
-			if parent.pointee.failureCount == 0 {
-				parent.pointee.firstFailure = exception
-			}
+		} else if !exception.isAbsent && !(wasPost && parent.pointee.byException != 0) {
+			let held = collectFailure(exception, into: parent.pointee.firstFailure, count: Int(parent.pointee.failureCount))
+			parent.pointee.firstFailure = held
 			parent.pointee.failureCount += 1
 		}
 	}
@@ -1503,10 +1778,8 @@ extension Runtime {
 			pendingFault = InternalFault(code: .exception, message: "The program called exit", typeName: CoreProgram.exitTypeName)
 			return
 		}
-		if unwinding.failureCount == 1 {
-			_ = raiseObject(unwinding.firstFailure, keepingOrigin: true, asControl: false)
-		} else {
-			_ = raise(.phaserExceptions, "Multiple exceptions were thrown by LEAVE/POST phasers")
-		}
+		// The record is gone and nothing has allocated since: what it held
+		// is protected before anything is made.
+		raiseCollectedFailures(unwinding.firstFailure, count: Int(unwinding.failureCount))
 	}
 }

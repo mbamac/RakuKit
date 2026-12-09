@@ -121,6 +121,11 @@ struct Unwinding: BitwiseCopyable {
 	var exited: UInt8
 	// For `actionEnded`: 1 when the action ended by an `exit`.
 	var carriedExit: UInt8
+	// 1 when an exception is what gives the frames up or ends the scopes:
+	// a check made after a scope then fails without consequence.
+	var byException: UInt8
+	// 1 while the action that runs is such a check (`LeaveInfo.Flags.isPost`).
+	var actionIsPost: UInt8
 	// How many actions threw.
 	var failureCount: Int32
 	// The number of frames that stay.
@@ -141,7 +146,9 @@ struct Unwinding: BitwiseCopyable {
 	var position: UnsafePointer<UInt64>?
 	// For `leaveScopes`: where the frame goes on.
 	var target: UnsafePointer<UInt64>?
-	// The exception of the first action that threw. A root.
+	// What the actions threw: the exception of the one that did, or the
+	// list of the exceptions of all that did, in the order they threw. A
+	// root.
 	var firstFailure: Value
 	// For `cutBack`: the exception the handler stores. For `actionEnded`:
 	// what the action threw. A root.

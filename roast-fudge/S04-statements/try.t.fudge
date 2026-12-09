@@ -1,8 +1,3 @@
-# die with several arguments keeps them as a list in the payload (stage 17).
-@@ ok $!.payload[0] === $p, '$!.payload[0] is the first argument to &die';
-#?rakukit 2 skip 'stage 17: die with several arguments (payload is a list)'
-@@ ok $!.payload[0] ~~ X::NYI, '$!.payload[0] is the Exception';
-#?rakukit skip 'stage 17: die with several arguments (payload is a list)'
 # The yada term ... is stage 32 (stubs).
 @@ lives-ok { try ... }, '... failure does not escape try (statement form)';
 #?rakukit skip 'stage 32: yada term ...'

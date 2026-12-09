@@ -306,8 +306,8 @@ extension Runtime {
 
 	// Tells whether a scope that ended with a value has succeeded: the
 	// value is defined. A type object, `Nil`, a `Failure` and an empty
-	// `Slip` are not; no method is asked, and a `Failure` stays as
-	// unhandled as it was.
+	// `Slip` are not; no method is asked. Whoever asks for a closure of
+	// the program marks a `Failure` as handled (`settleLeaveAction`).
 	func scopeSucceeded(with value: Value) -> Bool {
 		let content = heap.decont(value)
 		guard heap.isDefined(content), content != nilValue else {

@@ -2,7 +2,7 @@
 // the text that, read back as a program, gives an equal value.
 //
 // Expected values come from running the language, not from the code under
-// test: `t/agents/test-writer/work/bf1.raku` prints each of them. Pairs,
+// test: a program kept outside the repository prints each of them. Pairs,
 // hashes and buffers cannot be described by an `Operand`; their forms are
 // checked as programs in `RakuFormProgramTests`.
 

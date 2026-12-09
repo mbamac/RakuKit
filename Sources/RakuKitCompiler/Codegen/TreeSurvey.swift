@@ -62,16 +62,72 @@ enum TreeSurvey {
 		/// `let` is: how the scope ends matters.
 		var usesLet = false
 		/// Number of blocks variables of the scope are declared with to
-		/// run when it is left (`will leave`).
+		/// run when it is left (`will leave`, `will keep`, `will undo`).
 		var leavePhasers = 0
+		/// The phasers written in the scope, in source order.
+		var phasers: [PhaserSite] = []
 
-		var isEmpty: Bool { !localizes && leavePhasers == 0 }
+		var isEmpty: Bool { !localizes && leavePhasers == 0 && phasers.isEmpty }
 	}
 
-	/// What the statements of one scope ask of leaving it.
+	/// A phaser written in a scope (`ENTER`, `LEAVE` and their kin).
+	struct PhaserSite {
+		let phaser: Phaser
+		/// Whether the phaser is a statement by itself: nobody reads its
+		/// value where it stands.
+		var isStatement: Bool
+	}
+
+	/// Tells whether a phase of a variable (`will`) is one that runs when
+	/// the scope of the variable is left.
+	static func runsAtExit(_ phase: VariablePhase) -> Bool {
+		switch phase.blockPhase {
+		case .leave?, .keep?, .undo?:
+			return true
+		default:
+			return false
+		}
+	}
+
+	/// A block a variable is declared with to run at the entry of its
+	/// scope or with the turns of the loop around it (`will enter`,
+	/// `will first`, `will next`, `will last`, `will pre`), as the phaser
+	/// of the scope it is: a statement that calls the block. Nil for every
+	/// other phase.
+	///
+	/// The condition of `will pre` has no text of its own for the error
+	/// of a check that fails.
+	static func scopePhaser(_ phaser: VariablePhaser, of variable: Variable) -> PhaserSite? {
+		guard let phase = phaser.phase.blockPhase, !runsAtExit(phase), phase != .post else {
+			return nil
+		}
+		let whole = SourceRange(phaser.keywordRange.lowerBound, phaser.block.body.range.upperBound)
+		// The blocks of the entry see the variable, in which nothing has
+		// been stored yet; those of the turns of a loop see what the
+		// turn has as its topic.
+		var seen = variable
+		if phase == .next || phase == .last {
+			seen = Variable(sigil: .scalar, name: "_", range: variable.range)
+		}
+		let argument = Expr(kind: .variable(seen), range: variable.range)
+		let callee = Expr(kind: .arrowBlock(phaser.block), range: phaser.block.body.range)
+		let invocation = Invocation(
+			callee: callee, arguments: ArgumentList(arguments: [.positional(argument)], range: variable.range))
+		let call = Expr(kind: .invocation(invocation), range: whole)
+		let statement = Statement(kind: .expression(call), range: whole)
+		return PhaserSite(
+			phaser: Phaser(phase: phase, body: .statement(statement), keywordRange: phaser.keywordRange),
+			isStatement: true)
+	}
+
+	/// What the statements of one scope ask of leaving it, and the phasers
+	/// written in the scope.
 	static func leavingNeeds(of statements: [Statement]) -> LeavingNeeds {
 		var needs = LeavingNeeds()
-		visit(statements, reach: .scope) { expression in
+		// The phasers that are statements by themselves, by where their
+		// keywords stand.
+		var statementPhasers: Set<Int> = []
+		visit(statements, reach: .scope, { expression in
 			switch expression.kind {
 			case .localized(let localized):
 				needs.localizes = true
@@ -79,8 +135,12 @@ enum TreeSurvey {
 					needs.usesLet = true
 				}
 			case .declaration(let declaration):
-				for phaser in declaration.traits.phasers where phaser.phase == .leave {
-					needs.leavePhasers += 1
+				for phaser in declaration.traits.phasers {
+					if runsAtExit(phaser.phase) {
+						needs.leavePhasers += 1
+					} else if let site = scopePhaser(phaser, of: declaration.variable) {
+						needs.phasers.append(site)
+					}
 				}
 			case .declarationList(let list):
 				// A block written after a list runs once for every
@@ -89,14 +149,73 @@ enum TreeSurvey {
 				for element in list.elements where element.variable != nil {
 					named += 1
 				}
-				for phaser in list.traits.phasers where phaser.phase == .leave {
-					needs.leavePhasers += named
+				for phaser in list.traits.phasers {
+					if runsAtExit(phaser.phase) {
+						needs.leavePhasers += named
+						continue
+					}
+					for element in list.elements {
+						if let variable = element.variable, let site = scopePhaser(phaser, of: variable) {
+							needs.phasers.append(site)
+						}
+					}
+				}
+			case .phaser(let phaser):
+				needs.phasers.append(PhaserSite(phaser: phaser, isStatement: false))
+				// A statement after a phaser that runs at the exit has
+				// no scope of its own: an `ENTER` written in it is one
+				// of this scope, and the statement reads its value.
+				if runsAtExit(phaser.phase), case .statement(let statement) = phaser.body {
+					visit(statement, reach: .scope) { inner in
+						if case .phaser(let nested) = inner.kind, nested.phase == .enter {
+							needs.phasers.append(PhaserSite(phaser: nested, isStatement: false))
+						}
+					}
+				}
+			default:
+				break
+			}
+		}, each: { statement in
+			if case .expression(let expression) = statement.kind, case .phaser(let phaser) = expression.kind {
+				statementPhasers.insert(phaser.keywordRange.lowerBound)
+			}
+		})
+		var index = 0
+		while index < needs.phasers.count {
+			if statementPhasers.contains(needs.phasers[index].phaser.keywordRange.lowerBound) {
+				needs.phasers[index].isStatement = true
+			}
+			index += 1
+		}
+		needs.phasers.sort { $0.phaser.keywordRange.lowerBound < $1.phaser.keywordRange.lowerBound }
+		return needs
+	}
+
+	/// Tells whether a phaser of a loop (`FIRST`, `LAST`) is written
+	/// anywhere in the statements, however deep. Only then do loops keep
+	/// the mark such a phaser asks about.
+	static func usesLoopPhasers(_ statements: [Statement]) -> Bool {
+		var found = false
+		visit(statements, reach: .unit) { expression in
+			switch expression.kind {
+			case .phaser(let phaser):
+				if phaser.phase == .first || phaser.phase == .last {
+					found = true
+				}
+			case .declaration(let declaration):
+				// `will first` and `will last` on a variable.
+				for phaser in declaration.traits.phasers where phaser.phase == .first || phaser.phase == .last {
+					found = true
+				}
+			case .declarationList(let list):
+				for phaser in list.traits.phasers where phaser.phase == .first || phaser.phase == .last {
+					found = true
 				}
 			default:
 				break
 			}
 		}
-		return needs
+		return found
 	}
 
 	/// Tells whether any scope of the statements, however deep, asks
@@ -106,7 +225,7 @@ enum TreeSurvey {
 		var found = false
 		visit(statements, reach: .unit) { expression in
 			switch expression.kind {
-			case .localized:
+			case .localized, .phaser:
 				found = true
 			case .declaration(let declaration):
 				if !declaration.traits.phasers.isEmpty {
@@ -456,6 +575,25 @@ enum TreeSurvey {
 			}
 		}
 		return found
+	}
+
+	/// The names of the variables the `INIT` constructs of the statements
+	/// use, in whatever scope or nested function the constructs stand;
+	/// empty when there is no such construct.
+	static func initVariableNames(in statements: [Statement]) -> Set<String> {
+		var names: Set<String> = []
+		visit(statements, reach: .unit) { expression in
+			guard case .statementPrefix(let prefix) = expression.kind, prefix.keyword == .initial else {
+				return
+			}
+			switch prefix.body {
+			case .block(let block):
+				names.formUnion(variableNames(in: block.statements))
+			case .statement(let statement):
+				names.formUnion(variableNames(in: [statement]))
+			}
+		}
+		return names
 	}
 
 	/// The `CATCH` and `CONTROL` blocks of a scope, in source order: the
@@ -917,7 +1055,7 @@ enum TreeSurvey {
 			// and `INIT` govern runs in a frame of its own. What `try`
 			// governs runs where it stands: a statement in the scope
 			// around it, a block in a scope of its own.
-			if prefix.keyword == .begin {
+			if prefix.keyword == .begin || prefix.keyword == .check {
 				break
 			}
 			// What `do`, `once` and `quietly` govern runs where it stands
@@ -1023,6 +1161,42 @@ enum TreeSurvey {
 			.match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass:
 			// Kept out of this function, like the expressions of roles.
 			visitLaterExpression(expression, reach: reach, body, each: each)
+		case .phaser(let phaser):
+			visitPhaser(phaser, reach: reach, body, each: each)
+		}
+	}
+
+	/// Tells whether a phase runs when its scope is left, as a closure in
+	/// a frame of its own; the others run where the scope stands.
+	static func runsAtExit(_ phase: BlockPhase) -> Bool {
+		switch phase {
+		case .leave, .keep, .undo, .post:
+			return true
+		case .enter, .first, .next, .last, .pre:
+			return false
+		}
+	}
+
+	// What a phaser contains. One that runs at the entry of its scope or
+	// with the turns of a loop runs in the frame of that scope: a
+	// statement in the scope itself, a block in a scope of its own. One
+	// that runs when the scope is left is a frame of its own, like a block
+	// used as a value.
+	@inline(never)
+	static func visitPhaser(_ phaser: Phaser, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void) {
+		if runsAtExit(phaser.phase) && reach != .unit && reach != .routine {
+			return
+		}
+		switch phaser.body {
+		case .statement(let statement):
+			visit(statement, reach: reach, body, each: each)
+		case .block(let block):
+			if reach != .scope {
+				visit(block.statements, reach: reach, body, each: each)
+			}
+		case .topicBlock(let arrow):
+			visit(arrow.signature, reach: reach, body, each: each)
+			visit(arrow.body.statements, reach: reach, body, each: each)
 		}
 	}
 

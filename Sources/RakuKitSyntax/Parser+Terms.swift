@@ -20,12 +20,11 @@ extension Parser {
 	static let unsupportedKeywords: Set<String> = [
 		"macro", "regex", "token", "rule",
 		"unit", "also",
-		"use", "no", "need", "import", "require",
-		"while", "until", "for", "repeat", "given", "with", "without", "orwith",
+		"require",
+		"while", "until", "for", "given", "with", "without",
 		"whenever", "react", "supply", "start", "hyper",
 		"race", "anon", "augment", "supersede",
-		"CHECK", "ENTER", "LEAVE", "KEEP", "UNDO", "FIRST", "NEXT", "LAST", "PRE",
-		"POST", "QUIT", "CLOSE", "DOC",
+		"QUIT", "CLOSE", "DOC",
 	]
 
 	/// Names that stand for a package of the language itself wherever they
@@ -753,6 +752,9 @@ extension Parser {
 			return TermResult(expression: Expr(kind: .call(call), range: SourceRange(start, lexer.position)))
 		}
 		if isKeywordEnd(at: end) {
+			if let phaser = try parsePhaserWord(word, start: start) {
+				return phaser
+			}
 			switch word.text {
 			case "sub":
 				lexer.position = end
@@ -800,15 +802,6 @@ extension Parser {
 			case "try":
 				lexer.position = end
 				return try parseStatementPrefix(.`try`, start: start)
-			case "END":
-				lexer.position = end
-				return try parseStatementPrefix(.end, start: start)
-			case "BEGIN":
-				lexer.position = end
-				return try parseStatementPrefix(.begin, start: start)
-			case "INIT":
-				lexer.position = end
-				return try parseStatementPrefix(.initial, start: start)
 			case "gather":
 				lexer.position = end
 				return try parseStatementPrefix(.gather, start: start)
@@ -1749,7 +1742,19 @@ extension Parser {
 		lexer.advance()
 		try lexer.skipWhitespace()
 		var index: Expr? = nil
-		if lexer.peek() != "}" {
+		if let word = lexer.peekIdentifier(), word.text == "CATCH" || word.text == "CONTROL",
+			CharacterClass.isWhitespace(lexer.scalar(at: word.end))
+		{
+			// The braces of a subscript open no scope, so a handler written
+			// in them is one of the block around the subscript. It stands
+			// in the tree as the only statement in parentheses, where a
+			// handler has no value: the key is none.
+			let handlerStart = lexer.position
+			lexer.position = word.end
+			let handler = try parseHandler(kind: word.text == "CATCH" ? .catch : .control, start: handlerStart)
+			index = Expr(kind: .parentheses([handler]), range: handler.range)
+			try lexer.skipWhitespace()
+		} else if lexer.peek() != "}" {
 			index = try parseExpression()
 			try lexer.skipWhitespace()
 			if lexer.peek() == ";" {
@@ -2054,6 +2059,14 @@ extension Parser {
 				lexer.position = word.end
 				return try parseConstantDeclaration(scope: scope, type: type, start: start)
 			}
+			if let word = lexer.peekIdentifier(), word.text == "sub", isKeywordEnd(at: word.end) {
+				// `our Int sub f { … }`: the type is that of what the routine returns.
+				if scope == .state {
+					throw makeError(stateScopeError(declaring: word.text), at: lexer.position)
+				}
+				lexer.position = word.end
+				return try parseRoutineDeclaration(start: start, scope: scope, multiplicity: .single, returnType: type)
+			}
 		}
 		guard Sigil(scalar: next) != nil else {
 			throw makeError(.malformed(what: scope.rawValue), at: keywordEnd)
@@ -2224,10 +2237,8 @@ extension Parser {
 	/// name written in small letters is no trait at all.
 	static let variableTraitNames: Set<String> = ["default", "dynamic", "export"]
 
-	/// The moments after `will` that are not handled yet.
-	static let unsupportedVariablePhases: Set<VariablePhase> = [
-		.check, .`init`, .end, .enter, .keep, .undo, .first, .next, .last, .pre, .post,
-	]
+	/// The moments after `will` that are not handled.
+	static let unsupportedVariablePhases: Set<VariablePhase> = [.`init`, .post, .end]
 
 	/// The error for a trait of a variable that does not exist.
 	func unknownVariableTrait(_ type: String, _ subtype: String) -> SyntaxError.Kind {
@@ -2281,9 +2292,15 @@ extension Parser {
 					throw notYetImplemented("Variable trait 'will \(phase.rawValue) {...}'", at: variableStart)
 				}
 				let block = try parseVariablePhaserBlock(after: phaseWord.end)
-				if phase == .begin {
-					try runVariablePhaser(block, sigil: sigil, keywordRange: keywordRange)
+				if phase == .begin || phase == .check {
+					try runVariablePhaser(
+						block, sigil: sigil, keyword: phase == .begin ? .begin : .check, keywordRange: keywordRange)
 				} else {
+					// The block is a phaser of the scope the declaration
+					// stands in, which is the innermost open one again.
+					if let blockPhase = phase.blockPhase {
+						scopeFacts[scopeFacts.count - 1].phases.formUnion(BlockPhaseSet(blockPhase))
+					}
 					traits.phasers.append(VariablePhaser(phase: phase, block: block, keywordRange: keywordRange))
 				}
 				continue
@@ -2335,24 +2352,23 @@ extension Parser {
 		guard lexer.peek() == "{" else {
 			throw makeError(.missing(what: "block"), at: keywordEnd)
 		}
-		let braceStart = lexer.position
-		let scope = openScope(.block)
-		scopeFacts[scopeFacts.count - 1].hasSignature = true
-		let topic = Variable(sigil: .scalar, name: "_", range: SourceRange(braceStart, braceStart))
-		try declare(.parameter(topic))
-		let body = try parseBraces(scope: scope)
-		closeScope()
-		let parameter = Parameter(kind: .positional, type: nil, variable: topic, traits: [.raw], range: topic.range)
-		return ArrowBlock(signature: Signature(parameters: [parameter], range: topic.range), body: body)
+		return try parseTopicBraces()
 	}
 
-	/// Runs the block of `will begin` now, while the program is read.
+	/// Hands the block of `will begin` or `will check` to the environment:
+	/// the first runs now, while the program is read, the second when the
+	/// unit has been read, in one queue with the `CHECK` constructs.
 	///
-	/// The variable does not exist yet at this moment, so the block is
+	/// The variable does not exist at these moments, so the block is
 	/// handed a fresh variable of the same sigil: it sees the right kind of
 	/// thing, and what it stores there is lost. The call is given to the
-	/// environment as a `BEGIN` construct.
-	func runVariablePhaser(_ block: ArrowBlock, sigil: Sigil, keywordRange: SourceRange) throws {
+	/// environment as a `BEGIN` or `CHECK` construct.
+	func runVariablePhaser(
+		_ block: ArrowBlock,
+		sigil: Sigil,
+		keyword: StatementPrefixKeyword,
+		keywordRange: SourceRange
+	) throws {
 		let whole = SourceRange(keywordRange.lowerBound, block.body.range.upperBound)
 		let fresh = AnonymousVariableDeclaration(
 			scope: .my, type: nil, sigil: sigil == .code ? .scalar : sigil, initializer: nil)
@@ -2362,7 +2378,7 @@ extension Parser {
 			callee: callee, arguments: ArgumentList(arguments: [.positional(argument)], range: keywordRange))
 		let call = Expr(kind: .invocation(invocation), range: whole)
 		let prefix = StatementPrefix(
-			keyword: .begin, body: .statement(Statement(kind: .expression(call), range: whole)),
+			keyword: keyword, body: .statement(Statement(kind: .expression(call), range: whole)),
 			keywordRange: keywordRange)
 		_ = try environment.evaluateAtCompileTime(prefix, range: whole)
 	}

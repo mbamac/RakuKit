@@ -551,7 +551,8 @@ struct VMLeaveActionBehaviourTests {
 		let depth = runtime.frameDepth
 		#expect(exited)
 		#expect(status == 3)
-		#expect(log.texts == ["a", "b"])
+		// An exit ends the run at once: the actions after it do not run.
+		#expect(log.texts == ["a"])
 		#expect(depth == 0)
 	}
 
@@ -574,7 +575,8 @@ struct VMLeaveActionBehaviourTests {
 		let status = runtime.exitStatus
 		#expect(exited)
 		#expect(status == 4)
-		#expect(log.texts == ["a"])
+		// The exit comes first, so the closure after it does not run.
+		#expect(log.texts == [])
 	}
 
 	@Test(arguments: HeapMode.allCases)

@@ -61,6 +61,14 @@ extension CodeGenerator {
 				}
 				parents.append(type)
 			}
+			if declaration.roles.contains(where: { $0.name.text == "X::Control" }),
+				!parents.contains(where: { runtime.types.isSubtype($0, of: .exception) })
+			{
+				// A class that does the role of control exceptions is an
+				// exception: it can be thrown, and its instances carry
+				// what the machine keeps in one.
+				parents.append(.exception)
+			}
 			if parents.isEmpty && declaration.isGrammar {
 				// A grammar that names no parent is a `Grammar`.
 				parents.append(runtime.grammarType)

@@ -16,7 +16,6 @@ DerivedData/
 .claude/
 /*.md
 !README.md
-!STATUS.md
 !API.md
 
 # Private: working files, references, backups

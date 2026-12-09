@@ -1,0 +1,10 @@
+# Autothreading of all() in a smartmatch is stage 21.
+@@ ok all(@fails) ~~ Failure, '@fails is full of fail';
+#?rakukit todo 'stage 21: all(@fails) ~~ Failure (autothreading)'
+# $!.pending is speculative and not implemented (not required behaviour).
+~~ ok $!.pending ~~ List, '$!.pending returns a List';
+#?rakukit 2 skip 'excluded: $!.pending is speculative'
+~~ is +($!.pending.grep( ! *.handled )), 4,
+#?rakukit todo 'excluded: $!.pending is speculative'
+~~ is $fails_thrown, 2, 'unhandled Failures in $! at block exit are thrown';
+#?rakukit todo 'excluded: $!.pending is speculative'

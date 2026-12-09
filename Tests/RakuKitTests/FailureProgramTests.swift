@@ -1,9 +1,8 @@
 // `Failure` and the trace of an error nothing caught, run as whole programs
 // through the public API.
 //
-// Expected output comes from running the language; the programs are in
-// `t/agents/test-writer/e11eval/cases-failure.txt` and
-// `t/agents/test-writer/e11eval/trace/`, which a script there runs. A trace
+// Expected output comes from running the language; the programs are
+// kept outside the repository. A trace
 // of an `EVAL` shows the frame of the text and the frame that called it.
 // The places where this program differs from the language on purpose say so.
 

@@ -53,4 +53,7 @@ public func installBuiltins(into runtime: inout Runtime) {
 	installCodeIntrospectionBuiltins(into: &runtime)
 	// Last: a stand-in is declared only for a name no type has.
 	StubTypes.install(into: &runtime)
+	// After everything else, so that the native functions registered
+	// before keep their numbers.
+	ExceptionForms.install(into: &runtime)
 }

@@ -8,8 +8,8 @@
 // bound, which is what the stress mode is there to check: an argument that
 // is a `Seq` is produced in the middle of binding.
 //
-// Expected values come from running the language; the programs are in
-// `t/agents/test-writer/e12b/cases.txt`. Where this program differs from the
+// Expected values come from running the language with the reference
+// programs kept outside the repository. Where this program differs from the
 // language on purpose (`+@a` of one `Seq` is an `Array`, a procedure that
 // returns a `Seq` kept in a variable is run), no case is listed.
 

@@ -173,6 +173,11 @@ enum CoreLists {
 		// Code as the index is run first: it may store into the target.
 		let place = try runtime.elementPlace(index, in: target)
 		let object = runtime.heap.decont(target)
+		if runtime.isFailure(object) {
+			// An element of a failure is the failure, as unhandled as it
+			// was: whoever uses it finds out what went wrong.
+			return object
+		}
 		let holdsNothing = target.isContainer && !runtime.heap.isDefined(object) && object != runtime.nilValue
 		if place.position < 0 {
 			// There is no such element anywhere. The failure is the

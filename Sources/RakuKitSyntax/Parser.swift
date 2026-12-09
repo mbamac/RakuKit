@@ -139,6 +139,9 @@ public struct Parser {
 		/// The constants with a sigil declared directly in the scope, each
 		/// as it is written.
 		var constants: Set<String> = []
+		/// The phasers written directly in the scope, by keyword or after
+		/// `will` in the declaration of a variable.
+		var phases: BlockPhaseSet = []
 	}
 
 	/// True when the name, written with its sigil, stands for a constant
@@ -204,7 +207,7 @@ public struct Parser {
 		while let statement = try parseNextStatement() {
 			statements.append(statement)
 		}
-		return Program(statements: statements, range: SourceRange(start, lexer.position))
+		return Program(statements: statements, range: SourceRange(start, lexer.position), phases: scopeFacts[0].phases)
 	}
 
 	/// Parses the next statement of the source and its terminator.
@@ -1353,10 +1356,12 @@ public struct Parser {
 		markStatementEnd()
 		// The scope of the braces is the innermost open one again: every
 		// scope opened between them has been closed. Its placeholders are
-		// the parameters of the block.
-		let placeholders = Parser.placeholderParameters(scopeFacts[scopeFacts.count - 1].placeholders)
+		// the parameters of the block, and the phasers met in it are its own.
+		let facts = scopeFacts[scopeFacts.count - 1]
+		let placeholders = Parser.placeholderParameters(facts.placeholders)
 		return Block(
-			statements: statements, scope: scope, range: SourceRange(start, lexer.position), placeholders: placeholders)
+			statements: statements, scope: scope, range: SourceRange(start, lexer.position), placeholders: placeholders,
+			phases: facts.phases)
 	}
 
 	/// Where a placeholder stands in the signature it is part of:

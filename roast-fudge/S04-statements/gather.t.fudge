@@ -2,9 +2,6 @@
 # gather { ... }.List is not lazy yet (stage 22, lazy lists); block 8.
 @@8 {
 #?rakukit skip 'stage 22: lazy List from gather'
-# INIT take inside gather (stage 17); block 23.
-@@23 {
-#?rakukit skip 'stage 17: INIT phaser in compiled code'
 @@13 {
 #?rakukit skip 'stage 21: sequence operator (1...*); %% is stage 18'
 # The is rw trait on an attribute is stage 36 (block 14).

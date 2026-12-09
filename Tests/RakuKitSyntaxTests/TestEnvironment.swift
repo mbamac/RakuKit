@@ -202,6 +202,13 @@ final class TestEnvironment: CompilationEnvironment {
 		return answersCompileTimeCalls ? CompileTimeValueID(compileTimeCalls.count) : nil
 	}
 
+	/// The named routines the parser announced as read to their end, in order.
+	private(set) var completedRoutines: [RoutineDeclaration] = []
+
+	func routineCompleted(_ declaration: RoutineDeclaration) {
+		completedRoutines.append(declaration)
+	}
+
 	func use(_ statement: UseStatement) throws {
 		usedModules.append(statement)
 		guard case .module(let name) = statement.target else {

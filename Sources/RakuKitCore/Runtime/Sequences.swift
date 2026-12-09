@@ -775,6 +775,10 @@ enum CoreSequences {
 	static func forSource(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(1, arguments, "for-source", &runtime)
 		let source = arguments[0]
+		// Walking a `Failure` nobody handled is using it.
+		if !source.isContainer {
+			try runtime.sink(source)
+		}
 		guard runtime.isSeq(source) || runtime.isRange(source) else {
 			return try CoreHashes.forSource(&runtime, arguments)
 		}

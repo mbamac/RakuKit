@@ -904,13 +904,13 @@ extension Parser {
 			noteRegexCode()
 			let scope = openScope(.block)
 			let term = try parseDoubleQuoted()
-			closeScope()
+			let stringFacts = closeScope()
 			if case .string(let text) = term.expression.kind {
 				atoms.append(regexCompared(regexNode(.literal(text), from: start), context))
 			} else {
 				let range = SourceRange(start, lexer.position)
 				let statement = Statement(kind: .expression(term.expression), range: range)
-				let block = Block(statements: [statement], scope: scope, range: range)
+				let block = Block(statements: [statement], scope: scope, range: range, phases: stringFacts.phases)
 				let interpolation = RegexInterpolation(source: .block(block), isPattern: false)
 				atoms.append(regexCompared(regexNode(.interpolation(interpolation), from: start), context))
 			}
@@ -1644,12 +1644,12 @@ extension Parser {
 				list = ArgumentList(
 					arguments: try self.arguments(from: expression), range: SourceRange(argumentsStart, lexer.position))
 			}
-			closeScope()
+			let argumentFacts = closeScope()
 			arguments = list
 			let range = SourceRange(argumentsStart, lexer.position)
 			let method = MethodCall(invocant: topic, name: name, nameRange: SourceRange(nameStart, nameEnd), arguments: list)
 			let statement = Statement(kind: .expression(Expr(kind: .methodCall(method), range: range)), range: range)
-			call = Block(statements: [statement], scope: scope, range: range)
+			call = Block(statements: [statement], scope: scope, range: range, phases: argumentFacts.phases)
 		}
 		guard lexer.peek() == ">" else {
 			throw regexAssertionUnclosed(from: start, at: lexer.position)

@@ -950,7 +950,7 @@ struct ErrorTests {
 		"my $y ::= 1",
 		"1 R- 2",
 		"$x.?name", "1 Z+ 2", "4 !eq 5",
-		"LEAVE { }",
+		"QUIT { }",
 		"@$x", "Foo::",
 	])
 	func notYetImplemented(code: String) {

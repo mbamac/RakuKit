@@ -289,8 +289,11 @@ public struct ExceptionCategories: OptionSet, BitwiseCopyable, Sendable, Hashabl
 	public static let emit = ExceptionCategories(rawValue: 1 << 9)
 	/// `done`.
 	public static let done = ExceptionCategories(rawValue: 1 << 10)
+	/// A control exception of a class of the program: an object whose
+	/// class does the role `X::Control`.
+	public static let otherControl = ExceptionCategories(rawValue: 1 << 11)
 	/// Every control exception.
-	public static let control = ExceptionCategories(rawValue: 0x7FE)
+	public static let control = ExceptionCategories(rawValue: 0xFFE)
 }
 
 /// What the machine does when a handler takes an exception.
@@ -451,6 +454,17 @@ public struct LeaveInfo: BitwiseCopyable, Sendable, Equatable {
 		public static let onFailure = Flags(rawValue: 1 << 1)
 		/// A closure that is called only when the scope has succeeded.
 		public static let onSuccess = Flags(rawValue: 1 << 2)
+		/// The closure is called with the value its scope ended with as
+		/// its one argument, in place of ``LeaveInfo/argument``: the value
+		/// the frame returns, for a range that is the body of the code
+		/// and a frame that returns; the content of
+		/// ``LeaveInfo/outcome`` otherwise, `Nil` when no register is
+		/// named.
+		public static let passesOutcome = Flags(rawValue: 1 << 3)
+		/// A check made after the scope: it is passed over once another
+		/// action of the same unwinding has failed, and what it throws
+		/// itself is dropped when an exception is what ends the scope.
+		public static let isPost = Flags(rawValue: 1 << 4)
 	}
 
 	/// The value of ``argument`` and ``outcome`` that names no register.

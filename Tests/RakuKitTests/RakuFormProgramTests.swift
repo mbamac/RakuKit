@@ -2,8 +2,7 @@
 // the fields of two exceptions, as programs of the whole interpreter.
 //
 // Expected values come from running the language, not from the code under
-// test: `t/agents/test-writer/work/bf1.raku` and `bf2.raku` print each of
-// them. Where the interpreter differs from the language, the case says so.
+// test: programs kept outside the repository print each of them. Where the interpreter differs from the language, the case says so.
 
 import RakuKit
 import Testing

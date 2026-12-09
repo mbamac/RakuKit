@@ -35,7 +35,8 @@ enum CoreProgram {
 	static let exitTypeName = "RakuKit::Exit"
 
 	// `exit`: ends the program with a status, 0 when none is given. The
-	// blocks queued for the end of the program still run.
+	// blocks queued for the end of the program still run; the closures
+	// that wait for the scopes the program is in to be left do not.
 	static func exit(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		var status = 0
 		if arguments.count > 0 {
@@ -218,6 +219,7 @@ extension Runtime {
 	public mutating func raiseExit(status: Int) -> Raise {
 		exitStatus = status
 		pendingFault = InternalFault(code: .exception, message: "The program called exit", typeName: CoreProgram.exitTypeName)
+		throwerResumes = false
 		pendingThrowDepth = -1
 		heap.setPermanentRoot(core.pendingException, to: .absent)
 		return Raise()

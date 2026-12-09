@@ -4,8 +4,7 @@
 // through the public API.
 //
 // Expected output comes from running the language (default front-end); the
-// programs are in `t/agents/raku-oracle/e16/a01`, `a02`, `a07`, `a13` and
-// `t/agents/test-writer/e16/spec-mod.txt`, which `gen.pl` there runs. One place
+// programs are kept outside the repository. One place
 // differs from what the language does: a declaration under a loop modifier in
 // the main scope of a program keeps its value there as everywhere else. An
 // arrow under `given` or `while` is left out, because the language does not

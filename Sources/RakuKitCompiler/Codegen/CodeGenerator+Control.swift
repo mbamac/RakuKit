@@ -43,6 +43,15 @@ extension CodeGenerator {
 	// and, above it, where the body leaves the value of a turn. Nil for a
 	// loop nobody reads.
 	mutating func beginLoopValues(_ collecting: Bool, at position: Int, _ runtime: inout Runtime) throws -> Register? {
+		pendingLoopFlag = nil
+		if loopPhasersAreUsed {
+			// Every loop starts here, in front of its first turn: the
+			// register that tells whether a turn has started lives as
+			// long as the loop does.
+			let flag = try allocate(at: position)
+			builder.emitLoadBool(flag, false)
+			pendingLoopFlag = flag
+		}
 		guard collecting, let list = runtime.findRoutine("infix:<,>"),
 			runtime.findRoutine(Runtime.loopCollectRoutineName) != nil
 		else {
@@ -72,6 +81,7 @@ extension CodeGenerator {
 	// The value of a loop that is over: the values of its turns, as a
 	// `Seq` or as the list they were gathered in, or `Nil`.
 	mutating func emitLoopValue(_ values: Register?, asSeq: Bool, at position: Int, into target: Register, _ runtime: inout Runtime) {
+		emitFinishedLoopPhases()
 		guard let values else {
 			builder.emit(.loadNil, target)
 			return

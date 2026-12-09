@@ -63,22 +63,44 @@ extension CodeGenerator {
 	// The statements of a scope that has something to do when it is left;
 	// see the head of this file. The registers taken here are given back
 	// by whoever entered the scope, with everything else of it.
+	//
+	// The phasers of the scope are laid out around its statements; see
+	// the head of `CodeGenerator+Phasers.swift`.
 	@inline(never)
 	mutating func emitLeavingScopeBody(
 		_ statements: [Statement],
 		_ needs: TreeSurvey.LeavingNeeds,
+		isLoopBody: Bool,
 		into target: Register,
 		succeedAt: Label?,
 		_ runtime: inout Runtime
 	) throws {
 		let position = statements.first?.range.lowerBound ?? 0
+		// What the caller said about the value of the scope, before the
+		// phasers emitted in front of the statements use the word up.
+		let valueWasUnread = valueIsUnread
+		// A jump out of the statements would pass the leave actions by.
+		handlerCaughtTarget = nil
+		let phases = PhaserPlan(needs.phasers, isLoopBody: isLoopBody && !loops.isEmpty)
+		// A check made before the scope stands in front of everything of
+		// it: when it fails, nothing of the scope has happened.
+		for phaser in phases.pre {
+			try emitPhaserCheck(phaser, &runtime)
+		}
 		let list = try allocate(at: position)
 		builder.emit(.loadNil, list)
 		var outcome: Register?
-		if needs.usesLet {
-			// Nothing defined until the scope has run to its end.
+		if needs.usesLet || phases.asksOutcome || needs.leavePhasers > 0 {
+			// Nothing defined until the scope has run to its end. A check
+			// made after the scope is handed this when the scope did not
+			// get there.
 			let register = try allocate(at: position)
-			builder.emit(.loadNil, register)
+			if phases.post.isEmpty {
+				builder.emit(.loadNil, register)
+			} else {
+				let undefined = builder.constant(typeObject: .mu)
+				builder.emit(.loadConst, register, undefined)
+			}
 			outcome = register
 		}
 		// A scope is entered again and again, in a loop for one; a closure
@@ -98,10 +120,17 @@ extension CodeGenerator {
 		for scope in scopeChain where scope.rawValue >= 0 {
 			programScopes += 1
 		}
+		// The registers of the closures that run when the scope is left,
+		// and the cells of the values `ENTER` phasers give.
+		let exits = try emitPhaserHomes(phases, at: position, &runtime)
 		let start = builder.newLabel()
 		let end = builder.newLabel()
 		builder.bind(start)
+		// The closures exist from the entry on: whatever ends the scope,
+		// an exception at its entry included, finds them.
+		try emitExitClosures(exits, &runtime)
 		leavingScopes.append(LeavingScope(list: list, phasers: phasers, phaserCount: needs.leavePhasers))
+		try emitEntryPhasers(phases, at: position, &runtime)
 		// A place the caller wants a `when` of the scope to go on at lies
 		// outside of the range: the `when` goes to a place inside, which
 		// leaves the scope for it.
@@ -109,9 +138,25 @@ extension CodeGenerator {
 		if succeedAt != nil {
 			inner = builder.newLabel()
 		}
-		try emitPlainScopeBody(statements, into: target, succeedAt: inner, &runtime)
+		// A closure that asks how the scope ended looks at its value
+		// before anybody else does: a `Failure` nobody reads is thrown
+		// behind the scope, when the closures have run, and not by the
+		// last statement.
+		let sinksBehind = valueWasUnread && outcome != nil
+		valueIsUnread = valueWasUnread && !sinksBehind
+		if phases.next.isEmpty {
+			try emitPlainScopeBody(statements, into: target, succeedAt: inner, &runtime)
+		} else {
+			try emitBodyWithNextPhasers(statements, phases, into: target, succeedAt: inner, &runtime)
+		}
+		valueIsUnread = false
 		let scope = leavingScopes.removeLast()
-		if let outcome {
+		// The value of a unit is no value for its own scope, whoever
+		// reads it afterwards: the scope ends like one that gave nothing
+		// defined. A text compiled while a program runs is a block of
+		// that program and ends like one.
+		let endsWithoutValue = !isEvaluatedText && compileTimeScope == nil && enclosing.isEmpty && programScopes == 1
+		if let outcome, !endsWithoutValue {
 			builder.emit(.move, outcome, target)
 		}
 		builder.emitLeave(to: end)
@@ -123,12 +168,52 @@ extension CodeGenerator {
 			builder.emitLeave(to: succeedAt)
 		}
 		builder.bind(end)
-		// In the order they run.
-		if needs.localizes {
-			builder.addRestoreAction(from: start, to: end, list: list, outcome: outcome, isFrameScope: programScopes == 1)
+		// What a leave action throws when the scope runs off its end is
+		// thrown at the instruction the scope ends in front of. That has
+		// to be one of the code around the scope, so that a handler
+		// whose range ends right behind the scope still covers it; this
+		// one does nothing else.
+		builder.emit(.move, target, target)
+		if sinksBehind, let last = statements.last, mayLeaveFailure(last) {
+			try emitSink(target, of: last, &runtime)
 		}
-		for action in scope.actions.reversed() {
-			builder.addLeaveAction(from: start, to: end, running: action.closure, passing: action.argument)
+		if !phases.last.isEmpty {
+			try emitLastPhasers(phases, &runtime)
+		}
+		// In the order they run: what was localized is put back, then the
+		// closures, the one written last first, then the checks made
+		// after the scope, the same way.
+		let isFrameScope = programScopes == 1
+		if needs.localizes {
+			builder.addRestoreAction(from: start, to: end, list: list, outcome: outcome, isFrameScope: isFrameScope)
+		}
+		var actions: [(closure: Register, argument: Register?, flags: LeaveInfo.Flags, position: Int)] = []
+		for action in scope.actions {
+			actions.append((closure: action.closure, argument: action.argument, flags: action.flags, position: action.position))
+		}
+		for exit in exits where exit.phaser.phase != .post {
+			actions.append((closure: exit.closure, argument: nil, flags: exit.flags, position: exit.phaser.keywordRange.lowerBound))
+		}
+		// One block written after a list of variables stands at one place
+		// for all of them; their closures lie in the order of the list.
+		actions.sort { $0.position != $1.position ? $0.position > $1.position : $0.closure.index > $1.closure.index }
+		for exit in exits.reversed() where exit.phaser.phase == .post {
+			actions.append((closure: exit.closure, argument: nil, flags: exit.flags, position: exit.phaser.keywordRange.lowerBound))
+		}
+		for action in actions {
+			var flags = action.flags
+			let dependsOnOutcome = !flags.isDisjoint(with: [.onSuccess, .onFailure, .passesOutcome])
+			if dependsOnOutcome && isFrameScope {
+				flags.insert(.frameScope)
+			}
+			builder.addLeaveAction(
+				from: start,
+				to: end,
+				running: action.closure,
+				passing: action.argument,
+				outcome: dependsOnOutcome ? outcome : nil,
+				flags: flags
+			)
 		}
 	}
 
@@ -196,7 +281,22 @@ extension CodeGenerator {
 	@inline(never)
 	mutating func emitVariablePhaser(_ phaser: VariablePhaser, of variable: Variable, _ runtime: inout Runtime) throws {
 		let position = phaser.keywordRange.lowerBound
-		guard phaser.phase == .leave else {
+		// A block that runs when the scope is left, always or by how the
+		// scope ended. The phases of the entry and of loops are phasers
+		// of the scope, laid out with the ones written as statements
+		// (`TreeSurvey.scopePhaser`): nothing happens where the
+		// declaration stands.
+		var flags: LeaveInfo.Flags = []
+		switch phaser.phase.blockPhase {
+		case .leave?:
+			break
+		case .keep?:
+			flags = [.onSuccess]
+		case .undo?:
+			flags = [.onFailure]
+		case .enter?, .first?, .next?, .last?, .pre?:
+			return
+		default:
 			throw notYetImplemented("Variable trait 'will \(phaser.phase.rawValue) {...}'", at: position)
 		}
 		guard !leavingScopes.isEmpty else {
@@ -225,7 +325,7 @@ extension CodeGenerator {
 		setLine(position)
 		emitClosure(function, into: closure)
 		leavingScopes[index].usedPhasers += 1
-		leavingScopes[index].actions.append((closure: closure, argument: home))
+		leavingScopes[index].actions.append((closure: closure, argument: home, flags: flags, position: position))
 	}
 
 	// MARK: Types narrowed by :D and :U on variables

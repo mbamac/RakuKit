@@ -45,10 +45,13 @@ extension Parser {
 	///   - start: Where the declaration starts, declarators included.
 	///   - scope: The declarator in front of the routine, if any.
 	///   - multiplicity: Whether `multi` or `proto` introduced the routine.
+	///   - returnType: The type written between the declarator and `sub`,
+	///     as in `our Int sub f { … }`: the type of what the routine returns.
 	mutating func parseRoutineDeclaration(
 		start: Int,
 		scope: DeclarationScope?,
-		multiplicity: RoutineMultiplicity
+		multiplicity: RoutineMultiplicity,
+		returnType: TypeConstraint? = nil
 	) throws -> TermResult {
 		var headEnd = lexer.position
 		try lexer.skipWhitespace()
@@ -133,9 +136,31 @@ extension Parser {
 		let usesCallerContext = callerContextUses.removeLast()
 		closeScope()
 
+		if let returnType {
+			// The type in front of `sub` says what `-->` in the signature
+			// says, so that is where the tree keeps it.
+			if var written = signature {
+				if written.returnType != nil {
+					throw notYetImplemented("Two return types of one routine", at: returnType.range.lowerBound)
+				}
+				written.returnType = returnType
+				signature = written
+			} else if body.placeholders.isEmpty {
+				// Without a signature and without placeholder variables
+				// the routine takes no arguments.
+				signature = Signature(parameters: [], returnType: returnType, range: returnType.range)
+			} else {
+				throw notYetImplemented(
+					"A return type in front of a routine with placeholder variables", at: returnType.range.lowerBound)
+			}
+		}
+
 		let declaration = RoutineDeclaration(
 			scope: scope, multiplicity: multiplicity, name: name, nameRange: nameRange, signature: signature, body: body,
 			traits: traits, usesCallerContext: usesCallerContext, export: export)
+		if name != nil {
+			environment.routineCompleted(declaration)
+		}
 		let range = SourceRange(start, lexer.position)
 		return TermResult(expression: Expr(kind: .routine(declaration), range: range))
 	}
@@ -1168,12 +1193,142 @@ extension Parser {
 		return term
 	}
 
-	/// Hands a `BEGIN` construct to the compilation environment, which runs
-	/// it before the parser reads on, and stores the answer in the node.
-	/// Any other statement prefix runs when the program does.
+	/// Hands a `BEGIN` or `CHECK` construct to the compilation environment
+	/// and stores the answer in the node: the first runs before the parser
+	/// reads on, the second once the unit has been read. Any other
+	/// statement prefix runs when the program does.
 	func runAtCompileTime(_ prefix: inout StatementPrefix, range: SourceRange) throws {
-		if prefix.keyword == .begin {
+		if prefix.keyword == .begin || prefix.keyword == .check {
 			prefix.compileTimeValue = try environment.evaluateAtCompileTime(prefix, range: range)
 		}
+	}
+
+	// MARK: Phasers
+
+	/// The words that are a phaser when whitespace follows them: those of
+	/// a block and those of the whole program.
+	static let phaserKeywords: Set<String> = Set(BlockPhase.allCases.map { $0.rawValue } + ["BEGIN", "CHECK", "INIT", "END"])
+
+	/// Parses the phaser a word introduces, if the word is one where it
+	/// stands; the cursor is on the word and stays there otherwise.
+	///
+	/// With whitespace after it the word is the keyword whatever the
+	/// program has declared. Without, it is a name the program has
+	/// declared, or else a keyword that lacks its whitespace.
+	/// - Parameters:
+	///   - word: The word.
+	///   - start: Where the term starts.
+	mutating func parsePhaserWord(_ word: IdentifierToken, start: Int) throws -> TermResult? {
+		guard Parser.phaserKeywords.contains(word.text) else {
+			return nil
+		}
+		if !CharacterClass.isWhitespace(lexer.scalar(at: word.end)) && environment.classify(Name(word.text)) != .unknown {
+			return nil
+		}
+		lexer.position = word.end
+		switch word.text {
+		case "BEGIN":
+			return try parseStatementPrefix(.begin, start: start)
+		case "CHECK":
+			return try parseStatementPrefix(.check, start: start)
+		case "INIT":
+			return try parseStatementPrefix(.initial, start: start)
+		case "END":
+			return try parseStatementPrefix(.end, start: start)
+		default:
+			guard let phase = BlockPhase(rawValue: word.text) else {
+				return nil
+			}
+			return try parsePhaser(phase, start: start)
+		}
+	}
+
+	/// Parses what a phaser of a block runs; the cursor is just past the keyword.
+	///
+	/// A block after the keyword is the body, and the expression may go on
+	/// after it. Anything else is a statement, which takes the rest of the
+	/// enclosing statement. The phaser belongs to the innermost open
+	/// scope, which is told of it here.
+	mutating func parsePhaser(_ phase: BlockPhase, start: Int) throws -> TermResult {
+		let keywordRange = SourceRange(start, lexer.position)
+		try requireWhitespace(afterKeyword: phase.rawValue)
+		if let kind = scopeFacts[scopeFacts.count - 1].kind, kind == .constraint || kind == .attributeDefault {
+			// These scopes are an expression without a block of its own
+			// that could be entered and left.
+			throw notYetImplemented("The phaser '\(phase.rawValue)' in this place", at: start)
+		}
+		scopeFacts[scopeFacts.count - 1].phases.formUnion(BlockPhaseSet(phase))
+		try lexer.skipWhitespace()
+		let isCondition = phase == .pre || phase == .post
+
+		if lexer.peek() == "{" {
+			let bodyStart = lexer.position
+			let body: PhaserBody
+			if phase.hasOutcomeTopic {
+				body = .topicBlock(try parseTopicBraces())
+			} else {
+				body = .block(try parseBlock())
+			}
+			let text = isCondition ? lexer.source.text(in: bodyStart..<lexer.position) : nil
+			let phaser = Phaser(phase: phase, body: body, keywordRange: keywordRange, conditionText: text)
+			return TermResult(expression: Expr(kind: .phaser(phaser), range: SourceRange(start, lexer.position)))
+		}
+		if lexer.isAtEnd || lexer.peek() == ";" || Parser.isClosingBracket(lexer.peek()) {
+			throw makeError(.missing(what: "block or statement"), at: lexer.position)
+		}
+		let body: PhaserBody
+		let statementRange: SourceRange
+		if phase.hasOutcomeTopic {
+			// The statement needs a topic of its own, so it gets a block of
+			// its own to have it in.
+			let scope = openScope(.block)
+			scopeFacts[scopeFacts.count - 1].hasSignature = true
+			let topic = Variable(sigil: .scalar, name: "_", range: SourceRange(lexer.position, lexer.position))
+			try declare(.parameter(topic))
+			let statement = try parseStatement()
+			let facts = closeScope()
+			statementRange = statement.range
+			let block = Block(statements: [statement], scope: scope, range: statement.range, phases: facts.phases)
+			body = .topicBlock(ArrowBlock(signature: Parser.topicSignature(topic), body: block))
+		} else {
+			let statement = try parseStatement()
+			statementRange = statement.range
+			body = .statement(statement)
+		}
+		var text: String? = nil
+		if isCondition {
+			var lower = statementRange.lowerBound
+			var upper = statementRange.upperBound
+			while lower < upper && CharacterClass.isWhitespace(lexer.scalar(at: lower)) {
+				lower += 1
+			}
+			while upper > lower && CharacterClass.isWhitespace(lexer.scalar(at: upper - 1)) {
+				upper -= 1
+			}
+			text = lexer.source.text(in: lower..<upper)
+		}
+		let phaser = Phaser(phase: phase, body: body, keywordRange: keywordRange, conditionText: text)
+		let range = SourceRange(start, lexer.position)
+		return TermResult(expression: Expr(kind: .phaser(phaser), range: range), acceptsPostfix: false)
+	}
+
+	/// The signature of a block whose only parameter is its topic, bound
+	/// without a copy.
+	static func topicSignature(_ topic: Variable) -> Signature {
+		let parameter = Parameter(kind: .positional, type: nil, variable: topic, traits: [.raw], range: topic.range)
+		return Signature(parameters: [parameter], range: topic.range)
+	}
+
+	/// Parses braces as a block that is handed its topic: one parameter,
+	/// `$_`, bound without a copy. The cursor is on the opening brace.
+	mutating func parseTopicBraces() throws -> ArrowBlock {
+		let braceStart = lexer.position
+		let scope = openScope(.block)
+		scopeFacts[scopeFacts.count - 1].hasSignature = true
+		let topic = Variable(sigil: .scalar, name: "_", range: SourceRange(braceStart, braceStart))
+		try declare(.parameter(topic))
+		let body = try parseBraces(scope: scope)
+		closeScope()
+		return ArrowBlock(signature: Parser.topicSignature(topic), body: body)
 	}
 }

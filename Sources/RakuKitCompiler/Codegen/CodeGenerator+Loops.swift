@@ -99,6 +99,11 @@ extension CodeGenerator {
 		let end = builder.newLabel()
 		for branch in conditional.branches {
 			let next = builder.newLabel()
+			if !branch.keyword.testsDefinedness {
+				// A test of truth looks at a `Failure` without using
+				// it; `with` and its kin use it.
+				fatalExemptPosition = branch.condition.range.lowerBound
+			}
 			try emitExpression(branch.condition, into: value, &runtime)
 			builder.emitJump(branch.keyword == .unless ? .jumpIfTrue : .jumpIfFalse, value, to: next)
 			try emitArrowBlock(branch.body, signature: branch.signature, argument: value, into: target, &runtime)
@@ -187,7 +192,9 @@ extension CodeGenerator {
 		loops.append(
 			LoopContext(
 				label: label, redo: redo, next: next, last: last, controlHandlers: openControlHandlers,
-				leavingDepth: leavingScopes.count))
+				leavingDepth: leavingScopes.count, phaseFlag: pendingLoopFlag))
+		pendingLoopFlag = nil
+		loopBodyIsNext = true
 	}
 
 	// Ends the body of the innermost loop and gives the range of its
@@ -199,6 +206,13 @@ extension CodeGenerator {
 	mutating func leaveLoop(from start: Label, to end: Label) {
 		guard let loop = loops.popLast() else {
 			return
+		}
+		// A loop whose turns run no block has no body to take the word.
+		loopBodyIsNext = false
+		if let flag = loop.phaseFlag, let last = loop.lastPhase {
+			// The `LAST` phasers of the body wait for the code behind the
+			// loop; see `emitFinishedLoopPhases`.
+			finishedLoopPhases.append((flag: flag, section: last.section, resume: last.resume, depth: enclosing.count))
 		}
 		var label: Constant?
 		if let object = loop.label {
@@ -247,7 +261,12 @@ extension CodeGenerator {
 		setLine(position)
 		switch name {
 		case "next":
-			emitJumpLeaving(to: loop.next, from: loop.leavingDepth)
+			if let phase = loop.nextPhase {
+				// The `NEXT` phasers of the body come first.
+				emitJumpLeaving(to: phase.label, from: phase.leavingDepth)
+			} else {
+				emitJumpLeaving(to: loop.next, from: loop.leavingDepth)
+			}
 		case "last":
 			emitJumpLeaving(to: loop.last, from: loop.leavingDepth)
 		default:
@@ -337,6 +356,7 @@ extension CodeGenerator {
 		builder.emitJump(.jumpIfLt, state.index, state.count, to: state.body)
 		emitForRecount(list: state.list, count: state.count, index: state.index, body: state.body, &runtime)
 		builder.bind(state.done)
+		emitFinishedLoopPhases()
 		builder.emit(.loadNil, target)
 		release(to: state.mark)
 	}
@@ -697,15 +717,21 @@ extension CodeGenerator {
 			let mark = nextRegister
 			let topic = try allocate(at: condition.keywordRange.lowerBound)
 			// As it is: a topic that is a variable can be assigned to.
+			// Where a `Failure` counts as thrown, the one asked about
+			// here is thrown too: only a test of truth passes it by.
 			try emitExpression(condition.expression, into: topic, &runtime)
 			setLine(condition.keywordRange.lowerBound)
 			if condition.keyword == .with {
 				let run = builder.newLabel()
 				builder.emitJump(.jumpIfDefined, topic, to: run)
+				// Asked and found undefined: a `Failure` is handled by
+				// that, which the test of its truth sees to.
+				builder.emit(.toBool, target, topic)
 				builder.emitJump(to: skip)
 				builder.bind(run)
 			} else {
 				builder.emitJump(.jumpIfDefined, topic, to: skip)
+				builder.emit(.toBool, target, topic)
 			}
 			pushTopic(topic)
 			try emitStatement(body, into: target, &runtime)
@@ -749,6 +775,11 @@ extension CodeGenerator {
 		var lastHandsValue = false
 		for branch in conditional.branches {
 			let next = builder.newLabel()
+			if !branch.keyword.testsDefinedness {
+				// A test of truth looks at a `Failure` without using
+				// it; `with` and its kin use it.
+				fatalExemptPosition = branch.condition.range.lowerBound
+			}
 			try emitExpression(branch.condition, into: value, &runtime)
 			setLine(branch.range.lowerBound)
 			switch branch.keyword {
@@ -759,10 +790,16 @@ extension CodeGenerator {
 			case .with, .orwith:
 				let run = builder.newLabel()
 				builder.emitJump(.jumpIfDefined, value, to: run)
+				// Asked and found undefined: a `Failure` is handled by
+				// that, which the test of its truth sees to. The register
+				// of the statement's value is written again before it is
+				// read.
+				builder.emit(.toBool, target, value)
 				builder.emitJump(to: next)
 				builder.bind(run)
 			case .without:
 				builder.emitJump(.jumpIfDefined, value, to: next)
+				builder.emit(.toBool, target, value)
 			}
 			lastHandsValue = branch.keyword.testsDefinedness
 			if branch.signature != nil || !branch.body.placeholders.isEmpty || !lastHandsValue {

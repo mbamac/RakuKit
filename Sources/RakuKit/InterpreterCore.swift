@@ -582,10 +582,16 @@ final class InterpreterCore: @unchecked Sendable {
 			// program may fail themselves, and their failures are not the
 			// program's.
 			if !runtime.takeExit() {
-				let fault = runtime.takeFault()
+				let fault = runtime.pendingFault
+				// A script may ask for the report in another form, which
+				// takes the failure; its description is read before.
+				let alternative = asScript ? alternativeExceptionReport(&runtime) : nil
+				_ = runtime.takeFault()
 				let failure = RakuError(fault)
 				outcome.failure = failure
-				if asScript {
+				if let alternative {
+					runtime.write(alternative, to: .standardError)
+				} else if asScript {
 					// The message, and the calls that were running.
 					runtime.write(fault?.report ?? failure.message + "\n", to: .standardError)
 				}
@@ -593,9 +599,13 @@ final class InterpreterCore: @unchecked Sendable {
 		}
 		// The unit is a whole program: what it queued for its end runs now,
 		// with the result already rooted. A block that calls `exit` has the
-		// last word on the status.
+		// last word on the status. A script whose blocks at the end failed
+		// has failed, unless it chose its status itself.
 		runtime.runEndPhasers()
 		outcome.exitStatus = runtime.exitStatus
+		if asScript && outcome.exitStatus == nil && runtime.endPhasersFailed {
+			outcome.exitStatus = 1
+		}
 		return outcome
 	}
 

@@ -97,6 +97,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// What a pragma about definedness said in this scope, by the
 		// name of the pragma (`variables`).
 		var definedness: [String: TypeDefinedness] = [:]
+		// Where `use fatal` and `no fatal` were written in this scope,
+		// in source order, and which of the two each was.
+		var fatal: [(position: Int, isOn: Bool)] = []
 		// In the scope of a package, or of the unit: the constants
 		// without a sigil declared so far, in this scope or in a block
 		// inside it, that belong to the package.
@@ -117,6 +120,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	var unitPackage: Name?
 	var scopes: [ScopeRecord]
 	var current = 0
+	// True once `use fatal` is written anywhere in the unit: only then
+	// does the generator ask what the pragma says about a call.
+	var usesFatal = false
 	// The scope around the scope of the unit, when the unit is a text
 	// compiled while a program runs: what the code that had it compiled
 	// can see. See `adoptContext`.
@@ -136,10 +142,34 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// Every permanent root slot this environment took, until the
 	// compilation is over.
 	var compileTimeRoots: [RootIndex] = []
+	// The `CHECK` constructs read so far, compiled and not yet run: the
+	// code of each, kept alive by one of the roots above, where its value
+	// goes among `compileTimeValues`, and where it stands.
+	var pendingChecks: [(code: ObjRef, value: Int, position: Int)] = []
+	// The `END` blocks written in code that ran, or waits to run, while
+	// the unit is read: the closure of each, kept alive by one of the
+	// roots above, where it stands, and the module it belongs to. The
+	// generator of the unit queues them among the unit's own, by where
+	// they stand.
+	var compileTimeEndPhasers: [(position: Int, closure: Value, module: String?)] = []
+	// The routines read to their end so far, by the scope that declares
+	// each and by name: what code that runs while the unit is read can
+	// call. A name declared more than once in a scope (`multi`) has no
+	// entry.
+	var completedRoutines: [Int: [String: RoutineDeclaration]] = [:]
+	var repeatedRoutines: [Int: Set<String>] = [:]
+	// The routines among them such code has called: a container that
+	// holds the closure made for that code, kept alive by one of the
+	// roots above.
+	var compileTimeRoutines: [Int: [String: Value]] = [:]
 	// The scope each type was declared in, by where its name stands in
 	// the declaration: a declaration whose node holds no scope of its own
 	// (an enumeration) is placed by it.
 	var typeDeclarationScopes: [Int: Int] = [:]
+	// The classes of the outermost package that were declared in a
+	// block, by name: the scope each was declared in. Such a class is
+	// known by its name wherever the unit names it afterwards.
+	var packageTypeScopes: [String: Int] = [:]
 
 	/// Warnings about declarations, in source order.
 	public private(set) var worries: [SyntaxError] = []
@@ -306,6 +336,11 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			}
 			scopes[current].classNames.insert(name)
 			typeDeclarationScopes[symbol.nameRange.lowerBound] = current
+			if symbol.scope != .my && current != 0 && packagePrefix(of: ScopeID(current)).isEmpty {
+				// A class of the outermost package declared in a block:
+				// the package knows it when the block is closed.
+				packageTypeScopes[name] = current
+			}
 
 		case .role(let symbol):
 			let name = symbol.name.text
@@ -463,6 +498,28 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			{
 				return key
 			}
+		}
+		return nil
+	}
+
+	/// What `use fatal` and `no fatal` say about a place: the word written
+	/// last in front of it, in the scope it stands in or, failing that, in
+	/// the nearest scope around that has one. Nil when none says anything.
+	///
+	/// - Parameters:
+	///   - scope: The scope the place stands in.
+	///   - position: The place, an offset into the source.
+	public func fatalState(from scope: ScopeID, at position: Int) -> Bool? {
+		var index = Int(scope.rawValue)
+		while index >= 0 && index < scopes.count {
+			var said: Bool?
+			for entry in scopes[index].fatal where entry.position <= position {
+				said = entry.isOn
+			}
+			if let said {
+				return said
+			}
+			index = scopes[index].parent
 		}
 		return nil
 	}
@@ -649,6 +706,11 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			// what a text compiled while the program runs can name.
 			return .term
 		}
+		if packageTypeScopes[text] != nil {
+			// A class the outermost package got in a block that is
+			// closed by now.
+			return .type
+		}
 		if typeID(named: text) != nil {
 			return .type
 		}
@@ -785,8 +847,11 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		case .unsupported:
 			throw SyntaxError(.notYetImplemented(feature: "'use \(name)'"), at: place.position, in: place.source)
 		case .fatal:
-			guard statement.keyword == .no else {
-				throw SyntaxError(.notYetImplemented(feature: "'use \(name)'"), at: place.position, in: place.source)
+			// A word about the code behind it in this scope, and in the
+			// scopes inside it.
+			scopes[current].fatal.append((position: place.position, isOn: statement.keyword == .use))
+			if statement.keyword == .use {
+				usesFatal = true
 			}
 		case .definedness(let kind):
 			try applyDefinedness(kind, statement, at: place)
@@ -1117,32 +1182,166 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		} catch let error as CodeBuilderError {
 			throw SyntaxError(.adHoc(payload: Compiler.describe(error)), at: position, in: source)
 		}
-		let value: Value
+		if phaser.keyword == .check {
+			// Compiled now, while the scopes around it are open, and run
+			// when the unit has been read (`runCheckPhasers`). Until then
+			// its value is `Nil`. Nothing has allocated since the code
+			// was made.
+			compileTimeRoots.append(runtime.pointee.heap.addPermanentRoot(.object(code)))
+			compileTimeValues.append(runtime.pointee.nilValue)
+			pendingChecks.append((code: code, value: compileTimeValues.count - 1, position: position))
+			return CompileTimeValueID(compileTimeValues.count - 1)
+		}
+		let value = try runCompileTimeCode(code, keyword: phaser.keyword.rawValue, at: position, runtime)
+		let root = runtime.pointee.heap.addPermanentRoot(value)
+		compileTimeRoots.append(root)
+		compileTimeValues.append(value)
+		return CompileTimeValueID(compileTimeValues.count - 1)
+	}
+
+	// Calls the code of a `BEGIN` or `CHECK` construct and returns its
+	// value, which is not rooted. The code is rooted by the caller, or
+	// was made just now with nothing allocated since.
+	@inline(never)
+	func runCompileTimeCode(_ code: ObjRef, keyword: String, at position: Int, _ runtime: UnsafeMutablePointer<Runtime>) throws -> Value {
 		do {
-			// The code object is called before anything else can
-			// allocate, which is all the rooting it needs.
-			value = try runtime.pointee.call(.object(code))
+			return try runtime.pointee.call(.object(code))
 		} catch {
 			if runtime.pointee.takeExit() {
 				throw CompileTimeExit()
 			}
-			let fault = runtime.pointee.takeFault()
-			let typeName = fault?.typeName ?? "X::AdHoc"
-			let problem = fault?.message ?? "no description"
+			// The exception itself stays with the runtime: whoever
+			// makes an exception of this error for a running program
+			// hands it on as what the error was caused by
+			// (`Runtime.takeCompileTimeException`).
+			var typeName = "X::AdHoc"
+			var problem = "no description"
+			if let exception = runtime.pointee.takeException() {
+				// Kept, and rooted by that, before anything else can
+				// allocate.
+				runtime.pointee.keepCompileTimeException(exception)
+				typeName = runtime.pointee.typeName(of: exception)
+				problem = runtime.pointee.exceptionMessage(of: exception)
+			}
 			throw SyntaxError(
 				.custom(
 					typeName: "X::Comp::BeginTime",
-					fields: [SyntaxError.Field("use-case", .string("evaluating a BEGIN"))],
-					message: "An exception \(typeName)+{X::Comp} occurred while evaluating a BEGIN:\n\(problem)"
+					fields: [SyntaxError.Field("use-case", .string("evaluating a \(keyword)"))],
+					message: "An exception \(typeName) occurred while evaluating a \(keyword):\n\(problem)"
 				),
 				at: position,
 				in: source
 			)
 		}
-		let root = runtime.pointee.heap.addPermanentRoot(value)
-		compileTimeRoots.append(root)
-		compileTimeValues.append(value)
-		return CompileTimeValueID(compileTimeValues.count - 1)
+	}
+
+	/// Keeps a routine that has been read to its end, for code that runs
+	/// while the rest of the unit is read and calls it.
+	public func routineCompleted(_ declaration: RoutineDeclaration) {
+		guard runtime != nil, let name = declaration.name?.text else {
+			return
+		}
+		if declaration.multiplicity != .single || completedRoutines[current]?[name] != nil
+			|| repeatedRoutines[current]?.contains(name) == true
+		{
+			// Several declarations share the name: which of them a call
+			// means is decided by a dispatcher the program makes when it
+			// runs.
+			completedRoutines[current]?[name] = nil
+			repeatedRoutines[current, default: []].insert(name)
+			return
+		}
+		completedRoutines[current, default: [:]][name] = declaration
+	}
+
+	/// The routine a name means for code that runs while the unit is
+	/// read, when the program declares it and it has been read to its
+	/// end; `nil` for a name no scope around declares as a routine, for a
+	/// routine that is still being read or stands further down, and for a
+	/// name with several candidates.
+	///
+	/// - Parameters:
+	///   - name: The name without `&`.
+	///   - scope: The scope the code stands in.
+	/// - Returns: The declaration and the scope that declares it.
+	public func completedRoutine(named name: String, from scope: ScopeID) -> (declaration: RoutineDeclaration, scope: ScopeID)? {
+		var next = scope.rawValue
+		while next >= 0 {
+			if indexOfVariable("&" + name, in: next) != nil {
+				guard let declaration = completedRoutines[next]?[name] else {
+					return nil
+				}
+				return (declaration, ScopeID(next))
+			}
+			next = scopes[next].parent
+		}
+		return nil
+	}
+
+	/// The container of the closure made of a routine of a scope for code
+	/// that runs while the unit is read; `nil` before one was made.
+	public func compileTimeRoutine(named name: String, in scope: ScopeID) -> Value? {
+		compileTimeRoutines[scope.rawValue]?[name]
+	}
+
+	/// Keeps the container of such a closure, alive until the compilation
+	/// is over. The runtime is handed over by whoever holds it.
+	public func setCompileTimeRoutine(_ container: Value, named name: String, in scope: ScopeID, _ runtime: inout Runtime) {
+		compileTimeRoots.append(runtime.heap.addPermanentRoot(container))
+		compileTimeRoutines[scope.rawValue, default: [:]][name] = container
+	}
+
+	/// Runs the `CHECK` constructs of the unit, the one read last first,
+	/// and keeps the value of each for the code that stands where the
+	/// construct is written. The compilation driver calls this once, when
+	/// the whole unit has been read without an error and before any of
+	/// its code is generated.
+	///
+	/// - Throws: ``SyntaxError`` of class `X::Comp::BeginTime` for code
+	///   that throws; ``CompileTimeExit`` for code that calls `exit`. The
+	///   constructs that have not run by then never do.
+	public func runCheckPhasers() throws {
+		guard let runtime else {
+			return
+		}
+		while let check = pendingChecks.popLast() {
+			let value = try runCompileTimeCode(check.code, keyword: "CHECK", at: check.position, runtime)
+			compileTimeRoots.append(runtime.pointee.heap.addPermanentRoot(value))
+			compileTimeValues[check.value] = value
+		}
+	}
+
+	/// Takes an `END` block written in code that runs while the unit is
+	/// read. The closure is kept alive from here on. The runtime is
+	/// handed over by whoever holds it at the moment.
+	public func addCompileTimeEndPhaser(_ closure: Value, at position: Int, module: String?, _ runtime: inout Runtime) {
+		compileTimeRoots.append(runtime.heap.addPermanentRoot(closure))
+		compileTimeEndPhasers.append((position: position, closure: closure, module: module))
+	}
+
+	/// Hands over the `END` blocks ``addCompileTimeEndPhaser(_:at:module:_:)``
+	/// took and forgets them: whoever queues the `END` blocks of the unit
+	/// asks once. They stay alive until the compilation is over.
+	public func takeCompileTimeEndPhasers() -> [(position: Int, closure: Value, module: String?)] {
+		let taken = compileTimeEndPhasers
+		compileTimeEndPhasers = []
+		return taken
+	}
+
+	/// Queues the `END` blocks of code that ran while the unit was read
+	/// when no code of the unit did it: the unit did not compile. What ran
+	/// has run, so its blocks belong to the program all the same.
+	public func queueLeftEndPhasers() {
+		guard let runtime else {
+			return
+		}
+		for phaser in takeCompileTimeEndPhasers().sorted(by: { $0.position < $1.position }) {
+			if let module = phaser.module {
+				runtime.pointee.addModuleEndPhaser(phaser.closure, module: module)
+			} else {
+				runtime.pointee.addEndPhaser(phaser.closure)
+			}
+		}
 	}
 
 	// The one place where a module is loaded: by the time this returns,
@@ -1558,6 +1757,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			}
 			next = scopes[next].parent
 		}
+		if let home = packageTypeScopes[name] {
+			return scopes[home].classes[name]
+		}
 		return nil
 	}
 
@@ -1742,6 +1944,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		}
 		compileTimeRoots = []
 		compileTimeValues = []
+		pendingChecks = []
+		compileTimeEndPhasers = []
+		compileTimeRoutines = [:]
+		completedRoutines = [:]
 		var index = 0
 		while index < scopes.count {
 			scopes[index].compileTimeStorage = [:]

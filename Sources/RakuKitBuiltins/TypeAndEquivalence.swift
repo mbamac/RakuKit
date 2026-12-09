@@ -137,6 +137,12 @@ enum TypeAndEquivalence {
 		if runtime.heap.isSlip(content) && !Support.isTypeObject(runtime, content) {
 			return .bool(runtime.heap.listCount(content.ref) > 0)
 		}
+		if runtime.isFailure(content) {
+			// Asking whether a `Failure` is defined handles it, as the
+			// method `defined` does.
+			runtime.markHandled(content)
+			return .bool(false)
+		}
 		return .bool(runtime.heap.isDefined(content))
 	}
 

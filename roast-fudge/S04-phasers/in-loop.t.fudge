@@ -1,0 +1,5 @@
+# NEXT runs before LEAVE: RakuKit passes both blocks, so the inherited todo
+# markers are dropped.
+~~1 {
+~~2 {
+~~12 {

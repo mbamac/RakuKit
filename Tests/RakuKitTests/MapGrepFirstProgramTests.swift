@@ -3,9 +3,8 @@
 // `Seq` can be asked for; and the type `UInt`; run as whole programs through
 // the public API.
 //
-// Expected output comes from running the language; the programs are in
-// `t/agents/test-writer/e12b/cases.txt` and `cases2.txt`, which a driver there
-// runs (both front-ends gave the same output). A `Seq` is asked once per
+// Expected output comes from running the language; the programs are
+// kept outside the repository (both front-ends gave the same output). A `Seq` is asked once per
 // program, because the language does not let it be read twice. Sequences
 // without an end are not used.
 
