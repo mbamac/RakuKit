@@ -126,7 +126,33 @@ enum TypeAndEquivalence {
 		if Versions.isVersion(runtime, a) && Versions.isVersion(runtime, b) {
 			return Versions.equivalent(&runtime, a, b)
 		}
-		return ValueIdentity.identical(&runtime, a, b)
+		if ValueIdentity.identical(&runtime, a, b) {
+			return true
+		}
+		// Two instances of one class are equivalent when their `.raku`
+		// forms are the same text.
+		if a.isObject && b.isObject && runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b)
+			&& runtime.types.isClass(runtime.heap.typeID(of: a))
+		{
+			return sameRakuForm(&runtime, a, b)
+		}
+		return false
+	}
+
+	// Whether two values have the same `.raku` text. A `.raku` that fails
+	// makes them different; its failure is dropped.
+	static func sameRakuForm(_ runtime: inout Runtime, _ a: Value, _ b: Value) -> Bool {
+		let raku = runtime.symbols.intern("raku")
+		do {
+			let left = try runtime.stringify(runtime.callMethod(raku, on: a))
+			let right = try runtime.stringify(runtime.callMethod(raku, on: b))
+			return left == right
+		} catch {
+			if runtime.takeFailure() == nil {
+				_ = runtime.takeFault()
+			}
+			return false
+		}
 	}
 
 	// MARK: defined and isa

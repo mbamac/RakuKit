@@ -202,8 +202,13 @@ enum NumberConversions {
 	///   - dividend: A value ``Runtime/numify(_:)`` returned.
 	///   - how: The end of the message, for example `using div`.
 	static func divisionByZero(_ runtime: inout Runtime, _ dividend: Value, _ how: String) -> Raise {
+		// The text of a `Rat` can call code; the dividend is also the
+		// numerator of the exception.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(dividend)
 		let text = dividendText(&runtime, dividend)
-		return Support.divisionByZero(&runtime, dividend: text, how)
+		return Support.divisionByZero(&runtime, dividend: text, numerator: dividend, how)
 	}
 
 	static func dividendText(_ runtime: inout Runtime, _ number: Value) -> String? {

@@ -1,4 +1,4 @@
-// `chr`, `.index` and the case changes `lc`, `uc` and `fc`.
+// `chr`, `.index` and the case changes `lc`, `uc`, `fc` and `tc`.
 
 import RakuKitCore
 
@@ -18,6 +18,8 @@ enum CharacterMethods {
 		runtime.addMethod("uc", to: .cool, uc)
 		runtime.registerRoutine("fc", fc)
 		runtime.addMethod("fc", to: .cool, fc)
+		runtime.registerRoutine("tc", tc)
+		runtime.addMethod("tc", to: .cool, tc)
 		runtime.addMethod("index", to: .cool, coolIndex)
 	}
 
@@ -98,6 +100,21 @@ enum CharacterMethods {
 	static func fc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "fc", &runtime)
 		return runtime.heap.makeStr(try runtime.stringify(arguments[0]).uppercased().lowercased())
+	}
+
+	// The first character in title case, the rest as it is.
+	static func tc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "tc", &runtime)
+		let text = try runtime.stringify(arguments[0])
+		guard let first = text.first else {
+			return runtime.heap.makeStr(text)
+		}
+		var result = ""
+		for scalar in first.unicodeScalars {
+			result += scalar.properties.titlecaseMapping
+		}
+		result += text.dropFirst()
+		return runtime.heap.makeStr(result)
 	}
 
 	// `.index(NEEDLE)` and `.index(NEEDLE, START)`: the position, in

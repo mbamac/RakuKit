@@ -1,8 +1,1 @@
-@@ is  v1.2   cmp  v1.2,   Same,     'cmp: Same';
-#?rakukit skip 'stage 18: cmp and Order'
-@@ is  v1.2   cmp  v3.2,   Less, 'cmp: Less';
-#?rakukit skip 'stage 18: cmp and Order'
-@@ is  v1.2   cmp  v0.2,   More, 'cmp: More';
-#?rakukit skip 'stage 18: cmp and Order'
-@@ is  v1.2   cmp  v1.10,  Less, "cmp isn't Stringy-based";
-#?rakukit skip 'stage 18: cmp and Order'
+# No markers: cmp and Order are in place (stage 18).

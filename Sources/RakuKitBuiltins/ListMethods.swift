@@ -17,6 +17,7 @@ enum ListMethods {
 		runtime.addMethod("cache", to: .list, listCache)
 		runtime.addMethod("Seq", to: .seq, seqSeq)
 		runtime.addMethod("cache", to: .seq, seqCache)
+		runtime.addMethod("Seq", to: .range, rangeSeq)
 		runtime.addMethod("Slip", to: .any, anySlip)
 		runtime.addMethod("Array", to: .any, anyArray)
 		runtime.addMethod("List", to: .any, anyList)
@@ -33,6 +34,7 @@ enum ListMethods {
 		runtime.addMethod("sink", to: .mu, muSink)
 		runtime.addMethod("take", to: .mu, muTake)
 		runtime.addMethod("item", to: .mu, muItem)
+		runtime.registerRoutine(Runtime.itemContextualizerRoutineName, itemContextualizer)
 		runtime.registerRoutine("flat", flatRoutine)
 	}
 
@@ -56,6 +58,17 @@ enum ListMethods {
 		let container = runtime.makeScalar(descriptor: runtime.core.itemDescriptor)
 		runtime.heap.setField(container.ref, ScalarLayout.value, invocant)
 		return container
+	}
+
+	// `$( … )`: a value that comes in a container is already one item, and
+	// the container is what it gives, so that `$(@a[0]) = …` assigns to
+	// the element; anything else is made an item as `.item` does.
+	static func itemContextualizer(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "item contextualizer", &runtime)
+		if arguments[0].isContainer {
+			return arguments[0]
+		}
+		return try muItem(&runtime, arguments)
 	}
 
 	// MARK: Slips
@@ -287,6 +300,18 @@ enum ListMethods {
 			throw Support.typeObjectInvocant(&runtime, "Seq", "List", invocant)
 		}
 		return runtime.makeSeq(of: invocant)
+	}
+
+	// `.Seq` of a range: a sequence of its numbers.
+	static func rangeSeq(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard runtime.isRange(invocant) else {
+			throw Support.typeObjectInvocant(&runtime, "Seq", "Range", invocant)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let list = try runtime.heap.keep(runtime.reify(invocant))
+		return runtime.makeSeq(of: list)
 	}
 
 	// `.cache` of a list: the list itself, which keeps its elements.

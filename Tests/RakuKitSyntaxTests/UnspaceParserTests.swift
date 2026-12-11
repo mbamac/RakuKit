@@ -212,10 +212,9 @@ struct BracketInInfixPositionTests {
 		#expect(rejected?.primary.kind == .missing(what: "infix inside []"))
 	}
 
-	@Test("an operator in the bracket is a form that is not done yet")
-	func operatorInBrackets() {
-		let rejected = failure(of: "1 [+] 2")
-		#expect(rejected?.typeName == "X::NYI")
+	@Test("an operator in the bracket is the infix itself")
+	func operatorInBrackets() throws {
+		try expectParsed(TreeCase("1 [+] 2", "(infix + (int 1) (int 2))"))
 	}
 
 	@Test("a bracket right after the term is a subscript as before")

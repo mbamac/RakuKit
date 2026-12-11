@@ -232,8 +232,17 @@ struct ProcedureErrorTests {
 		"sub f(+$x) { 1 }",
 		"my $n = 'abs'; 5.\"$n\"(a => 1)",
 		"my %h; %h<a>:delete",
-		"my $x = &say",
+		"my $x = &return",
 	]
+
+	@Test("a pseudo-package lookup of a routine without a value is an X::NYI error of the running program, with the line of the construct", arguments: HeapMode.allCases)
+	func pseudoPackageRoutineIsNotYetImplemented(_ mode: HeapMode) throws {
+		let source = "1;\n2;\nmy $x = CORE::<&die>"
+		let run = try runProgram(source, mode)
+		let fault = try #require(run.fault, "\(source.debugDescription): \(run.summary)")
+		#expect(fault.typeName == "X::NYI", "\(fault.typeName)")
+		#expect(fault.line == 3, "\(source.debugDescription): \(run.summary)")
+	}
 
 	@Test("an array declared with a type of its elements is an empty array, and takes only values of that type", arguments: HeapMode.allCases)
 	func typedArrayDeclaration(_ mode: HeapMode) throws {

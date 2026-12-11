@@ -23,18 +23,20 @@ final class ErrorTextSink: @unchecked Sendable {
 /// Compiles and runs one unit, then runs the `END` blocks, the way a host
 /// runs a program; returns the run and what went to the standard error.
 func runProgramWithEndBlocks(_ source: String, _ mode: HeapMode = .plain) throws -> (run: ProgramRun, errorText: String) {
-	let recorder = CallRecorder()
-	var runtime = try makeCompilerRuntime(mode, recorder: recorder)
-	let sink = ErrorTextSink()
-	runtime.outputHandler = { channel, text in
-		if channel == .standardError {
-			sink.text += text
+	try onLargeStack {
+		let recorder = CallRecorder()
+		var runtime = try makeCompilerRuntime(mode, recorder: recorder)
+		let sink = ErrorTextSink()
+		runtime.outputHandler = { channel, text in
+			if channel == .standardError {
+				sink.text += text
+			}
 		}
+		let outcome = runUnit(source, &runtime)
+		runtime.runEndPhasers()
+		let run = ProgramRun(outcomes: [outcome], says: recorder.says, probes: recorder.probes)
+		return (run, sink.text)
 	}
-	let outcome = runUnit(source, &runtime)
-	runtime.runEndPhasers()
-	let run = ProgramRun(outcomes: [outcome], says: recorder.says, probes: recorder.probes)
-	return (run, sink.text)
 }
 
 @Suite("Compiled programs: try and $!")

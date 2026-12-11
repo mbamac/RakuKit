@@ -1,0 +1,10 @@
+# The negated forms !== and !eq are the ! metaoperator (stage 21): the operator
+# as a routine (&infix:<!==>, infix:<!==>, &[!==]) and as an infix.
+@@ ok &infix:<!==>(False),"&infix:<!==> with one argument is correct";
+#?rakukit 2 skip 'stage 21: negated operator !=='
+@@ ok infix:<!==>(False), "infix:<!==> with one argument is correct";
+#?rakukit 2 skip 'stage 21: negated operator !=='
+@@ ok &[!==](False),      "&[!==] with one argument is correct";
+#?rakukit 2 skip 'stage 21: negated operator !=='
+@@ ok(2 !== 3,         "!== true");
+#?rakukit 8 skip 'stage 21: negated operators !== and !eq'

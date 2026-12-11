@@ -522,8 +522,9 @@ public struct Lexer {
 			var index = position + 1
 			var sign = ""
 			let signScalar = scalar(at: index)
-			if signScalar == "+" || signScalar == "-" {
-				if signScalar == "-" {
+			// The minus sign U+2212 is a minus here as everywhere else.
+			if signScalar == "+" || signScalar == "-" || signScalar == "\u{2212}" {
+				if signScalar != "+" {
 					sign = "-"
 				}
 				index += 1

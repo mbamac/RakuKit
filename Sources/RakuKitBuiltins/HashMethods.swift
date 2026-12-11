@@ -16,6 +16,9 @@ enum HashMethods {
 		runtime.addMethod("gist", to: .pair, pairGist)
 		runtime.addMethod("Str", to: .pair, pairStr)
 		runtime.addMethod("kv", to: .pair, pairKV)
+		runtime.addMethod("new", to: .pair, pairNew)
+		runtime.addMethod("antipair", to: .pair, pairAntipair)
+		runtime.addMethod("Pair", to: .pair, pairPair)
 		runtime.addMethod("new", to: .map, mapNew)
 		runtime.registerRoutine("hash", hashRoutine)
 	}
@@ -286,6 +289,37 @@ enum HashMethods {
 		runtime.listPush(result, runtime.heap.pairKey(invocant.ref))
 		runtime.listPush(result, runtime.heap.pairValue(invocant.ref))
 		return result
+	}
+
+	// `Pair.new(KEY, VALUE)` and `Pair.new(:key(…), :value(…))`; what is
+	// not given is `Any`.
+	static func pairNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let any = Value.object(runtime.core.anyObject)
+		var key = arguments.count > 1 ? arguments[1] : runtime.namedArgument("key", of: arguments)
+		var value = arguments.count > 2 ? arguments[2] : runtime.namedArgument("value", of: arguments)
+		if key.isAbsent {
+			key = any
+		}
+		if value.isAbsent {
+			value = any
+		}
+		return runtime.makePair(key: runtime.heap.decont(key), value: value)
+	}
+
+	// `Pair.Pair`: the pair itself.
+	static func pairPair(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		runtime.heap.decont(arguments[0])
+	}
+
+	// `Pair.antipair`: the pair with key and value swapped.
+	static func pairAntipair(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isPair(invocant) else {
+			throw Support.typeObjectInvocant(&runtime, "antipair", "Pair", invocant)
+		}
+		let key = runtime.heap.decont(runtime.heap.pairKey(invocant.ref))
+		let value = runtime.heap.decont(runtime.heap.pairValue(invocant.ref))
+		return runtime.makePair(key: value, value: key)
 	}
 
 	// `Pair.gist`: the gist of the key, an arrow and the gist of the value.

@@ -108,7 +108,7 @@ enum StringOperators {
 			runtime.heap.protect(parts.numerator)
 			runtime.heap.protect(parts.denominator)
 			if runtime.intIsZero(parts.denominator) {
-				throw Support.divisionByZero(&runtime, dividend: nil, "when calling .Int on Rational")
+				throw Support.divisionByZero(&runtime, dividend: nil, numerator: nil, "when calling .Int on Rational")
 			}
 			// A negative fraction truncates to zero or below, so it asks for
 			// no repetition at all; a non-negative one truncates to its floor.

@@ -283,7 +283,10 @@ struct ControlBytecodeTests {
 		// A `for` asks for its source and its count once, before the loop, and
 		// for the count once more on its way out.
 		let expectedCalls = source.contains("for ") ? 3 : 0
-		#expect(lines.count(of: "callNative") == expectedCalls, "\(lines)")
+		// The call that stands behind the test of definedness of an assignment
+		// operator (`undefined-operand`) is not run for a defined target.
+		let calls = lines.lines(of: "callNative").filter { !$0.hasSuffix(", undefined-operand") }
+		#expect(calls.count == expectedCalls, "\(lines)")
 		for control in ["endHandler", "leaveTo", "leaveReturn"] {
 			#expect(lines.count(of: control) == 0, "\(control) in \(lines)")
 		}

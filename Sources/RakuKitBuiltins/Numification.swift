@@ -182,7 +182,7 @@ enum Numification {
 		let dividend = double(&runtime, top)
 		let divisor = double(&runtime, bottom)
 		if divisor == 0 {
-			throw Support.divisionByZero(&runtime, dividend: dividend == 0 ? nil : NumText.format(dividend), "using /")
+			throw Support.divisionByZero(&runtime, dividend: dividend == 0 ? nil : NumText.format(dividend), numerator: .num(dividend), "using /")
 		}
 		return .num(dividend / divisor)
 	}

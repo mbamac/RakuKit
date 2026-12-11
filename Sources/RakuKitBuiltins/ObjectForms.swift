@@ -1,4 +1,4 @@
-// What every object answers: `DEFINITE`, the `.gist` and `.raku` of an
+// What every object answers: `DEFINITE`, `self`, the `.gist` and `.raku` of an
 // instance of a class as the call that makes it, `.perl` as the older name
 // of `.raku`, and `clone` of the positional and associative types.
 
@@ -7,6 +7,7 @@ import RakuKitCore
 enum ObjectForms {
 	static func install(into runtime: inout Runtime) {
 		runtime.addMethod("DEFINITE", to: .mu, muDefinite)
+		runtime.addMethod("self", to: .mu, muSelf)
 		runtime.addMethod("clone", to: .list, listClone)
 		runtime.addMethod("clone", to: .map, hashClone)
 		runtime.addMethod("clone", to: .hash, hashClone)
@@ -51,6 +52,11 @@ enum ObjectForms {
 	// override.
 	static func muDefinite(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		.bool(runtime.heap.isDefined(arguments[0]))
+	}
+
+	// `.self`: the invocant itself.
+	static func muSelf(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		runtime.heap.decont(arguments[0])
 	}
 
 	// MARK: Clone

@@ -305,10 +305,22 @@ extension Runtime {
 		// a string is anything with the representation of one, so a word
 		// that is also a number counts.
 		let value = heap.decont(invocant)
+		let method = symbols.name(of: name)
+		let type = typeName(of: value)
+		let error: Raise
 		if heap.isStr(value) {
-			return fail(.methodNotFound, "No such method '\(symbols.name(of: name))' for string '\(heap.string(of: value))'")
+			error = fail(.methodNotFound, "No such method '\(method)' for string '\(heap.string(of: value))'")
+		} else {
+			error = fail(.methodNotFound, "No such method '\(method)' for invocant of type '\(type)'")
 		}
-		return fail(.methodNotFound, "No such method '\(symbols.name(of: name))' for invocant of type '\(typeName(of: value))'")
+		// The attributes of `X::Method::NotFound`, described without an
+		// allocation: a failure here is often taken back by the caller.
+		pendingFault?.fields = [
+			FaultField("method", .string(method)),
+			FaultField("typename", .string(type)),
+			FaultField("private", .boolean(false)),
+		]
+		return error
 	}
 
 	// Remembers the frame and the source line of the instruction that

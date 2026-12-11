@@ -1,0 +1,9 @@
+# A typed array with parameters, Array[Numeric], as an attribute and as a
+# constant (stage 28). The constant declaration is not a test, so emit turns it
+# into a line comment, and the assertion that reads it is skipped.
+@@9 {
+#?rakukit skip 'stage 28: parameterized Array[Numeric] attribute'
+@@ my Array[Numeric] constant foo7 .=new: 1, 2, 3;
+#?rakukit emit #
+@@ is-deeply foo7, Array[Numeric].new(1, 2, 3), 'parametarized type';
+#?rakukit skip 'stage 28: typed array Array[Numeric]'

@@ -1054,14 +1054,18 @@ extension Parser {
 		if CharacterClass.isDigit(next) || next == "'" || next == "\"" {
 			return true
 		}
-		return (next == "-" || next == "+") && CharacterClass.isDigit(lexer.peek(1))
+		return (next == "-" || next == "+" || next == "\u{2212}") && CharacterClass.isDigit(lexer.peek(1))
 	}
 
 	/// Parses a literal value written in the place of a parameter; the cursor is on its first character.
 	/// - Returns: The value, and the name of the type its kind of literal has.
 	mutating func parseLiteralParameter() throws -> (expression: Expr, typeName: String) {
 		let start = lexer.position
-		let sign = lexer.peek()
+		var sign = lexer.peek()
+		if sign == "\u{2212}" {
+			// The minus sign is another spelling of the hyphen.
+			sign = "-"
+		}
 		if sign == "-" || sign == "+" {
 			lexer.advance()
 		}

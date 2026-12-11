@@ -825,6 +825,9 @@ extension Runtime {
 					cursor += 1
 				}
 				try hashAssign(target.ref, from: rest)
+			} else if target.isObject && target.ref == core.whateverInstance {
+				// `*` among the targets skips a value: `($a, *, $b) = …`.
+				cursor += 1
 			} else {
 				let shown = describeForMessage(target)
 				throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")

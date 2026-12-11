@@ -52,21 +52,28 @@ enum ListOrdering {
 	// MARK: Methods
 
 	// `.sort`: the elements in the order of `cmp`, equal elements in their
-	// original order. A comparison block is not supported yet.
+	// original order. A block of one parameter gives the key each element
+	// is compared by; a block of two compares two elements and returns an
+	// `Order`. The result is a `Seq`.
 	static func anySort(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if arguments.count > 1 {
-			throw runtime.raise(.notYetImplemented, "Sorting with a comparison block is not yet implemented.")
+		if arguments.count > 2 {
+			throw runtime.fail(.wrongArgumentCount, "sort takes at most 1 argument, but got \(arguments.count - 1)")
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let source = try runtime.heap.keep(elements(&runtime, arguments[0]))
 		let items = values(runtime, of: source)
-		let sorted = try mergeSort(&runtime, items)
+		let sorted: [Value]
+		if arguments.count == 2 {
+			sorted = try sortWithBlock(&runtime, items, runtime.heap.decont(arguments[1]))
+		} else {
+			sorted = try mergeSort(&runtime, items)
+		}
 		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: sorted.count))
 		for element in sorted {
 			runtime.listPush(result, element)
 		}
-		return result
+		return runtime.makeSeq(of: result)
 	}
 
 	// `.reverse`: the elements, last first.
@@ -159,48 +166,13 @@ enum ListOrdering {
 		return runtime.heap.isBigInt(value) || runtime.heap.isRational(value)
 	}
 
-	/// The order of two values as `cmp` gives it: two numbers by value, two
-	/// pairs by key and then by value, two lists element by element and
-	/// then by length, anything else by the text of both.
+	/// The order of two values as `cmp` gives it (``Ordering/compare(_:_:_:)``).
 	///
 	/// Both values are in rooted memory.
 	///
 	/// - Returns: -1, 0 or 1.
 	static func compare(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Int {
-		let a = runtime.heap.decont(lhs)
-		let b = runtime.heap.decont(rhs)
-		if isNumber(runtime, a) && isNumber(runtime, b) {
-			return try compareNumbers(&runtime, a, b)
-		}
-		if runtime.heap.isPair(a) && runtime.heap.isPair(b) {
-			let leftKey = runtime.heap.pairKey(a.ref)
-			let rightKey = runtime.heap.pairKey(b.ref)
-			let byKey = try compare(&runtime, leftKey, rightKey)
-			if byKey != 0 {
-				return byKey
-			}
-			let leftValue = runtime.heap.pairValue(a.ref)
-			let rightValue = runtime.heap.pairValue(b.ref)
-			return try compare(&runtime, leftValue, rightValue)
-		}
-		if runtime.heap.isList(a) && runtime.heap.isList(b) {
-			var index = 0
-			while index < runtime.heap.listCount(a.ref) && index < runtime.heap.listCount(b.ref) {
-				let left = runtime.listValue(a.ref, index)
-				let right = runtime.listValue(b.ref, index)
-				let order = try compare(&runtime, left, right)
-				if order != 0 {
-					return order
-				}
-				index += 1
-			}
-			let leftCount = runtime.heap.listCount(a.ref)
-			let rightCount = runtime.heap.listCount(b.ref)
-			return leftCount < rightCount ? -1 : (leftCount == rightCount ? 0 : 1)
-		}
-		let left = try runtime.stringify(a)
-		let right = try runtime.stringify(b)
-		return compareText(left, right)
+		try Ordering.compare(&runtime, lhs, rhs)
 	}
 
 	// Two numbers of any kind. A NaN is neither less nor greater than
@@ -230,10 +202,42 @@ enum ListOrdering {
 		}
 	}
 
-	// A stable merge sort by `compare`, bottom up. The comparison can call
-	// into Raku code, so the standard library's sort, which cannot throw
-	// the interpreter's error, is not used.
-	static func mergeSort(_ runtime: inout Runtime, _ items: [Value]) throws(Raise) -> [Value] {
+	// Sorting with a block: by the keys a block of one parameter gives,
+	// computed once for each element, or by the `Order` a block of two
+	// parameters gives for a pair of elements.
+	static func sortWithBlock(_ runtime: inout Runtime, _ items: [Value], _ block: Value) throws(Raise) -> [Value] {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let arity = runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("count"), on: block))
+		if arity.isInt && arity.intValue >= 2 {
+			return try mergeSort(&runtime, items) { (runtime: inout Runtime, a: Value, b: Value) throws(Raise) -> Int in
+				let answer = runtime.heap.decont(try runtime.call(block, [a, b]))
+				return Int(Ordering.number(runtime, answer))
+			}
+		}
+		// The keys are kept in a list, which roots them, beside their
+		// positions; the positions are sorted by the keys.
+		let keys = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: items.count))
+		var positions: [Value] = []
+		for (index, item) in items.enumerated() {
+			runtime.listPush(keys, runtime.heap.decont(try runtime.call(block, [item])))
+			positions.append(.int(Int64(index)))
+		}
+		let order = try mergeSort(&runtime, positions) { (runtime: inout Runtime, a: Value, b: Value) throws(Raise) -> Int in
+			try compare(&runtime, runtime.listValue(keys.ref, Int(a.intValue)), runtime.listValue(keys.ref, Int(b.intValue)))
+		}
+		return order.map { items[Int($0.intValue)] }
+	}
+
+	// A stable merge sort, bottom up, by `compare` unless another order is
+	// given. The comparison can call into Raku code, so the standard
+	// library's sort, which cannot throw the interpreter's error, is not
+	// used.
+	static func mergeSort(
+		_ runtime: inout Runtime,
+		_ items: [Value],
+		by compare: (inout Runtime, Value, Value) throws(Raise) -> Int = ListOrdering.compare
+	) throws(Raise) -> [Value] {
 		var source = items
 		var target = items
 		var width = 1

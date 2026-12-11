@@ -343,6 +343,12 @@ extension Runtime {
 	/// written in front of `constant`, or `Nil`; the name of the constant.
 	public static let constantValueRoutineName = "constant value"
 
+	/// The name of the routine of the library that makes `$( … )` of what
+	/// the parentheses give: a container as it is, so that the result can
+	/// be assigned to; anything else as one item. One argument. Without
+	/// the library the compiler makes an item of the content.
+	public static let itemContextualizerRoutineName = "item contextualizer"
+
 	/// The name of the type of the code an expression with a Whatever
 	/// star stands for.
 	public static let whateverCodeTypeName = "WhateverCode"

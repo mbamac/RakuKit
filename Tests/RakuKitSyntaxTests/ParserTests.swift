@@ -1100,7 +1100,7 @@ struct CompoundAssignmentParserTests {
 		#expect(comma?.primary.kind == .conditionalPrecedenceTooLoose(symbol: ",="))
 	}
 
-	@Test("the cross and zip forms of the assignment are not yet implemented", arguments: ["$a X= 2", "$a Z= 2"])
+	@Test("the cross, zip, reverse and sequence forms of the assignment are not yet implemented, not refused", arguments: ["$a X= 2", "$a Z= 2", "2 R= $a", "$a S= 2"])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.primary.typeName == "X::NYI", "parsing \(code)")

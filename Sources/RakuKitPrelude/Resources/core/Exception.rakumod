@@ -816,6 +816,9 @@ class X::Syntax::ConditionalOperator::PrecedenceTooLoose is Exception does X::Sy
 	has $.operator;
 }
 
+class X::Syntax::ConditionalOperator::SecondPartGobbled is Exception does X::Syntax {
+}
+
 class X::Syntax::ConditionalOperator::SecondPartInvalid is Exception does X::Syntax {
 	has $.second-part;
 }
@@ -826,6 +829,16 @@ class X::Syntax::DuplicatedPrefix is Exception does X::Syntax {
 
 class X::Syntax::InfixInTermPosition is Exception does X::Syntax {
 	has $.infix;
+}
+
+# Thrown by the parser for a colon pair after a term that calls nothing,
+# and made by programs with `.new`. The parser fills in `what` with the
+# term as written, so the message below says exactly what its text says.
+class X::Syntax::Adverb is Exception does X::Syntax {
+	has $.what;
+	method message() {
+		"You can't adverb " ~ $.what
+	}
 }
 
 # Made by programs with `.new`, and thrown by the parser. The message is

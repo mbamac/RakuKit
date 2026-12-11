@@ -67,7 +67,7 @@ struct VariableListParserTests {
 	}
 
 	@Test("forms of lists outside the supported subset are not yet implemented", arguments: [
-		"my ($p, $q) := 1, 2", "my $y .= new",
+		"my ($p, $q) := 1, 2", "my @y .= new",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")

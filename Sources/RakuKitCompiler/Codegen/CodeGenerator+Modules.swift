@@ -200,8 +200,16 @@ extension CodeGenerator {
 	@inline(never)
 	mutating func emitTermBinding(_ declaration: TermDeclaration, _ runtime: inout Runtime) throws {
 		let position = declaration.nameRange.lowerBound
+		// A type in front of the name is what the value has to fit; a
+		// subset, a type with arguments or with `:D` is not checked yet.
+		var wanted: TypeID? = nil
 		if let type = declaration.type {
-			throw notYetImplemented("The type '\(type.text)' on a name without a sigil", at: position)
+			guard type.arguments == nil, type.native == nil, type.definedness == nil,
+				let found = typeID(named: type.name.text, runtime), runtime.types.subsetBase(of: found) == found
+			else {
+				throw notYetImplemented("The type '\(type.text)' on a name without a sigil", at: position)
+			}
+			wanted = found
 		}
 		guard let location = locate(declaration.name) else {
 			throw internalError("The name '\(declaration.name)' has no storage", at: position)
@@ -213,6 +221,18 @@ extension CodeGenerator {
 			try emitExpression(value, into: window.advanced(by: 1), &runtime)
 		}
 		setLine(position)
+		if let wanted {
+			// The fourth argument says that the failure is of a binding,
+			// not of a parameter.
+			let check = try allocate(4, at: position)
+			builder.emit(.move, check, window.advanced(by: 1))
+			let typeObject = builder.constant(typeObject: wanted)
+			builder.emit(.loadConst, check.advanced(by: 1), typeObject)
+			let name = builder.constant(string: declaration.name)
+			builder.emit(.loadConst, check.advanced(by: 2), name)
+			builder.emitLoadBool(check.advanced(by: 3), true)
+			builder.emitCallNative(runtime.intrinsics.checkParameterType, check, argumentCount: 4)
+		}
 		// The cell itself, from the register or from the captures.
 		emitLoad(location, into: window)
 		builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)

@@ -118,7 +118,7 @@ sub emit-diag($message, $mode = 0) {
 
 # The text of a value in the form that shows its white space; a value
 # without such a form shows as its text.
-sub raku-text($value) {
+sub raku-text(Mu $value) {
 	my $text = '';
 	try {
 		$text = $value.raku;
@@ -233,12 +233,27 @@ sub finish($ok) {
 	$ok;
 }
 
+# Whether `is` sees two values as the same when one of them is exactly of
+# type `Mu`, which neither `eq` nor `===` takes: an exact `Mu` matches
+# only another exact `Mu`. Answers `Nil` when neither is, so that the
+# caller compares them its own way.
+sub same-as-mu(Mu $got, Mu $expected) {
+	if $expected.WHAT === Mu {
+		return $got.WHAT === Mu;
+	}
+	if $got.WHAT === Mu {
+		return False;
+	}
+	Nil;
+}
+
 # The comparison of `is`, called by the candidates of `is`.
-sub check-is($got, $expected, $desc) {
+sub check-is(Mu $got, Mu $expected, $desc) {
 	my $ok;
+	my $mu = same-as-mu($got, $expected);
 	if $expected.defined() {
 		if $got.defined() {
-			my $test = $got eq $expected;
+			my $test = $mu.defined ?? $mu !! $got eq $expected;
 			$ok = proclaim($test, $desc, '');
 			if !$test {
 				# When only the white space differs, show it.
@@ -276,7 +291,7 @@ sub check-is($got, $expected, $desc) {
 			emit-diag('expected: (' ~ $expected.WHAT.raku() ~ ")\n     got: '" ~ $got ~ "'");
 		}
 		else {
-			my $test = $got === $expected;
+			my $test = $mu.defined ?? $mu !! $got === $expected;
 			$ok = proclaim($test, $desc, '');
 			if !$test {
 				emit-diag('expected: (' ~ $expected.WHAT.raku() ~ ")\n     got: (" ~ $got.WHAT.raku() ~ ')');
@@ -304,7 +319,9 @@ sub load-operators() {
 	%operators{'!~~'} = -> $a, $b { $a !~~ $b };
 	%operators{'==='} = -> $a, $b { $a === $b };
 	%operators{'eqv'} = -> $a, $b { $a eqv $b };
-	%operators{'=:='} = -> $a, $b { $a =:= $b };
+	# The routine compares identity; only the infix form rejects values
+	# that are not in containers.
+	%operators{'=:='} = &infix:<=:=>;
 	%operators{'+'} = -> $a, $b { $a + $b };
 	%operators{'-'} = -> $a, $b { $a - $b };
 	%operators{'*'} = -> $a, $b { $a * $b };
@@ -407,11 +424,11 @@ multi sub nok($cond, $desc) is export is test-assertion is hidden-from-backtrace
 	finish(proclaim(!$cond, $desc, ''));
 }
 
-multi sub is($got, $expected) is export is test-assertion is hidden-from-backtrace {
+multi sub is(Mu $got, Mu $expected) is export is test-assertion is hidden-from-backtrace {
 	check-is($got, $expected, '');
 }
 
-multi sub is($got, $expected, $desc) is export is test-assertion is hidden-from-backtrace {
+multi sub is(Mu $got, Mu $expected, $desc) is export is test-assertion is hidden-from-backtrace {
 	check-is($got, $expected, $desc);
 }
 

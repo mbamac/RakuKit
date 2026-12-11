@@ -1,0 +1,3 @@
+# minmax of strings gives a range of strings.
+@@ is (@a minmax @b).raku, ("Barleycorn!".."us").raku, 'minmax works for strings, too';
+#?rakukit skip 'stage 19: range of strings'

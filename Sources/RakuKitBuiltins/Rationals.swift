@@ -196,7 +196,7 @@ enum Rationals {
 		let numerator = runtime.heap.numerator(of: value)
 		let denominator = runtime.heap.denominator(of: value)
 		if runtime.intIsZero(denominator) {
-			throw Support.divisionByZero(&runtime, dividend: nil, "when calling .Int on Rational")
+			throw Support.divisionByZero(&runtime, dividend: nil, numerator: nil, "when calling .Int on Rational")
 		}
 		if numerator.isInt && denominator.isInt {
 			// The denominator is positive, so the hardware division, which

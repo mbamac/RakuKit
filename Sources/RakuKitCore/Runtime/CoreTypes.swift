@@ -545,6 +545,16 @@ public struct CoreIntrinsics: BitwiseCopyable, Sendable {
 	/// Number of turns of a `for` loop. One argument: what ``forSource``
 	/// returned.
 	public var forCount: NativeID
+	/// The operator `=:=` written between two operands, which are passed
+	/// as they are. Unlike the routine `infix:<=:=>`, which only compares,
+	/// it answers with a `Failure` when neither operand is a container and
+	/// one of them is a value without an identity of its own.
+	public var sameContainer: NativeID
+	/// What an assignment operator (`+=`) calls with the content of its
+	/// target when that is undefined, before it starts from the operator's
+	/// neutral element. One argument. A `Failure` nobody has handled is
+	/// thrown; anything else is returned.
+	public var undefinedOperand: NativeID
 	/// Adds a routine to what a module exports; the unit of a module calls
 	/// it at its entry. Three arguments: the name of the module, the name
 	/// of the routine, the routine.
@@ -662,6 +672,8 @@ public struct CoreIntrinsics: BitwiseCopyable, Sendable {
 		bindVariable = NativeID(raw: 0)
 		forSource = NativeID(raw: 0)
 		forCount = NativeID(raw: 0)
+		sameContainer = NativeID(raw: 0)
+		undefinedOperand = NativeID(raw: 0)
 		readonlyAssignment = NativeID(raw: 0)
 		newDispatcher = NativeID(raw: 0)
 		addCandidate = NativeID(raw: 0)

@@ -10,6 +10,25 @@ enum Succession {
 		runtime.addMethod("pred", to: .str, strPred)
 		runtime.addMethod("succ", to: .bool, boolSucc)
 		runtime.addMethod("pred", to: .bool, boolPred)
+		runtime.addMethod("succ", to: .num, numSucc)
+		runtime.addMethod("pred", to: .num, numPred)
+	}
+
+	// `Num.succ` and `.pred`: one more and one less.
+	static func numSucc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		.num(try numValue(&runtime, arguments[0], "succ") + 1)
+	}
+
+	static func numPred(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		.num(try numValue(&runtime, arguments[0], "pred") - 1)
+	}
+
+	static func numValue(_ runtime: inout Runtime, _ invocant: Value, _ method: String) throws(Raise) -> Double {
+		let value = runtime.heap.decont(invocant)
+		guard value.isNum || value.isNativeNum else {
+			throw Support.typeObjectInvocant(&runtime, method, "Num", value)
+		}
+		return value.numValue
 	}
 
 	// `Int.succ` and `.pred`. Only a type object needs the method: `++` on a
@@ -63,7 +82,7 @@ enum Succession {
 		case .changed(let previous):
 			return runtime.heap.makeStr(previous)
 		case .outOfRange:
-			throw runtime.fail(.invalidOperand, "Decrement out of range")
+			throw runtime.asFailure(runtime.fail(.invalidOperand, "Decrement out of range"))
 		}
 	}
 
@@ -89,22 +108,57 @@ enum Succession {
 /// A borrow out of the leftmost one is an error: `a` and `0` have no
 /// predecessor.
 ///
-/// Only the ASCII ranges are implemented so far; other scripts' letters and
-/// digits do not step yet.
+/// The ranges are the Latin, Greek, Cyrillic and Hebrew alphabets, the
+/// decimal digits of the scripts that have a run of ten, and the
+/// superscript and subscript digits.
 enum StringStep {
 	struct Range {
-		let first: Unicode.Scalar
-		let last: Unicode.Scalar
-		// What a carry out of this range inserts on the left: `1` for digits
-		// (9 → 10), the first letter for letters (z → aa).
+		/// The characters of the range, in order.
+		let members: [Unicode.Scalar]
+		// What a carry out of this range inserts on the left: the digit one
+		// for digits (9 → 10), the first letter for letters (z → aa).
 		let carry: Unicode.Scalar
+
+		var first: Unicode.Scalar { members[0] }
+		var last: Unicode.Scalar { members[members.count - 1] }
 	}
 
-	static let ranges: [Range] = [
-		Range(first: "0", last: "9", carry: "1"),
-		Range(first: "A", last: "Z", carry: "A"),
-		Range(first: "a", last: "z", carry: "a"),
+	// A run of consecutive code points, without the ones listed as gaps.
+	static func run(_ start: UInt32, _ end: UInt32, skipping gaps: [UInt32] = [], carryIndex: Int) -> Range {
+		var members: [Unicode.Scalar] = []
+		for code in start...end where !gaps.contains(code) {
+			members.append(Unicode.Scalar(code)!)
+		}
+		return Range(members: members, carry: members[carryIndex])
+	}
+
+	// The first code point of each run of ten decimal digits that steps.
+	static let digitRuns: [UInt32] = [
+		0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6,
+		0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50,
+		0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10,
 	]
+
+	static let ranges: [Range] = {
+		var result = [
+			run(0x41, 0x5A, carryIndex: 0),
+			run(0x61, 0x7A, carryIndex: 0),
+			// The Greek capitals have no final sigma.
+			run(0x391, 0x3A9, skipping: [0x3A2], carryIndex: 0),
+			run(0x3B1, 0x3C9, skipping: [0x3C2], carryIndex: 0),
+			run(0x410, 0x42F, carryIndex: 0),
+			run(0x430, 0x44F, carryIndex: 0),
+			run(0x5D0, 0x5EA, carryIndex: 0),
+			run(0x2080, 0x2089, carryIndex: 1),
+		]
+		for start in digitRuns {
+			result.append(run(start, start + 9, carryIndex: 1))
+		}
+		// The superscript digits one to three live in Latin-1.
+		let superscripts: [UInt32] = [0x2070, 0xB9, 0xB2, 0xB3, 0x2074, 0x2075, 0x2076, 0x2077, 0x2078, 0x2079]
+		result.append(Range(members: superscripts.map { Unicode.Scalar($0)! }, carry: Unicode.Scalar(0xB9)!))
+		return result
+	}()
 
 	enum Predecessor: Equatable {
 		case unchanged
@@ -117,15 +171,18 @@ enum StringStep {
 		guard scalars.count == 1, let scalar = scalars.first else {
 			return nil
 		}
-		return ranges.first { $0.first.value <= scalar.value && scalar.value <= $0.last.value }
+		return ranges.first { $0.members.contains(scalar) }
 	}
 
 	static func scalar(of character: Character) -> Unicode.Scalar {
 		character.unicodeScalars[character.unicodeScalars.startIndex]
 	}
 
-	static func shifted(_ scalar: Unicode.Scalar, by delta: Int32) -> Character {
-		Character(Unicode.Scalar(UInt32(Int32(scalar.value) + delta))!)
+	// The member of the range of a character next to it (`delta` 1) or
+	// before it (-1); the character is a member and not at that end.
+	static func shifted(_ scalar: Unicode.Scalar, by delta: Int, in range: Range) -> Character {
+		let index = range.members.firstIndex(of: scalar) ?? 0
+		return Character(range.members[index + delta])
 	}
 
 	// The characters taking part and the index of the last of them, or nil
@@ -151,7 +208,7 @@ enum StringStep {
 			}
 			let current = scalar(of: characters[index])
 			if current != range.last {
-				characters[index] = shifted(current, by: 1)
+				characters[index] = shifted(current, by: 1, in: range)
 				return String(characters)
 			}
 			characters[index] = Character(range.first)
@@ -176,7 +233,7 @@ enum StringStep {
 			}
 			let current = scalar(of: characters[index])
 			if current != range.first {
-				characters[index] = shifted(current, by: -1)
+				characters[index] = shifted(current, by: -1, in: range)
 				return .changed(String(characters))
 			}
 			characters[index] = Character(range.last)

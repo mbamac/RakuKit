@@ -1,0 +1,3 @@
+# The block with the imaginary unit (3 assertions).
+@@5 {
+#?rakukit skip 'stage 29: Complex (imaginary literals)'

@@ -56,4 +56,9 @@ public func installBuiltins(into runtime: inout Runtime) {
 	// After everything else, so that the native functions registered
 	// before keep their numbers.
 	ExceptionForms.install(into: &runtime)
+	// Also last, so that the native functions registered above keep
+	// their numbers.
+	Ordering.install(into: &runtime)
+	OperatorRoutines.install(into: &runtime)
+	NumericFunctions.install(into: &runtime)
 }

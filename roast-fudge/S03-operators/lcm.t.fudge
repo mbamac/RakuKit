@@ -1,0 +1,3 @@
+# The reduction metaoperator [lcm] (stage 21).
+@@ is ([lcm] 1..3), 6, '[lcm] Range works';
+#?rakukit skip 'stage 21: reduction metaoperator [lcm]'

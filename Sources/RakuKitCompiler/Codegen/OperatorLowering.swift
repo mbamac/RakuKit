@@ -142,12 +142,12 @@ public enum OperatorLowering {
 	///
 	/// The short-circuit operators with a row in ``infix`` (`&&`, `||`,
 	/// `//`) are not listed: their assignment form is compiled from that
-	/// row.
+	/// row. Neither are `^^`, `xor`, `andthen`, `notandthen`, `orelse` and
+	/// the comma, whose assignment forms the generator compiles each in
+	/// its own way.
 	public static let withoutAssignmentForm: Set<String> = [
-		// Skip the right side, or the assignment, by a test of the left.
-		"^^", "xor", "andthen", "notandthen", "orelse",
 		// Build a list or a pair out of the operands.
-		",", "xx", "=>", "...", "...^", "^...", "^...^", "…", "…^", "^…", "^…^",
+		"xx", "=>", "...", "...^", "^...", "^...^", "…", "…^", "^…", "^…^",
 		// Keep state between evaluations.
 		"ff", "^ff", "ff^", "^ff^", "fff", "^fff", "fff^", "^fff^",
 		// Feed operators.

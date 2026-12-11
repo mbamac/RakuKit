@@ -1,0 +1,3 @@
+# The imaginary unit i (the three following statements).
+@@ is-deeply exp(i * pi) <=> -1, Same, "<=> ignores tiny imaginary values";
+#?rakukit 3 skip 'stage 29: Complex (the constant i)'

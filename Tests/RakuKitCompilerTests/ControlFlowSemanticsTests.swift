@@ -295,16 +295,18 @@ struct LoopSafepointTests {
 	func turnsCount(_ mode: HeapMode, _ name: String) throws {
 		let entry = LoopSafepointTests.loops.first(where: { $0.0 == name })
 		let source = try #require(entry?.1)
-		let recorder = CallRecorder()
-		var runtime = try makeCompilerRuntime(mode, recorder: recorder, safepointInterval: 10)
-		let before = runtime.vmStatistics.safepoints
-		let outcome = runUnit(source, &runtime)
-		let after = runtime.vmStatistics.safepoints
-		var failed = true
-		if case .value = outcome {
-			failed = false
+		let (failed, passed): (Bool, Int) = try onLargeStack {
+			let recorder = CallRecorder()
+			var runtime = try makeCompilerRuntime(mode, recorder: recorder, safepointInterval: 10)
+			let before = runtime.vmStatistics.safepoints
+			let outcome = runUnit(source, &runtime)
+			let after = runtime.vmStatistics.safepoints
+			var failed = true
+			if case .value = outcome {
+				failed = false
+			}
+			return (failed, after - before)
 		}
-		let passed = after - before
 		#expect(!failed, "\(name): did not finish")
 		#expect(passed >= 100, "\(name): \(passed) safepoints for a thousand turns")
 		#expect(passed <= 110, "\(name): \(passed) safepoints for a thousand turns")

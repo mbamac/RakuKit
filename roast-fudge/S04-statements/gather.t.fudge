@@ -1,9 +1,9 @@
-# Block 13: the %% operator (stage 18) and the sequence operator (stage 21).
 # gather { ... }.List is not lazy yet (stage 22, lazy lists); block 8.
 @@8 {
 #?rakukit skip 'stage 22: lazy List from gather'
+# Block 13: the sequence operator (stage 21).
 @@13 {
-#?rakukit skip 'stage 21: sequence operator (1...*); %% is stage 18'
+#?rakukit skip 'stage 21: sequence operator (1...*)'
 # The is rw trait on an attribute is stage 36 (block 14).
 @@14 {
 #?rakukit skip 'stage 36: is rw trait on an attribute'

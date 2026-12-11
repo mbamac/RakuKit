@@ -20,16 +20,42 @@ import Testing
 struct ProgramVectorTests {
 	static let groups = ["subs", "multi", "lists", "values", "exceptions", "regex", "control", "hashes", "binding", "quoting", "signatures", "dispatch", "arrows", "variables", "elements", "catch", "loopcontrol", "phasers", "hash-building", "item-and-slip", "subsets-and-binding", "index-code", "hash-tree", "stash-and-whatever", "lexical-forms", "syntax-errors", "syntax-error-classes", "literals"]
 
+	/// Programs of a group whose vector expects an answer where the identity
+	/// infix on two bare values is a failure here on purpose (the vectors are
+	/// generated and stay as they are). Everything else in the group is still
+	/// compared with its vector.
+	static let deliberateDeviations: [String: Set<String>] = [
+		"binding": ["say 1 =:= 1", "say Int =:= Int", "say Int =:= Str", "say 1 =:= 1.0"],
+	]
+
+	/// Whether the result is the failure of the identity infix: an error of
+	/// the program, or a `Failure` value shown by `say`, but never the
+	/// `True`/`False` the vector holds.
+	static func isIdentityFailure(_ result: ProgramResult) -> Bool {
+		if let error = result.error {
+			return error.typeName == "X::AdHoc"
+		}
+		return result.printed.contains("Failure") && result.printed != "True\n" && result.printed != "False\n"
+	}
+
 	@Test("every program prints the expected output, or fails with its class and message", arguments: ProgramVectorTests.groups)
 	func programs(_ group: String) throws {
 		let vectors = loadClassifiedVectors(group)
 		#expect(vectors.count >= 20, "\(group) has only \(vectors.count) programs")
+		let deviations = ProgramVectorTests.deliberateDeviations[group] ?? []
 		var failures: [String] = []
 		var failed = 0
 		for vector in vectors {
 			let host = try CollectedInterpreter()
 			// The vectors are scripts, so the value of the last statement is sunk.
 			let result = host.runAsScript(vector.program)
+			if deviations.contains(vector.program) {
+				if !ProgramVectorTests.isIdentityFailure(result) {
+					failed += 1
+					failures.append("line \(vector.line): \(vector.program.debugDescription): expected the failure of the identity infix, got printed \(abbreviatedText(result.printed)) / \(result.error.map { $0.typeName } ?? "no error")")
+				}
+				continue
+			}
 			if let reason = problem(of: result, against: vector) {
 				failed += 1
 				if failures.count < 120 {

@@ -247,6 +247,10 @@ enum CoreOperators {
 	// The failure of `%` with a zero divisor. The dividend is named the
 	// way its `.Str` shows it, and left out when it is zero.
 	static func remainderByZero(_ runtime: inout Runtime, dividend: Value) -> Raise {
+		// A big Int dividend may be fresh; it becomes an attribute below.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(dividend)
 		var shown = ""
 		if dividend.isInt {
 			if dividend.intValue != 0 {
@@ -270,17 +274,20 @@ enum CoreOperators {
 			// A big Int, which is never zero.
 			shown = " " + runtime.intDecimalString(dividend)
 		}
-		// The attributes of `X::Numeric::DivideByZero`; the numerator is
-		// given only when it is an `Int` that fits a machine word.
-		var fields = [FaultField("using", .string("%"))]
-		if dividend.isInt && dividend.intValue != 0 {
-			fields.append(FaultField("numerator", .integer(Int(dividend.intValue))))
-		}
-		// The fault keeps its own code, which the instructions report; the
-		// fields go with it as with an exception raised by its class name.
-		let error = runtime.fail(.divisionByZero, "Attempt to divide\(shown) by zero using %")
-		runtime.pendingFault?.fields = fields
-		return error
+		// The attributes of `X::Numeric::DivideByZero`. The numerator is the
+		// dividend itself, zero and a big Int included, which a plain
+		// description cannot carry: the exception is made now.
+		let using = runtime.heap.keep(runtime.heap.makeStr("%"))
+		let exception = runtime.heap.keep(
+			runtime.makeException(
+				.divideByZero,
+				message: "Attempt to divide\(shown) by zero using %",
+				fields: [
+					(name: "using", value: using),
+					(name: "numerator", value: dividend),
+				]
+			))
+		return runtime.raise(exception: exception)
 	}
 
 	// A floating-point number in a plain form: without a fraction when it
@@ -445,8 +452,16 @@ enum CoreOperators {
 		var old = runtime.heap.decont(target)
 		let updated: Value
 		if !runtime.heap.isDefined(old) {
-			old = .int(0)
-			updated = .int(delta)
+			// A step is a use of what the target holds: a failure nobody
+			// has handled is thrown, the one of an earlier step included.
+			if runtime.isFailure(old) && !runtime.isHandled(old) {
+				runtime.heap.protect(old)
+				throw runtime.raise(failure: old)
+			}
+			// The type object `Bool` steps like `False`.
+			let isBool = old.isObject && runtime.heap.typeID(of: old) == .bool
+			old = isBool ? .bool(false) : .int(0)
+			updated = isBool ? .bool(delta > 0) : .int(delta)
 		} else if runtime.heap.isInteger(old) {
 			// The old value has to outlive the assignment below, which
 			// drops it from the container; a big Int is an object.
@@ -460,7 +475,17 @@ enum CoreOperators {
 			// drops it from the container; the new one is fresh.
 			runtime.heap.protect(old)
 			let method = delta > 0 ? runtime.names.succ : runtime.names.pred
-			let answer = try runtime.callMethod(method, on: old)
+			let answer: Value
+			do {
+				answer = try runtime.callMethod(method, on: old)
+			} catch {
+				// A step that has no result (`'a'.pred`) gives a failure,
+				// which the target then holds.
+				guard let failure = runtime.takeFailure() else {
+					throw error
+				}
+				answer = failure
+			}
 			updated = runtime.heap.decont(answer)
 			runtime.heap.protect(updated)
 		}
@@ -482,7 +507,12 @@ enum CoreOperators {
 		return try arithmetic(.add, &runtime, arguments[0], arguments[1])
 	}
 
+	// Without operands the difference is 0; one operand is given back as
+	// it is, not negated.
 	static func infixMinus(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count < 2 {
+			return arguments.count == 0 ? .int(0) : runtime.heap.decont(arguments[0])
+		}
 		try expect(2, arguments, "infix:<->", &runtime)
 		return try arithmetic(.sub, &runtime, arguments[0], arguments[1])
 	}
@@ -507,12 +537,19 @@ enum CoreOperators {
 		return try concat(&runtime, arguments[0], arguments[1])
 	}
 
+	// With fewer than two operands an equality holds.
 	static func infixEqual(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count < 2 {
+			return .bool(true)
+		}
 		try expect(2, arguments, "infix:<==>", &runtime)
 		return .bool(try compare(.equal, &runtime, arguments[0], arguments[1]))
 	}
 
 	static func infixNotEqual(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count < 2 {
+			return .bool(true)
+		}
 		try expect(2, arguments, "infix:<!=>", &runtime)
 		return .bool(!(try compare(.equal, &runtime, arguments[0], arguments[1])))
 	}

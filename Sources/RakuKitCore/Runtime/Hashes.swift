@@ -258,11 +258,50 @@ enum CoreHashes {
 		return runtime.makePair(key: arguments[0], value: arguments[1])
 	}
 
-	// `=:=`: whether both sides are the same container, or, for two things
-	// that are not containers, the same object or the same immediate value.
+	// The routine `infix:<=:=>`: whether both arguments are the same
+	// container, or, for two things that are not containers, the same
+	// object or the same immediate value. A routine is handed values by
+	// whoever calls it, so it only compares; the misuse below is one of
+	// the operator as it is written.
 	static func infixSameContainer(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "infix:<=:=>", &runtime)
 		return .bool(arguments[0] == arguments[1])
+	}
+
+	// `a =:= b` as written: the comparison of the routine, but two things
+	// neither of which is a container, one of them a value without an
+	// identity of its own (a small number, a `Bool`, a type object), have
+	// no container to be the same: asking is a misuse, and the answer is
+	// a failure.
+	static func writtenSameContainer(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, "infix:<=:=>", &runtime)
+		let left = arguments[0]
+		let right = arguments[1]
+		if !left.isContainer && !right.isContainer && (isPlainValue(runtime, left) || isPlainValue(runtime, right)) {
+			throw runtime.asFailure(runtime.fail(.invalidOperand, "Cannot use =:= on values that are not in containers"))
+		}
+		return .bool(left == right)
+	}
+
+	// The content of the target of an assignment operator, found
+	// undefined: a `Failure` nobody has handled is used by the operator
+	// like by any other, and so thrown; every other undefined value lets
+	// the operator start from its neutral element.
+	static func undefinedOperand(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, "undefined-operand", &runtime)
+		let value = runtime.heap.decont(arguments[0])
+		if runtime.isFailure(value) && !runtime.isHandled(value) {
+			throw runtime.raise(failure: value)
+		}
+		return arguments[0]
+	}
+
+	// An immediate value or a type object.
+	static func isPlainValue(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		if !value.isObject {
+			return !value.isAbsent
+		}
+		return runtime.heap.header(of: value.ref).isTypeObject
 	}
 
 	// Gives a variable that can be bound what it stands for from now on.
@@ -890,5 +929,7 @@ extension Runtime {
 		intrinsics.assignVariable = natives.register(name: "assign-variable", CoreHashes.assignVariable)
 		intrinsics.forSource = natives.register(name: "for-source", CoreHashes.forSource)
 		intrinsics.forCount = natives.register(name: "for-count", CoreHashes.forCount)
+		intrinsics.sameContainer = natives.register(name: "same-container", CoreHashes.writtenSameContainer)
+		intrinsics.undefinedOperand = natives.register(name: "undefined-operand", CoreHashes.undefinedOperand)
 	}
 }

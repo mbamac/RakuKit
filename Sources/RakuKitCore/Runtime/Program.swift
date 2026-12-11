@@ -349,6 +349,54 @@ extension Runtime {
 		return closure
 	}
 
+	/// A built-in routine written in Swift as a value a program can hold,
+	/// compare and call: `&say`. The value is code that hands whatever it
+	/// is called with, positional and named, as it was passed, to the
+	/// routine; it is made once for each routine and kept, so two uses of
+	/// the name give the same object.
+	///
+	/// An operator has ``operatorValue(named:)``, whose code takes the
+	/// operands where they lie.
+	///
+	/// - Parameter name: The name of the routine, `say`.
+	/// - Returns: The value, a `Sub` named like the routine; `nil` when
+	///   no built-in routine has the name.
+	public mutating func routineValue(named name: String) -> Value? {
+		guard let native = findRoutine(name) else {
+			return nil
+		}
+		if let root = operatorValues[native.raw] {
+			return heap.permanentRoot(root)
+		}
+		// Two parameters nobody wrote: one that lets every argument in
+		// and keeps none, and the record of the arguments as they were
+		// passed, which the call below takes apart again.
+		var builder = CodeBuilder(name: name, parameterCount: 2)
+		builder.closureType = .sub
+		var rest = ParameterInfo()
+		rest.kind = .capture
+		builder.declareParameter(0, rest)
+		var record = ParameterInfo()
+		record.kind = .arguments
+		builder.declareParameter(1, record)
+		builder.bindsSignature = true
+		let window = builder.newRegisters(2)
+		builder.emitLoadInt(window, Int64(native.raw))
+		builder.emit(.move, window.advanced(by: 1), builder.parameter(1))
+		let site = builder.constant(callSite: [.flattened], callee: .native)
+		builder.emitCallWith(window, argumentCount: 1, callSite: site)
+		builder.emit(.ret, window)
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		guard let code = try? builder.finish(&self) else {
+			return nil
+		}
+		heap.protect(.object(code))
+		let closure = makeClosure(of: code)
+		operatorValues[native.raw] = heap.addPermanentRoot(closure)
+		return closure
+	}
+
 	// `%*ENV`: the hash of the package `GLOBAL` under that name, filled
 	// from the environment the first time it is asked for. What the
 	// program stores into it afterwards stays.

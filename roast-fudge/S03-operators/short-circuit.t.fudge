@@ -1,0 +1,11 @@
+# A Complex literal.
+@@ isa-ok 7.5i ^^ Mu, Complex, '^^ can return a Complex';
+#?rakukit skip 'stage 29: Complex (imaginary literal)'
+# The predicates use a junction (& none); the warning itself is already printed.
+# Each of the three assertions of the subtest is marked separately.
+@@ is_run ｢uc 'f♥oo' xor 'b♥ar'｣,
+#?rakukit todo 'stage 21: junctions in the predicates'
+@@ is_run ｢uc 'f♥oo' xor 'b♥ar' xor 'b♥er' xor 'b♥az'｣,
+#?rakukit todo 'stage 21: junctions in the predicates'
+@@ is_run ｢uc 'f♥oo' xor 'b♥ar'.uc xor 'b♥er'.uc xor 'b♥az'｣,
+#?rakukit todo 'stage 21: junctions in the predicates'

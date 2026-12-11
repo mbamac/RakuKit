@@ -120,6 +120,27 @@ extension Heap {
 		return .object(ref)
 	}
 
+	/// Creates an object of a type derived from `Int` that holds a number:
+	/// a value of an enumeration whose values are integers. Like an `Int`
+	/// that a role was mixed into, it has the big form whatever its size,
+	/// so arithmetic reads it as any big `Int` and gives a plain `Int`, and
+	/// ``plainInt(_:)`` gives its number.
+	///
+	/// - Parameters:
+	///   - number: The number.
+	///   - type: A type derived from `Int` whose instances have no fields.
+	/// - Returns: The object; not rooted.
+	public mutating func makeIntObject(_ number: Int64, type: TypeID) -> Value {
+		let count = number == 0 ? 0 : 1
+		let ref = allocate(type: type, payloadBytes: 8 + count * 8, payloadKind: .bigInt)
+		let payload = payloadPointer(ref)
+		payload.storeBytes(of: number < 0 ? -count : count, as: Int.self)
+		if count == 1 {
+			(payload + 8).storeBytes(of: number.magnitude, as: UInt64.self)
+		}
+		return .object(ref)
+	}
+
 	/// The decimal text of an `Int` of either form.
 	///
 	/// This variant needs no runtime, and pays for it with working memory

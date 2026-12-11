@@ -31,7 +31,7 @@
 # lazy for gives a lazy List (stage 22); block 78.
 @@78 {
 #?rakukit skip 'stage 22: lazy lists (lazy for)'
-# The labeled-next subtest (block 72) uses the bare sigil @ (stage 38), the %%
-# operator (stage 18) and --> in pointy blocks (stage 31).
+# The labeled-next subtest (block 72) uses the bare sigil @ (stage 38) and --> in
+# pointy blocks (stage 31).
 @@72 {
-#?rakukit skip 'stage 38: bare sigil @ as an anonymous array; %% is stage 18, --> in a pointy block is stage 31'
+#?rakukit skip 'stage 38: bare sigil @ as an anonymous array; --> in a pointy block is stage 31'

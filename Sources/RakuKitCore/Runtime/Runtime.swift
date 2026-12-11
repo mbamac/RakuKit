@@ -835,6 +835,15 @@ public struct Runtime: ~Copyable {
 				// reason is worth more than "immutable Failure".
 				throw raise(failure: target)
 			}
+			if target.isObject && heap.isDefined(target) {
+				// An object that says itself what an assignment to it
+				// means: its method `STORE` is given the value.
+				let store = symbols.intern("STORE")
+				if findMethod(store, on: target).kind == .code {
+					_ = try callMethod(store, on: target, [value])
+					return
+				}
+			}
 			let shown = describeForMessage(target)
 			throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")
 		}

@@ -227,6 +227,11 @@ extension CodeGenerator {
 					builder.emit(.loadConst, target, pooled)
 					break
 				}
+				if variable.sigil == .code, let routine = builtinRoutineValue(named: variable.name, &runtime) {
+					let pooled = builder.constant(rooted: routine)
+					builder.emit(.loadConst, target, pooled)
+					break
+				}
 				if variable.sigil == .code {
 					throw notYetImplemented("The routine '\(variable.name)' as a value", at: position)
 				}
@@ -337,6 +342,11 @@ extension CodeGenerator {
 			builder.bind(end)
 
 		case .assignment(let assignment):
+			if case .indirectMethodCall(let call) = assignment.value.kind, call.invocant == assignment.target {
+				// `target .= "name"()`: the target is written once.
+				try emitIndirectMethodAssignment(assignment, call, at: position, into: target, &runtime)
+				break
+			}
 			// The target register holds the target while the value is
 			// computed, and afterwards is the result: an assignment yields
 			// what it assigned to.
@@ -972,6 +982,9 @@ extension CodeGenerator {
 			builder.bind(end)
 			return
 		}
+		if try emitSpecialAssignmentForm(compound, into: target, &runtime) {
+			return
+		}
 		if OperatorLowering.withoutAssignmentForm.contains(symbol) {
 			throw notYetImplemented("The assignment operator \(reference.symbol)=", at: position)
 		}
@@ -1009,6 +1022,9 @@ extension CodeGenerator {
 		builder.emit(.decont, left, target)
 		let ready = builder.newLabel()
 		builder.emitJump(.jumpIfDefined, left, to: ready)
+		// Undefined, which a failure is too: one nobody has handled is
+		// used here, and thrown. This runs only for an undefined target.
+		builder.emitCallNative(runtime.intrinsics.undefinedOperand, left, argumentCount: 1)
 		switch identity {
 		case .int(let value)?:
 			builder.emitLoadInt(left, value)
@@ -1345,7 +1361,9 @@ extension CodeGenerator {
 			builder.emit(row.value, target, left, right)
 			return
 		}
-		guard let native = routine(of: reference, runtime) else {
+		// `=:=` written between its operands is more than its routine: it
+		// knows a misuse the routine, which is handed values, cannot see.
+		guard let native = reference.canonicalSymbol == "=:=" ? runtime.intrinsics.sameContainer : routine(of: reference, runtime) else {
 			throw unknownOperator(reference)
 		}
 		// The call overwrites the first register of its window, and the

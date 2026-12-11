@@ -527,7 +527,7 @@ struct OperatorTests {
 		if let previous = stepCase.predecessor {
 			expected = .text(previous)
 		} else {
-			expected = .exceptionMessage("X::AdHoc", "Decrement out of range")
+			expected = .failureMessage("X::AdHoc", "Decrement out of range")
 		}
 		#expect(reply.matches(expected), "pred of \(stepCase.testDescription); got \(reply)")
 	}

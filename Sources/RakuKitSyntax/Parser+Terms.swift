@@ -143,6 +143,9 @@ extension Parser {
 			let topic = Variable(sigil: .scalar, name: "_", range: SourceRange(start, start))
 			return TermResult(expression: try variableReference(topic))
 		case ":":
+			if lexer.peek(1) == ":", let type = try parseMarkedTypeName(start: start) {
+				return type
+			}
 			if let number = try parseRadixNumber() {
 				return number
 			}
@@ -163,6 +166,34 @@ extension Parser {
 			}
 			return try parseNumeralTerm()
 		}
+	}
+
+	/// Parses a name with two colons in front of it, which say that it is
+	/// the name of a type and change nothing else about it.
+	///
+	/// A function of its own: `parseTerm` stays on the stack through every
+	/// nested term, and the locals of a form this rare would be part of
+	/// its frame.
+	/// - Parameter start: Where the first colon is; the cursor is there too.
+	/// - Returns: The type, or nil (with the cursor unmoved) when no name follows the colons.
+	@inline(never)
+	mutating func parseMarkedTypeName(start: Int) throws -> TermResult? {
+		guard var nameEnd = lexer.identifierEnd(from: start + 2) else {
+			return nil
+		}
+		var parts = [lexer.source.text(in: (start + 2)..<nameEnd)]
+		while lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":",
+			let partEnd = lexer.identifierEnd(from: nameEnd + 2)
+		{
+			parts.append(lexer.source.text(in: (nameEnd + 2)..<partEnd))
+			nameEnd = partEnd
+		}
+		let name = Name(parts: parts)
+		guard environment.classify(name) == .type else {
+			throw notYetImplemented("Names with two colons in front that no type carries", at: start)
+		}
+		lexer.position = nameEnd
+		return try typeTerm(name, start: start)
 	}
 
 	mutating func parseNumberTerm() throws -> TermResult? {
@@ -230,7 +261,10 @@ extension Parser {
 			lexer.advance()
 			let content = try parseParenthesizedTerm().expression
 			let node = Contextualizer(sigil: sigil, content: content)
-			return TermResult(expression: Expr(kind: .contextualizer(node), range: SourceRange(start, lexer.position)))
+			// `$( … ) = …` assigns one item, as to a scalar variable.
+			return TermResult(
+				expression: Expr(kind: .contextualizer(node), range: SourceRange(start, lexer.position)),
+				isItemTarget: sigil == .scalar)
 		}
 		if CharacterClass.isOne(lexer.peek(1), of: "[{"), let sigil = Sigil(scalar: lexer.peek()), sigil != .code {
 			// A sigil directly in front of an array composer, a hash composer
@@ -242,6 +276,16 @@ extension Parser {
 			}
 			let node = Contextualizer(sigil: sigil, content: content)
 			return TermResult(expression: Expr(kind: .contextualizer(node), range: SourceRange(start, lexer.position)))
+		}
+		if lexer.peek() == "&" && lexer.peek(1) == "[",
+			let match = operators.longestMatch(.infix, in: lexer.scalars, at: start + 2),
+			lexer.scalar(at: start + 2 + match.length) == "]"
+		{
+			// `&[+]`: the short way to name the routine behind an infix operator.
+			let end = start + 2 + match.length + 1
+			lexer.position = end
+			let variable = Variable(sigil: .code, name: match.entry.routineName, range: SourceRange(start, end))
+			return TermResult(expression: try variableReference(variable))
 		}
 		guard var variable = lexer.scanVariable() else {
 			if lexer.peek(1) == "\\" && start + 2 >= lexer.source.count {
@@ -305,7 +349,19 @@ extension Parser {
 		else {
 			return nil
 		}
-		var index = variable.range.upperBound
+		return operatorRoutineName(category: category, colonAt: variable.range.upperBound)
+	}
+
+	/// Reads the colon and the bracketed symbol that follow the word of a
+	/// category, as in `infix:<+>`; nothing is consumed.
+	///
+	/// A symbol that is another spelling of a standard operator names the
+	/// routine of that operator: there is one routine behind both.
+	/// - Parameter colonAt: The offset just past the word.
+	/// - Returns: The name of the routine and the offset just past the
+	///   closing bracket, or nil when no such symbol stands there.
+	func operatorRoutineName(category: OperatorCategory, colonAt: Int) -> (name: String, end: Int)? {
+		var index = colonAt
 		guard lexer.scalar(at: index) == ":" else {
 			return nil
 		}
@@ -345,8 +401,12 @@ extension Parser {
 		guard words.count == 1 || words.count == 2 else {
 			return nil
 		}
+		var symbol = String(words[0])
+		if words.count == 1, let canonical = operators.entry(category, symbol)?.aliasOf {
+			symbol = canonical
+		}
 		let name = OperatorEntry.routineName(
-			category: category, symbol: String(words[0]), closing: words.count == 2 ? String(words[1]) : nil)
+			category: category, symbol: symbol, closing: words.count == 2 ? String(words[1]) : nil)
 		return (name, index + closer.count)
 	}
 
@@ -619,6 +679,37 @@ extension Parser {
 		return TermResult(expression: Expr(kind: .parentheses(statements), range: range))
 	}
 
+	/// Parses an operator called by the name of the routine behind it,
+	/// like any other routine, as in `infix:<+>(1, 2)`.
+	///
+	/// A function of its own: `parseIdentifierTerm` stays on the stack
+	/// through every nested block and argument list, and the locals of
+	/// a form this rare would be part of its frame.
+	/// - Parameters:
+	///   - category: The word at the cursor.
+	///   - start: Where the word starts.
+	///   - colonAt: The offset just past the word, where a colon stands.
+	/// - Returns: The call, or nil (with the cursor unmoved) when the word
+	///   is no category of operators or no symbol in brackets follows it.
+	@inline(never)
+	mutating func parseOperatorCallByName(category word: String, start: Int, colonAt end: Int) throws -> TermResult? {
+		guard let category = OperatorCategory(rawValue: word),
+			let named = operatorRoutineName(category: category, colonAt: end)
+		else {
+			return nil
+		}
+		let name = Name(named.name)
+		let nameRange = SourceRange(start, named.end)
+		if let open = try argumentListStart(after: named.end) {
+			lexer.position = open
+			let arguments = try parseParenthesizedArguments()
+			let call = Call(name: name, nameRange: nameRange, arguments: arguments)
+			return TermResult(expression: Expr(kind: .call(call), range: SourceRange(start, lexer.position)))
+		}
+		lexer.position = named.end
+		return try parseListOperatorCall(name: name, nameRange: nameRange)
+	}
+
 	/// Parses a term that starts with a word: a declaration, a call, a type or a named value.
 	mutating func parseIdentifierTerm() throws -> TermResult? {
 		let start = lexer.position
@@ -680,6 +771,9 @@ extension Parser {
 				// called like one without: the arguments follow after space.
 				return try parseListOperatorCall(name: qualified, nameRange: qualifiedRange)
 			}
+		}
+		if next == ":", let called = try parseOperatorCallByName(category: word.text, start: start, colonAt: end) {
+			return called
 		}
 		if next == ":", let extended = nameExtensionEnd(from: end), lexer.scalar(at: extended) == "(" {
 			// A routine with a long name, called by all of it.
@@ -1579,11 +1673,7 @@ extension Parser {
 				lexer.advance()
 				let quoted = after == "'" ? try parseSingleQuoted() : try parseDoubleQuoted()
 				guard lexer.peek() == "(" else {
-					throw makeError(
-						.adHoc(
-							payload: "Quoted method name requires parenthesized arguments. "
-								+ "If you meant to concatenate two strings, use '~'."),
-						at: lexer.position)
+					throw makeError(.adHoc(payload: Parser.quotedMethodNameWithoutArguments), at: lexer.position)
 				}
 				let arguments = try parseParenthesizedArguments()
 				return .indirectMethodCall(
@@ -1701,6 +1791,66 @@ extension Parser {
 		return MethodCallSuffix(
 			name: name, nameRange: nameRange, arguments: arguments,
 			range: SourceRange(dotStart, lexer.position), qualifier: qualifier)
+	}
+
+	/// Reads the pairs written with a colon after the method call of a
+	/// `.=`, with space in front of them, as in `.= new :key<a> :value<b>`:
+	/// each is one more argument passed by name. The cursor is just past
+	/// the call and stays there when no such pair follows.
+	mutating func parseAdverbArguments(into suffix: inout MethodCallSuffix) throws {
+		while true {
+			var probe = lexer
+			guard try probe.skipWhitespace(), adverbFollows(at: probe.position) else {
+				return
+			}
+			lexer.position = probe.position
+			let pair = try parseColonPair()
+			suffix.arguments.arguments.append(
+				.named(NamedArgument(name: pair.key, nameRange: pair.keyRange, value: pair.value)))
+			suffix.arguments.range = SourceRange(suffix.arguments.range.lowerBound, lexer.position)
+			suffix.range = SourceRange(suffix.range.lowerBound, lexer.position)
+		}
+	}
+
+	/// Parses what follows the `.=` of a declaration: the name of a method
+	/// and its arguments. The method is called on the type the declaration
+	/// names, and the result is what the declared thing starts with.
+	/// - Parameters:
+	///   - type: The type written in the declaration, if any.
+	///   - defaultType: The name of the type a declaration without one has.
+	///   - operatorStart: Where the `.=` starts; the cursor is just past it.
+	/// - Returns: The call of the method on the type.
+	mutating func parseTypeMethodInitializer(
+		type: TypeConstraint?,
+		defaultType: String,
+		operatorStart: Int
+	) throws -> Expr {
+		try lexer.skipWhitespace()
+		if lexer.peekIdentifier() == nil {
+			throw notYetImplemented("The .= operator in front of anything but a method name", at: operatorStart)
+		}
+		var suffix = try parseMethodCallSuffix(dotStart: operatorStart)
+		if suffix.qualifier != nil {
+			throw notYetImplemented("The .= operator with a package-qualified method name", at: operatorStart)
+		}
+		try parseAdverbArguments(into: &suffix)
+		let invocant: Expr
+		if let type {
+			let kind: ExprKind
+			if type.arguments != nil {
+				kind = .parameterizedType(type)
+			} else if type.definedness != nil {
+				kind = .definiteType(type)
+			} else {
+				kind = .typeName(type.name)
+			}
+			invocant = Expr(kind: kind, range: type.range)
+		} else {
+			invocant = Expr(kind: .typeName(Name(defaultType)), range: SourceRange(operatorStart, operatorStart))
+		}
+		let call = MethodCall(
+			invocant: invocant, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
+		return Expr(kind: .methodCall(call), range: SourceRange(invocant.range.lowerBound, lexer.position))
 	}
 
 	/// Parses a positional subscript; the cursor is on the opening bracket.
@@ -2126,7 +2276,7 @@ extension Parser {
 		// already refers to the new variable.
 		try declare(.variable(scope: scope, variable: variable))
 
-		let initializer = try parseInitializer(sigil: variable.sigil, of: [variable.text])
+		let initializer = try parseInitializer(sigil: variable.sigil, of: [variable.text], type: type)
 		if initializer == nil && traits.defaultValue == nil {
 			try requireInitializer(
 				for: type, sigil: variable.sigil, isImplicit: isImplicit, at: variable.range.lowerBound)
@@ -2391,7 +2541,9 @@ extension Parser {
 	///     everything else the whole list that follows.
 	///   - names: The variables being declared, written with their sigils;
 	///     the initializer may not use them.
-	mutating func parseInitializer(sigil: Sigil, of names: [String]) throws -> Initializer? {
+	///   - type: The type written in the declaration, if any: what `.=`
+	///     calls its method on.
+	mutating func parseInitializer(sigil: Sigil, of names: [String], type: TypeConstraint? = nil) throws -> Initializer? {
 		var initializer: Initializer? = nil
 		let afterName = lexer.position
 		try lexer.skipWhitespace()
@@ -2413,6 +2565,13 @@ extension Parser {
 				let value = try parseExpression(tighterThan: Precedence.itemAssignment.looser, afterInfix: true)
 				initializingVariables.removeLast(names.count)
 				initializer = .bind(value)
+			case ".=" where sigil == .scalar:
+				// `my Foo $x .= new` starts the variable with what the
+				// method gives when it is called on the type.
+				let operatorStart = lexer.position
+				lexer.advance(match.length)
+				initializer = .assign(
+					try parseTypeMethodInitializer(type: type, defaultType: "Any", operatorStart: operatorStart))
 			case "::=", ".=":
 				throw notYetImplemented("The initializer \(match.entry.symbol)", at: lexer.position)
 			default:
@@ -2469,7 +2628,7 @@ extension Parser {
 		}
 		var type = type
 		let isImplicit = applyVariablesPragma(to: &type, sigil: sigil, at: sigilStart)
-		let initializer = try parseInitializer(sigil: sigil, of: [])
+		let initializer = try parseInitializer(sigil: sigil, of: [], type: type)
 		if initializer == nil {
 			try requireInitializer(for: type, sigil: sigil, isImplicit: isImplicit, at: sigilStart)
 		}
@@ -2525,6 +2684,11 @@ extension Parser {
 							message: message),
 						at: lexer.position)
 				}
+			}
+			if lexer.peek() == "*" && CharacterClass.isOne(lexer.peek(1), of: "@%") {
+				// The mark of a parameter that takes all that is left says
+				// what an array or a hash of the list does anyway.
+				lexer.advance()
 			}
 			guard let sigil = Sigil(scalar: lexer.peek()) else {
 				throw notYetImplemented("Declarations of several names that are not all variables", at: lexer.position)
@@ -2726,7 +2890,7 @@ extension Parser {
 
 		try lexer.skipWhitespace()
 		guard let match = operators.longestMatch(.infix, in: lexer.scalars, at: lexer.position),
-			match.entry.symbol == "=" || match.entry.symbol == ":="
+			match.entry.symbol == "=" || match.entry.symbol == ":=" || match.entry.symbol == ".="
 		else {
 			throw makeError(
 				.custom(
@@ -2734,9 +2898,18 @@ extension Parser {
 					message: "Term definition requires an initializer"),
 				at: nameEnd)
 		}
+		let operatorStart = lexer.position
 		lexer.advance(match.length)
-		let value = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
-		let initializer: Initializer = match.entry.symbol == "=" ? .assign(value) : .bind(value)
+		let initializer: Initializer
+		if match.entry.symbol == ".=" {
+			// The method is called on the type of the declaration; a name
+			// declared without one may stand for anything.
+			initializer = .assign(
+				try parseTypeMethodInitializer(type: type, defaultType: "Mu", operatorStart: operatorStart))
+		} else {
+			let value = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
+			initializer = match.entry.symbol == "=" ? .assign(value) : .bind(value)
+		}
 		let declaration = TermDeclaration(
 			scope: scope, type: type, name: name, nameRange: nameRange, initializer: initializer)
 		return TermResult(
@@ -2855,30 +3028,10 @@ extension Parser {
 		let initializer: Initializer
 		switch match.entry.symbol {
 		case ".=":
-			// The method is called on the type in front of the keyword.
-			guard let type else {
-				throw notYetImplemented("The initializer .= on a constant without a type", at: operatorStart)
-			}
-			try lexer.skipWhitespace()
-			if lexer.peekIdentifier() == nil {
-				throw notYetImplemented("The .= operator in front of anything but a method name", at: operatorStart)
-			}
-			let suffix = try parseMethodCallSuffix(dotStart: operatorStart)
-			if suffix.qualifier != nil {
-				throw notYetImplemented("The .= operator with a package-qualified method name", at: operatorStart)
-			}
-			let invocantKind: ExprKind
-			if type.arguments != nil {
-				invocantKind = .parameterizedType(type)
-			} else if type.definedness != nil {
-				invocantKind = .definiteType(type)
-			} else {
-				invocantKind = .typeName(type.name)
-			}
-			let call = MethodCall(
-				invocant: Expr(kind: invocantKind, range: type.range), name: suffix.name, nameRange: suffix.nameRange,
-				arguments: suffix.arguments)
-			initializer = .assign(Expr(kind: .methodCall(call), range: SourceRange(type.range.lowerBound, lexer.position)))
+			// The method is called on the type in front of the keyword;
+			// a constant without one may hold anything.
+			initializer = .assign(
+				try parseTypeMethodInitializer(type: type, defaultType: "Mu", operatorStart: operatorStart))
 		case ":=":
 			initializer = .bind(try parseExpression(tighterThan: .listPrefix, afterInfix: true))
 		default:

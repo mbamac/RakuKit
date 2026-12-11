@@ -59,5 +59,8 @@ public enum UnicodeSequences {
 		// Emoji ZWJ sequences.
 		"MAN GESTURING OK": [0x1F646, 0x200D, 0x2642, 0xFE0F],
 		"WOMAN GESTURING OK": [0x1F646, 0x200D, 0x2640, 0xFE0F],
+		// Emoji flag sequences: two regional indicator symbols.
+		"UNITED STATES": [0x1F1FA, 0x1F1F8],
+		"CANADA": [0x1F1E8, 0x1F1E6],
 	]
 }

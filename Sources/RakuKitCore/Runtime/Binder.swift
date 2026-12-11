@@ -186,12 +186,21 @@ enum CoreControl {
 	// a call: the parameter of a block that a loop runs in its own frame.
 	// Three arguments: the value, the type object of the parameter's type,
 	// the name of the parameter. Returns the value.
+	//
+	// A fourth argument, `True`, makes it the check of a binding that is
+	// not to a parameter: a name without a sigil declared with a type
+	// (`my Int \x = …`), whose failure names no parameter.
 	static func checkParameterType(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try CoreOperators.expect(3, arguments, "check-parameter-type", &runtime)
+		if arguments.count != 4 {
+			try CoreOperators.expect(3, arguments, "check-parameter-type", &runtime)
+		}
 		let value = runtime.heap.decont(arguments[0])
 		let expected = runtime.heap.typeID(of: arguments[1])
 		let actual = runtime.heap.typeID(of: value)
 		if actual == .null || !runtime.typeConforms(actual, to: expected) {
+			if arguments.count == 4 && arguments[3].isBool && arguments[3].boolValue {
+				throw runtime.plainBindingTypeFailure(expected: expected, value)
+			}
 			let name = runtime.heap.isStr(arguments[2]) ? runtime.heap.string(of: arguments[2]) : ""
 			throw runtime.bindingTypeFailure(name, expected: runtime.types.name(of: expected), type: expected, value)
 		}
@@ -851,6 +860,20 @@ extension Runtime {
 		)
 	}
 
+	// The failure of a binding that is not to a parameter (a name without
+	// a sigil declared with a type) to a value of another type. `value`
+	// lies in rooted memory.
+	@inline(never)
+	mutating func plainBindingTypeFailure(expected type: TypeID, _ value: Value) -> Raise {
+		let shown = describeAsWritten(value, expected: type)
+		return raiseTypeCheck(
+			.typeCheckBinding,
+			"Type check failed in binding; expected \(types.name(of: type)) but got \(shown)",
+			expected: type,
+			got: value
+		)
+	}
+
 	// Throws the failure of a check of an argument as an object that
 	// holds, after the fields of every exception, what was expected and
 	// what was passed: the methods `expected` and `got` read them. The
@@ -1468,6 +1491,29 @@ extension Runtime {
 			let key = try hashKey(heap.pairKey(value.ref))
 			names.append(symbols.intern(key).id)
 			listPush(named, heap.pairValue(value.ref))
+			return
+		}
+		if value.isObject, heap.typeID(of: value) == .storage,
+			Int(heap.header(of: value.ref).fieldCount) == CallRecordLayout.fieldCount
+		{
+			// The record of a call's arguments, which only code of the
+			// runtime's own holds (the value of a built-in routine):
+			// every argument goes on as it was passed, its container
+			// included, the named ones under their names.
+			let recorded = callArguments(of: value.ref)
+			var index = 0
+			while index < recorded.positionalCount {
+				listPush(positional, recorded.positional[index])
+				index += 1
+			}
+			if let recordedNames = recorded.names, let recordedValues = recorded.named {
+				index = 0
+				while index < recorded.namedCount {
+					names.append(recordedNames[index])
+					listPush(named, recordedValues[index])
+					index += 1
+				}
+			}
 			return
 		}
 		if isCapture(value) {

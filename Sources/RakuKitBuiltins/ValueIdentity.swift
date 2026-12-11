@@ -7,7 +7,11 @@ enum ValueIdentity {
 		runtime.registerRoutine("infix:<===>", infixIdentical)
 	}
 
+	// With fewer than two operands nothing can differ.
 	static func infixIdentical(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count < 2 {
+			return .bool(true)
+		}
 		try Support.expect(2, arguments, "infix:<===>", &runtime)
 		return .bool(identical(&runtime, arguments[0], arguments[1]))
 	}

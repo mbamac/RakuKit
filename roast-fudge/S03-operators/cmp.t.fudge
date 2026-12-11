@@ -1,0 +1,3 @@
+# Ranges with an end point that is not an Int.
+@@ is (5..10)  cmp (5..10.1), Less, "(5..10) cmp (5..10.1)";
+#?rakukit 2 skip 'stage 19: range with a non-Int end point'

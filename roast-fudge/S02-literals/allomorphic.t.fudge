@@ -39,7 +39,7 @@
 #?rakukit emit skip('stage 21: reduction metaoperator [X]; stage 29: Complex', 1); #`{subtest 2:
 @@ subtest 'cmp with allomorphs' => {
 #?rakukit emit }#`('stage 29: end of the skipped subtest')
-#?rakukit emit skip('stage 18: cmp; stage 29: Complex', 1); #`{subtest 3:
+#?rakukit emit skip('stage 29: Complex', 1); #`{subtest 3:
 @@ subtest 'test eqv for weird allomorphs' => {
 #?rakukit emit }#`('stage 29: end of the skipped subtest')
 #?rakukit emit skip('stage 29: ComplexStr', 1); #`{subtest 4:

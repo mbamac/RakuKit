@@ -54,7 +54,15 @@ enum NumericOperators {
 
 	static func prefixPlus(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "prefix:<+>", &runtime)
-		return try NumberConversions.numifyKeepingFailure(&runtime, arguments[0])
+		let number = try NumberConversions.numifyKeepingFailure(&runtime, arguments[0])
+		// A value of an enumeration (`Order::Less`) is its number as a
+		// plain `Int`.
+		if runtime.heap.isBigInt(number), let enumeration = runtime.findType(named: "Enumeration"),
+			runtime.types.isSubtype(runtime.heap.typeID(of: number), of: enumeration)
+		{
+			return runtime.heap.plainInt(number)
+		}
+		return number
 	}
 
 	static func prefixBitwiseNot(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -155,7 +163,14 @@ enum NumericOperators {
 
 	static func infixPower(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "infix:<**>", &runtime)
-		switch try runtime.numericOperands(arguments[0], arguments[1]) {
+		return try power(&runtime, arguments[0], arguments[1])
+	}
+
+	// `base ** exponent` with the type rules of the operator: an Int to a
+	// non-negative Int power is an Int, to a negative one a Rat; a rational
+	// to an integer power stays a rational; anything else is a Num.
+	static func power(_ runtime: inout Runtime, _ baseOperand: Value, _ exponentOperand: Value) throws(Raise) -> Value {
+		switch try runtime.numericOperands(baseOperand, exponentOperand) {
 		case .ints(let base, let exponent):
 			if exponent < 0 {
 				return try negativePower(&runtime, .int(base), .int(exponent))
@@ -194,7 +209,7 @@ enum NumericOperators {
 			return Rationals.divide(&runtime, left, right)
 		case .nums(let left, let right):
 			if right == 0 {
-				throw runtime.asFailure(Support.divisionByZero(&runtime, dividend: left == 0 ? nil : NumText.format(left), "using /"))
+				throw runtime.asFailure(Support.divisionByZero(&runtime, dividend: left == 0 ? nil : NumText.format(left), numerator: .num(left), "using /"))
 			}
 			return .num(left / right)
 		}
@@ -245,7 +260,7 @@ enum NumericOperators {
 			runtime.heap.protect(whole)
 			let divisor = try NumberConversions.truncatedInteger(&runtime, .num(right))
 			if runtime.intIsZero(divisor) {
-				throw Support.divisionByZero(&runtime, dividend: left == 0 ? nil : NumText.format(left), "using div")
+				throw Support.divisionByZero(&runtime, dividend: left == 0 ? nil : NumText.format(left), numerator: .num(left), "using div")
 			}
 			let quotient = runtime.intFloorDivide(whole, divisor)
 			return .num(left - runtime.intToNum(quotient) * right)

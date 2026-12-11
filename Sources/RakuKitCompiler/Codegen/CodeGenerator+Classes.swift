@@ -790,9 +790,21 @@ extension CodeGenerator {
 	mutating func emitContextualizer(_ contextualizer: Contextualizer, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		switch contextualizer.sigil {
 		case .scalar:
-			try emitExpression(contextualizer.content, into: target, &runtime)
+			// The library keeps a container as it is, so that the result
+			// can be assigned to; without it the content becomes an item.
+			guard let native = runtime.findRoutine(Runtime.itemContextualizerRoutineName) else {
+				try emitExpression(contextualizer.content, into: target, &runtime)
+				setLine(position)
+				builder.emit(.item, target, target, immediate: 0)
+				return
+			}
+			let mark = nextRegister
+			let window = try allocate(at: position)
+			try emitExpression(contextualizer.content, into: window, &runtime)
 			setLine(position)
-			builder.emit(.item, target, target, immediate: 0)
+			builder.emitCallNative(native, window, argumentCount: 1)
+			builder.emit(.move, target, window)
+			release(to: mark)
 		case .array, .hash:
 			let mark = nextRegister
 			let window = try allocate(at: position)

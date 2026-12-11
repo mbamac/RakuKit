@@ -96,10 +96,6 @@ struct IdentitySemanticsTests {
 		IdentityCase("my $a = 1; my $b = 1; $a =:= $b", false),
 		IdentityCase("my $a = 1; $a =:= 1", false),
 		IdentityCase("(1,2) =:= (1,2)", false),
-		IdentityCase("1 =:= 1", true),
-		IdentityCase("Int =:= Int", true),
-		IdentityCase("Int =:= Str", false),
-		IdentityCase("1 =:= 1.0", false),
 		IdentityCase("my $x = 5; my $y := $x; $x =:= $y", true),
 		IdentityCase("my %h; %h =:= %h", true),
 		IdentityCase("my %h = a => 1; %h<a> =:= %h<a>", true),
@@ -112,6 +108,26 @@ struct IdentitySemanticsTests {
 	func identity(_ mode: HeapMode, _ testCase: IdentityCase) throws {
 		let run = try runProgram(testCase.source, mode)
 		#expect(run.value == .bool(testCase.expected), "\(testCase.source.debugDescription): \(run.summary)")
+	}
+
+	// As an infix, with no container on either side and an immediate value or
+	// a type object on one, the operator is a failure: the question has no
+	// meaning there. A container, a list or a routine on the sides keeps it
+	// an answer.
+	static let failing: [String] = ["1 =:= 1", "Int =:= Int", "Int =:= Str", "1 =:= 1.0", "Mu =:= Mu", "Any =:= Any"]
+
+	@Test("two values with no container on either side are no question for the identity infix", arguments: HeapMode.allCases, IdentitySemanticsTests.failing)
+	func identityOfBareValues(_ mode: HeapMode, _ source: String) throws {
+		let run = try runProgram(source, mode)
+		#expect(run.value == .type("Failure"), "\(source.debugDescription): \(run.summary)")
+	}
+
+	@Test("a container on one side keeps the identity infix an answer", arguments: HeapMode.allCases)
+	func identityWithOneContainer(_ mode: HeapMode) throws {
+		let typed = try runProgram("my $a; $a =:= Any", mode)
+		#expect(typed.value == .bool(false), "\(typed.summary)")
+		let bound = try runProgram("my $a = 1; my $b := $a; $b =:= 1", mode)
+		#expect(bound.value == .bool(false), "\(bound.summary)")
 	}
 }
 

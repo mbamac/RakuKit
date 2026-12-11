@@ -531,9 +531,15 @@ struct DeclarationErrorFieldTests {
 		#expect(rejected?.primary.kind == .notYetImplemented(feature: "Variable trait 'will \(phase) {...}'"))
 	}
 
-	@Test("an initializer with a dot on a constant without a type is left for later")
-	func dotInitializerOnConstant() {
-		let rejected = failure(of: "constant C .= new")
-		#expect(rejected?.primary.kind == .notYetImplemented(feature: "The initializer .= on a constant without a type"))
+	@Test("an initializer with a dot on a constant without a type calls the method on Mu")
+	func dotInitializerOnConstant() throws {
+		let text = try tree("constant C .= new", declared: [])
+		#expect(text == "(constant \\C (= (method new (type Mu))))")
+	}
+
+	@Test("a constant with a type and a dot initializer misses its initializer")
+	func dotInitializerOnTypedConstant() {
+		let rejected = failure(of: "constant Int C .= new", declared: [])
+		#expect(rejected?.primary.kind == .missing(what: "initializer on constant declaration"))
 	}
 }

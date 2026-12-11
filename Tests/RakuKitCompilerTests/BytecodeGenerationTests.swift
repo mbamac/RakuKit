@@ -505,7 +505,8 @@ struct CompoundAssignmentListingTests {
 			"move r0, r1",
 			"loadInt r3, 1",
 			"decont r2, r0",
-			"jumpIfDefined r2, @10",
+			"jumpIfDefined r2, @11",
+			"callNative r2, 1, undefined-operand",
 			"loadInt r2, 0",
 			"add r2, r2, r3",
 			"assign r0, r2",
@@ -523,17 +524,19 @@ struct CompoundAssignmentListingTests {
 		// the target, which is the `decont` just in front of the test.
 		#expect(names[read - 1] == "decont")
 		#expect(names[read - 2] == "decont" || names[read - 2] == "move")
-		#expect(containsRun(["decont", "jumpIfDefined", "loadInt", "add", "assign"], in: names), "\(lines)")
+		// The call that stands behind the test is for a target that is not defined.
+		#expect(containsRun(["decont", "jumpIfDefined", "callNative", "loadInt", "add", "assign"], in: names), "\(lines)")
 	}
 
 	@Test("an operator without an instruction is applied by a call of its routine; with no neutral element the undefined case calls the failing routine")
 	func operatorThroughARoutine() throws {
 		let lines = try disassembly(of: "my $a = 2; $a **= 3")
 		let names = lines.mnemonics
-		#expect(containsRun(["decont", "jumpIfDefined", "loadConst", "callNative", "callNative", "assign"], in: names), "\(lines)")
+		#expect(containsRun(["decont", "jumpIfDefined", "callNative", "loadConst", "callNative", "callNative", "assign"], in: names), "\(lines)")
 		let calls = lines.lines(of: "callNative")
-		#expect(calls.count == 2, "\(lines)")
-		#expect(calls[1].hasSuffix(", 2, infix:<**>"), "\(calls)")
+		#expect(calls.count == 3, "\(lines)")
+		#expect(calls[0].hasSuffix(", undefined-operand"), "\(calls)")
+		#expect(calls[2].hasSuffix(", 2, infix:<**>"), "\(calls)")
 		#expect(lines.lines(of: "loadConst").contains { $0.hasSuffix("(\"infix:<**>\")") }, "\(lines)")
 		#expect(lines.count(of: "add") == 0)
 	}
@@ -542,8 +545,8 @@ struct CompoundAssignmentListingTests {
 	func operatorWithoutIdentity() throws {
 		let lines = try disassembly(of: "my $a = 7; $a %= 4")
 		let names = lines.mnemonics
-		#expect(containsRun(["decont", "jumpIfDefined", "loadConst", "callNative", "mod", "assign"], in: names), "\(lines)")
-		#expect(lines.count(of: "callNative") == 1, "\(lines)")
+		#expect(containsRun(["decont", "jumpIfDefined", "callNative", "loadConst", "callNative", "mod", "assign"], in: names), "\(lines)")
+		#expect(lines.count(of: "callNative") == 2, "\(lines)")
 		#expect(lines.lines(of: "loadConst").contains { $0.hasSuffix("(\"infix:<%>\")") }, "\(lines)")
 	}
 
@@ -551,7 +554,8 @@ struct CompoundAssignmentListingTests {
 	func neutralElement() throws {
 		let lines = try disassembly(of: "my $a = 1; $a *= 3")
 		#expect(lines.lines(of: "loadInt").contains("loadInt r2, 1"), "\(lines)")
-		#expect(lines.count(of: "callNative") == 0, "\(lines)")
+		// The only call is the one behind the test of definedness.
+		#expect(lines.lines(of: "callNative").filter { !$0.hasSuffix(", undefined-operand") }.isEmpty, "\(lines)")
 		#expect(lines.count(of: "mul") == 1)
 	}
 

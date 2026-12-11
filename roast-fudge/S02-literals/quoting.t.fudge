@@ -1,6 +1,3 @@
-# cmp and Order are stage 18.
-@@ is  Qx[echo '\\\\'] cmp qx[echo '\\\\\\\\'], Same, 'Qx treats backslash literally, qx treats \\ as one backslash';
-#?rakukit skip 'stage 18: cmp and Order'
 # xx is stage 19.
 @@ is-deeply qww<a a ‘b b’ ‚b b’ ’b b‘ ’b b‘ ’b b’ ‚b b‘ ‚b b’ “b b” „b b”
 #?rakukit skip 'stage 19: operator xx'

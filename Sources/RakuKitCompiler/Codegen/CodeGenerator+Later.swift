@@ -122,6 +122,43 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
+	// `target .= "name"(arguments)`, which arrives as an assignment to the
+	// target of a call, by a computed name, on that very target: one
+	// expression in two places of the tree. It is evaluated once, to its
+	// container, like the invocant of `.=` with a written name; what it is
+	// (a declaration, a block) may not be run twice.
+	@inline(never)
+	mutating func emitIndirectMethodAssignment(
+		_ assignment: Assignment,
+		_ call: IndirectMethodCall,
+		at position: Int,
+		into target: Register,
+		_ runtime: inout Runtime
+	) throws {
+		try emitExpression(assignment.target, into: target, &runtime)
+		let mark = nextRegister
+		let value = try allocate(at: position)
+		let alias = Variable(sigil: .scalar, name: CodeGenerator.assignmentInvocantName, range: call.invocant.range)
+		let rewritten = IndirectMethodCall(
+			invocant: Expr(kind: .variable(alias), range: call.invocant.range),
+			name: call.name,
+			arguments: call.arguments
+		)
+		pushName(alias.text, target)
+		try emitExpression(Expr(kind: .indirectMethodCall(rewritten), range: assignment.value.range), into: value, &runtime)
+		popTopic()
+		if assignment.kind == .item {
+			builder.emit(.decont, value, value)
+		}
+		setLine(assignment.operatorRange.lowerBound)
+		if isReadonlyTarget(assignment.target) {
+			builder.emitCallNative(runtime.intrinsics.readonlyAssignment, value, argumentCount: 0)
+		} else {
+			try emitStore(value, into: target, of: assignment.target, at: position, &runtime)
+		}
+		release(to: mark)
+	}
+
 	// MARK: Declarations
 
 	// A new container by a sigil, as a declaration without a name makes
@@ -495,9 +532,9 @@ extension CodeGenerator {
 	}
 
 	// `CORE::<&name>`: the routine of the library itself, whatever the
-	// program declared under the name. An operator and a routine of the
-	// core prelude are values; a routine written in Swift is none yet,
-	// and asking for one fails when the lookup runs.
+	// program declared under the name: an operator, a routine of the
+	// core prelude, or a routine written in Swift. A word that has no
+	// routine to stand for it fails when the lookup runs.
 	@inline(never)
 	mutating func emitPackageLookup(_ lookup: PackageLookup, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		let package = lookup.package.text
@@ -508,6 +545,9 @@ extension CodeGenerator {
 		var found = runtime.operatorValue(named: name)
 		if found == nil {
 			found = runtime.exportedRoutine(named: name, ofModule: Compiler.coreModule)
+		}
+		if found == nil {
+			found = builtinRoutineValue(named: name, &runtime)
 		}
 		if let value = found {
 			let pooled = builder.constant(rooted: value)
@@ -827,6 +867,127 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
+	// MARK: Assignment forms of operators that are no plain "apply, store"
+
+	// `^^=`, `xor=`, `andthen=`, `notandthen=`, `orelse=` and `,=`. Returns
+	// false, having emitted nothing, for every other operator.
+	@inline(never)
+	mutating func emitSpecialAssignmentForm(_ compound: CompoundAssignment, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		let symbol = compound.baseOperator.canonicalSymbol
+		if symbol == "^^" || symbol == "xor" {
+			try emitExclusiveOrAssignment(compound, into: target, &runtime)
+			return true
+		}
+		if CodeGenerator.definednessOperators.contains(symbol) {
+			try emitDefinednessAssignment(compound, into: target, &runtime)
+			return true
+		}
+		if symbol == "," {
+			try emitCommaAssignment(compound, into: target, &runtime)
+			return true
+		}
+		return false
+	}
+
+	// `target ^^= value`: both sides are evaluated. The target is given
+	// the one of the two that is true; `Nil` when both are; the value
+	// when neither is.
+	@inline(never)
+	mutating func emitExclusiveOrAssignment(_ compound: CompoundAssignment, into target: Register, _ runtime: inout Runtime) throws {
+		let position = compound.operatorRange.lowerBound
+		if isReadonlyTarget(compound.target) {
+			try emitValue(compound.value, into: target, &runtime)
+			setLine(position)
+			builder.emitCallNative(runtime.intrinsics.readonlyAssignment, target, argumentCount: 0)
+			return
+		}
+		try emitExpression(compound.target, into: target, &runtime)
+		let mark = nextRegister
+		let left = try allocate(2, at: position)
+		let right = left.advanced(by: 1)
+		try emitValue(compound.value, into: right, &runtime)
+		setLine(position)
+		builder.emit(.decont, left, target)
+		let takeRight = builder.newLabel()
+		let store = builder.newLabel()
+		builder.emitJump(.jumpIfFalse, left, to: takeRight)
+		builder.emitJump(.jumpIfFalse, right, to: store)
+		builder.emit(.loadNil, left)
+		builder.emitJump(to: store)
+		builder.bind(takeRight)
+		builder.emit(.move, left, right)
+		builder.bind(store)
+		try emitStore(left, into: target, of: compound.target, at: position, &runtime)
+		release(to: mark)
+	}
+
+	// `target andthen= value` assigns when the target is defined,
+	// `notandthen=` and `orelse=` when it is not; otherwise the right side
+	// is not evaluated and nothing is stored, so a target that cannot be
+	// assigned to is no error then. Unlike the operators themselves, the
+	// assignment forms give the right side no topic and call no block
+	// written there: the value is assigned as it is. Where nothing is
+	// assigned, `orelse=` gives the target and the other two the empty
+	// slip.
+	@inline(never)
+	mutating func emitDefinednessAssignment(_ compound: CompoundAssignment, into target: Register, _ runtime: inout Runtime) throws {
+		let position = compound.operatorRange.lowerBound
+		let symbol = compound.baseOperator.canonicalSymbol
+		try emitExpression(compound.target, into: target, &runtime)
+		setLine(position)
+		let mark = nextRegister
+		let value = try allocate(at: position)
+		let run = builder.newLabel()
+		let end = builder.newLabel()
+		let empty = builder.constant(rooted: runtime.emptyValue)
+		switch symbol {
+		case "andthen":
+			builder.emitJump(.jumpIfDefined, target, to: run)
+			// Asked and found undefined: a `Failure` is handled by that,
+			// which the test of its truth sees to.
+			builder.emit(.toBool, value, target)
+			builder.emit(.loadConst, target, empty)
+			builder.emitJump(to: end)
+		case "notandthen":
+			let skip = builder.newLabel()
+			builder.emitJump(.jumpIfDefined, target, to: skip)
+			builder.emit(.toBool, value, target)
+			builder.emitJump(to: run)
+			builder.bind(skip)
+			builder.emit(.loadConst, target, empty)
+			builder.emitJump(to: end)
+		default:
+			builder.emitJump(.jumpIfDefined, target, to: end)
+			builder.emit(.toBool, value, target)
+		}
+		builder.bind(run)
+		try emitValue(compound.value, into: value, &runtime)
+		setLine(position)
+		try emitStore(value, into: target, of: compound.target, at: position, &runtime)
+		builder.bind(end)
+		release(to: mark)
+	}
+
+	// `target ,= value`: the target is assigned the list of itself and the
+	// value. The target is written out twice, which only a variable can
+	// be unnoticed.
+	@inline(never)
+	mutating func emitCommaAssignment(_ compound: CompoundAssignment, into target: Register, _ runtime: inout Runtime) throws {
+		let position = compound.operatorRange.lowerBound
+		guard case .variable(let variable) = compound.target.kind else {
+			throw notYetImplemented("The assignment operator ,= on anything but a variable", at: position)
+		}
+		let whole = compound.target.range.union(compound.value.range)
+		let list = Expr(kind: .listInfix(compound.baseOperator, [compound.target, compound.value]), range: whole)
+		let assignment = Assignment(
+			kind: variable.sigil == .scalar ? .item : .list,
+			target: compound.target,
+			value: list,
+			operatorRange: compound.operatorRange
+		)
+		try emitExpression(Expr(kind: .assignment(assignment), range: whole), into: target, &runtime)
+	}
+
 	// MARK: The method EVAL
 
 	// `$text.EVAL`: the text compiled where the call stands, like
@@ -892,6 +1053,19 @@ extension CodeGenerator {
 	// routine of the name.
 	func coreRoutine(named name: String, _ runtime: borrowing Runtime) -> Value? {
 		runtime.exportedRoutine(named: name, ofModule: Compiler.coreModule)
+	}
+
+	// A routine of the library written in Swift as a value: code the
+	// runtime makes once and keeps, which passes its arguments on. Nil
+	// for the words a call by name gives a meaning of its own, which
+	// have no routine to stand for them, and for a name the library does
+	// not have.
+	@inline(never)
+	func builtinRoutineValue(named name: String, _ runtime: inout Runtime) -> Value? {
+		if CodeGenerator.wordsWithoutRoutineValue.contains(name) {
+			return nil
+		}
+		return runtime.routineValue(named: name)
 	}
 
 	// The type a class of a unit of the core prelude stands for, when

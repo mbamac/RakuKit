@@ -15,6 +15,12 @@ public struct Parser {
 	/// Warnings collected so far; they do not make the program invalid.
 	public internal(set) var worries: [SyntaxError] = []
 
+	/// True when nothing reads the value of the last statement of the
+	/// source, as in a program that is run; false when the value is what
+	/// the text gives, as in text that is evaluated. Set before parsing.
+	/// A statement followed by another is never read, whatever this says.
+	public var sinksFinalStatement = false
+
 	/// Errors that did not stop the parse; they make the program invalid and
 	/// are reported when the parse ends.
 	var sorrows: [SyntaxError] = []
@@ -227,6 +233,9 @@ public struct Parser {
 		}
 		do {
 			if let statement = try parseListedStatement() {
+				if try sinksFinalStatement || anotherStatementFollows() {
+					noteSunk(statement)
+				}
 				return statement
 			}
 			if !lexer.isAtEnd {
@@ -300,6 +309,122 @@ public struct Parser {
 			statements.append(statement)
 		}
 		return statements
+	}
+
+	/// Parses the statements of a block up to its closing brace, which is
+	/// left for the caller. Unlike the statements between other brackets,
+	/// each one that another follows is run only for what it does.
+	mutating func parseBlockStatementList() throws -> [Statement] {
+		var statements: [Statement] = []
+		while let statement = try parseListedStatement() {
+			statements.append(statement)
+			try noteSunkIfFollowed(statements)
+		}
+		return statements
+	}
+
+	/// Looks at the last of the statements as one whose value nothing
+	/// reads, when another statement follows it; the cursor is just past
+	/// the statement and its terminator.
+	///
+	/// It takes the list and not the statement: the frame of the caller
+	/// stays on the stack through every nested block, and a copy of the
+	/// statement made for the call would be one more local in it.
+	@inline(never)
+	mutating func noteSunkIfFollowed(_ statements: [Statement]) throws {
+		guard let statement = statements.last, try anotherStatementFollows() else {
+			return
+		}
+		noteSunk(statement)
+	}
+
+	/// True when a statement starts after the cursor, which is just past
+	/// a statement and its terminator, before the list it is in ends.
+	@inline(never)
+	func anotherStatementFollows() throws -> Bool {
+		var probe = lexer
+		while true {
+			try probe.skipWhitespace()
+			if probe.isAtEnd || Parser.isClosingBracket(probe.peek()) {
+				return false
+			}
+			guard probe.peek() == ";" else {
+				return true
+			}
+			probe.advance()
+		}
+	}
+
+	// MARK: Values nothing reads
+
+	/// The message for a quoted method name not followed by its arguments
+	/// in parentheses (`$x."m"`, `$x .= "m"`).
+	static let quotedMethodNameWithoutArguments =
+		"Quoted method name requires parenthesized arguments. If you meant to concatenate two strings, use '~'."
+
+	/// The operators that hand what becomes of their value on to their
+	/// last operand: when nothing reads the value of the operator,
+	/// nothing reads that operand either.
+	static let sinkPassingOperators: Set<String> = [
+		"xor", "or", "and", "orelse", "andthen", "notandthen", "||", "&&", "//",
+	]
+
+	/// Looks at a statement whose value nothing reads for operands that
+	/// are written out although they can have no effect, and collects a
+	/// warning for each.
+	@inline(never)
+	mutating func noteSunk(_ statement: Statement) {
+		switch statement.kind {
+		case .expression(let expression):
+			noteSunk(expression, isOperand: false)
+		case .modified(let modified):
+			noteSunk(modified.body)
+		default:
+			break
+		}
+	}
+
+	/// - Parameter isOperand: False for the statement itself, which is not
+	///   reported: only an operand is.
+	@inline(never)
+	mutating func noteSunk(_ expression: Expr, isOperand: Bool) {
+		var position = expression.range.lowerBound
+		let message: String
+		switch expression.kind {
+		case .listInfix(let reference, let operands) where reference.canonicalSymbol == "xor":
+			// The chain as a whole asks every operand for its truth, yet
+			// only the first is sure to be looked at for it.
+			for operand in operands.dropFirst() {
+				noteSunk(operand, isOperand: true)
+			}
+			return
+		case .listInfix(let reference, let operands) where Parser.sinkPassingOperators.contains(reference.canonicalSymbol):
+			if let last = operands.last, operands.count > 1 {
+				noteSunk(last, isOperand: true)
+			}
+			return
+		case .infix(let reference, _, let right) where Parser.sinkPassingOperators.contains(reference.canonicalSymbol):
+			noteSunk(right, isOperand: true)
+			return
+		case .string where isOperand:
+			let written = lexer.source.text(in: expression.range)
+			message = "Useless use of constant string \(written) in sink context"
+			if let first = written.unicodeScalars.first, first == "'" || first == "\"" || first == "｢" {
+				// The place shown is the text between the quotes.
+				position += 1
+			}
+		case .integer where isOperand:
+			message = "Useless use of constant integer \(lexer.source.text(in: expression.range)) in sink context"
+		case .decimal where isOperand:
+			message = "Useless use of constant value \(lexer.source.text(in: expression.range)) in sink context"
+		case .floating where isOperand:
+			message =
+				"Useless use of constant floating-point number \(lexer.source.text(in: expression.range)) in sink context"
+		default:
+			return
+		}
+		let worry = makeError(.adHoc(payload: message), at: position)
+		worries.append(worry)
 	}
 
 	/// Parses one statement of a list and its terminator.
@@ -1344,7 +1469,7 @@ public struct Parser {
 		// by the time the block runs, the variable is there.
 		let outerInitializing = initializingVariables
 		initializingVariables = []
-		let statements = try parseStatementList()
+		let statements = try parseBlockStatementList()
 		initializingVariables = outerInitializing
 		bracesAreValues = outerBraces
 		expressionStopper = outerStopper

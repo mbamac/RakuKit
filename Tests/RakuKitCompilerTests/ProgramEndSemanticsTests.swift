@@ -29,6 +29,13 @@ struct EndedProgram {
 /// `exit` is not a failure. `modules` is the table a provider answers from;
 /// `nil` gives no provider at all.
 func runEnding(_ sources: [String], name: String = "-e", modules: [String: String]? = nil, _ mode: HeapMode = .plain) throws -> EndedProgram {
+	try onLargeStack {
+		try runEndingOnThisThread(sources, name: name, modules: modules, mode)
+	}
+}
+
+/// The body of `runEnding`; compilation needs the large stack of the caller.
+private func runEndingOnThisThread(_ sources: [String], name: String, modules: [String: String]?, _ mode: HeapMode) throws -> EndedProgram {
 	let recorder = CallRecorder()
 	var runtime = try makeCompilerRuntime(mode, recorder: recorder)
 	let sink = ErrorTextSink()

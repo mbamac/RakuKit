@@ -185,6 +185,10 @@ public enum Compiler {
 				}
 			}
 			var parser = Parser(source: source, environment: environment)
+			// Only a script leaves the value of its last statement unread;
+			// a unit whose value is asked for, a text compiled while a
+			// program runs and a pattern do not.
+			parser.sinksFinalStatement = valueIsUnread && isProgram && !asRegexPattern
 			// A text that is a pattern is one regex from its first
 			// character to its last; any other text is statements.
 			let program = try asRegexPattern ? parser.parseRegexProgram() : parser.parseProgram()

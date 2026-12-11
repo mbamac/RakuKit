@@ -997,12 +997,12 @@ extension CodeGenerator {
 		try emitCall(.value(invocation.callee), invocation.arguments, at: position, into: target, &runtime)
 	}
 
-	// `&name(…)` where the name is a routine written in Swift: there is
-	// no value to load for the callee, and none is needed, because
-	// calling the routine by its name does the same. False for every
-	// other callee: a routine or variable of the program, an operator and
-	// a routine of the prelude are values, and the words the generator
-	// turns into jumps are no routines at all.
+	// `&name(…)` where the name is a routine written in Swift, an
+	// operator included: no value is loaded for the callee, because
+	// calling the routine by its name does the same without the code in
+	// between. False for every other callee: a routine or variable of the
+	// program and a routine of the prelude are values, and the words the
+	// generator turns into jumps are no routines at all.
 	@inline(never)
 	mutating func emitBuiltinInvocation(_ invocation: Invocation, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
 		guard case .variable(let variable) = invocation.callee.kind,
@@ -1014,7 +1014,10 @@ extension CodeGenerator {
 		if locate(variable.text) != nil || CodeGenerator.wordsWithoutRoutineValue.contains(name) {
 			return false
 		}
-		if runtime.operatorValue(named: name) != nil || coreRoutine(named: name, runtime) != nil {
+		// An operator named as a routine is called by that name too: its
+		// value is code of two operands (one for a prefix or postfix),
+		// while the routine itself takes as many as it is given.
+		if coreRoutine(named: name, runtime) != nil {
 			return false
 		}
 		guard runtime.findRoutine(name) != nil else {

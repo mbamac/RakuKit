@@ -101,7 +101,14 @@ enum Support {
 	/// The message of a division by zero: `Attempt to divide 1 by zero
 	/// using div`. The dividend is left out when it is zero (and so false),
 	/// the operation when there is none.
-	static func divisionByZero(_ runtime: inout Runtime, dividend: String?, _ how: String) -> Raise {
+	///
+	/// - Parameters:
+	///   - dividend: The dividend as the message shows it; `nil` when it is
+	///     zero.
+	///   - numerator: The value of the attribute `numerator`: the dividend
+	///     as a number, zero included; `nil` when the failure has none.
+	///   - how: The end of the message, for example `using div`.
+	static func divisionByZero(_ runtime: inout Runtime, dividend: String?, numerator: Value?, _ how: String) -> Raise {
 		var text = "Attempt to divide"
 		if let dividend {
 			text += " \(dividend)"
@@ -111,19 +118,23 @@ enum Support {
 			text += " \(how)"
 		}
 		// The attributes of `X::Numeric::DivideByZero`: `using` is the
-		// operation, `details` any other ending of the message. The numerator
-		// is given only when it is a whole number that fits an `Int`; a
-		// `Num` or `Rat` dividend cannot be expressed as a field yet.
-		var fields: [FaultField] = []
+		// operation, `details` any other ending of the message. A numerator
+		// that is a big Int, a `Num` or a `Rat` cannot be described without
+		// an object, so the exception is made now.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var fields: [(name: String, value: Value)] = []
+		if let numerator {
+			fields.append((name: "numerator", value: runtime.heap.keep(numerator)))
+		}
 		let prefix = "using "
 		if how.hasPrefix(prefix) {
-			fields.append(FaultField("using", .string(String(how.dropFirst(prefix.count)))))
+			let using = runtime.heap.keep(runtime.heap.makeStr(String(how.dropFirst(prefix.count))))
+			fields.append((name: "using", value: using))
 		} else if !how.isEmpty {
-			fields.append(FaultField("details", .string(how)))
+			fields.append((name: "details", value: runtime.heap.keep(runtime.heap.makeStr(how))))
 		}
-		if let dividend, let whole = Int(dividend) {
-			fields.append(FaultField("numerator", .integer(whole)))
-		}
-		return runtime.raise(.divideByZero, text, fields: fields)
+		let exception = runtime.heap.keep(runtime.makeException(.divideByZero, message: text, fields: fields))
+		return runtime.raise(exception: exception)
 	}
 }

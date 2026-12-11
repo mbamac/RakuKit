@@ -124,10 +124,13 @@ extension Parser {
 	///   - limit: When given, only infix operators that bind tighter than it belong to the expression.
 	///   - afterInfix: The expression is the right side of an operator; this only selects the error for a missing term.
 	///   - leading: A term that has been parsed already and is the first of the expression; the cursor is just past it.
+	///   - adverbsAreTooLoose: The expression is the middle of a conditional operator: a pair written with a
+	///     colon after an operand binds looser than anything that may stand there, so it is left for the caller.
 	mutating func parseExpression(
 		tighterThan limit: Precedence? = nil,
 		afterInfix: Bool = false,
-		leading: TermResult? = nil
+		leading: TermResult? = nil,
+		adverbsAreTooLoose: Bool = false
 	) throws -> Expr {
 		var operands: [Operand] = []
 		var pending: [PendingOperator] = []
@@ -145,22 +148,30 @@ extension Parser {
 					break parsing
 				}
 			}
-			try parseOperand(into: &operands, pending: &pending, afterInfix: expectsRightOperand, leading: leadingTerm)
+			try parseOperand(
+				into: &operands, pending: &pending, afterInfix: expectsRightOperand, leading: leadingTerm,
+				adverbsAreTooLoose: adverbsAreTooLoose)
 			leadingTerm = nil
 
 			while true {
 				if lexer.position == statementEndMark {
 					break parsing
 				}
+				if try parseSuperscriptPower(tighterThan: limit, into: &operands, pending: &pending) {
+					continue
+				}
 				let beforeInfix = lexer.position
 				try lexer.skipWhitespace()
 				guard let match = try matchInfix() ?? impliedComma(after: operands.last) else {
+					if !adverbsAreTooLoose, pending.isEmpty {
+						try refuseAdverbOnLiteral(operands)
+					}
 					lexer.position = beforeInfix
 					break parsing
 				}
 				let entry = match.entry
 				if let limit, !(entry.precedence > limit) {
-					if match.length == 0, let first = operands.popLast() {
+					if match.length == 0, !adverbsAreTooLoose, let first = operands.popLast() {
 						// Pairs in a row where no comma may follow, as
 						// on the right of an item assignment: together
 						// they are one term, a list of their own.
@@ -253,24 +264,9 @@ extension Parser {
 					}
 				case .methodCallAssignment:
 					// Like the method call above, with the result assigned to the operand.
-					try lexer.skipWhitespace()
-					if lexer.peekIdentifier() == nil {
-						throw notYetImplemented("The .= operator in front of anything but a method name", at: infixStart)
-					}
-					let suffix = try parseMethodCallSuffix(dotStart: infixStart)
-					if suffix.qualifier != nil {
-						throw notYetImplemented("The .= operator with a package-qualified method name", at: infixStart)
-					}
-					if let target = operands.popLast() {
-						let call = MethodCall(
-							invocant: target.expression, name: suffix.name, nameRange: suffix.nameRange,
-							arguments: suffix.arguments)
-						let expression = Expr(
-							kind: .methodCallAssignment(call), range: target.expression.range.union(suffix.range))
-						operands.append(Operand(expression: expression, isItemTarget: target.isItemTarget, openChain: nil))
-					}
+					try parseMethodCallAssignment(operatorStart: infixStart, operatorRange: range, into: &operands)
 				case .conditional:
-					let middle = try parseExpression(tighterThan: .itemAssignment, afterInfix: true)
+					let middle = try parseExpression(tighterThan: .itemAssignment, afterInfix: true, adverbsAreTooLoose: true)
 					try expectConditionalSeparator(openedAt: infixStart)
 					let infix = PendingInfix(
 						entry: entry, range: SourceRange(infixStart, lexer.position),
@@ -322,6 +318,185 @@ extension Parser {
 		return Parser.curryingWhatever(result.expression)
 	}
 
+	// MARK: Rare branches of an expression
+	//
+	// `parseExpression` calls itself through every nested term, and all the
+	// locals of all its branches share its one frame. What is seldom
+	// written is parsed by the functions below, each with a frame of its
+	// own that is gone again before the parser descends any further, so
+	// that deeply nested source does not run out of stack.
+
+	/// Takes raised digits directly after an operand as a power: the
+	/// operator `**` with the number they spell on its right, so `2²**3`
+	/// groups from the right and `-2²` negates the square.
+	/// - Parameter limit: The limit of the expression; the digits belong to it only when `**` does.
+	/// - Returns: False, with nothing changed, when no raised digit stands at the cursor.
+	@inline(never)
+	mutating func parseSuperscriptPower(
+		tighterThan limit: Precedence?,
+		into operands: inout [Operand],
+		pending: inout [PendingOperator]
+	) throws -> Bool {
+		guard let power = operators.entry(.infix, "**"), limit.map({ power.precedence > $0 }) ?? true,
+			let exponent = scanSuperscriptExponent()
+		else {
+			return false
+		}
+		while let top = pending.last, top.comparisonPrecedence > power.precedence {
+			Parser.reduce(&operands, &pending)
+		}
+		let infix = PendingInfix(
+			entry: power, range: exponent.range, comparisonPrecedence: power.precedence,
+			conditionalMiddle: nil, assignmentKind: nil)
+		pending.append(.infix(infix))
+		operands.append(Operand(expression: exponent, isItemTarget: false, openChain: nil))
+		// Unlike the right side of a written `**`, the digits take
+		// nothing after them: what follows applies to the power.
+		var isFolded = false
+		while let postfix = try parsePostfix(afterNumber: false) {
+			if !isFolded {
+				Parser.reduce(&operands, &pending)
+				isFolded = true
+			}
+			if let target = operands.popLast() {
+				let applied = Parser.apply(postfix, to: target.expression)
+				operands.append(Operand(expression: applied, isItemTarget: false, openChain: nil))
+			}
+		}
+		return true
+	}
+
+	/// Reports a pair written with a colon after an expression that is one
+	/// literal and nothing else: the pair is passed to what the expression
+	/// calls, and a literal calls nothing.
+	/// - Parameter operands: The operands of the expression so far, with no operator waiting.
+	@inline(never)
+	func refuseAdverbOnLiteral(_ operands: [Operand]) throws {
+		guard operands.count == 1, let operand = operands.first, adverbFollows(at: lexer.position),
+			Parser.takesNoAdverb(operand.expression)
+		else {
+			return
+		}
+		let what = lexer.source.text(in: operand.expression.range)
+		throw makeError(
+			.custom(
+				typeName: "X::Syntax::Adverb", fields: [SyntaxError.Field("what", .string(what))],
+				message: "You can't adverb \(what)"),
+			at: lexer.position)
+	}
+
+	/// Parses what follows a `.=` and puts the assignment in the place of
+	/// the operand on the left; the cursor is just past the operator.
+	/// - Parameters:
+	///   - operatorStart: Where the `.=` starts.
+	///   - operatorRange: The range of the `.=`.
+	@inline(never)
+	mutating func parseMethodCallAssignment(
+		operatorStart: Int,
+		operatorRange: SourceRange,
+		into operands: inout [Operand]
+	) throws {
+		try lexer.skipWhitespace()
+		if lexer.peek() == "\"" || lexer.peek() == "'" {
+			try parseQuotedMethodCallAssignment(
+				operatorStart: operatorStart, operatorRange: operatorRange, into: &operands)
+			return
+		}
+		if lexer.peekIdentifier() == nil {
+			throw notYetImplemented("The .= operator in front of anything but a method name", at: operatorStart)
+		}
+		var suffix = try parseMethodCallSuffix(dotStart: operatorStart)
+		if suffix.qualifier != nil {
+			throw notYetImplemented("The .= operator with a package-qualified method name", at: operatorStart)
+		}
+		try parseAdverbArguments(into: &suffix)
+		if let target = operands.popLast() {
+			let call = MethodCall(
+				invocant: target.expression, name: suffix.name, nameRange: suffix.nameRange,
+				arguments: suffix.arguments)
+			let expression = Expr(
+				kind: .methodCallAssignment(call), range: target.expression.range.union(suffix.range))
+			operands.append(Operand(expression: expression, isItemTarget: target.isItemTarget, openChain: nil))
+		}
+	}
+
+	/// Parses a `.=` whose method is named by a quoted string; the cursor
+	/// is on the opening quote.
+	///
+	/// The name of the method is what the string gives when the program
+	/// runs. The call is written out as an assignment of its result; the
+	/// code generator sees the same node as target and invocant and
+	/// evaluates it once.
+	@inline(never)
+	mutating func parseQuotedMethodCallAssignment(
+		operatorStart: Int,
+		operatorRange: SourceRange,
+		into operands: inout [Operand]
+	) throws {
+		guard let target = operands.last else {
+			throw makeError(.malformed(what: ".="), at: operatorStart)
+		}
+		let quoted = lexer.peek() == "'" ? try parseSingleQuoted() : try parseDoubleQuoted()
+		guard lexer.peek() == "(" else {
+			throw makeError(.adHoc(payload: Parser.quotedMethodNameWithoutArguments), at: lexer.position)
+		}
+		let arguments = try parseParenthesizedArguments()
+		let call = IndirectMethodCall(invocant: target.expression, name: quoted.expression, arguments: arguments)
+		let whole = target.expression.range.union(SourceRange(operatorStart, lexer.position))
+		let assignment = Assignment(
+			kind: target.isItemTarget ? .item : .list, target: target.expression,
+			value: Expr(kind: .indirectMethodCall(call), range: whole), operatorRange: operatorRange)
+		operands.removeLast()
+		operands.append(
+			Operand(
+				expression: Expr(kind: .assignment(assignment), range: whole),
+				isItemTarget: target.isItemTarget, openChain: nil))
+	}
+
+	/// The digits a superscript digit stands for, by scalar value.
+	static let superscriptDigits: [UInt32: Character] = [
+		0x2070: "0", 0xB9: "1", 0xB2: "2", 0xB3: "3", 0x2074: "4", 0x2075: "5", 0x2076: "6", 0x2077: "7",
+		0x2078: "8", 0x2079: "9",
+	]
+
+	/// Reads an exponent written in superscript digits at the cursor, with
+	/// an optional superscript sign in front of them, as in `⁻¹²`.
+	/// - Returns: The number as an expression, or nil (with the cursor
+	///   unmoved) when no superscript digit stands there.
+	mutating func scanSuperscriptExponent() -> Expr? {
+		let start = lexer.position
+		var index = start
+		var isNegative = false
+		switch lexer.scalar(at: index).value {
+		case 0x207B, 0xAF:
+			// The superscript minus, and the macron that looks like one.
+			isNegative = true
+			index += 1
+		case 0x207A:
+			index += 1
+		default:
+			break
+		}
+		var digits = ""
+		while index < lexer.source.count, let digit = Parser.superscriptDigits[lexer.scalar(at: index).value] {
+			digits.append(digit)
+			index += 1
+		}
+		guard !digits.isEmpty else {
+			return nil
+		}
+		lexer.position = index
+		let significant = digits.drop { $0 == "0" }
+		let literal = IntegerLiteral(digits: significant.isEmpty ? "0" : String(significant), radix: 10)
+		let range = SourceRange(start, index)
+		let number = Expr(kind: .integer(literal), range: range)
+		guard isNegative, let minus = operators.entry(.prefix, "-") else {
+			return number
+		}
+		let reference = OperatorReference(entry: minus, range: SourceRange(start, start + 1))
+		return Expr(kind: .prefix(reference, number), range: range)
+	}
+
 	/// True at a place where a list may stop after a comma.
 	func isAtListEnd() -> Bool {
 		if lexer.isAtEnd {
@@ -341,12 +516,15 @@ extension Parser {
 
 	/// Parses prefix operators, a term and its postfix operators, and puts
 	/// the term and the operators on the stacks.
-	/// - Parameter leading: A term the caller has parsed already; it takes no prefix operators.
+	/// - Parameters:
+	///   - leading: A term the caller has parsed already; it takes no prefix operators.
+	///   - adverbsAreTooLoose: A pair written with a colon after a subscript is not taken as its adverb.
 	mutating func parseOperand(
 		into operands: inout [Operand],
 		pending: inout [PendingOperator],
 		afterInfix: Bool,
-		leading: TermResult? = nil
+		leading: TermResult? = nil,
+		adverbsAreTooLoose: Bool = false
 	) throws {
 		var prefixes: [PendingPrefix] = []
 		let term: TermResult
@@ -372,7 +550,7 @@ extension Parser {
 				// front of it, changes what the subscript does.
 				var probe = lexer
 				try probe.skipWhitespace()
-				if adverbFollows(at: probe.position),
+				if !adverbsAreTooLoose, adverbFollows(at: probe.position),
 					case .subscripted(let kind, let index, let range, var adverbs)? = postfixes.last
 				{
 					lexer.position = probe.position
@@ -384,6 +562,13 @@ extension Parser {
 				if case .pair = term.expression.kind, postfixes.isEmpty, adverbFollows(at: lexer.position) {
 					// A pair directly after a pair is the next element of
 					// the list, not something applied to the first.
+					break
+				}
+				if adverbsAreTooLoose, adverbFollows(at: lexer.position), !Parser.endsWithMethodCall(postfixes) {
+					// Where no adverb is taken, a pair standing directly after
+					// the term ends the operand like one after space does;
+					// whoever closes the expression reports it. After a method
+					// call the pair is an argument of the call instead.
 					break
 				}
 				guard let postfix = try parsePostfix(afterNumber: term.isNumber && postfixes.isEmpty) else {
@@ -425,6 +610,19 @@ extension Parser {
 			pending.append(.postfix(postfixes[lastPostfix]))
 			lastPostfix -= 1
 		}
+	}
+
+	/// True when the last of the postfixes read so far is a method call.
+	///
+	/// A function of its own, so that the copy of the postfix it looks at
+	/// is not one more local in the frame of `parseOperand`, which stays
+	/// on the stack through every nested term.
+	@inline(never)
+	static func endsWithMethodCall(_ postfixes: [PostfixOperation]) -> Bool {
+		guard case .methodCall? = postfixes.last else {
+			return false
+		}
+		return true
 	}
 
 	/// A prefix operator read from the source.
@@ -509,6 +707,23 @@ extension Parser {
 			// The character closes what the expression stands in.
 			return nil
 		}
+		if lexer.scalar(at: position) == "[" {
+			// An infix operator in square brackets is that operator, with
+			// its precedence; the brackets may be doubled and so on.
+			guard let inner = infixOperator(at: position + 1), inner.assignmentBase == nil,
+				inner.entry.role == .ordinary, !inner.entry.traits.contains(.fiddly),
+				lexer.scalar(at: position + 1 + inner.length) == "]"
+			else {
+				return nil
+			}
+			let length = inner.length + 2
+			if lexer.scalar(at: position + length) == "=" {
+				let assignment = OperatorEntry(
+					category: .infix, symbol: inner.entry.symbol + "=", precedence: .itemAssignment, associativity: .right)
+				return InfixMatch(entry: assignment, length: length + 1, assignmentBase: inner.entry)
+			}
+			return InfixMatch(entry: inner.entry, length: length, assignmentBase: nil)
+		}
 		guard let match = operators.longestMatch(.infix, in: lexer.scalars, at: position) else {
 			return nil
 		}
@@ -569,20 +784,70 @@ extension Parser {
 			// A metaoperator prefix in front of an operator, as in `!eq` or `R-`.
 			// `!!` is the second half of the conditional operator, not a negation.
 			if CharacterClass.isOne(lexer.peek(), of: "!RS") && lexer.peek(1) != "!" {
-				if operators.longestMatch(.infix, in: lexer.scalars, at: position + 1) != nil {
+				if let base = operators.longestMatch(.infix, in: lexer.scalars, at: position + 1) {
+					try refuseMetaoperator(lexer.peek(), on: base.entry, at: position)
 					throw notYetImplemented("Metaoperators", at: position)
 				}
 			}
 			return nil
 		}
+		if match.assignmentBase?.symbol == "!=" {
+			// `!==` negates `==`; it assigns nothing.
+			throw notYetImplemented("Metaoperators", at: position)
+		}
 		// `X` and `Z` in front of an operator are metaoperators; that includes
 		// `X=` and `Z=`, which cross and zip with assignment.
 		let plain = match.assignmentBase ?? match.entry
 		let isCrossOrZip = plain.symbol == "X" || plain.symbol == "Z"
-		if isCrossOrZip && operators.longestMatch(.infix, in: lexer.scalars, at: position + 1) != nil {
+		if isCrossOrZip, let base = operators.longestMatch(.infix, in: lexer.scalars, at: position + 1) {
+			try refuseMetaoperator(lexer.peek(), on: base.entry, at: position)
 			throw notYetImplemented("Metaoperators", at: position)
 		}
 		return match
+	}
+
+	/// Reports a metaoperator that its operator can never take: an operator
+	/// with syntax of its own takes none, and only an operator that gives
+	/// a truth value can be negated.
+	/// - Parameters:
+	///   - prefix: The letter or mark of the metaoperator.
+	///   - base: The operator it stands in front of.
+	@inline(never)
+	func refuseMetaoperator(_ prefix: Unicode.Scalar, on base: OperatorEntry, at position: Int) throws {
+		let reason: String
+		if base.symbol == "=" && prefix != "!" {
+			// The plain assignment has syntax of its own and still takes
+			// these: `X=` and `Z=` assign pairwise, `R=` assigns leftwards.
+			return
+		}
+		if base.traits.contains(.fiddly) {
+			reason = "too fiddly"
+		} else if prefix == "!" && !base.traits.contains(.iffy) {
+			reason = "not iffy enough"
+		} else {
+			return
+		}
+		let meta: String
+		switch prefix {
+		case "!": meta = "negate"
+		case "R": meta = "reverse the args of"
+		case "S": meta = "sequence the args of"
+		case "X": meta = "cross with"
+		default: meta = "zip with"
+		}
+		let level = operators.levels.first { $0.precedence == base.precedence }?.name ?? ""
+		throw makeError(.cannotMeta(meta: meta, symbol: base.symbol, dba: level, reason: reason), at: position)
+	}
+
+	/// True for an expression that can take no pair written with a colon
+	/// after it: a literal number or string.
+	static func takesNoAdverb(_ expression: Expr) -> Bool {
+		switch expression.kind {
+		case .integer, .decimal, .floating, .string:
+			return true
+		default:
+			return false
+		}
 	}
 
 	/// Consumes the `!!` of a conditional operator, or explains what stands in its place.
@@ -596,13 +861,39 @@ extension Parser {
 		if lexer.matches("::") {
 			throw makeError(.conditionalSecondPartInvalid(secondPart: "::"), at: position)
 		}
-		if lexer.peek() == ":" {
+		if adverbFollows(at: position), lexer.peek(1) != "!" {
+			// A pair written with a colon binds looser than the middle of
+			// the operator; it is named as it is written.
+			_ = try parseColonPair()
+			let written = lexer.source.text(in: position..<lexer.position)
+			throw makeError(.conditionalPrecedenceTooLoose(symbol: written), at: position)
+		}
+		if lexer.peek() == ":" && lexer.peek(1) != "=" {
 			throw makeError(.conditionalSecondPartInvalid(secondPart: ":"), at: position)
 		}
 		if let match = infixOperator(at: position) {
 			throw makeError(.conditionalPrecedenceTooLoose(symbol: match.entry.symbol), at: position)
 		}
-		throw makeError(.confused(reason: "Confused: Found ?? but no !!"), at: start)
+		throw missingConditionalSeparator(openedAt: start, at: position)
+	}
+
+	/// The error for a conditional operator whose `!!` is not where it is
+	/// expected and nothing else explains what stands there.
+	/// - Parameters:
+	///   - start: Where the `??` starts.
+	///   - position: Where the `!!` should be.
+	@inline(never)
+	func missingConditionalSeparator(openedAt start: Int, at position: Int) -> SyntaxError {
+		// A `!!` written somewhere in the middle went to a term there, most
+		// often as the argument of a call without parentheses.
+		if lexer.source.text(in: start..<position).contains("!!") {
+			return makeError(
+				.custom(
+					typeName: "X::Syntax::ConditionalOperator::SecondPartGobbled", fields: [],
+					message: "Your !! was gobbled by the expression in the middle; please parenthesize"),
+				at: position)
+		}
+		return makeError(.confused(reason: "Confused: Found ?? but no !!"), at: start)
 	}
 
 	// MARK: Folding

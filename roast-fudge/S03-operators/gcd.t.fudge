@@ -1,0 +1,5 @@
+# The reduction metaoperator [gcd] (stage 21).
+@@ is-deeply ([gcd] 25..26), 1, '[gcd] Range works';
+#?rakukit skip 'stage 21: reduction metaoperator [gcd]'
+@@ is-deeply ([gcd] @a), 5, '[gcd] array works';
+#?rakukit skip 'stage 21: reduction metaoperator [gcd]'

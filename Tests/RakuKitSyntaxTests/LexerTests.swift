@@ -245,6 +245,10 @@ struct DecimalLiteralTests {
 		FloatingCase(text: "1e-4", normalized: "1e-4", value: 0.0001),
 		FloatingCase(text: ".5e1", normalized: "0.5e1", value: 5),
 		FloatingCase(text: "1e400", normalized: "1e400", value: .infinity),
+		// The typographic minus sign is a minus in the exponent too.
+		FloatingCase(text: "1e\u{2212}2", normalized: "1e-2", value: 0.01),
+		FloatingCase(text: "5E\u{2212}1", normalized: "5e-1", value: 0.5),
+		FloatingCase(text: "1.5e\u{2212}2", normalized: "1.5e-2", value: 0.015),
 	]
 
 	@Test("a number with a point and no exponent is a decimal", arguments: DecimalLiteralTests.decimalCases)

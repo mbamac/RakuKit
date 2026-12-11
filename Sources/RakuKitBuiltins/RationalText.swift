@@ -28,7 +28,7 @@ enum RationalText {
 		if runtime.intIsZero(denominator) {
 			// The numerator is -1, 0 or 1 here.
 			let sign = runtime.intSign(numerator)
-			throw Support.divisionByZero(&runtime, dividend: sign == 0 ? nil : String(sign), "when coercing Rational to Str")
+			throw Support.divisionByZero(&runtime, dividend: sign == 0 ? nil : String(sign), numerator: .int(Int64(sign)), "when coercing Rational to Str")
 		}
 		let negative = runtime.intSign(numerator) < 0
 		// The rules of a `Rat` hold for that type itself; a type derived
