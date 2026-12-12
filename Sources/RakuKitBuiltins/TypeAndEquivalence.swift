@@ -25,7 +25,17 @@ enum TypeAndEquivalence {
 		runtime.addMethod("ACCEPTS", to: .fatRat, numericAccepts)
 		runtime.addMethod("ACCEPTS", to: .pair, pairAccepts)
 		runtime.addMethod("ACCEPTS", to: .list, listAccepts)
+		runtime.addMethod("ACCEPTS", to: .seq, seqAccepts)
 		runtime.addMethod("defined", to: .slip, slipDefined)
+		runtime.registerRoutine("TYPE-ACCEPTS", routineTypeAccepts)
+	}
+
+	// `TYPE-ACCEPTS(type, topic)`: what a type object accepts, for the
+	// `ACCEPTS` methods written in the language whose invocant is a type
+	// object (a subset of a hash must still meet its condition).
+	static func routineTypeAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "TYPE-ACCEPTS", &runtime)
+		return try typeAccepts(&runtime, runtime.heap.decont(arguments[0]), arguments[1])
 	}
 
 	// MARK: eqv
@@ -292,6 +302,10 @@ enum TypeAndEquivalence {
 		if Support.isTypeObject(runtime, invocant) {
 			return try typeAccepts(&runtime, invocant, arguments[1])
 		}
+		// A type object is no text, not even the empty one.
+		if !runtime.heap.isDefined(runtime.heap.decont(arguments[1])) {
+			return .bool(false)
+		}
 		let topic = try runtime.stringify(arguments[1])
 		return .bool(runtime.heap.string(of: invocant) == topic)
 	}
@@ -400,6 +414,9 @@ enum TypeAndEquivalence {
 		guard runtime.heap.isIterable(topic) else {
 			return listAnswerForItem(&runtime, invocant)
 		}
+		if try isLazyValue(&runtime, topic) {
+			return .bool(false)
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		var elements = topic
@@ -417,6 +434,20 @@ enum TypeAndEquivalence {
 			return .bool(false)
 		}
 		let count = runtime.heap.listCount(invocant.ref)
+		// A `**` among the patterns stands for any number of elements,
+		// none included; the lists are then matched with backtracking.
+		var hasHyper = false
+		var scan = 0
+		while scan < count {
+			if isHyperWhatever(&runtime, runtime.listValue(invocant.ref, scan)) {
+				hasHyper = true
+				break
+			}
+			scan += 1
+		}
+		if hasHyper {
+			return .bool(try matchWithHyper(&runtime, invocant, elements, 0, 0))
+		}
 		if count != runtime.heap.listCount(elements.ref) {
 			return .bool(false)
 		}
@@ -434,6 +465,92 @@ enum TypeAndEquivalence {
 			index += 1
 		}
 		return .bool(true)
+	}
+
+	// A `Seq` accepts as the list of its values does: element by element.
+	static func seqAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "ACCEPTS", &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			return try typeAccepts(&runtime, invocant, arguments[1])
+		}
+		// A sequence without an end, or one marked lazy, matches nothing,
+		// itself included; neither does a lazy topic.
+		if try isLazyValue(&runtime, invocant) {
+			return .bool(false)
+		}
+		if try isLazyValue(&runtime, arguments[1]) {
+			return .bool(false)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let list = runtime.heap.keep(try runtime.reify(invocant))
+		guard runtime.heap.isList(list) else {
+			return .bool(false)
+		}
+		return try runtime.callMethod(runtime.symbols.intern("ACCEPTS"), on: list, [runtime.heap.decont(arguments[1])])
+	}
+
+	// Whether a value says it is lazy (`.is-lazy`); a type object or a
+	// value without the method is not.
+	static func isLazyValue(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Bool {
+		let content = runtime.heap.decont(value)
+		if !runtime.heap.isDefined(content) || !runtime.heap.isIterable(content) {
+			return false
+		}
+		let method = runtime.symbols.intern("is-lazy")
+		guard runtime.findMethod(method, on: content).isPresent else {
+			return false
+		}
+		return try runtime.truth(of: runtime.callMethod(method, on: content))
+	}
+
+	// Whether a value is the `**` object, not the type object.
+	static func isHyperWhatever(_ runtime: inout Runtime, _ value: Value) -> Bool {
+		let content = runtime.heap.decont(value)
+		return runtime.heap.isDefined(content) && runtime.typeName(of: content) == "HyperWhatever"
+	}
+
+	// Matches the patterns from `patternAt` on against the elements from
+	// `elementAt` on, where a run of `**` patterns takes any number of
+	// elements: each place the rest of the patterns can start is tried.
+	// Both lists are kept reachable by the caller.
+	static func matchWithHyper(
+		_ runtime: inout Runtime, _ patterns: Value, _ elements: Value, _ patternAt: Int, _ elementAt: Int
+	) throws(Raise) -> Bool {
+		let accepts = runtime.symbols.intern("ACCEPTS")
+		var p = patternAt
+		var e = elementAt
+		while p < runtime.heap.listCount(patterns.ref) {
+			let pattern = runtime.listValue(patterns.ref, p)
+			if isHyperWhatever(&runtime, pattern) {
+				while p < runtime.heap.listCount(patterns.ref)
+					&& isHyperWhatever(&runtime, runtime.listValue(patterns.ref, p))
+				{
+					p += 1
+				}
+				if p == runtime.heap.listCount(patterns.ref) {
+					return true
+				}
+				while e < runtime.heap.listCount(elements.ref) {
+					if try matchWithHyper(&runtime, patterns, elements, p, e) {
+						return true
+					}
+					e += 1
+				}
+				return false
+			}
+			if e >= runtime.heap.listCount(elements.ref) {
+				return false
+			}
+			let answer = try runtime.callMethod(accepts, on: pattern, [runtime.listValue(elements.ref, e)])
+			if !(try runtime.truth(of: answer)) {
+				return false
+			}
+			p += 1
+			e += 1
+		}
+		return e >= runtime.heap.listCount(elements.ref)
 	}
 
 	// Whether instances of a type can be walked as a list of values.

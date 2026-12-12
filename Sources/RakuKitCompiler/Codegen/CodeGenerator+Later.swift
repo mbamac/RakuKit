@@ -77,6 +77,12 @@ extension CodeGenerator {
 			try emitConstantDeclaration(declaration, at: position, into: target, &runtime)
 		case .phaser(let phaser):
 			emitPhaserTerm(phaser, into: target)
+		case .signatureBinding(let binding):
+			try emitSignatureBinding(binding, at: position, into: target, &runtime)
+		case .signatureLiteral(let literal):
+			try emitSignatureLiteral(literal, at: position, into: target, &runtime)
+		case .imaginary(let literal):
+			try emitImaginary(literal, range: expression.range, into: target, &runtime)
 		default:
 			throw internalError("Not an expression of this kind", at: position)
 		}
@@ -315,6 +321,14 @@ extension CodeGenerator {
 		let range = declaration.variable.range
 		for phaser in traits.phasers {
 			try emitVariablePhaser(phaser, of: declaration.variable, &runtime)
+		}
+		if let container = traits.containerType {
+			// `is Map`: the variable stands for an object of that type.
+			guard !isState, traits.defaultValue == nil else {
+				throw notYetImplemented("A variable with a type of its own that is 'state' or has a default", at: position)
+			}
+			try emitContainerTypeDeclaration(declaration, container, at: position, into: target, &runtime)
+			return
 		}
 		var skip: Label?
 		if isState && (declaration.initializer != nil || traits.defaultValue != nil) {

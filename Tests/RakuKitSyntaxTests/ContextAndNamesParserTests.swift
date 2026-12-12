@@ -351,13 +351,13 @@ struct RoutineTraitsParserTests {
 
 	@Test("the words of the traits are listed with their flags, each trait once")
 	func words() {
-		#expect(RoutineTraits.words.map { $0.word } == ["default", "export", "test-assertion", "hidden-from-backtrace"])
+		#expect(RoutineTraits.words.map { $0.word } == ["default", "export", "test-assertion", "hidden-from-backtrace", "raw"])
 		var seen: RoutineTraits = []
 		for entry in RoutineTraits.words {
 			#expect(seen.contains(entry.trait) == false)
 			seen.insert(entry.trait)
 		}
-		#expect(seen == [.default, .export, .testAssertion, .hiddenFromBacktrace])
+		#expect(seen == [.default, .export, .testAssertion, .hiddenFromBacktrace, .raw])
 	}
 
 	@Test("is default written twice is noted and counts once")

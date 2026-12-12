@@ -213,6 +213,7 @@ enum CoreVariables {
 		guard runtime.heap.isArray(object) else {
 			throw runtime.raise(.bind, "Cannot use bind operator with this left-hand side")
 		}
+		let bound = runtime.heap.keep(runtime.boundElement(arguments[2]))
 		let array = object.ref
 		let count = runtime.heap.listCount(array)
 		runtime.reserveList(array, position + 1)
@@ -224,7 +225,7 @@ enum CoreVariables {
 			runtime.heap.setField(storage, gap, .absent)
 			gap += 1
 		}
-		runtime.heap.setField(storage, position, arguments[2])
+		runtime.heap.setField(storage, position, bound)
 		if position >= count {
 			runtime.heap.setField(array, ListLayout.count, .int(Int64(position + 1)))
 		}
@@ -245,7 +246,8 @@ enum CoreVariables {
 		guard runtime.heap.isHash(object) else {
 			throw runtime.raise(.bind, "Cannot use bind operator with this left-hand side")
 		}
-		runtime.hashBind(object.ref, key: key, arguments[2])
+		let bound = runtime.heap.keep(runtime.boundElement(arguments[2]))
+		runtime.hashBind(object.ref, key: key, bound)
 		return arguments[2]
 	}
 
@@ -726,6 +728,23 @@ extension Runtime {
 	/// one.
 	public func signature(ofRoutine native: NativeID) -> RoutineSignature? {
 		routineSignatures[native]
+	}
+
+	// What the slot of an element holds once the element is bound to
+	// `value`. A container makes the element that variable, and a list or
+	// a hash stays what it is; any other value goes into a read-only
+	// container of its own, so that an assignment to the element fails
+	// as an assignment to a value does, and not as one to whatever the
+	// value happens to be. `value` lies in rooted memory; the result is
+	// not rooted.
+	mutating func boundElement(_ value: Value) -> Value {
+		if value.isContainer || value.isAbsent || value == nilValue || heap.isList(value) || heap.isHash(value) {
+			return value
+		}
+		let container = heap.allocate(type: .scalar, fieldCount: ScalarLayout.fieldCount)
+		heap.setField(container, ScalarLayout.value, value)
+		heap.setField(container, ScalarLayout.descriptor, .object(core.boundValueDescriptor))
+		return .container(container)
 	}
 
 	/// Installs the native functions of this file. Called once, when the

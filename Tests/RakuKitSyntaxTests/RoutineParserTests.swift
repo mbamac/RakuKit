@@ -51,6 +51,7 @@ struct RoutineDeclarationParserTests {
 		TreeCase("my sub f { 1 }", "(my sub f (block (int 1)))"),
 		TreeCase("sub { 1 }", "(sub (block (int 1)))"),
 		TreeCase("sub f($) { }", "(sub f (sig (param anonymous)) (block))"),
+		TreeCase("sub f(@) { }", "(sub f (sig (param @)) (block))"),
 		TreeCase("sub f(Int) { }", "(sub f (sig (param Int anonymous)) (block))"),
 		TreeCase("sub f($a) { $a }\nsub g { 2 }", "(sub f (sig (param $a)) (block (var $a)))\n(sub g (block (int 2)))"),
 		TreeCase("my $f = sub { 1 }", "(my $f (= (sub (block (int 1)))))"),
@@ -391,11 +392,18 @@ struct RoutineErrorTests {
 
 	@Test("signatures and traits outside the supported subset are not yet implemented", arguments: [
 		"sub f(Int:D() $a) { }", "sub f(\"a$x\") { }",
-		"sub f(:$) { }", "sub f(($a, $b)) { }",
 		"sub f(::T $a) { }", "module { }",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a parameter that is a bare sigil, an unnamed named parameter or a list of parameters is accepted", arguments: [
+		"sub f(:$) { }", "sub f(($a, $b)) { }", "sub f(@) { }", "sub f(%) { }", "sub f(&) { }", "sub f(*%) { }", "sub f(@ ($a, $b)) { }",
+		"-> ($a, $b) { }",
+	])
+	func acceptedParameters(code: String) throws {
+		_ = try tree(code, declared: [])
 	}
 }

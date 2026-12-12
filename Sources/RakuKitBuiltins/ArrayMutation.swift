@@ -1,5 +1,5 @@
-// The methods and routines that change an array at its ends: `push`,
-// `append`, `unshift`, `prepend`, `pop` and `shift`.
+// The methods and routines that change an array: `push`, `append`,
+// `unshift`, `prepend`, `pop`, `shift` and `splice`.
 
 import RakuKitCore
 
@@ -26,6 +26,8 @@ enum ArrayMutation {
 		runtime.registerRoutine("prepend", prepend)
 		runtime.registerRoutine("pop", pop)
 		runtime.registerRoutine("shift", shift)
+		runtime.addMethod("splice", to: .any, splice)
+		runtime.registerRoutine("splice", splice)
 	}
 
 	// MARK: Methods
@@ -33,6 +35,11 @@ enum ArrayMutation {
 	// `.push`: each argument becomes one element, a list or an array too;
 	// a slip gives its elements. The result is the array itself.
 	static func push(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let hash = hashTarget(&runtime, arguments[0]) {
+			try hashAdd(&runtime, hash, arguments, append: false)
+			return hash
+		}
+		try rejectNonList(&runtime, arguments, "push")
 		let array = try target(&runtime, arguments[0], "push")
 		try appendValues(&runtime, array, arguments, spread: false)
 		return array
@@ -40,6 +47,11 @@ enum ArrayMutation {
 
 	// `.append`: like `push`, but a positional argument gives its elements.
 	static func append(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let hash = hashTarget(&runtime, arguments[0]) {
+			try hashAdd(&runtime, hash, arguments, append: true)
+			return hash
+		}
+		try rejectNonList(&runtime, arguments, "append")
 		let array = try target(&runtime, arguments[0], "append")
 		try appendValues(&runtime, array, arguments, spread: true)
 		return array
@@ -48,6 +60,7 @@ enum ArrayMutation {
 	// `.unshift`: the arguments in front of the elements, in the order
 	// they were given.
 	static func unshift(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try rejectNonList(&runtime, arguments, "unshift")
 		let array = try target(&runtime, arguments[0], "unshift")
 		try prependValues(&runtime, array, arguments, spread: false)
 		return array
@@ -55,6 +68,7 @@ enum ArrayMutation {
 
 	// `.prepend`: like `unshift`, but a positional argument gives its elements.
 	static func prepend(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try rejectNonList(&runtime, arguments, "prepend")
 		let array = try target(&runtime, arguments[0], "prepend")
 		try prependValues(&runtime, array, arguments, spread: true)
 		return array
@@ -95,7 +109,235 @@ enum ArrayMutation {
 		return value
 	}
 
+	// `.splice(offset, size, *new)`: removes `size` elements from `offset`
+	// on and puts the new ones in their place, giving the removed ones as
+	// an array. Without a size everything from the offset on goes, without
+	// an offset everything. `*` stands for the number of elements, code is
+	// called with it (`size` code with what is left after the offset). A
+	// single new argument that is positional gives its elements; with
+	// several, each is one element. The slots of the elements that stay
+	// are only moved, so an element bound to a variable stays bound.
+	static func splice(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let array = try target(&runtime, arguments[0], "splice")
+		let elements = runtime.heap.listCount(array.ref)
+		let offset = try spliceNumber(&runtime, arguments, 1, defaultValue: 0, elements: elements)
+		if offset < 0 || offset > elements {
+			throw spliceOutOfRange(&runtime, "Offset argument to splice", offset, "0..\(elements)")
+		}
+		let size = try spliceNumber(&runtime, arguments, 2, defaultValue: elements - offset, elements: elements - offset)
+		if size < 0 {
+			throw spliceOutOfRange(&runtime, "Size argument to splice", size, "0..^\(elements - offset)")
+		}
+		let removed = min(size, elements - offset)
+		// What goes in, in new containers, held until it is in place.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var fresh: [Value] = []
+		if arguments.count == 4 {
+			for value in try values(&runtime, of: arguments[3], spread: true) {
+				fresh.append(try spliceContainer(&runtime, array, value))
+			}
+		} else if arguments.count > 4 {
+			var position = 3
+			while position < arguments.count {
+				for value in try values(&runtime, of: arguments[position], spread: false) {
+					fresh.append(try spliceContainer(&runtime, array, value))
+				}
+				position += 1
+			}
+		}
+		// The removed slots go to the result as they are.
+		let result = runtime.heap.keep(runtime.makeArray())
+		var index = 0
+		while index < removed {
+			let storage = runtime.heap.field(array.ref, ListLayout.storage).ref
+			runtime.listPush(result, runtime.heap.field(storage, offset + index))
+			index += 1
+		}
+		if removed == 0 && fresh.isEmpty {
+			return result
+		}
+		// Room for the new count, then the slots shifted in place.
+		let total = elements - removed + fresh.count
+		while runtime.heap.listCount(array.ref) < total {
+			// A slot that is written over before anybody looks at it.
+			runtime.listPush(array, .int(0))
+		}
+		let storage = runtime.heap.field(array.ref, ListLayout.storage).ref
+		var tail: [Value] = []
+		index = offset + removed
+		while index < elements {
+			tail.append(runtime.heap.field(storage, index))
+			index += 1
+		}
+		index = 0
+		while index < fresh.count {
+			runtime.heap.setField(storage, offset + index, fresh[index])
+			index += 1
+		}
+		index = 0
+		while index < tail.count {
+			runtime.heap.setField(storage, offset + fresh.count + index, tail[index])
+			index += 1
+		}
+		index = total
+		while index < elements {
+			runtime.heap.setField(storage, index, .absent)
+			index += 1
+		}
+		runtime.heap.setField(array.ref, ListLayout.count, .int(Int64(total)))
+		return result
+	}
+
+	// The offset or the size of a splice, the argument at `position`:
+	// `defaultValue` when it is missing or `*`, what code answers when it
+	// is given `elements`, an integer as it is.
+	static func spliceNumber(
+		_ runtime: inout Runtime, _ arguments: Arguments, _ position: Int, defaultValue: Int, elements: Int
+	) throws(Raise) -> Int {
+		if position >= arguments.count {
+			return defaultValue
+		}
+		var given = runtime.heap.decont(arguments[position])
+		if given.isObject && runtime.heap.typeID(of: given) == .whatever {
+			// `*` as the offset is the end of the array, as the size the rest.
+			return position == 1 ? elements : defaultValue
+		}
+		if runtime.heap.isInvocable(given) {
+			given = runtime.heap.keep(try runtime.call(given, [.int(Int64(elements))]))
+		}
+		let number = runtime.heap.plainInt(try runtime.numify(runtime.heap.decont(given)))
+		return number.isInt ? Int(number.intValue) : Int.max
+	}
+
+	static func spliceOutOfRange(_ runtime: inout Runtime, _ what: String, _ got: Int, _ range: String) -> Raise {
+		runtime.raise(
+			.outOfRange,
+			"\(what) out of range. Is: \(got), should be in \(range)",
+			fields: [
+				FaultField("what", .string(what)), FaultField("got", .integer(got)),
+				FaultField("range", .string(range)),
+			])
+	}
+
+	// A new container holding a value, as an element of the array.
+	static func spliceContainer(_ runtime: inout Runtime, _ array: Value, _ value: Value) throws(Raise) -> Value {
+		let own = runtime.heap.field(array.ref, ListLayout.descriptor)
+		let descriptor = own.isObject ? own.ref : runtime.core.defaultDescriptor
+		let container = runtime.heap.keep(runtime.makeScalar(descriptor: descriptor))
+		try runtime.assign(value, to: container)
+		return container
+	}
+
+	// MARK: Hashes
+
+	// The hash a `push` or `append` works on, or nil for anything else.
+	static func hashTarget(_ runtime: inout Runtime, _ invocant: Value) -> Value? {
+		let content = runtime.heap.decont(invocant)
+		guard runtime.heap.isHash(content), runtime.heap.isDefined(content),
+			runtime.types.isSubtype(runtime.heap.typeID(of: content), of: .hash)
+		else {
+			return nil
+		}
+		return content
+	}
+
+	// `Hash.push` and `Hash.append`: the arguments are pairs, or keys and
+	// values one after the other (a single list argument gives them as its
+	// elements). A key that is there already turns its value into an array
+	// that the new one joins; `append` spreads the values it adds. A key
+	// without a value at the end is warned about and left out.
+	static func hashAdd(_ runtime: inout Runtime, _ hash: Value, _ arguments: Arguments, append: Bool) throws(Raise) {
+		var items: [Value] = []
+		if arguments.count == 2 {
+			items = try values(&runtime, of: arguments[1], spread: true)
+		} else {
+			var position = 1
+			while position < arguments.count {
+				items.append(contentsOf: try values(&runtime, of: arguments[position], spread: false))
+				position += 1
+			}
+		}
+		var previous: Value? = nil
+		for item in items {
+			let content = runtime.heap.decont(item)
+			if let key = previous {
+				try hashJoin(&runtime, hash, key, item, append: append)
+				previous = nil
+			} else if runtime.heap.isPair(content) && !Support.isTypeObject(runtime, content) {
+				try hashJoin(
+					&runtime, hash, runtime.heap.pairKey(content.ref), runtime.heap.pairValue(content.ref), append: append)
+			} else {
+				previous = item
+			}
+		}
+		if previous != nil {
+			Support.warn(runtime, "Trailing item in \(runtime.typeName(of: hash)).\(append ? "append" : "push")")
+		}
+	}
+
+	// Puts a value under a key of a hash, as a second value of the key
+	// when it has one.
+	static func hashJoin(_ runtime: inout Runtime, _ hash: Value, _ key: Value, _ value: Value, append: Bool) throws(Raise) {
+		let name = try runtime.hashKey(key)
+		let slot = runtime.hashFind(hash.ref, name)
+		if slot.isAbsent {
+			try runtime.hashStore(hash.ref, key: name, value)
+			return
+		}
+		let current = runtime.heap.decont(slot)
+		if runtime.heap.isArray(current) {
+			if append {
+				for each in try values(&runtime, of: value, spread: true) {
+					try runtime.arrayPush(current, each)
+				}
+			} else {
+				try runtime.arrayPush(current, value)
+			}
+			return
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let array = runtime.heap.keep(runtime.makeArray())
+		if append {
+			for each in try values(&runtime, of: current, spread: true) {
+				try runtime.arrayPush(array, each)
+			}
+			for each in try values(&runtime, of: value, spread: true) {
+				try runtime.arrayPush(array, each)
+			}
+		} else {
+			try runtime.arrayPush(array, current)
+			try runtime.arrayPush(array, value)
+		}
+		try runtime.hashStore(hash.ref, key: name, array)
+	}
+
 	// MARK: Helpers
+
+	// A defined value that is no list (a number, a string, a hash that
+	// cannot change) has no such method: the call matches no candidate.
+	// The arguments are shown by type and definedness.
+	static func rejectNonList(_ runtime: inout Runtime, _ arguments: Arguments, _ method: String) throws(Raise) {
+		let content = runtime.heap.decont(arguments[0])
+		if !runtime.heap.isDefined(content) || runtime.heap.isList(content) {
+			return
+		}
+		func shown(_ runtime: borrowing Runtime, _ value: Value) -> String {
+			let content = runtime.heap.decont(value)
+			return "\(runtime.typeName(of: content)):\(runtime.heap.isDefined(content) ? "D" : "U")"
+		}
+		var rest: [String] = []
+		var index = 1
+		while index < arguments.count {
+			rest.append(shown(runtime, arguments[index]))
+			index += 1
+		}
+		throw runtime.raise(
+			.multiNoMatch,
+			"Cannot resolve caller \(method)(\(shown(runtime, content)): \(rest.joined(separator: ", "))); "
+				+ "none of these signatures matches:\n    (Any:U \\SELF:: |values)")
+	}
 
 	// The array a mutating method works on. An undefined container
 	// becomes an array first (`my $a; $a.push(1)`); a list, and any other

@@ -32,7 +32,10 @@
 // container of an `is copy` parameter, and the default values, which are
 // expressions of the callee. A parameter with a default value that was left
 // out is absent in its register, and the code tests for that
-// (`jumpIfPresent`).
+// (`jumpIfPresent`). A signature written behind a parameter is left to the
+// code as well: it takes the bound argument apart with the binding of
+// `Signatures.swift`, which is this one applied to the arguments a value
+// stands for, in the running frame.
 
 /// The arguments of one call, wherever they lie. The memory is rooted by
 /// whoever describes the call.

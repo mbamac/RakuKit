@@ -18,9 +18,6 @@ extension Parser {
 		/// this precedence may still extend. A chain in parentheses is a
 		/// different node and is never extended.
 		var openChain: Precedence?
-		/// Set when the operand is a bare word read as the key of a pair; the
-		/// range is that of the word.
-		var pairKey: SourceRange? = nil
 	}
 
 	/// An infix operator that waits for its right operand.
@@ -290,16 +287,8 @@ extension Parser {
 					pending.append(.infix(infix))
 					continue parsing
 				case .binding:
-					if let target = operands.last?.expression, !canBeBound(target) {
-						// The variable of a package has one container for
-						// everyone who names it; it cannot be made to mean
-						// another. A term that is restored when the block is
-						// left stands for the value it had, not for a name.
-						throw makeError(
-							.custom(
-								typeName: "X::Bind", fields: [SyntaxError.Field("target", .undefined)],
-								message: "Cannot use bind operator with this left-hand side"),
-							at: infixStart)
+					if let target = operands.last?.expression {
+						try requireBindable(target)
 					}
 					var infix = PendingInfix(
 						entry: entry, range: range, comparisonPrecedence: entry.precedence,
@@ -329,7 +318,13 @@ extension Parser {
 		guard let result = operands.first else {
 			throw makeError(.confused(reason: "Confused"), at: lexer.position)
 		}
-		return Parser.curryingWhatever(result.expression)
+		let expression = Parser.curryingWhatever(result.expression)
+		if Parser.isFeed(expression) {
+			// The feed operators bind loosest of all, so a feed is always
+			// the whole of the expression it stands in.
+			return try feedCalls(expression)
+		}
+		return expression
 	}
 
 	// MARK: Rare branches of an expression
@@ -594,10 +589,7 @@ extension Parser {
 		// A scalar variable with anything applied after it no longer makes an
 		// `=` an item assignment: `$x[0] = 1, 2` assigns the list.
 		let isItemTarget = term.isItemTarget && postfixes.isEmpty
-		// A word is the key of a pair only as it stands, with nothing applied to it.
-		let pairKey = prefixes.isEmpty && postfixes.isEmpty ? term.pairKey : nil
-		operands.append(
-			Operand(expression: term.expression, isItemTarget: isItemTarget, openChain: nil, pairKey: pairKey))
+		operands.append(Operand(expression: term.expression, isItemTarget: isItemTarget, openChain: nil))
 
 		// Whichever of the outermost prefix and the outermost postfix binds
 		// looser is applied last, so it goes on the stack first.
@@ -779,7 +771,7 @@ extension Parser {
 	/// width. Nil when the operand in front is no such pair or no pair
 	/// follows at the cursor.
 	func impliedComma(after operand: Operand?) -> InfixMatch? {
-		guard let operand, case .pair = operand.expression.kind, operand.pairKey == nil,
+		guard let operand, case .pair = operand.expression.kind,
 			adverbFollows(at: lexer.position), let comma = operators.entry(.infix, ",")
 		else {
 			return nil
@@ -938,17 +930,69 @@ extension Parser {
 
 	// MARK: Folding
 
-	/// False for a left side that `:=` can never give a new meaning.
-	func canBeBound(_ target: Expr) -> Bool {
+	/// Reports a left side that `:=` can never give a new meaning. The
+	/// errors point at the start of that left side.
+	///
+	/// Bound are variables, their declarations, attributes and the
+	/// elements of arrays and hashes; whether an element can take a
+	/// binding is known when the program runs. Everything else is refused:
+	/// a value, a call, a list in parentheses. The variable of a package
+	/// has one container for everyone who names it and cannot be made to
+	/// mean another; a constant keeps the value it was declared with; a
+	/// term that is restored when the block is left stands for the value
+	/// it had, not for a name. A variable that a signature bound, a name
+	/// without a sigil and the name of a type are refused with the reason.
+	@inline(never)
+	func requireBindable(_ target: Expr) throws {
+		let start = target.range.lowerBound
+		// What cannot be bound again, as the error names it, and the reason.
+		var rebound: (name: String, reason: String, isType: Bool)? = nil
+		// The left side as the plain error names it; nil when it has no name.
+		var named: String? = nil
 		switch target.kind {
 		case .variable(let variable):
-			// A constant keeps the value it was declared with.
-			return !variable.isQualified && !isConstantVariable(variable.text)
-		case .localized:
-			return false
+			if variable.isQualified || isConstantVariable(variable.text) {
+				break
+			}
+			guard variable.twigil == nil, isSignatureBound(variable.text) else {
+				return
+			}
+			rebound = (
+				variable.text,
+				"it was bound in a signature and variables bound in signatures cannot be rebound "
+					+ "unless they were declared with the 'is rw' or 'is copy' traits", false
+			)
+		case .declaration, .anonymousVariable, .subscripted, .attributeVariable:
+			return
+		case .termName(let name):
+			rebound = (name.text, "it is a term and terms cannot be rebound", false)
+		case .typeName(let name):
+			if name.parts.count == 1 && Parser.pseudoPackages.contains(name.text) {
+				named = "pseudo-package \(name.text)"
+			} else {
+				rebound = (name.text, "Types cannot be rebound", true)
+			}
+		case .signatureLiteral:
+			throw notYetImplemented("Binding to a signature that is written as a value", at: start)
 		default:
-			return true
+			break
 		}
+		if let rebound {
+			throw makeError(
+				.custom(
+					typeName: "X::Bind::Rebind",
+					fields: [
+						SyntaxError.Field("target", .string(rebound.name)),
+						SyntaxError.Field("is-type", rebound.isType ? .boolean(true) : .undefined),
+					],
+					message: SyntaxError.Kind.wrapped("Cannot bind to '\(rebound.name)' because \(rebound.reason)")),
+				at: start)
+		}
+		throw makeError(
+			.custom(
+				typeName: "X::Bind", fields: [SyntaxError.Field("target", named.map { .string($0) } ?? .undefined)],
+				message: named.map { "Cannot bind to \($0)" } ?? "Cannot use bind operator with this left-hand side"),
+			at: start)
 	}
 
 	/// Applies the operator on top of the stack to its operands.
@@ -1042,12 +1086,6 @@ extension Parser {
 				Operand(
 					expression: Expr(kind: .binding(binding), range: range),
 					isItemTarget: left.isItemTarget, openChain: nil))
-		} else if reference.canonicalSymbol == "=>", let keyRange = left.pairKey,
-			case .string(let key) = left.expression.kind
-		{
-			let pair = PairLiteral(key: key, keyRange: keyRange, value: right.expression)
-			operands.append(
-				Operand(expression: Expr(kind: .pair(pair), range: range), isItemTarget: false, openChain: nil))
 		} else if infix.entry.associativity == .chain {
 			var chain = Chain(operands: [left.expression, right.expression], operators: [reference])
 			if left.openChain == infix.entry.precedence, case .chain(let earlier) = left.expression.kind {

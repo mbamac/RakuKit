@@ -196,6 +196,31 @@ class X::Bind::NativeType is Exception does X::Comp {
 	has $.name;
 }
 
+# Binding to a slice whose index is code or `*`; `type` is the type object
+# of what was subscripted. Not a kind of `X::Bind`.
+class X::Bind::Slice is Exception {
+	has $.type;
+	method message() {
+		"Cannot bind to " ~ $.type.^name ~ " slice"
+	}
+}
+
+class X::Bind::ZenSlice is X::Bind::Slice {
+	method message() {
+		"Cannot bind to " ~ $.type.^name ~ " zen slice"
+	}
+}
+
+class X::Cannot::Capture is Exception {
+	has $.what;
+	method message() {
+		"Cannot unpack or Capture `" ~ $.what.gist ~ "`.\n"
+			~ "To create a Capture, add parentheses: \\(...)\n"
+			~ "If unpacking in a signature, perhaps you needlessly used parentheses? -> (\$x) \{} vs. -> \$x \{}\n"
+			~ "or missed `:` in signature unpacking? -> \&c:(Int) \{}"
+	}
+}
+
 class X::Dynamic::NotFound is Exception {
 	has $.name;
 }

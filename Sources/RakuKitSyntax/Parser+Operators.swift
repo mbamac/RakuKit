@@ -615,4 +615,115 @@ extension Parser {
 		let arguments = ArgumentList(arguments: operands.map { Argument.positional($0) } + [named], range: range)
 		return .call(Call(name: Name(reference.routineName), nameRange: reference.range, arguments: arguments))
 	}
+
+	// MARK: Feeds
+
+	/// The feed operators.
+	static let feedSymbols: Set<String> = ["==>", "<==", "==>>", "<<=="]
+
+	/// The routine of the library that appends what a feed carries to a
+	/// variable: `FEED-APPEND(target, source)` appends the list of the
+	/// source to the target and gives that list.
+	static let feedAppendName = "FEED-APPEND"
+
+	/// True for the list node of a feed operator. A function of its own,
+	/// so that the expression parser keeps nothing of the node in its frame.
+	@inline(never)
+	static func isFeed(_ expression: Expr) -> Bool {
+		guard case .listInfix(let reference, _) = expression.kind else {
+			return false
+		}
+		return reference.category == .infix && feedSymbols.contains(reference.canonicalSymbol)
+	}
+
+	/// Rewrites a list of feed operands into the calls it stands for.
+	///
+	/// In the direction of the flow (left to right for `==>`, right to left
+	/// for `<==`) the first operand is the source and every further one a
+	/// stage. A stage that is a call gets what the stage before it gave as
+	/// one more positional argument, after its own and not flattened; a
+	/// stage that is a variable becomes a call of ``feedAppendName`` with
+	/// the variable and that value. So `@a ==> grep {…} ==> @b` reads
+	/// `FEED-APPEND(@b, grep({…}, @a))`: no node of its own is needed, and
+	/// the arguments of each stage are computed before what is fed to it.
+	/// - Parameter feed: A list node of one of the feed operators.
+	@inline(never)
+	func feedCalls(_ feed: Expr) throws -> Expr {
+		guard case .listInfix(let reference, let operands) = feed.kind, var value = operands.first else {
+			return feed
+		}
+		let position = reference.range.lowerBound
+		let symbol = reference.canonicalSymbol
+		guard symbol == "==>" || symbol == "<==" else {
+			throw makeError(
+				.custom(
+					typeName: "X::Comp::NYI", fields: [SyntaxError.Field("feature", .string("\(symbol) feed operator"))],
+					message: "\(symbol) feed operator not yet implemented. Sorry."),
+				at: position)
+		}
+		var stages = Array(operands.dropFirst())
+		if symbol == "<==" {
+			stages = Array(operands.dropLast().reversed())
+			value = operands[operands.count - 1]
+		}
+		for stage in stages {
+			// A list written with commas is one value here, not several arguments.
+			var source = value
+			if case .listInfix = value.kind {
+				let statement = Statement(kind: .expression(value), range: value.range)
+				source = Expr(kind: .parentheses([statement]), range: value.range)
+			}
+			let range = stage.range.union(value.range)
+			switch stage.kind {
+			case .call(var call) where !call.name.text.hasPrefix("METAOP_"):
+				call.arguments.arguments = Parser.appendingPositional(source, to: call.arguments.arguments)
+				value = Expr(kind: .call(call), range: range)
+			case .invocation(var invocation) where !Parser.isMetaoperatorCall(invocation.callee):
+				invocation.arguments.arguments = Parser.appendingPositional(source, to: invocation.arguments.arguments)
+				value = Expr(kind: .invocation(invocation), range: range)
+			case .variable(let variable) where variable.sigil == .code:
+				let name = variable.name
+				throw makeError(
+					.adHoc(
+						payload: "A feed may not sink values into a code object.\n"
+							+ "Did you mean a call like '\(name)()' instead?"),
+					at: position)
+			case .declaration(let declaration) where declaration.initializer != nil:
+				throw makeError(
+					.adHoc(payload: "Cannot feed into shaped arrays, as one cannot '.append' to them."), at: position)
+			case .variable, .attributeVariable, .declaration:
+				let arguments = ArgumentList(arguments: [.positional(stage), .positional(source)], range: range)
+				let call = Call(name: Name(Parser.feedAppendName), nameRange: reference.range, arguments: arguments)
+				value = Expr(kind: .call(call), range: range)
+			default:
+				throw makeError(
+					.adHoc(
+						payload: "Only routine calls or variables that can '.append' may appear on either side\n"
+							+ "of feed operators."),
+					at: position)
+			}
+		}
+		return value
+	}
+
+	/// The arguments with one more positional argument, placed after the
+	/// last argument that is not passed by name.
+	static func appendingPositional(_ value: Expr, to arguments: [Argument]) -> [Argument] {
+		var result = arguments
+		var index = result.count
+		while index > 0, case .named = result[index - 1] {
+			index -= 1
+		}
+		result.insert(.positional(value), at: index)
+		return result
+	}
+
+	/// True for the call a metaoperator was rewritten into, as in `[+]()`:
+	/// a call of what a routine of the library gives.
+	static func isMetaoperatorCall(_ callee: Expr) -> Bool {
+		if case .call(let call) = callee.kind {
+			return call.name.text.hasPrefix("METAOP_")
+		}
+		return false
+	}
 }

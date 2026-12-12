@@ -212,6 +212,10 @@ public struct Runtime: ~Copyable {
 	/// The native functions compiled code calls for modules. Behind
 	/// everything the loop reads too.
 	public internal(set) var moduleIntrinsics = ModuleIntrinsics()
+	/// The native functions compiled code calls to bind a value to a
+	/// signature, to make a signature a value, and to bind a slice. Behind
+	/// everything the loop reads too.
+	public internal(set) var bindingIntrinsics = BindingIntrinsics()
 	// Set by whoever throws something its caller can go on after
 	// (`resumable`), and read once, by the loop that sees the throw first.
 	// Every description of a new failure clears it. Behind everything the
@@ -355,6 +359,9 @@ public struct Runtime: ~Copyable {
 		installCoreBacktraces()
 		installCorePhaserSupport()
 		installCoreSubscripts()
+		// The last two types of a new runtime, `Signature` and
+		// `HyperWhatever`, and the last native functions.
+		installCoreBinding()
 	}
 
 	deinit {
@@ -574,6 +581,12 @@ public struct Runtime: ~Copyable {
 		let item = makeDescriptor(constraint: .mu, defaultValue: .object(core.anyObject), name: "", isRW: false)
 		_ = heap.addPermanentRoot(.object(item))
 		core.itemDescriptor = item
+
+		// The same, for an element bound to a value; the failure of an
+		// assignment tells the two apart.
+		let boundValue = makeDescriptor(constraint: .mu, defaultValue: .object(core.anyObject), name: "", isRW: false)
+		_ = heap.addPermanentRoot(.object(boundValue))
+		core.boundValueDescriptor = boundValue
 
 		let empty = makeEmptyList(type: .slip)
 		_ = heap.addPermanentRoot(empty)
@@ -886,6 +899,10 @@ public struct Runtime: ~Copyable {
 			flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
 		}
 		guard flags.contains(.rw) else {
+			if descriptor == core.boundValueDescriptor {
+				// An element that was bound to a value.
+				throw raise(.adHoc, "Cannot assign to an immutable value")
+			}
 			throw raise(.adHoc, "Cannot assign to a readonly variable or a value")
 		}
 		if !flags.isDisjoint(with: .native) {

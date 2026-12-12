@@ -446,12 +446,19 @@ extension Parser {
 	///   - ofRole: The signature belongs to a role: it stands in square
 	///     brackets (the cursor is on the opening one), and a parameter may
 	///     give a name to the type of its argument.
-	mutating func parseSignature(ofMethod: Bool = false, ofRole: Bool = false) throws -> Signature {
+	///   - inBrackets: The signature is one nested in a parameter and
+	///     stands in square brackets (the cursor is on the opening one).
+	mutating func parseSignature(ofMethod: Bool = false, ofRole: Bool = false, inBrackets: Bool = false) throws -> Signature {
 		let start = lexer.position
-		let closing: Unicode.Scalar = ofRole ? "]" : ")"
+		let closing: Unicode.Scalar = ofRole || inBrackets ? "]" : ")"
 		lexer.advance()
-		// What the signature belongs to takes no placeholder variables.
-		scopeFacts[scopeFacts.count - 1].hasSignature = true
+		if subSignatureDepth == 0 {
+			// What the signature belongs to takes no placeholder variables.
+			// A nested signature says nothing new: the one around it has
+			// said so, or it belongs to a list of declared variables,
+			// which leaves the block around it as it is.
+			scopeFacts[scopeFacts.count - 1].hasSignature = true
+		}
 		var parameters: [Parameter] = []
 		var invocant: Parameter? = nil
 		var returnType: TypeConstraint? = nil
@@ -742,8 +749,6 @@ extension Parser {
 				try lexer.skipWhitespace()
 			}
 			kind = .named(names)
-		case "[":
-			throw notYetImplemented("Signatures nested in a parameter", at: lexer.position)
 		default:
 			break
 		}
@@ -752,6 +757,9 @@ extension Parser {
 		var variable: Variable? = nil
 		var sigilless: SigillessName? = capturedList
 		var subSignature: Signature? = nil
+		var subSignatureInBrackets = false
+		var anonymousSigil: Sigil? = nil
+		var codeSignature: SignatureLiteral? = nil
 		var constraints: [WhereClause] = []
 		var isLiteral = false
 		if next == "\\" {
@@ -767,26 +775,35 @@ extension Parser {
 			sigilless = SigillessName(
 				name: lexer.source.text(in: nameStart..<nameEnd), range: SourceRange(nameStart, nameEnd))
 			lexer.position = nameEnd
-		} else if next == "(" && kind != .capture {
-			// A signature in the place of the variable takes the argument apart.
+		} else if (next == "(" || next == "[") && kind != .capture {
+			// A signature in the place of the variable takes the argument
+			// apart; in square brackets it asks for a list to take apart.
 			if case .slurpy = kind {
 				throw notYetImplemented("Signatures nested in a parameter that collects arguments", at: lexer.position)
 			}
-			subSignature = try parseSubSignature()
-		} else if Sigil(scalar: next) != nil {
+			subSignatureInBrackets = next == "["
+			subSignature = try parseSubSignature(inBrackets: subSignatureInBrackets)
+		} else if let sigil = Sigil(scalar: next) {
 			if let scanned = lexer.scanVariable() {
 				try requireSupported(scanned, as: .parameter)
 				variable = scanned
+				if scanned.sigil == .code && lexer.peek() == ":" && lexer.peek(1) == "(" {
+					// `&f:(Int --> Bool)`: what the routine passed has to accept.
+					lexer.advance()
+					codeSignature = try parseSignatureLiteral()
+				}
 			} else {
-				// A sigil alone is a parameter without a name.
+				// A sigil alone is a parameter without a name; after a colon
+				// it is one passed by name that no name reaches.
 				let after = lexer.peek(1)
 				let endsThere = CharacterClass.isWhitespace(after) || CharacterClass.isOne(after, of: ",)]?!")
 				if let error = numericVariableError(what: "parameter") {
 					throw error
 				}
-				if !endsThere || variableGivesName {
+				if !endsThere {
 					throw notYetImplemented("Parameters of this form", at: lexer.position)
 				}
+				anonymousSigil = sigil
 				lexer.advance()
 			}
 		} else if kind == .capture {
@@ -858,17 +875,18 @@ extension Parser {
 		// The variable is declared before a condition is read, which may
 		// name the parameter it belongs to, and before a nested signature.
 		var isDeclared = false
-		if subSignature == nil && variable != nil && !collectsArguments {
+		if subSignature == nil && (variable != nil || anonymousSigil != nil) && !collectsArguments {
 			// A signature after the variable takes apart what the variable holds.
 			var probe = lexer
 			try probe.skipWhitespace()
-			if probe.peek() == "(" {
+			if probe.peek() == "(" || probe.peek() == "[" {
 				// Declared first, so the names come in the order they are
 				// written; that leaves no way to make it the invocant.
 				try declareParameterName(variable: variable, sigilless: nil, asInvocant: false)
-				isDeclared = true
+				isDeclared = variable != nil
 				lexer.position = probe.position
-				subSignature = try parseSubSignature()
+				subSignatureInBrackets = probe.peek() == "["
+				subSignature = try parseSubSignature(inBrackets: subSignatureInBrackets)
 			}
 		}
 		if CharacterClass.isOne(lexer.peek(), of: "([") {
@@ -1023,11 +1041,17 @@ extension Parser {
 		if traits.contains(.rw) {
 			try checkReadWrite(variable: variable, isOptional: isOptional)
 		}
+		if let variable, !traits.contains(.rw), !traits.contains(.copy) {
+			// What a signature bound stays bound: `:=` on it is refused.
+			scopeFacts[scopeFacts.count - 1].signatureBound.insert(variable.text)
+		}
 		let end = hasInvocantMarker ? parameterEnd : lexer.position
 		let parameter = Parameter(
 			kind: kind, type: type, variable: variable, mark: mark, isOptional: isOptional,
 			defaultValue: defaultValue, traits: traits, constraints: constraints, isLiteral: isLiteral,
-			typeCapture: typeCapture, sigilless: sigilless, subSignature: subSignature, range: SourceRange(start, end))
+			typeCapture: typeCapture, sigilless: sigilless, subSignature: subSignature,
+			subSignatureInBrackets: subSignatureInBrackets, anonymousSigil: anonymousSigil,
+			codeSignature: codeSignature, range: SourceRange(start, end))
 		return (parameter, hasInvocantMarker)
 	}
 
@@ -1037,10 +1061,12 @@ extension Parser {
 	/// by the call: it is declared as a variable of the routine, which the
 	/// routine fills when it takes the argument apart.
 	mutating func declareParameterName(variable: Variable?, sigilless: SigillessName?, asInvocant: Bool) throws {
-		let isNested = subSignatureDepth > 0
+		// The parameters of `my (…) := …` are variables of the block, like
+		// those of a nested signature, with the declarator of the list.
+		let isNested = subSignatureDepth > 0 || signatureDeclarationScope != nil
 		if let variable {
 			if isNested {
-				try declare(.variable(scope: .my, variable: variable))
+				try declare(.variable(scope: signatureDeclarationScope ?? .my, variable: variable))
 			} else {
 				try declare(asInvocant ? .invocant(variable) : .parameter(variable))
 			}
@@ -1052,24 +1078,49 @@ extension Parser {
 	}
 
 	/// Parses a signature nested in a parameter; the cursor is on the
-	/// opening parenthesis.
+	/// opening parenthesis or square bracket.
 	///
-	/// The argument is taken apart by name, so every parameter of the
-	/// nested signature is one passed by name.
-	mutating func parseSubSignature() throws -> Signature {
+	/// The nested signature takes every kind of parameter the outer one
+	/// takes, further nested signatures included.
+	/// - Parameter inBrackets: The signature stands in square brackets.
+	mutating func parseSubSignature(inBrackets: Bool = false) throws -> Signature {
 		subSignatureDepth += 1
 		defer {
 			subSignatureDepth -= 1
 		}
+		return try parseSignature(inBrackets: inBrackets)
+	}
+
+	/// Parses a signature written as a value where a term is expected; the
+	/// cursor is on the colon in front of the parenthesis.
+	@inline(never)
+	mutating func parseSignatureTerm() throws -> TermResult {
+		let start = lexer.position
+		lexer.advance()
+		let literal = try parseSignatureLiteral()
+		return TermResult(expression: Expr(kind: .signatureLiteral(literal), range: SourceRange(start, lexer.position)))
+	}
+
+	/// Parses a signature written as a value; the cursor is on the opening
+	/// parenthesis, just past the colon.
+	///
+	/// The parameters get a scope of their own, opened like that of a
+	/// routine: the literal is the signature of a routine without a body.
+	/// Whatever signature the literal stands in does not reach into it.
+	@inline(never)
+	mutating func parseSignatureLiteral() throws -> SignatureLiteral {
+		let scope = openScope(.routine)
+		callerContextUses.append(false)
+		let outerDepth = subSignatureDepth
+		let outerDeclarationScope = signatureDeclarationScope
+		subSignatureDepth = 0
+		signatureDeclarationScope = nil
 		let signature = try parseSignature()
-		for parameter in signature.parameters {
-			guard case .named = parameter.kind else {
-				throw notYetImplemented(
-					"Parameters in a signature nested in a parameter that are not passed by name",
-					at: parameter.range.lowerBound)
-			}
-		}
-		return signature
+		subSignatureDepth = outerDepth
+		signatureDeclarationScope = outerDeclarationScope
+		callerContextUses.removeLast()
+		closeScope()
+		return SignatureLiteral(signature: signature, scope: scope)
 	}
 
 	/// Parses the name of a value written in the place of a parameter, as

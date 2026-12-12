@@ -10,9 +10,6 @@ extension Parser {
 		var acceptsPostfix = true
 		/// The term is a number literal, after which a dot has rules of its own.
 		var isNumber = false
-		/// Set when the term is a bare word in front of `=>`, read as the
-		/// string it spells; the range is that of the word.
-		var pairKey: SourceRange? = nil
 	}
 
 	/// Words that introduce constructs the parser does not handle yet. Meeting
@@ -151,6 +148,9 @@ extension Parser {
 			if lexer.peek(1) == "{" {
 				return try parseObjectHash()
 			}
+			if lexer.peek(1) == "(" {
+				return try parseSignatureTerm()
+			}
 			let pair = try parseColonPair()
 			let range = SourceRange(start, lexer.position)
 			return TermResult(expression: Expr(kind: .pair(pair), range: range))
@@ -256,6 +256,13 @@ extension Parser {
 			let sorrow = makeError(
 				.adHoc(payload: "Only isolated underscores are allowed inside numbers"), at: end)
 			sorrows.append(sorrow)
+		}
+		// An `i` directly after the digits, with no word running on, makes
+		// the number imaginary; a program that declares a postfix `i` of
+		// its own gets that operator instead.
+		if next == "i" && !CharacterClass.isWord(lexer.peek(1)) && !declaredPostfixFollows(at: end) {
+			lexer.advance()
+			return TermResult(expression: Expr(kind: .imaginary(scanned.literal), range: SourceRange(start, end + 1)))
 		}
 		// A number cannot run into a word: `3x2` is no repetition and `1e` no exponent.
 		// A postfix operator the program has declared with a word for its
@@ -675,6 +682,12 @@ extension Parser {
 			// its variables under these names.
 			return try placeholderReference(variable)
 		}
+		if openAttributeAliases > 0, variable.twigil == nil, !variable.isQualified, isAttributeAlias(variable.text) {
+			// The short name of an attribute declared without a twigil.
+			var attribute = variable
+			attribute.twigil = .attribute
+			return try attributeReference(attribute)
+		}
 		try requireSupported(variable, as: .reference)
 		// A dynamic variable may stand in its own initializer: the name is
 		// looked up when the program runs, so nothing is circular in the text.
@@ -931,8 +944,7 @@ extension Parser {
 		if isFollowedByFatArrow(at: end) {
 			// A word in front of `=>` is the key of a pair, whatever the word
 			// means elsewhere.
-			lexer.position = end
-			return TermResult(expression: Expr(kind: .string(word.text), range: range), pairKey: range)
+			return try parseFatArrowPair(key: word.text, keyRange: range)
 		}
 		if let language = Parser.quoteKeywordLanguage(word.text),
 			let quote = try parseKeywordQuote(language, keywordEnd: end)
@@ -1159,6 +1171,27 @@ extension Parser {
 			}
 			return try parseListOperatorCall(name: name, nameRange: range)
 		}
+	}
+
+	/// Parses a pair written as a word and `=>`, as in `a => 1`; the cursor
+	/// is on the word, and only space on the same line separates the word
+	/// from the arrow.
+	///
+	/// The pair is a term: the word, the arrow and one value, which reaches
+	/// as far as the right side of an item assignment does. Operators
+	/// around it apply to the pair, so `%h ~~ a => 1` matches against the
+	/// pair and `a => 1, 2` is a list of two.
+	@inline(never)
+	mutating func parseFatArrowPair(key: String, keyRange: SourceRange) throws -> TermResult {
+		var arrow = keyRange.upperBound
+		while CharacterClass.isHorizontalWhitespace(lexer.scalar(at: arrow)) {
+			arrow += 1
+		}
+		lexer.position = arrow + 2
+		let value = try parseExpression(tighterThan: Precedence.itemAssignment.looser, afterInfix: true)
+		let pair = PairLiteral(key: key, keyRange: keyRange, value: value)
+		let range = SourceRange(keyRange.lowerBound, lexer.position)
+		return TermResult(expression: Expr(kind: .pair(pair), range: range), acceptsPostfix: false)
 	}
 
 	/// Where the parenthesis stands that opens the arguments of a call
@@ -2637,6 +2670,11 @@ extension Parser {
 				lexer.position = written.end
 				traits.defaultValue = Expr(
 					kind: .termName(Name("True")), range: SourceRange(probe.position, written.end))
+			} else if written.text == "dynamic" && !CharacterClass.isOne(after, of: ":<[(") {
+				lexer.position = written.end
+				traits.isDynamic = true
+			} else if sigil == .array || sigil == .hash, let type = try parseContainerType(at: probe.position) {
+				traits.containerType = type
 			} else if let first = written.text.unicodeScalars.first, first.properties.isLowercase,
 				!Parser.variableTraitNames.contains(written.text), environment.classify(Name(written.text)) != .type
 			{
@@ -2646,6 +2684,24 @@ extension Parser {
 			}
 		}
 		return (export, traits)
+	}
+
+	/// Parses the name of a type after the `is` of a declared array or
+	/// hash, as in `my %h is Map`: the type the variable is an object of.
+	/// - Parameter position: Where the word after `is` starts.
+	/// - Returns: The type, with the cursor just past it, or nil (with the
+	///   cursor unmoved) when the word names no type.
+	@inline(never)
+	mutating func parseContainerType(at position: Int) throws -> TypeConstraint? {
+		let saved = lexer.position
+		lexer.position = position
+		guard let (name, _) = peekQualifiedName(), isTypeName(name), let type = try parseTypeConstraint() else {
+			lexer.position = saved
+			return nil
+		}
+		// The space after the type belongs to whatever follows.
+		lexer.position = type.range.upperBound
+		return type
 	}
 
 	/// Parses the block after `will` and the name of a phase; the cursor
@@ -2824,6 +2880,8 @@ extension Parser {
 		lexer.advance()
 		var elements: [DeclaredVariable] = []
 		var names: [String] = []
+		// For every element, whether a star stands in front of its sigil.
+		var starred: [Bool] = []
 		while true {
 			try lexer.skipWhitespace()
 			if lexer.peek() == ")" {
@@ -2833,6 +2891,12 @@ extension Parser {
 				throw makeError(.failGoal(dba: "signature", goal: "')'", lineReal: line), at: lexer.position)
 			}
 			let elementStart = lexer.position
+			if !startsPlainListElement() {
+				// What only a parameter can be: the list is a signature.
+				return try parseSignatureDeclaration(
+					scope: scope, outerType: outerType, start: start, open: open,
+					converted: Parser.parameters(from: elements, starred: starred))
+			}
 			var type: TypeConstraint? = nil
 			if CharacterClass.isIdentifierStart(lexer.peek()) {
 				type = try parseTypeConstraint()
@@ -2850,13 +2914,19 @@ extension Parser {
 						at: lexer.position)
 				}
 			}
+			var isStarred = false
 			if lexer.peek() == "*" && CharacterClass.isOne(lexer.peek(1), of: "@%") {
 				// The mark of a parameter that takes all that is left says
-				// what an array or a hash of the list does anyway.
+				// what an array or a hash of the list does anyway; only a
+				// binding tells the two apart.
 				lexer.advance()
+				isStarred = true
 			}
 			guard let sigil = Sigil(scalar: lexer.peek()) else {
-				throw notYetImplemented("Declarations of several names that are not all variables", at: lexer.position)
+				lexer.position = elementStart
+				return try parseSignatureDeclaration(
+					scope: scope, outerType: outerType, start: start, open: open,
+					converted: Parser.parameters(from: elements, starred: starred))
 			}
 			if type == nil {
 				type = outerType
@@ -2887,8 +2957,17 @@ extension Parser {
 				lexer.position = probe.position + 1
 				try requireInitializerValue("initializer")
 				defaultValue = try parseExpression(tighterThan: Precedence.itemAssignment.looser, afterInfix: true)
+			} else if probe.peek() != "," && probe.peek() != ")" && !probe.isAtEnd {
+				// A mark, a trait, a condition or a nested signature: the
+				// parts of a parameter. Nothing of the element is declared
+				// yet, so it is read again as one.
+				lexer.position = elementStart
+				return try parseSignatureDeclaration(
+					scope: scope, outerType: outerType, start: start, open: open,
+					converted: Parser.parameters(from: elements, starred: starred))
 			}
 			let elementEnd = lexer.position
+			starred.append(isStarred)
 			elements.append(
 				DeclaredVariable(
 					type: type, sigil: sigil, variable: variable, defaultValue: defaultValue,
@@ -2910,6 +2989,7 @@ extension Parser {
 			throw notYetImplemented("Declarations of an empty list of variables", at: open)
 		}
 		lexer.advance()
+		let closeEnd = lexer.position
 
 		// Traits after the parenthesis hold for every variable of the list.
 		// A block that runs while the program is read is handed a scalar.
@@ -2928,7 +3008,22 @@ extension Parser {
 				initializingVariables += names
 				initializer = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
 				initializingVariables.removeLast(names.count)
-			case ":=", "::=", ".=":
+			case ":=":
+				// The list is a signature after all, of plain parameters.
+				if !traits.isEmpty || outerType != nil {
+					throw notYetImplemented("Traits and a common type on variables bound to a signature", at: open)
+				}
+				let parameters = Parser.parameters(from: elements, starred: starred)
+				var zone = ParameterZone.required
+				for parameter in parameters {
+					try checkOrder(of: parameter, zone: &zone)
+					if let variable = parameter.variable {
+						scopeFacts[scopeFacts.count - 1].signatureBound.insert(variable.text)
+					}
+				}
+				return try parseSignatureBinding(
+					scope: scope, parameters: parameters, start: start, open: open, close: closeEnd)
+			case "::=", ".=":
 				throw notYetImplemented("The initializer \(match.entry.symbol) after several variables", at: probe.position)
 			default:
 				break
@@ -2939,6 +3034,137 @@ extension Parser {
 		return TermResult(
 			expression: Expr(kind: .declarationList(declaration), range: SourceRange(start, lexer.position)),
 			acceptsPostfix: initializer == nil)
+	}
+
+	/// True when what stands at the cursor can start a plain element of a
+	/// list of declared variables: a word (a type), a sigil, or the star
+	/// in front of the sigil of an array or a hash.
+	func startsPlainListElement() -> Bool {
+		let next = lexer.peek()
+		if CharacterClass.isIdentifierStart(next) || Sigil(scalar: next) != nil {
+			return true
+		}
+		return next == "*" && CharacterClass.isOne(lexer.peek(1), of: "@%")
+	}
+
+	/// The plain elements of a list of declared variables as the
+	/// parameters they are when the list turns out to be a signature.
+	/// - Parameter starred: For every element, whether a star stands in front of its sigil.
+	static func parameters(from elements: [DeclaredVariable], starred: [Bool]) -> [Parameter] {
+		var parameters: [Parameter] = []
+		for (index, element) in elements.enumerated() {
+			let isSlurpy = index < starred.count && starred[index]
+			parameters.append(
+				Parameter(
+					kind: isSlurpy ? .slurpy(.flattening) : .positional, type: element.type, variable: element.variable,
+					isOptional: !isSlurpy && element.defaultValue != nil, defaultValue: element.defaultValue,
+					anonymousSigil: element.variable == nil ? element.sigil : nil, range: element.range))
+		}
+		return parameters
+	}
+
+	/// Parses the rest of a list of declared variables as a signature, from
+	/// the first element that only a parameter can be; the cursor is where
+	/// that element starts. A `:=` has to follow the list.
+	/// - Parameters:
+	///   - outerType: The type written in front of the parenthesis, if any.
+	///   - start: Where the declaration starts, declarator included.
+	///   - open: Where the opening parenthesis stands.
+	///   - converted: The elements in front of the cursor, which are declared already.
+	@inline(never)
+	mutating func parseSignatureDeclaration(
+		scope: DeclarationScope,
+		outerType: TypeConstraint?,
+		start: Int,
+		open: Int,
+		converted: [Parameter]
+	) throws -> TermResult {
+		if let outerType {
+			throw notYetImplemented(
+				"Traits and a common type on variables bound to a signature", at: outerType.range.lowerBound)
+		}
+		let line = lexer.source.line(at: open)
+		var parameters = converted
+		var zone = ParameterZone.required
+		for parameter in converted {
+			try checkOrder(of: parameter, zone: &zone)
+			if let variable = parameter.variable {
+				scopeFacts[scopeFacts.count - 1].signatureBound.insert(variable.text)
+			}
+		}
+		let outerDeclarationScope = signatureDeclarationScope
+		signatureDeclarationScope = scope
+		while true {
+			try lexer.skipWhitespace()
+			if lexer.peek() == ")" {
+				break
+			}
+			if lexer.isAtEnd {
+				throw makeError(.failGoal(dba: "signature", goal: "')'", lineReal: line), at: lexer.position)
+			}
+			let (parameter, hasInvocantMarker) = try parseParameter()
+			if hasInvocantMarker {
+				throw makeError(invocantNotAllowed, at: lexer.position)
+			}
+			try checkOrder(of: parameter, zone: &zone)
+			parameters.append(parameter)
+			try lexer.skipWhitespace()
+			if lexer.peek() == "," {
+				lexer.advance()
+			} else if lexer.isAtEnd {
+				throw makeError(.failGoal(dba: "signature", goal: "')'", lineReal: line), at: lexer.position)
+			} else if lexer.peek() != ")" {
+				throw notYetImplemented(
+					"Declarations of several variables with anything but a type and a name", at: lexer.position)
+			}
+		}
+		signatureDeclarationScope = outerDeclarationScope
+		lexer.advance()
+		return try parseSignatureBinding(
+			scope: scope, parameters: parameters, start: start, open: open, close: lexer.position)
+	}
+
+	/// Parses the `:=` and the value after a list of declared variables
+	/// that is a signature; the cursor is just past the list.
+	/// - Parameters:
+	///   - parameters: The parameters of the list, declared already.
+	///   - start: Where the declaration starts, declarator included.
+	///   - open: Where the opening parenthesis stands.
+	///   - close: The offset just past the closing parenthesis.
+	@inline(never)
+	mutating func parseSignatureBinding(
+		scope: DeclarationScope,
+		parameters: [Parameter],
+		start: Int,
+		open: Int,
+		close: Int
+	) throws -> TermResult {
+		var probe = lexer
+		try probe.skipWhitespace()
+		guard let match = operators.longestMatch(.infix, in: probe.scalars, at: probe.position),
+			match.entry.symbol == ":="
+		else {
+			// Only a binding takes the parts of a parameter apart from a
+			// type and a name; an assignment to such a list is not read.
+			throw notYetImplemented("Declarations of several variables with anything but a type and a name", at: open)
+		}
+		let operatorRange = SourceRange(probe.position, probe.position + match.length)
+		lexer.position = operatorRange.upperBound
+		try requireInitializerValue("binding")
+		var names: [String] = []
+		for parameter in parameters {
+			if let variable = parameter.variable {
+				names.append(variable.text)
+			}
+		}
+		initializingVariables += names
+		let value = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
+		initializingVariables.removeLast(names.count)
+		let signature = Signature(parameters: parameters, range: SourceRange(open, close))
+		let binding = SignatureBinding(scope: scope, signature: signature, value: value, operatorRange: operatorRange)
+		return TermResult(
+			expression: Expr(kind: .signatureBinding(binding), range: SourceRange(start, lexer.position)),
+			acceptsPostfix: false)
 	}
 
 	/// Parses an enumeration; the cursor is just past the keyword `enum`.

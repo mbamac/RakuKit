@@ -3,8 +3,9 @@
 //
 // A `Capture` is the arguments of a call kept as one value: an object of
 // two fields, a `List` of the positional arguments and a `Map` of the named
-// ones, both of values without containers, and neither changed by anybody
-// afterwards. Three places make one: the literal `\(…)`, through the
+// ones, neither changed by anybody afterwards. The values are kept without
+// containers, except the positional arguments of a literal, which stay the
+// variables they were written as. Three places make one: the literal `\(…)`, through the
 // routine `captureRoutineName`, which is called with the arguments exactly
 // as a call would pass them; a parameter written `|c`, which the binding of
 // a call fills with what the parameters in front of it left over; and the
@@ -51,7 +52,10 @@ enum CoreCaptures {
 		let list = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: arguments.count))
 		var index = 0
 		while index < arguments.count {
-			runtime.listPush(list, runtime.heap.decont(arguments[index]))
+			// A positional argument keeps the container it was written
+			// with: a signature the capture is bound to can ask for the
+			// variable itself (`is rw`).
+			runtime.listPush(list, arguments[index])
 			index += 1
 		}
 		let named = runtime.heap.keep(runtime.makeHash(type: .map))

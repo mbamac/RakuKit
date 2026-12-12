@@ -1,0 +1,10 @@
+# The nine assertions that use Complex values need Complex arithmetic and
+# ACCEPTS (stage 29). They are cut out by an embedded comment opened right
+# before the first of them and closed right before the closing brace.
+@@ ok  (3+0i  ~~ 3),           'Complex ~~ Int (+)';
+#?rakukit emit skip('stage 29: Complex', 9); #`{{
+@@ }
+#?rakukit emit }}#`('end of the skipped body');
+# The native type num64 is stage 23.
+@@ ok num64 ~~ Num, 'can smartmatch num64 against Num';
+#?rakukit skip 'stage 23: native type num64'

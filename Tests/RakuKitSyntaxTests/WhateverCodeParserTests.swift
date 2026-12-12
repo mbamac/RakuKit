@@ -90,6 +90,21 @@ struct WhateverValueParserTests {
 		try expectParsed(testCase)
 	}
 
+	@Test("the repetition operator xx keeps a routine in parentheses as a value, but merges one without them", arguments: [
+		TreeCase(
+			"(* > 1) xx 3",
+			"(infix xx (group (whatever-code 1 (chain (whatever-param 0) > (int 1)))) (int 3))"),
+		TreeCase(
+			"* > 1 xx 3",
+			"(whatever-code 1 (chain (whatever-param 0) > (infix xx (int 1) (int 3))))"),
+		TreeCase("*.abs xx 2", "(whatever-code 1 (infix xx (method abs (whatever-param 0)) (int 2)))"),
+		// A range does not keep it: the parentheses do not protect the routine.
+		TreeCase("(* + 1) .. 5", "(whatever-code 1 (infix .. (infix + (whatever-param 0) (int 1)) (int 5)))"),
+	])
+	func repetition(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
 	@Test("a range keeps a star as its end but merges a routine", arguments: [
 		TreeCase("1 .. *", "(infix .. (int 1) (term *))"),
 		TreeCase("1 ..^ *", "(infix ..^ (int 1) (term *))"),

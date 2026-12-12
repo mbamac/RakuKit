@@ -134,6 +134,14 @@ public struct ParameterInfo: Sendable, Equatable {
 	/// What a parameter that collects positional arguments does with
 	/// them; read for no other kind.
 	public var slurp = Slurp.flattening
+	/// The signature written behind the parameter, as the index of a
+	/// constant of the code object the parameter belongs to; -1 for none.
+	/// The constant is a code object that is run by nobody and stands for
+	/// its own signature. Behind a parameter with `&` (`&c:(Int)`) it says
+	/// what the code passed has to take; behind any other (`$p ($a, $b)`,
+	/// `[$a, $b]`) it is what the argument is taken apart into, which the
+	/// code of the callee does (``BindingIntrinsics/bindSignature``).
+	public var subSignature: Int32 = -1
 
 	/// Describes a required positional parameter.
 	public init(name: String = "", type: TypeID = .any) {

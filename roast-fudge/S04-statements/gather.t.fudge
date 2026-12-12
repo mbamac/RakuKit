@@ -1,3 +1,7 @@
+# .values on a gather result gives an eager List until lazy lists exist
+# (stage 22), so the first assertion of the first block fails.
+@@ ok(!$i, "not yet gathered");
+#?rakukit todo 'stage 22: lazy List from gather'
 # gather { ... }.List is not lazy yet (stage 22, lazy lists); block 8.
 @@8 {
 #?rakukit skip 'stage 22: lazy List from gather'
@@ -13,9 +17,6 @@
 #?rakukit skip 'stage 31: signature unpacking -> ($i, $j); X operator is stage 21'
 @@26 {
 #?rakukit skip 'stage 31: signature unpacking -> ($i, $j); X operator is stage 21'
-# Binding to a parenthesized variable list (my ($y) := ...) is stage 20; block 19.
-@@19 {
-#?rakukit skip 'stage 20: my (...) := binding'
 # The :g adverb of m// is stage 40; block 28.
 @@28 {
 #?rakukit skip 'stage 40: m:g match adverb'

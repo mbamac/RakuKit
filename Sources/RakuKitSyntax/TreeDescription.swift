@@ -298,11 +298,14 @@ extension Expr {
 			let parts = TreeText.export(declaration.export) + [declaration.body.treeDescription]
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .attributeDeclaration(let attribute):
+			// An attribute declared without a twigil shows the way it is
+			// written: `(has $x)`.
 			var head = ["has"]
 			if let type = attribute.type {
 				head.append(type.text)
 			}
-			head.append(attribute.variable.text)
+			head.append(
+				attribute.hasLexicalAlias ? attribute.variable.sigil.rawValue + attribute.variable.name : attribute.variable.text)
 			var parts: [String] = []
 			if let defaultValue = attribute.defaultValue {
 				parts.append("(= \(defaultValue.expression.treeDescription))")
@@ -491,6 +494,21 @@ extension Expr {
 			return "(whatever-code \(code.parameterCount) \(code.body.treeDescription))"
 		case .whateverParameter(let index):
 			return "(whatever-param \(index))"
+		case .signatureBinding(let binding):
+			// `(my (sig …) (:= value))`.
+			return TreeText.list(
+				binding.scope.rawValue, [binding.signature.treeDescription, "(:= \(binding.value.treeDescription))"])
+		case .signatureLiteral(let literal):
+			return "(signature \(literal.signature.treeDescription))"
+		case .imaginary(let literal):
+			// `(imaginary (int 2))`: the literal in front of the `i`.
+			let part: ExprKind
+			switch literal {
+			case .integer(let integer): part = .integer(integer)
+			case .decimal(let decimal): part = .decimal(decimal)
+			case .floating(let floating): part = .floating(floating)
+			}
+			return "(imaginary \(Expr(kind: part, range: range).treeDescription))"
 		}
 	}
 }
@@ -539,11 +557,23 @@ extension Signature {
 			if let capture = parameter.typeCapture {
 				words.append("::" + capture.name.text)
 			}
+			if case .named(let names) = parameter.kind, names.isEmpty {
+				// A sigil alone after the colon: passed by name, under no name.
+				words.append(":")
+			}
 			let unnamed = parameter.isLiteral ? "literal" : "anonymous"
-			let name = parameter.variable?.text ?? parameter.sigilless.map { "\\" + $0.name } ?? unnamed
+			var name = parameter.variable?.text ?? parameter.sigilless.map { "\\" + $0.name } ?? unnamed
+			if let sigil = parameter.anonymousSigil, sigil != .scalar {
+				// A sigil alone that says more than "one value" is shown.
+				name = sigil.rawValue
+			}
 			words.append(prefix + name + (parameter.mark?.rawValue ?? ""))
 			if let nested = parameter.subSignature {
-				words.append(nested.treeDescription)
+				// A signature in square brackets shows as `(unpack-list (sig …))`.
+				words.append(parameter.subSignatureInBrackets ? "(unpack-list \(nested.treeDescription))" : nested.treeDescription)
+			}
+			if let code = parameter.codeSignature {
+				words.append("(accepts \(code.signature.treeDescription))")
 			}
 			for trait in parameter.traits {
 				words.append("is \(trait.rawValue)")
@@ -712,6 +742,12 @@ enum TreeText {
 		var parts: [String] = []
 		if let keyType = traits.keyType {
 			parts.append("(keys \(keyType.text))")
+		}
+		if let containerType = traits.containerType {
+			parts.append("(is \(containerType.text))")
+		}
+		if traits.isDynamic {
+			parts.append("(is dynamic)")
 		}
 		if let defaultValue = traits.defaultValue {
 			parts.append("(is default \(defaultValue.treeDescription))")

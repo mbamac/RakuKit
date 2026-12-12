@@ -1,0 +1,11 @@
+# The allomorphic literal <7+8i> needs Complex (stage 29); the assertion runs
+# and fails without aborting the file, so it is a todo.
+@@ ok((<1 2.3 4.5e6 7+8i> ~~ (Int, Rat, Num, Complex)), "smartmatch numeric types");
+#?rakukit todo 'stage 29: Complex'
+# The sequence operator ... (stage 21) does not parse; the subtest that uses it
+# is cut out whole by an embedded comment opened right before it and closed
+# right before the next block comment.
+@@ subtest '~~ with lazy iterables never throws' => {
+#?rakukit emit skip('stage 21: sequence operator ...', 1); #`{{
+@@ # R#2233
+#?rakukit emit }}#`('end of the skipped body');

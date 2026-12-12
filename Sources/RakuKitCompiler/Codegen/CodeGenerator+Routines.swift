@@ -162,6 +162,7 @@ extension CodeGenerator {
 		isDefault: Bool = false,
 		takesClass: Bool = false,
 		marks: RoutineMarks = [],
+		returnsRaw: Bool = false,
 		_ runtime: inout Runtime
 	) throws -> CompiledFunction {
 		let position = body.range.lowerBound
@@ -180,7 +181,10 @@ extension CodeGenerator {
 		// fails, it hands the call on through it.
 		var recordsDispatch = false
 		if role == .candidate, let signature {
-			for parameter in signature.parameters where isConstrained(parameter, runtime) {
+			// So is one whose parameter is taken apart by a signature
+			// written behind it: an argument that does not come apart
+			// that way is one the candidate does not take.
+			for parameter in signature.parameters where isConstrained(parameter, runtime) || parameter.subSignature != nil {
 				recordsDispatch = true
 			}
 		}
@@ -209,10 +213,14 @@ extension CodeGenerator {
 			// What a `return` in the routine, or in a block nested in it,
 			// checks its value against.
 			returnTypes.append(signature?.returnType)
+			// A routine declared `is raw` hands out what it returns as it
+			// is: a variable stays the variable.
+			rawReturns.append(returnsRaw)
 		}
 		defer {
 			if kind == .routine {
 				returnTypes.removeLast()
+				rawReturns.removeLast()
 			}
 		}
 
@@ -313,7 +321,9 @@ extension CodeGenerator {
 			if let returnType = signature?.returnType {
 				try emitReturnTypeCheck(result, returnType, at: position, &runtime)
 			}
-			builder.emit(.item, result, result, immediate: 1)
+			if !returnsRaw {
+				builder.emit(.item, result, result, immediate: 1)
+			}
 		} else if kind != .block {
 			builder.emit(.decont, result, result)
 		}
@@ -477,6 +487,7 @@ extension CodeGenerator {
 			role: role,
 			isDefault: declaration.isDefault,
 			marks: CodeGenerator.marks(of: declaration.traits, usesCallerContext: declaration.usesCallerContext),
+			returnsRaw: declaration.traits.contains(.raw),
 			&runtime
 		)
 	}
@@ -1276,9 +1287,13 @@ extension CodeGenerator {
 			// Checked where the value is, before any frame is given up.
 			try emitReturnTypeCheck(target, returnType, at: position, &runtime)
 		}
+		// A routine declared `is raw` returns what it was given, as it is.
+		let returnsRaw = rawReturns.last ?? false
 		if functionKind == .routine && !returnsThroughToken {
 			// As at the end of the body: a value, and an item as an item.
-			builder.emit(.item, target, target, immediate: 1)
+			if !returnsRaw {
+				builder.emit(.item, target, target, immediate: 1)
+			}
 			emitReturnLeaving(target)
 			return
 		}
@@ -1304,7 +1319,9 @@ extension CodeGenerator {
 		guard let token = locate(CodeGenerator.returnTokenName) else {
 			throw internalError("The routine around a return keeps no activation token", at: position)
 		}
-		builder.emit(.item, target, target, immediate: 1)
+		if !returnsRaw {
+			builder.emit(.item, target, target, immediate: 1)
+		}
 		let mark = nextRegister
 		let holder = try materialize(token, at: position)
 		builder.emitReturnFrom(target, token: holder)

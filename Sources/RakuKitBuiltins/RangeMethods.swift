@@ -454,17 +454,76 @@ enum RangeMethods {
 	}
 
 	// Whether every value of one range lies in another, as far as their
-	// ends tell.
+	// ends tell. The ends of the inner range are taken as numbers when the
+	// lower end of the outer one is a number (an end that is none lies
+	// outside), and as text, compared by code point, otherwise.
 	static func rangeAcceptsRange(_ runtime: inout Runtime, _ outer: Value, _ inner: Value) throws(Raise) -> Bool {
 		let outerFlags = runtime.rangeFlags(outer.ref)
 		let innerFlags = runtime.rangeFlags(inner.ref)
-		let low = try runtime.rangeOrder(runtime.rangeLowerEnd(inner.ref), runtime.rangeLowerEnd(outer.ref))
+		let outerMin = runtime.rangeLowerEnd(outer.ref)
+		let low: Int
+		let high: Int
+		if isNumber(runtime, outerMin) {
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			do {
+				var innerMin = runtime.rangeLowerEnd(inner.ref)
+				if !isNumber(runtime, innerMin) {
+					innerMin = runtime.heap.keep(try runtime.numify(innerMin))
+				}
+				var innerMax = runtime.rangeUpperEnd(inner.ref)
+				if !isNumber(runtime, innerMax) {
+					innerMax = runtime.heap.keep(try runtime.numify(innerMax))
+				}
+				// An end that is neither above, below nor equal (not a
+				// number) lies in no range.
+				guard let lowOrder = try numericOrder(&runtime, innerMin, outerMin),
+					let highOrder = try numericOrder(&runtime, innerMax, runtime.rangeUpperEnd(outer.ref))
+				else {
+					return false
+				}
+				low = lowOrder
+				high = highOrder
+			} catch {
+				if runtime.takeFailure() == nil {
+					_ = runtime.takeFault()
+				}
+				return false
+			}
+		} else {
+			low = compareScalars(
+				try runtime.stringify(runtime.rangeLowerEnd(inner.ref)), try runtime.stringify(outerMin))
+			high = compareScalars(
+				try runtime.stringify(runtime.rangeUpperEnd(inner.ref)),
+				try runtime.stringify(runtime.rangeUpperEnd(outer.ref)))
+		}
 		let lowFits = low > 0 || (low == 0 && !(!innerFlags.contains(.excludesMin) && outerFlags.contains(.excludesMin)))
 		guard lowFits else {
 			return false
 		}
-		let high = try runtime.rangeOrder(runtime.rangeUpperEnd(inner.ref), runtime.rangeUpperEnd(outer.ref))
 		return high < 0 || (high == 0 && !(!innerFlags.contains(.excludesMax) && outerFlags.contains(.excludesMax)))
+	}
+
+	// The order of two numbers: -1, 0 or 1, and nil when they are not
+	// ordered at all (a rational with a zero denominator and numerator,
+	// `NaN`), which `rangeOrder` would take for equal.
+	static func numericOrder(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Int? {
+		let order = try runtime.rangeOrder(a, b)
+		if order != 0 {
+			return order
+		}
+		guard let equal = runtime.findRoutine("infix:<==>") else {
+			return 0
+		}
+		return try runtime.truth(of: runtime.callNative(equal, [a, b])) ? 0 : nil
+	}
+
+	// The order of two texts by code point: -1, 0 or 1.
+	static func compareScalars(_ x: String, _ y: String) -> Int {
+		if x.unicodeScalars.elementsEqual(y.unicodeScalars) {
+			return 0
+		}
+		return x.unicodeScalars.lexicographicallyPrecedes(y.unicodeScalars) ? -1 : 1
 	}
 
 	// MARK: Identity

@@ -82,7 +82,10 @@ public struct ModuleIntrinsics: Sendable {
 	public var exportSymbol = NativeID(raw: 0)
 	/// Takes one named part out of a value a sub-signature unpacks. Two
 	/// arguments: the value and the name of the part. A `Pair` has `key`
-	/// and `value`.
+	/// and `value`. The generator no longer calls it: a sub-signature is
+	/// bound as a whole (``BindingIntrinsics/bindSignature``). It stays
+	/// registered so that the numbers of the native functions behind it
+	/// stay what they are.
 	public var unpackNamed = NativeID(raw: 0)
 
 	/// Creates the table with every entry unset.

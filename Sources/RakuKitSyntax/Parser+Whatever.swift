@@ -73,7 +73,12 @@ extension Parser {
 		case .postfix(let reference, let operand):
 			return curried([operand], .both, range: range) { Expr(kind: .postfix(reference, $0[0]), range: range) }
 		case .infix(let reference, let left, let right):
-			return curried([left, right], whateverPolicy(ofInfix: reference), range: range) {
+			// `(* > 1) xx 3` repeats the routine in the parentheses as the
+			// value it is; without them (`*.abs xx 2`) the routine is merged.
+			let keepsGroupedCode = reference.canonicalSymbol == "xx"
+			return curried(
+				[left, right], whateverPolicy(ofInfix: reference), range: range, keepsGroupedCode: keepsGroupedCode
+			) {
 				Expr(kind: .infix(reference, $0[0], $0[1]), range: range)
 			}
 		case .listInfix(let reference, let operands):
@@ -82,7 +87,10 @@ extension Parser {
 			}
 		case .chain(let chain):
 			// One smartmatch in the chain keeps routines as values for all of it.
-			let matches = chain.operators.contains { $0.canonicalSymbol == "~~" }
+			let matches = chain.operators.contains { $0.canonicalSymbol == "~~" || $0.canonicalSymbol == "!~~" }
+			if matches, chain.operators.count > 1, let split = splitAfterCodeMatch(chain, range: range) {
+				return curryingWhatever(split)
+			}
 			return curried(chain.operands, matches ? .starOnly : .both, range: range) {
 				Expr(kind: .chain(Chain(operands: $0, operators: chain.operators)), range: range)
 			}
@@ -142,25 +150,66 @@ extension Parser {
 		}
 	}
 
+	/// Splits a comparison chain behind a smartmatch against a routine
+	/// made from stars, as in `"foo" ~~ *.chars == 3`: such a match is
+	/// complete where it stands, and what follows it compares the truth
+	/// value it gave, so the chain reads `("foo" ~~ *.chars) == 3`. A
+	/// routine in a variable is no such case: the chain stays one chain.
+	/// - Returns: The chain that starts with the match in parentheses, or
+	///   nil when no smartmatch of the chain but the last has such a
+	///   routine on its right.
+	@inline(never)
+	private static func splitAfterCodeMatch(_ chain: Chain, range: SourceRange) -> Expr? {
+		for index in 0..<(chain.operators.count - 1) {
+			let symbol = chain.operators[index].canonicalSymbol
+			guard symbol == "~~" || symbol == "!~~", index + 1 < chain.operands.count,
+				whateverCode(in: curryingWhatever(chain.operands[index + 1])) != nil
+			else {
+				continue
+			}
+			let headOperands = Array(chain.operands[0...(index + 1)])
+			var headRange = headOperands[0].range
+			for operand in headOperands {
+				headRange = headRange.union(operand.range)
+			}
+			let headChain = Chain(operands: headOperands, operators: Array(chain.operators[0...index]))
+			let head = curryingWhatever(Expr(kind: .chain(headChain), range: headRange))
+			let group = Expr(kind: .parentheses([Statement(kind: .expression(head), range: headRange)]), range: headRange)
+			let tail = Chain(
+				operands: [group] + Array(chain.operands[(index + 2)...]),
+				operators: Array(chain.operators[(index + 1)...]))
+			return Expr(kind: .chain(tail), range: range)
+		}
+		return nil
+	}
+
 	/// Rewrites the operands of one operator and, when the operator takes
 	/// any of them over, wraps the application in a routine.
 	/// - Parameters:
 	///   - operands: The operands in source order.
+	///   - keepsGroupedCode: A routine made from stars that stands in
+	///     parentheses is a plain value for the operator; only one written
+	///     without them is merged.
 	///   - rebuild: Builds the application from the operands it is given.
 	private static func curried(
 		_ operands: [Expr],
 		_ policy: WhateverPolicy,
 		range: SourceRange,
+		keepsGroupedCode: Bool = false,
 		rebuild: ([Expr]) -> Expr
 	) -> Expr {
 		var parameterCount = 0
 		var rewritten: [Expr] = []
 		for operand in operands {
 			let inner = curryingWhatever(operand)
+			var isGrouped = false
+			if keepsGroupedCode, case .parentheses = inner.kind {
+				isGrouped = true
+			}
 			if policy.takesStar, case .term("*") = inner.kind {
 				rewritten.append(Expr(kind: .whateverParameter(parameterCount), range: inner.range))
 				parameterCount += 1
-			} else if policy.takesCode, let code = whateverCode(in: inner) {
+			} else if policy.takesCode, !isGrouped, let code = whateverCode(in: inner) {
 				rewritten.append(renumbered(code.body, by: parameterCount))
 				parameterCount += code.parameterCount
 			} else {

@@ -480,14 +480,17 @@ extension Parser {
 			throw makeError(.malformed(what: "has"), at: keywordEnd)
 		}
 		let variableStart = lexer.position
-		guard let variable = lexer.scanVariable() else {
+		guard var variable = lexer.scanVariable() else {
 			if let error = numericVariableError(what: "variable") {
 				throw error
 			}
 			throw notYetImplemented("Anonymous attributes", at: variableStart)
 		}
+		// Without a twigil the attribute is the one `!` would declare, and
+		// the short name stands for it in the methods of the class.
+		let hasLexicalAlias = variable.twigil == nil
 		let hasTwigil = variable.twigil == .attribute || variable.twigil == .accessor
-		guard hasTwigil, !variable.isQualified, variable.sigil != .code else {
+		guard hasTwigil || hasLexicalAlias, !variable.isQualified, variable.sigil != .code else {
 			throw notYetImplemented("Attribute declarations of this form", at: variableStart)
 		}
 		guard !classContexts.isEmpty else {
@@ -506,6 +509,13 @@ extension Parser {
 		try probe.skipWhitespace()
 		if let word = probe.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
 			throw notYetImplemented("Traits on attributes", at: probe.position)
+		}
+
+		if hasLexicalAlias {
+			if scopeFacts[scopeFacts.count - 1].attributeAliases.insert(variable.text).inserted {
+				openAttributeAliases += 1
+			}
+			variable.twigil = .attribute
 		}
 
 		// Declared before the default value is read, like a variable.
@@ -538,7 +548,8 @@ extension Parser {
 			lexer.position = afterName
 		}
 
-		let declaration = AttributeDeclaration(type: type, variable: variable, defaultValue: defaultValue)
+		let declaration = AttributeDeclaration(
+			type: type, variable: variable, defaultValue: defaultValue, hasLexicalAlias: hasLexicalAlias)
 		return TermResult(
 			expression: Expr(kind: .attributeDeclaration(declaration), range: SourceRange(start, lexer.position)),
 			acceptsPostfix: false)

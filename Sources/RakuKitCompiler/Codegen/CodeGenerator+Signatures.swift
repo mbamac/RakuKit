@@ -33,14 +33,44 @@ extension CodeGenerator {
 	// MARK: The text of a signature
 
 	// A parameter as messages show it.
-	func parameterGist(_ parameter: Parameter) -> String {
+	//
+	// `asValue` gives the parameter as a signature that is a value writes
+	// it (`.raku`, `.gist`): a type that was written is shown unless it is
+	// `Mu`, and a parameter without a name shows its sigil (`Int $`).
+	// `impliedType` is the type such a text names for a parameter written
+	// without one: that of a signature behind a parameter of a routine.
+	func parameterGist(_ parameter: Parameter, asValue: Bool = false, impliedType: String? = nil) -> String {
 		var text = ""
-		if let type = parameter.type, type.text != "Any" {
+		if asValue {
+			if let type = parameter.type {
+				if type.text != "Mu" {
+					text = type.text + " "
+				}
+			} else if let impliedType {
+				switch parameter.kind {
+				case .positional, .named:
+					text = impliedType + " "
+				case .slurpy, .capture:
+					break
+				}
+			}
+		} else if let type = parameter.type, type.text != "Any" {
 			text = type.text + " "
 		}
-		var variable = parameter.variable?.text ?? ""
+		// A parameter written as a sigil alone shows as that sigil.
+		var variable = parameter.variable?.text ?? parameter.anonymousSigil?.rawValue ?? ""
 		if let sigilless = parameter.sigilless {
 			variable = "\\" + sigilless.name
+		}
+		if asValue && variable.isEmpty && !parameter.isLiteral {
+			// Without a name: the sigil alone, that of an array for a
+			// signature in square brackets.
+			switch parameter.kind {
+			case .positional, .named:
+				variable = parameter.subSignatureInBrackets ? "@" : "$"
+			case .slurpy, .capture:
+				break
+			}
 		}
 		switch parameter.kind {
 		case .positional:
@@ -56,6 +86,10 @@ extension CodeGenerator {
 			// `:$y` when the name is the variable's, `:y($z)` otherwise,
 			// one layer per name.
 			var inner = variable
+			if names.isEmpty {
+				// Passed by a name nobody can write: `:$`.
+				inner = ":" + (variable.isEmpty ? "$" : variable)
+			}
 			for (index, name) in names.reversed().enumerated() {
 				if index == 0 && String(variable.dropFirst()) == name {
 					inner = ":" + inner
@@ -81,6 +115,8 @@ extension CodeGenerator {
 				text += " = " + source.text(in: value.range)
 			case .string(let string):
 				text += " = \"\(string)\""
+			case .typeName(let name) where asValue:
+				text += " = " + name.text
 			default:
 				text += " = Code.new"
 			}
@@ -140,7 +176,7 @@ extension CodeGenerator {
 
 	// What a call has to know about a parameter. The parameters of a block
 	// take `Mu` where those of a routine take `Any`.
-	func parameterInfo(_ parameter: Parameter, ofBlock: Bool, _ runtime: inout Runtime) throws -> ParameterInfo {
+	func parameterInfo(_ parameter: Parameter, ofBlock: Bool, impliedType: String? = nil, _ runtime: inout Runtime) throws -> ParameterInfo {
 		let position = parameter.range.lowerBound
 		var info = ParameterInfo(name: parameter.variable?.text ?? parameter.sigilless?.name ?? "", type: ofBlock ? .mu : .any)
 		if let twigil = parameter.variable?.twigil {
@@ -165,9 +201,12 @@ extension CodeGenerator {
 			}
 		}
 		info.definedness = definedness(of: parameter.type)
-		switch parameter.variable?.sigil ?? .scalar {
+		// A parameter written as a sigil alone asks what the sigil asks.
+		switch parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar {
 		case .scalar:
-			info.sigil = .scalar
+			// A signature in square brackets takes apart something
+			// positional.
+			info.sigil = parameter.subSignatureInBrackets ? .array : .scalar
 		case .array:
 			info.sigil = .array
 		case .hash:
@@ -185,7 +224,7 @@ extension CodeGenerator {
 			}
 		case .slurpy(let slurpy):
 			// Only an array collects arguments any other way than `*`.
-			guard slurpy == .flattening || parameter.variable?.sigil == .array else {
+			guard slurpy == .flattening || (parameter.variable?.sigil ?? parameter.anonymousSigil) == .array else {
 				throw notYetImplemented("Parameters that collect arguments with '\(slurpy.rawValue)' into a variable that is no array", at: position)
 			}
 			info.kind = parameter.collectsNamed ? .slurpyNamed : .slurpyPositional
@@ -202,7 +241,8 @@ extension CodeGenerator {
 		}
 		info.isOptional = parameter.isOptional
 		info.hasDefault = parameter.defaultValue != nil
-		info.shown = parameterGist(parameter)
+		// As the signature shows the parameter when it is a value.
+		info.shown = parameterGist(parameter, asValue: true, impliedType: impliedType)
 		// A type parameter takes anything and is only known when bound,
 		// which orders it like a parameter with a condition.
 		info.isConstrained = isConstrained(parameter, runtime) || parameter.typeCapture != nil
@@ -230,8 +270,9 @@ extension CodeGenerator {
 		if parameter.type?.native != nil {
 			return false
 		}
-		// An array, a hash or a routine has to be one.
-		return (parameter.variable?.sigil ?? .scalar) == .scalar
+		// An array, a hash or a routine has to be one, and so has what a
+		// signature in square brackets takes apart.
+		return (parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar) == .scalar && !parameter.subSignatureInBrackets
 	}
 
 	// MARK: The start of a function
@@ -260,8 +301,23 @@ extension CodeGenerator {
 		// parameters follow it. `bindsInvocant` says that the invocant
 		// asks for more than a call checks on its short way in.
 		var binds = recordsArguments || bindsInvocant
+		// The signatures written behind parameters, each as a constant of
+		// this code: the description of the parameter names it, and the
+		// code below takes the argument apart by it.
+		var descriptors: [Int: Constant] = [:]
 		for (index, parameter) in signature.parameters.enumerated() {
-			let info = try parameterInfo(parameter, ofBlock: ofBlock, &runtime)
+			var info = try parameterInfo(parameter, ofBlock: ofBlock, &runtime)
+			if let inner = parameter.subSignature ?? parameter.codeSignature?.signature {
+				let code = try compileSignatureDescriptor(inner, ofBlock: ofBlock, &runtime)
+				let pooled = builder.constant(rooted: .object(code))
+				info.subSignature = Int32(pooled.index)
+				descriptors[index] = pooled
+				if isCandidate && parameter.subSignature != nil {
+					// Whether the candidate takes the argument is known
+					// only when its code has tried to take it apart.
+					info.isConstrained = true
+				}
+			}
 			builder.declareParameter(index + offset, info)
 			if !isPlain(parameter, typesAreChecked: isCandidate) {
 				binds = true
@@ -290,64 +346,446 @@ extension CodeGenerator {
 		}
 		defer { scopeChain.removeLast() }
 		for (position, parameter) in signature.parameters.enumerated() {
-			let index = position + offset
-			let register = Register(index)
-			let position = parameter.range.lowerBound
-			setLine(position)
-			if let value = parameter.defaultValue {
-				let present = builder.newLabel()
-				builder.emitJumpIfPresent(register, to: present)
-				let mark = nextRegister
-				let computed = try allocate(at: position)
-				try emitExpression(value, into: computed, &runtime)
-				builder.emit(.move, register, computed)
-				release(to: mark)
-				builder.bind(present)
-			}
-			switch parameter.kind {
-			case .slurpy, .capture:
-				// The call has made what the parameter holds.
-				break
-			case .positional, .named:
-				if parameter.sigilless == nil {
-					try emitParameterValue(parameter, from: register, into: register, scope: scope, &runtime)
-				}
-			}
-			if let inner = parameter.subSignature {
-				// Taken apart before anything wraps the value.
-				guard !isCandidate else {
-					throw notYetImplemented("A sub-signature in a multi candidate", at: position)
-				}
-				try emitSubSignature(inner, of: register, scope: scope, &runtime)
-			}
-			if let sigilless = parameter.sigilless {
-				try emitSigillessParameter(sigilless, register, scope: scope, &runtime)
-			}
-			if let variable = parameter.variable {
-				variableRegisters[scope]?[variable.text] = register
-				try emitParameterCell(parameter, variable, register, scope: scope, &runtime)
-				if parameter.type?.native == .int {
-					nativeIntVariables[scope, default: []].insert(variable.text)
-				}
-				if variable.twigil == .dynamic {
-					// In scope, for whatever the function calls, as long
-					// as it runs.
-					builder.addDynamicVariable(runtime.symbols.intern(variable.text), in: register)
-				}
-			}
-			if let capture = parameter.typeCapture {
-				// The type the name stands for from here on: that of the
-				// argument. Only the body of a role has such names.
-				guard pendingRole?.body.scope == scope else {
-					throw notYetImplemented("A type parameter outside of the signature of a role", at: capture.range.lowerBound)
-				}
-				let type = try allocate(at: position)
-				builder.emit(.decont, type, register)
-				builder.emitCallNative(runtime.classIntrinsics.what, type, argumentCount: 1)
-				variableRegisters[scope]?[CodeGenerator.typeCaptureName(capture.name.text)] = type
-			}
-			try emitConstraints(parameter, register, record: dispatchRecord, &runtime)
+			try emitBoundParameter(
+				parameter,
+				Register(position + offset),
+				scope: scope,
+				ofBlock: ofBlock,
+				isCandidate: isCandidate,
+				dispatchRecord: dispatchRecord,
+				descriptor: descriptors[position],
+				&runtime
+			)
 		}
+	}
+
+	// Finishes one parameter whose register holds what the binding gave
+	// it: the default value, the value as the parameter holds it, what a
+	// signature behind it takes apart, its name in `scope`, and the
+	// conditions. The binding is that of a call, at the start of a
+	// function, or that of a value taken apart (`emitUnpackedSignature`).
+	//
+	// `descriptor` is the constant that carries the signature written
+	// behind the parameter, when the caller has made one; `dispatchRecord`
+	// the record a `multi` candidate hands a call on with.
+	@inline(never)
+	mutating func emitBoundParameter(
+		_ parameter: Parameter,
+		_ register: Register,
+		scope: ScopeID,
+		ofBlock: Bool,
+		isCandidate: Bool,
+		dispatchRecord: Register?,
+		descriptor: Constant?,
+		_ runtime: inout Runtime
+	) throws {
+		let position = parameter.range.lowerBound
+		setLine(position)
+		if let value = parameter.defaultValue {
+			let present = builder.newLabel()
+			builder.emitJumpIfPresent(register, to: present)
+			let mark = nextRegister
+			let computed = try allocate(at: position)
+			try emitExpression(value, into: computed, &runtime)
+			builder.emit(.move, register, computed)
+			release(to: mark)
+			builder.bind(present)
+		}
+		switch parameter.kind {
+		case .slurpy, .capture:
+			// The binding has made what the parameter holds.
+			break
+		case .positional, .named:
+			if parameter.sigilless == nil {
+				try emitParameterValue(parameter, from: register, into: register, scope: scope, &runtime)
+			}
+		}
+		if let inner = parameter.subSignature {
+			// Taken apart before anything wraps the value.
+			var pooled = descriptor
+			if pooled == nil {
+				let code = try compileSignatureDescriptor(inner, ofBlock: ofBlock, &runtime)
+				pooled = builder.constant(rooted: .object(code))
+			}
+			if let pooled {
+				if isCandidate {
+					try emitCandidateUnpackCheck(parameter, register, descriptor: pooled, record: dispatchRecord, &runtime)
+				}
+				try emitUnpackedSignature(
+					inner, descriptor: pooled, of: register, scope: scope, ofBlock: ofBlock, owner: parameter.variable?.text ?? "", &runtime)
+			}
+		}
+		if let sigilless = parameter.sigilless {
+			try emitSigillessParameter(sigilless, register, scope: scope, &runtime)
+		}
+		if let variable = parameter.variable {
+			variableRegisters[scope]?[variable.text] = register
+			try emitParameterCell(parameter, variable, register, scope: scope, &runtime)
+			if parameter.type?.native == .int {
+				nativeIntVariables[scope, default: []].insert(variable.text)
+			}
+			if variable.twigil == .dynamic {
+				// In scope, for whatever the function calls, as long
+				// as it runs.
+				builder.addDynamicVariable(runtime.symbols.intern(variable.text), in: register)
+			}
+		}
+		if let capture = parameter.typeCapture {
+			// The type the name stands for from here on: that of the
+			// argument. Only the body of a role has such names.
+			guard pendingRole?.body.scope == scope else {
+				throw notYetImplemented("A type parameter outside of the signature of a role", at: capture.range.lowerBound)
+			}
+			let type = try allocate(at: position)
+			builder.emit(.decont, type, register)
+			builder.emitCallNative(runtime.classIntrinsics.what, type, argumentCount: 1)
+			variableRegisters[scope]?[CodeGenerator.typeCaptureName(capture.name.text)] = type
+		}
+		try emitConstraints(parameter, register, record: dispatchRecord, &runtime)
+	}
+
+	// MARK: Signatures that stand alone
+
+	// What a `multi` candidate does before it takes an argument apart: it
+	// asks whether the argument comes apart by the signature at all, and
+	// hands the call on to the next candidate when it does not, the way a
+	// failed condition does (`emitConstraints`). An argument that stands
+	// for no arguments at all fails the call where it is asked.
+	@inline(never)
+	mutating func emitCandidateUnpackCheck(_ parameter: Parameter, _ register: Register, descriptor: Constant, record: Register?, _ runtime: inout Runtime) throws {
+		let position = parameter.range.lowerBound
+		let passed = builder.newLabel()
+		let mark = nextRegister
+		let window = try allocate(4, at: position)
+		builder.emit(.move, window, register)
+		builder.emit(.loadConst, window.advanced(by: 1), descriptor)
+		setLine(position)
+		builder.emitCallNative(runtime.bindingIntrinsics.candidateTakes, window, argumentCount: 2)
+		builder.emitJump(.jumpIfTrue, window, to: passed)
+		guard let record else {
+			// Without a record there is nobody to hand the call to: the
+			// binding below fails it with its own words.
+			builder.bind(passed)
+			release(to: mark)
+			return
+		}
+		builder.emit(.move, window, record)
+		let name = builder.constant(string: parameter.variable?.text ?? "<anon>")
+		builder.emit(.loadConst, window.advanced(by: 1), name)
+		builder.emit(.move, window.advanced(by: 2), register)
+		builder.emit(.loadNil, window.advanced(by: 3))
+		builder.emitCallNative(runtime.roleIntrinsics.constraintFailed, window, argumentCount: 4)
+		// The native has found another candidate to try: it runs in a
+		// frame above this one, and what it returns is what this call
+		// returns.
+		builder.emitDispatch(window, arguments: record)
+		builder.emit(.ret, window)
+		builder.bind(passed)
+		release(to: mark)
+	}
+
+	// Makes the code object that carries a signature nobody calls: the
+	// parameters as data, and a body that returns at once. It has the
+	// name, the source and the kind of the code being generated, which is
+	// what the failure of a binding names. A signature behind one of its
+	// parameters is carried by a constant of the descriptor in its turn.
+	//
+	// The result is kept alive by the scope of roots the compilation runs
+	// in, like every code object made on the way.
+	@inline(never)
+	mutating func compileSignatureDescriptor(_ signature: Signature, ofBlock: Bool, _ runtime: inout Runtime) throws -> ObjRef {
+		// Code written in a block inside the function is named as a block
+		// without a name is: the block has no frame of its own here, but
+		// it is the code the signature stands in.
+		var siteName = enclosing.isEmpty ? source.name : functionName
+		if scopeChain.filter({ $0.rawValue >= 0 }).count > 1 {
+			siteName = "<anon>"
+		}
+		var descriptor = CodeBuilder(name: siteName, parameterCount: signature.parameters.count)
+		descriptor.closureType = builder.closureType
+		descriptor.sourceName = source.name
+		descriptor.currentLine = builder.currentLine
+		descriptor.bindsSignature = true
+		for (index, parameter) in signature.parameters.enumerated() {
+			// Behind a parameter of a routine, a parameter written
+			// without a type shows the type it takes.
+			var info = try parameterInfo(parameter, ofBlock: ofBlock, impliedType: ofBlock ? nil : "Any", &runtime)
+			if let inner = parameter.subSignature ?? parameter.codeSignature?.signature {
+				let code = try compileSignatureDescriptor(inner, ofBlock: ofBlock, &runtime)
+				info.subSignature = Int32(descriptor.constant(rooted: .object(code)).index)
+			}
+			descriptor.declareParameter(index, info)
+		}
+		if let written = signature.returnType, written.arguments == nil, written.native == nil,
+			let declared = typeID(named: written.name.text, runtime)
+		{
+			descriptor.returnType = declared
+		}
+		let result = descriptor.newRegister()
+		descriptor.emit(.loadNil, result)
+		descriptor.emit(.ret, result)
+		let code = try descriptor.finish(&runtime)
+		runtime.heap.protect(.object(code))
+		return code
+	}
+
+	// Takes the value in `value` apart by a signature and binds its
+	// parameters in the running frame: the native binds the arguments the
+	// value stands for, as a call would, into a row of registers, and the
+	// code behind it finishes each parameter as the start of a function
+	// does. The registers of the row are kept: the parameters live there.
+	@inline(never)
+	mutating func emitUnpackedSignature(
+		_ signature: Signature,
+		descriptor: Constant,
+		of value: Register,
+		scope: ScopeID,
+		ofBlock: Bool,
+		owner: String = "",
+		_ runtime: inout Runtime
+	) throws {
+		let position = signature.range.lowerBound
+		// The native takes four arguments, the last the name of the
+		// parameter the signature stands behind, and fills one register
+		// per parameter.
+		let row = try allocate(max(signature.parameters.count, 4), at: position)
+		builder.emit(.move, row, value)
+		builder.emit(.loadConst, row.advanced(by: 1), descriptor)
+		builder.emitLoadInt(row.advanced(by: 2), Runtime.bindingIsSubSignature)
+		let name = builder.constant(string: owner)
+		builder.emit(.loadConst, row.advanced(by: 3), name)
+		setLine(position)
+		builder.emitCallNative(runtime.bindingIntrinsics.bindSignature, row, argumentCount: 4)
+		for (index, parameter) in signature.parameters.enumerated() {
+			let register = row.advanced(by: index)
+			try emitBoundParameter(
+				parameter,
+				register,
+				scope: scope,
+				ofBlock: ofBlock,
+				isCandidate: false,
+				dispatchRecord: nil,
+				descriptor: nil,
+				&runtime
+			)
+			if CodeGenerator.isReadonlyScalar(parameter) {
+				// The variable is no parameter the compiler knows as
+				// one: a read-only container makes an assignment to it
+				// fail as an assignment to a parameter does.
+				builder.emitCallNative(runtime.bindingIntrinsics.readonlyItem, register, argumentCount: 1)
+			}
+		}
+	}
+
+	// Tells whether a parameter is a scalar variable that cannot be
+	// assigned to: one with `$`, without `is copy`, `is rw` and `is raw`.
+	static func isReadonlyScalar(_ parameter: Parameter) -> Bool {
+		guard let variable = parameter.variable, variable.sigil == .scalar, parameter.sigilless == nil else {
+			return false
+		}
+		switch parameter.kind {
+		case .slurpy, .capture:
+			return false
+		case .positional, .named:
+			break
+		}
+		return !(parameter.traits.contains(.copy) || parameter.traits.contains(.rw) || parameter.traits.contains(.raw))
+	}
+
+	// MARK: Signatures where they stand
+
+	// The name of the routine of the library that makes an imaginary
+	// number of the literal in front of `i`. One argument.
+	static let imaginaryRoutineName = "imaginary literal"
+
+	// `my ($a, $b) := value`: the arguments the value stands for are bound
+	// to the signature as a call binds them, and each variable, which the
+	// scope has declared and keeps in a cell, is bound to what its
+	// parameter holds. The value of the term is the signature.
+	@inline(never)
+	mutating func emitSignatureBinding(_ binding: SignatureBinding, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		guard binding.scope == .my else {
+			throw notYetImplemented("Binding a signature of variables that are not declared with 'my'", at: position)
+		}
+		let signature = binding.signature
+		// A parameter left out without a default holds `Mu`, as that of
+		// a block does.
+		let code = try compileSignatureDescriptor(signature, ofBlock: true, &runtime)
+		let pooled = builder.constant(rooted: .object(code))
+		let mark = nextRegister
+		let row = try allocate(max(signature.parameters.count, 3), at: position)
+		try emitExpression(binding.value, into: row, &runtime)
+		builder.emit(.loadConst, row.advanced(by: 1), pooled)
+		builder.emitLoadInt(row.advanced(by: 2), 0)
+		setLine(binding.operatorRange.lowerBound)
+		builder.emitCallNative(runtime.bindingIntrinsics.bindSignature, row, argumentCount: 3)
+		for (index, parameter) in signature.parameters.enumerated() {
+			try emitDeclaredParameter(parameter, row.advanced(by: index), &runtime)
+		}
+		builder.emit(.loadConst, row, pooled)
+		builder.emitLoadInt(row.advanced(by: 1), 0)
+		builder.emitCallNative(runtime.bindingIntrinsics.makeSignature, row, argumentCount: 2)
+		builder.emit(.move, target, row)
+		release(to: mark)
+	}
+
+	// Finishes one parameter of a signature bound where it is declared
+	// and binds its variable: what `emitBoundParameter` does for a
+	// parameter that lives in its register, for a variable its scope has
+	// made. The variable is kept in a cell (`TreeSurvey.boundVariables`),
+	// so the registers used here are free again afterwards.
+	@inline(never)
+	mutating func emitDeclaredParameter(_ parameter: Parameter, _ register: Register, _ runtime: inout Runtime) throws {
+		let position = parameter.range.lowerBound
+		let scope = lexicalScope
+		setLine(position)
+		if let value = parameter.defaultValue {
+			let present = builder.newLabel()
+			builder.emitJumpIfPresent(register, to: present)
+			let mark = nextRegister
+			let computed = try allocate(at: position)
+			try emitExpression(value, into: computed, &runtime)
+			builder.emit(.move, register, computed)
+			release(to: mark)
+			builder.bind(present)
+		}
+		switch parameter.kind {
+		case .slurpy, .capture:
+			// The binding has made what the parameter holds.
+			break
+		case .positional, .named:
+			if parameter.sigilless == nil {
+				try emitParameterValue(parameter, from: register, into: register, scope: scope, &runtime)
+			}
+		}
+		if let inner = parameter.subSignature {
+			let code = try compileSignatureDescriptor(inner, ofBlock: true, &runtime)
+			let pooled = builder.constant(rooted: .object(code))
+			let row = try allocate(max(inner.parameters.count, 4), at: position)
+			builder.emit(.move, row, register)
+			builder.emit(.loadConst, row.advanced(by: 1), pooled)
+			builder.emitLoadInt(row.advanced(by: 2), Runtime.bindingIsSubSignature)
+			let owner = builder.constant(string: parameter.variable?.text ?? "")
+			builder.emit(.loadConst, row.advanced(by: 3), owner)
+			setLine(position)
+			builder.emitCallNative(runtime.bindingIntrinsics.bindSignature, row, argumentCount: 4)
+			for (index, nested) in inner.parameters.enumerated() {
+				try emitDeclaredParameter(nested, row.advanced(by: index), &runtime)
+			}
+		}
+		if let name = parameter.variable?.text ?? parameter.sigilless?.name {
+			guard let location = locate(name), parameter.variable == nil || isBoxed(name) else {
+				throw internalError("The variable '\(name)' of a signature that is bound has no cell", at: position)
+			}
+			if CodeGenerator.isReadonlyScalar(parameter) {
+				// Read-only, as a parameter is: an assignment fails with
+				// the words of an assignment to a parameter.
+				builder.emitCallNative(runtime.bindingIntrinsics.readonlyItem, register, argumentCount: 1)
+			}
+			let mark = nextRegister
+			let window = try allocate(2, at: position)
+			// The cell itself, from the register or from the captures.
+			emitLoad(location, into: window)
+			builder.emit(.move, window.advanced(by: 1), register)
+			builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+			release(to: mark)
+		}
+		try emitConstraints(parameter, register, record: nil, &runtime)
+	}
+
+	// `:(Int $a, :$b)`: a signature as a value. The literal is compiled
+	// like a block with that signature and nothing in it: its code binds
+	// the arguments, computes the default values and asks the conditions,
+	// so whether the signature takes a value is found out by calling it.
+	@inline(never)
+	mutating func emitSignatureLiteral(_ literal: SignatureLiteral, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let body = Block(statements: [], scope: literal.scope, range: literal.signature.range)
+		let function = try compileFunction(kind: .block, name: "", body: body, signature: literal.signature, closureType: .block, &runtime)
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		setLine(position)
+		emitClosure(function, into: window)
+		builder.emitLoadInt(window.advanced(by: 1), Runtime.signatureIsRunnable)
+		builder.emitCallNative(runtime.bindingIntrinsics.makeSignature, window, argumentCount: 2)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// `2i`: the imaginary number of the literal in front of `i`, made by
+	// the routine of the library. Without that routine the term compiles
+	// and fails when it runs.
+	@inline(never)
+	mutating func emitImaginary(_ literal: NumericLiteral, range: SourceRange, into target: Register, _ runtime: inout Runtime) throws {
+		let position = range.lowerBound
+		let real: Expr
+		switch literal {
+		case .integer(let value):
+			real = Expr(kind: .integer(value), range: range)
+		case .decimal(let value):
+			real = Expr(kind: .decimal(value), range: range)
+		case .floating(let value):
+			real = Expr(kind: .floating(value), range: range)
+		}
+		let mark = nextRegister
+		let window = try allocate(at: position)
+		if let maker = runtime.findRoutine(CodeGenerator.imaginaryRoutineName) {
+			try emitValue(real, into: window, &runtime)
+			setLine(position)
+			builder.emitCallNative(maker, window, argumentCount: 1)
+		} else {
+			guard let refuse = runtime.findRoutine(Runtime.notYetImplementedRoutineName) else {
+				throw notYetImplemented("Complex numbers", at: position)
+			}
+			let feature = builder.constant(string: "Complex numbers")
+			builder.emit(.loadConst, window, feature)
+			setLine(position)
+			builder.emitCallNative(refuse, window, argumentCount: 1)
+		}
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// `my %h is Map = …`: the variable stands for an object of the type
+	// named, made of what the declaration assigns, and not for the hash or
+	// the array its sigil would give it. The variable is kept in a cell
+	// (`TreeSurvey.boundVariables`), which is bound to the object.
+	@inline(never)
+	mutating func emitContainerTypeDeclaration(
+		_ declaration: VariableDeclaration,
+		_ container: TypeConstraint,
+		at position: Int,
+		into target: Register,
+		_ runtime: inout Runtime
+	) throws {
+		let name = declaration.variable.text
+		guard let type = typeID(named: container.name.text, runtime) else {
+			throw notYetImplemented("The type '\(container.name.text)'", at: container.range.lowerBound)
+		}
+		guard isBoxed(name), let location = locate(name) else {
+			throw notYetImplemented("The trait 'is \(container.name.text)' on the variable '\(name)'", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		let pooled = builder.constant(typeObject: type)
+		builder.emit(.loadConst, window, pooled)
+		var count = 1
+		switch declaration.initializer {
+		case .assign(let initial)?:
+			// As in a list assignment: the right side as it is.
+			try emitExpression(initial, into: window.advanced(by: 1), &runtime)
+			count = 2
+		case .bind(_)?:
+			throw notYetImplemented("Binding a variable declared with a type of its own", at: position)
+		case nil:
+			break
+		}
+		setLine(position)
+		builder.emitCallNative(runtime.bindingIntrinsics.containerOfType, window, argumentCount: count)
+		builder.emit(.move, window.advanced(by: 1), window)
+		emitLoad(location, into: window)
+		builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+		builder.emit(.move, target, window)
+		release(to: mark)
 	}
 
 	// Turns what was passed for a parameter into what the parameter holds.
@@ -523,7 +961,12 @@ extension CodeGenerator {
 			}
 			let argument = arguments[next]
 			next += 1
-			let sigil = parameter.variable?.sigil ?? .scalar
+			let sigil = parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar
+			if parameter.subSignature != nil || parameter.codeSignature != nil {
+				// What a signature behind the parameter takes is known
+				// only when the call runs.
+				return .unknown
+			}
 			guard sigil == .scalar else {
 				if sigil == .array && argument.type == nil {
 					continue

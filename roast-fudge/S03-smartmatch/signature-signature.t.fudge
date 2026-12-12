@@ -1,0 +1,3 @@
+# The last assertion uses the none junction and the X metaoperator (stage 21).
+@@ ok none((
+#?rakukit skip 'stage 21: Junction and the X metaoperator'

@@ -151,8 +151,6 @@ public enum OperatorLowering {
 		"=>", "...", "...^", "^...", "^...^", "…", "…^", "^…", "^…^",
 		// Keep state between evaluations.
 		"ff", "^ff", "ff^", "^ff^", "fff", "^fff", "fff^", "^fff^",
-		// Feed operators.
-		"==>", "<==", "==>>", "<<==",
 		// Atomic assignment operators.
 		"⚛=", "⚛+=", "⚛-=", "⚛−=",
 	]

@@ -98,6 +98,16 @@ role QuantHash {
 		%!entries.keys.sort.map({ %!entries{$_} }).list
 	}
 
+	# Taken apart in a signature, a container gives its elements as named
+	# arguments, each with its weight (`True` for a set).
+	method Capture() {
+		my %hash;
+		for self.pairs -> $pair {
+			%hash{$pair.key} = $pair.value;
+		}
+		Capture.new(hash => %hash)
+	}
+
 	method elems() { %!entries.elems }
 	method Bool() { self.defined && %!entries.elems > 0 }
 

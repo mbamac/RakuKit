@@ -418,6 +418,14 @@ struct CodeGenerator {
 	// The return type each routine around the code being generated wrote
 	// in its signature, innermost last; nil for a routine that wrote none.
 	var returnTypes: [TypeConstraint?] = []
+	// Whether each routine around the code being generated gives back what
+	// it returns as it is, a container included (`is raw`), innermost
+	// last. Alongside `returnTypes`.
+	var rawReturns: [Bool] = []
+	// The types the variables that are bound somewhere were declared
+	// with, by the scope that declares them: a binding checks what it
+	// binds against the type.
+	var boundVariableTypes: [ScopeID: [String: TypeConstraint]] = [:]
 	// Number of classes without a name declared so far, for their names.
 	var anonymousClassCount = 0
 
@@ -786,6 +794,9 @@ struct CodeGenerator {
 		// function prologue.
 		var boxed: Set<String> = boxedVariables[scope] ?? []
 		let types = TreeSurvey.declaredTypes(in: statements)
+		// The variables declared `is dynamic`, which the code the scope
+		// calls finds by name.
+		let dynamicNames = TreeSurvey.dynamicTraitNames(in: statements)
 		for variable in environment.declarations(in: scope) where registers[variable.name] == nil {
 			switch variable.role {
 			case .parameter:
@@ -819,12 +830,16 @@ struct CodeGenerator {
 				let type = types[variable.name]
 				guard boundNames.contains(variable.name), !isRoutineVariable else {
 					try emitVariableStorage(variable, type: type, scope: scope, into: register, at: declared, &runtime)
-					noteDynamicVariable(variable.name, register, isBoxed: false, scope: scope, &runtime)
+					noteDynamicVariable(variable.name, register, isBoxed: false, declaredDynamic: dynamicNames.contains(variable.name), scope: scope, &runtime)
 					continue
 				}
 				// A variable that is bound somewhere: the register gets a
 				// cell, and the cell the storage the variable starts with.
 				boxed.insert(variable.name)
+				if let type {
+					// What a binding of the variable is checked against.
+					boundVariableTypes[scope, default: [:]][variable.name] = type
+				}
 				let cell = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: variable.name)
 				builder.emit(.newScalar, register, cell)
 				let mark = nextRegister
@@ -833,7 +848,7 @@ struct CodeGenerator {
 				try emitVariableStorage(variable, type: type, scope: scope, into: window.advanced(by: 1), at: declared, &runtime)
 				builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
 				release(to: mark)
-				noteDynamicVariable(variable.name, register, isBoxed: true, scope: scope, &runtime)
+				noteDynamicVariable(variable.name, register, isBoxed: true, declaredDynamic: dynamicNames.contains(variable.name), scope: scope, &runtime)
 			}
 		}
 		// What the blocks written in the scope keep from one run to the
@@ -870,8 +885,11 @@ struct CodeGenerator {
 	// A dynamic variable is in scope, for the code this one calls, from
 	// here to the end of its scope; the code object is told when the scope
 	// is left.
-	mutating func noteDynamicVariable(_ name: String, _ register: Register, isBoxed: Bool, scope: ScopeID, _ runtime: inout Runtime) {
-		guard CodeGenerator.isDynamicName(name) else {
+	//
+	// `declaredDynamic` says that the variable was declared `is dynamic`:
+	// it is found under its plain name (`$CALLER::x`, `$DYNAMIC::x`).
+	mutating func noteDynamicVariable(_ name: String, _ register: Register, isBoxed: Bool, declaredDynamic: Bool = false, scope: ScopeID, _ runtime: inout Runtime) {
+		guard CodeGenerator.isDynamicName(name) || declaredDynamic else {
 			return
 		}
 		let start = builder.newLabel()

@@ -239,8 +239,28 @@ struct AttributeParserTests {
 		#expect(failure(of: "class A { has $!x := 5 }")?.primary.message == "Cannot use := to initialize an attribute")
 	}
 
+	@Test("an attribute without a twigil is an attribute that the methods name without it", arguments: [
+		TreeCase("class A { has $x }", "(class A (block (has $x)))"),
+	])
+	func attributeWithoutTwigil(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("an attribute without a twigil is seen from a method, unless a closer variable hides it", arguments: [
+		"class A { has $x; method m { $x } }", "class A { has $x; method m { $x := 5 } }", "class A { has $x; method m($x) { $x } }",
+	])
+	func attributeWithoutTwigilInMethod(code: String) throws {
+		_ = try tree(code, declared: [])
+	}
+
+	@Test("an attribute without a twigil used outside a method has no invocant to belong to")
+	func attributeWithoutTwigilOutsideMethod() {
+		let rejected = failure(of: "class A { has $x; my $y = $x }", declared: [])
+		#expect(rejected?.typeName == "X::Syntax::NoSelf", "\(String(describing: rejected))")
+	}
+
 	@Test("forms of attributes outside the supported subset are not yet implemented", arguments: [
-		"class A { has $x }", "class A { has $.x is rw }", "class A { has ($.a, $.b) }", "class A { has Int:D $.x = 1 }",
+		"class A { has $.x is rw }", "class A { has ($.a, $.b) }", "class A { has Int:D $.x = 1 }",
 		"class A { has &!cb }", "class A { has $.x .= new }",
 	])
 	func notYetImplemented(code: String) {

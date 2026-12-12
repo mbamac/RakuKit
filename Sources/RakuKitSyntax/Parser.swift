@@ -102,6 +102,16 @@ public struct Parser {
 	/// How many signatures nested in a parameter enclose the cursor.
 	var subSignatureDepth = 0
 
+	/// The declarator of the list of variables being read as a signature
+	/// (`my (…) := …`); nil anywhere else. The parameters read meanwhile
+	/// are declared as variables of the block with this declarator.
+	var signatureDeclarationScope: DeclarationScope? = nil
+
+	/// How many attributes declared without a twigil (`has $x`) the open
+	/// class bodies have between them. Only above zero does a variable
+	/// have to be checked for being such an attribute.
+	var openAttributeAliases = 0
+
 	/// True while a quoted text is read that a closing angle bracket or a
 	/// closing guillemet ends: after a variable in it, these characters
 	/// close the text and call no method on the elements of the variable.
@@ -153,6 +163,45 @@ public struct Parser {
 		/// The phasers written directly in the scope, by keyword or after
 		/// `will` in the declaration of a variable.
 		var phases: BlockPhaseSet = []
+		/// The variables declared directly in the scope that a signature
+		/// bound and that cannot be bound again: parameters without
+		/// `is rw` or `is copy`, each as it is written.
+		var signatureBound: Set<String> = []
+		/// The attributes declared directly in the scope (the body of a
+		/// class or a role) without a twigil, each as sigil and name.
+		var attributeAliases: Set<String> = []
+	}
+
+	/// True when the name, written with its sigil, stands at this point
+	/// for a variable that a signature bound for good: the innermost scope
+	/// that declares the name got it from a parameter without `is rw` or
+	/// `is copy`.
+	func isSignatureBound(_ text: String) -> Bool {
+		for facts in scopeFacts.reversed() {
+			if facts.signatureBound.contains(text) {
+				return true
+			}
+			if facts.variables.contains(text) || facts.constants.contains(text) {
+				return false
+			}
+		}
+		return false
+	}
+
+	/// True when the name, written with its sigil and without a twigil,
+	/// stands at this point for an attribute declared without a twigil:
+	/// no variable of the name is declared between the use and the body
+	/// of the class that declares the attribute.
+	func isAttributeAlias(_ text: String) -> Bool {
+		for facts in scopeFacts.reversed() {
+			if facts.variables.contains(text) || facts.constants.contains(text) {
+				return false
+			}
+			if facts.attributeAliases.contains(text) {
+				return true
+			}
+		}
+		return false
 	}
 
 	/// True when the name, written with its sigil, stands for a constant
@@ -284,7 +333,9 @@ public struct Parser {
 		environment.leaveScope()
 		// The entry of the outermost scope stays: nothing closes that scope.
 		if scopeFacts.count > 1 {
-			return scopeFacts.removeLast()
+			let closed = scopeFacts.removeLast()
+			openAttributeAliases -= closed.attributeAliases.count
+			return closed
 		}
 		return ScopeFacts()
 	}
@@ -297,6 +348,8 @@ public struct Parser {
 		case .variable(_, let variable), .parameter(let variable):
 			scopeFacts[scopeFacts.count - 1].variables.insert(variable.text)
 			scopeFacts[scopeFacts.count - 1].constants.remove(variable.text)
+			// A parameter is marked as bound for good once it is read to its end.
+			scopeFacts[scopeFacts.count - 1].signatureBound.remove(variable.text)
 		case .constantVariable(_, let variable):
 			scopeFacts[scopeFacts.count - 1].constants.insert(variable.text)
 			scopeFacts[scopeFacts.count - 1].variables.remove(variable.text)

@@ -424,12 +424,16 @@ struct BindingParserTests {
 		try expectParsed(testCase)
 	}
 
-	@Test("the other bindings are not refused by the parser or are not handled yet")
-	func otherBindings() {
+	@Test("the read-only bind is not handled yet; a list of variables bound to a value is a bind of a signature")
+	func otherBindings() throws {
 		let readOnly = failure(of: "my $c ::= 1")
 		#expect(readOnly?.typeName == "X::NYI")
-		let several = failure(of: "my ($c, $d) := (1, 2)")
-		#expect(several?.typeName == "X::NYI")
+		_ = try tree("my ($c, $d) := (1, 2)")
+	}
+
+	@Test("a list that takes parts of a parameter but is not bound is not yet implemented", arguments: ["my ($a, $b?) = 1, 2"])
+	func signatureWithoutBind(code: String) {
+		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
 	}
 }
 

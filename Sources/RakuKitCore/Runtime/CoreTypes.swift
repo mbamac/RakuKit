@@ -447,6 +447,9 @@ public struct CoreObjects: BitwiseCopyable, Sendable {
 	public var anyObject: ObjRef
 	/// The one instance of `Whatever`: what `*` is as a value.
 	public var whateverInstance: ObjRef
+	/// The one instance of `HyperWhatever`: what `**` is as a value. Null
+	/// until the first one is asked for (``Runtime/hyperWhatever()``).
+	public var hyperWhateverInstance: ObjRef
 	/// The descriptor of an untyped, unnamed, writable container.
 	public var defaultDescriptor: ObjRef
 	/// The descriptor of a container that stands for an array element that
@@ -455,6 +458,10 @@ public struct CoreObjects: BitwiseCopyable, Sendable {
 	/// The descriptor of a read-only container that keeps a positional
 	/// value one item: what a parameter holds when it was passed a list.
 	public var itemDescriptor: ObjRef
+	/// The descriptor of the read-only container an element of an array
+	/// or a hash is when it was bound to a value: assigning to it fails
+	/// as an assignment to a value does.
+	public var boundValueDescriptor: ObjRef
 	/// `Empty`: the `Slip` without elements.
 	public var emptySlip: ObjRef
 	/// The permanent root that holds the exception on its way to a handler,
@@ -473,9 +480,11 @@ public struct CoreObjects: BitwiseCopyable, Sendable {
 		nilObject = .null
 		anyObject = .null
 		whateverInstance = .null
+		hyperWhateverInstance = .null
 		defaultDescriptor = .null
 		vivifyDescriptor = .null
 		itemDescriptor = .null
+		boundValueDescriptor = .null
 		emptySlip = .null
 		pendingException = RootIndex(raw: 0)
 		pendingLabel = RootIndex(raw: 0)

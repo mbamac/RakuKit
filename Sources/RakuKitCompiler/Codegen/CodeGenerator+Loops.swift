@@ -445,9 +445,6 @@ extension CodeGenerator {
 			guard !isConstrained(parameter, runtime), parameter.typeCapture == nil else {
 				throw notYetImplemented("A condition on a parameter of a loop's block", at: parameter.range.lowerBound)
 			}
-			guard parameter.subSignature == nil else {
-				throw notYetImplemented("A sub-signature on a parameter of a loop's block", at: parameter.range.lowerBound)
-			}
 			if !parameter.isOptional {
 				required += 1
 			}
@@ -604,6 +601,14 @@ extension CodeGenerator {
 				continue
 			}
 			try emitParameterValue(parameter, from: element, into: home, scope: scope, &runtime)
+			if let inner = parameter.subSignature {
+				// The element of the turn is taken apart as an argument
+				// of a call is: bound to the signature as a whole, in
+				// registers that live as long as the loop.
+				let code = try compileSignatureDescriptor(inner, ofBlock: true, &runtime)
+				let pooled = builder.constant(rooted: .object(code))
+				try emitUnpackedSignature(inner, descriptor: pooled, of: home, scope: scope, ofBlock: true, &runtime)
+			}
 			if let variable = parameter.variable {
 				variableRegisters[scope]?[variable.text] = home
 			}

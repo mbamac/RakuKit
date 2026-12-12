@@ -727,6 +727,31 @@ enum TreeSurvey {
 		return touches
 	}
 
+	/// The names, with their sigils, of the variables the statements
+	/// declare `is dynamic` in their own scope.
+	static func dynamicTraitNames(in statements: [Statement]) -> Set<String> {
+		var found: Set<String> = []
+		visit(statements, reach: .scope) { expression in
+			switch expression.kind {
+			case .declaration(let declaration):
+				if declaration.traits.isDynamic {
+					found.insert(declaration.variable.text)
+				}
+			case .declarationList(let list):
+				if list.traits.isDynamic {
+					for element in list.elements {
+						if let variable = element.variable {
+							found.insert(variable.text)
+						}
+					}
+				}
+			default:
+				break
+			}
+		}
+		return found
+	}
+
 	/// The types the variables of a scope are declared with, by the name
 	/// of the variable with its sigil. The type of a declaration is written
 	/// in the tree only, and the storage of a variable is made when its
@@ -787,11 +812,31 @@ enum TreeSurvey {
 				if case .bind(_)? = declaration.initializer {
 					names.insert(declaration.variable.text)
 				}
+				// A variable declared with a type of its own stands for
+				// an object of that type, which its declaration binds.
+				if declaration.traits.containerType != nil {
+					names.insert(declaration.variable.text)
+				}
+			case .signatureBinding(let binding):
+				collectBoundVariables(of: binding.signature, into: &names)
 			default:
 				break
 			}
 		}
 		return names
+	}
+
+	// The variables a signature that is bound where it is declared binds:
+	// its own and those of the signatures behind its parameters.
+	static func collectBoundVariables(of signature: Signature, into names: inout Set<String>) {
+		for parameter in signature.parameters {
+			if let variable = parameter.variable {
+				names.insert(variable.text)
+			}
+			if let inner = parameter.subSignature {
+				collectBoundVariables(of: inner, into: &names)
+			}
+		}
 	}
 
 	// MARK: The walk
@@ -992,7 +1037,7 @@ enum TreeSurvey {
 	static func visit(_ expression: Expr, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void = { _ in }) {
 		body(expression)
 		switch expression.kind {
-		case .integer, .decimal, .floating, .string, .variable, .typeName, .termName, .term, .wordList, .label:
+		case .integer, .decimal, .floating, .imaginary, .string, .variable, .typeName, .termName, .term, .wordList, .label:
 			break
 		case .interpolated(let segments):
 			for segment in segments {
@@ -1188,7 +1233,7 @@ enum TreeSurvey {
 		case .contextualizer(let contextualizer):
 			visit(contextualizer.content, reach: reach, body, each: each)
 		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup, .enumDeclaration,
-			.match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass:
+			.match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .signatureBinding, .signatureLiteral:
 			// Kept out of this function, like the expressions of roles.
 			visitLaterExpression(expression, reach: reach, body, each: each)
 		case .phaser(let phaser):
@@ -1310,6 +1355,16 @@ enum TreeSurvey {
 			}
 			if reach != .scope {
 				visit(declaration.body.statements, reach: reach, body, each: each)
+			}
+		case .signatureBinding(let binding):
+			// The parameters are bound in the frame the declaration
+			// stands in.
+			visit(binding.signature, reach: reach, body, each: each)
+			visit(binding.value, reach: reach, body, each: each)
+		case .signatureLiteral(let literal):
+			// A frame of its own, like a routine without a body.
+			if reach == .unit {
+				visit(literal.signature, reach: reach, body, each: each)
 			}
 		default:
 			break

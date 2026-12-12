@@ -640,10 +640,10 @@ struct NestedSignatureParserTests {
 		#expect(environment.declarationLog == ["my $plan", "my $desc", "my $tests"])
 	}
 
-	@Test("a nested signature that takes positional parameters is not yet implemented", arguments: [
-		"sub f(Pair ($a, $b)) { }", "sub f(Pair (*@a)) { }",
+	@Test("a nested signature may take positional parameters", arguments: [
+		"sub f(Pair ($a, $b)) { }", "sub f(Pair (*@a)) { }", "sub f(($a, $b)) { }", "sub f(@a [$b, $c]) { }",
 	])
-	func notYetImplemented(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	func positionalNested(code: String) throws {
+		_ = try tree(code, declared: [])
 	}
 }

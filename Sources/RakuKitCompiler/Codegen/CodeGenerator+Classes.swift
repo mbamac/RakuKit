@@ -443,6 +443,18 @@ extension CodeGenerator {
 			let function = try compileMethod(method, &runtime)
 			setLine(position)
 			emitClosure(function, into: home)
+			let prefix = packagePrefix(of: scope)
+			if method.scope == .our, !prefix.isEmpty {
+				// Known under the name of its package too, like a
+				// routine declared with `our` (`emitPackageRoutines`).
+				let container = runtime.globalVariable("&" + prefix + name)
+				let mark = nextRegister
+				let holder = try allocate(at: position)
+				let pooled = builder.constant(rooted: container)
+				builder.emit(.loadConst, holder, pooled)
+				builder.emit(.assign, holder, home)
+				release(to: mark)
+			}
 		}
 
 		for method in methods where method.scope == nil && method.multiplicity == .proto {
@@ -531,6 +543,7 @@ extension CodeGenerator {
 			isMethod: true,
 			isDefault: declaration.isDefault,
 			marks: CodeGenerator.marks(of: declaration.traits, usesCallerContext: declaration.usesCallerContext),
+			returnsRaw: declaration.traits.contains(.raw),
 			&runtime
 		)
 	}

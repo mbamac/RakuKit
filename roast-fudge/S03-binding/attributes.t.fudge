@@ -1,0 +1,4 @@
+# Traits on attributes (does Role on has $.x, @.x, %.x, &.x) are stage 36; the
+# last block is skipped whole.
+@@5 {
+#?rakukit skip 'stage 36: does trait on attributes'

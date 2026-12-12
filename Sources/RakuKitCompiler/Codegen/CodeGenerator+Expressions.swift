@@ -182,6 +182,10 @@ extension CodeGenerator {
 
 		case .variable(let variable):
 			if variable.isQualified {
+				if let name = CodeGenerator.callerVariableName(variable) {
+					try emitCallerVariable(name, at: position, into: target, &runtime)
+					break
+				}
 				guard variable.twigil == nil else {
 					throw notYetImplemented("Package-qualified names with a twigil", at: position)
 				}
@@ -287,6 +291,13 @@ extension CodeGenerator {
 			try emitTermDeclaration(declaration, at: position, into: target, &runtime)
 
 		case .term(let symbol):
+			if symbol == "**" {
+				// The two stars as a value: the one instance of its
+				// type, which the runtime keeps alive.
+				let pooled = builder.constant(rooted: runtime.hyperWhatever())
+				builder.emit(.loadConst, target, pooled)
+				break
+			}
 			guard symbol == "*" else {
 				// A term without an instruction of its own (`rand`, `time`,
 				// `now`) is the built-in routine of its name, called
@@ -429,6 +440,10 @@ extension CodeGenerator {
 			case .variable(let variable):
 				// An array or hash variable is never empty in that sense.
 				mayBeEmptyVariable = variable.sigil == .scalar
+			case .termName:
+				// A name without a sigil may stand for a variable that
+				// holds nothing yet (`sub f(\target) { target.push(1) }`).
+				mayBeEmptyVariable = true
 			case .subscripted:
 				mayBeEmptyVariable = true
 			default:
@@ -506,6 +521,7 @@ extension CodeGenerator {
 					let window = try allocate(2, at: position)
 					try emitExpression(bound, into: window.advanced(by: 1), &runtime)
 					setLine(position)
+					try emitSigilBindingCheck(declaration.variable, window.advanced(by: 1), at: position, &runtime)
 					builder.emit(.move, window, home)
 					builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
 				}
@@ -779,7 +795,7 @@ extension CodeGenerator {
 
 		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup,
 			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .localized,
-			.constantDeclaration, .phaser:
+			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary:
 			// Kept out of this function, which every nested expression
 			// passes through: what these need would lie in its frame.
 			try emitLaterExpression(expression, into: target, &runtime)
@@ -1020,19 +1036,8 @@ extension CodeGenerator {
 	// `$/`, `$!`).
 	mutating func emitBinding(_ binding: Binding, into target: Register, _ runtime: inout Runtime) throws {
 		let position = binding.operatorRange.lowerBound
-		if case .subscripted(let subscripted) = binding.target.kind, let index = subscripted.index, subscripted.adverbs.isEmpty {
-			// An element: its slot in the array or the hash becomes what
-			// the right side gives, as it is.
-			let mark = nextRegister
-			let window = try allocate(3, at: position)
-			try emitExpression(subscripted.base, into: window, &runtime)
-			try emitValue(index, into: window.advanced(by: 1), &runtime)
-			try emitExpression(binding.value, into: window.advanced(by: 2), &runtime)
-			setLine(position)
-			let native = subscripted.kind == .positional ? runtime.intrinsics.bindPosition : runtime.intrinsics.bindKey
-			builder.emitCallNative(native, window, argumentCount: 3)
-			builder.emit(.move, target, window)
-			release(to: mark)
+		if case .subscripted(let subscripted) = binding.target.kind, subscripted.adverbs.isEmpty {
+			try emitSubscriptBinding(subscripted, binding.value, at: position, into: target, &runtime)
 			return
 		}
 		if case .attributeVariable(let attribute) = binding.target.kind {
@@ -1069,10 +1074,135 @@ extension CodeGenerator {
 		let window = try allocate(2, at: position)
 		try emitExpression(binding.value, into: window.advanced(by: 1), &runtime)
 		setLine(position)
+		try emitSigilBindingCheck(variable, window.advanced(by: 1), at: position, &runtime)
 		// The cell itself, from the register or from the captures: a
 		// closure binds the variable for everybody who shares it.
 		emitLoad(location, into: window)
 		builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// The type a variable that is bound somewhere was declared with, when
+	// it was: looked for in the scope that declares the variable, in this
+	// function or in one around it, the way `isBoxed` finds the scope.
+	func declaredBindingType(of name: String) -> TypeConstraint? {
+		if let scope = CodeGenerator.declaringScope(name, scopeChain, variableRegisters) {
+			return boundVariableTypes[scope]?[name]
+		}
+		var level = enclosing.count - 1
+		while level >= 0 {
+			if let scope = CodeGenerator.declaringScope(name, enclosing[level].scopeChain, enclosing[level].variableRegisters) {
+				return boundVariableTypes[scope]?[name]
+			}
+			level -= 1
+		}
+		return nil
+	}
+
+	// `$CALLER::x` and `$DYNAMIC::x`: the name, with its sigil, of the
+	// variable such a term looks for among the callers; nil for any other
+	// variable named with a package.
+	static func callerVariableName(_ variable: Variable) -> String? {
+		for prefix in ["CALLER::", "DYNAMIC::"] where variable.name.hasPrefix(prefix) {
+			let rest = String(variable.name.dropFirst(prefix.count))
+			if rest.isEmpty || rest.contains("::") {
+				return nil
+			}
+			return variable.sigil.rawValue + rest
+		}
+		return nil
+	}
+
+	// A variable of the calling code: one declared `is dynamic` (or with
+	// the twigil `*`) is in scope for whatever its code calls, and is
+	// found among the frames of the callers when the term runs. A variable
+	// declared without the trait is not found, and the lookup fails.
+	@inline(never)
+	mutating func emitCallerVariable(_ name: String, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let mark = nextRegister
+		let window = try allocate(at: position)
+		setLine(position)
+		builder.emitLoadInt(window, Int64(runtime.symbols.intern(name).id))
+		builder.emitCallNative(runtime.intrinsics.dynamicVariable, window, argumentCount: 1)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// What a variable with `@`, `%` or `&` is bound to has to be what the
+	// sigil stands for: the check runs before the variable changes. A
+	// variable with `$` takes anything and gets no code here, unless it
+	// was declared with a type: then it takes only what is of the type.
+	@inline(never)
+	mutating func emitSigilBindingCheck(_ variable: Variable, _ value: Register, at position: Int, _ runtime: inout Runtime) throws {
+		let asked: ParameterInfo.Sigil
+		switch variable.sigil {
+		case .scalar:
+			guard let constraint = declaredBindingType(of: variable.text), constraint.native == nil, constraint.arguments == nil,
+				let found = typeID(named: constraint.name.text, runtime), !runtime.types.isSubset(found), found != .mu
+			else {
+				return
+			}
+			let mark = nextRegister
+			let window = try allocate(4, at: position)
+			builder.emit(.move, window, value)
+			let wanted = builder.constant(typeObject: found)
+			builder.emit(.loadConst, window.advanced(by: 1), wanted)
+			let name = builder.constant(string: variable.text)
+			builder.emit(.loadConst, window.advanced(by: 2), name)
+			// The failure of a binding that is not to a parameter.
+			builder.emitLoadBool(window.advanced(by: 3), true)
+			builder.emitCallNative(runtime.intrinsics.checkParameterType, window, argumentCount: 4)
+			release(to: mark)
+			return
+		case .array:
+			asked = .array
+		case .hash:
+			asked = .hash
+		case .code:
+			asked = .code
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		builder.emit(.move, window, value)
+		builder.emitLoadInt(window.advanced(by: 1), Int64(asked.rawValue))
+		builder.emitCallNative(runtime.bindingIntrinsics.checkSigilBinding, window, argumentCount: 2)
+		release(to: mark)
+	}
+
+	// `target[index] := value` and `target{key} := value`.
+	//
+	// An index that is one index whatever happens keeps the routine of
+	// one element: the slot in the array or the hash becomes what the
+	// right side gives, as it is. Any other index is handed over as it
+	// is, and judged when the binding runs: code and the star are
+	// refused, what can be walked binds element by element
+	// (`SliceBinding.swift`). A subscript without an index is refused when
+	// it runs, after both sides were evaluated.
+	@inline(never)
+	mutating func emitSubscriptBinding(_ subscripted: Subscript, _ value: Expr, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		try emitExpression(subscripted.base, into: window, &runtime)
+		guard let index = subscripted.index else {
+			try emitExpression(value, into: window.advanced(by: 1), &runtime)
+			setLine(position)
+			builder.emitCallNative(runtime.bindingIntrinsics.bindZenSlice, window, argumentCount: 2)
+			builder.emit(.move, target, window)
+			release(to: mark)
+			return
+		}
+		let native: NativeID
+		if CodeGenerator.mayBeSlice(index) {
+			try emitExpression(index, into: window.advanced(by: 1), &runtime)
+			native = subscripted.kind == .positional ? runtime.bindingIntrinsics.bindPositionSlice : runtime.bindingIntrinsics.bindKeySlice
+		} else {
+			try emitValue(index, into: window.advanced(by: 1), &runtime)
+			native = subscripted.kind == .positional ? runtime.intrinsics.bindPosition : runtime.intrinsics.bindKey
+		}
+		try emitExpression(value, into: window.advanced(by: 2), &runtime)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 3)
 		builder.emit(.move, target, window)
 		release(to: mark)
 	}
@@ -1561,8 +1691,19 @@ extension CodeGenerator {
 		let end = builder.newLabel()
 		// `=:=` asks about the containers, so its operands go as they are;
 		// every other comparison gets values.
+		// The left side of a smartmatch is the topic of the right side as
+		// the variable it is: a right side that assigns to `$_`, and a
+		// block that is handed the topic, change the variable. The value
+		// goes on to the comparisons behind it.
+		var matched: Register? = nil
 		if chain.operators[0].canonicalSymbol == "=:=" {
 			try emitExpression(chain.operands[0], into: left, &runtime)
+		} else if chain.operators[0].canonicalSymbol == "~~" || chain.operators[0].canonicalSymbol == "!~~" {
+			let holder = try allocate(at: position)
+			try emitExpression(chain.operands[0], into: holder, &runtime)
+			// The value is read once the right side has run: what the
+			// right side assigned to the topic is what it is asked about.
+			matched = holder
 		} else {
 			try emitValue(chain.operands[0], into: left, &runtime)
 		}
@@ -1573,13 +1714,34 @@ extension CodeGenerator {
 				// with `m` is here the regex, not its match against the
 				// topic: the smartmatch does the matching.
 				let pattern = CodeGenerator.patternOperand(chain.operands[index + 1])
-				try emitSmartmatchOperand(pattern, topic: left, into: right, &runtime)
+				let topic = index == 0 ? (matched ?? left) : left
+				try emitSmartmatchOperand(pattern, topic: topic, into: right, &runtime)
+				if index == 0, let matched {
+					builder.emit(.decont, left, matched)
+				}
 				// A subset is no type a value has: a match against one is
 				// the check of its base type and of its condition.
 				if !(try emitSubsetSmartmatch(pattern, left, negated: reference.canonicalSymbol == "!~~", at: reference.range.lowerBound, into: target, &runtime)) {
-					try emitSmartmatch(negated: reference.canonicalSymbol == "!~~", left, right, at: reference.range.lowerBound, into: target, &runtime)
+					// A block written in place is handed the variable; every
+					// other right side is asked about the value.
+					var asked = left
+					switch pattern.kind {
+					case .block, .arrowBlock:
+						asked = topic
+					default:
+						break
+					}
+					try emitSmartmatch(negated: reference.canonicalSymbol == "!~~", asked, right, at: reference.range.lowerBound, into: target, &runtime)
 					if reference.canonicalSymbol == "~~" {
 						try emitSmartmatchValue(of: pattern, right, at: reference.range.lowerBound, into: target, &runtime)
+						if case .match = chain.operands[index + 1].kind {
+							// A match written with `m` that fails gives
+							// `False`, where a regex gives `Nil`.
+							let matchedIt = builder.newLabel()
+							builder.emitJump(.jumpIfDefined, target, to: matchedIt)
+							builder.emitLoadBool(target, false)
+							builder.bind(matchedIt)
+						}
 					}
 				}
 			} else if reference.canonicalSymbol == "=:=" {

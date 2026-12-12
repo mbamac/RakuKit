@@ -891,9 +891,9 @@ struct TermSemanticsTests {
 struct SubSignatureSemanticsTests {
 	@Test("a Pair is taken apart by name", arguments: [
 		ValueCase("sub f(Pair (:$key, :$value)) { $key ~ $value }; my $p = 'k' => 'v'; f($p)", "kv"),
-		ValueCase("sub f($p (:$key)) { $key }; my $p = 'k' => 'v'; f($p)", "k"),
+		ValueCase("sub f($p (:$key, :$value)) { $key }; my $p = 'k' => 'v'; f($p)", "k"),
 		ValueCase("sub f(Pair (:key($k), :value($v))) { $v ~ $k }; my $p = 'k' => 'v'; f($p)", "vk"),
-		ValueCase("sub f($p (:$value)) { $value }; my $p = 'k' => 'v'; f($p)", "v"),
+		ValueCase("sub f($p (:$key, :$value)) { $value }; my $p = 'k' => 'v'; f($p)", "v"),
 	])
 	func pairParts(_ testCase: ValueCase) throws {
 		let result = try runProgram(testCase.source)
@@ -924,15 +924,25 @@ struct SubSignatureSemanticsTests {
 		#expect(result.fault?.typeName == "X::TypeCheck::Binding::Parameter", "\(result.summary)")
 	}
 
-	@Test("the variables of the signature in a parameter can be written to")
-	func writable() throws {
-		let result = try runProgram("sub f($p (:$key)) { $key = 'changed'; $key }; my $p = 'k' => 'v'; f($p)")
-		#expect(result.value == "changed", "\(result.summary)")
+	@Test("the variables of the signature in a parameter are read-only, as parameters are")
+	func readOnly() throws {
+		let result = try runProgram("sub f($p (:$key, :$value)) { $key = 'changed'; $key }; my $p = 'k' => 'v'; f($p)")
+		#expect(result.fault?.typeName == "X::AdHoc", "\(result.summary)")
+		#expect(result.fault?.message.contains("Cannot assign to a readonly variable or a value") == true, "\(result.summary)")
 	}
 
-	@Test("a signature in a parameter of a multi candidate is not yet implemented")
+	@Test("a named part that the signature in a parameter does not list is an unexpected named argument")
+	func unexpectedNamed() throws {
+		let result = try runProgram("sub f($p (:$key)) { $key }; my $p = 'k' => 'v'; f($p)")
+		#expect(result.fault?.typeName == "X::AdHoc", "\(result.summary)")
+		#expect(
+			result.fault?.message.contains("Unexpected named argument 'value' passed in sub-signature or parameter $p") == true,
+			"\(result.summary)")
+	}
+
+	@Test("a signature in a parameter of a multi candidate takes the argument apart")
 	func inMulti() throws {
-		let result = try runProgram("multi sub f(Pair (:$key)) { $key }; 1")
-		#expect(result.failure?.primary.typeName == "X::NYI", "\(result.summary)")
+		let result = try runProgram("multi sub f(Pair (:$key, :$value)) { $key ~ $value }; f('k' => 'v')")
+		#expect(result.value == "kv", "\(result.summary)")
 	}
 }

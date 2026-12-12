@@ -194,7 +194,8 @@ enum ListMethods {
 			return runtime.makeEmptyList(type: .list)
 		}
 		if runtime.isSeq(invocant) {
-			return invocant
+			// A `List`, as `.list` gives; eager until lists can be lazy.
+			return try listOf(&runtime, invocant)
 		}
 		if runtime.heap.isList(invocant) {
 			return runtime.makeSeq(of: invocant)

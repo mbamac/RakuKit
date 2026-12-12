@@ -869,6 +869,75 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// A constant, as in `constant X = 5`, `my Int constant $x = 5` and
 	/// `constant @ = 1, 2`.
 	case constantDeclaration(ConstantDeclaration)
+	/// Variables declared as the parameters of a signature and bound to the
+	/// parts of a value, as in `my ($a, [$b, $c], :$n) := $value`.
+	case signatureBinding(SignatureBinding)
+	/// A signature written as a value, as in `:($a, Int $b)`.
+	case signatureLiteral(SignatureLiteral)
+	/// A number literal with `i` directly after it, as in `2i`, `1.5i` and
+	/// `1e3i`: the complex number with no real part and the literal as its
+	/// imaginary part.
+	case imaginary(NumericLiteral)
+}
+
+/// Variables declared with a signature in the place of their list and
+/// bound with `:=`: `my ($a, $b) := 1, 2`.
+///
+/// The value on the right is turned into an argument list (a list gives
+/// its elements as positional arguments and its pairs as named ones, a hash
+/// its pairs as named ones, an argument list is taken as it is), and the
+/// signature is bound to that list the way the signature of a routine is
+/// bound to the arguments of a call: types, conditions, default values,
+/// nested signatures and parameters that collect the rest all apply, and a
+/// list that does not fit throws what a call that does not fit throws.
+///
+/// The variables are declared in the scope the term stands in
+/// (``Declaration/variable(scope:variable:)``; a name without a sigil as
+/// ``Declaration/term(_:)``), in source order, before the right side is
+/// read. Like parameters they cannot be assigned to unless they are written
+/// with `is copy` or `is rw`, and binding one of them again is refused when
+/// the program is read. The value of the term is the signature as an object.
+public struct SignatureBinding: Equatable, Sendable {
+	/// The declarator.
+	public var scope: DeclarationScope
+	/// The signature between the parentheses. It has neither an invocant
+	/// nor a return type.
+	public var signature: Signature
+	/// The right side; it takes the whole list that follows the `:=`.
+	public var value: Expr
+	/// The source covered by the `:=`.
+	public var operatorRange: SourceRange
+
+	/// Creates a signature binding node.
+	public init(scope: DeclarationScope, signature: Signature, value: Expr, operatorRange: SourceRange) {
+		self.scope = scope
+		self.signature = signature
+		self.value = value
+		self.operatorRange = operatorRange
+	}
+}
+
+/// A signature written as a value: `:($a, Int $b)`, and the signature that
+/// says what a parameter with the sigil `&` has to accept (`&f:(Str --> Bool)`).
+///
+/// The parameters are declared in a scope of their own, opened with
+/// ``ScopeKind/routine`` in front of the parenthesis and closed behind it:
+/// the code around the literal does not see them, and two literals in one
+/// block may use the same names. The default values and the conditions of
+/// the parameters belong to that scope, exactly as they would belong to a
+/// routine with this signature and an empty body; the value of the term is
+/// the signature such a routine has.
+public struct SignatureLiteral: Equatable, Sendable {
+	/// The signature.
+	public var signature: Signature
+	/// The scope the environment opened for the parameters.
+	public var scope: ScopeID
+
+	/// Creates a signature literal node.
+	public init(signature: Signature, scope: ScopeID) {
+		self.signature = signature
+		self.scope = scope
+	}
 }
 
 /// The words that put a value back when a block is left.
@@ -1838,17 +1907,34 @@ public struct VariableTraits: Equatable, Sendable {
 	/// are, and each has to be of this type. Without it the keys are
 	/// strings.
 	public var keyType: TypeConstraint?
+	/// True when `is dynamic` is written: the routines called from the
+	/// block can find the variable by its name (`CALLER::<$x>`,
+	/// `$CALLER::x`), as they find one written with the twigil `*`.
+	public var isDynamic: Bool
+	/// The type written after `is`, as in `my %h is Map` and
+	/// `my @a is List`: the variable is an object of this type instead of
+	/// a `Hash` or an `Array`, built from the values of the initializer
+	/// (`Type.new(values)`). Only a variable with the sigil `@` or `%` takes one.
+	public var containerType: TypeConstraint?
 
 	/// Creates a set of traits.
-	public init(defaultValue: Expr? = nil, phasers: [VariablePhaser] = [], keyType: TypeConstraint? = nil) {
+	public init(
+		defaultValue: Expr? = nil,
+		phasers: [VariablePhaser] = [],
+		keyType: TypeConstraint? = nil,
+		isDynamic: Bool = false,
+		containerType: TypeConstraint? = nil
+	) {
 		self.defaultValue = defaultValue
 		self.phasers = phasers
 		self.keyType = keyType
+		self.isDynamic = isDynamic
+		self.containerType = containerType
 	}
 
 	/// True when no trait is written.
 	public var isEmpty: Bool {
-		return defaultValue == nil && phasers.isEmpty && keyType == nil
+		return defaultValue == nil && phasers.isEmpty && keyType == nil && !isDynamic && containerType == nil
 	}
 }
 
@@ -2211,12 +2297,21 @@ public struct AttributeDeclaration: Equatable, Sendable {
 	public var variable: Variable
 	/// The default value, if one is written.
 	public var defaultValue: AttributeDefault?
+	/// True for an attribute declared without a twigil, as in `has $x`.
+	/// ``variable`` then carries the twigil ``Twigil/attribute`` all the
+	/// same, and the attribute is in every respect the one `has $!x`
+	/// declares; in addition the name without the twigil stands for the
+	/// attribute in the methods of the class. The parser resolves those
+	/// uses itself (``ExprKind/attributeVariable(_:)``), so nothing else has
+	/// to know the short name.
+	public var hasLexicalAlias: Bool
 
 	/// Creates an attribute declaration node.
-	public init(type: TypeConstraint?, variable: Variable, defaultValue: AttributeDefault?) {
+	public init(type: TypeConstraint?, variable: Variable, defaultValue: AttributeDefault?, hasLexicalAlias: Bool = false) {
 		self.type = type
 		self.variable = variable
 		self.defaultValue = defaultValue
+		self.hasLexicalAlias = hasLexicalAlias
 	}
 
 	/// True for an attribute declared with a dot: the class gets a method
@@ -2502,11 +2597,14 @@ public struct RoutineTraits: OptionSet, Hashable, Sendable {
 	/// `is hidden-from-backtrace`: the routine is left out of the list of
 	/// calls shown with an error.
 	public static let hiddenFromBacktrace = RoutineTraits(rawValue: 1 << 3)
+	/// `is raw`: what the routine gives back is handed to the caller as it
+	/// is, container included, so the caller can assign and bind to it.
+	public static let raw = RoutineTraits(rawValue: 1 << 4)
 
 	/// The traits with the word each is written with, in the order they are described in.
 	public static let words: [(trait: RoutineTraits, word: String)] = [
 		(.default, "default"), (.export, "export"), (.testAssertion, "test-assertion"),
-		(.hiddenFromBacktrace, "hidden-from-backtrace"),
+		(.hiddenFromBacktrace, "hidden-from-backtrace"), (.raw, "raw"),
 	]
 }
 
@@ -2567,7 +2665,9 @@ public enum ParameterKind: Equatable, Sendable {
 	/// By position.
 	case positional
 	/// By name; the payload lists the names the argument may be passed
-	/// under, in source order: one for `:$y` and `:y($z)`, more for `:a(:b($z))`.
+	/// under, in source order: one for `:$y` and `:y($z)`, more for
+	/// `:a(:b($z))`, and none for a sigil alone after the colon (`:$`),
+	/// which no argument can be passed to.
 	case named([String])
 	/// All remaining positional arguments, or, with a hash variable, all
 	/// remaining named arguments; ``Parameter/collectsNamed`` tells which.
@@ -2794,13 +2894,19 @@ public struct Parameter: Equatable, Sendable {
 	}
 	/// Holds ``sigilless``: empty or one element.
 	private var sigillessStorage: [SigillessName]
-	/// The signature written in parentheses in the place of the variable or
-	/// after it, as in `Pair (:$key, :$value)`, `$p (:$key)` and
+	/// The signature written in parentheses or square brackets in the place
+	/// of the variable or after it, as in `Pair (:$key, :$value)`,
+	/// `$p (:$key)`, `($a, $b)`, `[$head, *@tail]` and
 	/// `:value((Str :key($k)))`: the argument is taken apart, and its parts
-	/// are bound to the parameters of this signature by name. The argument
-	/// has to pass ``type`` first. Every parameter in it is passed by name;
-	/// its variables are declared in the scope of the routine like those
-	/// of the outer signature, after the variable of this parameter.
+	/// are bound to the parameters of this signature the way arguments are
+	/// bound to the signature of a routine. The argument is turned into an
+	/// argument list for that: a list gives its elements as positional
+	/// arguments and its pairs as named ones, a hash its pairs as named
+	/// ones, any other object its public attributes by name. The argument
+	/// has to pass ``type`` first. The variables of the nested signature
+	/// are declared in the scope of the routine like those of the outer
+	/// signature, after the variable of this parameter. Signatures nest to
+	/// any depth.
 	public var subSignature: Signature? {
 		get {
 			return subSignatureStorage.first
@@ -2811,6 +2917,28 @@ public struct Parameter: Equatable, Sendable {
 	}
 	/// Holds ``subSignature``: empty or one element.
 	private var subSignatureStorage: [Signature]
+	/// True when ``subSignature`` is written in square brackets: the
+	/// argument then has to be positional, as if the parameter had the
+	/// sigil `@`.
+	public var subSignatureInBrackets: Bool
+	/// The sigil of a parameter written as a sigil alone, as in `@`, `$?`,
+	/// `*%` and `@ ($a, $b)`: the parameter has no ``variable``, and the
+	/// sigil still says what the argument has to be. Nil for every other
+	/// parameter.
+	public var anonymousSigil: Sigil?
+	/// The signature written after a colon directly behind a parameter
+	/// with the sigil `&`, as in `&f:(Str --> Bool)`: the routine passed
+	/// has to have a signature that accepts what this one accepts.
+	public var codeSignature: SignatureLiteral? {
+		get {
+			return codeSignatureStorage.first
+		}
+		set {
+			codeSignatureStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``codeSignature``: empty or one element.
+	private var codeSignatureStorage: [SignatureLiteral]
 	/// The source covered by the parameter.
 	public var range: SourceRange
 
@@ -2828,8 +2956,14 @@ public struct Parameter: Equatable, Sendable {
 		typeCapture: TypeCapture? = nil,
 		sigilless: SigillessName? = nil,
 		subSignature: Signature? = nil,
+		subSignatureInBrackets: Bool = false,
+		anonymousSigil: Sigil? = nil,
+		codeSignature: SignatureLiteral? = nil,
 		range: SourceRange
 	) {
+		self.subSignatureInBrackets = subSignatureInBrackets
+		self.anonymousSigil = anonymousSigil
+		self.codeSignatureStorage = codeSignature.map { [$0] } ?? []
 		self.kind = kind
 		self.type = type
 		self.variable = variable
@@ -2849,7 +2983,7 @@ public struct Parameter: Equatable, Sendable {
 	/// parameter asked for: a slurpy one with a hash variable.
 	public var collectsNamed: Bool {
 		if case .slurpy = kind {
-			return variable?.sigil == .hash
+			return (variable?.sigil ?? anonymousSigil) == .hash
 		}
 		return false
 	}
@@ -2858,7 +2992,7 @@ public struct Parameter: Equatable, Sendable {
 	/// are left: a slurpy one with any other variable.
 	public var collectsPositional: Bool {
 		if case .slurpy = kind {
-			return variable?.sigil != .hash
+			return (variable?.sigil ?? anonymousSigil) != .hash
 		}
 		return false
 	}

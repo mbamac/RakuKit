@@ -1,0 +1,5 @@
+# The five assertions on all(@x) ~~ { ... } need Junction (stage 21). The code
+# runs inside try, so the assertions are only marked: they fail now and are
+# reported when they start to pass.
+@@ is-deeply $parsed, 1, 'C<all(@x) ~~ { ... }> parses';
+#?rakukit 5 todo 'stage 21: Junction'

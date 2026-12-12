@@ -1,0 +1,8 @@
+# The read-only binding operator ::= is stage 64; each block that uses it is
+# skipped whole, and the blocks stay out of compilation.
+~~ {
+#?rakukit skip 'stage 64: ::= read-only binding'
+~~2 {
+#?rakukit skip 'stage 64: ::= read-only binding'
+~~3 {
+#?rakukit skip 'stage 64: ::= read-only binding'

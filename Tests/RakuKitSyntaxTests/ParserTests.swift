@@ -872,7 +872,12 @@ struct ErrorTests {
 		#expect(rejected?.sorrows.first?.typeName == "X::Syntax::Number::IllegalDecimal")
 	}
 
-	@Test("a number that runs into a word is an error", arguments: ["2i", "0X11", "0d1f"])
+	@Test("a number followed by `i` is an imaginary literal", arguments: ["2i", "1.5i", "1e3i", "0x1Fi"])
+	func imaginaryLiteral(code: String) throws {
+		_ = try tree(code)
+	}
+
+	@Test("a number that runs into a word is an error", arguments: ["2if", "0X11", "0d1f"])
 	func numberRunsIntoWord(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.primary.kind == .confused(reason: "Confused"), "parsing \(code)")

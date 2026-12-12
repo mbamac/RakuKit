@@ -1,0 +1,11 @@
+# The read-only binding operator ::= is stage 64; each block that uses it is
+# skipped whole, and the blocks stay out of compilation. The two markers inside
+# the first block are only text there.
+~~ {
+#?rakukit skip 'stage 64: ::= read-only binding'
+~~ dies-ok { $x = 5 }; '... and made the LHS RO';
+~~ is $x, 3, 'variable is still 3';
+~~2 {
+#?rakukit skip 'stage 64: ::= read-only binding'
+~~3 {
+#?rakukit skip 'stage 64: ::= read-only binding'

@@ -80,6 +80,13 @@ struct CoreExceptionClassTests {
 		SimpleValueCase("X::TypeCheck::Binding::Parameter ~~ X::TypeCheck::Binding", .bool(true)),
 		SimpleValueCase("X::TypeCheck::Binding::Parameter ~~ X::TypeCheck", .bool(true)),
 		SimpleValueCase("X::TypeCheck::Binding::Parameter ~~ Exception", .bool(true)),
+		SimpleValueCase("X::Bind::Slice ~~ Exception", .bool(true)),
+		SimpleValueCase("X::Bind::Slice ~~ X::Bind", .bool(false)),
+		SimpleValueCase("X::Bind::ZenSlice ~~ X::Bind::Slice", .bool(true)),
+		SimpleValueCase("X::Bind::ZenSlice ~~ Exception", .bool(true)),
+		SimpleValueCase("X::Bind::Rebind ~~ X::Bind", .bool(true)),
+		SimpleValueCase("X::Cannot::Capture ~~ Exception", .bool(true)),
+		SimpleValueCase("try { my ($a) := 1 }; $!.^name", .string("X::Cannot::Capture")),
 		SimpleValueCase("X::Str::Numeric ~~ Exception", .bool(true)),
 		SimpleValueCase("X::Numeric::DivideByZero ~~ Exception", .bool(true)),
 	]

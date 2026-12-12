@@ -331,6 +331,23 @@ struct SpecialVariableParserTests {
 		#expect(rejected?.primary.message == "Cannot use bind operator with this left-hand side")
 	}
 
+	@Test("a bind that cannot be made points at the start of its left side, not at the operator", arguments: [
+		("0 := 1", 0), ("say 1; 0 := 1", 7), ("\"x\" := 1", 0),
+	])
+	func bindErrorPosition(code: String, position: Int) {
+		let rejected = failure(of: code)
+		#expect(rejected?.typeName == "X::Bind", "parsing \(code)")
+		#expect(rejected?.primary.position == position, "parsing \(code)")
+	}
+
+	@Test("a variable bound by a signature cannot be bound again", arguments: [
+		"sub f($x) { $x := 1 }", "my ($a) := (1,); $a := 2", "-> $x { $x := 1 }", "sub f($x) { { $x := 1 } }",
+	])
+	func rebind(code: String) {
+		let rejected = failure(of: code, declared: [])
+		#expect(rejected?.typeName == "X::Bind::Rebind", "parsing \(code)")
+	}
+
 	@Test("a parameter or a declaration cannot be a qualified name", arguments: ["sub f($A::b) { }"])
 	func qualifiedDeclaration(code: String) {
 		let rejected = failure(of: code)

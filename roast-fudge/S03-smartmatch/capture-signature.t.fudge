@@ -1,0 +1,7 @@
+# A coercion type with a native type in a signature literal (stage 36) does not
+# parse yet; the statement is cut out by an embedded comment opened right before
+# it and closed right before the closing brace of its block.
+@@ lives-ok { \(1) ~~ :(Str(int) $x) },
+#?rakukit emit skip('stage 36: coercion type Str(int) in a signature', 1); #`{{
+@@6 }
+#?rakukit emit }}#`('end of the skipped body');

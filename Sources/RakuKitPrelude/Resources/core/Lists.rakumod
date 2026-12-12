@@ -33,6 +33,22 @@ sub first(Mu $matcher, +@values, :$end, :$k, :$v, :$kv, :$p) {
 	@values.first($matcher, end => $end, k => $k, v => $v, kv => $kv, p => $p)
 }
 
+# What a feed puts into a variable (`@source ==> @target`): the values of
+# the source are appended to the target, which is not emptied. The list of
+# the values goes on to the next stage. A source without an end is an error
+# before anything is appended.
+sub FEED-APPEND(\target, \source) {
+	if source.can('is-lazy') && source.is-lazy {
+		die X::Cannot::Lazy.new(action => 'push', what => target.^name);
+	}
+	my $values = source.list;
+	if $values.can('is-lazy') && $values.is-lazy {
+		die X::Cannot::Lazy.new(action => 'push', what => target.^name);
+	}
+	target.append($values);
+	$values.List
+}
+
 class RakuKit::Core::Any {
 	# The values the code gives for the values of the list, as they are
 	# asked for. Code that takes several arguments is given as many values
@@ -305,5 +321,110 @@ class RakuKit::Core::Seq {
 	method join($separator = '') {
 		return '' unless self.defined;
 		self.list.join($separator)
+	}
+}
+
+# The values as a `Slip`: they join the list that holds the call.
+sub slip(+@values) {
+	@values.Slip
+}
+
+# What a value is taken apart as in a signature written behind a parameter
+# or on the right of a smartmatch. An object stands for its public
+# attributes, by name; what has no attributes of its own (numbers, text,
+# code, `*`) cannot be taken apart.
+class RakuKit::Core::Mu {
+	method Capture() {
+		my %hash;
+		if self.defined {
+			for self.^attributes -> $attr {
+				if $attr.has_accessor {
+					my $name = $attr.name.substr(2);
+					unless %hash{$name}:exists {
+						%hash{$name} = self."$name"();
+					}
+				}
+			}
+		}
+		Capture.new(hash => %hash)
+	}
+}
+
+class RakuKit::Core::Int {
+	method Capture() { die X::Cannot::Capture.new(what => self) }
+}
+
+class RakuKit::Core::Bool {
+	method Capture() { die X::Cannot::Capture.new(what => self) }
+}
+
+class RakuKit::Core::Num {
+	method Capture() { die X::Cannot::Capture.new(what => self) }
+}
+
+class RakuKit::Core::Str {
+	method Capture() { die X::Cannot::Capture.new(what => self) }
+}
+
+class RakuKit::Core::Code {
+	method Capture() { die X::Cannot::Capture.new(what => self) }
+}
+
+class RakuKit::Core::Whatever {
+	method Capture() { die X::Cannot::Capture.new(what => self) }
+}
+
+class RakuKit::Core::Rat {
+	method Capture() {
+		Capture.new(hash => { numerator => self.numerator, denominator => self.denominator })
+	}
+}
+
+class RakuKit::Core::FatRat {
+	method Capture() {
+		Capture.new(hash => { numerator => self.numerator, denominator => self.denominator })
+	}
+}
+
+class RakuKit::Core::Range {
+	method Capture() {
+		Capture.new(hash => {
+			min => self.min, max => self.max,
+			excludes-min => self.excludes-min, excludes-max => self.excludes-max,
+			infinite => self.infinite, is-int => self.is-int,
+		})
+	}
+}
+
+class RakuKit::Core::Map {
+	# What a hash accepts as the right side of a smartmatch: another hash
+	# that is equivalent to it whatever the order of its keys, a regex
+	# that matches one of its keys, a list (or anything that lists) one of
+	# whose elements is a key, a single value that is a key. A type object
+	# is accepted as any type object is, by its type.
+	method ACCEPTS(Mu $topic) {
+		return TYPE-ACCEPTS(self, $topic) unless self.defined;
+		return False unless $topic.defined;
+		if $topic.isa(Map) {
+			return self eqv $topic;
+		}
+		if $topic.isa(Regex) {
+			for self.keys -> $key {
+				if $topic.ACCEPTS($key) {
+					return True;
+				}
+			}
+			return False;
+		}
+		my %hash := self;
+		if $topic ~~ Positional || $topic.isa(Range) || !($topic ~~ Cool) {
+			for $topic.list -> $element {
+				if %hash{~$element}:exists {
+					return True;
+				}
+			}
+			return False;
+		}
+		%hash{~$topic}:exists
 	}
 }
