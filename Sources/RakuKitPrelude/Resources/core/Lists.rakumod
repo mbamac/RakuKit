@@ -80,6 +80,33 @@ class RakuKit::Core::Any {
 			die X::Match::Bool.new(type => '.grep');
 		}
 		my $calls = $matcher.defined && $matcher ~~ Callable && !($matcher ~~ Regex);
+		# Code that takes several arguments is given that many values at a
+		# time, and what it accepts is the group of them.
+		my $group = $calls ?? $matcher.count !! 1;
+		if $group ~~ Int && $group > 1 {
+			return gather {
+				my $values = self.list;
+				my $total = $values.elems;
+				my $at = 0;
+				while $at < $total {
+					my @taken;
+					my $next = $at;
+					while @taken.elems < $group && $next < $total {
+						@taken.push($values[$next]);
+						$next++;
+					}
+					if $matcher(|@taken) {
+						if $k {
+							take $at;
+						}
+						else {
+							take @taken.List;
+						}
+					}
+					$at = $next;
+				}
+			};
+		}
 		gather {
 			my $index = -1;
 			for self -> $value {
@@ -111,6 +138,27 @@ class RakuKit::Core::Any {
 			die X::Match::Bool.new(type => '.first');
 		}
 		my $calls = $matcher.defined && $matcher ~~ Callable && !($matcher ~~ Regex);
+		# Code that takes several arguments is given that many values at a
+		# time; the answer is the first group it accepts.
+		my $group = $calls ?? $matcher.count !! 1;
+		if $group ~~ Int && $group > 1 && !$end {
+			my $values = self.list;
+			my $total = $values.elems;
+			my $at = 0;
+			while $at < $total {
+				my @taken;
+				my $next = $at;
+				while @taken.elems < $group && $next < $total {
+					@taken.push($values[$next]);
+					$next++;
+				}
+				if $matcher(|@taken) {
+					return $k ?? $at !! @taken.List;
+				}
+				$at = $next;
+			}
+			return Nil;
+		}
 		my $found = False;
 		my $index = 0;
 		my $hit;
@@ -143,6 +191,79 @@ class RakuKit::Core::Any {
 		return ($index, $hit) if $kv;
 		$hit
 	}
+
+	# The last value, or with a count the Seq of that many last values
+	# (all of them when there are fewer).
+	method tail($count?) {
+		my $values = self.list;
+		my $total = $values.elems;
+		if !$count.defined {
+			return $total > 0 ?? $values[$total - 1] !! Nil;
+		}
+		my $wanted = $count ~~ Whatever ?? $total !! ($count < 0 ?? 0 !! $count.Int);
+		my $from = $wanted >= $total ?? 0 !! $total - $wanted;
+		my @last;
+		while $from < $total {
+			@last.push($values[$from]);
+			$from++;
+		}
+		@last.List.Seq
+	}
+
+	# The values folded from the left with the operator; no values give
+	# what the operator gives without arguments, one value what it gives
+	# for that value alone.
+	method reduce(&op) {
+		my $fold = METAOP_REDUCE_LEFT(&op);
+		$fold(self.list)
+	}
+
+	# One value picked at random, or with a count that many different
+	# values (all of them, in random order, for `*` or a count that is too
+	# large).
+	method pick($count?) {
+		my @values = self.list;
+		if !$count.defined {
+			return @values.elems > 0 ?? @values[(rand * @values.elems).Int] !! Nil;
+		}
+		my $wanted = $count ~~ Whatever ?? @values.elems !! ($count < 0 ?? 0 !! $count.Int);
+		my @chosen;
+		my $left = @values.elems;
+		while @chosen.elems < $wanted && $left > 0 {
+			my $index = (rand * $left).Int;
+			@chosen.push(@values[$index]);
+			$left--;
+			@values[$index] = @values[$left];
+		}
+		@chosen.List.Seq
+	}
+
+	# One value picked at random, or with a count that many values, each
+	# picked from all of them again; `*` goes on without end.
+	method roll($count?) {
+		my @values = self.list;
+		if !$count.defined {
+			return @values.elems > 0 ?? @values[(rand * @values.elems).Int] !! Nil;
+		}
+		if $count ~~ Whatever || $count == Inf {
+			return gather {
+				loop {
+					take @values[(rand * @values.elems).Int];
+				}
+			};
+		}
+		my @chosen;
+		my $made = 0;
+		while $made < $count && @values.elems > 0 {
+			@chosen.push(@values[(rand * @values.elems).Int]);
+			$made++;
+		}
+		@chosen.List.Seq
+	}
+
+	# The pairs of the list (or of the single pair) as a map or a hash.
+	method Map() { Map.new(self.list) }
+	method Hash() { Hash.new(self.list) }
 }
 
 # A `Seq` as one value: what its values are together. The values are

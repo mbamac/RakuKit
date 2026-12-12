@@ -208,6 +208,12 @@ public struct CodeBuilder {
 	/// was called from. Empty when there is none.
 	public var sourceName = ""
 
+	/// The type the code is declared to return; what `.of` and `.returns`
+	/// of its closures answer. `Mu` for code that declares none. The
+	/// check of a returned value is code the compiler emits; this is only
+	/// what the code says of itself.
+	public var returnType = TypeID.mu
+
 	/// Whether a call binds its arguments to the parameters one by one, as
 	/// ``declareParameter(_:_:)`` describes them: by position and by name,
 	/// with optional parameters, parameters that collect the rest and a
@@ -1093,6 +1099,18 @@ public struct CodeBuilder {
 		append(.control, sub: ControlOpcode.jumpIfSunk.rawValue, a: a.index, label: label.id)
 	}
 
+	/// Emits the question whether a value is defined, as the value says
+	/// so itself; see ``ControlOpcode/definedness``.
+	///
+	/// - Parameters:
+	///   - answer: The register that receives `True` or `False`, or is
+	///     left without a value when the method `defined` of the value's
+	///     class has to be asked.
+	///   - value: The register of the value, which may be a container.
+	public mutating func emitDefinedness(_ answer: Register, of value: Register) {
+		append(.control, sub: ControlOpcode.definedness.rawValue, a: answer.index, b: value.index)
+	}
+
 	/// Emits the end of a handler block: the instruction the code of a
 	/// `CATCH` or `CONTROL` block ends with on every way out that is not a
 	/// throw, a `return` or a `.resume`.
@@ -1222,7 +1240,7 @@ public struct CodeBuilder {
 				case .callWith?:
 					reach = a + 1 + b
 					precondition(Int(instruction.wide) < constants.count, "instruction \(position) (callWith) names a constant outside the pool")
-				case .returnFrom?, .dispatch?:
+				case .returnFrom?, .dispatch?, .definedness?:
 					reach = max(reach, b + 1)
 				case .leaveTo?, .endLeave?:
 					// Names no register.
@@ -1592,7 +1610,8 @@ public struct CodeBuilder {
 			parameters: parameters,
 			captureSources: sources,
 			handlers: handlerTable,
-			leaves: leaveTable
+			leaves: leaveTable,
+			returnType: returnType
 		)
 		let payload = CodePayload(
 			entry: CodeEntry(

@@ -61,4 +61,12 @@ public func installBuiltins(into runtime: inout Runtime) {
 	Ordering.install(into: &runtime)
 	OperatorRoutines.install(into: &runtime)
 	NumericFunctions.install(into: &runtime)
+	// Last again, for the same reason.
+	RangeMethods.install(into: &runtime)
+	ListAggregates.install(into: &runtime)
+	Repetition.install(into: &runtime)
+	SubscriptAdverbs.install(into: &runtime)
+	HashMethods.installKeyMethods(into: &runtime)
+	ValueIdentity.installWhich(into: &runtime)
+	LateRoutines.install(into: &runtime)
 }

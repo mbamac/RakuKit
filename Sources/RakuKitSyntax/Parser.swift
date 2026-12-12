@@ -102,6 +102,11 @@ public struct Parser {
 	/// How many signatures nested in a parameter enclose the cursor.
 	var subSignatureDepth = 0
 
+	/// True while a quoted text is read that a closing angle bracket or a
+	/// closing guillemet ends: after a variable in it, these characters
+	/// close the text and call no method on the elements of the variable.
+	var anglesCloseQuote = false
+
 	/// What a body that takes attributes and methods belongs to.
 	enum ClassContextKind: String {
 		case `class`
@@ -1538,12 +1543,13 @@ public struct Parser {
 	}
 
 	/// Records the cursor as a statement end when nothing but space or a
-	/// comment follows the closing brace on its line.
+	/// comment follows the closing brace on its line. An embedded comment
+	/// counts as space, so one that stands between the brace and the end
+	/// of the line changes nothing.
 	mutating func markStatementEnd() {
-		var index = lexer.position
-		while CharacterClass.isHorizontalWhitespace(lexer.scalar(at: index)) {
-			index += 1
-		}
+		var probe = lexer
+		probe.skipSpaceAndEmbeddedComments()
+		let index = probe.position
 		let next = lexer.scalar(at: index)
 		let endsLine = index >= lexer.source.count || CharacterClass.isVerticalWhitespace(next)
 		let startsLineComment = next == "#" && lexer.scalar(at: index + 1) != "`"

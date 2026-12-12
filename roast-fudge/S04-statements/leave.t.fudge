@@ -1,0 +1,2 @@
+# The eval marker of the first block (leave 42) is dropped: the block passes.
+~~ {

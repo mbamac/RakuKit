@@ -7,12 +7,39 @@ enum ValueIdentity {
 		runtime.registerRoutine("infix:<===>", infixIdentical)
 	}
 
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installWhich(into runtime: inout Runtime) {
+		runtime.addMethod("WHICH", to: .mu, muWhich)
+	}
+
+	// `.WHICH`: the text of the identity of the invocant, the one a hash
+	// that keeps its keys as objects keys it by. A range is a value, told
+	// by its type and the text that makes it.
+	static func muWhich(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if runtime.isRange(invocant) {
+			let text = try RangeForms.text(&runtime, invocant.ref)
+			return runtime.heap.makeStr(runtime.typeName(of: invocant) + "|" + text)
+		}
+		if invocant.isNum {
+			// Shown by its text, which tells `0e0` from `-0e0` too.
+			return runtime.heap.makeStr("Num|" + (try runtime.stringify(invocant)))
+		}
+		return runtime.heap.makeStr(try runtime.identityText(of: invocant))
+	}
+
 	// With fewer than two operands nothing can differ.
 	static func infixIdentical(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		if arguments.count < 2 {
 			return .bool(true)
 		}
 		try Support.expect(2, arguments, "infix:<===>", &runtime)
+		// A class with a method `WHICH` of its own says what its objects
+		// are the same as.
+		if let answer = try runtime.identityThroughMethod(arguments[0], arguments[1]) {
+			return .bool(answer)
+		}
 		return .bool(identical(&runtime, arguments[0], arguments[1]))
 	}
 
@@ -58,6 +85,10 @@ enum ValueIdentity {
 		}
 		if Versions.isVersion(runtime, a) && Versions.isVersion(runtime, b) {
 			return Versions.identical(runtime, a, b)
+		}
+		// A range is a value: two with the same ends are one.
+		if runtime.isRange(a) && runtime.isRange(b) {
+			return RangeMethods.identical(&runtime, a, b)
 		}
 		if runtime.heap.isBigInt(a) && runtime.heap.isBigInt(b) {
 			return runtime.intCompare(a, b) == 0

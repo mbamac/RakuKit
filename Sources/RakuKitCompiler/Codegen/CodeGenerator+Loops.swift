@@ -723,14 +723,14 @@ extension CodeGenerator {
 			setLine(condition.keywordRange.lowerBound)
 			if condition.keyword == .with {
 				let run = builder.newLabel()
-				builder.emitJump(.jumpIfDefined, topic, to: run)
+				try emitDefinedJump(topic, to: run, whenDefined: true, at: condition.keywordRange.lowerBound, &runtime)
 				// Asked and found undefined: a `Failure` is handled by
 				// that, which the test of its truth sees to.
 				builder.emit(.toBool, target, topic)
 				builder.emitJump(to: skip)
 				builder.bind(run)
 			} else {
-				builder.emitJump(.jumpIfDefined, topic, to: skip)
+				try emitDefinedJump(topic, to: skip, whenDefined: true, at: condition.keywordRange.lowerBound, &runtime)
 				builder.emit(.toBool, target, topic)
 			}
 			pushTopic(topic)
@@ -789,7 +789,7 @@ extension CodeGenerator {
 				builder.emitJump(.jumpIfTrue, value, to: next)
 			case .with, .orwith:
 				let run = builder.newLabel()
-				builder.emitJump(.jumpIfDefined, value, to: run)
+				try emitDefinedJump(value, to: run, whenDefined: true, at: branch.range.lowerBound, &runtime)
 				// Asked and found undefined: a `Failure` is handled by
 				// that, which the test of its truth sees to. The register
 				// of the statement's value is written again before it is
@@ -798,7 +798,7 @@ extension CodeGenerator {
 				builder.emitJump(to: next)
 				builder.bind(run)
 			case .without:
-				builder.emitJump(.jumpIfDefined, value, to: next)
+				try emitDefinedJump(value, to: next, whenDefined: true, at: branch.range.lowerBound, &runtime)
 				builder.emit(.toBool, target, value)
 			}
 			lastHandsValue = branch.keyword.testsDefinedness

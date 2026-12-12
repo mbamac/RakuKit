@@ -275,6 +275,9 @@ struct CodeGenerator {
 	// being compiled. Only then are the blocks of a scope looked through
 	// for one when the scope is entered.
 	var stateIsDeclared = false
+	// The hash variables the code declares with a key type, by name; see
+	// `TreeSurvey.keyTypedHashes`.
+	var keyTypedHashes: [String: TypeConstraint] = [:]
 	// Whether `FIRST` or `LAST` is written anywhere in the code being
 	// compiled. Only then does a loop keep a register that tells whether
 	// a turn of it has started.
@@ -991,6 +994,12 @@ struct CodeGenerator {
 			// variable goes to before it could get here.
 			throw internalError("A state variable asked for storage of its own", at: position)
 		case .my:
+			if isHash, type == nil, let keyType = keyTypedHashes[variable.name] {
+				// Declared with a key type: a hash that keeps its keys
+				// as the objects they are.
+				try emitKeyTypedHash(keyType, into: register, at: position, &runtime)
+				break
+			}
 			if let type {
 				// A typed scalar: a native type has a descriptor of its
 				// own kind, any other constrains the container.
@@ -1099,6 +1108,7 @@ struct CodeGenerator {
 		scopesAreLeft = TreeSurvey.leavesScopes(program.statements)
 		loopPhasersAreUsed = scopesAreLeft && TreeSurvey.usesLoopPhasers(program.statements)
 		stateIsDeclared = TreeSurvey.declaresState(program.statements)
+		keyTypedHashes = TreeSurvey.keyTypedHashes(in: program.statements)
 		initVariableNames = TreeSurvey.initVariableNames(in: program.statements)
 		let start = program.range.lowerBound
 		let result = try allocate(at: start)
@@ -1228,6 +1238,7 @@ struct CodeGenerator {
 		scopesAreLeft = TreeSurvey.leavesScopes(statements)
 		loopPhasersAreUsed = scopesAreLeft && TreeSurvey.usesLoopPhasers(statements)
 		stateIsDeclared = TreeSurvey.declaresState(statements)
+		keyTypedHashes = TreeSurvey.keyTypedHashes(in: statements)
 		let result = try allocate(at: position)
 		switch prefix.body {
 		case .block(let block):
@@ -1663,12 +1674,14 @@ struct CodeGenerator {
 				return
 			}
 		case .prefix(let reference, let operand):
-			if OperatorLowering.prefix[reference.canonicalSymbol] == .instruction(.not) {
+			if !reference.isDeclaredInProgram, OperatorLowering.prefix[reference.canonicalSymbol] == .instruction(.not) {
 				try emitBranch(on: operand, to: label, when: !outcome, &runtime)
 				return
 			}
 		case .chain(let chain):
-			if chain.operators.count == 1, chain.operands.count == 2, let row = OperatorLowering.comparisons[chain.operators[0].canonicalSymbol] {
+			if chain.operators.count == 1, chain.operands.count == 2, !chain.operators[0].isDeclaredInProgram,
+				let row = OperatorLowering.comparisons[chain.operators[0].canonicalSymbol]
+			{
 				builder.currentLine = source.line(at: condition.range.lowerBound)
 				let mark = nextRegister
 				let left = try allocate(at: condition.range.lowerBound)

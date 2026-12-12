@@ -126,6 +126,9 @@ enum TypeAndEquivalence {
 		if Versions.isVersion(runtime, a) && Versions.isVersion(runtime, b) {
 			return Versions.equivalent(&runtime, a, b)
 		}
+		if runtime.isRange(a) && runtime.isRange(b) {
+			return RangeMethods.equivalent(&runtime, a, b)
+		}
 		if ValueIdentity.identical(&runtime, a, b) {
 			return true
 		}
@@ -401,7 +404,7 @@ enum TypeAndEquivalence {
 		defer { runtime.heap.closeScope(scope) }
 		var elements = topic
 		if runtime.isRange(topic) {
-			if runtime.rangeLast(topic.ref) == nil {
+			if runtime.isInfiniteRange(topic.ref) {
 				return .bool(false)
 			}
 			elements = runtime.heap.keep(try runtime.reify(topic))

@@ -1,8 +1,8 @@
-# The X metaoperator (stage 21) and xx (stage 19) in one assertion. The line is
-# hidden by an embedded comment with curly brackets, opened and closed by emit
-# (emit joins its text with the next line); the skip counts exactly one assertion.
+# The X metaoperator (stage 21) in one assertion. The line is hidden by an
+# embedded comment with curly brackets, opened and closed by emit (emit joins
+# its text with the next line); the skip counts exactly one assertion.
 @@ is (-4..-1 X+> 1..3), (-2,-1,-1,-2,-1 xx 8), "right shift is 2s complement";
-#?rakukit emit skip('stage 21: X metaoperator (X+>); xx is stage 19', 1); #`{
+#?rakukit emit skip('stage 21: X metaoperator (X+>)', 1); #`{
 @@ is 0xdeaddead0000deaddead0000dead +< 4, 0xdeaddead0000deaddead0000dead0, 'shift bigint 4 bits left';
 #?rakukit emit }
 # The subtest declares a routine with native uint32 parameters (stage 23). It is

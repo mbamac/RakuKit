@@ -1258,6 +1258,26 @@ extension Runtime {
 		case .jumpIfPresent:
 			return regs[a].isAbsent ? pc : pc + Instruction.signedWide(word)
 
+		case .definedness:
+			let value = regs[Instruction.b(word)]
+			// Numbers held in the value itself are always defined.
+			if value.isInt || value.isNum {
+				regs[a] = .bool(true)
+				return pc
+			}
+			let content = heap.decont(value)
+			// A class with a method `defined` written in the language
+			// answers through it; no program that declares none gets
+			// past the count.
+			if classSupport.definedMethodCount != 0 && hasDefinedMethod(content) {
+				regs[a] = .absent
+				return pc
+			}
+			// A `Slip` without elements stands for no value at all.
+			let isEmptySlip = heap.isSlip(content) && heap.listCount(content.ref) == 0
+			regs[a] = .bool(heap.isDefined(content) && !isEmptySlip)
+			return pc
+
 		case .jumpIfSunk:
 			let value = regs[a]
 			// Numbers held in the value itself are neither. An undefined

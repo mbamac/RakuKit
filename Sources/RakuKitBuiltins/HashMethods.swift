@@ -23,6 +23,25 @@ enum HashMethods {
 		runtime.registerRoutine("hash", hashRoutine)
 	}
 
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installKeyMethods(into runtime: inout Runtime) {
+		runtime.addMethod("antipairs", to: .map, mapAntipairs)
+		runtime.addMethod("keyof", to: .map, mapKeyof)
+		runtime.addMethod("of", to: .map, mapOf)
+	}
+
+	// `.of`: the type of the values. A hash declared with a type of keys
+	// holds `Any`; a hash of `:{…}` and every other hash say `Mu`. The type
+	// of the values of a typed hash variable is not known here yet.
+	static func mapOf(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if runtime.heap.isHash(invocant) && runtime.isObjectHash(invocant.ref) && !runtime.hashKeyType(invocant.ref).isAbsent {
+			return .object(runtime.types.typeObject(of: .any))
+		}
+		return .object(runtime.types.typeObject(of: .mu))
+	}
+
 	/// Number of pairs `.gist` of a hash shows before it ends with `...`.
 	static let gistPairLimit = 100
 
@@ -41,7 +60,8 @@ enum HashMethods {
 		// The number of entries is read again on every turn, as the hash
 		// can change while the list grows.
 		while entry < runtime.heap.hashEntryCount(invocant.ref) {
-			let key = runtime.heap.hashEntryKey(invocant.ref, entry)
+			// A hash that keeps its keys as objects gives them back.
+			let key = runtime.hashKeyObject(invocant.ref, entry)
 			// An absent key is the gap a removed element left.
 			if !key.isAbsent {
 				runtime.listPush(result, key)
@@ -91,7 +111,7 @@ enum HashMethods {
 		}
 		var entry = 0
 		while entry < runtime.heap.hashEntryCount(invocant.ref) {
-			let key = runtime.heap.hashEntryKey(invocant.ref, entry)
+			let key = runtime.hashKeyObject(invocant.ref, entry)
 			if !key.isAbsent {
 				runtime.listPush(result, key)
 				runtime.listPush(result, runtime.heap.hashEntrySlot(invocant.ref, entry))
@@ -99,6 +119,41 @@ enum HashMethods {
 			entry += 1
 		}
 		return result
+	}
+
+	// `.antipairs`: one `Pair` per key with the value as its key and the
+	// key as its value, in the order of the hash.
+	static func mapAntipairs(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		guard runtime.heap.isHash(invocant) else {
+			return result
+		}
+		var entry = 0
+		while entry < runtime.heap.hashEntryCount(invocant.ref) {
+			let key = runtime.hashKeyObject(invocant.ref, entry)
+			if !key.isAbsent {
+				let value = runtime.heap.decont(runtime.heap.hashEntrySlot(invocant.ref, entry))
+				let pair = runtime.heap.keep(runtime.makePair(key: value, value: key))
+				runtime.listPush(result, pair)
+			}
+			entry += 1
+		}
+		return result
+	}
+
+	// `.keyof`: the type of the keys; `Str` but for a hash that keeps its
+	// keys as objects, whose keys are of the type it was declared with, or
+	// of any type.
+	static func mapKeyof(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if runtime.heap.isHash(invocant) && runtime.isObjectHash(invocant.ref) {
+			let type = runtime.hashKeyType(invocant.ref)
+			return type.isAbsent ? .object(runtime.types.typeObject(of: .mu)) : type
+		}
+		return .object(runtime.types.typeObject(of: .str))
 	}
 
 	// MARK: Construction
@@ -184,10 +239,24 @@ enum HashMethods {
 	static func sortedEntries(_ runtime: inout Runtime, _ hash: Value) -> (keys: [String], slots: Value) {
 		var entries: [(key: String, entry: Int)] = []
 		var entry = 0
+		let keepsObjects = runtime.isObjectHash(hash.ref)
 		while entry < runtime.heap.hashEntryCount(hash.ref) {
 			let key = runtime.heap.hashEntryKey(hash.ref, entry)
 			if !key.isAbsent {
-				entries.append((runtime.heap.string(of: key), entry))
+				var text = runtime.heap.string(of: key)
+				if keepsObjects {
+					// The entry is stored under the identity of its key;
+					// what shows is the key.
+					let object = runtime.hashKeyObject(hash.ref, entry)
+					if runtime.heap.isStr(object) {
+						text = runtime.heap.string(of: object)
+					} else if object.isInt {
+						text = String(object.intValue)
+					} else if object.isBool {
+						text = object.boolValue ? "True" : "False"
+					}
+				}
+				entries.append((text, entry))
 			}
 			entry += 1
 		}

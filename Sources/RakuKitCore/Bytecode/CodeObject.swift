@@ -547,6 +547,8 @@ final class CodeOwner {
 	// The name of the source the code was compiled from, as its user gave
 	// it; empty when unknown.
 	let sourceName: String
+	// The type the code says it returns; `Mu` when it says nothing.
+	let returnType: TypeID
 	// One entry per instruction word; 0 means "no line known".
 	let lines: [UInt32]
 	let parameters: [ParameterInfo]
@@ -571,8 +573,10 @@ final class CodeOwner {
 		parameters: [ParameterInfo],
 		captureSources: UnsafeMutablePointer<UInt32>,
 		handlers: UnsafeMutablePointer<HandlerInfo>,
-		leaves: UnsafeMutablePointer<LeaveInfo>
+		leaves: UnsafeMutablePointer<LeaveInfo>,
+		returnType: TypeID
 	) {
+		self.returnType = returnType
 		self.instructions = instructions
 		self.instructionCount = instructionCount
 		self.name = name
@@ -880,6 +884,12 @@ extension Heap {
 	/// the code was built without one.
 	public func sourceName(ofCode code: ObjRef) -> String {
 		codePayload(code).pointee.owner.sourceName
+	}
+
+	/// The type a code object was declared to return (`--> Str`,
+	/// `returns Str`, `of Str`); `Mu` for code that declares none.
+	public func returnType(ofCode code: ObjRef) -> TypeID {
+		codePayload(code).pointee.owner.returnType
 	}
 
 	/// The source line recorded for an instruction of the code object.

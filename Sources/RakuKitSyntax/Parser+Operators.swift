@@ -1,0 +1,618 @@
+// Operators a program declares, reductions, routines used as infix
+// operators, and pairs passed to an operator or a call.
+//
+// Everything here is seldom written. Each form is parsed by a function of
+// its own that is never inlined, so that its locals are no part of the
+// frames of the expression parser, which stay on the stack through every
+// nested term.
+
+extension Parser {
+	// MARK: Declared operators
+
+	/// The operator a routine declaration names.
+	struct DeclaredOperator {
+		/// The name of the routine, spelled the way a use of the operator looks for it.
+		var name: String
+		/// The offset just past the name.
+		var end: Int
+		var category: OperatorCategory
+		/// The symbol the table knows the operator by.
+		var symbol: String
+		/// The declaration added the operator to the table.
+		var isNew: Bool
+	}
+
+	/// The traits that say how a declared operator binds.
+	static let operatorTraitWords: Set<String> = ["tighter", "looser", "equiv", "assoc"]
+
+	/// Reads the name of a routine that is an operator, as in
+	/// `infix:<+>` and `circumfix:<[ ]>`, and makes the operator known from
+	/// here to the end of the block; the cursor is on the word of the
+	/// category and is not moved.
+	///
+	/// A new infix operator binds like `+`, a new prefix operator like the
+	/// prefix `-`, a new postfix operator like `++`. A routine for an
+	/// operator the table has leaves the operator as it is.
+	/// - Returns: The operator, or nil when the word is no category or no
+	///   symbol in brackets follows it.
+	@inline(never)
+	mutating func declareOperator(named word: IdentifierToken) throws -> DeclaredOperator? {
+		guard let category = OperatorCategory(rawValue: word.text),
+			let written = operatorSymbol(category: category, colonAt: word.end)
+		else {
+			return nil
+		}
+		let entry: OperatorEntry
+		switch category {
+		case .infix:
+			entry = .infix(written.symbol, .additive)
+		case .prefix:
+			entry = .prefix(written.symbol, .symbolicUnary)
+		case .postfix:
+			entry = .postfix(written.symbol, .autoincrement)
+		case .term:
+			entry = .term(written.symbol)
+		case .circumfix:
+			guard let closing = written.closing else {
+				throw makeError(.malformed(what: "sub"), at: written.end)
+			}
+			entry = .circumfix(written.symbol, closing)
+		case .postcircumfix:
+			throw notYetImplemented("Declarations of postcircumfix operators", at: lexer.position)
+		}
+		if category != .circumfix && written.closing != nil {
+			throw makeError(.malformed(what: "sub"), at: written.end)
+		}
+		let isNew = operators.entry(category, written.symbol) == nil
+		if isNew {
+			operators.add(entry)
+		}
+		operators.markDeclaredInProgram(category, canonicalSymbol: written.symbol)
+		let name = OperatorEntry.routineName(category: category, symbol: written.symbol, closing: written.closing)
+		return DeclaredOperator(name: name, end: written.end, category: category, symbol: written.symbol, isNew: isNew)
+	}
+
+	/// Parses the traits that say how a declared operator binds, and the
+	/// space after them: `is tighter(…)`, `is looser(…)` and `is equiv(…)`
+	/// with an operator named as a routine in the parentheses, and
+	/// `is assoc<…>`. The cursor is where a trait would start and stays
+	/// there when none of these follows.
+	///
+	/// Only an operator the declaration added changes; a routine for an
+	/// operator that existed leaves it as it was.
+	@inline(never)
+	mutating func parseOperatorTraits(of declared: DeclaredOperator) throws {
+		while let word = lexer.peekIdentifier(), word.text == "is", isKeywordEnd(at: word.end) {
+			let traitStart = lexer.position
+			var probe = lexer
+			probe.position = word.end
+			try probe.skipWhitespace()
+			guard let trait = probe.peekIdentifier(), Parser.operatorTraitWords.contains(trait.text) else {
+				return
+			}
+			guard var entry = operators.entry(declared.category, declared.symbol) else {
+				return
+			}
+			probe.position = trait.end
+			if trait.text == "assoc" {
+				guard let associativity = Parser.scanAssociativity(&probe) else {
+					throw notYetImplemented("Traits on routines", at: traitStart)
+				}
+				if entry.category == .infix {
+					entry.associativity = associativity
+				}
+			} else {
+				guard let other = try scanOperatorArgument(&probe) else {
+					throw notYetImplemented("Traits on routines", at: traitStart)
+				}
+				switch trait.text {
+				case "tighter":
+					entry.precedence = other.precedence.tighter
+				case "looser":
+					entry.precedence = other.precedence.looser
+				default:
+					entry.precedence = other.precedence
+					if entry.category == .infix && other.category == .infix {
+						entry.associativity = other.associativity
+					}
+				}
+			}
+			if declared.isNew {
+				operators.add(entry)
+			}
+			lexer.position = probe.position
+			try lexer.skipWhitespace()
+		}
+	}
+
+	/// Reads the argument of `is assoc`: one of the words for an
+	/// associativity in angle brackets, or as a string in parentheses.
+	/// - Parameter probe: A cursor just past the word `assoc`; it ends up past the argument.
+	/// - Returns: The associativity, or nil for anything else.
+	static func scanAssociativity(_ probe: inout Lexer) -> Associativity? {
+		let opener = probe.peek()
+		guard opener == "<" || opener == "(" else {
+			return nil
+		}
+		probe.advance()
+		var quote: Unicode.Scalar? = nil
+		if opener == "(" {
+			guard probe.peek() == "'" || probe.peek() == "\"" else {
+				return nil
+			}
+			quote = probe.peek()
+			probe.advance()
+		}
+		guard let word = probe.scanIdentifier(), let associativity = Associativity(rawValue: word),
+			associativity != .unary
+		else {
+			return nil
+		}
+		if let quote {
+			guard probe.peek() == quote else {
+				return nil
+			}
+			probe.advance()
+		}
+		guard probe.peek() == (opener == "<" ? ">" : ")") else {
+			return nil
+		}
+		probe.advance()
+		return associativity
+	}
+
+	/// Reads an operator named as a routine in parentheses, as in
+	/// `(&infix:<+>)` and `(&[+])`.
+	/// - Parameter probe: A cursor on the opening parenthesis; it ends up past the closing one.
+	/// - Returns: The operator, or nil when the parentheses hold anything else or the table has no such operator.
+	func scanOperatorArgument(_ probe: inout Lexer) throws -> OperatorEntry? {
+		guard probe.peek() == "(" else {
+			return nil
+		}
+		probe.advance()
+		try probe.skipWhitespace()
+		guard probe.peek() == "&" else {
+			return nil
+		}
+		probe.advance()
+		var found: OperatorEntry? = nil
+		if probe.peek() == "[" {
+			if let match = operators.longestMatch(.infix, in: lexer.scalars, at: probe.position + 1),
+				probe.peek(1 + match.length) == "]"
+			{
+				found = match.entry
+				probe.advance(2 + match.length)
+			}
+		} else if let word = probe.peekIdentifier(), let category = OperatorCategory(rawValue: word.text),
+			let written = operatorSymbol(category: category, colonAt: word.end)
+		{
+			found = operators.entry(category, written.symbol)
+			probe.position = written.end
+		}
+		try probe.skipWhitespace()
+		guard let found, probe.peek() == ")" else {
+			return nil
+		}
+		probe.advance()
+		return found
+	}
+
+	/// True when a postfix operator that the program has declared starts at `index`.
+	func declaredPostfixFollows(at index: Int) -> Bool {
+		guard let match = operators.longestMatch(.postfix, in: lexer.scalars, at: index) else {
+			return false
+		}
+		return match.entry.isDeclaredInProgram
+	}
+
+	/// The node for a term of the table: a call of the routine behind it
+	/// when the program declares the term, the term itself otherwise.
+	func termExpression(_ entry: OperatorEntry, range: SourceRange) -> Expr {
+		guard entry.isDeclaredInProgram else {
+			return Expr(kind: .term(entry.symbol), range: range)
+		}
+		let arguments = ArgumentList(arguments: [], range: SourceRange(range.upperBound, range.upperBound))
+		return Expr(kind: .call(Call(name: Name(entry.routineName), nameRange: range, arguments: arguments)), range: range)
+	}
+
+	/// Parses delimiters a program has declared around an expression; the
+	/// cursor is where the opening one would stand.
+	///
+	/// The routine behind the delimiters is called with one argument: the
+	/// list of what stands between them.
+	/// - Returns: The call, or nil (with the cursor unmoved) when no declared opening delimiter stands there.
+	@inline(never)
+	mutating func parseDeclaredCircumfix() throws -> TermResult? {
+		let start = lexer.position
+		guard let match = operators.longestMatch(.circumfix, in: lexer.scalars, at: start),
+			match.entry.isDeclaredInProgram, let closing = match.entry.closing,
+			let stopper = closing.unicodeScalars.first
+		else {
+			return nil
+		}
+		let line = lexer.source.line(at: start)
+		lexer.advance(match.length)
+		let outerStopper = expressionStopper
+		expressionStopper = stopper
+		try lexer.skipWhitespace()
+		var statements: [Statement] = []
+		if !lexer.matches(closing) {
+			let expression = try parseExpression()
+			statements = [Statement(kind: .expression(expression), range: expression.range)]
+			try lexer.skipWhitespace()
+		}
+		expressionStopper = outerStopper
+		guard lexer.matches(closing) else {
+			throw makeError(.failGoal(dba: "circumfix", goal: "'\(closing)'", lineReal: line), at: lexer.position)
+		}
+		let contentRange = SourceRange(start + match.length, lexer.position)
+		lexer.advance(closing.unicodeScalars.count)
+		let range = SourceRange(start, lexer.position)
+		let content = Expr(kind: .parentheses(statements), range: contentRange)
+		let call = Call(
+			name: Name(match.entry.routineName), nameRange: range,
+			arguments: ArgumentList(arguments: [.positional(content)], range: contentRange))
+		return TermResult(expression: Expr(kind: .call(call), range: range))
+	}
+
+	// MARK: Routines as infix operators
+
+	/// The routine named in square brackets at `position`, as in
+	/// `[&atan2]`, as an infix operator that binds like `+`.
+	///
+	/// Only a plain name, with or without packages, is read.
+	/// - Parameter position: Where the opening bracket stands; `&` follows it.
+	/// - Returns: The operator, or nil when the brackets hold anything else.
+	func infixedFunction(at position: Int) -> InfixMatch? {
+		guard var end = lexer.identifierEnd(from: position + 2) else {
+			return nil
+		}
+		while lexer.scalar(at: end) == ":" && lexer.scalar(at: end + 1) == ":",
+			let next = lexer.identifierEnd(from: end + 2)
+		{
+			end = next
+		}
+		guard lexer.scalar(at: end) == "]" else {
+			return nil
+		}
+		let entry = OperatorEntry(
+			category: .infix, symbol: lexer.source.text(in: (position + 1)..<end), precedence: .additive,
+			associativity: .left, role: .infixedFunction)
+		return InfixMatch(entry: entry, length: end + 1 - position, assignmentBase: nil)
+	}
+
+	/// The name of the routine an operator made by ``infixedFunction(at:)`` stands for.
+	static func infixedFunctionName(_ symbol: String) -> String {
+		var name = String.UnicodeScalarView()
+		name.append(contentsOf: symbol.unicodeScalars.dropFirst())
+		return String(name)
+	}
+
+	/// The node for a routine used as an infix operator: a call of the
+	/// routine with the two operands.
+	/// - Parameter reference: The operator as ``infixedFunction(at:)`` made it; its range covers the brackets.
+	@inline(never)
+	static func infixedFunctionCall(_ reference: OperatorReference, _ left: Expr, _ right: Expr) -> Expr {
+		let range = left.range.union(right.range)
+		let name = Name(parts: Name.split(infixedFunctionName(reference.symbol)))
+		let nameRange = SourceRange(reference.range.lowerBound + 2, reference.range.upperBound - 1)
+		let arguments = ArgumentList(arguments: [.positional(left), .positional(right)], range: range)
+		return Expr(kind: .call(Call(name: name, nameRange: nameRange, arguments: arguments)), range: range)
+	}
+
+	// MARK: Methods called on every element
+
+	/// The name of the routine that calls a method on every element of a value.
+	static let hyperMethodRoutine = "METAOP_HYPER_METHOD"
+
+	/// Where the dot of a method called on every element stands, when
+	/// doubled closing angle brackets or a closing guillemet at `index`
+	/// are followed by a dot and a name, as in `>>.abs`; nil otherwise.
+	func hyperMethodDot(at index: Int) -> Int? {
+		var dot = index + 1
+		let first = lexer.scalar(at: index)
+		if first == ">" {
+			guard lexer.scalar(at: index + 1) == ">" else {
+				return nil
+			}
+			dot = index + 2
+		} else if first != "»" {
+			return nil
+		}
+		guard lexer.scalar(at: dot) == ".", CharacterClass.isIdentifierStart(lexer.scalar(at: dot + 1)) else {
+			return nil
+		}
+		return dot
+	}
+
+	/// Parses a method called on every element of the term in front of
+	/// it, as in `@a>>.abs` and `@a».abs`; the cursor is on the angle
+	/// brackets or the guillemet.
+	///
+	/// Every other thing applied to the elements this way (a subscript, a
+	/// call, a method of the metaobject, a method that may be missing) is
+	/// not handled.
+	/// - Returns: The operation, or nil (with the cursor unmoved) when
+	///   what stands at the cursor applies nothing to the elements.
+	@inline(never)
+	mutating func parseHyperPostfix() throws -> PostfixOperation? {
+		let start = lexer.position
+		if let dot = hyperMethodDot(at: start) {
+			lexer.position = dot + 1
+			let suffix = try parseMethodCallSuffix(dotStart: start)
+			if suffix.qualifier != nil {
+				throw notYetImplemented("Hyper operators", at: start)
+			}
+			return .hyperMethodCall(suffix)
+		}
+		let marker = lexer.peek() == "»" ? 1 : (lexer.peek(1) == ">" ? 2 : 0)
+		if marker > 0 && lexer.peek(marker) == "." && CharacterClass.isOne(lexer.peek(marker + 1), of: "?+*^=&([{<") {
+			throw notYetImplemented("Hyper operators", at: start)
+		}
+		return nil
+	}
+
+	/// The node for a method called on every element of an expression: a
+	/// call of the library routine with the expression, the name of the
+	/// method as a string, and the arguments of the method as written.
+	@inline(never)
+	static func hyperMethodCall(_ suffix: MethodCallSuffix, on expression: Expr) -> Expr {
+		let range = expression.range.union(suffix.range)
+		let name = Expr(kind: .string(suffix.name), range: suffix.nameRange)
+		let arguments = ArgumentList(
+			arguments: [.positional(expression), .positional(name)] + suffix.arguments.arguments, range: range)
+		let call = Call(name: Name(hyperMethodRoutine), nameRange: suffix.nameRange, arguments: arguments)
+		return Expr(kind: .call(call), range: range)
+	}
+
+	// MARK: Reductions
+
+	/// An infix operator in square brackets where a term is expected.
+	struct ReductionHead {
+		/// A backslash stands in front of the operator: every intermediate result is wanted.
+		var isTriangle: Bool
+		/// An exclamation mark stands in front of the operator and is no part of it.
+		var isNegated: Bool
+		var match: InfixMatch
+		/// Where the operator starts, the exclamation mark not counted.
+		var operatorStart: Int
+		/// The offset just past the closing bracket.
+		var end: Int
+	}
+
+	/// The reduction that the bracket at `index` opens: an infix operator,
+	/// alone, negated or after a backslash, and the closing bracket. Nil
+	/// when the brackets hold anything else and compose an array.
+	func reductionHead(at index: Int) -> ReductionHead? {
+		var position = index + 1
+		let isTriangle = lexer.scalar(at: position) == "\\"
+		if isTriangle {
+			position += 1
+		}
+		if let match = infixOperator(at: position), match.assignmentBase == nil,
+			lexer.scalar(at: position + match.length) == "]"
+		{
+			return ReductionHead(
+				isTriangle: isTriangle, isNegated: false, match: match, operatorStart: position,
+				end: position + match.length + 1)
+		}
+		if lexer.scalar(at: position) == "!", let match = infixOperator(at: position + 1), match.assignmentBase == nil,
+			lexer.scalar(at: position + 1 + match.length) == "]"
+		{
+			return ReductionHead(
+				isTriangle: isTriangle, isNegated: true, match: match, operatorStart: position + 1,
+				end: position + match.length + 2)
+		}
+		return nil
+	}
+
+	/// The name of the routine that makes the reducing routine for an
+	/// operator: which one depends on how the operator associates.
+	static func reducerName(for entry: OperatorEntry) -> String {
+		if entry.precedence == .listInfix {
+			return "METAOP_REDUCE_LISTINFIX"
+		}
+		switch entry.associativity {
+		case .right:
+			return "METAOP_REDUCE_RIGHT"
+		case .chain:
+			return "METAOP_REDUCE_CHAIN"
+		case .list:
+			return "METAOP_REDUCE_LIST"
+		case .left, .non, .unary:
+			return "METAOP_REDUCE_LEFT"
+		}
+	}
+
+	/// The name of the routine that turns the routine of an operator into
+	/// one that gives the opposite truth value.
+	static let negatingRoutineName = "METAOP_NEGATE"
+
+	/// Reports an operator that no list can be reduced with: one with
+	/// syntax of its own, or one whose result is of another kind than its
+	/// operands unless it is a comparison.
+	@inline(never)
+	func refuseReduction(_ head: ReductionHead, at start: Int) throws {
+		let entry = head.match.entry
+		if entry.role == .assignment || entry.role == .binding {
+			throw notYetImplemented("Reduction with the operator \(entry.symbol)", at: start)
+		}
+		if head.isNegated {
+			try refuseMetaoperator("!", on: entry, at: start)
+		}
+		let reason: String
+		if entry.traits.contains(.fiddly) {
+			reason = "too fiddly"
+		} else if entry.traits.contains(.diffy) && entry.associativity != .chain {
+			reason = "diffy and not chaining"
+		} else {
+			return
+		}
+		let level = operators.levels.first { $0.precedence == entry.precedence }?.name ?? ""
+		throw makeError(.cannotMeta(meta: "reduce with", symbol: entry.symbol, dba: level, reason: reason), at: start)
+	}
+
+	/// Parses a reduction; the cursor is on the opening bracket.
+	///
+	/// The tree holds no node for it. `[+] 1, 2, 3` is read as
+	/// `METAOP_REDUCE_LEFT(&infix:<+>)(1, 2, 3)`: a routine of the library,
+	/// chosen by how the operator associates, makes the reducing routine
+	/// from the routine of the operator, and that is called with the list.
+	/// A backslash in the brackets passes `True` as a second argument to
+	/// the maker; a negated operator is wrapped by `METAOP_NEGATE` first. A
+	/// pair in the list is a value like any other.
+	/// - Returns: The term, or nil (with the cursor unmoved) when the
+	///   brackets hold no operator and compose an array.
+	@inline(never)
+	mutating func parseReduction() throws -> TermResult? {
+		let start = lexer.position
+		guard let head = reductionHead(at: start) else {
+			return nil
+		}
+		try refuseReduction(head, at: start)
+		let entry = head.match.entry
+		let operatorRange = SourceRange(head.operatorStart, head.end - 1)
+		let headRange = SourceRange(start, head.end)
+		lexer.position = head.end
+
+		let routineName = entry.role == .infixedFunction ? Parser.infixedFunctionName(entry.symbol) : entry.routineName
+		var routine = try variableReference(Variable(sigil: .code, name: routineName, range: operatorRange))
+		if head.isNegated {
+			let negated = Call(
+				name: Name(Parser.negatingRoutineName), nameRange: operatorRange,
+				arguments: ArgumentList(arguments: [.positional(routine)], range: operatorRange))
+			routine = Expr(kind: .call(negated), range: operatorRange)
+		}
+		var makerArguments = [Argument.positional(routine)]
+		if head.isTriangle {
+			makerArguments.append(.positional(Expr(kind: .termName(Name("True")), range: operatorRange)))
+		}
+		let maker = Call(
+			name: Name(Parser.reducerName(for: entry)), nameRange: headRange,
+			arguments: ArgumentList(arguments: makerArguments, range: operatorRange))
+		let callee = Expr(kind: .call(maker), range: headRange)
+
+		var arguments = ArgumentList(arguments: [], range: SourceRange(head.end, head.end))
+		var tookList = false
+		if lexer.peek() == "(" {
+			arguments = try parseParenthesizedArguments(pairsAreValues: true)
+		} else {
+			try lexer.skipWhitespace()
+			if isAtListEnd() {
+				lexer.position = head.end
+			} else {
+				let expression = try parseExpression(tighterThan: .listPrefix)
+				arguments = ArgumentList(
+					arguments: try self.arguments(from: expression, pairsAreValues: true), range: expression.range)
+				tookList = true
+			}
+		}
+		let range = SourceRange(start, max(head.end, arguments.range.upperBound))
+		let node = Invocation(callee: callee, arguments: arguments)
+		return TermResult(expression: Expr(kind: .invocation(node), range: range), acceptsPostfix: !tookList)
+	}
+
+	// MARK: Pairs passed to an operator or a call
+
+	/// Reads the pairs written with a colon directly after a method call,
+	/// without space, as in `$x.foo:bar('baz')`: each is one more argument
+	/// passed by name to that call. The cursor is on the first colon.
+	///
+	/// When the pairs stand between the name and its parentheses, as in
+	/// `$x.foo:bar(1)(2)`, the parentheses after the pairs still hold the
+	/// arguments of the method; they do not call its result.
+	@inline(never)
+	mutating func parseAttachedPairArguments(into suffix: inout MethodCallSuffix) throws {
+		let followsName = lexer.position == suffix.nameRange.upperBound
+		while adverbFollows(at: lexer.position) {
+			let pair = try parseColonPair()
+			suffix.arguments.arguments.append(
+				.named(NamedArgument(name: pair.key, nameRange: pair.keyRange, value: pair.value)))
+		}
+		if followsName && lexer.peek() == "(" {
+			let written = try parseParenthesizedArguments()
+			suffix.arguments.arguments = written.arguments + suffix.arguments.arguments
+		}
+		suffix.arguments.range = SourceRange(suffix.arguments.range.lowerBound, lexer.position)
+		suffix.range = SourceRange(suffix.range.lowerBound, lexer.position)
+	}
+
+	/// Takes a pair written with a colon after an operand as an argument
+	/// passed by name to what the expression in front of it calls; the
+	/// cursor is on the colon.
+	///
+	/// The pair binds like an item assignment: every waiting operator that
+	/// binds tighter is folded first, and the pair goes to the outermost
+	/// operation of what that leaves. A call, a method call and a call of
+	/// a value get one more argument, a subscript one more adverb. An
+	/// operator becomes a call of its routine by name, since only a call
+	/// carries arguments passed by name. Anything else takes no pair.
+	/// - Parameter limit: The limit of the expression being parsed.
+	/// - Returns: False, with nothing changed, when the pair binds too loosely to belong to the expression.
+	@inline(never)
+	mutating func applyAdverb(
+		to operands: inout [Operand],
+		pending: inout [PendingOperator],
+		tighterThan limit: Precedence?
+	) throws -> Bool {
+		if let limit, !(Precedence.itemAssignment > limit) {
+			return false
+		}
+		if pending.isEmpty {
+			try refuseAdverbOnLiteral(operands)
+		}
+		while let top = pending.last, top.comparisonPrecedence > .itemAssignment {
+			Parser.reduce(&operands, &pending)
+		}
+		guard let target = operands.popLast() else {
+			return false
+		}
+		let pair = try parseColonPair()
+		let named = Argument.named(NamedArgument(name: pair.key, nameRange: pair.keyRange, value: pair.value))
+		let range = SourceRange(target.expression.range.lowerBound, lexer.position)
+		let kind: ExprKind
+		switch target.expression.kind {
+		case .call(var call):
+			call.arguments.arguments.append(named)
+			kind = .call(call)
+		case .methodCall(var call):
+			call.arguments.arguments.append(named)
+			kind = .methodCall(call)
+		case .invocation(var invocation):
+			invocation.arguments.arguments.append(named)
+			kind = .invocation(invocation)
+		case .subscripted(var node):
+			node.adverbs.append(pair)
+			kind = .subscripted(node)
+		case .prefix(let reference, let operand), .postfix(let reference, let operand):
+			kind = Parser.operatorCall(reference, [operand], named, range: range)
+		case .infix(let reference, let left, let right):
+			kind = Parser.operatorCall(reference, [left, right], named, range: range)
+		case .listInfix(let reference, let members):
+			kind = Parser.operatorCall(reference, members, named, range: range)
+		case .chain(let chain) where chain.operators.count == 1:
+			kind = Parser.operatorCall(chain.operators[0], chain.operands, named, range: range)
+		default:
+			let what = lexer.source.text(in: target.expression.range)
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::Adverb", fields: [SyntaxError.Field("what", .string(what))],
+					message: "You can't adverb \(what)"),
+				at: lexer.position)
+		}
+		operands.append(Operand(expression: Expr(kind: kind, range: range), isItemTarget: false, openChain: nil))
+		return true
+	}
+
+	/// A call of the routine behind an operator by its name, with the
+	/// operands and one argument passed by name.
+	static func operatorCall(
+		_ reference: OperatorReference,
+		_ operands: [Expr],
+		_ named: Argument,
+		range: SourceRange
+	) -> ExprKind {
+		let arguments = ArgumentList(arguments: operands.map { Argument.positional($0) } + [named], range: range)
+		return .call(Call(name: Name(reference.routineName), nameRange: reference.range, arguments: arguments))
+	}
+}

@@ -234,7 +234,7 @@ enum CoreVariables {
 	// `target{key} := value`. Three arguments, as they are.
 	static func bindKey(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(3, arguments, "bind-key", &runtime)
-		let key = try runtime.hashKey(arguments[1])
+		let key = try runtime.hashKey(arguments[1], in: arguments[0])
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		var object = runtime.heap.decont(arguments[0])
@@ -254,6 +254,13 @@ enum CoreVariables {
 	// is a list of itself.
 	static func existsPosition(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "exists-position", &runtime)
+		if runtime.classSupport.subscriptMethodCount != 0 {
+			// An object whose class answers the question itself.
+			let receiver = runtime.heap.decont(arguments[0])
+			if !runtime.heap.isList(receiver), let answer = try runtime.existsThroughMethod(receiver, arguments[1], positional: true) {
+				return .bool(answer)
+			}
+		}
 		let place = try runtime.elementPlace(arguments[1], in: arguments[0])
 		guard place.position >= 0 else {
 			// No element lies there, which is an answer, not a failure.
@@ -273,7 +280,14 @@ enum CoreVariables {
 	// `target{key}:exists`. Two arguments.
 	static func existsKey(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "exists-key", &runtime)
-		let key = try runtime.hashKey(arguments[1])
+		if runtime.classSupport.subscriptMethodCount != 0 {
+			// An object whose class answers the question itself.
+			let receiver = runtime.heap.decont(arguments[0])
+			if !runtime.heap.isHash(receiver), let answer = try runtime.existsThroughMethod(receiver, arguments[1], positional: false) {
+				return .bool(answer)
+			}
+		}
+		let key = try runtime.hashKey(arguments[1], in: arguments[0])
 		let object = runtime.heap.decont(arguments[0])
 		guard runtime.heap.isHash(object) else {
 			if runtime.isMatch(object) {

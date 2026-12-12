@@ -123,7 +123,27 @@ enum CoreOperators {
 		return coerced
 	}
 
+	// The type object of a number type (`Int`, `Num`, `Rat`, `FatRat`) as
+	// an operand of an operator of two numbers is an error, not a 0 with a
+	// warning: the operator has no candidate for it. Other type objects
+	// (`Any`, `Str`) still count as 0, with the warning their `.Numeric`
+	// gives, and so does a number type object for a prefix.
+	@inline(__always)
+	static func refuseNumberTypeObject(_ runtime: inout Runtime, _ operand: Value) throws(Raise) {
+		let value = runtime.heap.decont(operand)
+		guard value.isObject, runtime.heap.header(of: value.ref).isTypeObject else {
+			return
+		}
+		let type = runtime.heap.typeID(of: value)
+		for number in [TypeID.int, .num, .rat, .fatRat] where runtime.types.isSubtype(type, of: number) {
+			let name = runtime.typeName(of: value)
+			throw runtime.raise(.numericUninitialized, "Use of uninitialized value of type \(name) in numeric context")
+		}
+	}
+
 	static func numericPair(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> NumericOperands {
+		try refuseNumberTypeObject(&runtime, lhs)
+		try refuseNumberTypeObject(&runtime, rhs)
 		let left = try numeric(&runtime, lhs)
 		// A coercion can return a fresh heap object (the big Int a string
 		// numifies to), and the second coercion can allocate: the first
@@ -174,6 +194,10 @@ enum CoreOperators {
 
 	/// `+`, `-`, `*` and `%` on any two operands.
 	static func arithmetic(_ operation: Arithmetic, _ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Value {
+		// A range and a number make a range (`Ranges.swift`).
+		if let moved = try runtime.rangeArithmetic(operation, lhs, rhs) {
+			return moved
+		}
 		switch try numericPair(&runtime, lhs, rhs) {
 		case .ints(let left, let right):
 			// A result that leaves 64 bits is computed again in 128, where
@@ -301,6 +325,12 @@ enum CoreOperators {
 
 	/// Unary minus on any operand.
 	static func negate(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Value {
+		let given = runtime.heap.decont(operand)
+		if given.isObject && runtime.heap.header(of: given.ref).isTypeObject && runtime.heap.typeID(of: given) == .mu {
+			// No candidate of the operator takes `Mu`; any other type
+			// object counts as 0, with a warning.
+			throw runtime.raise(.multiNoMatch, CoreOperators.negateMuMessage)
+		}
 		let value = try numeric(&runtime, operand)
 		if value.isNum {
 			return .num(-value.numValue)
@@ -312,6 +342,14 @@ enum CoreOperators {
 		// above the small range a small one.
 		return runtime.intNegate(value)
 	}
+
+	// The failure of `-Mu`, with the candidates of the operator.
+	static let negateMuMessage = "Cannot resolve caller prefix:<->(Mu:U); none of these signatures matches:\n"
+		+ [
+			"(\\a)", "(Real:D $a)", "(Int:D \\a --> Int:D)", "(int $a --> int)", "(uint $a --> int)",
+			"(Num:D $a --> Num:D)", "(num $a --> num)", "(Rat:D $a --> Rat:D)", "(FatRat:D $a --> FatRat:D)",
+			"(Complex:D $a --> Complex:D)", "(Duration:D $a --> Duration:D)",
+		].map { "    " + $0 }.joined(separator: "\n")
 
 	/// `==`, `<`, `<=`, `>` and `>=` on any two operands; `!=` is the
 	/// negation of `==`.
@@ -503,6 +541,9 @@ enum CoreOperators {
 	}
 
 	static func infixPlus(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let answer = try runtime.fewOperands(arguments, "infix:<+>", identity: .int(0), single: .number) {
+			return answer
+		}
 		try expect(2, arguments, "infix:<+>", &runtime)
 		return try arithmetic(.add, &runtime, arguments[0], arguments[1])
 	}
@@ -518,11 +559,17 @@ enum CoreOperators {
 	}
 
 	static func infixTimes(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let answer = try runtime.fewOperands(arguments, "infix:<*>", identity: .int(1), single: .number) {
+			return answer
+		}
 		try expect(2, arguments, "infix:<*>", &runtime)
 		return try arithmetic(.mul, &runtime, arguments[0], arguments[1])
 	}
 
 	static func infixModulo(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let answer = try runtime.fewOperands(arguments, "infix:<%>", identity: nil, single: .number) {
+			return answer
+		}
 		try expect(2, arguments, "infix:<%>", &runtime)
 		return try arithmetic(.mod, &runtime, arguments[0], arguments[1])
 	}
@@ -533,7 +580,22 @@ enum CoreOperators {
 	}
 
 	static func infixConcat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try expect(2, arguments, "infix:<~>", &runtime)
+		if let answer = try runtime.fewOperands(arguments, "infix:<~>", identity: .string(""), single: .text) {
+			return answer
+		}
+		if arguments.count > 2 {
+			// The routine joins as many operands as it is given, from
+			// left to right.
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			var joined = runtime.heap.keep(try concat(&runtime, arguments[0], arguments[1]))
+			var index = 2
+			while index < arguments.count {
+				joined = runtime.heap.keep(try concat(&runtime, joined, arguments[index]))
+				index += 1
+			}
+			return joined
+		}
 		return try concat(&runtime, arguments[0], arguments[1])
 	}
 
@@ -636,6 +698,62 @@ public enum OperatorIdentity: Sendable, Equatable {
 	case num(Double)
 	/// A `Str`: the empty string for `~`.
 	case string(String)
+}
+
+/// What the routine of an infix operator gives for a single operand, as a
+/// reduction of one value calls it: `[+] '5'` is 5, `[~] 5` is `"5"`,
+/// `[min] '5'` is `'5'`.
+public enum SingleOperand: Sendable {
+	/// The operand as a number.
+	case number
+	/// The operand as a string.
+	case text
+	/// The operand as it is, without its container.
+	case itself
+}
+
+extension Runtime {
+	/// The answer of the routine of an infix operator called with fewer
+	/// than two operands, as a reduction calls it for no value or one:
+	/// without operands its identity, or a failure of class
+	/// `X::NoZeroArgMeaning` when it has none; one operand as `single`
+	/// says. `nil` for two operands or more, which the routine computes.
+	///
+	/// ```swift
+	/// if let answer = try runtime.fewOperands(arguments, "infix:<+|>", identity: .int(0), single: .number) {
+	/// 	return answer
+	/// }
+	/// ```
+	public mutating func fewOperands(
+		_ arguments: Arguments,
+		_ name: String,
+		identity: OperatorIdentity?,
+		single: SingleOperand
+	) throws(Raise) -> Value? {
+		if arguments.count >= 2 {
+			return nil
+		}
+		if arguments.count == 1 {
+			switch single {
+			case .number:
+				return try numify(arguments[0])
+			case .text:
+				return heap.makeStr(try stringify(arguments[0]))
+			case .itself:
+				return heap.decont(arguments[0])
+			}
+		}
+		switch identity {
+		case .int(let number):
+			return .int(number)
+		case .num(let number):
+			return .num(number)
+		case .string(let text):
+			return heap.makeStr(text)
+		case nil:
+			throw asFailure(raise(.noZeroArgMeaning, "No zero-argument meaning for: \(name)"))
+		}
+	}
 }
 
 extension Runtime {

@@ -1,0 +1,54 @@
+# What the file needs and the buffers do not have yet (stage 44): Str.encode and
+# the utf8 type, the fixed-width buf8..buf64 and blob8..blob64 types, subbuf,
+# subbuf-rw, allocate, reallocate, the list-changing methods on a buffer, the
+# ordering operators and ~ on buffers, and the buf/blob traits. Statements that
+# only use Buf.new, Blob.new, eq, ne, eqv and the like stay unmarked.
+# Most of the hidden code would die or fail to compile, so a todo cannot be
+# used. A hidden range is cut out by an embedded comment opened right before
+# its first statement and closed right before the line after it; the skipped
+# count is set by hand because the ranges hold loops (the number in each skip
+# is the count of assertions in the hidden range).
+@@ ok (~^"foo".encode eqv utf8.new(0x99, 0x90, 0x90)), 'prefix:<~^>';
+#?rakukit emit skip('stage 44: Str.encode and the utf8 type', 7); #`{{
+@@ my $a = Buf.new(1, 2, 3);
+#?rakukit emit }}#`('end of the skipped body');
+@@ ok $a lt $b,    'lt +';
+#?rakukit emit skip('stage 44: ordering operators and ~ on buffers', 11); #`{{
+@@ nok Buf.new(), 'empty Buf is false';
+#?rakukit emit }}#`('end of the skipped body');
+@@ ok Buf.new(1, 2, 3, 4).subbuf(2) eqv Buf.new(3, 4), '.subbuf(start)';
+#?rakukit emit skip('stage 44: subbuf, subbuf-rw, buf8..buf64, utf8, Buf append/push/prepend/unshift', 82); #`{{
+@@ # https://github.com/Raku/old-issue-tracker/issues/3702
+#?rakukit emit }}#`('end of the skipped body');
+@@ my $b = Buf.new(^100);
+#?rakukit emit skip('stage 44: Buf.subbuf', 2); #`{{
+@@10 }
+#?rakukit emit }}#`('end of the skipped body');
+@@2 my $b = Buf.new(^100);
+#?rakukit emit skip('stage 44: Buf.subbuf', 4); #`{{
+@@11 }
+#?rakukit emit }}#`('end of the skipped body');
+@@ for Blob, Buf -> $T {
+#?rakukit emit skip('stage 44: Blob/Buf allocate, reallocate, subbuf', 39); #`{{
+@@18 }
+#?rakukit emit }}#`('end of the skipped body');
+@@ # https://github.com/Raku/old-issue-tracker/issues/4711
+#?rakukit emit skip('stage 44: Str.encode in a subtest', 1); #`{{
+@@ # https://github.com/Raku/old-issue-tracker/issues/5460
+#?rakukit emit }}#`('end of the skipped body');
+@@ subtest 'Blob:D le Blob:D' => {
+#?rakukit emit skip('stage 44: le and ge on buffers', 2); #`{{
+@@23 }
+#?rakukit emit }}#`('end of the skipped body');
+@@ for buf8, buf16, buf32, buf64 -> \buf {
+#?rakukit emit skip('stage 44: fixed-width buf8/buf16/buf32/buf64 types', 8); #`{{
+@@25 }
+#?rakukit emit }}#`('end of the skipped body');
+@@ for Blob,blob8,blob16,blob32,blob64, Buf,buf8,buf16,buf32,buf64 -> \buf {
+#?rakukit emit skip('stage 44: fixed-width buf/blob types and the buf/blob traits', 20); #`{{
+@@29 }
+#?rakukit emit }}#`('end of the skipped body');
+@@ # https://github.com/rakudo/rakudo/issues/5348
+#?rakukit emit skip('stage 44: fixed-width buf64 type', 1); #`{{
+@@ # vim: expandtab shiftwidth=4
+#?rakukit emit }}#`('end of the skipped body');

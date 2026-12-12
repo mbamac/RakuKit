@@ -162,6 +162,34 @@ struct ClassSupport: BitwiseCopyable {
 	// is asked whether it has such a method.
 	var sink = Symbol.null
 	var sinkMethodCount: Int32 = 0
+	// `defined`, and the number of methods of that name code of a
+	// program has given to classes so far. While it is 0 no value is
+	// asked through a method whether it is defined.
+	var defined = Symbol.null
+	var definedMethodCount: Int32 = 0
+	// The methods a class answers a subscript with, and the number of
+	// methods with such a name (one that ends in `-KEY` or `-POS`) code
+	// of a program has given to classes so far. While it is 0 no
+	// subscript looks for one. See `Runtime/Subscripts.swift`.
+	var atKey = Symbol.null
+	var atPos = Symbol.null
+	var assignKey = Symbol.null
+	var assignPos = Symbol.null
+	var existsKey = Symbol.null
+	var existsPos = Symbol.null
+	var deleteKey = Symbol.null
+	var deletePos = Symbol.null
+	var subscriptMethodCount: Int32 = 0
+	// `WHICH`, counted the same way: the identity of a value is asked of
+	// a method only once a class has one.
+	var which = Symbol.null
+	var whichMethodCount: Int32 = 0
+	// `iterator` and `list`, and the number of methods `iterator` given
+	// to classes so far: a `for` loop walks an object of a class with
+	// one through its `list`, and asks no object before there is one.
+	var iterator = Symbol.null
+	var list = Symbol.null
+	var iteratorMethodCount: Int32 = 0
 	// The type of metaobjects.
 	var metaType = TypeID.null
 	// The types of the metaobjects of roles, subsets and enumerations,
@@ -699,6 +727,18 @@ extension Runtime {
 		// Every way code becomes a method of a class comes through here.
 		if name == "sink" {
 			classSupport.sinkMethodCount += 1
+		}
+		if name == "defined" {
+			classSupport.definedMethodCount += 1
+		}
+		if name.hasSuffix("-KEY") || name.hasSuffix("-POS") {
+			classSupport.subscriptMethodCount += 1
+		}
+		if name == "WHICH" {
+			classSupport.whichMethodCount += 1
+		}
+		if name == "iterator" {
+			classSupport.iteratorMethodCount += 1
 		}
 		guard let info = types.classInfo(type), info.pointee.memberRole != .null else {
 			return
@@ -1455,6 +1495,7 @@ extension Runtime {
 		classSupport.tweak = symbols.intern("TWEAK")
 		classSupport.new = symbols.intern("new")
 		classSupport.sink = symbols.intern("sink")
+		classSupport.defined = symbols.intern("defined")
 		guard let metaType = try? defineType(name: "Perl6::Metamodel::ClassHOW", parents: [.any]) else {
 			fatalError("RakuKit: the type of metaobjects cannot be defined")
 		}

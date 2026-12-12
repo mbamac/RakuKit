@@ -1,0 +1,9 @@
+# The reversal and cross forms of the function infix are stage 21.
+@@ is 3 R[&atan2] 4, atan2(4, 3), "3 R[&atan2] 4 == atan2(4, 3)";
+#?rakukit skip 'stage 21: reversal metaoperator R'
+@@ is 3 R[&atan2] 4, atan2(4, 3), "... and you can do it twice";
+#?rakukit skip 'stage 21: reversal metaoperator R'
+@@ is "%10s" [&sprintf] "step", "      step", "[&sprintf] works";
+#?rakukit skip 'stage 44: sprintf'
+@@ is ("%04x" X[&sprintf] 7, 11, 42), "0007 000b 002a", "X[&sprint] works";
+#?rakukit skip 'stage 44: sprintf (and cross metaoperator X, stage 21)'

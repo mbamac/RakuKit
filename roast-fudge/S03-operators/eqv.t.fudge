@@ -1,15 +1,12 @@
-# The negated operator !eqv (stage 21). The inherited todo before it is dropped.
+# The negated operator !eqv (stage 21). The todo marker before it is dropped: the assertion is skipped.
 ~~ ok (\$a !eqv \$b), "eqv on scalar references (1-4)";
 #?rakukit skip 'stage 21: negated operator !eqv'
 @@ ok 'a' eqv any(<a b c>), "eqv autothreads correctly";
 #?rakukit skip 'stage 21: junctions (any)'
-# Subtests that need Set (stage 19) and the sequence operator (stage 21) are hidden
-# in an embedded comment with curly brackets, opened and closed by emit (emit joins
-# its text with the next line).
-@@ subtest 'Setty eqv Setty' => {
-#?rakukit emit skip('stage 19: Set and SetHash', 1); #`{subtest 1:
+# Subtests that need the sequence operator (stage 21) are hidden in an embedded
+# comment with curly brackets, opened and closed by emit (emit joins its text
+# with the next line).
 @@ subtest 'Seq eqv List' => {
-#?rakukit emit }#`('stage 19: end of the skipped subtest')
 #?rakukit emit skip('stage 21: sequence operator (1..infinity)', 1); #`{subtest 2:
 @@ subtest 'Seq eqv Seq' => {
 #?rakukit emit }#`('stage 21: end of the skipped subtest')

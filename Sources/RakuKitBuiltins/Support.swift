@@ -17,6 +17,24 @@ enum Support {
 		value.isObject && runtime.heap.header(of: value.ref).isTypeObject
 	}
 
+	/// True for the type object `Mu` itself, read out of a container:
+	/// the one value the context prefixes have no candidate for.
+	static func isMuTypeObject(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		let content = runtime.heap.decont(value)
+		return isTypeObject(runtime, content) && runtime.heap.typeID(of: content) == .mu
+	}
+
+	/// The failure of a context prefix (`+`, `~`) applied to `Mu`, which
+	/// none of its candidates accepts. That of `-` is in the core.
+	static func noCandidateForMu(_ runtime: inout Runtime, _ name: String) -> Raise {
+		var candidates = ["(\\a)"]
+		if name == "prefix:<~>" {
+			candidates += ["(int $a)", "(num $a)", "(Str:D $a --> Str:D)", "(str $a --> str)"]
+		}
+		let lines = candidates.map { "    " + $0 }.joined(separator: "\n")
+		return runtime.raise(.multiNoMatch, "Cannot resolve caller \(name)(Mu:U); none of these signatures matches:\n" + lines)
+	}
+
 	/// True for `Nil`.
 	static func isNil(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
 		value == runtime.nilValue

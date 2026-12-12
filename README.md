@@ -8,16 +8,16 @@ RakuKit is an interpreter of the Raku language written in Swift: a library for e
 ## Project status
 
 > [!IMPORTANT]
-> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–17 are done (as of 2026-12-09). The library version is 0.1.0, and the API may still change.
+> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–19 are done (as of 2026-12-12). The library version is 0.1.0, and the API may still change.
 
 Done so far:
 
 - **Execution core**: 16-byte tagged values, a garbage-collected heap with a stress mode, a register bytecode VM, arbitrary-precision integers and rationals.
 - **Language core**: one-pass parser with the full operator precedence table, routines with full signatures, multi-dispatch, classes, roles and mixins, exceptions with resumable handlers, regexes and grammars with longest-token matching.
 - **Tooling**: the `Test` module, `EVAL`, typed exceptions, modules, the `rakuswift` tool, an embedding API with host procedures and `async` variants.
-- **Roast chapters**: lexical conventions, literals and quoting, statements, blocks and declarations, phasers and exceptions.
+- **Roast chapters**: lexical conventions, literals and quoting, statements, blocks and declarations, phasers and exceptions, operators (arithmetic, comparison, set, range, flip-flop, repetition, reduction, user-defined).
 
-Next: operators, smartmatch, junctions and metaoperators, built-in types, lists, arrays and hashes, numbers, signatures and multi-dispatch in full, classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
+Next: smartmatch, junctions and metaoperators, built-in types, lists, arrays and hashes, numbers, signatures and multi-dispatch in full, classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
 
 Tests at the end of stage 17:
 

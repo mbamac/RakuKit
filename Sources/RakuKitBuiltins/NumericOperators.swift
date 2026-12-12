@@ -54,6 +54,9 @@ enum NumericOperators {
 
 	static func prefixPlus(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "prefix:<+>", &runtime)
+		if Support.isMuTypeObject(runtime, arguments[0]) {
+			throw Support.noCandidateForMu(&runtime, "prefix:<+>")
+		}
 		let number = try NumberConversions.numifyKeepingFailure(&runtime, arguments[0])
 		// A value of an enumeration (`Order::Less`) is its number as a
 		// plain `Int`.
@@ -106,19 +109,33 @@ enum NumericOperators {
 		return runtime.intBitwise(operation, left, right)
 	}
 
+	// Fewer than two operands, as a reduction passes them: the identity of
+	// the operator, or the one operand as it is.
 	static func infixBitwiseOr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try bitwise(.or, "infix:<+|>", &runtime, arguments)
+		if let answer = try runtime.fewOperands(arguments, "infix:<+|>", identity: .int(0), single: .itself) {
+			return answer
+		}
+		return try bitwise(.or, "infix:<+|>", &runtime, arguments)
 	}
 
 	static func infixBitwiseAnd(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try bitwise(.and, "infix:<+&>", &runtime, arguments)
+		if let answer = try runtime.fewOperands(arguments, "infix:<+&>", identity: .int(-1), single: .itself) {
+			return answer
+		}
+		return try bitwise(.and, "infix:<+&>", &runtime, arguments)
 	}
 
 	static func infixBitwiseXor(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try bitwise(.xor, "infix:<+^>", &runtime, arguments)
+		if let answer = try runtime.fewOperands(arguments, "infix:<+^>", identity: .int(0), single: .itself) {
+			return answer
+		}
+		return try bitwise(.xor, "infix:<+^>", &runtime, arguments)
 	}
 
 	static func infixShiftLeft(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let answer = try runtime.fewOperands(arguments, "infix:«+<»", identity: nil, single: .itself) {
+			return answer
+		}
 		try Support.expect(2, arguments, "infix:«+<»", &runtime)
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -127,6 +144,9 @@ enum NumericOperators {
 	}
 
 	static func infixShiftRight(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let answer = try runtime.fewOperands(arguments, "infix:«+>»", identity: nil, single: .itself) {
+			return answer
+		}
 		try Support.expect(2, arguments, "infix:«+>»", &runtime)
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -162,6 +182,9 @@ enum NumericOperators {
 	}
 
 	static func infixPower(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let answer = try runtime.fewOperands(arguments, "infix:<**>", identity: .int(1), single: .number) {
+			return answer
+		}
 		try Support.expect(2, arguments, "infix:<**>", &runtime)
 		return try power(&runtime, arguments[0], arguments[1])
 	}
@@ -198,8 +221,29 @@ enum NumericOperators {
 	// `/`: two Ints make a Rat, also when the division leaves nothing over
 	// (`6 / 3`), and a zero divisor gives a Rat with denominator 0 rather
 	// than a failure. Only a Num division by zero fails.
+	// A range divided by a real number: the range of its ends divided,
+	// leaving out the same ends. `nil` for any other pair of operands.
+	static func rangeDivided(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Value? {
+		let range = runtime.heap.decont(lhs)
+		let divisor = runtime.heap.decont(rhs)
+		guard runtime.isRange(range), runtime.isRealNumber(divisor), let divide = runtime.findRoutine("infix:</>") else {
+			return nil
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let low = runtime.heap.keep(try runtime.callNative(divide, [runtime.rangeLowerEnd(range.ref), divisor]))
+		let high = runtime.heap.keep(try runtime.callNative(divide, [runtime.rangeUpperEnd(range.ref), divisor]))
+		return try runtime.makeRange(from: low, to: high, flags: runtime.rangeFlags(range.ref))
+	}
+
 	static func infixDivide(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let answer = try runtime.fewOperands(arguments, "infix:</>", identity: nil, single: .number) {
+			return answer
+		}
 		try Support.expect(2, arguments, "infix:</>", &runtime)
+		if let divided = try rangeDivided(&runtime, arguments[0], arguments[1]) {
+			return divided
+		}
 		switch try runtime.numericOperands(arguments[0], arguments[1]) {
 		case .ints(let left, let right):
 			return runtime.makeRationalResult(wideNumerator: Int128(left), wideDenominator: Int128(right), fat: false)
@@ -270,6 +314,9 @@ enum NumericOperators {
 	// `gcd` and `lcm` work on the integer parts of their operands; both
 	// results are never negative.
 	static func infixGCD(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let answer = try runtime.fewOperands(arguments, "infix:<gcd>", identity: nil, single: .number) {
+			return answer
+		}
 		try Support.expect(2, arguments, "infix:<gcd>", &runtime)
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -278,6 +325,9 @@ enum NumericOperators {
 	}
 
 	static func infixLCM(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let answer = try runtime.fewOperands(arguments, "infix:<lcm>", identity: nil, single: .number) {
+			return answer
+		}
 		try Support.expect(2, arguments, "infix:<lcm>", &runtime)
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }

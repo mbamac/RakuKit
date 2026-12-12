@@ -373,11 +373,8 @@ enum Ordering {
 			return nil
 		}
 		let flags = runtime.rangeFlags(value.ref)
-		var max = runtime.heap.field(value.ref, RangeLayout.max)
-		if !max.isInt && !runtime.heap.isBigInt(max) {
-			max = .num(.infinity)
-		}
-		return (runtime.heap.field(value.ref, RangeLayout.min), flags.contains(.excludesMin), max, flags.contains(.excludesMax))
+		let max = runtime.rangeUpperEnd(value.ref)
+		return (runtime.rangeLowerEnd(value.ref), flags.contains(.excludesMin), max, flags.contains(.excludesMax))
 	}
 
 	// Two values that hold values: element by element, then by length. A
@@ -631,8 +628,10 @@ enum Ordering {
 		let function = runtime.heap.decont(by)
 		let hasFunction = !function.isAbsent && runtime.heap.isDefined(function)
 		if hasFunction {
-			let arity = runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("arity"), on: function))
-			comparator = arity.isInt && arity.intValue == 2
+			// By how many it takes at most, as a sort tells them apart:
+			// the value of an operator takes two and requires none.
+			let count = runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("count"), on: function))
+			comparator = count.isInt && count.intValue >= 2
 		}
 		var best = Value.absent
 		var bestKey = Value.absent
@@ -687,19 +686,13 @@ enum Ordering {
 			}
 			var ends: (Value, Value)
 			if runtime.isRange(element) {
-				let first = runtime.rangeFirst(element.ref)
-				if let last = runtime.rangeLast(element.ref) {
-					ends = (.int(first), .int(last))
-				} else {
-					ends = (.int(first), .num(.infinity))
-				}
+				ends = rangeBounds(runtime, element)
 			} else if runtime.heap.isList(element) || runtime.isSeq(element) {
 				let inner = try runtime.heap.keep(minmax(&runtime, runtime.heap.keep(ListOrdering.elements(&runtime, element))))
 				guard runtime.isRange(inner) else {
 					continue
 				}
-				let first = runtime.rangeFirst(inner.ref)
-				ends = (.int(first), .int(runtime.rangeLast(inner.ref) ?? first))
+				ends = rangeBounds(runtime, inner)
 			} else {
 				ends = (element, element)
 			}
@@ -718,11 +711,19 @@ enum Ordering {
 		if low.isAbsent {
 			throw runtime.raise(.notYetImplemented, "minmax of nothing not yet implemented. Sorry.")
 		}
-		let lowNumber = runtime.heap.plainInt(low)
-		let highNumber = runtime.heap.plainInt(high)
-		guard lowNumber.isInt && highNumber.isInt else {
-			throw runtime.raise(.notYetImplemented, "Ranges with ends other than Int not yet implemented. Sorry.")
+		return try runtime.makeRange(from: runtime.heap.plainInt(low), to: runtime.heap.plainInt(high), flags: [])
+	}
+
+	// The smallest and the largest value of a range: its first and last
+	// number when it is walked by number, its ends otherwise.
+	static func rangeBounds(_ runtime: borrowing Runtime, _ range: Value) -> (Value, Value) {
+		if runtime.isIntegerRange(range.ref) {
+			let first = runtime.rangeFirst(range.ref)
+			guard let last = runtime.rangeLast(range.ref) else {
+				return (.int(first), .num(.infinity))
+			}
+			return (.int(first), .int(last))
 		}
-		return runtime.makeRange(min: lowNumber.intValue, max: highNumber.intValue)
+		return (runtime.rangeLowerEnd(range.ref), runtime.rangeUpperEnd(range.ref))
 	}
 }

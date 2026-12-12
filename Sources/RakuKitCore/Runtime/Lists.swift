@@ -170,6 +170,13 @@ enum CoreLists {
 			}
 			return value
 		}
+		if runtime.classSupport.subscriptMethodCount != 0 {
+			// An object whose class answers the subscript itself.
+			let receiver = runtime.heap.decont(target)
+			if !runtime.heap.isList(receiver), let found = try runtime.elementThroughMethod(receiver, index, positional: true) {
+				return found
+			}
+		}
 		// Code as the index is run first: it may store into the target.
 		let place = try runtime.elementPlace(index, in: target)
 		let object = runtime.heap.decont(target)
@@ -194,6 +201,12 @@ enum CoreLists {
 			return value.isAbsent ? runtime.nilValue : value
 		}
 		if runtime.isRange(object) {
+			guard runtime.isIntegerRange(object.ref) else {
+				// Walked to the position; the range lies in the register of
+				// the operand, or in the container that does.
+				let value = try runtime.rangeValue(object, at: position)
+				return value.isAbsent ? runtime.nilValue : value
+			}
 			let first = runtime.rangeFirst(object.ref)
 			if let last = runtime.rangeLast(object.ref), first + Int64(position) > last {
 				return runtime.nilValue
@@ -236,8 +249,18 @@ enum CoreLists {
 	}
 
 	static func postcircumfixIndex(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		// With adverbs, or without an index, the library answers; it is
+		// handed the arguments as they are, so that it sees those passed by
+		// name.
+		if arguments.count != 2 || runtime.namedArgumentCount(of: arguments) > 0,
+			let adverbs = runtime.findRoutine(Runtime.positionalAdverbsRoutineName)
+		{
+			return try runtime.natives.function(adverbs)(&runtime, arguments)
+		}
 		try CoreOperators.expect(2, arguments, "postcircumfix:<[ ]>", &runtime)
-		return try atPos(&runtime, arguments[0], arguments[1])
+		// The index as it is: a list, a range or the star outside of a
+		// container asks for a slice.
+		return try runtime.elements(of: arguments[0], at: arguments[1], positional: true)
 	}
 }
 
@@ -523,6 +546,13 @@ extension Runtime {
 			let list = try reify(object)
 			return Int64(heap.listCount(list.ref))
 		}
+		if isRange(object) && !isIntegerRange(object.ref) {
+			let count = heap.plainInt(try rangeCount(object))
+			guard count.isInt else {
+				throw raise(.internalError, "A range of more than 2**63 elements cannot be indexed")
+			}
+			return count.intValue
+		}
 		if isRange(object) {
 			guard let last = rangeLast(object.ref) else {
 				throw raise(
@@ -638,7 +668,11 @@ extension Runtime {
 	// is the key object, and no new one is made.
 	mutating func makeVivifier(owner: Value, key: String, from original: Value) -> Value {
 		let given = heap.decont(original)
-		if heap.isStr(given) && heap.typeID(of: given) == .str {
+		// A hash that keeps its keys as objects stores an element under
+		// the identity of its key, never under the key itself.
+		let holder = heap.decont(owner)
+		let keepsObjects = holder.isObject && heap.isHash(holder) && isObjectHash(holder.ref)
+		if !keepsObjects && heap.isStr(given) && heap.typeID(of: given) == .str {
 			return makeVivifier(owner: owner, place: given)
 		}
 		let scope = heap.openScope()
@@ -659,6 +693,13 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		heap.protect(.container(container))
 		heap.protect(value)
+		if isSubscriptProxy(container) {
+			// The element of an object whose class stores through a
+			// method: the class is told, and the container stays what it
+			// is for the next assignment.
+			try storeThroughProxy(container, value)
+			return
+		}
 		let place = heap.field(container, VivifierLayout.index)
 		var owner = heap.field(container, VivifierLayout.array)
 		// The container may be all that holds its owner (an element of an
@@ -747,8 +788,14 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		heap.protect(.object(array))
 		heap.protect(source)
-		// What is produced on demand is produced now, all of it.
-		let whole = heap.keep(try reify(source))
+		// What is produced on demand is produced now, all of it. A hash
+		// outside of a container gives its pairs.
+		let whole: Value
+		if !source.isContainer && heap.isHash(source) && heap.isDefined(source) {
+			whole = heap.keep(hashPairs(source.ref))
+		} else {
+			whole = heap.keep(try reify(source))
+		}
 		let values = heap.keep(snapshotElements(of: whole))
 		let count = heap.listCount(values.ref)
 		let fresh = heap.keep(makeEmptyList(type: .list, capacity: count))
@@ -786,14 +833,17 @@ extension Runtime {
 		}
 		heap.protect(source)
 		let whole: Value
-		if let needed = containerCount(of: targets), isRange(source), rangeLast(source.ref) == nil {
+		if let needed = containerCount(of: targets), isRange(source), isInfiniteRange(source.ref) {
 			// A range without an upper end cannot be read to its end, and
 			// does not have to be: every target takes one value.
-			let first = rangeFirst(source.ref)
 			whole = heap.keep(makeEmptyList(type: .list, capacity: needed))
 			var taken = 0
 			while taken < needed {
-				listPush(whole, .int(first &+ Int64(taken)))
+				let value = try rangeValue(source, at: taken)
+				if value.isAbsent {
+					break
+				}
+				listPush(whole, value)
 				taken += 1
 			}
 		} else {

@@ -258,6 +258,8 @@ extension Expr {
 			return "(pair \(pair.key) \(pair.value.treeDescription))"
 		case .hashComposer(let composer):
 			return TreeText.list("hash", composer.content.map { [$0.treeDescription] } ?? [])
+		case .objectHashComposer(let composer):
+			return TreeText.list("object-hash", composer.content.map { [$0.treeDescription] } ?? [])
 		case .arrowBlock(let block):
 			return "(arrow \(block.signature.treeDescription) \(block.body.treeDescription))"
 		case .protoDispatch:
@@ -708,6 +710,9 @@ enum TreeText {
 	/// `(is default …)` and one `(will leave (arrow …))` for each block, in source order.
 	static func variableTraits(_ traits: VariableTraits) -> [String] {
 		var parts: [String] = []
+		if let keyType = traits.keyType {
+			parts.append("(keys \(keyType.text))")
+		}
 		if let defaultValue = traits.defaultValue {
 			parts.append("(is default \(defaultValue.treeDescription))")
 		}

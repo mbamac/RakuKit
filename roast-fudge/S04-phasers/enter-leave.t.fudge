@@ -1,5 +1,5 @@
 # LEAVE does not see $! of an outer try when no exception left the block; this
-# is not required behaviour.
+# is not implemented.
 ~~ is $str, 'ayeno', '$! not set in LEAVE if exception not thrown';
 #?rakukit todo 'excluded: $! in LEAVE without an exception is not required behaviour'
 # The hyper method call @ex>>.message is stage 21 (hyper operators).
@@ -8,9 +8,6 @@
 # The term now and Duration are stage 52 (time); the block has 1 assertion.
 @@ { # https://github.com/rakudo/rakudo/issues/1455
 #?rakukit skip 'stage 52: now and Duration'
-# The set operator ∪= is stage 19; the block has 1 assertion.
-@@27 {
-#?rakukit skip 'stage 19: set union operator'
 # The twigil variable $?FILE is stage 38 (special variables); the block has 2 assertions.
 @@30 {
 #?rakukit 2 skip 'stage 38: $?FILE'

@@ -52,8 +52,8 @@ enum BufferForms {
 
 	// MARK: Methods
 
-	// `Buf.new(BYTE, …)`: a buffer of the bytes given. A list among the
-	// arguments gives its elements. A whole number outside 0 to 255 wraps
+	// `Buf.new(BYTE, …)`: a buffer of the bytes given. A list, a sequence
+	// or a range among the arguments gives its elements. A whole number outside 0 to 255 wraps
 	// around; anything that is not a whole number is a type error.
 	static func bufferNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
@@ -63,7 +63,11 @@ enum BufferForms {
 		var position = 0
 		var index = 1
 		while index < arguments.count {
-			let argument = runtime.heap.decont(arguments[index])
+			var argument = runtime.heap.decont(arguments[index])
+			// A sequence or a range gives its values, as a list does.
+			if runtime.isSeq(argument) || runtime.isRange(argument) {
+				argument = runtime.heap.keep(try runtime.reify(argument))
+			}
 			if runtime.heap.isList(argument) && !Support.isTypeObject(runtime, argument) {
 				runtime.heap.protect(argument)
 				var inner = 0

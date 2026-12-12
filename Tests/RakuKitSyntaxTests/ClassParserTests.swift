@@ -463,10 +463,24 @@ struct MethodParserTests {
 	@Test("forms of methods outside the supported subset are not yet implemented", arguments: [
 		"class A { method !p() { } }", "class A { method ^m($o) { } }", "class A { method m() is rw { } }",
 		"class A { method m(::?CLASS:D: $x) { } }", "class A { method m { self!p } }",
-		"class A { method m { $x.foo:bar('baz')() } }", "$x.foo:bar", "$x.foo:!bar",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	// The language compiles a call of the result of a method call that has a
+	// pair and arguments; the parser does not read the postfix yet.
+	@Test("a pair and arguments after a method call, then a call of the result, are read")
+	func pairArgumentsAndCall() throws {
+		_ = try tree("class A { method m { $x.foo:bar('baz')() } }")
+	}
+
+	@Test("a pair after a method call is an argument by name of that call", arguments: [
+		TreeCase("$x.foo:bar", "(method foo (var $x) (named bar (name True)))"),
+		TreeCase("$x.foo:!bar", "(method foo (var $x) (named bar (name False)))"),
+	])
+	func pairAfterMethodCall(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
 	}
 }
 

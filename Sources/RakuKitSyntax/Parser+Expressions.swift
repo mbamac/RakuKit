@@ -73,11 +73,16 @@ extension Parser {
 		/// A prefix operator applied like a method, as in `$x.:<->`; the
 		/// range runs from the dot to the closing bracket.
 		case prefixCall(OperatorEntry, SourceRange)
+		/// A method called on every element of the term instead of on the
+		/// term, as in `@a>>.abs`; the range runs from the angle brackets
+		/// to the end of the arguments.
+		case hyperMethodCall(MethodCallSuffix)
 
 		var precedence: Precedence {
 			switch self {
 			case .symbol(let entry, _): return entry.precedence
-			case .methodCall, .metaMethodCall, .subscripted, .invocation, .indirectMethodCall, .routineCall, .prefixCall:
+			case .methodCall, .metaMethodCall, .subscripted, .invocation, .indirectMethodCall, .routineCall, .prefixCall,
+				.hyperMethodCall:
 				return .methodCall
 			}
 		}
@@ -85,6 +90,7 @@ extension Parser {
 		var symbol: String {
 			switch self {
 			case .symbol(let entry, _): return entry.symbol
+			case .hyperMethodCall(let suffix): return ">>." + suffix.name
 			case .prefixCall(let entry, _): return ".:<" + entry.symbol + ">"
 			case .routineCall(let suffix): return ".&" + suffix.name
 			case .methodCall(let suffix): return "." + suffix.name
@@ -163,8 +169,10 @@ extension Parser {
 				let beforeInfix = lexer.position
 				try lexer.skipWhitespace()
 				guard let match = try matchInfix() ?? impliedComma(after: operands.last) else {
-					if !adverbsAreTooLoose, pending.isEmpty {
-						try refuseAdverbOnLiteral(operands)
+					if !adverbsAreTooLoose, adverbFollows(at: lexer.position),
+						try applyAdverb(to: &operands, pending: &pending, tighterThan: limit)
+					{
+						continue
 					}
 					lexer.position = beforeInfix
 					break parsing
@@ -299,7 +307,13 @@ extension Parser {
 					infix.isBinding = true
 					pending.append(.infix(infix))
 					continue parsing
-				case .comma, .ordinary, .localizer:
+				case .comma, .ordinary, .localizer, .infixedFunction:
+					if entry.precedence == .conditional && entry.symbol.contains("ff") {
+						// A flip-flop matches its sides against the topic,
+						// which it uses without naming it.
+						scopeFacts[scopeFacts.count - 1].usesTopic = true
+						_ = environment.isDeclared(Variable(sigil: .scalar, name: "_", range: range))
+					}
 					let infix = PendingInfix(
 						entry: entry, range: range, comparisonPrecedence: entry.precedence,
 						conditionalMiddle: nil, assignmentKind: nil)
@@ -710,8 +724,12 @@ extension Parser {
 		if lexer.scalar(at: position) == "[" {
 			// An infix operator in square brackets is that operator, with
 			// its precedence; the brackets may be doubled and so on.
+			if lexer.scalar(at: position + 1) == "&" {
+				return infixedFunction(at: position)
+			}
 			guard let inner = infixOperator(at: position + 1), inner.assignmentBase == nil,
-				inner.entry.role == .ordinary, !inner.entry.traits.contains(.fiddly),
+				inner.entry.role == .ordinary || inner.entry.role == .infixedFunction,
+				!inner.entry.traits.contains(.fiddly),
 				lexer.scalar(at: position + 1 + inner.length) == "]"
 			else {
 				return nil
@@ -772,6 +790,9 @@ extension Parser {
 	/// Finds the infix operator at the cursor without consuming it.
 	func matchInfix() throws -> InfixMatch? {
 		let position = lexer.position
+		if lexer.peek(1) == "~" {
+			try refuseForeignMatchOperator(at: position)
+		}
 		guard let match = infixOperator(at: position) else {
 			if lexer.peek() == "[" {
 				// Where an operator is expected, a bracket holds one. A
@@ -804,6 +825,25 @@ extension Parser {
 			throw notYetImplemented("Metaoperators", at: position)
 		}
 		return match
+	}
+
+	/// Reports `=~` and `!~` where an infix operator is expected: how other
+	/// languages write a match and a negated match. `=~=` and `!~~` are
+	/// operators of their own, and `!~` counts only with space after it.
+	/// - Parameter position: Where an infix operator would start; a tilde stands one further.
+	@inline(never)
+	func refuseForeignMatchOperator(at position: Int) throws {
+		let first = lexer.scalar(at: position)
+		let third = lexer.scalar(at: position + 2)
+		if first == "=" && third != "=" {
+			throw makeError(
+				.obsolete(old: "=~ to do pattern matching", replacement: "~~", when: "in Raku"), at: position + 2)
+		}
+		if first == "!" && CharacterClass.isWhitespace(third) {
+			throw makeError(
+				.obsolete(old: "!~ to do negated pattern matching", replacement: "!~~", when: "in Raku"),
+				at: position + 2)
+		}
 	}
 
 	/// Reports a metaoperator that its operator can never take: an operator
@@ -1019,6 +1059,11 @@ extension Parser {
 				Operand(
 					expression: Expr(kind: .chain(chain), range: range),
 					isItemTarget: right.isItemTarget, openChain: infix.entry.precedence))
+		} else if infix.entry.role == .infixedFunction {
+			operands.append(
+				Operand(
+					expression: infixedFunctionCall(reference, left.expression, right.expression),
+					isItemTarget: false, openChain: nil))
 		} else {
 			operands.append(
 				Operand(
@@ -1051,6 +1096,8 @@ extension Parser {
 			// `$x.:<->` is `-$x`: the operator, applied where a method would be.
 			let reference = OperatorReference(entry: entry, range: range)
 			return Expr(kind: .prefix(reference, expression), range: expression.range.union(range))
+		case .hyperMethodCall(let suffix):
+			return hyperMethodCall(suffix, on: expression)
 		case .routineCall(let suffix):
 			// `$x.&f(1)` is `f($x, 1)`: an ordinary call by name.
 			let name = Name(parts: (suffix.qualifier?.name.parts ?? []) + [suffix.name])

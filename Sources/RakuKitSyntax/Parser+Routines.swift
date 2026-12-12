@@ -58,19 +58,26 @@ extension Parser {
 
 		var name: Name? = nil
 		var nameRange: SourceRange? = nil
+		var declaredOperator: DeclaredOperator? = nil
 		if let word = lexer.peekIdentifier() {
 			var nameEnd = word.end
 			if lexer.scalar(at: word.end) == ":" {
 				// `a::b` is a name in a package and `infix:<+>` declares an
 				// operator; `a:b<c>` is a plain name that happens to be long.
-				guard let extended = nameExtensionEnd(from: word.end) else {
+				if let declared = try declareOperator(named: word) {
+					declaredOperator = declared
+					nameEnd = declared.end
+				} else if let extended = nameExtensionEnd(from: word.end) {
+					nameEnd = extended
+				} else {
 					let feature = lexer.scalar(at: word.end + 1) == ":" ? "Package-qualified routine names" : "Operator declarations"
 					throw notYetImplemented(feature, at: lexer.position)
 				}
-				nameEnd = extended
 			}
 			let range = SourceRange(lexer.position, nameEnd)
-			let routineName = Name(lexer.source.text(in: lexer.position..<nameEnd))
+			// An operator is named the way a use of it looks for its
+			// routine, however the declaration brackets the symbol.
+			let routineName = Name(declaredOperator?.name ?? lexer.source.text(in: lexer.position..<nameEnd))
 			name = routineName
 			nameRange = range
 			lexer.position = nameEnd
@@ -104,7 +111,13 @@ extension Parser {
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
 		}
+		if let declaredOperator {
+			try parseOperatorTraits(of: declaredOperator)
+		}
 		let (traits, export) = try parseRoutineTraits(unsupported: "Traits on routines")
+		if let declaredOperator {
+			try parseOperatorTraits(of: declaredOperator)
+		}
 		guard lexer.peek() == "{" else {
 			if lexer.peek() == ";" {
 				// A semicolon in place of the body would make the rest of
@@ -653,6 +666,8 @@ extension Parser {
 		let start = lexer.position
 		var type: TypeConstraint? = nil
 		var typeCapture: TypeCapture? = nil
+		// Empty, or the one condition of a parameter written as a named value.
+		var valueCondition: [WhereClause] = []
 		if lexer.matches("::") {
 			guard allowsTypeCapture, let captureEnd = lexer.identifierEnd(from: start + 2) else {
 				throw notYetImplemented("Type captures and compile-time types in signatures", at: start)
@@ -669,6 +684,8 @@ extension Parser {
 			if Sigil(scalar: probe.peek()) != nil {
 				lexer.position = probe.position
 			}
+		} else if let value = try parseValueParameter() {
+			valueCondition = [value]
 		} else {
 			type = try parseTypeConstraint()
 			if type != nil && lexer.matches("::") {
@@ -779,6 +796,11 @@ extension Parser {
 				throw notYetImplemented("Parameters of this form", at: lexer.position)
 			}
 			throw makeError(.malformed(what: "parameter"), at: lexer.position)
+		} else if !valueCondition.isEmpty {
+			// The value is the condition of the parameter, like a literal;
+			// what type it has is only known when the program runs.
+			constraints += valueCondition
+			isLiteral = true
 		} else if startsLiteralParameter() {
 			if type != nil {
 				throw makeError(
@@ -802,6 +824,10 @@ extension Parser {
 		}
 		if kind == .capture && variable != nil {
 			throw makeError(.malformed(what: "parameter"), at: start)
+		}
+		if !valueCondition.isEmpty && !isLiteral {
+			// A value stands for the whole parameter; nothing follows it.
+			throw makeError(.malformed(what: "parameter"), at: lexer.position)
 		}
 		if variableGivesName, let variable {
 			names.append(variable.name)
@@ -1044,6 +1070,39 @@ extension Parser {
 			}
 		}
 		return signature
+	}
+
+	/// Parses the name of a value written in the place of a parameter, as
+	/// in `sub f(red) { … }` with `red` a value of an enumeration or a
+	/// constant: the argument has to match that value. The cursor is where
+	/// a parameter starts.
+	///
+	/// A name that stands for a type is the type of a parameter and is
+	/// not read here.
+	/// - Returns: The condition that holds the value, or nil (with the
+	///   cursor unmoved) when no name of a value stands at the cursor.
+	@inline(never)
+	mutating func parseValueParameter() throws -> WhereClause? {
+		let start = lexer.position
+		guard let word = lexer.peekIdentifier() else {
+			return nil
+		}
+		var parts = [word.text]
+		var end = word.end
+		while lexer.scalar(at: end) == ":" && lexer.scalar(at: end + 1) == ":",
+			let next = lexer.identifierEnd(from: end + 2)
+		{
+			parts.append(lexer.source.text(in: (end + 2)..<next))
+			end = next
+		}
+		let name = Name(parts: parts)
+		guard environment.classify(name) == .term else {
+			return nil
+		}
+		let scope = openScope(.constraint)
+		lexer.position = end
+		closeScope()
+		return WhereClause(expression: Expr(kind: .termName(name), range: SourceRange(start, end)), scope: scope)
 	}
 
 	/// True when a literal value that can stand for a parameter starts at

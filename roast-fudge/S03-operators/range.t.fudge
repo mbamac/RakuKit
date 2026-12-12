@@ -1,0 +1,29 @@
+@@ is (1..5 Z <a b c>).flat.join('|'), '1|a|2|b|3|c', 'Ranges and infix:<Z>';
+#?rakukit skip 'stage 21: zip operator Z'
+@@ is (1..2 Z <a b c>).flat.join('|'), '1|a|2|b',     'Ranges and infix:<Z>';
+#?rakukit skip 'stage 21: zip operator Z'
+@@ is (<c b a> Z 1..5).flat.join('|'), 'c|1|b|2|a|3', 'Ranges and infix:<Z>';
+#?rakukit skip 'stage 21: zip operator Z'
+@@ is (1..6 Z 'a' .. 'c').flat.join, '1a2b3c',   'Ranges and infix:<Z>';
+#?rakukit skip 'stage 21: zip operator Z'
+# The four reversed variants (R..) are removed from the list; the loop makes
+# 6 assertions per variant, so 24 are skipped. emit joins its text with the next
+# line, and the final # turns that line into a comment.
+@@ my @opvariants = «.. ^.. ..^ ^..^ ' R..' ' R^..' ' R..^' ' R^..^'»;
+#?rakukit emit my @opvariants = (); skip('stage 21: precedence warning class X::Worry::Precedence::Range and reversal metaoperator R', 48); #
+# Mixing a role into a Range value (but) is stage 37 and aborts the file. The
+# 10 assertions that use it are hidden in an embedded comment with curly
+# brackets; the second emit closes the subtest, which the comment swallowed.
+@@ my $r := (2..^5) but Meows;
+#?rakukit emit skip('stage 37: but with a role on a Range value', 10); #`{assertions on a Range with a role:
+@@ # ranges can have an offset applied
+#?rakukit emit }
+# A junction (one) smartmatched against a Range.
+@@ is-deeply (so (3,0).one ~~ (1 .. 9)), True, 'Junction ~~ Range ok';
+#?rakukit todo 'stage 21: junctions (one)'
+# A junction in the predicate aborts the file (autothreading is stage 21).
+@@ is (0..3).grep({$_ == 1|3}).join('|'),  '1|3',     '.grep works on ranges';
+#?rakukit skip 'stage 21: junctions'
+# A single assertion: the method trans of Str is missing (the call is inside lives-ok).
+@@ lives-ok {("a".."b").map({.trans(""=>"")}).raku},
+#?rakukit todo 'stage 40: Str.trans'

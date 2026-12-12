@@ -378,8 +378,8 @@ struct BindingParserTests {
 		TreeCase("my @c := @a", "(my @c (:= (var @a)))"),
 		TreeCase("my %c := %h", "(my %c (:= (var %h)))"),
 		TreeCase("my $c := $b", "(my $c (:= (var $b)))"),
-		TreeCase("my $c := 1, 2", "(list , (my $c (:= (int 1))) (int 2))"),
-		TreeCase("my @c := 1, 2", "(list , (my @c (:= (int 1))) (int 2))"),
+		TreeCase("my $c := 1, 2", "(my $c (:= (list , (int 1) (int 2))))"),
+		TreeCase("my @c := 1, 2", "(my @c (:= (list , (int 1) (int 2))))"),
 	])
 	func declarations(_ testCase: TreeCase) throws {
 		try expectParsed(testCase)

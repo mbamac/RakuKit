@@ -199,6 +199,12 @@ extension CodeGenerator {
 		beginFunction(kind: kind, name: name, parameterCount: parameterCount, closureType: closureType, at: position)
 		defer { endFunction() }
 		builder.marks = marks
+		if let written = signature?.returnType, written.arguments == nil, written.native == nil,
+			let declared = typeID(named: written.name.text, runtime)
+		{
+			// What the code says it returns, for whoever asks it (`.of`).
+			builder.returnType = declared
+		}
 		if kind == .routine {
 			// What a `return` in the routine, or in a block nested in it,
 			// checks its value against.

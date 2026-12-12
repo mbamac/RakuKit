@@ -1,4 +1,4 @@
-# Test::Idempotence (a package of Roast, left alone) uses s:g///, which does not
+# Test::Idempotence (a test module the file loads) uses s:g///, which does not
 # compile before stage 40, so the module and its 6 assertions are skipped; the
 # rest of the file runs. Emit joins its text with the next line: here it turns
 # the use line into a comment.
@@ -15,3 +15,5 @@
 #?rakukit 5 skip 'stage 40: Test::Idempotence needs s:g///'
 @@ is-perl-idempotent(((Nil) => 42));
 #?rakukit skip 'stage 40: Test::Idempotence needs s:g///'
+# The todo marker of the colonpair assignment is dropped: the assertion passes.
+~~ is-deeply @a, [:a, :!b, :42c], 'do colonpairs get assigned ok';

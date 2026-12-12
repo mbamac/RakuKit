@@ -367,6 +367,7 @@ struct BytecodeTests {
 		builder.emitLeaveReturn(p0)
 		builder.emitEndHandler(p0)
 		builder.emitEndLeave()
+		builder.emitDefinedness(t2, of: p0)
 		// The nested code of a closure is a constant of the enclosing code, a
 		// value that exists before the enclosing code is finished.
 		var nested = CodeBuilder(name: "nested", parameterCount: 0)
@@ -451,6 +452,7 @@ struct BytecodeTests {
 			"leaveReturn r0, r0",
 			"endHandler r0, r0",
 			"endLeave r0, r0",
+			"definedness r4, r0",
 			"closure r2, k7 (<Code>)",
 			"loadCapture r2, 0",
 			"newArray r2, k3 (<ContainerDescriptor>)",
@@ -499,6 +501,20 @@ struct BytecodeTests {
 		let outcome = runCode(&runtime, code)
 		#expect(lines == ["loadInt r0, 1", "jump @3", "loadInt r0, 2", "ret r0"])
 		#expect(outcome == .value(.int(1)))
+	}
+
+	@Test func definednessInstructionAnswersTrueForPlainValues() throws {
+		var runtime = try makeVMRuntime(.plain)
+		var builder = CodeBuilder(name: "definedness", parameterCount: 1)
+		let value = builder.parameter(0)
+		let answer = builder.newRegister()
+		builder.emitDefinedness(answer, of: value)
+		builder.emit(.ret, answer)
+		let code = try assembleCode(&runtime, builder)
+		let lines = runtime.disassemble(code.ref)
+		#expect(lines == ["definedness r1, r0", "ret r1"])
+		#expect(runCode(&runtime, code, [.int(5)]) == .value(.bool(true)))
+		#expect(runCode(&runtime, code, [.num(1.5)]) == .value(.bool(true)))
 	}
 
 	@Test func backwardJumpRepeatsInstructions() throws {

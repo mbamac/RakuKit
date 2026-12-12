@@ -225,23 +225,52 @@ class X::Cannot::Empty is Exception {
 	has $.what;
 }
 
+# Thrown by `..` for a value that cannot be the end of a range.
+class X::Range::InvalidArg is Exception {
+	has $.got;
+	method message() {
+		$.got.^name ~ " objects are not valid endpoints for Ranges"
+	}
+}
+
+# Thrown by a subscript given adverbs it does not know or cannot combine,
+# and made by programs with `.new`. `unexpected` and `nogo` are lists of
+# adverb names, `what` names the kind of subscript and `source` the text
+# of the subscripted variable. The message is built from the attributes
+# and wrapped at 72 columns.
 class X::Adverb is Exception {
 	has $.what;
 	has $.source;
-	has @.unexpected;
-	has @.nogo;
+	has $.unexpected;
+	has $.nogo;
 	method message() {
+		my @unexpected = $.unexpected.defined ?? $.unexpected.list !! ();
+		my @nogo = $.nogo.defined ?? $.nogo.list !! ();
 		my $text = '';
-		if @.unexpected.elems {
-			$text = @.unexpected.elems > 1
-				?? @.unexpected.elems ~ " unexpected adverbs ('" ~ @.unexpected.join("', '") ~ "')"
-				!! "Unexpected adverb '" ~ @.unexpected[0] ~ "'"
+		if @unexpected.elems == 1 {
+			$text = "Unexpected adverb '" ~ @unexpected[0] ~ "'";
 		}
-		if @.nogo.elems {
-			$text ~= $text ?? " and u" !! "U";
-			$text ~= "nsupported combination of adverbs ('" ~ @.nogo.join("', '") ~ "')"
+		elsif @unexpected.elems > 1 {
+			$text = @unexpected.elems ~ " unexpected adverbs (" ~ @unexpected.map({ "'" ~ $_ ~ "'" }).join(', ') ~ ")";
 		}
-		$text ~ " passed to $.what on '$.source'."
+		if @nogo.elems > 0 {
+			my $combination = "unsupported combination of adverbs (" ~ @nogo.map({ "'" ~ $_ ~ "'" }).join(', ') ~ ")";
+			$text = $text.chars > 0 ?? $text ~ " and " ~ $combination !! $combination.tc;
+		}
+		$text ~= " passed to " ~ $.what ~ " on '" ~ $.source ~ "'.";
+		my @lines;
+		my $line = '';
+		for $text.split(' ') -> $word {
+			if $line.chars > 0 && $line.chars + 1 + $word.chars > 72 {
+				@lines.push($line);
+				$line = $word;
+			}
+			else {
+				$line = $line.chars > 0 ?? $line ~ ' ' ~ $word !! $word;
+			}
+		}
+		@lines.push($line);
+		@lines.join("\n")
 	}
 }
 

@@ -102,6 +102,14 @@ enum CoreCallables {
 			// What follows is declared in the inner scope, and hides a
 			// candidate of the outer one that has the same signature.
 			runtime.heap.setField(dispatcher.ref, DispatcherLayout.inherited, .int(Int64(index)))
+		} else if let builtin = runtime.operatorValue(named: name) {
+			// Candidates a program declares for an operator of the
+			// library add to what the operator does already: the routine
+			// of the library is there as if declared further out, takes
+			// whatever no candidate of the program does, and gives way
+			// to one with its own signature.
+			try runtime.addCandidate(builtin, to: dispatcher)
+			runtime.heap.setField(dispatcher.ref, DispatcherLayout.inherited, .int(1))
 		}
 		return dispatcher
 	}

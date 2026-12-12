@@ -144,7 +144,7 @@ enum NumericFunctions {
 	// A scale to round to is not supported yet.
 	static func round(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		if arguments.count > 1 {
-			throw runtime.raise(.notYetImplemented, "round with a scale not yet implemented. Sorry.")
+			return try roundToScale(&runtime, arguments)
 		}
 		let number = try operand(&runtime, arguments, "round")
 		if number.isNum || number.isNativeNum {
@@ -155,6 +155,30 @@ enum NumericFunctions {
 			return try NumberConversions.truncatedInteger(&runtime, .num((value + 0.5).rounded(.down)))
 		}
 		return try rounded(&runtime, arguments, "round", .toNearestOrAwayFromZero)
+	}
+
+	// `round(x, scale)` and `x.round(scale)`: the multiple of the scale
+	// nearest to x, half way rounding up: the floor of `x / scale + 1/2`,
+	// times the scale. The type is what the arithmetic gives (`round(17, 5)`
+	// is the Int 15, `round(3.14159, 0.01)` the Rat 3.14).
+	static func roundToScale(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "round", &runtime)
+		guard let divide = runtime.findRoutine("infix:</>") else {
+			throw runtime.raise(.internalError, "The routine infix:</> is missing")
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let number = runtime.heap.keep(try operand(&runtime, arguments, "round"))
+		let scale = runtime.heap.keep(try runtime.numify(arguments[1]))
+		let quotient = runtime.heap.keep(try runtime.callNative(divide, [number, scale]))
+		let half = runtime.heap.keep(try runtime.callNative(divide, [.int(1), .int(2)]))
+		let shifted = runtime.heap.keep(try runtime.numericSum(quotient, half))
+		guard let whole = try RangeMethods.floor(&runtime, shifted) else {
+			// An infinity or NaN stays what it is.
+			return shifted
+		}
+		runtime.heap.protect(whole)
+		return try runtime.numericProduct(whole, scale)
 	}
 
 	// MARK: Other functions

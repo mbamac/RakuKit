@@ -392,6 +392,9 @@ extension CodeGenerator {
 			if call.name == "EVAL", try emitEvalMethod(call, at: position, into: target, &runtime) {
 				break
 			}
+			if call.name == "new", try emitKeyTypedHashConstruction(call, at: position, into: target, &runtime) {
+				break
+			}
 			if call.name == "return" && call.arguments.arguments.isEmpty {
 				try emitReturnMethod(call, at: position, into: target, &runtime)
 				break
@@ -538,12 +541,21 @@ extension CodeGenerator {
 			emitClosure(function, into: target)
 
 		case .subscripted(let subscripted):
-			if let adverb = subscripted.adverbs.first {
-				try emitExists(subscripted, adverb, at: position, into: target, &runtime)
+			if !subscripted.adverbs.isEmpty {
+				try emitSubscriptAdverbs(subscripted, at: position, into: target, &runtime)
 				break
 			}
 			switch subscripted.kind {
 			case .positional:
+				if let index = subscripted.index, CodeGenerator.mayBeSlice(index),
+					let native = runtime.findRoutine(Runtime.positionalSubscriptRoutineName)
+				{
+					// What may turn out to be a list of indices goes to
+					// the routine of the brackets; an index that is one
+					// number for sure keeps the instruction below.
+					try emitSliceSubscript(subscripted, index, native, at: position, into: target, &runtime)
+					break
+				}
 				try emitExpression(subscripted.base, into: target, &runtime)
 				if let index = subscripted.index {
 					let mark = nextRegister
@@ -670,6 +682,9 @@ extension CodeGenerator {
 			builder.emit(.move, target, window)
 			release(to: mark)
 
+		case .objectHashComposer(let composer):
+			try emitObjectHash(composer, at: position, into: target, &runtime)
+
 		case .arrowBlock(let arrow):
 			// A block with a signature: it takes what the signature says,
 			// and has no topic of its own.
@@ -776,8 +791,146 @@ extension CodeGenerator {
 		}
 	}
 
+	// A subscript with adverbs: `:exists`, `:delete`, `:k`, `:v`, `:kv`,
+	// `:p`, their negations and their combinations, on one element, on a
+	// slice, and on the whole thing.
+	//
+	// It is a call of the routine of the brackets,
+	// `Runtime.positionalSubscriptRoutineName` or
+	// `Runtime.associativeSubscriptRoutineName`, with the adverbs as
+	// arguments passed by name, in the order they are written: what is
+	// subscripted as it is, then what stands between the brackets as it
+	// is, which is left out for empty brackets. The routine decides what
+	// a combination means and refuses the ones that mean nothing, so the
+	// generator knows no adverb by name. When a variable is subscripted,
+	// its name goes along under `Runtime.subscriptSourceArgumentName`,
+	// which no program can write, for the routine to name it in a failure.
+	//
+	// A lone `:exists` or `:!exists` on one index keeps its shorter code.
+	@inline(never)
+	mutating func emitSubscriptAdverbs(_ subscripted: Subscript, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		// A lone `:exists` on one index has a path of its own; on a slice
+		// it gives a list, which the routine makes.
+		if subscripted.adverbs.count == 1, let index = subscripted.index, !CodeGenerator.mayBeSlice(index),
+			let adverb = subscripted.adverbs.first, adverb.key == "exists",
+			case .termName(let flag) = adverb.value.kind, flag.text == "True" || flag.text == "False"
+		{
+			try emitExists(subscripted, adverb, at: position, into: target, &runtime)
+			return
+		}
+		let name = subscripted.kind == .positional ? Runtime.positionalSubscriptRoutineName : Runtime.associativeSubscriptRoutineName
+		guard let native = runtime.findRoutine(name), let first = subscripted.adverbs.first else {
+			let key = subscripted.adverbs.first?.key ?? ""
+			throw notYetImplemented("The adverb '\(key)' on a subscript", at: subscripted.bracketRange.lowerBound)
+		}
+		var arguments: [Argument] = [.positional(subscripted.base)]
+		if let index = subscripted.index {
+			var holdsNothing = false
+			if case .wordList(let list) = index.kind, list.words.isEmpty {
+				// `< >` without a word stands for the whole thing, like
+				// empty braces.
+				holdsNothing = true
+			}
+			if !holdsNothing {
+				arguments.append(.positional(index))
+			}
+		}
+		for adverb in subscripted.adverbs {
+			arguments.append(.named(NamedArgument(name: adverb.key, nameRange: adverb.keyRange, value: adverb.value)))
+		}
+		if case .variable(let variable) = subscripted.base.kind {
+			let written = Expr(kind: .string(variable.text), range: variable.range)
+			arguments.append(.named(NamedArgument(name: Runtime.subscriptSourceArgumentName, nameRange: variable.range, value: written)))
+		}
+		let list = ArgumentList(arguments: arguments, range: subscripted.bracketRange)
+		try emitCall(.native(native), list, at: first.keyRange.lowerBound, into: target, &runtime)
+	}
+
+	// The infix operators whose result can be a list of indices.
+	static let listMakingInfixes: Set<String> = ["..", "^..", "..^", "^..^", "xx", "...", "...^", "^...", "^...^", "Z", "X", "minmax"]
+
+	// Tells whether what stands between square brackets may, when the
+	// program runs, be a list, a range, a sequence, the star or code:
+	// something a slice is made of, or that has to be asked first. An
+	// index that is one number whatever happens is not: a literal, a
+	// variable with `$` (a list in a container is one index), arithmetic,
+	// one element of something. The test is one of form, made so that the
+	// common subscripts keep their instruction; an element that is itself
+	// a list outside of a container (`@a[$list[0]]`) is taken for one
+	// index.
+	static func mayBeSlice(_ expression: Expr) -> Bool {
+		switch expression.kind {
+		case .integer, .decimal, .floating, .string, .interpolated, .chain, .postfix:
+			return false
+		case .variable(let variable):
+			return variable.sigil == .array || variable.sigil == .hash
+		case .attributeVariable(let variable):
+			return variable.sigil == .array || variable.sigil == .hash
+		case .prefix(let reference, _):
+			// `|` hands the elements of its operand on; `^` makes a range.
+			return reference.canonicalSymbol == "|" || reference.canonicalSymbol == "^" || reference.isDeclaredInProgram
+		case .infix(let reference, let left, let right):
+			if reference.isDeclaredInProgram || listMakingInfixes.contains(reference.canonicalSymbol) {
+				return true
+			}
+			let row = OperatorLowering.infix[reference.canonicalSymbol]
+			if row == .and || row == .or || row == .definedOr {
+				// One of the operands is the result, as it is.
+				return mayBeSlice(left) || mayBeSlice(right)
+			}
+			return false
+		case .ternary(let ternary):
+			return mayBeSlice(ternary.whenTrue) || mayBeSlice(ternary.whenFalse)
+		case .parentheses(let statements):
+			if statements.count == 1, case .expression(let inner) = statements[0].kind {
+				return mayBeSlice(inner)
+			}
+			return true
+		case .subscripted(let subscripted):
+			guard let index = subscripted.index, subscripted.adverbs.isEmpty else {
+				return true
+			}
+			if subscripted.kind == .associative {
+				// A key is one element unless it is a list of keys.
+				if case .wordList(let list) = index.kind {
+					return list.words.count != 1
+				}
+				if case .string = index.kind {
+					return false
+				}
+				if case .variable(let variable) = index.kind {
+					return variable.sigil != .scalar
+				}
+				return true
+			}
+			return mayBeSlice(index)
+		case .contextualizer(let contextualizer):
+			return contextualizer.sigil != .scalar
+		case .wordList(let list):
+			return list.words.count != 1
+		default:
+			return true
+		}
+	}
+
+	// `target[index]` where the index may be a list of indices: the
+	// routine of the brackets gets what is subscripted and the index, both
+	// as they are (an index in a container is one index), and gives the
+	// element or the list of elements.
+	@inline(never)
+	mutating func emitSliceSubscript(_ subscripted: Subscript, _ index: Expr, _ native: NativeID, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		try emitExpression(subscripted.base, into: window, &runtime)
+		try emitExpression(index, into: window.advanced(by: 1), &runtime)
+		setLine(subscripted.bracketRange.lowerBound)
+		builder.emitCallNative(native, window, argumentCount: 2)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
 	// `target[index]:exists` and `target{key}:exists`, and their negation
-	// `:!exists`. No other adverb is known yet, and none is combined.
+	// `:!exists`, alone and on one index.
 	mutating func emitExists(_ subscripted: Subscript, _ adverb: PairLiteral, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		guard adverb.key == "exists", subscripted.adverbs.count == 1, let index = subscripted.index,
 			case .termName(let flag) = adverb.value.kind, flag.text == "True" || flag.text == "False"
@@ -1002,9 +1155,18 @@ extension CodeGenerator {
 		if let row, case .instruction(let instruction) = row {
 			opcode = instruction
 		}
-		let native = routine(of: reference, runtime)
-		if opcode == nil && native == nil {
-			throw unknownOperator(reference)
+		// A routine the program declares for the operator comes first; a
+		// routine of the core prelude stands in where Swift has none.
+		var code = reference.isDeclaredInProgram ? operatorCode(of: reference, declaredOnly: true, runtime) : nil
+		if code != nil {
+			opcode = nil
+		}
+		let native = code == nil ? routine(of: reference, runtime) : nil
+		if opcode == nil && native == nil && code == nil {
+			code = operatorCode(of: reference, declaredOnly: false, runtime)
+			if code == nil {
+				throw unknownOperator(reference)
+			}
 		}
 		var identity: OperatorIdentity? = nil
 		if let native {
@@ -1035,17 +1197,25 @@ extension CodeGenerator {
 			let pooled = builder.constant(string: text)
 			builder.emit(.loadConst, left, pooled)
 		case nil:
-			// No meaning without operands: a call that fails and names the
-			// operator. It runs only when the target is undefined.
-			let name = builder.constant(string: reference.routineName)
-			builder.emit(.loadConst, left, name)
-			builder.emitCallNative(runtime.noZeroArgumentMeaning, left, argumentCount: 1)
+			if let code {
+				// Code of the language says itself what it means without
+				// operands: it is called with none.
+				try emitOperatorCode(code, registers: [], at: position, into: left)
+			} else {
+				// No meaning without operands: a call that fails and names
+				// the operator. It runs only when the target is undefined.
+				let name = builder.constant(string: reference.routineName)
+				builder.emit(.loadConst, left, name)
+				builder.emitCallNative(runtime.noZeroArgumentMeaning, left, argumentCount: 1)
+			}
 		}
 		builder.bind(ready)
 		if let opcode {
 			builder.emit(opcode, left, left, right)
 		} else if let native {
 			builder.emitCallNative(native, left, argumentCount: 2)
+		} else if let code {
+			try emitOperatorCode(code, registers: [left, right], at: position, into: left)
 		}
 		if CodeGenerator.wrappingOperators.contains(symbol) && wrapsTogether(compound.target, compound.value) {
 			// A native integer updated with a native integer or a literal
@@ -1133,6 +1303,56 @@ extension CodeGenerator {
 		notYetImplemented("The operator \(reference.routineName)", at: reference.range.lowerBound)
 	}
 
+	// The code written in the language that stands behind an operator:
+	// a routine the program declares for it in a scope around the use,
+	// which comes before everything the generator knows about the
+	// operator, or, for an operator without a routine written in Swift,
+	// a routine of the core prelude. Nil for every other operator.
+	@inline(never)
+	mutating func operatorCode(of reference: OperatorReference, declaredOnly: Bool, _ runtime: borrowing Runtime) -> Location? {
+		let names = OperatorLowering.routineNames(for: reference)
+		if reference.isDeclaredInProgram {
+			for name in names {
+				if let location = locate("&" + name) {
+					return location
+				}
+			}
+		}
+		if declaredOnly {
+			return nil
+		}
+		for name in names where runtime.findRoutine(name) == nil {
+			if let routine = coreRoutine(named: name, runtime) {
+				return .constant(routine)
+			}
+		}
+		return nil
+	}
+
+	// A call of the code behind an operator with the operands as they
+	// are: one call, however many operands there are.
+	@inline(never)
+	mutating func emitOperatorCode(_ code: Location, _ operands: [Expr], at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let list = ArgumentList(arguments: operands.map { Argument.positional($0) }, range: SourceRange(position, position))
+		try emitCall(.located(code), list, at: position, into: target, &runtime)
+	}
+
+	// The same for operands that already lie in registers, which are
+	// left as they are.
+	@inline(never)
+	mutating func emitOperatorCode(_ code: Location, registers: [Register], at position: Int, into target: Register) throws {
+		let mark = nextRegister
+		let window = try allocate(registers.count + 1, at: position)
+		emitLoad(code, into: window)
+		for (index, register) in registers.enumerated() {
+			builder.emit(.move, window.advanced(by: index + 1), register)
+		}
+		setLine(position)
+		builder.emitCall(window, argumentCount: registers.count)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
 	// Compiles a native call: the arguments go, as they are, into a window
 	// of consecutive registers, and the result comes back in its first.
 	mutating func emitRoutineCall(_ native: NativeID, _ arguments: [Expr], at position: Int, into target: Register, _ runtime: inout Runtime) throws {
@@ -1151,6 +1371,10 @@ extension CodeGenerator {
 
 	mutating func emitUnary(_ reference: OperatorReference, _ operand: Expr, rows: [String: OperatorLowering.Unary], into target: Register, _ runtime: inout Runtime) throws {
 		let position = reference.range.lowerBound
+		if reference.isDeclaredInProgram, let code = operatorCode(of: reference, declaredOnly: true, runtime) {
+			try emitOperatorCode(code, [operand], at: position, into: target, &runtime)
+			return
+		}
 		if let row = rows[reference.canonicalSymbol] {
 			switch row {
 			case .instruction(let opcode):
@@ -1172,7 +1396,11 @@ extension CodeGenerator {
 			return
 		}
 		guard let native = routine(of: reference, runtime) else {
-			throw unknownOperator(reference)
+			guard let code = operatorCode(of: reference, declaredOnly: false, runtime) else {
+				throw unknownOperator(reference)
+			}
+			try emitOperatorCode(code, [operand], at: position, into: target, &runtime)
+			return
 		}
 		try emitRoutineCall(native, [operand], at: position, into: target, &runtime)
 	}
@@ -1181,6 +1409,17 @@ extension CodeGenerator {
 		let position = reference.range.lowerBound
 		if reference.canonicalSymbol == "does" || reference.canonicalSymbol == "but" {
 			try emitMixin(left, right, inPlace: reference.canonicalSymbol == "does", at: position, into: target, &runtime)
+			return
+		}
+		if reference.isDeclaredInProgram, let code = operatorCode(of: reference, declaredOnly: true, runtime) {
+			try emitOperatorCode(code, [left, right], at: position, into: target, &runtime)
+			return
+		}
+		if OperatorLowering.flipFlops.contains(reference.canonicalSymbol) {
+			try emitFlipFlop(reference, left, right, into: target, &runtime)
+			return
+		}
+		if reference.canonicalSymbol == "xx", try emitRepetition(reference, left, right, into: target, &runtime) {
 			return
 		}
 		// Arithmetic on native integers wraps around at 64 bits: the
@@ -1230,7 +1469,11 @@ extension CodeGenerator {
 			return
 		}
 		guard let native = routine(of: reference, runtime) else {
-			throw unknownOperator(reference)
+			guard let code = operatorCode(of: reference, declaredOnly: false, runtime) else {
+				throw unknownOperator(reference)
+			}
+			try emitOperatorCode(code, [left, right], at: position, into: target, &runtime)
+			return
 		}
 		try emitRoutineCall(native, [left, right], at: position, into: target, &runtime)
 		if wraps {
@@ -1240,6 +1483,10 @@ extension CodeGenerator {
 
 	mutating func emitListInfix(_ reference: OperatorReference, _ operands: [Expr], into target: Register, _ runtime: inout Runtime) throws {
 		let position = reference.range.lowerBound
+		if reference.isDeclaredInProgram, let code = operatorCode(of: reference, declaredOnly: true, runtime) {
+			try emitOperatorCode(code, operands, at: position, into: target, &runtime)
+			return
+		}
 		if CodeGenerator.definednessOperators.contains(reference.canonicalSymbol) {
 			try emitDefinednessChain(reference, operands, into: target, &runtime)
 			return
@@ -1255,7 +1502,11 @@ extension CodeGenerator {
 		// the operands as they are, so that a variable in a list is the
 		// variable.
 		guard let native = routine(of: reference, runtime) else {
-			throw unknownOperator(reference)
+			guard let code = operatorCode(of: reference, declaredOnly: false, runtime) else {
+				throw unknownOperator(reference)
+			}
+			try emitOperatorCode(code, operands, at: position, into: target, &runtime)
+			return
 		}
 		try emitRoutineCall(native, operands, at: position, into: target, &runtime)
 	}
@@ -1357,6 +1608,10 @@ extension CodeGenerator {
 	mutating func emitComparison(_ reference: OperatorReference, _ left: Register, _ right: Register, into target: Register, _ runtime: borrowing Runtime) throws {
 		let position = reference.range.lowerBound
 		setLine(position)
+		if reference.isDeclaredInProgram, let code = operatorCode(of: reference, declaredOnly: true, runtime) {
+			try emitOperatorCode(code, registers: [left, right], at: position, into: target)
+			return
+		}
 		if let row = OperatorLowering.comparisons[reference.canonicalSymbol] {
 			builder.emit(row.value, target, left, right)
 			return
@@ -1364,7 +1619,11 @@ extension CodeGenerator {
 		// `=:=` written between its operands is more than its routine: it
 		// knows a misuse the routine, which is handed values, cannot see.
 		guard let native = reference.canonicalSymbol == "=:=" ? runtime.intrinsics.sameContainer : routine(of: reference, runtime) else {
-			throw unknownOperator(reference)
+			guard let code = operatorCode(of: reference, declaredOnly: false, runtime) else {
+				throw unknownOperator(reference)
+			}
+			try emitOperatorCode(code, registers: [left, right], at: position, into: target)
+			return
 		}
 		// The call overwrites the first register of its window, and the
 		// operands are still needed, so they are copied.

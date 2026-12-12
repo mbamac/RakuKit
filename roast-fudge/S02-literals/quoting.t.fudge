@@ -1,6 +1,3 @@
-# xx is stage 19.
-@@ is-deeply qww<a a ‘b b’ ‚b b’ ’b b‘ ’b b‘ ’b b’ ‚b b‘ ‚b b’ “b b” „b b”
-#?rakukit skip 'stage 19: operator xx'
 # Str.trim-trailing is a method of stage 43 (a missing method ends the file).
 @@20 {
 #?rakukit skip 'stage 43: Str.trim-trailing'

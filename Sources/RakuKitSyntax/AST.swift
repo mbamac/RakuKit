@@ -736,6 +736,10 @@ public indirect enum ExprKind: Equatable, Sendable {
 	case hashComposer(HashComposer)
 	/// A block with its parameters written after an arrow, used as a value: `-> $a, $b { … }`.
 	case arrowBlock(ArrowBlock)
+	/// Braces with a colon in front of them, as in `:{ $key => 1 }`: a hash
+	/// whose keys are kept as the objects they are instead of being turned
+	/// into strings. The content is that of ``hashComposer(_:)``.
+	case objectHashComposer(HashComposer)
 	/// `{*}`: in the body of a `proto` routine, the call of the candidate
 	/// chosen by the arguments the routine was called with. The term may
 	/// stand anywhere; outside of a dispatch it fails when it runs.
@@ -1457,6 +1461,11 @@ public struct OperatorReference: Equatable, Sendable {
 	public var canonicalSymbol: String
 	/// The source covered by the symbol.
 	public var range: SourceRange
+	/// True when the program declares a routine for the operator in a scope
+	/// that encloses the use, as `sub infix:<-> (…) { … }` does: the use is
+	/// a call of the routine named ``routineName`` as the scopes resolve
+	/// it, and must not be compiled as the built-in operation.
+	public var isDeclaredInProgram = false
 
 	/// Creates an operator reference.
 	public init(category: OperatorCategory, symbol: String, canonicalSymbol: String, range: SourceRange) {
@@ -1469,6 +1478,7 @@ public struct OperatorReference: Equatable, Sendable {
 	/// Creates a reference to an operator of the table.
 	public init(entry: OperatorEntry, range: SourceRange) {
 		self.init(category: entry.category, symbol: entry.symbol, canonicalSymbol: entry.canonicalSymbol, range: range)
+		isDeclaredInProgram = entry.isDeclaredInProgram
 	}
 
 	/// The name of the routine that implements the operator, for example `infix:<+>`.
@@ -1823,16 +1833,22 @@ public struct VariableTraits: Equatable, Sendable {
 	/// `will check`) was handed to the compilation environment when it
 	/// was read and is not here.
 	public var phasers: [VariablePhaser]
+	/// The type in braces directly after the name of a hash, as in
+	/// `my %h{Any}`: the keys of the hash are kept as the objects they
+	/// are, and each has to be of this type. Without it the keys are
+	/// strings.
+	public var keyType: TypeConstraint?
 
 	/// Creates a set of traits.
-	public init(defaultValue: Expr? = nil, phasers: [VariablePhaser] = []) {
+	public init(defaultValue: Expr? = nil, phasers: [VariablePhaser] = [], keyType: TypeConstraint? = nil) {
 		self.defaultValue = defaultValue
 		self.phasers = phasers
+		self.keyType = keyType
 	}
 
 	/// True when no trait is written.
 	public var isEmpty: Bool {
-		return defaultValue == nil && phasers.isEmpty
+		return defaultValue == nil && phasers.isEmpty && keyType == nil
 	}
 }
 

@@ -72,6 +72,22 @@ public enum HashLayout {
 	@inlinable @inline(__always)
 	public static var fieldCount: Int { 5 }
 
+	/// Only in a hash whose keys are kept as the objects they are
+	/// (``objectFieldCount`` fields): an associative object of its own
+	/// that holds, under the text each key is stored by, the key itself.
+	@inlinable @inline(__always)
+	public static var keyObjects: Int { 5 }
+
+	/// Only in such a hash: the type object every key has to be an
+	/// instance of, or absent for any.
+	@inlinable @inline(__always)
+	public static var keyType: Int { 6 }
+
+	/// Number of fields of a hash whose keys are kept as objects. The
+	/// number of fields is what tells such a hash from any other.
+	@inlinable @inline(__always)
+	public static var objectFieldCount: Int { 7 }
+
 	/// Number of fields of one entry: the key, the slot of the value, the
 	/// hash code of the key.
 	@inlinable @inline(__always)
@@ -178,6 +194,13 @@ enum CoreHashes {
 	///
 	/// Both values lie in rooted memory.
 	static func atKey(_ runtime: inout Runtime, _ target: Value, _ key: Value) throws(Raise) -> Value {
+		if key.isObject && runtime.heap.isDefined(key)
+			&& (runtime.isRange(key) || runtime.isSeq(key) || runtime.heap.typeID(of: key) == .whatever)
+		{
+			// A range or a sequence of keys, and the star for all of
+			// them, outside of a container: a slice like a list of keys.
+			return try runtime.elements(of: target, at: key, positional: false)
+		}
 		if runtime.heap.isList(key) {
 			let scope = runtime.heap.openScope()
 			defer { runtime.heap.closeScope(scope) }
@@ -193,9 +216,16 @@ enum CoreHashes {
 			}
 			return result
 		}
+		if runtime.classSupport.subscriptMethodCount != 0 {
+			// An object whose class answers the subscript itself.
+			let receiver = runtime.heap.decont(target)
+			if !runtime.heap.isHash(receiver), let found = try runtime.elementThroughMethod(receiver, key, positional: false) {
+				return found
+			}
+		}
 		// The text of the key can be the answer of a method, which may
 		// change what the target holds: the target is read after it.
-		let text = try runtime.hashKey(key)
+		let text = try runtime.hashKey(key, in: target)
 		let object = runtime.heap.decont(target)
 		if runtime.heap.isHash(object) {
 			let slot = runtime.hashFind(object.ref, text)
@@ -347,6 +377,10 @@ enum CoreHashes {
 		}
 		if runtime.heap.isHash(source) {
 			return runtime.hashPairs(source.ref)
+		}
+		if !source.isContainer, let walked = try runtime.listThroughMethod(source) {
+			// An object whose class says how it is walked.
+			return walked
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -734,7 +768,8 @@ extension Runtime {
 		let result = heap.keep(makeEmptyList(type: .list, capacity: heap.hashCount(hash)))
 		var entry = 0
 		while entry < heap.hashEntryCount(hash) {
-			let key = heap.hashEntryKey(hash, entry)
+			// A hash that keeps its keys as objects gives them back.
+			let key = hashKeyObject(hash, entry)
 			if !key.isAbsent {
 				let pair = makePair(key: key, value: heap.hashEntrySlot(hash, entry))
 				listPush(result, pair)
@@ -867,13 +902,22 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		let count = heap.listCount(values.ref)
 		let own = heap.field(hash, HashLayout.descriptor)
-		let fresh = heap.keep(makeHash(descriptor: own.isObject ? own.ref : .null))
+		// A hash that keeps its keys as objects is filled as one: the keys
+		// are stored under their identity and remembered beside it.
+		let keepsObjects = isObjectHash(hash)
+		let ownDescriptor = own.isObject ? own.ref : ObjRef.null
+		let fresh: Value
+		if keepsObjects {
+			fresh = heap.keep(makeObjectHash(keyType: heap.field(hash, HashLayout.keyType), descriptor: ownDescriptor))
+		} else {
+			fresh = heap.keep(makeHash(descriptor: ownDescriptor))
+		}
 		var index = 0
 		while index < count {
 			let slot = heap.listSlot(values.ref, Int64(index))
 			let element = heap.decont(slot)
 			if heap.isPair(element) {
-				let key = try hashKey(heap.pairKey(element.ref))
+				let key = try hashKey(heap.pairKey(element.ref), in: fresh)
 				try hashStore(fresh.ref, key: key, heap.pairValue(element.ref))
 				index += 1
 				continue
@@ -883,7 +927,13 @@ extension Runtime {
 				while entry < heap.hashEntryCount(element.ref) {
 					let key = heap.hashEntryKey(element.ref, entry)
 					if !key.isAbsent {
-						try hashStore(fresh.ref, key: heap.string(of: key), heap.hashEntrySlot(element.ref, entry))
+						var text = heap.string(of: key)
+						if keepsObjects {
+							// The key as the other hash was given it.
+							let given = heap.keep(hashKeyObject(element.ref, entry))
+							text = try hashKey(given, in: fresh)
+						}
+						try hashStore(fresh.ref, key: text, heap.hashEntrySlot(element.ref, entry))
 					}
 					entry += 1
 				}
@@ -895,9 +945,12 @@ extension Runtime {
 				let found = count == 1 ? "Only saw: \(shown)" : "Found \(count) (implicit) elements:\nLast element seen: \(shown)"
 				throw raise(.hashStoreOddNumber, "Odd number of elements found where hash initializer expected:\n\(found)")
 			}
-			let key = try hashKey(element)
+			let key = try hashKey(element, in: fresh)
 			try hashStore(fresh.ref, key: key, heap.listSlot(values.ref, Int64(index + 1)))
 			index += 2
+		}
+		if keepsObjects {
+			heap.setField(hash, HashLayout.keyObjects, heap.field(fresh.ref, HashLayout.keyObjects))
 		}
 		heap.setField(hash, HashLayout.entries, heap.field(fresh.ref, HashLayout.entries))
 		heap.setField(hash, HashLayout.index, heap.field(fresh.ref, HashLayout.index))

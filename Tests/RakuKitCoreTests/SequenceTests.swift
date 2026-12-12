@@ -433,7 +433,7 @@ struct RangeTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func twoStringsGiveTheStringsBetweenThemAndFractionsAreNotImplementedYet(mode: HeapMode) throws {
+	func twoStringsGiveARangeThatListsTheStringsBetweenThemAndFractionsKeepTheirEnds(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
 		let found = runtime.findRoutine("infix:<..>")
 		let routine = try #require(found)
@@ -441,8 +441,20 @@ struct RangeTests {
 		let low = rootedString(&runtime, "a")
 		let high = rootedString(&runtime, "e")
 		let text = runCodeKeepingResult(&runtime, forwarder, [low, high])
-		let fraction = runCode(&runtime, forwarder, [.num(1.5), .int(3)])
-		let list = try #require(text.returned)
+		let fraction = runCodeKeepingResult(&runtime, forwarder, [.num(1.5), .int(3)])
+		let range = try #require(text.returned)
+		// The value is a range that keeps its ends as they were given; the
+		// strings between them are what reifying it gives.
+		let isRange = runtime.isRange(range)
+		let isIntegerRange = runtime.isIntegerRange(range.ref)
+		let lowerEnd = runtime.heap.string(of: runtime.heap.decont(runtime.rangeLowerEnd(range.ref)))
+		let upperEnd = runtime.heap.string(of: runtime.heap.decont(runtime.rangeUpperEnd(range.ref)))
+		#expect(isRange)
+		#expect(!isIntegerRange)
+		#expect(lowerEnd == "a")
+		#expect(upperEnd == "e")
+		let list = try runtime.reify(range)
+		keepValue(&runtime, list)
 		var strings: [String] = []
 		let count = runtime.heap.listCount(list.ref)
 		var index = 0
@@ -453,7 +465,12 @@ struct RangeTests {
 		}
 		#expect(text.failure == nil)
 		#expect(strings == ["a", "b", "c", "d", "e"])
-		#expect(fraction.failure?.typeName == "X::NYI")
+		#expect(fraction.failure == nil)
+		let fractionRange = try #require(fraction.returned)
+		let fractionIsRange = runtime.isRange(fractionRange)
+		let fractionIsIntegerRange = runtime.isIntegerRange(fractionRange.ref)
+		#expect(fractionIsRange)
+		#expect(!fractionIsIntegerRange)
 	}
 
 	@Test(arguments: HeapMode.allCases)

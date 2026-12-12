@@ -480,6 +480,10 @@ extension InterpreterCore {
 				let value = try runtime.seqValue(target, at: position)
 				return value.isAbsent ? nil : rooted(value, &runtime)
 			}
+			if runtime.isRange(target) && !runtime.isIntegerRange(target.ref) {
+				let value = try runtime.rangeValue(target, at: position)
+				return value.isAbsent ? nil : rooted(value, &runtime)
+			}
 			if runtime.isRange(target) {
 				let first = runtime.rangeFirst(target.ref)
 				let (number, overflow) = first.addingReportingOverflow(Int64(position))

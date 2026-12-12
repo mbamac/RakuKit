@@ -178,7 +178,7 @@ extension Runtime {
 				// The text of the key can be the answer of a method, which
 				// may change what the owner holds: the owner is read after
 				// it.
-				let text = try hashKey(index)
+				let text = try hashKey(index, in: owner)
 				let object = heap.decont(owner)
 				if heap.isHash(object) && heap.isDefined(object) {
 					let slot = hashFind(object.ref, text)

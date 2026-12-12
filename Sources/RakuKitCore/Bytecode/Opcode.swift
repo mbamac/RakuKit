@@ -112,13 +112,21 @@ public enum ControlOpcode: UInt8, CaseIterable, Sendable {
 	/// object nor a `Seq`. What the jump passes over hands the value to
 	/// the routine that looks at it.
 	case jumpIfSunk
+	/// `r[a] =` whether `r[b]` is defined, as the value says so itself:
+	/// `True` or `False` for a value whose class has no method `defined`
+	/// written in the language, where a type object and a `Slip` without
+	/// elements are not defined and everything else is. For a value whose
+	/// class has such a method, `r[a]` is left without a value
+	/// (``jumpIfPresent`` tells), and the code that follows calls the
+	/// method.
+	case definedness
 
 	/// How the instruction uses its operands.
 	public var shape: ControlOperandShape {
 		switch self {
 		case .callWith:
 			return .registerConstant
-		case .returnFrom, .dispatch, .endHandler, .leaveReturn, .endLeave:
+		case .returnFrom, .dispatch, .endHandler, .leaveReturn, .endLeave, .definedness:
 			return .registerPair
 		case .jumpIfPresent, .leaveTo, .jumpIfSunk:
 			return .registerJump

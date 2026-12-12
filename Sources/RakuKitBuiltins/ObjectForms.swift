@@ -99,13 +99,25 @@ enum ObjectForms {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(source)
-		let result = runtime.heap.keep(runtime.makeHash(type: runtime.heap.typeID(of: source)))
+		let type = runtime.heap.typeID(of: source)
+		let keepsObjects = runtime.isObjectHash(source.ref)
+		// A hash that keeps its keys as objects is cloned into one too,
+		// with the same type of keys.
+		let result = runtime.heap.keep(
+			keepsObjects
+				? runtime.makeObjectHash(keyType: runtime.hashKeyType(source.ref), type: type)
+				: runtime.makeHash(type: type)
+		)
 		var entry = 0
 		while entry < runtime.heap.hashEntryCount(source.ref) {
 			let key = runtime.heap.hashEntryKey(source.ref, entry)
 			if !key.isAbsent {
-				let value = runtime.heap.decont(runtime.heap.hashEntrySlot(source.ref, entry))
-				try runtime.hashStore(result.ref, key: runtime.heap.string(of: key), value)
+				let value = runtime.heap.keep(runtime.heap.decont(runtime.heap.hashEntrySlot(source.ref, entry)))
+				var text = runtime.heap.string(of: key)
+				if keepsObjects {
+					text = try runtime.hashKey(runtime.hashKeyObject(source.ref, entry), in: result)
+				}
+				try runtime.hashStore(result.ref, key: text, value)
 			}
 			entry += 1
 		}
@@ -244,6 +256,9 @@ enum ObjectForms {
 			}
 			return list
 		}
+		if runtime.heap.isHash(value) && runtime.isObjectHash(value.ref) {
+			return try objectHashText(&runtime, value)
+		}
 		if runtime.heap.isHash(value) {
 			let result = try HashMethods.sortedTexts(&runtime, value, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
 				try entryText(&runtime, key, runtime.heap.decont(slot), itemized: true, shortBoolean: false)
@@ -251,6 +266,31 @@ enum ObjectForms {
 			return (itemized ? "${" : "{") + result.texts.joined(separator: ", ") + "}"
 		}
 		return nil
+	}
+
+	// A hash that keeps its keys as objects shows as the declaration that
+	// makes it: `(my Any %{Any} = 1 => 2)`. The type in front is that of
+	// the values, the one in braces that of the keys; `Mu` for a hash that
+	// says nothing about them.
+	static func objectHashText(_ runtime: inout Runtime, _ hash: Value) throws(Raise) -> String {
+		let keyType = runtime.hashKeyType(hash.ref)
+		let keyName = keyType.isAbsent ? "Mu" : runtime.typeName(of: keyType)
+		let valueName = keyType.isAbsent ? "Mu" : "Any"
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(hash)
+		var parts: [String] = []
+		var entry = 0
+		while entry < runtime.heap.hashEntryCount(hash.ref) {
+			let key = runtime.hashKeyObject(hash.ref, entry)
+			if !key.isAbsent {
+				let slot = runtime.heap.decont(runtime.heap.hashEntrySlot(hash.ref, entry))
+				parts.append(try rakuText(&runtime, key, itemized: false) + " => " + (try rakuText(&runtime, slot, itemized: false)))
+			}
+			entry += 1
+		}
+		let declaration = "my \(valueName) %{\(keyName)}"
+		return parts.isEmpty ? "(\(declaration))" : "(\(declaration) = " + parts.joined(separator: ", ") + ")"
 	}
 
 	// Whether a value, or a type object, is of a type whose values hold

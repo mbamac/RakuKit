@@ -432,92 +432,9 @@ extension Runtime {
 
 	// MARK: Ranges of strings
 
-	/// How many strings a range of strings may give.
+	/// How many strings a range of strings may give as a list
+	/// (`Ranges.swift`).
 	public static let maximumStringRangeCount = 1 << 20
-
-	// The strings from one string to another, as the range operators give
-	// them: a `List`, made at once. Two strings of one length give every
-	// string whose character at each place lies between the characters
-	// of the two at that place, the last place running fastest. Otherwise
-	// the first string is stepped with `succ` until it equals the second
-	// or grows longer than it.
-	mutating func stringRange(from first: String, to last: String, flags: RangeFlags) throws(Raise) -> Value {
-		var strings: [String] = []
-		let low = Array(first.unicodeScalars)
-		let high = Array(last.unicodeScalars)
-		if low.count == high.count && !low.isEmpty {
-			var isEmpty = false
-			for place in 0..<low.count where low[place].value > high[place].value {
-				isEmpty = true
-			}
-			if !isEmpty {
-				var current = low
-				while true {
-					var text = String.UnicodeScalarView()
-					text.append(contentsOf: current)
-					strings.append(String(text))
-					if strings.count > Runtime.maximumStringRangeCount {
-						throw raise(.adHoc, "A range of strings with more than \(Runtime.maximumStringRangeCount) elements")
-					}
-					// The next string: the last place that can still grow
-					// grows, and every place behind it starts over.
-					var place = current.count - 1
-					while place >= 0 {
-						if current[place].value < high[place].value {
-							var next = current[place].value + 1
-							// The surrogates are no characters.
-							if next >= 0xD800 && next <= 0xDFFF {
-								next = 0xE000
-							}
-							current[place] = Unicode.Scalar(next) ?? high[place]
-							break
-						}
-						current[place] = low[place]
-						place -= 1
-					}
-					if place < 0 {
-						break
-					}
-				}
-			}
-		} else if !low.isEmpty && low.count < high.count {
-			let scope = heap.openScope()
-			defer { heap.closeScope(scope) }
-			let succ = symbols.intern("succ")
-			var current = first
-			while true {
-				strings.append(current)
-				if current == last {
-					break
-				}
-				if strings.count > Runtime.maximumStringRangeCount {
-					throw raise(.adHoc, "A range of strings with more than \(Runtime.maximumStringRangeCount) elements")
-				}
-				let holder = heap.keep(heap.makeStr(current))
-				let next = try stringify(try callMethod(succ, on: holder))
-				if next == current || next.unicodeScalars.count > high.count {
-					break
-				}
-				current = next
-			}
-		} else if first == last {
-			strings.append(first)
-		}
-		if flags.contains(.excludesMin), strings.first == first {
-			strings.removeFirst()
-		}
-		if flags.contains(.excludesMax), strings.last == last {
-			strings.removeLast()
-		}
-		let scope = heap.openScope()
-		defer { heap.closeScope(scope) }
-		let list = heap.keep(makeEmptyList(type: .list, capacity: strings.count))
-		for string in strings {
-			let element = heap.keep(heap.makeStr(string))
-			listPush(list, element)
-		}
-		return list
-	}
 
 	/// Installs the routines of this file. Called once, when the runtime
 	/// is created.

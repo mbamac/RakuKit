@@ -260,8 +260,28 @@ enum TreeSurvey {
 				if declaration.scope == .state {
 					found = true
 				}
+			case .infix(let reference, _, _):
+				// A flip-flop keeps its state like such a variable.
+				if OperatorLowering.flipFlops.contains(reference.canonicalSymbol) {
+					found = true
+				}
 			default:
 				break
+			}
+		}
+		return found
+	}
+
+	/// The hash variables declared with a key type, `my %h{Any}`, anywhere,
+	/// in whatever scope or nested function: the name with its sigil, and
+	/// the type. A hash variable of such a name keeps its keys as objects
+	/// in every scope that declares one; two declarations of one name
+	/// with and without a key type in one unit are not told apart.
+	static func keyTypedHashes(in statements: [Statement]) -> [String: TypeConstraint] {
+		var found: [String: TypeConstraint] = [:]
+		visit(statements, reach: .unit) { expression in
+			if case .declaration(let declaration) = expression.kind, let keyType = declaration.traits.keyType {
+				found[declaration.variable.text] = keyType
 			}
 		}
 		return found
@@ -409,6 +429,16 @@ enum TreeSurvey {
 					found.append(StateSite(
 						scope: block.scope, name: declaration.sigil.rawValue, sigil: declaration.sigil, type: declaration.type,
 						anonymousAt: position, initializedAt: declaration.initializer != nil ? position : nil))
+				case .infix(let reference, _, _):
+					// A flip-flop keeps whether it is on the way a variable
+					// without a name does, told apart by where the operator
+					// stands.
+					guard OperatorLowering.flipFlops.contains(reference.canonicalSymbol), !reference.isDeclaredInProgram else {
+						break
+					}
+					found.append(StateSite(
+						scope: block.scope, name: Sigil.scalar.rawValue, sigil: .scalar, type: nil,
+						anonymousAt: reference.range.lowerBound, initializedAt: nil))
 				default:
 					break
 				}
@@ -1032,7 +1062,7 @@ enum TreeSurvey {
 			visit(binding.value, reach: reach, body, each: each)
 		case .pair(let pair):
 			visit(pair.value, reach: reach, body, each: each)
-		case .hashComposer(let composer):
+		case .hashComposer(let composer), .objectHashComposer(let composer):
 			// The braces of a hash declare nothing: what stands between
 			// them belongs to the scope around.
 			if let content = composer.content {

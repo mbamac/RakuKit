@@ -1,9 +1,6 @@
 # 4.sqrt is a runtime error, so skip rather than todo.
 @@ ok(4\       .sqrt == 2, 'unspace with numbers');
 #?rakukit 2 skip 'stage 29: Int.sqrt'
-# Slice with a list of indices.
-@@ is( ~([1,2,3]\ .[2,1,0]), "3 2 1", 'unspace on postfix subscript');
-#?rakukit todo 'stage 26: slice with a list of indices'
 # Dotted hyperoperators: compile errors, whole blocks.
 @@2 {
 #?rakukit skip 'stage 21: dotted hyperoperators'

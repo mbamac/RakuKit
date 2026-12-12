@@ -354,6 +354,7 @@ public struct Runtime: ~Copyable {
 		// after every other: the numbers of those before stay as they are.
 		installCoreBacktraces()
 		installCorePhaserSupport()
+		installCoreSubscripts()
 	}
 
 	deinit {

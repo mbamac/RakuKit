@@ -33,6 +33,9 @@ enum StringOperators {
 
 	static func prefixTilde(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "prefix:<~>", &runtime)
+		if Support.isMuTypeObject(runtime, arguments[0]) {
+			throw Support.noCandidateForMu(&runtime, "prefix:<~>")
+		}
 		let value = runtime.heap.decont(arguments[0])
 		// Only an exact `Str` is returned as it is: an allomorph also holds
 		// a string, but its result has to be a plain `Str`.
@@ -149,6 +152,9 @@ enum StringOperators {
 	}
 
 	static func infixRepeat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let answer = try runtime.fewOperands(arguments, "infix:<x>", identity: nil, single: .text) {
+			return answer
+		}
 		try Support.expect(2, arguments, "infix:<x>", &runtime)
 		let text = normalizedComposition(try runtime.stringify(arguments[0]))
 		let count = try repeatCount(&runtime, arguments[1])
@@ -171,7 +177,13 @@ enum StringOperators {
 				"Can't repeat string, required number of graphemes (\(graphemes) * \(count)) greater than max allowed of \(maxGraphemes)"
 			)
 		}
-		return runtime.heap.makeStr(String(repeating: text, count: Int(count)))
+		let repeated = String(repeating: text, count: Int(count))
+		// Where one copy meets the next, marks of one character can come
+		// together and need their canonical order again.
+		if text.unicodeScalars.allSatisfy({ $0.isASCII }) {
+			return runtime.heap.makeStr(repeated)
+		}
+		return runtime.heap.makeStr(normalizedComposition(repeated))
 	}
 
 	// MARK: Bitwise infixes
@@ -236,15 +248,26 @@ enum StringOperators {
 		return runtime.heap.makeStr(normalizedComposition(String(scalars)))
 	}
 
+	// Fewer than two operands, as a reduction passes them: the identity of
+	// the operator, or the one operand as it is.
 	static func infixStringOr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try bitwise(.or, "infix:<~|>", &runtime, arguments)
+		if let answer = try runtime.fewOperands(arguments, "infix:<~|>", identity: .string(""), single: .itself) {
+			return answer
+		}
+		return try bitwise(.or, "infix:<~|>", &runtime, arguments)
 	}
 
 	static func infixStringAnd(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try bitwise(.and, "infix:<~&>", &runtime, arguments)
+		if let answer = try runtime.fewOperands(arguments, "infix:<~&>", identity: nil, single: .itself) {
+			return answer
+		}
+		return try bitwise(.and, "infix:<~&>", &runtime, arguments)
 	}
 
 	static func infixStringXor(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try bitwise(.xor, "infix:<~^>", &runtime, arguments)
+		if let answer = try runtime.fewOperands(arguments, "infix:<~^>", identity: .string(""), single: .itself) {
+			return answer
+		}
+		return try bitwise(.xor, "infix:<~^>", &runtime, arguments)
 	}
 }

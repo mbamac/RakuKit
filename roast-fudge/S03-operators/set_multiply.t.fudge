@@ -1,0 +1,6 @@
+# The two blocks with the zip operator Z and the cross metaoperator X and the
+# cross routine (the first and the second line with a curly bracket alone).
+@@ {
+#?rakukit skip 'stage 21: zip metaoperator Z'
+@@2 {
+#?rakukit skip 'stage 21: cross metaoperator X and cross'

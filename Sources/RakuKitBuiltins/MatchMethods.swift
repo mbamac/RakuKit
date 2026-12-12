@@ -53,8 +53,9 @@ enum MatchMethods {
 
 	// `.match(REGEX)` and `.match(REGEX, :g)`: the first match of the regex
 	// in the text, or `Nil`; with `:g` (`:global`), the list of the matches
-	// that do not overlap. The `$/` of the caller gets the result. A string
-	// pattern and the other adverbs are not yet implemented.
+	// that do not overlap. The `$/` of the caller gets the result. A pattern
+	// that is no regex is matched as the text it is. The other adverbs are
+	// not yet implemented.
 	static func coolMatch(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		guard arguments.count == 2 else {
 			throw runtime.fail(.wrongArgumentCount, "match takes 1 argument, but got \(arguments.count - 1)")
@@ -68,12 +69,23 @@ enum MatchMethods {
 			}
 			passed += 1
 		}
-		let pattern = runtime.heap.decont(arguments[1])
-		guard isRegex(runtime, pattern) else {
-			throw runtime.raise(.notYetImplemented, "match with a string pattern is not yet implemented.")
-		}
+		var pattern = runtime.heap.decont(arguments[1])
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
+		if !isRegex(runtime, pattern) {
+			// Any other pattern is a text, matched as it is: a regex of the
+			// text quoted.
+			let text = try runtime.stringify(pattern)
+			var quoted = "'"
+			for scalar in text.unicodeScalars {
+				if scalar == "\\" || scalar == "'" {
+					quoted.unicodeScalars.append("\\")
+				}
+				quoted.unicodeScalars.append(scalar)
+			}
+			quoted += "'"
+			pattern = runtime.heap.keep(try runtime.compileRegex(source: runtime.heap.makeStr(quoted)))
+		}
 		let text = try runtime.stringify(arguments[0])
 		let matches = try regexMatches(&runtime, text, pattern, global: isGlobal)
 		let result = isGlobal ? runtime.heap.keep(runtime.makeList(matches)) : (matches.first ?? runtime.nilValue)

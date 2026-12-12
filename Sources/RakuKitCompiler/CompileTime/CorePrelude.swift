@@ -43,7 +43,10 @@ extension Compiler {
 	public static let corePreludeUnits = [
 		"core::Exception",
 		"core::Types",
+		// The reductions before the methods of lists, which fold with them.
+		"core::Metaops",
 		"core::Lists",
+		"core::Sets",
 	]
 
 	/// Loads the core prelude into a runtime: compiles and runs every

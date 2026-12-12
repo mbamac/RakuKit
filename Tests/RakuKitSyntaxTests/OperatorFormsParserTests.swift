@@ -61,9 +61,15 @@ struct OperatorBracketParserTests {
 		try expectParsed(testCase)
 	}
 
-	@Test("a code variable in the brackets is not yet implemented", arguments: ["$a [&f] 1"])
-	func notYetImplemented(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	@Test("a routine in the brackets is a call of it with the two operands, binding like +", arguments: [
+		TreeCase("$a [&f] 1", "(call f (var $a) (int 1))"),
+		TreeCase("$a [&f] $b [&f] 1", "(call f (call f (var $a) (var $b)) (int 1))"),
+		TreeCase("1 [&f] 2 * 3", "(call f (int 1) (infix * (int 2) (int 3)))"),
+		TreeCase("1 + 2 [&f] 3", "(call f (infix + (int 1) (int 2)) (int 3))"),
+		TreeCase("$a [&Foo::bar] 1", "(call Foo::bar (var $a) (int 1))"),
+	])
+	func routineInBrackets(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
 	}
 }
 

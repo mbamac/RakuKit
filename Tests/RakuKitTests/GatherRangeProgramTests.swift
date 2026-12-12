@@ -143,15 +143,16 @@ struct RangeProgramTests {
 		try expectOutput(PrintedCase("try { my @a = 1..*; }; say $!.^name", "X::Cannot::Lazy\n"))
 	}
 
-	// Two strings give the strings between them; fractions are not
-	// implemented yet.
+	// Two strings give the strings between them, and the range itself is a
+	// `Range` that knows its ends.
 	@Test("a range of two strings gives the strings between them")
 	func stringEnds() throws {
 		try expectOutput(PrintedCase("my @r = 'a'..'e'; say @r.elems; say @r[0]; say @r[4]", "5\na\ne\n"))
+		try expectOutput(PrintedCase("my $r = 'a'..'e'; say $r.^name; say $r.min; say $r.max", "Range\na\ne\n"))
 	}
 
-	@Test("a range whose ends are fractions is not implemented yet")
+	@Test("a range whose ends are fractions keeps them")
 	func endsNotInt() throws {
-		try expectOutput(PrintedCase("try { my $r = 1.5..3 }; say $!.^name", "X::NYI\n"))
+		try expectOutput(PrintedCase("my $r = 1.5..3; say $r.raku; say $r.min; say $r.max; say $r.elems; say $r.list", "1.5..3\n1.5\n3\n2\n(1.5 2.5)\n"))
 	}
 }

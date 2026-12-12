@@ -951,7 +951,7 @@ struct ErrorTests {
 		"1 R- 2",
 		"$x.?name", "1 Z+ 2", "4 !eq 5",
 		"QUIT { }",
-		"@$x", "Foo::",
+		"Foo::",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)

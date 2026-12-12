@@ -246,7 +246,7 @@ enum ListMethods {
 		defer { runtime.heap.closeScope(scope) }
 		var values = invocant
 		if runtime.isRange(invocant) {
-			if runtime.rangeLast(invocant.ref) == nil {
+			if runtime.isInfiniteRange(invocant.ref) {
 				return invocant
 			}
 			values = runtime.heap.keep(try runtime.reify(invocant))

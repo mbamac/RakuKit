@@ -75,12 +75,13 @@ public enum SeqLayout {
 /// Field indices of a `Range`. The header's free bits say which ends are
 /// left out (``RangeFlags``).
 public enum RangeLayout {
-	/// The lower end, an `Int`.
+	/// The lower end: an `Int` for a range walked by number, any value
+	/// otherwise (`Ranges.swift`).
 	@inlinable @inline(__always)
 	public static var min: Int { 0 }
 
 	/// The upper end: an `Int`, or the type object `Whatever` for a range
-	/// without one.
+	/// of integers without one; any value for another range.
 	@inlinable @inline(__always)
 	public static var max: Int { 1 }
 
@@ -201,6 +202,15 @@ extension Runtime {
 	/// argument, the closure of the governed code. No program can write
 	/// the name; the compiler looks the routine up to emit its call.
 	public static let gatherRoutineName = "gather producer"
+
+	/// The name of the routine that makes the `Seq` of `value xx count`
+	/// for a left side that is one value: two arguments, the value and
+	/// the number of times, a `Whatever` or an infinity for a sequence
+	/// without an end. The sequence holds the two and nothing else, however
+	/// large the number. No program can write the name; the compiler looks
+	/// the routine up to emit its call, and without it compiles the
+	/// operator as a call of `infix:<xx>`.
+	public static let repeatValueRoutineName = "repeat value"
 
 	/// The name of the routine that adds the value of a turn to the
 	/// values of a loop whose value is read: two arguments, the list of
@@ -515,12 +525,17 @@ extension Runtime {
 
 	/// Runs the producer of a `Seq` to its end and keeps none of the
 	/// values it hands over: what happens to a sequence nobody reads.
-	/// The values produced before stay; a producer that never ends keeps
-	/// this from returning.
+	/// The values produced before stay. A sequence marked as endless
+	/// (``Runtime/endlessSeqFlag``) is left as it is; any other producer
+	/// that never ends keeps this from returning.
 	///
 	/// - Parameter seq: A `Seq`, in rooted memory.
 	/// - Throws: ``Raise`` for what the producer throws.
 	public mutating func drain(_ seq: Value) throws(Raise) {
+		// A producer that never ends has nothing to finish.
+		if isEndlessSeq(seq) {
+			return
+		}
 		while true {
 			let value = try resumeProducer(seq)
 			if value.isAbsent {
@@ -561,6 +576,9 @@ extension Runtime {
 	///   `X::Cannot::Lazy` for a range without an upper end.
 	public mutating func reify(_ value: Value) throws(Raise) -> Value {
 		if isSeq(value) {
+			if isEndlessSeq(value) {
+				throw cannotBeLazy("list", onto: "List")
+			}
 			while true {
 				let produced = heap.field(value.ref, SeqLayout.produced)
 				if try seqValue(value, at: heap.listCount(produced.ref)).isAbsent {
@@ -570,6 +588,9 @@ extension Runtime {
 		}
 		guard isRange(value) else {
 			return value
+		}
+		guard isIntegerRange(value.ref) else {
+			return try reifyWalkedRange(value)
 		}
 		guard let last = rangeLast(value.ref) else {
 			throw raise(
@@ -635,31 +656,6 @@ extension Runtime {
 		return rangeFlags(range).contains(.excludesMax) ? max.intValue - 1 : max.intValue
 	}
 
-	// One end of a range written in a program: a number that fits 64
-	// bits. `nil` stands for no end: `*` and `Inf`.
-	mutating func rangeEnd(_ value: Value, upper: Bool) throws(Raise) -> Int64? {
-		let content = heap.decont(value)
-		if content.isObject && heap.typeID(of: content) == .whatever {
-			if upper {
-				return nil
-			}
-			throw raise(.notYetImplemented, "Ranges without a lower end not yet implemented. Sorry.")
-		}
-		// A range of strings walks the strings themselves; numifying its
-		// ends would make a different range, so it is refused instead.
-		if heap.isStr(content) {
-			throw raise(.notYetImplemented, "Ranges with ends other than Int not yet implemented. Sorry.")
-		}
-		let number = try numify(content)
-		if number.isInt {
-			return number.intValue
-		}
-		if number.isNum, number.numValue == .infinity, upper {
-			return nil
-		}
-		throw raise(.notYetImplemented, "Ranges with ends other than Int not yet implemented. Sorry.")
-	}
-
 	// MARK: The iterator of a for loop
 
 	// The next value of what a `for` loop walks through its iterator
@@ -674,6 +670,11 @@ extension Runtime {
 				heap.setField(iterator.ref, ForIteratorLayout.next, .int(position + 1))
 			}
 			return value
+		}
+		if !next.isInt {
+			// A range without an end that is not walked by number: the
+			// iterator holds the value it gives next.
+			return try walkedRangeIteratorNext(iterator, next)
 		}
 		if let last = rangeLast(source.ref), position > last {
 			return .absent
@@ -782,6 +783,9 @@ enum CoreSequences {
 		guard runtime.isSeq(source) || runtime.isRange(source) else {
 			return try CoreHashes.forSource(&runtime, arguments)
 		}
+		if runtime.isRange(source) && !runtime.isIntegerRange(source.ref) {
+			return try runtime.walkedRangeForSource(source)
+		}
 		// The source lies in the register of the argument.
 		let iterator = runtime.heap.allocate(type: .forIterator, fieldCount: ForIteratorLayout.fieldCount)
 		runtime.heap.setField(iterator, ForIteratorLayout.source, source)
@@ -804,17 +808,7 @@ enum CoreSequences {
 	// The four range operators.
 	static func range(_ runtime: inout Runtime, _ arguments: Arguments, _ flags: RangeFlags, _ name: String) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, name, &runtime)
-		let low = runtime.heap.decont(arguments[0])
-		let high = runtime.heap.decont(arguments[1])
-		if runtime.heap.isStr(low) && runtime.heap.isStr(high) && runtime.heap.typeID(of: low) == .str && runtime.heap.typeID(of: high) == .str {
-			// Two strings: the strings between them, made at once.
-			return try runtime.stringRange(from: runtime.heap.string(of: low), to: runtime.heap.string(of: high), flags: flags)
-		}
-		guard let min = try runtime.rangeEnd(arguments[0], upper: false) else {
-			throw runtime.raise(.notYetImplemented, "Ranges without a lower end not yet implemented. Sorry.")
-		}
-		let max = try runtime.rangeEnd(arguments[1], upper: true)
-		return runtime.makeRange(min: min, max: max, flags: flags)
+		return try runtime.makeRange(from: arguments[0], to: arguments[1], flags: flags)
 	}
 
 	static func rangeInclusive(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -833,16 +827,32 @@ enum CoreSequences {
 		try range(&runtime, arguments, [.excludesMin, .excludesMax], "infix:<^..^>")
 	}
 
-	// `^N`: the numbers from 0 up to, not including, N.
+	// `^N`: the numbers from 0 up to, not including, N, which is a number
+	// whatever it was given as (`^@a`, `^"5"`, `^5.5`).
 	static func upTo(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(1, arguments, "prefix:<^>", &runtime)
-		let max = try runtime.rangeEnd(arguments[0], upper: true)
-		return runtime.makeRange(min: 0, max: max, flags: .excludesMax)
+		let max = runtime.heap.decont(arguments[0])
+		if max.isInt {
+			return runtime.makeRange(min: 0, max: max.intValue, flags: .excludesMax)
+		}
+		if runtime.isRange(max) || runtime.isSeq(max) || (max.isObject && runtime.heap.typeID(of: max) == .whatever) {
+			return try runtime.makeRange(from: .int(0), to: max, flags: .excludesMax)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let number = runtime.heap.keep(try runtime.numify(max))
+		return try runtime.makeRange(from: .int(0), to: number, flags: .excludesMax)
 	}
 
-	// `.list` and `.eager` of a `Seq` or a `Range`: all its values.
+	// `.list` and `.eager` of a `Seq` or a `Range`: all its values. A range
+	// without an end cannot give them all; it is its own list, which gives
+	// its values when they are asked for.
 	static func list(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try runtime.reify(arguments[0])
+		let invocant = arguments[0]
+		if runtime.isRange(invocant) && runtime.isInfiniteRange(invocant.ref) {
+			return invocant
+		}
+		return try runtime.reify(invocant)
 	}
 
 	// Adds the value of one turn to the values of a loop whose value is
@@ -877,18 +887,13 @@ enum CoreSequences {
 	static func elems(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if runtime.isRange(invocant) {
-			guard let last = runtime.rangeLast(invocant.ref) else {
-				throw runtime.raise(
-					ExceptionName("X::Cannot::Lazy"),
-					"Cannot .elems a lazy list",
-					fields: [FaultField("action", .string(".elems"))]
-				)
-			}
-			let first = runtime.rangeFirst(invocant.ref)
-			return .int(last < first ? 0 : last - first + 1)
+			return try runtime.rangeCount(invocant)
 		}
 		guard runtime.isSeq(invocant) else {
 			return .int(1)
+		}
+		if runtime.isEndlessSeq(invocant) {
+			throw runtime.asFailure(runtime.cannotBeLazy(".elems"))
 		}
 		let list = try runtime.reify(invocant)
 		return .int(Int64(runtime.heap.listCount(list.ref)))
@@ -907,8 +912,7 @@ enum CoreSequences {
 		guard runtime.isRange(arguments[0]) else {
 			return runtime.nilValue
 		}
-		let max = runtime.heap.field(arguments[0].ref, RangeLayout.max)
-		return max.isInt ? max : .num(.infinity)
+		return runtime.rangeUpperEnd(arguments[0].ref)
 	}
 
 	// The star shows as it is written; the type object `Whatever` shows as
@@ -929,7 +933,7 @@ enum CoreSequences {
 	static func isLazy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if runtime.isRange(invocant) {
-			return .bool(runtime.rangeLast(invocant.ref) == nil)
+			return .bool(runtime.isInfiniteRange(invocant.ref))
 		}
 		return .bool(false)
 	}

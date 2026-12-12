@@ -1,9 +1,6 @@
-# Block 5 declares a postfix operator (stage 33).
+# One block declares a postfix operator (stage 33).
 @@5 {
 #?rakukit skip 'stage 33: operator declaration (proto postfix:<!>)'
-# The :v adverb of a subscript (stage 19).
-@@ is @y ?? (@x[@y] :v) !! @x, "2 3",
-#?rakukit skip 'stage 19: adverb :v of a subscript'
 # A variable name with an adverb ($three:foo).
 @@8 {
 #?rakukit skip 'stage 64: variable name with an adverb'

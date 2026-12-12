@@ -1,0 +1,21 @@
+# The zip operator Z is stage 21: the declaration is replaced by an empty one.
+# The assertion that reads it is a todo, not a skip: the block has a #?DOES
+# line, which would make the skip count 2 instead of 1.
+@@ my @b = flat <a b c> Z (1 xx *);
+#?rakukit emit my @b; #
+@@ is(@b.join('|'), 'a|1|b|1|c|1', 'xx understands Whatevers');
+#?rakukit todo 'stage 21: zip operator Z'
+# The result of x is not kept in normalized form (the character U+0F75 stays decomposed).
+@@ is-deeply (0x0F75.chr x 2), "\x[0F75,0F75]", "Repeat operator keeps text normalized (normalization + canonical combining class reordering)";
+#?rakukit todo 'stage 46: normalization'
+# The warning text of a library routine is not delivered through CONTROL, and the
+# predicate then dies inside the test routine and ends the file: skip, not todo.
+@@ warns-like { 'x' x Int }, *.contains('uninitialized' & 'numeric'),
+#?rakukit skip 'stage 52: library warnings as text (warns-like)'
+# The subtest needs the Iterator protocol (Seq.iterator, stage 24); calling the
+# missing method ends the file, so the body is hidden by an embedded comment
+# opened and closed by emit and the skip stands for the 6 assertions of its plan.
+@@ plan +my @tests
+#?rakukit emit skip('stage 24: Iterator protocol (Seq.iterator)', 6); #`{
+@@ # https://github.com/rakudo/rakudo/issues/3660
+#?rakukit emit };#`('stage 24: end of the skipped subtest body')

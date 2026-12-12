@@ -527,6 +527,11 @@ extension Parser {
 		var parts: [QuotePart] = []
 		var text = String.UnicodeScalarView()
 		var depth = 1
+		let outerAnglesClose = anglesCloseQuote
+		anglesCloseQuote = heredoc == nil && (delimiters.closes(">") || delimiters.closes("»"))
+		defer {
+			anglesCloseQuote = outerAnglesClose
+		}
 		// A local copy, so that the closures below do not hold on to the parser.
 		let environment = self.environment
 
@@ -662,6 +667,9 @@ extension Parser {
 					throw makeError(
 						.obsolete(old: "${\(name)}", replacement: "{$\(name)}", when: "in Raku"), at: nameEnd + 1)
 				}
+				if lexer.peek(1) == "{", let obsolete = obsoleteBracedSigil(at: position, inString: true) {
+					throw obsolete
+				}
 				if lexer.peek(1) == "(" {
 					interpolated = .expression(try parseInterpolatedContextualizer())
 					break
@@ -685,6 +693,9 @@ extension Parser {
 				// These sigils interpolate only together with a subscript or a
 				// call. That holds for parentheses after the sigil as well:
 				// `@(1, 2)` is text, `@(1, 2)[0]` is not.
+				if scalar == "@" && lexer.peek(1) == "{", let obsolete = obsoleteBracedSigil(at: position, inString: true) {
+					throw obsolete
+				}
 				if scalar != "&" && lexer.peek(1) == "(" {
 					if let close = closingParenthesis(from: position + 1), interpolationPostfixFollows(at: close + 1) {
 						interpolated = .expression(try parseInterpolatedContextualizer())
@@ -1003,6 +1014,14 @@ extension Parser {
 			case "(":
 				let arguments = try parseParenthesizedArguments()
 				operation = .invocation(arguments, range: arguments.range)
+			case ">", "»":
+				// A method called on every element; like any method in a
+				// string, it needs its parentheses.
+				guard !anglesCloseQuote, let dot = hyperMethodDot(at: start), methodCallFollows(at: dot) else {
+					return expression
+				}
+				lexer.position = dot + 1
+				operation = .hyperMethodCall(try parseMethodCallSuffix(dotStart: start))
 			case ".":
 				if CharacterClass.isOne(lexer.peek(1), of: "[{<«") {
 					// A subscript written with a dot in front of its bracket.
@@ -1064,6 +1083,10 @@ extension Parser {
 			return true
 		}
 		if lexer.scalar(at: index) == "." && CharacterClass.isOne(lexer.scalar(at: index + 1), of: "[{<«") {
+			return true
+		}
+		if !anglesCloseQuote, let dot = hyperMethodDot(at: index), methodCallFollows(at: dot) {
+			// A method called on every element, as in `@a>>.gist()`.
 			return true
 		}
 		return methodCallFollows(at: index) || quotedMethodCallFollows(at: index)

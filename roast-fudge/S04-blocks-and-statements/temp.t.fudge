@@ -1,4 +1,6 @@
-# The TEMP phaser is outside the specification and not implemented.
+# The todo marker of the two assertions about a temp hash element is dropped: they pass.
+~~ ok not %hash<z>:exists, "temp() removed previously non-existent key";
+# The TEMP phaser is not implemented.
 # The line is commented out; assertions
 # (1)-(4) and (9)-(11) of the TEMP{} block only count calls and read $next, so
 # they do not depend on the phaser and stay (they pass without it).

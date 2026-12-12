@@ -307,9 +307,25 @@ extension Runtime {
 		return (file: heap.sourceName(ofCode: code), line: line)
 	}
 
+	/// The routines of the infix operators that take any number of
+	/// operands at once. The value of such an operator
+	/// (``operatorValue(named:)``) takes any number of arguments, and its
+	/// `.count` has no limit.
+	public static let listOperatorRoutines: Set<String> = [
+		"infix:<,>", "infix:<~>", "infix:<min>", "infix:<max>", "infix:<minmax>",
+		"infix:<&&>", "infix:<||>", "infix:<//>", "infix:<^^>", "infix:<and>", "infix:<or>", "infix:<xor>",
+		"infix:<&>", "infix:<|>", "infix:<^>", "infix:<Z>", "infix:<X>",
+		"infix:<andthen>", "infix:<notandthen>", "infix:<orelse>",
+	]
+
 	/// The routine of an operator as a value a program can hold and
 	/// call: `&infix:<==>`. The value is code that hands its arguments to
 	/// the built-in routine; it is made once for each operator and kept.
+	///
+	/// The value of an infix operator takes two arguments and may be
+	/// called with one or with none: the routine gets as many as were
+	/// passed. Its `.count` is 2 and its `.arity` 0. The operators of
+	/// ``listOperatorRoutines`` take any number.
 	///
 	/// - Parameter name: The name of the routine, `infix:<==>`.
 	/// - Returns: The value, a `Sub` named like the routine; `nil` when
@@ -328,16 +344,39 @@ extension Runtime {
 		if let root = operatorValues[native.raw] {
 			return heap.permanentRoot(root)
 		}
+		if Runtime.listOperatorRoutines.contains(name) {
+			// An operator that takes any number of operands at once: its
+			// value hands on whatever it is called with, and says so
+			// (`.count` has no limit).
+			return routineValue(named: name)
+		}
 		var builder = CodeBuilder(name: name, parameterCount: arity)
 		builder.closureType = .sub
 		let window = builder.newRegisters(arity)
-		var index = 0
-		while index < arity {
-			builder.emit(.move, window.advanced(by: index), builder.parameter(index))
-			index += 1
+		if arity == 2 {
+			// The routine of an infix operator says itself what it means
+			// with one operand and with none, so the value takes up to
+			// two arguments and hands on as many as it was given.
+			builder.optionalParameterCount = 2
+			let one = builder.newLabel()
+			let two = builder.newLabel()
+			builder.emitJumpIfPresent(builder.parameter(0), to: one)
+			builder.emitCallNative(native, window, argumentCount: 0)
+			builder.emit(.ret, window)
+			builder.bind(one)
+			builder.emit(.move, window, builder.parameter(0))
+			builder.emitJumpIfPresent(builder.parameter(1), to: two)
+			builder.emitCallNative(native, window, argumentCount: 1)
+			builder.emit(.ret, window)
+			builder.bind(two)
+			builder.emit(.move, window.advanced(by: 1), builder.parameter(1))
+			builder.emitCallNative(native, window, argumentCount: 2)
+			builder.emit(.ret, window)
+		} else {
+			builder.emit(.move, window, builder.parameter(0))
+			builder.emitCallNative(native, window, argumentCount: 1)
+			builder.emit(.ret, window)
 		}
-		builder.emitCallNative(native, window, argumentCount: arity)
-		builder.emit(.ret, window)
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		guard let code = try? builder.finish(&self) else {

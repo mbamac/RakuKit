@@ -115,8 +115,7 @@ extension Parser {
 		}
 		if let match = operators.longestMatch(.term, in: lexer.scalars, at: start) {
 			lexer.advance(match.length)
-			let range = SourceRange(start, lexer.position)
-			return TermResult(expression: Expr(kind: .term(match.entry.symbol), range: range))
+			return TermResult(expression: termExpression(match.entry, range: SourceRange(start, lexer.position)))
 		}
 
 		// Where a term is expected, these characters open a term; after a
@@ -149,6 +148,9 @@ extension Parser {
 			if let number = try parseRadixNumber() {
 				return number
 			}
+			if lexer.peek(1) == "{" {
+				return try parseObjectHash()
+			}
 			let pair = try parseColonPair()
 			let range = SourceRange(start, lexer.position)
 			return TermResult(expression: Expr(kind: .pair(pair), range: range))
@@ -161,6 +163,9 @@ extension Parser {
 			let arguments = try parseParenthesizedArguments()
 			return TermResult(expression: Expr(kind: .capture(arguments), range: SourceRange(start, lexer.position)))
 		default:
+			if let circumfix = try parseDeclaredCircumfix() {
+				return circumfix
+			}
 			if let quote = Parser.typographicQuotes[next] {
 				return try parseTypographicQuote(quote)
 			}
@@ -196,6 +201,42 @@ extension Parser {
 		return try typeTerm(name, start: start)
 	}
 
+	/// Parses braces with a colon in front of them: a hash that keeps its
+	/// keys as the objects they are. The cursor is on the colon.
+	///
+	/// The braces are read like any others and have to come out as a hash;
+	/// a block takes no colon.
+	@inline(never)
+	mutating func parseObjectHash() throws -> TermResult {
+		let start = lexer.position
+		lexer.advance()
+		let (block, facts) = try parseBlockWithFacts()
+		guard case .hashComposer(let composer) = blockValue(block, facts: facts).kind else {
+			throw makeError(.adHoc(payload: "Not allowed to create a block with a colon prefix"), at: lexer.position)
+		}
+		let range = SourceRange(start, lexer.position)
+		return TermResult(expression: Expr(kind: .objectHashComposer(composer), range: range))
+	}
+
+	/// The value of a variable that names the place it is written at:
+	/// `$?LINE` is the number of the line and `$?FILE` the name of the
+	/// source. Nil for any other variable.
+	@inline(never)
+	func sourcePositionValue(_ variable: Variable) -> Expr? {
+		guard variable.sigil == .scalar, variable.twigil == .compileTime, !variable.isQualified else {
+			return nil
+		}
+		switch variable.name {
+		case "LINE":
+			let line = lexer.source.line(at: variable.range.lowerBound)
+			return Expr(kind: .integer(IntegerLiteral(digits: String(line), radix: 10)), range: variable.range)
+		case "FILE":
+			return Expr(kind: .string(lexer.source.name), range: variable.range)
+		default:
+			return nil
+		}
+	}
+
 	mutating func parseNumberTerm() throws -> TermResult? {
 		let start = lexer.position
 		guard let scanned = try lexer.scanNumber() else {
@@ -217,7 +258,9 @@ extension Parser {
 			sorrows.append(sorrow)
 		}
 		// A number cannot run into a word: `3x2` is no repetition and `1e` no exponent.
-		if CharacterClass.isIdentifierStart(next) {
+		// A postfix operator the program has declared with a word for its
+		// symbol is the one word that may follow directly.
+		if CharacterClass.isIdentifierStart(next) && !declaredPostfixFollows(at: end) {
 			throw makeError(.confused(reason: "Confused"), at: end)
 		}
 		if next == ".", case .integer = scanned.literal, !prefixCallFollows(at: end) {
@@ -270,6 +313,9 @@ extension Parser {
 			// A sigil directly in front of an array composer, a hash composer
 			// or a block does the same to the value of that term: `$[1, 2]`
 			// is one item, not a list of two.
+			if lexer.peek(1) == "{", let obsolete = obsoleteBracedSigil(at: start, inString: false) {
+				throw obsolete
+			}
 			lexer.advance()
 			guard let content = try parseTerm()?.expression else {
 				throw makeError(.confused(reason: "Confused"), at: start + 1)
@@ -286,6 +332,9 @@ extension Parser {
 			lexer.position = end
 			let variable = Variable(sigil: .code, name: match.entry.routineName, range: SourceRange(start, end))
 			return TermResult(expression: try variableReference(variable))
+		}
+		if Sigil(scalar: lexer.peek(1)) != nil, let contextualized = try parseContextualizedVariable() {
+			return contextualized
 		}
 		guard var variable = lexer.scanVariable() else {
 			if lexer.peek(1) == "\\" && start + 2 >= lexer.source.count {
@@ -334,6 +383,85 @@ extension Parser {
 		return TermResult(expression: expression, isItemTarget: variable.sigil == .scalar)
 	}
 
+	/// Parses a variable with a sigil in front of it, as in `@$x` and
+	/// `%$h`: the sigil says how to take what the variable holds. The
+	/// cursor is on the first sigil.
+	///
+	/// The sigil applies to the variable alone: in `%$h.keys` the method is
+	/// called on the hash. Several sigils nest, the last one applied first.
+	/// - Returns: The term, or nil (with the cursor unmoved) when no
+	///   variable follows the sigils.
+	@inline(never)
+	mutating func parseContextualizedVariable() throws -> TermResult? {
+		let start = lexer.position
+		guard let sigil = Sigil(scalar: lexer.peek()), sigil != .code else {
+			return nil
+		}
+		var probe = lexer
+		probe.advance()
+		while let next = Sigil(scalar: probe.peek()), next != .code, Sigil(scalar: probe.peek(1)) != nil {
+			probe.advance()
+		}
+		guard let inner = Sigil(scalar: probe.peek()), inner != .code, probe.scanVariable() != nil else {
+			return nil
+		}
+		lexer.advance()
+		let content = try parseVariableTerm().expression
+		let node = Contextualizer(sigil: sigil, content: content)
+		return TermResult(
+			expression: Expr(kind: .contextualizer(node), range: SourceRange(start, lexer.position)),
+			isItemTarget: sigil == .scalar)
+	}
+
+	/// The error for a sigil directly in front of braces that hold what
+	/// another language writes there to reach a variable through a
+	/// reference, as in `${$x}` and `@{$x}`; nil when the braces are
+	/// anything else, such as a hash to take as one item.
+	/// - Parameters:
+	///   - index: Where the sigil stands; a brace follows it.
+	///   - inString: The form stands in a string that interpolates.
+	@inline(never)
+	func obsoleteBracedSigil(at index: Int, inString: Bool) -> SyntaxError? {
+		let sigil = lexer.scalar(at: index)
+		guard sigil == "$" || sigil == "@" else {
+			return nil
+		}
+		var close = index + 2
+		while close < lexer.source.count && lexer.scalar(at: close) != "}" {
+			close += 1
+		}
+		guard close < lexer.source.count else {
+			return nil
+		}
+		var text = lexer.source.text(in: (index + 2)..<close)
+		let scalars = Array(text.unicodeScalars)
+		if !scalars.contains(where: { !CharacterClass.isWhitespace($0) }) {
+			return nil
+		}
+		// A pair or a flattened hash between the braces composes a hash.
+		for (offset, scalar) in scalars.enumerated() where offset + 1 < scalars.count {
+			let next = scalars[offset + 1]
+			if (scalar == "=" && next == ">") || (scalar == ":" && CharacterClass.isIdentifierStart(next) && next != "_")
+				|| (scalar == "|" && next == "%")
+			{
+				return nil
+			}
+		}
+		let written = lexer.source.text(in: index..<(close + 1))
+		let isName = scalars.allSatisfy { CharacterClass.isWord($0) || $0 == ":" }
+		let replacement: String
+		if !isName {
+			replacement = "\(sigil)(\(text)) for hard ref or \(sigil)::(\(text)) for symbolic ref"
+		} else {
+			if scalars.allSatisfy({ CharacterClass.isDigit($0) }), let number = Int(text), number > 0 {
+				// Captures are counted from zero here.
+				text = String(number - 1)
+			}
+			replacement = inString ? "{\(sigil)\(text)}" : "\(sigil)\(text)"
+		}
+		return makeError(.obsolete(old: written, replacement: replacement, when: "in Raku"), at: close + 1)
+	}
+
 	/// Reads the symbol that turns a variable such as `&infix` into the
 	/// name of the routine behind an operator; the cursor is just past the
 	/// variable and is not moved.
@@ -361,6 +489,21 @@ extension Parser {
 	/// - Returns: The name of the routine and the offset just past the
 	///   closing bracket, or nil when no such symbol stands there.
 	func operatorRoutineName(category: OperatorCategory, colonAt: Int) -> (name: String, end: Int)? {
+		guard let written = operatorSymbol(category: category, colonAt: colonAt) else {
+			return nil
+		}
+		let name = OperatorEntry.routineName(category: category, symbol: written.symbol, closing: written.closing)
+		return (name, written.end)
+	}
+
+	/// Reads the colon and the bracketed symbol that follow the word of a
+	/// category, as in `infix:<+>`; nothing is consumed.
+	/// - Parameter colonAt: The offset just past the word.
+	/// - Returns: The symbol, with another spelling of a standard operator
+	///   replaced by the standard one; the closing part of an operator
+	///   written as two words; and the offset just past the closing bracket.
+	///   Nil when no such symbol stands there.
+	func operatorSymbol(category: OperatorCategory, colonAt: Int) -> (symbol: String, closing: String?, end: Int)? {
 		var index = colonAt
 		guard lexer.scalar(at: index) == ":" else {
 			return nil
@@ -405,9 +548,7 @@ extension Parser {
 		if words.count == 1, let canonical = operators.entry(category, symbol)?.aliasOf {
 			symbol = canonical
 		}
-		let name = OperatorEntry.routineName(
-			category: category, symbol: symbol, closing: words.count == 2 ? String(words[1]) : nil)
-		return (name, index + closer.count)
+		return (symbol, words.count == 2 ? String(words[1]) : nil, index + closer.count)
 	}
 
 	/// The error for a variable that needs an invocant where there is none.
@@ -519,6 +660,10 @@ extension Parser {
 				return try compileTimeTypeReference(variable.name, written: variable.text, range: variable.range)
 			case .positionalPlaceholder, .namedPlaceholder:
 				return try placeholderReference(variable)
+			case .compileTime:
+				if let value = sourcePositionValue(variable) {
+					return value
+				}
 			default:
 				break
 			}
@@ -998,8 +1143,8 @@ extension Parser {
 			return TermResult(expression: Expr(kind: .termName(name), range: range))
 		case .unknown:
 			// A program may name a routine like a term of the table; the table loses then.
-			if operators.entry(.term, word.text) != nil {
-				return TermResult(expression: Expr(kind: .term(word.text), range: range))
+			if let entry = operators.entry(.term, word.text) {
+				return TermResult(expression: termExpression(entry, range: range))
 			}
 			return try parseListOperatorCall(name: name, nameRange: range)
 		case .routine:
@@ -1694,10 +1839,16 @@ extension Parser {
 				}
 				throw makeError(.malformed(what: "postfix call"), at: start + 1)
 			}
-			let suffix = try parseMethodCallSuffix(dotStart: start)
+			var suffix = try parseMethodCallSuffix(dotStart: start)
+			if adverbFollows(at: lexer.position) {
+				try parseAttachedPairArguments(into: &suffix)
+			}
 			return .methodCall(suffix)
 		}
 
+		if next == ">" || next == "»", let hyper = try parseHyperPostfix() {
+			return hyper
+		}
 		switch next {
 		case "(":
 			let arguments = try parseParenthesizedArguments()
@@ -1711,9 +1862,8 @@ extension Parser {
 		case "<":
 			return try parseAngleSubscript(start: start)
 		case ":":
-			if CharacterClass.isIdentifierStart(lexer.peek(1)) || lexer.peek(1) == "!" {
-				throw notYetImplemented("Adverbs", at: start)
-			}
+			// A pair directly after the term is no postfix: the expression
+			// around the term decides what it is passed to.
 			return nil
 		case "!":
 			// A name directly after the mark calls a private method.
@@ -2025,8 +2175,8 @@ extension Parser {
 	/// the cursor is on the opening bracket.
 	mutating func parseArrayComposer() throws -> TermResult {
 		let start = lexer.position
-		if isReductionOperator(at: start) {
-			throw notYetImplemented("Reduction operators", at: start)
+		if let reduction = try parseReduction() {
+			return reduction
 		}
 		let line = lexer.source.line(at: start)
 		lexer.advance()
@@ -2040,19 +2190,6 @@ extension Parser {
 		lexer.advance()
 		let range = SourceRange(start, lexer.position)
 		return TermResult(expression: Expr(kind: .arrayComposer(statements), range: range))
-	}
-
-	/// True when the bracket at `index` opens a reduction operator: an infix
-	/// operator, alone or after a backslash, and the closing bracket.
-	func isReductionOperator(at index: Int) -> Bool {
-		var position = index + 1
-		if lexer.scalar(at: position) == "\\" {
-			position += 1
-		}
-		guard let match = infixOperator(at: position) else {
-			return false
-		}
-		return lexer.scalar(at: position + match.length) == "]"
 	}
 
 	/// Parses braces where a term is expected; the cursor is on the opening brace.
@@ -2245,16 +2382,20 @@ extension Parser {
 			return TermResult(expression: reference, isItemTarget: variable.sigil == .scalar)
 		}
 		try requireSupported(variable, as: .declaration)
+		var keyType: TypeConstraint? = nil
 		if CharacterClass.isOne(lexer.peek(), of: "[{(<") {
 			// Brackets directly after the name give the variable a shape or a
 			// signature; they are no subscript.
-			throw notYetImplemented("Shapes and signatures in variable declarations", at: lexer.position)
+			keyType = try parseKeyType(of: variable)
 		}
 
 		let isImplicit = applyVariablesPragma(to: &type, sigil: variable.sigil, at: variable.range.lowerBound)
 
 		// The traits stand between the name and the initializer.
-		let (export, traits) = try parseVariableTraits(sigil: variable.sigil, variableStart: variable.range.lowerBound)
+		let (export, writtenTraits) = try parseVariableTraits(
+			sigil: variable.sigil, variableStart: variable.range.lowerBound)
+		var traits = writtenTraits
+		traits.keyType = keyType
 		if let export, scope != .our {
 			let message = "Can't apply trait 'is export' on a \(scope.rawValue) scoped variable. "
 				+ "Only our scoped variables are supported."
@@ -2289,6 +2430,29 @@ extension Parser {
 			expression: Expr(kind: .declaration(declaration), range: range),
 			isItemTarget: variable.sigil == .scalar,
 			acceptsPostfix: initializer == nil)
+	}
+
+	/// Parses the type in braces directly after the name of a declared
+	/// hash, as in `my %h{Any}`: the type of its keys. The cursor is on the
+	/// bracket after the name. Every other shape is not handled.
+	@inline(never)
+	mutating func parseKeyType(of variable: Variable) throws -> TypeConstraint {
+		let open = lexer.position
+		let unsupported = "Shapes and signatures in variable declarations"
+		guard variable.sigil == .hash, lexer.peek() == "{" else {
+			throw notYetImplemented(unsupported, at: open)
+		}
+		lexer.advance()
+		try lexer.skipWhitespace()
+		guard let type = try parseTypeConstraint() else {
+			throw notYetImplemented(unsupported, at: open)
+		}
+		try lexer.skipWhitespace()
+		guard lexer.peek() == "}" else {
+			throw notYetImplemented(unsupported, at: open)
+		}
+		lexer.advance()
+		return type
 	}
 
 	/// The error for `state` in front of something that is no variable.
@@ -2559,10 +2723,11 @@ extension Parser {
 				initializer = .assign(value)
 			case ":=":
 				lexer.advance(match.length)
-				// A binding takes one value whatever the sigil of the variable.
+				// The binding of a declaration takes the whole list after
+				// it, whatever the sigil: `my $x := 1, 2` binds a list of two.
 				try requireInitializerValue("binding")
 				initializingVariables += names
-				let value = try parseExpression(tighterThan: Precedence.itemAssignment.looser, afterInfix: true)
+				let value = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
 				initializingVariables.removeLast(names.count)
 				initializer = .bind(value)
 			case ".=" where sigil == .scalar:

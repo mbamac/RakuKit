@@ -348,6 +348,28 @@ public struct Lexer {
 	/// Skips a comment of the form `` #`( … ) ``. The opening bracket may be
 	/// repeated; the comment then ends at the closing bracket repeated as
 	/// often, and nested groups of the same length are balanced.
+	/// Skips space within the line and embedded comments, and nothing
+	/// else: a line break and a comment that runs to the end of the line
+	/// are left. An embedded comment that is not closed is left as well;
+	/// whoever reads on reports it.
+	mutating func skipSpaceAndEmbeddedComments() {
+		while position < scalars.count {
+			if CharacterClass.isHorizontalWhitespace(scalars[position]) {
+				position += 1
+			} else if scalars[position] == "#", peek(1) == "`", let closer = Brackets.closer(for: peek(2)) {
+				let start = position
+				do {
+					try skipEmbeddedComment(opener: peek(2), closer: closer)
+				} catch {
+					position = start
+					return
+				}
+			} else {
+				return
+			}
+		}
+	}
+
 	private mutating func skipEmbeddedComment(opener: Unicode.Scalar, closer: Unicode.Scalar) throws {
 		let start = position
 		let line = source.line(at: start)

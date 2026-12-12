@@ -1,4 +1,4 @@
-# Blocks 4, 5, 13 and 14: slices of arrays on either side of an assignment. The
+# Slices of arrays on either side of an assignment (four blocks). The
 # first one swaps two elements and ends the process when it is run (a slice with a
 # list of indexes is not implemented), so it must be skipped, not marked todo.
 @@4 {
@@ -9,33 +9,23 @@
 #?rakukit skip 'stage 26: array slice assignment'
 @@14 {
 #?rakukit skip 'stage 26: array slice assignment'
-# Block 33: the R metaoperator (the statement does not compile).
+# The R metaoperator (the statement does not compile).
 @@33 {
 #?rakukit skip 'stage 21: R metaoperator (R~=)'
-# Block 56: a symbol looked up by an interpolated name.
+# A symbol looked up by an interpolated name.
 @@56 {
 #?rakukit skip 'stage 38: ::(...) name lookup'
-# The ,= tests contradict each other: the first block expects ,= to behave like
-# push (the array stays flat), the test near the end expects the array to be
-# bound to itself. We follow the second one. Printing the array of the first block
-# ends the process, so it is skipped, not marked todo. To be shown to the user.
+# Two ,= assertions contradict each other (flat push versus the array holding
+# itself); printing the array ends the process, so the block is skipped, not todo.
 ~~76 {
 #?rakukit skip 'debt: ,= as push contradicts the ,= test of an array holding itself'
-# Slices with a list of indexes (@a[0,], foo()[$b,]); these only fail an
-# assertion, the file goes on.
-@@ is(@a[0,].elems, 1,  'lhs treats @a[0,] as one-item list');
-#?rakukit todo 'stage 26: array slices'
-@@ is(~@a,     '1',    'lhs treats @a[@b[$c,]] as list');
-#?rakukit todo 'stage 26: array slices'
-@@ is(@a.elems,    1,  'lhs treats foo()[$b,] as list');
-#?rakukit 2 todo 'stage 26: array slices'
 # The constant pi does not exist yet.
 @@ throws-like { EVAL 'called pi = 4' }, X::Assignment::RO,
 #?rakukit todo 'stage 30: pi'
 # Int(1) is a coercion written as a call.
 @@ is x(Int(1), my $y = 2, 3), 3, 'declarator gets its own precedence analysis (2)';
 #?rakukit skip 'stage 36: coercion written as a call, Int(1)'
-# Block 96: assigning to a slice given by a range ends the file with an error
+# Assigning to a slice given by a range ends the file with an error
 # (Cannot resolve caller Numeric), so the block is skipped, not marked todo.
 @@96 {
 #?rakukit 1 skip 'stage 26: array slice assignment'

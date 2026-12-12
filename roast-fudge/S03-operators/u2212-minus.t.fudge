@@ -11,10 +11,7 @@
 #?rakukit skip 'stage 29: Complex'
 @@ is-deeply (my num $ = 42e0) − <40+2i>,           <2-2i>, 'infix, num, Complex:D';
 #?rakukit skip 'stage 29: Complex'
-# Arithmetic on a Range (stage 19).
-@@ is-deeply ^42 − 2,     -2..^40,   'infix, Range:D, Int:D';
-#?rakukit 3 skip 'stage 19: arithmetic on a Range'
-# Blocks 9 to 11: Date, Duration and Instant (stage 52).
+# Blocks with Date, Duration and Instant (stage 52).
 @@9 {
 #?rakukit 3 skip 'stage 52: Date, Duration and Instant'
 @@ is-deeply −<42+2i>, -<42+2i>, 'prefix, Complex';

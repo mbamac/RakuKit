@@ -146,8 +146,9 @@ public enum OperatorLowering {
 	/// the comma, whose assignment forms the generator compiles each in
 	/// its own way.
 	public static let withoutAssignmentForm: Set<String> = [
-		// Build a list or a pair out of the operands.
-		"xx", "=>", "...", "...^", "^...", "^...^", "…", "…^", "^…", "^…^",
+		// Build a list or a pair out of the operands. `xx` is not among
+		// them: its assignment form repeats the value the target holds.
+		"=>", "...", "...^", "^...", "^...^", "…", "…^", "^…", "^…^",
 		// Keep state between evaluations.
 		"ff", "^ff", "ff^", "^ff^", "fff", "^fff", "fff^", "^fff^",
 		// Feed operators.
@@ -155,6 +156,11 @@ public enum OperatorLowering {
 		// Atomic assignment operators.
 		"⚛=", "⚛+=", "⚛-=", "⚛−=",
 	]
+
+	/// The flip-flop operators. Each is compiled where it stands, with a
+	/// state of its own that lives like a `state` variable; none has a
+	/// routine.
+	public static let flipFlops: Set<String> = ["ff", "^ff", "ff^", "^ff^", "fff", "^fff", "fff^", "^fff^"]
 
 	/// The names under which the routine of an operator may be registered,
 	/// in the order they are tried.

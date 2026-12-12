@@ -413,7 +413,7 @@ enum ExceptionForms {
 		if runtime.isSeq(value) {
 			elements = runtime.heap.keep(try runtime.reify(value))
 		} else if runtime.isRange(value) {
-			if runtime.rangeLast(value.ref) == nil {
+			if runtime.isInfiniteRange(value.ref) {
 				return quoted(try runtime.stringify(value))
 			}
 			elements = runtime.heap.keep(try runtime.reify(value))

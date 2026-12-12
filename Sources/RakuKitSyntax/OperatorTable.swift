@@ -135,6 +135,10 @@ public enum OperatorRole: Sendable, Hashable {
 	/// `temp` and `let`: the operand is what gets its value back when the
 	/// block is left, not a value to compute with.
 	case localizer
+	/// A routine named in square brackets where an infix operator is
+	/// expected, as in `3 [&atan2] 4`: a call of the routine with the two
+	/// operands. The symbol of the entry is the name with its `&`.
+	case infixedFunction
 }
 
 /// One operator: a line of the operator table.
@@ -162,6 +166,11 @@ public struct OperatorEntry: Equatable, Sendable {
 
 	/// The symbol of the operator this one is another spelling of, for example `*` for `×`.
 	public var aliasOf: String?
+
+	/// True when the text being parsed declares a routine for the operator
+	/// in a scope that is still open: a new operator, or one more routine
+	/// for a standard one. A use of the operator has to find that routine.
+	public var isDeclaredInProgram = false
 
 	/// Creates an operator entry.
 	public init(
@@ -320,6 +329,22 @@ public struct OperatorTable: Sendable {
 		let index = list.firstIndex { $0.scalars.count < scalars.count } ?? list.count
 		list.insert(candidate, at: index)
 		candidates[entry.category, default: [:]][first] = list
+	}
+
+	/// Records that the program declares a routine for an operator: the
+	/// entry of the operator and those of its other spellings get
+	/// ``OperatorEntry/isDeclaredInProgram``.
+	/// - Parameters:
+	///   - category: The category of the operator.
+	///   - canonicalSymbol: The symbol the routine is named with.
+	public mutating func markDeclaredInProgram(_ category: OperatorCategory, canonicalSymbol: String) {
+		guard let bySymbol = entriesByCategory[category] else {
+			return
+		}
+		for var entry in bySymbol.values where entry.canonicalSymbol == canonicalSymbol && !entry.isDeclaredInProgram {
+			entry.isDeclaredInProgram = true
+			add(entry)
+		}
 	}
 
 	/// The operator with the given category and symbol, if the table has one.

@@ -330,6 +330,20 @@ extension Runtime {
 		return types.findMethod(classSupport.sink, in: type).kind == .code
 	}
 
+	// Tells whether a value, outside of a container, is an object or a
+	// type object of a class that has a method `defined` written in the
+	// language: such a value says itself whether it is defined.
+	func hasDefinedMethod(_ value: Value) -> Bool {
+		guard value.isObject else {
+			return false
+		}
+		let type = heap.typeID(of: value)
+		guard type != .null else {
+			return false
+		}
+		return types.findMethod(classSupport.defined, in: type).kind == .code
+	}
+
 	/// Throws the exception of a value that is an unhandled `Failure`;
 	/// does nothing for any other value. This is what happens to the
 	/// value of a statement nobody reads.

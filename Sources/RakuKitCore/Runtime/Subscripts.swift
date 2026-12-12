@@ -1,0 +1,848 @@
+// Subscripts beyond the element of an array or a hash: an object whose
+// class answers a subscript itself, the removal of an element, the
+// identity a value has as the key of a hash that keeps its keys as objects,
+// and the names of the routines the compiler calls for a subscript with
+// adverbs.
+//
+// A class answers a subscript through methods written in the language:
+// `AT-KEY` and `AT-POS` give the element, `EXISTS-KEY` and `EXISTS-POS`
+// tell whether there is one, `DELETE-KEY` and `DELETE-POS` remove it,
+// `ASSIGN-KEY` and `ASSIGN-POS` store into it. They are asked where a
+// subscript of anything else would fail or mean the value itself, so a
+// subscript of an array or a hash never looks for them; and no value is
+// asked at all until a program has given some class such a method.
+//
+// What `AT-KEY` gives is the element, and when it is a container, storing
+// into the element stores into that. A class with `ASSIGN-KEY` wants to
+// be told instead: its element is handed out in a container of its own
+// that holds what `AT-KEY` gave, so reading it is reading any container,
+// and whose every assignment calls `ASSIGN-KEY` with the key and the
+// value. The container is a variant of the one that stands for a missing
+// element of an array, told apart by its number of fields.
+//
+// The methods are called from here, by Swift, the way arithmetic calls
+// `Numeric`: what holds for code called through a native function holds
+// for them.
+
+/// Field indices of the container that stands for an element of an object
+/// whose class stores elements through a method. The first four fields are
+/// those of ``VivifierLayout``: the owner is the object, the place is the
+/// index or key as the program gave it.
+public enum SubscriptProxyLayout {
+	/// `True` when the element was asked for with `[ ]`, `False` for `{ }`.
+	@inlinable @inline(__always)
+	public static var isPositional: Int { 4 }
+
+	/// Number of fields. More than a container for a missing element has,
+	/// which is what tells the two apart.
+	@inlinable @inline(__always)
+	public static var fieldCount: Int { 5 }
+}
+
+extension Runtime {
+	// MARK: Names the compiler looks up
+
+	/// The name of the routine behind `[ ]` with adverbs. Positional
+	/// arguments: what is subscripted, as it is, and the index as it is,
+	/// left out for empty brackets. The adverbs are passed by name in the
+	/// order they are written (`exists`, `delete`, `k`, `v`, `kv`, `p`,
+	/// and whatever else the program wrote), each with the value it was
+	/// given. The compiler calls it for every subscript with adverbs
+	/// except a lone `:exists` on one index.
+	public static let positionalSubscriptRoutineName = "postcircumfix:<[ ]>"
+
+	/// The name of the routine behind `{ }` and `< >` with adverbs; see
+	/// ``positionalSubscriptRoutineName``.
+	public static let associativeSubscriptRoutineName = "postcircumfix:<{ }>"
+
+	/// The name under which a subscript with adverbs passes the name of
+	/// the variable that is subscripted, a `Str` such as `%h`, for the
+	/// routine to say in a failure. No program can write the name; the
+	/// argument is missing when something other than a variable is
+	/// subscripted.
+	public static let subscriptSourceArgumentName = "subscript source"
+
+	/// The name of the routine that makes the hash of `:{ … }`, whose
+	/// keys are kept as the objects they are: the arguments of
+	/// `hash-literal`. No program can write the name.
+	public static let objectHashRoutineName = "object hash literal"
+
+	/// The name of the routine that makes the hash of a variable declared
+	/// with a key type, `my %h{Any}`, and of `Hash[Value, Key].new(…)`:
+	/// the type object of the keys, the type object of the values, then
+	/// what the hash is to hold. No program can write the name.
+	public static let objectHashVariableRoutineName = "object hash variable"
+
+	// MARK: Classes that answer a subscript
+
+	// Tells whether a value, outside of a container, is an object or a
+	// type object of a class that has the method `name` written in the
+	// language.
+	func hasSubscriptMethod(_ name: Symbol, _ receiver: Value) -> Bool {
+		guard classSupport.subscriptMethodCount != 0, receiver.isObject else {
+			return false
+		}
+		let type = heap.typeID(of: receiver)
+		guard type != .null else {
+			return false
+		}
+		return types.findMethod(name, in: type).kind == .code
+	}
+
+	// The element `key` of an object whose class answers the subscript
+	// itself, or nil when the class of `receiver` has no method for it.
+	// `receiver` is outside of a container; both values lie in rooted
+	// memory. The result is not rooted.
+	mutating func elementThroughMethod(_ receiver: Value, _ key: Value, positional: Bool) throws(Raise) -> Value? {
+		let reader = positional ? classSupport.atPos : classSupport.atKey
+		guard hasSubscriptMethod(reader, receiver) else {
+			return nil
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let place = heap.decont(key)
+		let element = heap.keep(try callMethod(reader, on: receiver, [place]))
+		let writer = positional ? classSupport.assignPos : classSupport.assignKey
+		guard hasSubscriptMethod(writer, receiver) else {
+			return element
+		}
+		// The class stores through a method: the element goes out in a
+		// container that tells the class about every assignment.
+		let container = heap.allocate(type: .scalar, fieldCount: SubscriptProxyLayout.fieldCount)
+		heap.setField(container, ScalarLayout.descriptor, .object(core.vivifyDescriptor))
+		heap.setField(container, ScalarLayout.value, heap.decont(element))
+		heap.setField(container, VivifierLayout.array, receiver)
+		heap.setField(container, VivifierLayout.index, place)
+		heap.setField(container, SubscriptProxyLayout.isPositional, .bool(positional))
+		return .container(container)
+	}
+
+	// Tells whether a container that stands for an element is one made by
+	// `elementThroughMethod`.
+	func isSubscriptProxy(_ container: ObjRef) -> Bool {
+		Int(heap.header(of: container).fieldCount) == SubscriptProxyLayout.fieldCount
+	}
+
+	// An assignment to the container `elementThroughMethod` made: the
+	// class of the owner is told. The container and the value lie in
+	// rooted memory; the caller stores the value into the container
+	// afterwards, so that it reads as what was assigned.
+	mutating func storeThroughProxy(_ container: ObjRef, _ value: Value) throws(Raise) {
+		let owner = heap.field(container, VivifierLayout.array)
+		let place = heap.field(container, VivifierLayout.index)
+		let positional = heap.field(container, SubscriptProxyLayout.isPositional) == .bool(true)
+		let writer = positional ? classSupport.assignPos : classSupport.assignKey
+		_ = try callMethod(writer, on: owner, [place, value])
+	}
+
+	// MARK: Existence and removal
+
+	/// Tells whether an element exists: `target[key]:exists` or
+	/// `target{key}:exists` for one index or key. A class with a method
+	/// `EXISTS-POS` or `EXISTS-KEY` answers through it.
+	///
+	/// - Parameters:
+	///   - target: What is subscripted, as it is; in rooted memory.
+	///   - key: The index or key; in rooted memory.
+	///   - positional: True for `[ ]`, false for `{ }`.
+	/// - Throws: ``Raise`` when the index or key cannot be used, or the
+	///   method fails.
+	public mutating func elementExists(_ target: Value, at key: Value, positional: Bool) throws(Raise) -> Bool {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let first = heap.protect(target)
+		heap.protect(key)
+		let block = Arguments(base: heap.scopedRootPointer(first), count: 2)
+		let answer: Value
+		if positional {
+			answer = try CoreVariables.existsPosition(&self, block)
+		} else {
+			answer = try CoreVariables.existsKey(&self, block)
+		}
+		return answer == .bool(true)
+	}
+
+	// What a class with `EXISTS-POS` or `EXISTS-KEY` says about one of
+	// its elements, or nil when the class of `receiver` has no such
+	// method. `receiver` is outside of a container; both values lie in
+	// rooted memory.
+	mutating func existsThroughMethod(_ receiver: Value, _ key: Value, positional: Bool) throws(Raise) -> Bool? {
+		let asker = positional ? classSupport.existsPos : classSupport.existsKey
+		guard hasSubscriptMethod(asker, receiver) else {
+			return nil
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let answer = heap.keep(try callMethod(asker, on: receiver, [heap.decont(key)]))
+		return try truth(of: answer)
+	}
+
+	/// Removes an element: what `:delete` does for one index or key. An
+	/// element of an array becomes one that was never assigned, and an
+	/// array that ends in such elements gets shorter by them; a key of a
+	/// hash goes with its value. A class with a method `DELETE-POS` or
+	/// `DELETE-KEY` removes through it.
+	///
+	/// - Parameters:
+	///   - target: What is subscripted, as it is; in rooted memory.
+	///   - key: The index or key; in rooted memory.
+	///   - positional: True for `[ ]`, false for `{ }`.
+	/// - Returns: What the element was: its container, or what the method
+	///   gave; ``Value/absent`` when there was no such element. Not
+	///   rooted: nothing holds it any more.
+	/// - Throws: ``Raise`` when `target` holds something elements cannot
+	///   be removed from, or the method fails.
+	public mutating func elementDelete(_ target: Value, at key: Value, positional: Bool) throws(Raise) -> Value {
+		let receiver = heap.decont(target)
+		let remover = positional ? classSupport.deletePos : classSupport.deleteKey
+		if hasSubscriptMethod(remover, receiver) {
+			return try callMethod(remover, on: receiver, [heap.decont(key)])
+		}
+		if positional {
+			// Code as the index is run first: it may store into the target.
+			let place = try elementPlace(key, in: target)
+			let object = heap.decont(target)
+			guard place.position >= 0, heap.isDefined(object) else {
+				return .absent
+			}
+			guard heap.isArray(object) else {
+				throw raise(.adHoc, "Cannot delete an element of \(typeName(of: object))")
+			}
+			return arrayDelete(object.ref, at: Int(place.position))
+		}
+		// The text of the key can be the answer of a method, which may
+		// change what the target holds: the target is read after it.
+		let text = try hashKey(key, in: target)
+		let object = heap.decont(target)
+		guard heap.isDefined(object) else {
+			return .absent
+		}
+		guard heap.isHash(object) else {
+			throw raise(.adHoc, "Cannot delete a key of \(typeName(of: object))")
+		}
+		return hashDelete(object.ref, text)
+	}
+
+	/// Removes an element of an array: the place becomes one that was
+	/// never assigned. When it was the last one, the array gets shorter
+	/// by it and by every such place in front of it.
+	///
+	/// - Parameters:
+	///   - array: An array.
+	///   - index: The index, not negative.
+	/// - Returns: The slot the element had, or ``Value/absent`` when the
+	///   array has no element there. Not rooted: the array no longer
+	///   holds it.
+	public mutating func arrayDelete(_ array: ObjRef, at index: Int) -> Value {
+		var count = heap.listCount(array)
+		guard index >= 0, index < count else {
+			return .absent
+		}
+		let storage = heap.field(array, ListLayout.storage).ref
+		let slot = heap.field(storage, index)
+		heap.setField(storage, index, .absent)
+		if index == count - 1 {
+			while count > 0 && heap.field(storage, count - 1).isAbsent {
+				count -= 1
+			}
+			heap.setField(array, ListLayout.count, .int(Int64(count)))
+		}
+		return slot
+	}
+
+	// MARK: Slices
+
+	/// The indices or keys a subscript is about.
+	///
+	/// A subscript is a slice when what stands between the brackets is,
+	/// outside of a container, a list, a `Seq`, a range or the star; empty
+	/// brackets (an absent `index`) and the star stand for every element.
+	/// Anything in a container is one index, a list included. Code as an
+	/// index (`*-1`) is called with the number of elements of the target
+	/// and what it gives is looked at again, so `0..*-2` is a slice. A
+	/// range of indices without an end stops at the last element of the
+	/// target; a target that has no end either is refused.
+	///
+	/// - Parameters:
+	///   - index: What stands between the brackets, as it is; in rooted
+	///     memory. Absent for empty brackets.
+	///   - target: What is subscripted, as it is; in rooted memory.
+	///   - positional: True for `[ ]`, false for `{ }`.
+	/// - Returns: The keys as a new list, not rooted, and whether the
+	///   subscript is a slice. An element of the list is one index or key,
+	///   left in its container when it had one; an element that is a list
+	///   outside of a container holds the keys of a slice nested in this
+	///   one. Without a slice the list has exactly one element.
+	/// - Throws: ``Raise`` for what code given as an index throws, and of
+	///   class `X::Cannot::Lazy` for an endless index on an endless target.
+	public mutating func subscriptKeys(of index: Value, in target: Value, positional: Bool) throws(Raise) -> (keys: Value, isSlice: Bool) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let keys = heap.keep(makeEmptyList(type: .list))
+		let isSlice = try appendSubscriptKeys(index, in: target, positional: positional, to: keys)
+		return (keys, isSlice)
+	}
+
+	// Appends the keys `index` stands for to `keys`; true when it stands
+	// for a slice. See `subscriptKeys`. Everything lies in rooted memory.
+	mutating func appendSubscriptKeys(_ index: Value, in target: Value, positional: Bool, to keys: Value) throws(Raise) -> Bool {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		if index.isContainer {
+			// One index, whatever the container holds.
+			listPush(keys, index)
+			return false
+		}
+		var given = index
+		if positional {
+			// Code may give code again; the bound keeps code that gives
+			// itself from going on for ever.
+			var turns = 0
+			while turns < ElementPlace.nestedCodeLimit && given.isObject && (heap.isInvocable(given) || heap.isDispatcher(given)) {
+				var wanted = 1
+				if !heap.isDispatcher(given) {
+					let code = heap.code(of: given.ref)
+					wanted = heap.parameterCount(of: code)
+					if wanted == 0 && heap.parameters(of: code).contains(where: { $0.kind == .slurpyPositional || $0.kind == .capture }) {
+						wanted = 1
+					}
+				}
+				let count = Value.int(try positionCount(of: target))
+				// What the code gives is taken as it is: a list or a
+				// range it gives outside of a container is a slice.
+				given = heap.keep(try call(given, [Value](repeating: count, count: wanted)))
+				turns += 1
+				if given.isContainer {
+					listPush(keys, given)
+					return false
+				}
+			}
+		}
+		let isEverything = given.isAbsent || (given.isObject && heap.isDefined(given) && heap.typeID(of: given) == .whatever)
+		if isEverything {
+			if positional {
+				let count = try positionCount(of: target)
+				var position: Int64 = 0
+				while position < count {
+					listPush(keys, .int(position))
+					position += 1
+				}
+			} else {
+				let object = heap.decont(target)
+				if heap.isHash(object) {
+					var entry = 0
+					while entry < heap.hashEntryCount(object.ref) {
+						let key = hashKeyObject(object.ref, entry)
+						if !key.isAbsent {
+							listPush(keys, key)
+						}
+						entry += 1
+					}
+				}
+			}
+			return true
+		}
+		if isRange(given) && isIntegerRange(given.ref) {
+			var next = rangeFirst(given.ref)
+			let last: Int64
+			if let end = rangeLast(given.ref) {
+				last = end
+			} else {
+				guard positional else {
+					throw raise(
+						ExceptionName("X::Cannot::Lazy"),
+						"Cannot use a lazy list as the keys of a slice",
+						fields: [FaultField("action", .string("slice"))]
+					)
+				}
+				// An endless range of indices ends with the target,
+				// which says so itself when it has no end either.
+				last = try positionCount(of: target) - 1
+			}
+			guard last < next || last - next < 1 << 28 else {
+				throw raise(.internalError, "A slice of more than \(1 << 28) elements cannot be made")
+			}
+			while next <= last {
+				listPush(keys, .int(next))
+				next += 1
+			}
+			return true
+		}
+		var list = given
+		if isRange(given) || isSeq(given) {
+			list = heap.keep(try reify(given))
+		}
+		guard heap.isList(list) else {
+			listPush(keys, given)
+			return false
+		}
+		var position = 0
+		while position < heap.listCount(list.ref) {
+			let slot = heap.listSlot(list.ref, Int64(position))
+			position += 1
+			if slot.isAbsent {
+				listPush(keys, nilValue)
+				continue
+			}
+			let isCode = positional && slot.isObject && (heap.isInvocable(slot) || heap.isDispatcher(slot))
+			if slot.isContainer || !(heap.isList(slot) || isRange(slot) || isSeq(slot) || isCode) {
+				listPush(keys, slot)
+				continue
+			}
+			// A list in the list is a slice in the slice; code is asked
+			// and gives one index, or such a list.
+			let inner = heap.keep(makeEmptyList(type: .list))
+			if try appendSubscriptKeys(slot, in: target, positional: positional, to: inner) {
+				listPush(keys, inner)
+			} else if heap.listCount(inner.ref) > 0 {
+				listPush(keys, heap.listSlot(inner.ref, 0))
+			}
+		}
+		return true
+	}
+
+	/// The element or the elements a subscript without adverbs gives:
+	/// `target[index]` or `target{index}` in full, slices included.
+	///
+	/// A single element is what the subscript of one index gives: the
+	/// container of the element, or one that creates the element when it
+	/// is assigned to. A slice is a `List` of those, so assigning to the
+	/// slice assigns to the elements, and a slice nested in the index
+	/// gives a list nested in the result.
+	///
+	/// - Parameters:
+	///   - target: What is subscripted, as it is; in rooted memory.
+	///   - index: What stands between the brackets, as it is; in rooted
+	///     memory.
+	///   - positional: True for `[ ]`, false for `{ }`.
+	/// - Returns: The element or the list; not rooted.
+	public mutating func elements(of target: Value, at index: Value, positional: Bool) throws(Raise) -> Value {
+		if index.isContainer || index.isInt {
+			return try singleElement(of: target, at: index, positional: positional)
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let isCode = positional && index.isObject && (heap.isInvocable(index) || heap.isDispatcher(index))
+		let found = try subscriptKeys(of: index, in: target, positional: positional)
+		let keys = heap.keep(found.keys)
+		guard found.isSlice else {
+			let key = heap.listCount(keys.ref) > 0 ? heap.listSlot(keys.ref, 0) : index
+			if isCode && !key.isContainer {
+				// A position code worked out is reported as such when it
+				// points in front of the first element (`@a[*-9]`).
+				let position = try elementPosition(key)
+				if position < 0 {
+					let object = heap.decont(target)
+					let holdsNothing = target.isContainer && !heap.isDefined(object) && object != nilValue
+					let isItem = !(isSeq(object) || isRange(object) || heap.isList(object) || isMatch(object) || holdsNothing)
+					throw indexOutOfRange(ElementPlace(position: position, isComputed: true), ofItem: isItem)
+				}
+			}
+			return try singleElement(of: target, at: key, positional: positional)
+		}
+		return try sliceElements(of: target, keys: keys, positional: positional)
+	}
+
+	// The element under one index or key. Both lie in rooted memory.
+	mutating func singleElement(of target: Value, at key: Value, positional: Bool) throws(Raise) -> Value {
+		if positional {
+			return try CoreLists.atPos(&self, target, key)
+		}
+		return try CoreHashes.atKey(&self, target, key)
+	}
+
+	// The list of the elements under the keys `subscriptKeys` gave.
+	// Everything lies in rooted memory; the result is not rooted.
+	mutating func sliceElements(of target: Value, keys: Value, positional: Bool) throws(Raise) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let count = heap.listCount(keys.ref)
+		let result = heap.keep(makeEmptyList(type: .list, capacity: count))
+		var position = 0
+		while position < heap.listCount(keys.ref) {
+			let key = heap.listSlot(keys.ref, Int64(position))
+			position += 1
+			if !key.isContainer && heap.isList(key) {
+				listPush(result, try sliceElements(of: target, keys: key, positional: positional))
+			} else {
+				listPush(result, try singleElement(of: target, at: key, positional: positional))
+			}
+		}
+		return result
+	}
+
+	// MARK: The identity of a value
+
+	/// The text that stands for the identity of a value: two values have
+	/// the same text exactly when they are the same value. A number, a
+	/// string and a `Bool` are told by their type and what they hold, so
+	/// `42`, `"42"` and `<42>` are three values; a type object by its
+	/// type; any other object by itself. A class with a method `WHICH`
+	/// written in the language answers through it.
+	///
+	/// This is the key of a hash that keeps its keys as objects, and what
+	/// `.WHICH` of the library is made of.
+	///
+	/// - Parameter value: The value, in rooted memory; a container is
+	///   replaced by its content.
+	/// - Throws: ``Raise`` when the method `WHICH` of the value fails.
+	public mutating func identityText(of value: Value) throws(Raise) -> String {
+		let content = heap.decont(value)
+		if content.isInt {
+			return "Int|\(content.intValue)"
+		}
+		if content.isNum {
+			return "Num|\(content.numValue.bitPattern)"
+		}
+		if content.isBool {
+			return content.boolValue ? "Bool|True" : "Bool|False"
+		}
+		guard content.isObject else {
+			return "Mu|"
+		}
+		let name = typeName(of: content)
+		if heap.header(of: content.ref).isTypeObject {
+			return name + "|U"
+		}
+		let type = heap.typeID(of: content)
+		if classSupport.whichMethodCount != 0, type != .null, types.findMethod(classSupport.which, in: type).kind == .code {
+			let scope = heap.openScope()
+			defer { heap.closeScope(scope) }
+			let answer = heap.keep(try callMethod(classSupport.which, on: content))
+			return try CoreOperators.string(&self, answer)
+		}
+		if heap.isStr(content) || heap.isBigInt(content) || heap.isRational(content) {
+			// Told by what it holds: the text of the value says it all.
+			return name + "|" + (try CoreOperators.string(&self, content))
+		}
+		// Objects do not move, and one that is a key stays alive.
+		return name + "|#\(content.ref.index)"
+	}
+
+	/// Whether two values are the same by what their classes say: for a
+	/// pair of values of which at least one is an object of a class with
+	/// a method `WHICH` written in the language, whether both have the
+	/// same ``identityText(of:)``. Nil for every other pair, which is told
+	/// apart without asking anybody; no value is asked before a class has
+	/// such a method.
+	///
+	/// - Parameters:
+	///   - lhs: One value; in rooted memory.
+	///   - rhs: The other; in rooted memory.
+	/// - Throws: ``Raise`` when a method `WHICH` fails.
+	public mutating func identityThroughMethod(_ lhs: Value, _ rhs: Value) throws(Raise) -> Bool? {
+		guard classSupport.whichMethodCount != 0 else {
+			return nil
+		}
+		let a = heap.decont(lhs)
+		let b = heap.decont(rhs)
+		guard hasWhichMethod(a) || hasWhichMethod(b) else {
+			return nil
+		}
+		let first = try identityText(of: a)
+		let second = try identityText(of: b)
+		return first == second
+	}
+
+	// Tells whether a value, outside of a container, is an object of a
+	// class with a method `WHICH` written in the language.
+	func hasWhichMethod(_ value: Value) -> Bool {
+		guard value.isObject, !heap.header(of: value.ref).isTypeObject else {
+			return false
+		}
+		let type = heap.typeID(of: value)
+		return type != .null && types.findMethod(classSupport.which, in: type).kind == .code
+	}
+
+	// MARK: What code says it returns
+
+	/// The name of the routine that gives a closure another return type:
+	/// two arguments, the closure and the type object; the result is a
+	/// new closure of the same code and the same captures that answers
+	/// `.of` with the type. Code that is no closure is returned as it is.
+	/// Nothing is checked when the closure returns. For the core prelude,
+	/// whose composition of two routines returns what the outer one says.
+	public static let codeWithReturnTypeRoutineName = "CODE-WITH-RETURN-TYPE"
+
+	/// The type object of what a callable says it returns: the type
+	/// written after `-->`, `returns` or `of` where its code was
+	/// declared, or the one it was given later
+	/// (``codeWithReturnTypeRoutineName``); `Mu` for code that says
+	/// nothing, for a routine written in Swift and for anything that is
+	/// no code. A dispatcher answers for its `proto`.
+	///
+	/// - Parameter callable: The value; a container is replaced by its
+	///   content.
+	public func returnType(of callable: Value) -> Value {
+		let content = heap.decont(callable)
+		let anything = Value.object(types.typeObject(of: .mu))
+		if heap.isDispatcher(content) {
+			let proto = heap.field(content.ref, DispatcherLayout.proto)
+			return proto.isObject ? returnType(of: proto) : anything
+		}
+		if heap.isClosure(content) {
+			let code = heap.code(of: content.ref)
+			let own = ClosureLayout.firstCapture + heap.captureCount(of: code)
+			if Int(heap.header(of: content.ref).fieldCount) > own {
+				// A closure that was given a type of its own carries it
+				// behind its captures.
+				let given = heap.field(content.ref, own)
+				return given.isObject ? given : anything
+			}
+			return .object(types.typeObject(of: heap.returnType(ofCode: code)))
+		}
+		if heap.isCode(content) {
+			return .object(types.typeObject(of: heap.returnType(ofCode: content.ref)))
+		}
+		return anything
+	}
+
+	// A copy of a closure that says it returns `type`: the same code and
+	// captures, and the type object in one more field behind them. Both
+	// values are protected here; the result is not rooted.
+	mutating func closure(_ closure: ObjRef, returning type: Value) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(.object(closure))
+		heap.protect(type)
+		let code = heap.code(of: closure)
+		let own = ClosureLayout.firstCapture + heap.captureCount(of: code)
+		let copy = heap.allocate(
+			type: heap.typeID(of: .object(closure)),
+			fieldCount: own + 1,
+			payloadBytes: MemoryLayout<CodeEntry>.stride,
+			payloadKind: .closure
+		)
+		heap.payloadPointer(copy).storeBytes(of: heap.codePayload(code).pointee.entry, as: CodeEntry.self)
+		var index = 0
+		while index < own {
+			heap.setField(copy, index, heap.field(closure, index))
+			index += 1
+		}
+		heap.setField(copy, own, type)
+		return .object(copy)
+	}
+
+	// MARK: Objects a loop walks
+
+	// The values a `for` loop walks for an object, outside of a
+	// container, whose class has a method `iterator` written in the
+	// language: what its method `list` gives, a `Seq` produced to its
+	// end. Nil for every other value, which is one turn. The value lies
+	// in rooted memory; the result is not rooted.
+	mutating func listThroughMethod(_ source: Value) throws(Raise) -> Value? {
+		guard classSupport.iteratorMethodCount != 0, source.isObject, !heap.header(of: source.ref).isTypeObject else {
+			return nil
+		}
+		let type = heap.typeID(of: source)
+		// Both methods have to be the class's own: the `list` every value
+		// has is this very question.
+		guard type != .null, types.findMethod(classSupport.iterator, in: type).kind == .code,
+			types.findMethod(classSupport.list, in: type).kind == .code
+		else {
+			return nil
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let listed = heap.keep(heap.decont(try callMethod(classSupport.list, on: source)))
+		let whole = heap.isList(listed) ? listed : try reify(listed)
+		return heap.isList(whole) ? whole : nil
+	}
+
+	// MARK: Hashes that keep their keys as objects
+
+	/// Makes a `Hash` whose keys are kept as the objects they are: two
+	/// keys are the same when ``identityText(of:)`` says so, and the
+	/// methods that give keys give the objects.
+	///
+	/// - Parameters:
+	///   - keyType: The type object every key has to be an instance of;
+	///     ``Value/absent`` for any.
+	///   - descriptor: The descriptor of the value containers, or `.null`.
+	///   - type: The type of the hash: `Hash`, or a type derived from it
+	///     that names the types of values and keys
+	///     (``objectHashType(named:)``).
+	/// - Returns: The hash; not rooted.
+	public mutating func makeObjectHash(keyType: Value = .absent, descriptor: ObjRef = .null, type: TypeID = .hash) -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(keyType)
+		if !descriptor.isNull {
+			heap.protect(.object(descriptor))
+		}
+		let keys = heap.keep(makeHash())
+		let hash = heap.allocate(type: type, fieldCount: HashLayout.objectFieldCount, payloadKind: .hash)
+		heap.setField(hash, HashLayout.count, .int(0))
+		heap.setField(hash, HashLayout.used, .int(0))
+		if !descriptor.isNull {
+			heap.setField(hash, HashLayout.descriptor, .object(descriptor))
+		}
+		heap.setField(hash, HashLayout.keyObjects, keys)
+		heap.setField(hash, HashLayout.keyType, keyType)
+		return .object(hash)
+	}
+
+	/// The type of the hashes that keep their keys as objects under one
+	/// name, such as `Hash[Any,Int]`: a type derived from `Hash`, defined
+	/// the first time the name is asked for. A value of it is a `Hash` to
+	/// every test and has the methods of one; only its name and its type
+	/// object are its own.
+	///
+	/// - Parameter name: The name, with the types of values and keys in
+	///   brackets.
+	/// - Returns: The type; `Hash` itself when no such type can be defined.
+	public mutating func objectHashType(named name: String) -> TypeID {
+		if let existing = findType(named: name) {
+			return existing
+		}
+		return (try? defineType(name: name, parents: [.hash])) ?? .hash
+	}
+
+	/// The name of the type of a hash from `:{ … }`: any value under any
+	/// key.
+	public static let objectHashLiteralTypeName = "Hash[Mu,Mu,Any]"
+
+	/// Tells whether an associative object keeps its keys as objects.
+	public func isObjectHash(_ hash: ObjRef) -> Bool {
+		Int(heap.header(of: hash).fieldCount) == HashLayout.objectFieldCount
+	}
+
+	/// The type object the keys of a hash that keeps them as objects have
+	/// to be instances of; ``Value/absent`` for any, and for every other
+	/// hash.
+	public func hashKeyType(_ hash: ObjRef) -> Value {
+		isObjectHash(hash) ? heap.field(hash, HashLayout.keyType) : .absent
+	}
+
+	/// The text a value is stored under as a key of `target`: for a hash
+	/// that keeps its keys as objects the identity of the value, which is
+	/// remembered with the hash so that the key can be given back; for
+	/// anything else what ``hashKey(_:)`` gives.
+	///
+	/// - Parameters:
+	///   - value: The key; in rooted memory.
+	///   - target: What is subscripted, as it is; in rooted memory.
+	/// - Throws: ``Raise`` when the value has no usable text.
+	public mutating func hashKey(_ value: Value, in target: Value) throws(Raise) -> String {
+		let before = heap.decont(target)
+		guard before.isObject, heap.isHash(before), isObjectHash(before.ref) else {
+			return try hashKey(value)
+		}
+		let key = heap.decont(value)
+		let text = try identityText(of: key)
+		// The identity can be the answer of a method: the hash is read
+		// again after it.
+		let hash = heap.decont(target)
+		if hash.isObject, heap.isHash(hash), isObjectHash(hash.ref) {
+			let keys = heap.field(hash.ref, HashLayout.keyObjects)
+			if keys.isObject, hashFind(keys.ref, text).isAbsent {
+				hashBind(keys.ref, key: text, key)
+			}
+		}
+		return text
+	}
+
+	/// The key of an entry as the program gave it: for a hash that keeps
+	/// its keys as objects the object, for any other hash the string.
+	///
+	/// - Parameters:
+	///   - hash: An associative object.
+	///   - entry: The number of the entry, as for `heap.hashEntryKey`.
+	/// - Returns: The key; ``Value/absent`` for the gap a removed element
+	///   left.
+	public func hashKeyObject(_ hash: ObjRef, _ entry: Int) -> Value {
+		let stored = heap.hashEntryKey(hash, entry)
+		guard !stored.isAbsent, isObjectHash(hash) else {
+			return stored
+		}
+		let keys = heap.field(hash, HashLayout.keyObjects)
+		guard keys.isObject else {
+			return stored
+		}
+		let found = hashFind(keys.ref, heap.string(of: stored))
+		return found.isAbsent ? stored : found
+	}
+
+	/// Installs the native functions of this file. Called once, when the
+	/// runtime is created, after every other installation: the numbers of
+	/// the native functions before stay as they are.
+	mutating func installCoreSubscripts() {
+		classSupport.atKey = symbols.intern("AT-KEY")
+		classSupport.atPos = symbols.intern("AT-POS")
+		classSupport.assignKey = symbols.intern("ASSIGN-KEY")
+		classSupport.assignPos = symbols.intern("ASSIGN-POS")
+		classSupport.existsKey = symbols.intern("EXISTS-KEY")
+		classSupport.existsPos = symbols.intern("EXISTS-POS")
+		classSupport.deleteKey = symbols.intern("DELETE-KEY")
+		classSupport.deletePos = symbols.intern("DELETE-POS")
+		classSupport.which = symbols.intern("WHICH")
+		classSupport.iterator = symbols.intern("iterator")
+		classSupport.list = symbols.intern("list")
+		registerRoutine(Runtime.objectHashRoutineName, CoreSubscripts.objectHashLiteral)
+		registerRoutine(Runtime.objectHashVariableRoutineName, CoreSubscripts.objectHashVariable)
+		registerRoutine(Runtime.codeWithReturnTypeRoutineName, CoreSubscripts.codeWithReturnType)
+	}
+}
+
+enum CoreSubscripts {
+	// A closure with another return type; see
+	// `Runtime.codeWithReturnTypeRoutineName`.
+	static func codeWithReturnType(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, Runtime.codeWithReturnTypeRoutineName, &runtime)
+		let callable = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isClosure(callable) else {
+			return callable
+		}
+		return runtime.closure(callable.ref, returning: runtime.heap.decont(arguments[1]))
+	}
+
+	// `:{ … }`: a new hash that keeps its keys as objects, holding what
+	// the expression between the braces gives. The arguments are taken
+	// the way `hash-literal` takes its own.
+	static func objectHashLiteral(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let type = runtime.objectHashType(named: Runtime.objectHashLiteralTypeName)
+		let hash = runtime.heap.keep(runtime.makeObjectHash(type: type))
+		try fill(&runtime, hash, arguments, from: 0)
+		return hash
+	}
+
+	// Gives a new hash what the arguments from `first` on hold, taken the
+	// way `hash-literal` takes its own. The hash lies in rooted memory.
+	static func fill(_ runtime: inout Runtime, _ hash: Value, _ arguments: Arguments, from first: Int) throws(Raise) {
+		guard arguments.count > first else {
+			return
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let elements = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		var index = first
+		while index < arguments.count {
+			let argument = runtime.withoutSlipHolder(arguments[index])
+			try runtime.flattenHashElements(argument, heldByArray: false, into: elements)
+			index += 1
+		}
+		try runtime.hashFill(hash.ref, from: elements)
+	}
+
+	// The hash of a variable declared with a key type, and of
+	// `Hash[Value, Key].new(…)`. The arguments: the type object of the
+	// keys, the type object of the values, then what the hash is to hold,
+	// taken the way `hash-literal` takes its own. The hash is of the type
+	// named after both types; the type of the values is not checked.
+	static func objectHashVariable(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count >= 2 else {
+			throw runtime.fail(.invalidOperand, "\(Runtime.objectHashVariableRoutineName) needs the types of keys and values")
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let keyType = runtime.heap.decont(arguments[0])
+		let valueType = runtime.heap.decont(arguments[1])
+		let name = "Hash[\(runtime.typeName(of: valueType)),\(runtime.typeName(of: keyType))]"
+		let type = runtime.objectHashType(named: name)
+		let hash = runtime.heap.keep(runtime.makeObjectHash(keyType: keyType, type: type))
+		try fill(&runtime, hash, arguments, from: 2)
+		return hash
+	}
+}

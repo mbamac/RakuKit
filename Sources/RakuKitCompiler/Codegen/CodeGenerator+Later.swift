@@ -801,6 +801,33 @@ extension CodeGenerator {
 		}
 	}
 
+	// MARK: Whether a value is defined, as it says so itself
+
+	// Emits a jump to `label` taken when the value in a register is
+	// defined (`whenDefined`) or is not, and falling through otherwise.
+	// This is the question `with`, `andthen` and their kin ask: a `Slip`
+	// without elements is not defined, and a class with a method `defined`
+	// answers through it. The method is called here, by the code of the
+	// program, only for a value of such a class; for every other value
+	// the machine answers at once. `//` asks the shorter question, whether
+	// the value is a type object, with an instruction of its own.
+	@inline(never)
+	mutating func emitDefinedJump(_ value: Register, to label: Label, whenDefined: Bool, at position: Int, _ runtime: inout Runtime) throws {
+		let mark = nextRegister
+		let answer = try allocate(at: position)
+		let answered = builder.newLabel()
+		setLine(position)
+		builder.emitDefinedness(answer, of: value)
+		builder.emitJumpIfPresent(answer, to: answered)
+		// The invocant goes without its container.
+		builder.emit(.decont, answer, value)
+		let name = builder.constant(symbol: runtime.symbols.intern("defined"))
+		builder.emitCallMethod(name, answer, argumentCount: 1)
+		builder.bind(answered)
+		builder.emitJump(whenDefined ? .jumpIfTrue : .jumpIfFalse, answer, to: label)
+		release(to: mark)
+	}
+
 	// MARK: andthen, notandthen, orelse
 
 	// `a andthen b`: `b` when `a` is defined, the empty slip otherwise.
@@ -829,7 +856,7 @@ extension CodeGenerator {
 			let run = builder.newLabel()
 			switch symbol {
 			case "andthen":
-				builder.emitJump(.jumpIfDefined, target, to: run)
+				try emitDefinedJump(target, to: run, whenDefined: true, at: position, &runtime)
 				// Asked and found undefined: a `Failure` is handled by
 				// that, which the test of its truth sees to.
 				builder.emit(.toBool, window, target)
@@ -837,13 +864,13 @@ extension CodeGenerator {
 				builder.emitJump(to: end)
 			case "notandthen":
 				let stop = builder.newLabel()
-				builder.emitJump(.jumpIfDefined, target, to: stop)
+				try emitDefinedJump(target, to: stop, whenDefined: true, at: position, &runtime)
 				builder.emitJump(to: run)
 				builder.bind(stop)
 				builder.emit(.loadConst, target, empty)
 				builder.emitJump(to: end)
 			default:
-				builder.emitJump(.jumpIfDefined, target, to: end)
+				try emitDefinedJump(target, to: end, whenDefined: true, at: position, &runtime)
 			}
 			builder.bind(run)
 			if symbol != "andthen" {
@@ -865,6 +892,258 @@ extension CodeGenerator {
 		}
 		builder.bind(end)
 		release(to: mark)
+	}
+
+	// MARK: Hashes that keep their keys as objects
+
+	// `:{ … }`: a new hash whose keys stay the objects they are, from what
+	// the braces hold. As for plain braces, the content is one value the
+	// routine flattens, and the scope of the braces declares nothing.
+	@inline(never)
+	mutating func emitObjectHash(_ composer: HashComposer, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Runtime.objectHashRoutineName) else {
+			throw notYetImplemented("Hashes with object keys", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(at: position)
+		if let content = composer.content {
+			try emitExpression(content, into: window, &runtime)
+		}
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: composer.content == nil ? 0 : 1)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// The storage of a hash variable declared with a key type,
+	// `my %h{Any}`: a hash that keeps its keys as objects, each of which
+	// has to be of that type.
+	@inline(never)
+	mutating func emitKeyTypedHash(_ keyType: TypeConstraint, into register: Register, at position: Int, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Runtime.objectHashVariableRoutineName) else {
+			throw notYetImplemented("Hash variables with a key type", at: position)
+		}
+		guard keyType.native == nil, keyType.arguments == nil, let found = typeID(named: keyType.name.text, runtime) else {
+			throw notYetImplemented("The key type '\(keyType.text)'", at: keyType.range.lowerBound)
+		}
+		// The types of the keys and of the values; a value is anything.
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		let pooled = builder.constant(typeObject: found)
+		builder.emit(.loadConst, window, pooled)
+		let anything = builder.constant(typeObject: .any)
+		builder.emit(.loadConst, window.advanced(by: 1), anything)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 2)
+		builder.emit(.move, register, window)
+		release(to: mark)
+	}
+
+	// `Hash[Value, Key].new(…)`: a new hash that keeps its keys as objects
+	// of the second type, holding what the arguments give. This is all a
+	// hash type with two arguments can be used for: the type itself is no
+	// value yet, and the type of the values is not checked. Returns
+	// false, having emitted nothing, for every other call, one with an
+	// argument passed by name or flattened included.
+	@inline(never)
+	mutating func emitKeyTypedHashConstruction(_ call: MethodCall, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		guard case .parameterizedType(let constraint) = call.invocant.kind, constraint.name.text == "Hash",
+			let arguments = constraint.arguments, arguments.list.arguments.count == 2,
+			case .positional(let valueExpression) = arguments.list.arguments[0],
+			case .positional(let keyExpression) = arguments.list.arguments[1],
+			let native = runtime.findRoutine(Runtime.objectHashVariableRoutineName)
+		else {
+			return false
+		}
+		var contents: [Expr] = []
+		for argument in call.arguments.arguments {
+			guard case .positional(let expression) = argument else {
+				return false
+			}
+			contents.append(expression)
+		}
+		let mark = nextRegister
+		let window = try allocate(2 + contents.count, at: position)
+		try emitValue(keyExpression, into: window, &runtime)
+		try emitValue(valueExpression, into: window.advanced(by: 1), &runtime)
+		for (index, expression) in contents.enumerated() {
+			try emitExpression(expression, into: window.advanced(by: index + 2), &runtime)
+		}
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 2 + contents.count)
+		builder.emit(.move, target, window)
+		release(to: mark)
+		return true
+	}
+
+	// MARK: Flip-flop
+
+	// `a ff b` and its seven relatives. The operator is off until its left
+	// side accepts the topic, and then on until its right side does; while
+	// it is on it gives the number of the turn, counted from 1, and `Nil`
+	// while it is off. A `^` on a side leaves out the turn that side
+	// accepted. `ff` asks its right side in the turn that switched it on
+	// as well, `fff` only from the next one; a star on the right never
+	// switches off.
+	//
+	// Whether the operator is on is kept like a `state` variable without a
+	// name declared where the operator stands (`TreeSurvey.stateSites`):
+	// in a cell of one clone of the block around it. The cell holds the
+	// number of the turn, and nothing true while the operator is off.
+	@inline(never)
+	mutating func emitFlipFlop(_ reference: OperatorReference, _ left: Expr, _ right: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = reference.range.lowerBound
+		let symbol = reference.canonicalSymbol
+		let excludesStart = symbol.hasPrefix("^")
+		let excludesEnd = symbol.hasSuffix("^")
+		let asksEndLater = symbol.contains("fff")
+		var neverEnds = false
+		if case .term(let star) = right.kind, star == "*" {
+			neverEnds = true
+		}
+		guard let topicHome = locate("$_") else {
+			throw internalError("A flip-flop has no topic", at: position)
+		}
+		let mark = nextRegister
+		let cell = try allocate(at: position)
+		let topic = try allocate(at: position)
+		let answer = try allocate(at: position)
+		let pattern = try allocate(at: position)
+		if let home = locate(CodeGenerator.stateHomeName(anonymousAt: position)) {
+			// Made when the scope around this block was entered.
+			emitLoad(home, into: cell)
+		} else {
+			let storage = try makeStateStorage(name: Sigil.scalar.rawValue, type: nil, at: position, &runtime)
+			let pooled = builder.constant(rooted: storage)
+			builder.emit(.loadConst, cell, pooled)
+		}
+		emitLoadVariable("$_", topicHome, into: topic)
+		builder.emit(.decont, topic, topic)
+
+		let running = builder.newLabel()
+		let off = builder.newLabel()
+		let first = builder.newLabel()
+		let end = builder.newLabel()
+		setLine(position)
+		builder.emit(.decont, answer, cell)
+		builder.emitJump(.jumpIfTrue, answer, to: running)
+
+		// Off: the left side decides whether this turn switches on.
+		try emitFlipFlopTest(left, topic, pattern, at: position, into: answer, &runtime)
+		builder.emitJump(.jumpIfFalse, answer, to: off)
+		builder.emitLoadInt(answer, 1)
+		builder.emit(.assign, cell, answer)
+		if !asksEndLater && !neverEnds {
+			try emitFlipFlopTest(right, topic, pattern, at: position, into: answer, &runtime)
+			builder.emitJump(.jumpIfFalse, answer, to: first)
+			// On and off in the same turn.
+			builder.emitLoadInt(answer, 0)
+			builder.emit(.assign, cell, answer)
+			if excludesEnd {
+				builder.emitJump(to: off)
+			}
+		}
+		builder.bind(first)
+		if excludesStart {
+			builder.emitJump(to: off)
+		} else {
+			builder.emitLoadInt(target, 1)
+			builder.emitJump(to: end)
+		}
+
+		// On: the right side decides whether this turn is the last.
+		builder.bind(running)
+		if neverEnds {
+			builder.emit(.preInc, target, cell)
+			builder.emitJump(to: end)
+		} else {
+			try emitFlipFlopTest(right, topic, pattern, at: position, into: answer, &runtime)
+			setLine(position)
+			builder.emit(.preInc, target, cell)
+			builder.emitJump(.jumpIfFalse, answer, to: end)
+			builder.emitLoadInt(answer, 0)
+			builder.emit(.assign, cell, answer)
+			if !excludesEnd {
+				builder.emitJump(to: end)
+			}
+		}
+		builder.bind(off)
+		builder.emit(.loadNil, target)
+		builder.bind(end)
+		release(to: mark)
+	}
+
+	// Asks one side of a flip-flop about the topic: a smartmatch of the
+	// topic against it, with the topic as `$_` while the side is computed.
+	@inline(never)
+	mutating func emitFlipFlopTest(_ side: Expr, _ topic: Register, _ pattern: Register, at position: Int, into answer: Register, _ runtime: inout Runtime) throws {
+		let operand = CodeGenerator.patternOperand(side)
+		try emitSmartmatchOperand(operand, topic: topic, into: pattern, &runtime)
+		try emitSmartmatch(negated: false, topic, pattern, at: position, into: answer, &runtime)
+	}
+
+	// MARK: Repetition
+
+	// The name of the routine of the core prelude that repeats what a
+	// piece of code gives: two arguments, the code and the number of times.
+	static let repeatThunkRoutineName = "REPEAT-THUNK"
+
+	// Tells whether the left side of `xx` gives the same value however
+	// often it is computed, and computing it does nothing else: a literal
+	// or a variable.
+	static func repeatsOneValue(_ expression: Expr) -> Bool {
+		switch expression.kind {
+		case .integer, .decimal, .floating, .string, .typeName, .wordList, .variable:
+			return true
+		default:
+			return false
+		}
+	}
+
+	// `a xx n`: the left side is computed anew for every repetition. A
+	// left side that is one value is handed to the library with the
+	// number, which makes a sequence that holds nothing but the two. Any
+	// other left side becomes code of its own, a closure over where it
+	// stands, which a routine of the core prelude calls as often as
+	// needed; that routine is code of the language, so whatever the left
+	// side throws or takes passes through it like through any call.
+	//
+	// Returns false, having emitted nothing, when the library lacks the
+	// routine this takes; the operator is then compiled like any other.
+	@inline(never)
+	mutating func emitRepetition(_ reference: OperatorReference, _ left: Expr, _ right: Expr, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		let position = reference.range.lowerBound
+		if CodeGenerator.repeatsOneValue(left) {
+			guard let native = runtime.findRoutine(Runtime.repeatValueRoutineName) else {
+				return false
+			}
+			let mark = nextRegister
+			let window = try allocate(2, at: position)
+			try emitValue(left, into: window, &runtime)
+			builder.emit(.decont, window, window)
+			try emitValue(right, into: window.advanced(by: 1), &runtime)
+			setLine(position)
+			builder.emitCallNative(native, window, argumentCount: 2)
+			builder.emit(.move, target, window)
+			release(to: mark)
+			return true
+		}
+		guard let routine = coreRoutine(named: CodeGenerator.repeatThunkRoutineName, runtime) else {
+			return false
+		}
+		let statement = Statement(kind: .expression(left), range: left.range)
+		let function = try compileDetachedStatement(statement, name: "", at: left.range.lowerBound, &runtime)
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		emitLoad(.constant(routine), into: window)
+		setLine(position)
+		emitClosure(function, into: window.advanced(by: 1))
+		try emitValue(right, into: window.advanced(by: 2), &runtime)
+		setLine(position)
+		builder.emitCall(window, argumentCount: 2)
+		builder.emit(.move, target, window)
+		release(to: mark)
+		return true
 	}
 
 	// MARK: Assignment forms of operators that are no plain "apply, store"
@@ -942,7 +1221,7 @@ extension CodeGenerator {
 		let empty = builder.constant(rooted: runtime.emptyValue)
 		switch symbol {
 		case "andthen":
-			builder.emitJump(.jumpIfDefined, target, to: run)
+			try emitDefinedJump(target, to: run, whenDefined: true, at: position, &runtime)
 			// Asked and found undefined: a `Failure` is handled by that,
 			// which the test of its truth sees to.
 			builder.emit(.toBool, value, target)
@@ -950,14 +1229,14 @@ extension CodeGenerator {
 			builder.emitJump(to: end)
 		case "notandthen":
 			let skip = builder.newLabel()
-			builder.emitJump(.jumpIfDefined, target, to: skip)
+			try emitDefinedJump(target, to: skip, whenDefined: true, at: position, &runtime)
 			builder.emit(.toBool, value, target)
 			builder.emitJump(to: run)
 			builder.bind(skip)
 			builder.emit(.loadConst, target, empty)
 			builder.emitJump(to: end)
 		default:
-			builder.emitJump(.jumpIfDefined, target, to: end)
+			try emitDefinedJump(target, to: end, whenDefined: true, at: position, &runtime)
 			builder.emit(.toBool, value, target)
 		}
 		builder.bind(run)
