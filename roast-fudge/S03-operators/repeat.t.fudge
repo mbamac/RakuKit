@@ -1,10 +1,3 @@
-# The zip operator Z is stage 21: the declaration is replaced by an empty one.
-# The assertion that reads it is a todo, not a skip: the block has a #?DOES
-# line, which would make the skip count 2 instead of 1.
-@@ my @b = flat <a b c> Z (1 xx *);
-#?rakukit emit my @b; #
-@@ is(@b.join('|'), 'a|1|b|1|c|1', 'xx understands Whatevers');
-#?rakukit todo 'stage 21: zip operator Z'
 # The result of x is not kept in normalized form (the character U+0F75 stays decomposed).
 @@ is-deeply (0x0F75.chr x 2), "\x[0F75,0F75]", "Repeat operator keeps text normalized (normalization + canonical combining class reordering)";
 #?rakukit todo 'stage 46: normalization'

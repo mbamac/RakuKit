@@ -313,7 +313,7 @@ struct ListAssignLazyTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func aRangeWithoutAnUpperEndCannotFillAnArrayInTheList(mode: HeapMode) throws {
+	func aRangeWithoutAnUpperEndMakesTheArrayInTheListLazy(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
 		let first = try makeContainer(&runtime, holding: .int(0))
 		let array = runtime.makeArray()
@@ -323,8 +323,16 @@ struct ListAssignLazyTests {
 		let sequence = runtime.makeRange(min: 1, max: nil)
 		let range = keepValue(&runtime, sequence)
 		let fault = tryAssign(&runtime, range, to: list)
+		#expect(fault == nil)
 		let content = runtime.heap.decont(first)
-		#expect(fault?.typeName == "X::Cannot::Lazy")
-		#expect(content == .int(0))
+		#expect(content == .int(1))
+		let lazy = runtime.isLazyList(array)
+		#expect(lazy)
+		let filled = try runtime.reifyList(array, toCount: 2)
+		#expect(filled)
+		let second = runtime.heap.decont(runtime.heap.listSlot(array.ref, 0))
+		let third = runtime.heap.decont(runtime.heap.listSlot(array.ref, 1))
+		#expect(second == .int(2))
+		#expect(third == .int(3))
 	}
 }

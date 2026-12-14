@@ -35,6 +35,14 @@ enum ValueIdentity {
 			return .bool(true)
 		}
 		try Support.expect(2, arguments, "infix:<===>", &runtime)
+		// A junction is compared through each of its values, even with
+		// itself.
+		if runtime.isJunction(arguments[0]) {
+			throw runtime.junctionRefused(arguments[0])
+		}
+		if runtime.isJunction(arguments[1]) {
+			throw runtime.junctionRefused(arguments[1])
+		}
 		// A class with a method `WHICH` of its own says what its objects
 		// are the same as.
 		if let answer = try runtime.identityThroughMethod(arguments[0], arguments[1]) {

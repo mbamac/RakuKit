@@ -2,9 +2,6 @@
 # is not implemented.
 ~~ is $str, 'ayeno', '$! not set in LEAVE if exception not thrown';
 #?rakukit todo 'excluded: $! in LEAVE without an exception is not required behaviour'
-# The hyper method call @ex>>.message is stage 21 (hyper operators).
-@@ throws-like { foo() }, X::PhaserExceptions,
-#?rakukit skip 'stage 21: hyper method call @ex>>.message'
 # The term now and Duration are stage 52 (time); the block has 1 assertion.
 @@ { # https://github.com/rakudo/rakudo/issues/1455
 #?rakukit skip 'stage 52: now and Duration'

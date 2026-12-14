@@ -139,6 +139,11 @@ public enum OperatorRole: Sendable, Hashable {
 	/// expected, as in `3 [&atan2] 4`: a call of the routine with the two
 	/// operands. The symbol of the entry is the name with its `&`.
 	case infixedFunction
+	/// A prefix operator with `«` or `<<` directly after it, as in `-« @a`:
+	/// it is applied to every element of its operand. No entry of the
+	/// table has this role; the parser gives it to the copy of an entry
+	/// that waits for such an operand.
+	case hyperPrefix
 }
 
 /// One operator: a line of the operator table.

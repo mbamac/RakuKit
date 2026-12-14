@@ -1,3 +1,0 @@
-# [+] with whitespace works now; without whitespace it must throw X::Syntax::Confused.
-@@ throws-like  { EVAL 'my @rt80330; [+]@rt80330' },
-#?rakukit todo 'stage 21: reduction operator [+]'

@@ -178,7 +178,14 @@ struct AmpersandMethodParserTests {
 		try expectParsed(testCase)
 	}
 
-	@Test("a block or a variable after the ampersand is not yet implemented", arguments: ["$x.&{ 1 }", "$x.&$f"])
+	@Test("a block after the ampersand is called with the invocant as its first argument", arguments: ["$x.&{ 1 }", "$x.&{ $_ }(1)"])
+	func blockAfterAmpersand(code: String) throws {
+		let text = try tree(code, declared: syntaxVariables)
+		#expect(text.hasPrefix("(invoke "), "parsing \(code): \(text)")
+		#expect(text.contains("(var $x)"), "parsing \(code): \(text)")
+	}
+
+	@Test("a variable after the ampersand is not yet implemented", arguments: ["$x.&$f"])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code, declared: syntaxVariables)?.typeName == "X::NYI", "parsing \(code)")
 	}

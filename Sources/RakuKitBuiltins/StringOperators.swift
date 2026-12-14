@@ -62,8 +62,20 @@ enum StringOperators {
 		if arguments.count == 2, let same = BufferForms.sameBytes(runtime, arguments[0], arguments[1]) {
 			return .bool(!same)
 		}
-		let (left, right) = try texts(&runtime, arguments, "infix:<ne>")
-		return .bool(left != right)
+		do {
+			let (left, right) = try texts(&runtime, arguments, "infix:<ne>")
+			return .bool(left != right)
+		} catch {
+			// With a junction among the operands the answer is the
+			// negation of `eq` as a whole: a truth value, not a junction
+			// of negations.
+			guard let each = try runtime.autothreaded(infixEq, arguments) else {
+				throw Raise()
+			}
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			return .bool(!(try runtime.truth(of: runtime.heap.keep(each))))
+		}
 	}
 
 	static func infixLt(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {

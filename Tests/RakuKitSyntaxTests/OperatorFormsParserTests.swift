@@ -262,9 +262,13 @@ struct CannotMetaParserTests {
 		#expect(rejected?.typeName == "X::Syntax::CannotMeta", "parsing \(code)")
 	}
 
-	@Test("an operator that can be negated is not yet implemented, not refused", arguments: ["1 !eq 2", "9 !%% 0", "1 !== 2"])
-	func notYetImplemented(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	@Test("an operator that can be negated is the routine of its negation", arguments: [
+		TreeCase("1 !eq 2", "(invoke (call METAOP_NEGATE (var &infix:<eq>)) (int 1) (int 2))"),
+		TreeCase("9 !%% 0", "(invoke (call METAOP_NEGATE (var &infix:<%%>)) (int 9) (int 0))"),
+		TreeCase("1 !== 2", "(invoke (call METAOP_NEGATE (var &infix:<==>)) (int 1) (int 2))"),
+	])
+	func negated(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
 	}
 
 	@Test("min and max do not mix without parentheses")

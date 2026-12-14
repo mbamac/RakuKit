@@ -1,3 +1,0 @@
-# The block with the zip operator Z applied to set operators.
-@@ {
-#?rakukit skip 'stage 21: zip metaoperator Z'

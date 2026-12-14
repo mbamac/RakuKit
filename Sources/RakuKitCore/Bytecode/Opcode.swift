@@ -341,7 +341,12 @@ public enum Opcode: UInt8, CaseIterable, Sendable {
 	/// wherever a list would give its elements: always when `c` is 0 (a
 	/// parameter takes its argument as an item), and when `c` is 1 only if
 	/// `r[b]` held it in a container already (a routine gives back an item
-	/// as an item).
+	/// as an item). When `c` is 2 the instruction does what it does for 0
+	/// and refuses a junction: the parameter of a routine takes one value,
+	/// and the call is made over for each value of the junction. Only the
+	/// code that puts the parameters of a routine in place, the first a
+	/// frame runs, holds that form. The values of `c` are named by
+	/// ``ItemMode``.
 	case item
 
 	// MARK: Calls and returns beyond the short way

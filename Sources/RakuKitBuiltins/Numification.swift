@@ -20,7 +20,7 @@ enum Numification {
 	static func muNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if !runtime.heap.isDefined(invocant) {
-			Support.warnUndefinedNumeric(runtime, invocant)
+			try Support.warnUndefinedNumeric(&runtime, invocant)
 			return .int(0)
 		}
 		let name = runtime.typeName(of: invocant)
@@ -41,7 +41,7 @@ enum Numification {
 		if runtime.heap.isBigInt(invocant) {
 			return invocant
 		}
-		Support.warnUndefinedNumeric(runtime, invocant)
+		try Support.warnUndefinedNumeric(&runtime, invocant)
 		return .int(0)
 	}
 
@@ -54,7 +54,7 @@ enum Numification {
 			return .num(invocant.numValue)
 		}
 		// An undefined Num is 0 as a Num, not as an Int.
-		Support.warnUndefinedNumeric(runtime, invocant)
+		try Support.warnUndefinedNumeric(&runtime, invocant)
 		return .num(0)
 	}
 
@@ -75,7 +75,7 @@ enum Numification {
 	static func strNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isStr(invocant) else {
-			Support.warnUndefinedNumeric(runtime, invocant)
+			try Support.warnUndefinedNumeric(&runtime, invocant)
 			return .int(0)
 		}
 		let text = runtime.heap.string(of: invocant)
@@ -93,7 +93,7 @@ enum Numification {
 	static func matchNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isDefined(invocant) else {
-			Support.warnUndefinedNumeric(runtime, invocant)
+			try Support.warnUndefinedNumeric(&runtime, invocant)
 			return .int(0)
 		}
 		return try numeric(ofText: runtime.matchedText(of: runtime.heap.decont(invocant)), &runtime)
@@ -199,7 +199,7 @@ enum Numification {
 	}
 
 	static func nilNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		Support.warn(runtime, "Use of Nil in numeric context")
+		try Support.warn(&runtime, "Use of Nil in numeric context")
 		return .int(0)
 	}
 }

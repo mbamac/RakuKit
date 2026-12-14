@@ -372,6 +372,15 @@ public struct HandlerInfo: BitwiseCopyable, Sendable, Equatable {
 	/// the nearest loop, labelled or not. A handler that calls a block
 	/// takes both. `succeed` and `proceed` are thrown without a label.
 	public var label: UInt32
+	/// For a handler that takes warnings: the register that holds the
+	/// mark of warning scopes (``Runtime/warningScopeMark``) for as long
+	/// as the frame is inside the range, and something else before and
+	/// after. Native code that gives a warning does not know which
+	/// instruction of the frame made the call; the register tells it
+	/// whether the handler is in force. ``noRegister`` for a handler
+	/// without one, which native code then finds only in a frame that
+	/// waits in a call of code.
+	public var mark: UInt16 = .max
 
 	/// The register number that stands for "no register".
 	public static let noRegister: UInt16 = .max

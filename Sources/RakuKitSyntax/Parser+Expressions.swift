@@ -38,6 +38,9 @@ extension Parser {
 		var lacksRightOperand = false
 		/// The operator is `:=`.
 		var isBinding = false
+		/// Set when the operator is a metaoperator; `entry` is then a
+		/// made-up entry that says how it binds.
+		var meta: MetaInfix? = nil
 	}
 
 	/// A method call after its invocant: the name and the arguments.
@@ -74,12 +77,25 @@ extension Parser {
 		/// term, as in `@a>>.abs`; the range runs from the angle brackets
 		/// to the end of the arguments.
 		case hyperMethodCall(MethodCallSuffix)
+		/// Any other postfix operation applied to every element of the
+		/// term, as in `@a»++` and `@a>>[0]`.
+		indirect case hyper(PostfixOperation)
+		/// Code called with the term as its first argument, written with
+		/// `.&` and a block or parentheses, as in `$x.&{ … }` and
+		/// `$x.&(&f)(1)`; the range runs from the dot to the end of the
+		/// arguments.
+		case codeCall(callee: Expr, arguments: ArgumentList, range: SourceRange)
+		/// A power written in raised digits after the marks that apply
+		/// what follows to every element, as in `@a»²`: the operator `**`
+		/// with the number the digits spell; the range covers the digits.
+		case power(OperatorEntry, exponent: Expr, range: SourceRange)
 
 		var precedence: Precedence {
 			switch self {
 			case .symbol(let entry, _): return entry.precedence
+			case .hyper(let operation): return operation.precedence
 			case .methodCall, .metaMethodCall, .subscripted, .invocation, .indirectMethodCall, .routineCall, .prefixCall,
-				.hyperMethodCall:
+				.hyperMethodCall, .codeCall, .power:
 				return .methodCall
 			}
 		}
@@ -87,6 +103,9 @@ extension Parser {
 		var symbol: String {
 			switch self {
 			case .symbol(let entry, _): return entry.symbol
+			case .hyper(let operation): return ">>" + operation.symbol
+			case .codeCall: return ".&"
+			case .power: return "**"
 			case .hyperMethodCall(let suffix): return ">>." + suffix.name
 			case .prefixCall(let entry, _): return ".:<" + entry.symbol + ">"
 			case .routineCall(let suffix): return ".&" + suffix.name
@@ -220,9 +239,16 @@ extension Parser {
 						break
 					}
 				}
+				if let left = operands.last?.expression, case .prefix = left.kind {
+					noteRangePrecedence(match, left: left)
+				}
 				lexer.advance(match.length)
 				expectsRightOperand = true
 
+				if match.meta != nil {
+					pending.append(.infix(try metaPendingInfix(match, range: range)))
+					continue parsing
+				}
 				if let base = match.assignmentBase {
 					// Reported here and not where the operator is recognized:
 					// an operator is looked at more often than it is consumed.
@@ -235,6 +261,11 @@ extension Parser {
 					// The operator in front of the `=` decides how much the right
 					// side takes: one value when it binds tighter than the comma,
 					// the whole list down to the next loose operator otherwise.
+					if base.canonicalSymbol == "," {
+						// With a target that is no variable the routine of
+						// the comma is handed to the library (``commaAssignmentCall``).
+						try noteRoutines(of: .plain(base), range: range)
+					}
 					let takesOneValue = base.precedence > .comma
 					let baseRange = SourceRange(infixStart, range.upperBound - 1)
 					let infix = PendingInfix(
@@ -296,7 +327,7 @@ extension Parser {
 					infix.isBinding = true
 					pending.append(.infix(infix))
 					continue parsing
-				case .comma, .ordinary, .localizer, .infixedFunction:
+				case .comma, .ordinary, .localizer, .infixedFunction, .hyperPrefix:
 					if entry.precedence == .conditional && entry.symbol.contains("ff") {
 						// A flip-flop matches its sides against the topic,
 						// which it uses without naming it.
@@ -665,7 +696,7 @@ extension Parser {
 		// make the operator apply to every element; they open no word list.
 		let opensHyper = lexer.scalar(at: end) == "«" || (lexer.scalar(at: end) == "<" && lexer.scalar(at: end + 1) == "<")
 		if opensHyper && !CharacterClass.isIdentifierStart(first) {
-			throw notYetImplemented("Hyper operators", at: start)
+			return hyperPrefix(match.entry, start: start, end: end)
 		}
 		lexer.position = end
 		return PendingPrefix(entry: match.entry, range: SourceRange(start, end))
@@ -703,54 +734,31 @@ extension Parser {
 		var length: Int
 		/// The operator in front of the `=` of an assignment operator.
 		var assignmentBase: OperatorEntry?
+		/// Set when the operator is a metaoperator; `entry` is then a
+		/// made-up entry whose symbol is the operator as written.
+		var meta: MetaInfix? = nil
 	}
 
 	/// The infix operator that starts at `position`: the longest symbol of
 	/// the table and, directly after it, the `=` that turns it into an
-	/// assignment operator.
-	func infixOperator(at position: Int) -> InfixMatch? {
-		if let stopper = expressionStopper, lexer.scalar(at: position) == stopper {
+	/// assignment operator; or a metaoperator.
+	/// - Parameter reportingRefusals: True where an infix operator is
+	///   consumed: a metaoperator that cannot be is then found and carries
+	///   the reason. Where the text is only looked at to tell an operator
+	///   from a term, such a form is no operator.
+	func infixOperator(at position: Int, reportingRefusals: Bool = false) -> InfixMatch? {
+		let first = lexer.scalar(at: position)
+		if let stopper = expressionStopper, first == stopper {
 			// The character closes what the expression stands in.
 			return nil
 		}
-		if lexer.scalar(at: position) == "[" {
-			// An infix operator in square brackets is that operator, with
-			// its precedence; the brackets may be doubled and so on.
-			if lexer.scalar(at: position + 1) == "&" {
-				return infixedFunction(at: position)
-			}
-			guard let inner = infixOperator(at: position + 1), inner.assignmentBase == nil,
-				inner.entry.role == .ordinary || inner.entry.role == .infixedFunction,
-				!inner.entry.traits.contains(.fiddly),
-				lexer.scalar(at: position + 1 + inner.length) == "]"
-			else {
-				return nil
-			}
-			let length = inner.length + 2
-			if lexer.scalar(at: position + length) == "=" {
-				let assignment = OperatorEntry(
-					category: .infix, symbol: inner.entry.symbol + "=", precedence: .itemAssignment, associativity: .right)
-				return InfixMatch(entry: assignment, length: length + 1, assignmentBase: inner.entry)
-			}
-			return InfixMatch(entry: inner.entry, length: length, assignmentBase: nil)
+		if Parser.opensMetaoperator(first, lexer.scalar(at: position + 1)) {
+			return spelledInfixOperator(at: position, reportingRefusals: reportingRefusals)
 		}
-		guard let match = operators.longestMatch(.infix, in: lexer.scalars, at: position) else {
+		guard let match = tableInfix(at: position) else {
 			return nil
 		}
 		let entry = match.entry
-		// A minus directly in front of `>` is the arrow of a block with
-		// parameters, as in `if $x -> $v { }`, and ends the expression; in
-		// front of `>>` it is the operand of a hyper operator.
-		if entry.symbol == "-" && lexer.scalar(at: position + 1) == ">" && lexer.scalar(at: position + 2) != ">" {
-			return nil
-		}
-		// `<->` is the arrow of a block that may write to its parameters,
-		// not a comparison with a negated block.
-		if lexer.scalar(at: position) == "<" && lexer.scalar(at: position + 1) == "-"
-			&& lexer.scalar(at: position + 2) == ">"
-		{
-			return nil
-		}
 		// The symbols that only begin like an assignment operator (`==`, `<=`,
 		// `=>`, `=:=`) are longer symbols of the table and were preferred above.
 		// The operators with a node of their own stay as they are; after `??`
@@ -785,7 +793,7 @@ extension Parser {
 		if lexer.peek(1) == "~" {
 			try refuseForeignMatchOperator(at: position)
 		}
-		guard let match = infixOperator(at: position) else {
+		guard let match = infixOperator(at: position, reportingRefusals: true) else {
 			if lexer.peek() == "[" {
 				// Where an operator is expected, a bracket holds one. A
 				// subscript that was meant stands directly after its term.
@@ -794,27 +802,7 @@ extension Parser {
 				}
 				throw makeError(.missing(what: "infix inside []"), at: position + 1)
 			}
-			// A metaoperator prefix in front of an operator, as in `!eq` or `R-`.
-			// `!!` is the second half of the conditional operator, not a negation.
-			if CharacterClass.isOne(lexer.peek(), of: "!RS") && lexer.peek(1) != "!" {
-				if let base = operators.longestMatch(.infix, in: lexer.scalars, at: position + 1) {
-					try refuseMetaoperator(lexer.peek(), on: base.entry, at: position)
-					throw notYetImplemented("Metaoperators", at: position)
-				}
-			}
 			return nil
-		}
-		if match.assignmentBase?.symbol == "!=" {
-			// `!==` negates `==`; it assigns nothing.
-			throw notYetImplemented("Metaoperators", at: position)
-		}
-		// `X` and `Z` in front of an operator are metaoperators; that includes
-		// `X=` and `Z=`, which cross and zip with assignment.
-		let plain = match.assignmentBase ?? match.entry
-		let isCrossOrZip = plain.symbol == "X" || plain.symbol == "Z"
-		if isCrossOrZip, let base = operators.longestMatch(.infix, in: lexer.scalars, at: position + 1) {
-			try refuseMetaoperator(lexer.peek(), on: base.entry, at: position)
-			throw notYetImplemented("Metaoperators", at: position)
 		}
 		return match
 	}
@@ -836,39 +824,6 @@ extension Parser {
 				.obsolete(old: "!~ to do negated pattern matching", replacement: "!~~", when: "in Raku"),
 				at: position + 2)
 		}
-	}
-
-	/// Reports a metaoperator that its operator can never take: an operator
-	/// with syntax of its own takes none, and only an operator that gives
-	/// a truth value can be negated.
-	/// - Parameters:
-	///   - prefix: The letter or mark of the metaoperator.
-	///   - base: The operator it stands in front of.
-	@inline(never)
-	func refuseMetaoperator(_ prefix: Unicode.Scalar, on base: OperatorEntry, at position: Int) throws {
-		let reason: String
-		if base.symbol == "=" && prefix != "!" {
-			// The plain assignment has syntax of its own and still takes
-			// these: `X=` and `Z=` assign pairwise, `R=` assigns leftwards.
-			return
-		}
-		if base.traits.contains(.fiddly) {
-			reason = "too fiddly"
-		} else if prefix == "!" && !base.traits.contains(.iffy) {
-			reason = "not iffy enough"
-		} else {
-			return
-		}
-		let meta: String
-		switch prefix {
-		case "!": meta = "negate"
-		case "R": meta = "reverse the args of"
-		case "S": meta = "sequence the args of"
-		case "X": meta = "cross with"
-		default: meta = "zip with"
-		}
-		let level = operators.levels.first { $0.precedence == base.precedence }?.name ?? ""
-		throw makeError(.cannotMeta(meta: meta, symbol: base.symbol, dba: level, reason: reason), at: position)
 	}
 
 	/// True for an expression that can take no pair written with a colon
@@ -995,6 +950,44 @@ extension Parser {
 			at: start)
 	}
 
+	/// The operators that make a range, and what the prefix operators
+	/// often meant for the whole range are said to do.
+	static let rangeSymbols: Set<String> = ["..", "^..", "..^", "^..^"]
+	static let rangePrefixActions = ["|": "apply a Slip flattener to", "~": "stringify"]
+
+	/// Warns about `|` or `~` in front of the left end of a range, as in
+	/// `|1..3`: a prefix operator binds tighter than the range, so it
+	/// applies to the end and not to the range. Called when the infix
+	/// operator is taken, with its whole left operand on top of the
+	/// operands. Where warnings are fatal this is an error.
+	/// - Parameter match: The infix operator: a range operator, as it is,
+	///   negated or with its operands the other way round, or any other.
+	@inline(never)
+	mutating func noteRangePrecedence(_ match: InfixMatch, left: Expr) {
+		var shape = match.meta?.shape ?? .plain(match.entry)
+		var isWrapped = true
+		while isWrapped {
+			switch shape {
+			case .negated(let inner), .reversed(let inner):
+				shape = inner
+			default:
+				isWrapped = false
+			}
+		}
+		guard match.assignmentBase == nil, case .plain(let entry) = shape, entry.role == .ordinary,
+			Parser.rangeSymbols.contains(entry.symbol), case .prefix(let reference, _) = left.kind,
+			let action = Parser.rangePrefixActions[reference.canonicalSymbol]
+		else {
+			return
+		}
+		let diagnostic = makeError(.rangePrecedence(action: action), at: left.range.lowerBound)
+		if worriesAreFatal {
+			sorrows.append(diagnostic)
+		} else {
+			worries.append(diagnostic)
+		}
+	}
+
 	/// Applies the operator on top of the stack to its operands.
 	static func reduce(_ operands: inout [Operand], _ pending: inout [PendingOperator]) {
 		guard let top = pending.popLast() else {
@@ -1010,6 +1003,8 @@ extension Parser {
 			if entry.role == .localizer, let keyword = LocalizerKeyword(rawValue: entry.symbol) {
 				let localized = Localized(keyword: keyword, target: operand.expression, keywordRange: range)
 				expression = Expr(kind: .localized(localized), range: whole)
+			} else if entry.role == .hyperPrefix {
+				expression = hyperPrefixCall(entry, range: range, on: operand.expression)
 			} else {
 				let reference = OperatorReference(entry: entry, range: range)
 				expression = Expr(kind: .prefix(reference, operand.expression), range: whole)
@@ -1024,6 +1019,37 @@ extension Parser {
 		case .infix(let infix):
 			reduceInfix(infix, &operands, &pending)
 		}
+	}
+
+	/// Whether an expression is a variable written by its name.
+	static func isPlainVariable(_ expression: Expr) -> Bool {
+		if case .variable = expression.kind {
+			return true
+		}
+		return false
+	}
+
+	/// The node for `target ,= value` where the target is no variable, as
+	/// in `$o.items ,= 1` and `[] ,= 42`.
+	///
+	/// The node of an assignment operator writes its target out twice,
+	/// once to read and once to store, which only a variable can be
+	/// without being computed twice. Any other target is handed to the
+	/// routine the library makes for an assignment operator: it gets the
+	/// target once, as the container or the list it is, and assigns to it
+	/// the list of the target and the value.
+	@inline(never)
+	static func commaAssignmentCall(
+		_ base: OperatorReference,
+		_ target: Expr,
+		_ value: Expr,
+		operatorRange: SourceRange
+	) -> Expr {
+		let routine = routineValue(base.routineName, range: base.range)
+		let callee = libraryCall(assigningRoutineName, [.positional(routine)], range: operatorRange)
+		let range = target.range.union(value.range)
+		let arguments = ArgumentList(arguments: [.positional(target), .positional(value)], range: range)
+		return Expr(kind: .invocation(Invocation(callee: callee, arguments: arguments)), range: range)
 	}
 
 	private static func reduceInfix(
@@ -1050,7 +1076,12 @@ extension Parser {
 			for member in members {
 				range = range.union(member.range)
 			}
-			let expression = Expr(kind: .listInfix(reference, members), range: range)
+			var expression = Expr(kind: .listInfix(reference, members), range: range)
+			if let meta = infix.meta {
+				expression = applyMeta(
+					meta.shape, to: members, itemTargets: members.map { _ in false }, operatorRange: infix.range,
+					range: range)
+			}
 			operands.append(Operand(expression: expression, isItemTarget: false, openChain: nil))
 			return
 		}
@@ -1060,7 +1091,13 @@ extension Parser {
 		}
 		let range = left.expression.range.union(right.expression.range)
 
-		if let middle = infix.conditionalMiddle {
+		if let meta = infix.meta {
+			operands.append(metaOperand(meta, infix, left, right))
+		} else if infix.entry.associativity == .chain && isOpenMetaChain(left, infix.entry.precedence) {
+			// A comparison of the table after one made from a metaoperator
+			// goes on in the form that one started.
+			operands.append(chained(routineValue(reference.routineName, range: infix.range), infix, left, right))
+		} else if let middle = infix.conditionalMiddle {
 			let ternary = Ternary(condition: left.expression, whenTrue: middle, whenFalse: right.expression)
 			operands.append(
 				Operand(
@@ -1072,6 +1109,11 @@ extension Parser {
 			operands.append(
 				Operand(
 					expression: Expr(kind: .assignment(assignment), range: range),
+					isItemTarget: left.isItemTarget, openChain: nil))
+		} else if let base = infix.assignmentBase, base.canonicalSymbol == ",", !Parser.isPlainVariable(left.expression) {
+			operands.append(
+				Operand(
+					expression: commaAssignmentCall(base, left.expression, right.expression, operatorRange: infix.range),
 					isItemTarget: left.isItemTarget, openChain: nil))
 		} else if let base = infix.assignmentBase {
 			let assignment = CompoundAssignment(
@@ -1136,6 +1178,16 @@ extension Parser {
 			return Expr(kind: .prefix(reference, expression), range: expression.range.union(range))
 		case .hyperMethodCall(let suffix):
 			return hyperMethodCall(suffix, on: expression)
+		case .hyper(let operation):
+			return hyperPostfix(operation, on: expression)
+		case .codeCall(let callee, let arguments, let range):
+			// `$x.&{ … }(1)` calls the block with `$x` and 1.
+			let whole = expression.range.union(range)
+			let passed = ArgumentList(arguments: [.positional(expression)] + arguments.arguments, range: whole)
+			return Expr(kind: .invocation(Invocation(callee: callee, arguments: passed)), range: whole)
+		case .power(let entry, let exponent, let range):
+			let reference = OperatorReference(entry: entry, range: range)
+			return Expr(kind: .infix(reference, expression, exponent), range: expression.range.union(range))
 		case .routineCall(let suffix):
 			// `$x.&f(1)` is `f($x, 1)`: an ordinary call by name.
 			let name = Name(parts: (suffix.qualifier?.name.parts ?? []) + [suffix.name])

@@ -1,3 +1,0 @@
-# Numification of a Junction belongs to stage 21 (junctions).
-@@ lives-ok({ all(@newval2) < any(@oldval); all(@newval1) > all(@oldval) }, "parses correctly, second statement is true");
-#?rakukit todo 'stage 21: Junction.Numeric and comparison of junctions'

@@ -69,4 +69,15 @@ public func installBuiltins(into runtime: inout Runtime) {
 	HashMethods.installKeyMethods(into: &runtime)
 	ValueIdentity.installWhich(into: &runtime)
 	LateRoutines.install(into: &runtime)
+	// Last of all, for the same reason; the methods a junction answers
+	// through its values follow the methods of `Mu` they stand in front of.
+	Output.installLateMethods(into: &runtime)
+	JunctionMethods.install(into: &runtime)
+	NumberConversions.installNarrow(into: &runtime)
+	ListMethods.installRotate(into: &runtime)
+	ListFormatting.install(into: &runtime)
+	ListRoutines.install(into: &runtime)
+	CodeIntrospection.installGist(into: &runtime)
+	CharacterMethods.installSearches(into: &runtime)
+	ListMethods.installLazyForms(into: &runtime)
 }

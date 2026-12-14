@@ -53,6 +53,7 @@ struct SyntaxErrorKindTests {
 		KindCase(kind: .undeclared(what: "Variable", symbol: "$y"), typeName: "X::Undeclared"),
 		KindCase(kind: .obsolete(old: "o", replacement: "r", when: "in Raku"), typeName: "X::Obsolete"),
 		KindCase(kind: .leadingZero(value: "10"), typeName: "X::Worry::P5::LeadingZero"),
+		KindCase(kind: .rangePrecedence(action: "stringify"), typeName: "X::Worry::Precedence::Range"),
 		KindCase(kind: .notYetImplemented(feature: "f"), typeName: "X::NYI"),
 		KindCase(kind: .adHoc(payload: "p"), typeName: "X::Comp::AdHoc"),
 		KindCase(kind: .custom(typeName: "X::Other", fields: [], message: "m"), typeName: "X::Other"),
@@ -94,6 +95,8 @@ struct SyntaxErrorKindTests {
 		#expect(
 			SyntaxError.Kind.cannotMeta(meta: "assign", symbol: "eq", dba: "d", reason: "r").fields
 				== [Field("meta", .string("assign")), Field("operator", .string("eq")), Field("reason", .string("r")), Field("dba", .string("d"))])
+		#expect(
+			SyntaxError.Kind.rangePrecedence(action: "stringify").fields == [Field("action", .string("stringify"))])
 		#expect(SyntaxError.Kind.illegalDecimal.fields.isEmpty)
 		#expect(SyntaxError.Kind.nonVariableDollar.fields.isEmpty)
 		#expect(SyntaxError.Kind.invalidParameterType(typename: "Foo").fields == [Field("typename", .string("Foo"))])
@@ -111,6 +114,11 @@ struct SyntaxErrorKindTests {
 	@Test("messages are the sentences of the language")
 	func messages() {
 		#expect(SyntaxError.Kind.nonVariableDollar.message == "Non-variable $ must be backslashed")
+		// Two sentences, one to a line, whatever their length.
+		#expect(
+			SyntaxError.Kind.rangePrecedence(action: "apply a Slip flattener to").message
+				== "To apply a Slip flattener to a range, parenthesize the whole range.\n"
+				+ "(Or parenthesize the whole endpoint expression, if you meant that.)")
 		#expect(SyntaxError.Kind.illegalDecimal.message == "Decimal point must be followed by digit")
 		#expect(
 			SyntaxError.Kind.variableInitializer(name: "$x").message

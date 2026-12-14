@@ -25,6 +25,10 @@ public struct Parser {
 	/// are reported when the parse ends.
 	var sorrows: [SyntaxError] = []
 
+	/// True between `use fatal` and the end of the block it stands in, or
+	/// `no fatal`: a warning about how an expression reads is an error there.
+	var worriesAreFatal = false
+
 	var lexer: Lexer
 
 	let environment: any CompilationEnvironment
@@ -36,6 +40,10 @@ public struct Parser {
 
 	/// Variables whose initializer is being parsed, written with their sigil.
 	var initializingVariables: [String] = []
+
+	/// Where the symbol of an infix operator must end at the latest, while
+	/// an operator named in brackets is read (`&infix:<!==>`); nil elsewhere.
+	var infixScanLimit: Int? = nil
 
 	/// Variables that text announced with `:to` may not use although they
 	/// are declared where the announcing form stands: the text belongs to
@@ -1280,6 +1288,9 @@ public struct Parser {
 			}
 		}
 		try environment.use(statement)
+		if case .module(let name) = target, name.parts == ["fatal"], keyword == .use || keyword == .no {
+			worriesAreFatal = keyword == .use
+		}
 		return Statement(kind: .use(statement), range: SourceRange(start, lexer.position))
 	}
 
@@ -1519,6 +1530,7 @@ public struct Parser {
 		}
 		lexer.advance()
 		let outerOperators = operators
+		let outerFatal = worriesAreFatal
 		let outerStopper = expressionStopper
 		expressionStopper = nil
 		let outerBraces = bracesAreValues
@@ -1536,6 +1548,7 @@ public struct Parser {
 		}
 		lexer.advance()
 		operators = outerOperators
+		worriesAreFatal = outerFatal
 		markStatementEnd()
 		// The scope of the braces is the innermost open one again: every
 		// scope opened between them has been closed. Its placeholders are

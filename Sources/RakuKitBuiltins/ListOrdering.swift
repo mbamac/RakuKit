@@ -59,6 +59,11 @@ enum ListOrdering {
 		if arguments.count > 2 {
 			throw runtime.fail(.wrongArgumentCount, "sort takes at most 1 argument, but got \(arguments.count - 1)")
 		}
+		// Elements still to come cannot be put in order.
+		let invocant = runtime.heap.decont(arguments[0])
+		if runtime.isLazyList(invocant) || (runtime.isSeq(invocant) && runtime.isLazySource(invocant)) {
+			throw runtime.lazyListRefused(".sort", onto: runtime.heap.isArray(invocant) ? "Array" : "List")
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let source = try runtime.heap.keep(elements(&runtime, arguments[0]))
@@ -76,8 +81,17 @@ enum ListOrdering {
 		return runtime.makeSeq(of: result)
 	}
 
-	// `.reverse`: the elements, last first.
+	// `.reverse`: the elements, last first. A list with elements still to
+	// come has no last one: that is a `Failure`.
 	static func anyReverse(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if runtime.isLazyList(invocant) {
+			let isArray = runtime.heap.isArray(invocant)
+			throw runtime.asFailure(runtime.lazyListRefused(isArray ? ".reverse" : "reverse", onto: isArray ? "Array" : "List"))
+		}
+		if runtime.isSeq(invocant) && runtime.isLazySource(invocant) {
+			throw runtime.asFailure(runtime.lazyListRefused(".reverse", onto: "Seq"))
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let source = try runtime.heap.keep(elements(&runtime, arguments[0]))
@@ -104,7 +118,7 @@ enum ListOrdering {
 			separator = try runtime.stringify(arguments[1])
 		}
 		let source = try runtime.heap.keep(elements(&runtime, arguments[0]))
-		return try joinText(&runtime, source, separator)
+		return try joinText(&runtime, source, separator, endless: runtime.isLazyList(source))
 	}
 
 	// `join(separator, *@list)`: the arguments after the separator, a
@@ -114,17 +128,27 @@ enum ListOrdering {
 		defer { runtime.heap.closeScope(scope) }
 		let separator = try runtime.stringify(arguments[0])
 		let source = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		var endless = false
 		var index = 1
 		while index < arguments.count {
-			try ListMethods.flatten(&runtime, arguments[index], into: source)
+			let argument = arguments[index]
+			if !argument.isContainer && runtime.isLazyList(argument) {
+				// The elements computed so far, then the mark of those
+				// still to come; nothing behind them is reached.
+				try ListMethods.flattenElements(&runtime, of: argument, into: source, computedOnly: true)
+				endless = true
+				break
+			}
+			try ListMethods.flatten(&runtime, argument, into: source)
 			index += 1
 		}
-		return try joinText(&runtime, source, separator)
+		return try joinText(&runtime, source, separator, endless: endless)
 	}
 
 	// The texts of the elements of a rooted list with the separator between
-	// them.
-	static func joinText(_ runtime: inout Runtime, _ source: Value, _ separator: String) throws(Raise) -> Value {
+	// them. A list with elements still to come gives those it has, then
+	// `...` in the place of the others; their values are not asked for.
+	static func joinText(_ runtime: inout Runtime, _ source: Value, _ separator: String, endless: Bool = false) throws(Raise) -> Value {
 		var parts: [String] = []
 		var index = 0
 		// The count is read again on every turn: `.Str` of an element is a
@@ -133,6 +157,9 @@ enum ListOrdering {
 			let element = runtime.listValue(source.ref, index)
 			parts.append(try runtime.stringify(element))
 			index += 1
+		}
+		if endless {
+			parts.append("...")
 		}
 		return runtime.heap.makeStr(parts.joined(separator: separator))
 	}

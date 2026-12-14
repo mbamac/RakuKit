@@ -340,6 +340,10 @@ extension Parser {
 			let variable = Variable(sigil: .code, name: match.entry.routineName, range: SourceRange(start, end))
 			return TermResult(expression: try variableReference(variable))
 		}
+		if lexer.peek() == "&" && lexer.peek(1) == "[", let routine = try parseBracketedMetaoperatorValue() {
+			// `&[R-]`: the routine of a metaoperator.
+			return routine
+		}
 		if Sigil(scalar: lexer.peek(1)) != nil, let contextualized = try parseContextualizedVariable() {
 			return contextualized
 		}
@@ -367,6 +371,14 @@ extension Parser {
 			throw notYetImplemented("Special variables and contextualizers", at: start)
 		}
 		if let named = operatorRoutineName(after: variable) {
+			if let routine = try metaoperatorValue(
+				category: variable.name, colonAt: variable.range.upperBound, range: SourceRange(start, named.end))
+			{
+				// `&infix:<R->`: a metaoperator has no routine of that
+				// name; the library makes one.
+				lexer.position = named.end
+				return TermResult(expression: routine)
+			}
 			// `&infix:<+>`: the routine behind an operator, under the name
 			// a call of the operator looks for.
 			lexer.position = named.end
@@ -858,6 +870,18 @@ extension Parser {
 		}
 		let name = Name(named.name)
 		let nameRange = SourceRange(start, named.end)
+		if let routine = try metaoperatorValue(category: word, colonAt: end, range: nameRange) {
+			// A metaoperator has no routine of that name: what the library
+			// makes for it is called, or stands as a value.
+			lexer.position = named.end
+			guard let open = try argumentListStart(after: named.end) else {
+				return TermResult(expression: routine)
+			}
+			lexer.position = open
+			let arguments = try parseParenthesizedArguments()
+			let node = Invocation(callee: routine, arguments: arguments)
+			return TermResult(expression: Expr(kind: .invocation(node), range: SourceRange(start, lexer.position)))
+		}
 		if let open = try argumentListStart(after: named.end) {
 			lexer.position = open
 			let arguments = try parseParenthesizedArguments()
@@ -1411,11 +1435,28 @@ extension Parser {
 			case .prefix(let reference, let operand) where reference.canonicalSymbol == "|":
 				// What the operand holds is passed in its place.
 				arguments.append(.flattened(operand))
+			case .call where Parser.isHyperSlip(member):
+				// `|« list` makes every element stand for what it holds,
+				// and the list of those is passed in its place as well.
+				arguments.append(.flattened(member))
 			default:
 				arguments.append(.positional(member))
 			}
 		}
 		return arguments
+	}
+
+	/// True for the node of the prefix `|` applied to every element of a
+	/// list, as in `|« @a`.
+	@inline(never)
+	static func isHyperSlip(_ expression: Expr) -> Bool {
+		guard case .call(let call) = expression.kind, call.name.text == hyperPrefixRoutineName,
+			case .positional(let routine)? = call.arguments.arguments.first,
+			case .variable(let variable) = routine.kind
+		else {
+			return false
+		}
+		return variable.sigil == .code && variable.name == "prefix:<|>"
 	}
 
 	// MARK: Pairs written with a colon
@@ -1643,15 +1684,18 @@ extension Parser {
 		lexer.advance()
 		try lexer.skipWhitespace()
 		var arguments: [Argument] = []
-		if lexer.peek() != ")" {
+		if lexer.peek() == ";" {
+			arguments = try parseArgumentDimensions(first: nil)
+		} else if lexer.peek() != ")" {
 			let outerStopper = expressionStopper
 			expressionStopper = nil
 			let expression = try parseExpression(tighterThan: .listPrefix)
 			expressionStopper = outerStopper
-			arguments = try self.arguments(from: expression, pairsAreValues: pairsAreValues)
 			try lexer.skipWhitespace()
 			if lexer.peek() == ";" {
-				throw notYetImplemented("Argument lists with several dimensions", at: lexer.position)
+				arguments = try parseArgumentDimensions(first: expression)
+			} else {
+				arguments = try self.arguments(from: expression, pairsAreValues: pairsAreValues)
 			}
 		}
 		guard lexer.peek() == ")" else {
@@ -1659,6 +1703,61 @@ extension Parser {
 		}
 		lexer.advance()
 		return ArgumentList(arguments: arguments, range: SourceRange(start, lexer.position))
+	}
+
+	/// Parses the rest of an argument list in parentheses that semicolons
+	/// cut into parts, as in `f(1, 2; 3)`; the cursor is on the first
+	/// semicolon.
+	///
+	/// Every part is one positional argument: the list of what the part
+	/// holds, as if it stood in parentheses of its own with a comma after
+	/// a single value, so the call above reads `f((1, 2), (3,))`. A part
+	/// that holds nothing is an empty list, also the one after a trailing
+	/// semicolon. A pair in a part is a value of that list.
+	/// - Parameter first: The expression in front of the first semicolon;
+	///   nil when the list starts with the semicolon.
+	/// - Returns: The arguments; the cursor is on what follows the last
+	///   part, which should be the closing parenthesis.
+	@inline(never)
+	mutating func parseArgumentDimensions(first: Expr?) throws -> [Argument] {
+		var arguments = [Argument.positional(argumentDimension(first, at: lexer.position))]
+		while lexer.peek() == ";" {
+			lexer.advance()
+			try lexer.skipWhitespace()
+			var part: Expr? = nil
+			if lexer.peek() != ";" && lexer.peek() != ")" {
+				let outerStopper = expressionStopper
+				expressionStopper = nil
+				part = try parseExpression(tighterThan: .listPrefix)
+				expressionStopper = outerStopper
+				try lexer.skipWhitespace()
+			}
+			arguments.append(.positional(argumentDimension(part, at: lexer.position)))
+		}
+		return arguments
+	}
+
+	/// One part of an argument list cut by semicolons, as the list it is.
+	/// - Parameters:
+	///   - part: What the part holds; nil when it holds nothing.
+	///   - position: Where an empty part stands.
+	func argumentDimension(_ part: Expr?, at position: Int) -> Expr {
+		guard let part else {
+			return Expr(kind: .parentheses([]), range: SourceRange(position, position))
+		}
+		var list = part
+		var isList = false
+		if case .listInfix(let reference, _) = part.kind, reference.symbol == "," {
+			isList = true
+		}
+		if !isList, let comma = operators.entry(.infix, ",") {
+			// A single value is still a list of one.
+			let end = part.range.upperBound
+			let reference = OperatorReference(entry: comma, range: SourceRange(end, end))
+			list = Expr(kind: .listInfix(reference, [part]), range: part.range)
+		}
+		let statement = Statement(kind: .expression(list), range: part.range)
+		return Expr(kind: .parentheses([statement]), range: part.range)
 	}
 
 	/// Reports a call without arguments of a routine that needs them; the cursor is just past the name.
@@ -1792,6 +1891,12 @@ extension Parser {
 				// `.=` is an infix operator, with or without space around it.
 				return nil
 			}
+			if after == "»" || (after == ">" && lexer.peek(2) == ">") {
+				// A dot in front of the marks that apply what follows to
+				// every element changes nothing.
+				lexer.advance()
+				return try parseHyperPostfix()
+			}
 			if prefixCallFollows(at: start) {
 				return try parsePrefixCall()
 			}
@@ -1811,6 +1916,9 @@ extension Parser {
 				// A routine called with the term as its first argument.
 				lexer.advance(2)
 				return .routineCall(try parseMethodCallSuffix(dotStart: start))
+			}
+			if after == "&" && (lexer.peek(2) == "{" || lexer.peek(2) == "(") {
+				return try parseCodeCall(dotStart: start)
 			}
 			if !CharacterClass.isWord(after),
 				let match = operators.longestMatch(.postfix, in: lexer.scalars, at: start + 1)
@@ -2038,7 +2146,9 @@ extension Parser {
 
 	/// Parses a positional subscript; the cursor is on the opening bracket.
 	/// - Parameter start: Where the subscript starts: at the bracket, or at the dot in front of it.
-	mutating func parseSubscript(start: Int) throws -> PostfixOperation {
+	/// - Parameter readsDimensions: Indices cut by semicolons are taken, as
+	///   a read of the element they lead to; otherwise they are refused.
+	mutating func parseSubscript(start: Int, readsDimensions: Bool = false) throws -> PostfixOperation {
 		let line = lexer.source.line(at: lexer.position)
 		lexer.advance()
 		try lexer.skipWhitespace()
@@ -2047,7 +2157,10 @@ extension Parser {
 			index = try parseExpression()
 			try lexer.skipWhitespace()
 			if lexer.peek() == ";" {
-				throw notYetImplemented("Subscripts with several dimensions", at: lexer.position)
+				guard readsDimensions, let index else {
+					throw notYetImplemented("Subscripts with several dimensions", at: lexer.position)
+				}
+				return try parseSubscriptDimensions(first: index, start: start, line: line)
 			}
 		}
 		guard lexer.peek() == "]" else {
@@ -2066,6 +2179,56 @@ extension Parser {
 		}
 		lexer.advance()
 		return .subscripted(kind: .positional, index: index, range: SourceRange(start, lexer.position))
+	}
+
+	/// The routine of the library that reads the element a subscript with
+	/// several dimensions leads to: `ELEMENT-AT-DIMENSIONS(value, i, j)`
+	/// is what `value[i; j]` gives.
+	static let dimensionedElementRoutineName = "ELEMENT-AT-DIMENSIONS"
+
+	/// Parses the rest of a positional subscript whose indices are cut by
+	/// semicolons, one index for every level of nesting; the cursor is on
+	/// the first semicolon.
+	///
+	/// The subscript only reads, so it needs no node of its own: it is the
+	/// routine of the library called with the term first and one argument
+	/// for every dimension, where indices listed with commas are one list.
+	/// - Parameters:
+	///   - first: The index in front of the first semicolon.
+	///   - start: Where the subscript starts.
+	///   - line: The line of the opening bracket.
+	@inline(never)
+	mutating func parseSubscriptDimensions(first: Expr, start: Int, line: Int) throws -> PostfixOperation {
+		var dimensions = [subscriptDimension(first)]
+		while lexer.peek() == ";" {
+			lexer.advance()
+			try lexer.skipWhitespace()
+			if lexer.peek() == "]" {
+				break
+			}
+			dimensions.append(subscriptDimension(try parseExpression()))
+			try lexer.skipWhitespace()
+		}
+		guard lexer.peek() == "]" else {
+			throw makeError(.failGoal(dba: "subscript", goal: "']'", lineReal: line), at: lexer.position)
+		}
+		lexer.advance()
+		let range = SourceRange(start, lexer.position)
+		let arguments = ArgumentList(arguments: dimensions.map { Argument.positional($0) }, range: range)
+		return .routineCall(
+			MethodCallSuffix(
+				name: Parser.dimensionedElementRoutineName, nameRange: SourceRange(start, start), arguments: arguments,
+				range: range))
+	}
+
+	/// One dimension of a subscript as an argument: indices listed with
+	/// commas stay together as one list.
+	func subscriptDimension(_ index: Expr) -> Expr {
+		guard case .listInfix(let reference, _) = index.kind, reference.symbol == "," else {
+			return index
+		}
+		let statement = Statement(kind: .expression(index), range: index.range)
+		return Expr(kind: .parentheses([statement]), range: index.range)
 	}
 
 	/// Parses an associative subscript in braces; the cursor is on the opening brace.

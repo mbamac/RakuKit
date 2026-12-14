@@ -953,8 +953,7 @@ struct ErrorTests {
 
 	@Test("constructs that are outside the supported language are reported as not yet implemented", arguments: [
 		"my $y ::= 1",
-		"1 R- 2",
-		"$x.?name", "1 Z+ 2", "4 !eq 5",
+		"$x.?name",
 		"QUIT { }",
 		"Foo::",
 	])
@@ -1105,9 +1104,15 @@ struct CompoundAssignmentParserTests {
 		#expect(comma?.primary.kind == .conditionalPrecedenceTooLoose(symbol: ",="))
 	}
 
-	@Test("the cross, zip, reverse and sequence forms of the assignment are not yet implemented, not refused", arguments: ["$a X= 2", "$a Z= 2", "2 R= $a", "$a S= 2"])
-	func notYetImplemented(code: String) {
-		let rejected = failure(of: code)
-		#expect(rejected?.primary.typeName == "X::NYI", "parsing \(code)")
+	// A cross or a zip of the assignment is the routine of the metaoperator or the
+	// compound assignment of the list operator; both are the one assignment of
+	// the language, so the test accepts either reading.
+	@Test("the cross, zip, reverse and sequence forms of the assignment parse", arguments: [
+		("$a X= 2", ["(invoke (call METAOP_CROSS ", "(op= X "]), ("$a Z= 2", ["(invoke (call METAOP_ZIP ", "(op= Z "]),
+		("2 R= $a", ["(assign "]), ("$a S= 2", ["(assign "]),
+	])
+	func metaAssignments(code: String, heads: [String]) throws {
+		let text = try tree(code)
+		#expect(heads.contains { text.hasPrefix($0) }, "parsing \(code): \(text)")
 	}
 }

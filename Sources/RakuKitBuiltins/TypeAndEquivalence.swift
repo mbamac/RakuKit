@@ -42,7 +42,30 @@ enum TypeAndEquivalence {
 
 	static func infixEquivalent(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "infix:<eqv>", &runtime)
+		// A junction is compared through each of its values.
+		if runtime.isJunction(arguments[0]) {
+			throw runtime.junctionRefused(arguments[0])
+		}
+		if runtime.isJunction(arguments[1]) {
+			throw runtime.junctionRefused(arguments[1])
+		}
+		// Two different lazy objects of one type would have to be read to
+		// an end neither may have. One lazy operand, or two of different
+		// types, are told apart without reading (`equivalent`).
+		let left = runtime.heap.decont(arguments[0])
+		let right = runtime.heap.decont(arguments[1])
+		if left != right, isLazyOperand(runtime, left), isLazyOperand(runtime, right),
+			runtime.heap.typeID(of: left) == runtime.heap.typeID(of: right)
+		{
+			throw runtime.lazyListRefused("eqv")
+		}
 		return .bool(equivalent(&runtime, arguments[0], arguments[1]))
+	}
+
+	// Whether an operand of `eqv` is a `Seq` or a positional object that
+	// gives its values on demand and says so.
+	static func isLazyOperand(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		(runtime.isSeq(value) || runtime.heap.isList(value)) && runtime.isLazySource(value)
 	}
 
 	/// Two values are equivalent when they have exactly the same type and
@@ -75,6 +98,11 @@ enum TypeAndEquivalence {
 			guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) else {
 				return false
 			}
+			// The elements computed so far say nothing about the rest: a
+			// lazy object is equivalent to itself only.
+			if runtime.isLazyList(a) || runtime.isLazyList(b) {
+				return false
+			}
 			let count = runtime.heap.listCount(a.ref)
 			guard count == runtime.heap.listCount(b.ref) else {
 				return false
@@ -89,6 +117,30 @@ enum TypeAndEquivalence {
 				index += 1
 			}
 			return true
+		}
+		// Sequences: the values of both, in order. One that is lazy is
+		// not read, and is equivalent to itself only.
+		if runtime.isSeq(a) && runtime.isSeq(b) {
+			if a == b {
+				return true
+			}
+			if runtime.isLazySource(a) || runtime.isLazySource(b) {
+				return false
+			}
+			do {
+				// The values a sequence has produced stay with it, so
+				// both lists live as long as the operands.
+				let left = try runtime.reify(a)
+				let right = try runtime.reify(b)
+				return equivalent(&runtime, left, right)
+			} catch {
+				// A sequence that cannot be read is equivalent to
+				// nothing; its failure is dropped.
+				if runtime.takeFailure() == nil {
+					_ = runtime.takeFault()
+				}
+				return false
+			}
 		}
 		// Pairs: equivalent keys and equivalent values.
 		if runtime.heap.isPair(a) && runtime.heap.isPair(b) {
@@ -251,7 +303,13 @@ enum TypeAndEquivalence {
 	// the type it was declared of has accepted the value.
 	static func typeAccepts(_ runtime: inout Runtime, _ type: Value, _ topic: Value) throws(Raise) -> Value {
 		let selfType = runtime.heap.typeID(of: type)
-		return .bool(try typeAccepts(&runtime, selfType, topic))
+		let accepted = try typeAccepts(&runtime, selfType, topic)
+		if !accepted && runtime.isJunction(topic) {
+			// A junction is not of the type, but its values may be: the
+			// match is made with each of them.
+			throw runtime.junctionRefused(topic)
+		}
+		return .bool(accepted)
 	}
 
 	static func typeAccepts(_ runtime: inout Runtime, _ selfType: TypeID, _ topic: Value) throws(Raise) -> Bool {
@@ -282,7 +340,12 @@ enum TypeAndEquivalence {
 		if Support.isTypeObject(runtime, invocant) {
 			return try typeAccepts(&runtime, invocant, arguments[1])
 		}
-		return .bool(ValueIdentity.identical(&runtime, invocant, arguments[1]))
+		let identical = ValueIdentity.identical(&runtime, invocant, arguments[1])
+		if !identical && runtime.isJunction(arguments[1]) {
+			// Matched with each value of the junction instead.
+			throw runtime.junctionRefused(arguments[1])
+		}
+		return .bool(identical)
 	}
 
 	// A `Bool` accepts everything or nothing, whatever it is matched with.
@@ -321,6 +384,10 @@ enum TypeAndEquivalence {
 		let invocant = runtime.heap.decont(arguments[0])
 		if Support.isTypeObject(runtime, invocant) {
 			return try typeAccepts(&runtime, invocant, arguments[1])
+		}
+		if runtime.isJunction(arguments[1]) {
+			// Each value of the junction is asked about the property.
+			throw runtime.junctionRefused(arguments[1])
 		}
 		let accepts = runtime.symbols.intern("ACCEPTS")
 		let key = runtime.heap.pairKey(invocant.ref)
@@ -404,6 +471,10 @@ enum TypeAndEquivalence {
 		if topic == invocant {
 			return .bool(true)
 		}
+		if runtime.heap.isJunction(topic) {
+			// Matched with each value of the junction.
+			throw runtime.junctionRefused(topic)
+		}
 		if Support.isTypeObject(runtime, topic) {
 			let type = runtime.heap.typeID(of: topic)
 			if isWalkableType(runtime, type) {
@@ -473,6 +544,10 @@ enum TypeAndEquivalence {
 		let invocant = runtime.heap.decont(arguments[0])
 		if Support.isTypeObject(runtime, invocant) {
 			return try typeAccepts(&runtime, invocant, arguments[1])
+		}
+		if runtime.isJunction(arguments[1]) {
+			// Matched with each value of the junction.
+			throw runtime.junctionRefused(arguments[1])
 		}
 		// A sequence without an end, or one marked lazy, matches nothing,
 		// itself included; neither does a lazy topic.
@@ -590,6 +665,10 @@ enum TypeAndEquivalence {
 			number = try runtime.numify(topic)
 		} catch {
 			_ = runtime.takeFault()
+			if runtime.heap.isJunction(topic) {
+				// Matched with each value of the junction instead.
+				throw runtime.junctionRefused(topic)
+			}
 			return .bool(false)
 		}
 		switch try runtime.numericOperands(invocant, number) {

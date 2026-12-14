@@ -165,6 +165,7 @@ public struct CodeBuilder {
 		var group: UInt16 = 0
 		// A constant index, or -1.
 		var label: Int = -1
+		var mark: UInt16 = HandlerInfo.noRegister
 	}
 
 	struct PendingLeave {
@@ -440,6 +441,18 @@ public struct CodeBuilder {
 		))
 	}
 
+	/// Whether a handler added so far keeps the mark of warning scopes in
+	/// `register` (``HandlerInfo/mark``).
+	///
+	/// No two ranges of one code may keep their marks in the same
+	/// register. Native code that warns tells the ranges a frame is in by
+	/// the registers alone, so a register that also served a range that is
+	/// over would make the handler of that range look in force as well,
+	/// and native code would find it first when it stands in front.
+	public func isWarningMark(_ register: Register) -> Bool {
+		handlers.contains { $0.mark == register.index }
+	}
+
 	/// Gives a range of instructions a handler that silences: a control
 	/// exception of one of the categories, thrown while the frame is
 	/// inside the range, in this code or in anything it calls, is over at
@@ -452,7 +465,10 @@ public struct CodeBuilder {
 	///   - end: The first instruction after the range.
 	///   - categories: What the handler takes; only what can go on where
 	///     it was thrown makes sense here.
-	public mutating func addResumeHandler(from start: Label, to end: Label, categories: ExceptionCategories) {
+	///   - mark: The register that holds the mark of warning scopes while
+	///     the frame is inside the range (``HandlerInfo/mark``); `nil`
+	///     for a handler native code does not have to find.
+	public mutating func addResumeHandler(from start: Label, to end: Label, categories: ExceptionCategories, mark: Register? = nil) {
 		handlers.append(PendingHandler(
 			start: start.id,
 			end: end.id,
@@ -460,7 +476,8 @@ public struct CodeBuilder {
 			target: start.id,
 			categories: categories,
 			register: HandlerInfo.noRegister,
-			action: .resume
+			action: .resume,
+			mark: mark?.index ?? HandlerInfo.noRegister
 		))
 	}
 
@@ -494,6 +511,10 @@ public struct CodeBuilder {
 	///   - group: A number other than 0 shared by the handlers of one
 	///     block of the program and by no other handler of this code; 0
 	///     for a handler that stands alone.
+	///   - mark: For a handler that takes warnings, the register that
+	///     holds the mark of warning scopes while the frame is inside the
+	///     range (``HandlerInfo/mark``); `nil` for a handler native code
+	///     does not have to find.
 	public mutating func addBlockHandler(
 		from start: Label,
 		to end: Label,
@@ -501,7 +522,8 @@ public struct CodeBuilder {
 		categories: ExceptionCategories,
 		block: Register,
 		storingInto register: Register? = nil,
-		group: Int = 0
+		group: Int = 0,
+		mark: Register? = nil
 	) {
 		precondition(group >= 0 && group <= Int(UInt16.max), "handler group out of range")
 		handlers.append(PendingHandler(
@@ -512,7 +534,8 @@ public struct CodeBuilder {
 			register: register?.index ?? HandlerInfo.noRegister,
 			action: .invoke,
 			block: block.index,
-			group: UInt16(group)
+			group: UInt16(group),
+			mark: mark?.index ?? HandlerInfo.noRegister
 		))
 	}
 
@@ -1456,6 +1479,7 @@ public struct CodeBuilder {
 				group: handler.group,
 				label: handler.label < 0 ? HandlerInfo.noLabel : UInt32(handler.label)
 			)
+			handlerTable[index].mark = handler.mark
 		}
 		let leaveTable = UnsafeMutablePointer<LeaveInfo>.allocate(capacity: max(leaves.count, 1))
 		for (index, leave) in leaves.enumerated() {

@@ -203,6 +203,22 @@ extension Runtime {
 			searchIsOver = false
 			return nil
 		}
+		if warningSupport.takenDepth >= 0 {
+			// A handler block has taken a warning of native code, which
+			// threw to end itself (`offerWarning`): the frame of the
+			// handler goes on at the handler's target, as it does when
+			// the block of a warning the routine gave ends.
+			let depth = warningSupport.takenDepth
+			let index = warningSupport.takenIndex
+			warningSupport.takenDepth = -1
+			if pendingCategory == ExceptionCategories.warn.rawValue && pendingThrowDepth < 0
+				&& depth >= floor && depth < task.pointee.frameCount && depth > leaveBarrier(task, floor: floor)
+			{
+				abandonedPC = pc
+				let exception = heap.permanentRoot(core.pendingException)
+				return cutBack(task, to: depth, index, storing: exception, category: pendingCategory, pc, floor: floor)
+			}
+		}
 		abandonedPC = pc
 		if taking {
 			// A `take`: the task is suspended, when it can be; otherwise
@@ -221,6 +237,15 @@ extension Runtime {
 				// A handler block that resumes it lets the code go on
 				// behind the `take`.
 				throwerResumes = true
+			}
+		}
+		if junctionIsPending {
+			// The instruction was handed a junction where it takes one
+			// value: it is carried out for each value of the junction,
+			// and goes on with the junction of the results.
+			junctionIsPending = false
+			if let next = deliverAutothreaded(task, pc) {
+				return next
 			}
 		}
 		if failureIsPending {
@@ -625,6 +650,10 @@ extension Runtime {
 			raiseUnwindingFailures(unwinding)
 			return throwAnew(task, at: position, floor: floor)
 		}
+		// The frame leaves ranges without running to their ends: what
+		// native code reads to tell that a handler for warnings is in
+		// force is put right.
+		dropWarningMarks(task, ofFrame: depth, goingOnAt: handler.target)
 		let exception = unwinding.carried
 		if !exception.isAbsent && handler.register != HandlerInfo.noRegister {
 			let slot = task.pointee.registers + Int(record.base) + Int(handler.register)

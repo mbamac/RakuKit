@@ -273,15 +273,15 @@ enum TreeSurvey {
 	}
 
 	/// The hash variables declared with a key type, `my %h{Any}`, anywhere,
-	/// in whatever scope or nested function: the name with its sigil, and
-	/// the type. A hash variable of such a name keeps its keys as objects
-	/// in every scope that declares one; two declarations of one name
-	/// with and without a key type in one unit are not told apart.
-	static func keyTypedHashes(in statements: [Statement]) -> [String: TypeConstraint] {
-		var found: [String: TypeConstraint] = [:]
+	/// in whatever scope or nested function: the type, by the position at
+	/// which the name of the variable is written in its declaration. The
+	/// position tells the declaration apart from every other of the same
+	/// name, in another scope or routine, which may have no key type.
+	static func keyTypedHashes(in statements: [Statement]) -> [Int: TypeConstraint] {
+		var found: [Int: TypeConstraint] = [:]
 		visit(statements, reach: .unit) { expression in
 			if case .declaration(let declaration) = expression.kind, let keyType = declaration.traits.keyType {
-				found[declaration.variable.text] = keyType
+				found[declaration.variable.range.lowerBound] = keyType
 			}
 		}
 		return found

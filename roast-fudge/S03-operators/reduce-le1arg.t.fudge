@@ -1,2 +1,0 @@
-@@ is ([Z] ()), [], "[Z] () eq []";
-#?rakukit skip 'stage 21: zip operator Z'

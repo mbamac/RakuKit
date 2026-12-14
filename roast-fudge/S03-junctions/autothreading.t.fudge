@@ -1,0 +1,29 @@
+# The routine split is not in the library yet (stage 43); an undeclared routine
+# stops the compilation of the whole file. The line is turned into a comment by
+# emit, and the assertion that counts calls is skipped.
+@@ my @c = split "", $str;
+#?rakukit emit my @c; #
+@@ is($c, 4, "substr() called 4 times");
+#?rakukit skip 'stage 43: split routine'
+# The method kv on an array is not in the library yet (stage 26); the call that
+# prepares the loop stops the file. The loop header is turned into a comment by
+# emit and replaced by a loop over indexes, and the assertion is skipped on
+# each turn (14 turns, as in the plan).
+@@ for @is_prime.kv -> $idx, $ref {
+#?rakukit emit for ^14 -> $idx { my $ref = @is_prime[$idx]; #
+@@ is +primetest($idx + 2), $ref, "primality test for { $idx + 2 } works";
+#?rakukit skip 'stage 26: .kv on Array'
+# The comparison helper from the test utilities needs a lock (stage 53); the
+# first call stops the file. Both calls (one per order of autothreading) are skipped.
+@@ is-deeply-junction $res,
+#?rakukit skip 'stage 53: Lock in is-deeply-junction'
+@@2 is-deeply-junction $res,
+#?rakukit skip 'stage 53: Lock in is-deeply-junction'
+# The subtest looks up variables and routines by a symbolic name (stage 38); the
+# expression in its plan stops the compilation of the whole file. The subtest is
+# hidden by an embedded comment with curly brackets, opened and closed by emit
+# (emit joins its text with the next line).
+@@ subtest 'defined with Junctions autothreads' => {
+#?rakukit emit skip('stage 38: symbolic names with ::()', 1); #`{subtest 1:
+@@ # vim: expandtab shiftwidth=4
+#?rakukit emit }#`('stage 38: end of the skipped subtest')

@@ -671,6 +671,18 @@ extension Runtime {
 			}
 			return value
 		}
+		if heap.isList(source) {
+			// A list whose elements may not be computed yet: the element
+			// as it is stored, computed now if it has to be.
+			if position >= Int64(heap.listCount(source.ref)) {
+				guard try reifyList(source, toCount: Int(position) + 1) else {
+					return .absent
+				}
+			}
+			heap.setField(iterator.ref, ForIteratorLayout.next, .int(position + 1))
+			let slot = heap.listSlot(source.ref, position)
+			return slot.isAbsent ? nilValue : slot
+		}
 		if !next.isInt {
 			// A range without an end that is not walked by number: the
 			// iterator holds the value it gives next.
@@ -781,6 +793,11 @@ enum CoreSequences {
 			try runtime.sink(source)
 		}
 		guard runtime.isSeq(source) || runtime.isRange(source) else {
+			if runtime.isLazyList(source) {
+				// Walked through an iterator too: its elements are computed
+				// as the loop comes to them.
+				return try runtime.makeValueIterator(over: source)
+			}
 			return try CoreHashes.forSource(&runtime, arguments)
 		}
 		if runtime.isRange(source) && !runtime.isIntegerRange(source.ref) {
@@ -851,6 +868,17 @@ enum CoreSequences {
 		let invocant = arguments[0]
 		if runtime.isRange(invocant) && runtime.isInfiniteRange(invocant.ref) {
 			return invocant
+		}
+		return try runtime.reify(invocant)
+	}
+
+	// `.list` of a `Seq`: a sequence that says it is lazy gives a list
+	// whose elements are computed when they are asked for; any other one
+	// all its values.
+	static func seqList(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		if runtime.isSeq(invocant) && runtime.isLazySource(invocant) {
+			return try runtime.makeLazyList(type: .list, from: invocant)
 		}
 		return try runtime.reify(invocant)
 	}
@@ -935,8 +963,32 @@ enum CoreSequences {
 		if runtime.isRange(invocant) {
 			return .bool(runtime.isInfiniteRange(invocant.ref))
 		}
+		if runtime.isSeq(invocant) {
+			return .bool(runtime.heap.aux(of: invocant.ref) & SeqFlags.lazy != 0)
+		}
 		return .bool(false)
 	}
+
+	// Says of a sequence that its values have no end, and gives the
+	// sequence back: what the code that makes an endless sequence out of
+	// a producer does with it. Asking such a sequence for all its values
+	// fails instead of producing them without end. One argument; any
+	// other value is given back as it came.
+	static func markLazy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, Runtime.lazySequenceRoutineName, &runtime)
+		let seq = runtime.heap.decont(arguments[0])
+		guard runtime.isSeq(seq) else {
+			return arguments[0]
+		}
+		runtime.heap.setAux(of: seq.ref, to: runtime.heap.aux(of: seq.ref) | SeqFlags.lazy | Runtime.endlessSeqFlag)
+		return seq
+	}
+}
+
+/// The free bits of the header of a `Seq`.
+public enum SeqFlags {
+	/// The values have no end that is known: `.is-lazy` is true.
+	public static let lazy: UInt16 = 1
 }
 
 extension Runtime {
@@ -960,7 +1012,11 @@ extension Runtime {
 		registerRoutine("infix:<^..^>", CoreSequences.rangeExcludingBoth)
 		registerRoutine("prefix:<^>", CoreSequences.upTo)
 		for type in [TypeID.seq, TypeID.range] {
-			addMethod("list", to: type, CoreSequences.list)
+			if type == .seq {
+				addMethod("list", to: type, CoreSequences.seqList)
+			} else {
+				addMethod("list", to: type, CoreSequences.list)
+			}
 			addMethod("eager", to: type, CoreSequences.list)
 			addMethod("elems", to: type, CoreSequences.elems)
 			addMethod("is-lazy", to: type, CoreSequences.isLazy)
@@ -970,5 +1026,17 @@ extension Runtime {
 		addMethod("gist", to: .whatever, CoreSequences.whateverGist)
 		addMethod("raku", to: .whatever, CoreSequences.whateverRaku)
 		addMethod("Str", to: .whatever, CoreSequences.whateverStr)
+	}
+
+	/// The name of the routine that marks a sequence as one without a
+	/// known end and gives it back: `SEQUENCE-LAZY(gather { … })`. Code
+	/// of the prelude that makes such a sequence calls it.
+	public static let lazySequenceRoutineName = "SEQUENCE-LAZY"
+
+	/// Installs that routine. Called once, when the runtime is created,
+	/// behind everything else, so that the numbers of the native
+	/// functions before it stay as they are.
+	mutating func installCoreLazySequences() {
+		registerRoutine(Runtime.lazySequenceRoutineName, CoreSequences.markLazy)
 	}
 }

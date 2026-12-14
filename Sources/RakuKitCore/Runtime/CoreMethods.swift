@@ -70,7 +70,7 @@ enum CoreMethods {
 		if !runtime.heap.isDefined(invocant) {
 			// A type object has no digits: it stringifies to nothing, and
 			// says so.
-			runtime.warn(
+			try runtime.warn(
 				"Use of uninitialized value of type \(runtime.typeName(of: invocant)) in string context.\n"
 					+ "Methods .^name, .raku, .gist, or .say can be used to stringify it to something meaningful."
 			)

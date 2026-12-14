@@ -1,0 +1,9 @@
+# An attribute with the rw trait (stage 36). The class and the object are not
+# assertions, so emit turns each of them into a line comment; the two assertions
+# that use the object are skipped.
+@@ my class Foo { has @.a is rw; has %.h is rw };
+#?rakukit emit #
+@@ my $o := Foo.new: :h{:42foo};
+#?rakukit emit #
+@@ is-deeply ($o.a += <a b c>), [3], '+= to array';
+#?rakukit 2 skip 'stage 36: attribute with the rw trait'

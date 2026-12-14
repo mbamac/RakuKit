@@ -368,6 +368,10 @@ extension Runtime {
 			}
 			return true
 		}
+		if positional && !isRange(given) && isLazySource(given) {
+			try appendLazyKeys(given, in: target, to: keys)
+			return true
+		}
 		var list = given
 		if isRange(given) || isSeq(given) {
 			list = heap.keep(try reify(given))
@@ -399,6 +403,89 @@ extension Runtime {
 			}
 		}
 		return true
+	}
+
+	// Appends the keys a lazy list of indices stands for in `[ ]`: the
+	// indices are taken one by one, and the first that points at no
+	// element of the target ends the slice, so the slice of a target
+	// shorter than the indices is as short as the target and is not
+	// filled up. A list among the indices is a slice in the slice, as in
+	// any index. Everything lies in rooted memory.
+	@inline(never)
+	mutating func appendLazyKeys(_ index: Value, in target: Value, to keys: Value) throws(Raise) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		if isEndlessSeq(index) && isLazySource(heap.decont(target)) {
+			// Neither side would ever end the slice.
+			throw raise(
+				ExceptionName("X::Cannot::Lazy"),
+				"Cannot use a lazy list as the keys of a slice",
+				fields: [FaultField("action", .string("slice"))]
+			)
+		}
+		let iterator = heap.keep(try makeValueIterator(over: index))
+		guard iterator.isObject, heap.typeID(of: iterator) == .forIterator else {
+			return
+		}
+		while true {
+			// One scope an index: their number has no bound.
+			let turn = heap.openScope()
+			defer { heap.closeScope(turn) }
+			let next = try forIteratorNext(iterator)
+			if next.isAbsent {
+				return
+			}
+			let key = heap.keep(next)
+			let isCode = key.isObject && (heap.isInvocable(key) || heap.isDispatcher(key))
+			if !key.isContainer && (heap.isList(key) || isRange(key) || isSeq(key) || isCode) {
+				let inner = heap.keep(makeEmptyList(type: .list))
+				if try appendSubscriptKeys(key, in: target, positional: true, to: inner) {
+					listPush(keys, inner)
+				} else if heap.listCount(inner.ref) > 0 {
+					listPush(keys, heap.listSlot(inner.ref, 0))
+				}
+				continue
+			}
+			let position = try elementPosition(key)
+			guard try positionExists(position, in: target) else {
+				return
+			}
+			listPush(keys, key)
+		}
+	}
+
+	// Whether the target of `[ ]` has an element at a position; an element
+	// that is produced on demand is produced to find out. The target lies
+	// in rooted memory.
+	mutating func positionExists(_ position: Int64, in target: Value) throws(Raise) -> Bool {
+		guard position >= 0 else {
+			return false
+		}
+		let object = heap.decont(target)
+		if isSeq(object) {
+			return !(try seqValue(object, at: Int(position))).isAbsent
+		}
+		if isRange(object) {
+			guard isIntegerRange(object.ref) else {
+				return !(try rangeValue(object, at: Int(position))).isAbsent
+			}
+			guard let last = rangeLast(object.ref) else {
+				return true
+			}
+			return rangeFirst(object.ref) + position <= last
+		}
+		if heap.isList(object) {
+			if position >= Int64(heap.listCount(object.ref)) && isLazyList(object) {
+				_ = try reifyList(object, toCount: Int(position) + 1)
+			}
+			return !heap.listSlot(object.ref, position).isAbsent
+		}
+		if isMatch(object) {
+			let captures = matchPositionalCaptures(of: object)
+			return captures.isObject && position < Int64(heap.listCount(captures.ref))
+		}
+		// Anything else is a list of itself.
+		return heap.isDefined(object) && position == 0
 	}
 
 	/// The element or the elements a subscript without adverbs gives:
@@ -698,6 +785,52 @@ extension Runtime {
 		return (try? defineType(name: name, parents: [.hash])) ?? .hash
 	}
 
+	/// Makes a hash of one of the types ``objectHashType(named:)`` gave
+	/// to a hash that exists: what `new` on the type object of such a hash
+	/// answers. The hash keeps its keys as objects of the type the hashes
+	/// of that type keep, and holds what the arguments give, taken the way
+	/// braces take what they hold.
+	///
+	/// - Parameters:
+	///   - type: The type of the hash.
+	///   - arguments: The arguments of the call, in rooted memory.
+	///   - first: The index of the first argument the hash is to hold.
+	/// - Returns: The hash, not rooted; nil for a type no hash that keeps
+	///   its keys as objects has been made of.
+	/// - Throws: ``Raise`` for an argument the hash cannot hold.
+	public mutating func makeObjectHash(ofType type: TypeID, holding arguments: Arguments, from first: Int) throws(Raise) -> Value? {
+		guard let keys = objectHashKeyTypes[type.raw] else {
+			return nil
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let keyType: Value = keys == .null ? .absent : .object(types.typeObject(of: keys))
+		let hash = heap.keep(makeObjectHash(keyType: keyType, type: type))
+		try CoreSubscripts.fill(&self, hash, arguments, from: first)
+		return hash
+	}
+
+	/// The type a hash was declared to hold values of (`my Int %h`): the
+	/// type object its value containers are constrained to.
+	///
+	/// - Parameter value: Any value, outside of a container.
+	/// - Returns: The type object; nil for a hash declared without a type
+	///   of values, for a type object and for what is no hash.
+	public func hashValueType(_ value: Value) -> Value? {
+		guard value.isObject, heap.isHash(value), !heap.header(of: value.ref).isTypeObject else {
+			return nil
+		}
+		let descriptor = heap.field(value.ref, HashLayout.descriptor)
+		guard descriptor.isObject else {
+			return nil
+		}
+		let constraint = heap.field(descriptor.ref, DescriptorLayout.constraint)
+		guard constraint.isObject, heap.typeID(of: constraint) != .mu else {
+			return nil
+		}
+		return constraint
+	}
+
 	/// The name of the type of a hash from `:{ … }`: any value under any
 	/// key.
 	public static let objectHashLiteralTypeName = "Hash[Mu,Mu,Any]"
@@ -803,6 +936,7 @@ enum CoreSubscripts {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let type = runtime.objectHashType(named: Runtime.objectHashLiteralTypeName)
+		runtime.objectHashKeyTypes[type.raw] = .null
 		let hash = runtime.heap.keep(runtime.makeObjectHash(type: type))
 		try fill(&runtime, hash, arguments, from: 0)
 		return hash
@@ -841,6 +975,7 @@ enum CoreSubscripts {
 		let valueType = runtime.heap.decont(arguments[1])
 		let name = "Hash[\(runtime.typeName(of: valueType)),\(runtime.typeName(of: keyType))]"
 		let type = runtime.objectHashType(named: name)
+		runtime.objectHashKeyTypes[type.raw] = runtime.heap.typeID(of: keyType)
 		let hash = runtime.heap.keep(runtime.makeObjectHash(keyType: keyType, type: type))
 		try fill(&runtime, hash, arguments, from: 2)
 		return hash

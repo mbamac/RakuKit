@@ -1,10 +1,7 @@
 # The whole subtest uses signature unpacking in for loops (stage 31). It is
 # hidden by an embedded comment with doubled brackets; emit joins its text with
 # the anchor line.
-@@ subtest "given/when with junctions as topics and indirect condition" => {
-#?rakukit emit skip('stage 21: junction as the topic of given/when (all, any, one, none do not match)', 1); #`{{
 @@ subtest "given/when with explicit conditions" => {
-#?rakukit emit }}#`('end of the skipped junction subtest')
 #?rakukit emit skip('stage 31: signature unpacking -> (:key($condition), :value(@tests)) and -> ($match, \topic)', 1); #`{{
 @@ # given + objects
 #?rakukit emit }}#`('end of the skipped subtest')

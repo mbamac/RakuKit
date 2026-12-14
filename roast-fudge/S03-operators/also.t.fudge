@@ -1,17 +1,5 @@
-# Every statement uses the S& metaoperator (stage 21). The assertion that reads
-# the variable set by the blocks depends on it as well. The todo markers
-# are dropped, because the statements are skipped.
-@@ ok ?(1 S& 2),         "basic infix:<S&>";
-#?rakukit skip 'stage 21: metaoperator S&'
-@@ ok ?(1 S& 2 S& 3), "basic infix:<S&> (multiple S&'s)";
-#?rakukit skip 'stage 21: metaoperator S&'
+# The inherited todo markers of these assertions are lifted.
 ~~ ok !(0 S& 1),         "S& has and-semantics (first term 0)";
-#?rakukit skip 'stage 21: metaoperator S&'
 ~~ ok !(1 S& 0),         "also has and-semantics (second term 0)";
-#?rakukit skip 'stage 21: metaoperator S&'
-@@ ok ?('a' ~~ { $x ~= "b"; True } S& { $x ~= "c"; True }), 'S& with two blocks';
-#?rakukit skip 'stage 21: metaoperator S&'
 ~~ is $x, 'bc', 'blocks called in the right order';
-#?rakukit skip 'stage 21: metaoperator S&'
 ~~ ok !('a' ~~ 'b' S& { $executed = 1; True }), 'and semantics';
-#?rakukit skip 'stage 21: metaoperator S&'

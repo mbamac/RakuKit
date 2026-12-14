@@ -41,9 +41,21 @@ extension CodeGenerator {
 	// MARK: Leaving
 
 	// A jump to a place that belongs where `depth` scopes with leave
-	// actions were open: from under more of them it leaves those.
+	// actions were open: from under more of them it leaves those. The
+	// ranges of handlers for warnings that the jump leaves on its way lose
+	// their marks first; they need nothing else.
 	mutating func emitJumpLeaving(to label: Label, from depth: Int) {
-		if leavingScopes.count > depth {
+		var leaves = false
+		var index = leavingScopes.count - 1
+		while index >= depth && index >= 0 {
+			if let mark = leavingScopes[index].warningMark {
+				builder.emit(.loadNil, mark)
+			} else {
+				leaves = true
+			}
+			index -= 1
+		}
+		if leaves {
 			builder.emitLeave(to: label)
 		} else {
 			builder.emitJump(to: label)
@@ -51,13 +63,62 @@ extension CodeGenerator {
 	}
 
 	// The end of the frame with a value, where the code stands: from under
-	// a scope with leave actions those run first.
+	// a scope with leave actions those run first. A mark needs no care:
+	// it goes with the frame.
 	mutating func emitReturnLeaving(_ value: Register) {
-		if leavingScopes.isEmpty {
+		if innermostLeavingScope == nil {
 			builder.emit(.ret, value)
 		} else {
 			builder.emitLeaveReturn(value)
 		}
+	}
+
+	// The innermost open scope with leave actions, as an index of
+	// `leavingScopes`; nil when there is none. The entries that only keep
+	// the mark of a handler for warnings are passed over.
+	var innermostLeavingScope: Int? {
+		leavingScopes.lastIndex(where: { $0.warningMark == nil })
+	}
+
+	// MARK: Handlers for warnings
+
+	// Starts the range of a handler for warnings, `quietly` or a scope
+	// with a `CONTROL` block: a register of the frame gets the mark that
+	// tells native code the handler is in force
+	// (`Runtime.warningScopeMark`). Native code does not know which
+	// instruction of the frame called it, so the range of the handler
+	// alone tells it nothing.
+	//
+	// The first instruction emitted here belongs to the range: bind the
+	// label of its start before the call. The mark is taken out by
+	// `closeWarningRange` at the end of the range, by `emitJumpLeaving`
+	// for a jump out of it, and by the machine when the frame is cut back
+	// to a place outside of it.
+	//
+	// The register is one no other range of the function has had for its
+	// mark. Registers are reused once a scope is over, and native code
+	// tells the ranges by the register alone: a range that is over, with
+	// the same register, would be found in force as well, and its handler
+	// stands in front of those of later ranges. Every range that is over
+	// has its handler in the table by now; the registers passed over are
+	// given back with the rest of the scope's.
+	mutating func openWarningRange(at position: Int, _ runtime: inout Runtime) throws -> Register {
+		var mark = try allocate(at: position)
+		while builder.isWarningMark(mark) {
+			mark = try allocate(at: position)
+		}
+		let pooled = builder.constant(rooted: runtime.warningScopeMark)
+		builder.emit(.loadConst, mark, pooled)
+		leavingScopes.append(LeavingScope(list: mark, phasers: mark, phaserCount: 0, warningMark: mark))
+		return mark
+	}
+
+	// Ends the range `openWarningRange` started. The instruction emitted
+	// here lies behind the range: bind the label of its end before the
+	// call.
+	mutating func closeWarningRange(_ mark: Register) {
+		leavingScopes.removeLast()
+		builder.emit(.loadNil, mark)
 	}
 
 	// The statements of a scope that has something to do when it is left;
@@ -228,9 +289,10 @@ extension CodeGenerator {
 	// away again; everything else as what the expression gives.
 	@inline(never)
 	mutating func emitLocalized(_ localized: Localized, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
-		guard let scope = leavingScopes.last else {
+		guard let innermost = innermostLeavingScope else {
 			throw notYetImplemented("'\(localized.keyword.rawValue)' outside of the statements of a block", at: position)
 		}
+		let scope = leavingScopes[innermost]
 		let isLet = localized.keyword == .let
 		let mark = nextRegister
 		var element: (subscripted: Subscript, index: Expr)?
@@ -299,10 +361,9 @@ extension CodeGenerator {
 		default:
 			throw notYetImplemented("Variable trait 'will \(phaser.phase.rawValue) {...}'", at: position)
 		}
-		guard !leavingScopes.isEmpty else {
+		guard let index = innermostLeavingScope else {
 			throw notYetImplemented("'will leave' outside of the statements of a block", at: position)
 		}
-		let index = leavingScopes.count - 1
 		let scope = leavingScopes[index]
 		guard scope.usedPhasers < scope.phaserCount else {
 			throw internalError("A scope has more 'will leave' blocks than it was entered for", at: position)

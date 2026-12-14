@@ -188,7 +188,13 @@ enum LateRoutines {
 			return try TextForms.muStr(&runtime, arguments)
 		}
 		let name = try runtime.callMethod(runtime.symbols.intern("name"), on: invocant)
-		Support.warn(runtime, "\(runtime.typeName(of: invocant)) object coerced to string (please use .gist or .raku to do that)")
+		// A handler block of the program may run for the warning: the
+		// name is kept alive meanwhile.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(name)
+		let text = "\(runtime.typeName(of: invocant)) object coerced to string (please use .gist or .raku to do that)"
+		try Support.warn(&runtime, text)
 		return name
 	}
 

@@ -1,5 +1,2 @@
 @@ is (S/a/A/ andthen S/b/B/ given "ab"), "AB", 'andthen with two S///';
 #?rakukit skip 'stage 40: non-destructive substitution S///'
-# The expected value is a junction of pairs; comparing a Pair with it is stage 21.
-@@ cmp-ok infix:<andthen>( %(:42a, :72b) ), 'eqv', :42a.Pair | :72b.Pair,
-#?rakukit todo 'stage 21: junctions'

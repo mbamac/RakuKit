@@ -1,0 +1,5 @@
+# The hyper list operator is not in the language yet; the word stops the
+# compilation of the whole file. The block is the fourth line that holds only an
+# opening brace.
+@@4 {
+#?rakukit skip 'stage 56: hyper list operator'

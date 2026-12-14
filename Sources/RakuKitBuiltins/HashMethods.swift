@@ -29,13 +29,47 @@ enum HashMethods {
 		runtime.addMethod("antipairs", to: .map, mapAntipairs)
 		runtime.addMethod("keyof", to: .map, mapKeyof)
 		runtime.addMethod("of", to: .map, mapOf)
+		runtime.addMethod("keys", to: .pair, pairKeys)
+		runtime.addMethod("pairs", to: .pair, pairPairs)
+	}
+
+	// `.keys` of a pair: its one key, so that a pair bound where
+	// something associative is asked for (`sub f(%h)`) answers like a
+	// hash of one element. Nothing for the type object.
+	static func pairKeys(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		guard runtime.heap.isPair(invocant) else {
+			return result
+		}
+		runtime.listPush(result, runtime.heap.pairKey(invocant.ref))
+		return result
+	}
+
+	// `.pairs` of a pair: the pair itself, as the one element.
+	static func pairPairs(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		guard runtime.heap.isPair(invocant) else {
+			return result
+		}
+		runtime.listPush(result, invocant)
+		return result
 	}
 
 	// `.of`: the type of the values. A hash declared with a type of keys
-	// holds `Any`; a hash of `:{…}` and every other hash say `Mu`. The type
-	// of the values of a typed hash variable is not known here yet.
+	// holds `Any`; a hash of `:{…}` and every other hash say `Mu`, unless
+	// the hash was declared with a type of values (`my Int %h`), which is
+	// the answer then.
 	static func mapOf(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
+		if let declared = runtime.hashValueType(invocant) {
+			return declared
+		}
 		if runtime.heap.isHash(invocant) && runtime.isObjectHash(invocant.ref) && !runtime.hashKeyType(invocant.ref).isAbsent {
 			return .object(runtime.types.typeObject(of: .any))
 		}
@@ -178,6 +212,11 @@ enum HashMethods {
 	static func mapNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
 		guard type == .map || type == .hash else {
+			// The type of a hash that keeps its keys as objects makes
+			// another such hash.
+			if let made = try runtime.makeObjectHash(ofType: type, holding: arguments, from: 1) {
+				return made
+			}
 			_ = try runtime.makeInstance(of: type)
 			throw runtime.raise(.notYetImplemented, "The default constructor of \(runtime.types.name(of: type)) not yet implemented. Sorry.")
 		}
@@ -303,7 +342,7 @@ enum HashMethods {
 	static func mapStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isHash(invocant) else {
-			return TextForms.undefinedStr(&runtime, invocant)
+			return try TextForms.undefinedStr(&runtime, invocant)
 		}
 		let result = try sortedTexts(&runtime, invocant, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
 			key + "\t" + (try runtime.stringify(slot))
@@ -411,7 +450,7 @@ enum HashMethods {
 	static func pairStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isPair(invocant) else {
-			return TextForms.undefinedStr(&runtime, invocant)
+			return try TextForms.undefinedStr(&runtime, invocant)
 		}
 		let key = runtime.heap.pairKey(invocant.ref)
 		let value = runtime.heap.pairValue(invocant.ref)

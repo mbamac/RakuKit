@@ -223,7 +223,9 @@ enum NumericFunctions {
 	static func sign(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let number = try operand(&runtime, arguments, "sign")
 		if runtime.heap.isInteger(number) {
-			return .int(Int64(runtime.intSign(number)))
+			// An object of a type derived from `Int` (a key of `Order`)
+			// may hold a small number.
+			return .int(Int64(runtime.intSign(runtime.heap.plainInt(number))))
 		}
 		let value = Ordering.double(&runtime, number)
 		if value.isNaN {

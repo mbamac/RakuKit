@@ -100,7 +100,10 @@ public struct BindingIntrinsics: Sendable {
 	/// (`my %h is Map = …`). One or two arguments: the type object and
 	/// the value the declaration assigns. A `Map` or a `Hash` is filled
 	/// the way a hash is assigned to, a `List` or an `Array` gets the
-	/// elements; any other type is asked for its `new` with the value.
+	/// elements; a type with a method `STORE` written in the language is
+	/// asked for its `new` without arguments and the object for its
+	/// `STORE` with the value; any other type is asked for its `new` with
+	/// the value.
 	public var containerOfType = NativeID(raw: 0)
 	/// The check of what a variable with `@`, `%` or `&` is bound to with
 	/// `:=`. Two arguments: the value, as it is, and the raw value of the
@@ -269,12 +272,21 @@ enum CoreSignatures {
 			}
 			return made
 		}
-		// Any other type makes its own object of the values.
+		// Any other type makes its own object. One that says what an
+		// assignment to its objects means (`STORE`) is made empty and
+		// then assigned the value, as it is; any other is asked for an
+		// object of the value.
 		let new = runtime.symbols.intern("new")
-		if arguments.count == 2 {
+		guard arguments.count == 2 else {
+			return try runtime.callMethod(new, on: wanted)
+		}
+		let store = runtime.symbols.intern("STORE")
+		guard runtime.findMethod(store, on: wanted).kind == .code else {
 			return try runtime.callMethod(new, on: wanted, [arguments[1]])
 		}
-		return try runtime.callMethod(new, on: wanted)
+		let made = runtime.heap.keep(try runtime.callMethod(new, on: wanted))
+		_ = try runtime.callMethod(store, on: made, [arguments[1]])
+		return made
 	}
 
 	// See `BindingIntrinsics.readonlyItem`.

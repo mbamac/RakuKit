@@ -1,5 +1,5 @@
-// `.Int` and `.Num`, and the conversions between the kinds of numbers that
-// other built-ins share.
+// `.Int`, `.Num` and `.narrow`, and the conversions between the kinds of
+// numbers that other built-ins share.
 
 import RakuKitCore
 
@@ -13,7 +13,61 @@ enum NumberConversions {
 		runtime.addMethod("Real", to: .cool, coolReal)
 	}
 
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installNarrow(into runtime: inout Runtime) {
+		for type in [TypeID.int, .num, .rat, .fatRat] {
+			runtime.addMethod("narrow", to: type, narrow)
+		}
+		if let allomorph = runtime.findType(named: Allomorphs.allomorphName) {
+			runtime.addMethod("narrow", to: allomorph, allomorphNarrow)
+		}
+	}
+
 	// MARK: Methods
+
+	// `.narrow`: the number as an `Int` where one holds it. A rational
+	// with the denominator 1 is its numerator; a `Num` whose integer part
+	// is approximately equal to it (`≅`, relative to the larger magnitude)
+	// is that integer; anything else, an `Int` included, stays as it is.
+	static func narrow(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, "narrow", runtime.typeName(of: invocant), invocant)
+		}
+		if runtime.heap.isRational(invocant) {
+			let parts = runtime.rationalParts(of: invocant)
+			if runtime.intCompare(parts.denominator, .int(1)) == 0 {
+				return runtime.heap.plainInt(parts.numerator)
+			}
+			return invocant
+		}
+		guard invocant.isNum else {
+			return invocant
+		}
+		let x = invocant.numValue
+		guard let whole = runtime.intFromNum(x) else {
+			return invocant
+		}
+		let y = runtime.double(ofNumber: whole)
+		if x == y {
+			return whole
+		}
+		let tolerance = Ordering.defaultTolerance
+		if x != 0 && y != 0 {
+			return (x - y).magnitude < max(x.magnitude, y.magnitude) * tolerance ? whole : invocant
+		}
+		return (x - y).magnitude < tolerance ? whole : invocant
+	}
+
+	// `.narrow` of an allomorph: its number.
+	static func allomorphNarrow(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard Allomorphs.isAllomorph(runtime, invocant) else {
+			throw Support.typeObjectInvocant(&runtime, "narrow", runtime.typeName(of: invocant), invocant)
+		}
+		return Allomorphs.numericPart(runtime, invocant)
+	}
 
 	// `.Int` of any defined value: its numeric value truncated toward zero.
 	static func coolInt(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -56,7 +110,7 @@ enum NumberConversions {
 
 	static func rational(_ runtime: inout Runtime, _ invocant: Value, fat: Bool) throws(Raise) -> Value {
 		if Support.isTypeObject(runtime, invocant) {
-			Support.warnUndefinedNumeric(runtime, invocant)
+			try Support.warnUndefinedNumeric(&runtime, invocant)
 			return runtime.makeRational(numerator: .int(0), denominator: .int(1), fat: fat)
 		}
 		let number = try numifyKeepingFailure(&runtime, invocant)
@@ -138,7 +192,7 @@ enum NumberConversions {
 	static func coolReal(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
-			Support.warnUndefinedNumeric(runtime, invocant)
+			try Support.warnUndefinedNumeric(&runtime, invocant)
 			let type = runtime.heap.typeID(of: invocant)
 			if runtime.types.isSubtype(type, of: .num) {
 				return .num(0)

@@ -100,7 +100,7 @@ let coreExceptionClassCases: [ExceptionClassCase] = [
 
 /// The names that stand for roles until roles exist: types of their own,
 /// directly under `Any`, defined after the exception classes in this order.
-let coreRoleNames: [String] = ["Numeric", "Real", "Stringy", "Positional", "Associative", "Callable"]
+let coreRoleNames: [String] = ["Numeric", "Real", "Stringy", "Positional", "Associative", "Callable", "Iterable"]
 
 /// The exception classes of roles and mixins, defined after the type of
 /// metaobjects, each directly under `Exception`.

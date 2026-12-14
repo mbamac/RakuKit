@@ -206,6 +206,11 @@ struct ClassSupport: BitwiseCopyable {
 	var positionalRole = TypeID.any
 	var associativeRole = TypeID.any
 	var callableRole = TypeID.any
+	// `CALL-ME`, and the code that calls that method on a value that is
+	// called without being code; a permanent root of its closure. See
+	// `enterCallMe`.
+	var callMe = Symbol.null
+	var callMeDriver: RootIndex? = nil
 }
 
 /// The native side of classes, and the pattern for the methods every

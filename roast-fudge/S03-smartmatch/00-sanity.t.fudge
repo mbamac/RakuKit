@@ -4,23 +4,8 @@
 #?rakukit emit #`{{ 'stage 52: now (Instant), only seeds srand'
 @@ # Make sure that smarmatch doesn't return unexpected values. In particular, it must always return Boolean except for
 #?rakukit emit }}#`('end of the skipped lines');
-# Junction results (stage 21) and s/// (stage 40) are skipped one assertion at
-# a time. Inside the list of blocks a skipped element is replaced by a block
-# that calls skip: emit joins its text with the next line, and the final # turns
-# that line into a comment.
-@@ isa-ok (any(1,2) ~~ 1).WHAT, Bool, "a junction on LHS doesn't autothread";
-#?rakukit skip 'stage 21: Junction'
-@@ isa-ok (1 ~~ any(1,2)).WHAT, Bool, "a junction on RHS doesn't autothread";
-#?rakukit skip 'stage 21: Junction'
+# The s/// assertions (stage 40) are skipped one at a time.
 @@ isa-ok ($s ~~ s/\.+/_/).WHAT, Match, "successfull s/// returns a Match object";
 #?rakukit skip 'stage 40: s/// substitution'
 @@ cmp-ok ($s ~~ s/\.+/_/), '===', False, "failed s/// returns False";
 #?rakukit skip 'stage 40: s/// substitution'
-@@ { isa-ok test-sm(any(1,2), 1).WHAT,  Bool,  "a junction on LHS doesn't autothread"; },
-#?rakukit emit { skip('stage 21: Junction'); }, #
-@@ { isa-ok test-sm(1, any(1,2)).WHAT,  Bool,  "a junction on RHS doesn't autothread"; },
-#?rakukit emit { skip('stage 21: Junction'); }, #
-@@ { isa-ok test-sm-negated(any(1,2), 1).WHAT,  Bool, "negated: a junction on LHS doesn't autothread"; },
-#?rakukit emit { skip('stage 21: Junction'); }, #
-@@ { isa-ok test-sm-negated(1, any(1,2)).WHAT,  Bool, "negated: a junction on RHS doesn't autothread"; },
-#?rakukit emit { skip('stage 21: Junction'); }, #

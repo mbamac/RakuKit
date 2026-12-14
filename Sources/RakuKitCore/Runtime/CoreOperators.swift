@@ -541,7 +541,7 @@ enum CoreOperators {
 	}
 
 	static func infixPlus(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if let answer = try runtime.fewOperands(arguments, "infix:<+>", identity: .int(0), single: .number) {
+		if let answer = try runtime.fewOperands(arguments, "infix:<+>", identity: .int(0), single: .numberOrFailure) {
 			return answer
 		}
 		try expect(2, arguments, "infix:<+>", &runtime)
@@ -549,17 +549,17 @@ enum CoreOperators {
 	}
 
 	// Without operands the difference is 0; one operand is given back as
-	// it is, not negated.
+	// a number, not negated.
 	static func infixMinus(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if arguments.count < 2 {
-			return arguments.count == 0 ? .int(0) : runtime.heap.decont(arguments[0])
+		if let answer = try runtime.fewOperands(arguments, "infix:<->", identity: .int(0), single: .numberOrFailure) {
+			return answer
 		}
 		try expect(2, arguments, "infix:<->", &runtime)
 		return try arithmetic(.sub, &runtime, arguments[0], arguments[1])
 	}
 
 	static func infixTimes(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if let answer = try runtime.fewOperands(arguments, "infix:<*>", identity: .int(1), single: .number) {
+		if let answer = try runtime.fewOperands(arguments, "infix:<*>", identity: .int(1), single: .numberOrFailure) {
 			return answer
 		}
 		try expect(2, arguments, "infix:<*>", &runtime)
@@ -567,7 +567,7 @@ enum CoreOperators {
 	}
 
 	static func infixModulo(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if let answer = try runtime.fewOperands(arguments, "infix:<%>", identity: nil, single: .number) {
+		if let answer = try runtime.fewOperands(arguments, "infix:<%>", identity: nil, single: .numberOrFailure) {
 			return answer
 		}
 		try expect(2, arguments, "infix:<%>", &runtime)
@@ -613,7 +613,19 @@ enum CoreOperators {
 			return .bool(true)
 		}
 		try expect(2, arguments, "infix:<!=>", &runtime)
-		return .bool(!(try compare(.equal, &runtime, arguments[0], arguments[1])))
+		do {
+			return .bool(!(try compare(.equal, &runtime, arguments[0], arguments[1])))
+		} catch {
+			// With a junction among the operands the answer is the
+			// negation of `==` as a whole: a truth value, not a junction
+			// of negations.
+			guard let each = try runtime.autothreaded(infixEqual, arguments) else {
+				throw Raise()
+			}
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			return .bool(!(try truth(&runtime, runtime.heap.keep(each))))
+		}
 	}
 
 	static func infixLess(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -704,8 +716,11 @@ public enum OperatorIdentity: Sendable, Equatable {
 /// reduction of one value calls it: `[+] '5'` is 5, `[~] 5` is `"5"`,
 /// `[min] '5'` is `'5'`.
 public enum SingleOperand: Sendable {
-	/// The operand as a number.
+	/// The operand as a number; one that is no number is thrown.
 	case number
+	/// The operand as a number, as the prefix `+` gives it: a string that
+	/// is no number is a `Failure`, the answer of the routine, not a throw.
+	case numberOrFailure
 	/// The operand as a string.
 	case text
 	/// The operand as it is, without its container.
@@ -720,7 +735,7 @@ extension Runtime {
 	/// says. `nil` for two operands or more, which the routine computes.
 	///
 	/// ```swift
-	/// if let answer = try runtime.fewOperands(arguments, "infix:<+|>", identity: .int(0), single: .number) {
+	/// if let answer = try runtime.fewOperands(arguments, "infix:<+|>", identity: .int(0), single: .itself) {
 	/// 	return answer
 	/// }
 	/// ```
@@ -737,6 +752,22 @@ extension Runtime {
 			switch single {
 			case .number:
 				return try numify(arguments[0])
+			case .numberOrFailure:
+				// The method is called here, not through `numify`, which
+				// needs a number and turns the failure into a throw. A
+				// native `.Numeric` throws its failure as a pending one:
+				// that passes through the routine untouched, and the call
+				// of the routine gets the `Failure` as its result. A
+				// method of the program returns the `Failure` as a value.
+				let operand = heap.decont(arguments[0])
+				if heap.isStr(operand) {
+					let answer = heap.decont(try callMethod(names.numeric, on: operand))
+					if isFailure(answer) {
+						return answer
+					}
+					return try numify(answer)
+				}
+				return try numify(operand)
 			case .text:
 				return heap.makeStr(try stringify(arguments[0]))
 			case .itself:

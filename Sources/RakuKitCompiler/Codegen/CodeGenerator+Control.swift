@@ -444,15 +444,23 @@ extension CodeGenerator {
 	// nothing is written; the handler is data of the code and costs
 	// nothing when there is no warning. Everything else that is thrown
 	// passes.
+	//
+	// A warning of native code is not thrown: the native function asks
+	// whether a handler is in force and goes on, and it cannot tell from
+	// the range, because it does not know the instruction that called
+	// it. A register holds a mark for it while the governed code runs
+	// (`openWarningRange`); that costs two instructions per `quietly`.
 	@inline(never)
 	mutating func emitQuietly(_ prefix: StatementPrefix, into target: Register, _ runtime: inout Runtime) throws {
 		// The value of what `quietly` governs is read: by the `quietly`.
 		let outerBlockIsUnread = blockValueIsUnread
 		blockValueIsUnread = false
 		defer { blockValueIsUnread = outerBlockIsUnread }
+		let saved = nextRegister
 		let start = builder.newLabel()
 		let end = builder.newLabel()
 		builder.bind(start)
+		let mark = try openWarningRange(at: prefix.keywordRange.lowerBound, &runtime)
 		switch prefix.body {
 		case .block(let block):
 			try emitBlock(block, into: target, &runtime)
@@ -460,8 +468,10 @@ extension CodeGenerator {
 			try emitStatement(statement, into: target, &runtime)
 		}
 		builder.bind(end)
+		closeWarningRange(mark)
 		// Added once the governed code is complete, so that the handlers
 		// of what stands inside it come first.
-		builder.addResumeHandler(from: start, to: end, categories: .warn)
+		builder.addResumeHandler(from: start, to: end, categories: .warn, mark: mark)
+		release(to: saved)
 	}
 }

@@ -176,26 +176,63 @@ enum StringMethods {
 		return .int(Int64(try runtime.stringify(arguments[0]).count))
 	}
 
-	// `.substr(START)` and `.substr(START, LENGTH)`: the characters from
-	// START, up to LENGTH of them. A start beyond the end, a negative start
-	// and a negative length are out of range; a length that runs past the
-	// end is cut.
+	// `.substr`, `.substr(START)`, `.substr(START, LENGTH)` and
+	// `.substr(RANGE)`: the characters from START, up to LENGTH of them;
+	// without arguments the whole text. A start that is code is called
+	// with the number of characters, a length that is code with the number
+	// left after the start; `*` and `Inf` as the length take the rest. A
+	// range gives the start and the last position. A start beyond the end,
+	// a negative start and a negative length are out of range; a length
+	// that runs past the end is cut.
 	static func coolSubstr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if arguments.count < 2 || arguments.count > 3 {
-			throw runtime.fail(.wrongArgumentCount, "substr takes 1 or 2 arguments, but got \(arguments.count - 1)")
+		if arguments.count < 1 || arguments.count > 3 {
+			throw runtime.fail(.wrongArgumentCount, "substr takes at most 2 arguments, but got \(arguments.count - 1)")
 		}
 		let text = Array(try runtime.stringify(arguments[0]))
-		let start = try wholeNumber(&runtime, arguments[1])
+		if arguments.count == 1 {
+			return runtime.heap.makeStr(String(text))
+		}
+		let from = runtime.heap.decont(arguments[1])
+		var rangeLength: Int?
+		let start: Int
+		if arguments.count == 2 && runtime.isRange(from) {
+			let flags = runtime.rangeFlags(from.ref)
+			start = try wholeNumber(&runtime, runtime.rangeLowerEnd(from.ref)) + (flags.contains(.excludesMin) ? 1 : 0)
+			let upper = runtime.rangeUpperEnd(from.ref)
+			if !(upper.isNum && upper.numValue == .infinity) {
+				let last = try wholeNumber(&runtime, upper) - (flags.contains(.excludesMax) ? 1 : 0)
+				// A range that ends before it starts takes the rest.
+				if last >= start {
+					rangeLength = last - start + 1
+				}
+			}
+		} else if Trees.isCallable(runtime, from) {
+			start = try wholeNumber(&runtime, try runtime.call(from, [.int(Int64(text.count))], named: []))
+		} else {
+			start = try wholeNumber(&runtime, from)
+		}
 		if start < 0 || start > text.count {
 			throw runtime.raise(.outOfRange, "Start argument to substr out of range. Is: \(start), should be in 0..\(text.count); \(start < -text.count ? "" : "use *-\(abs(start)) if you want to index relative to the end")")
 		}
 		var length = text.count - start
+		if let rangeLength {
+			length = min(rangeLength, length)
+		}
 		if arguments.count == 3 {
-			let wanted = try wholeNumber(&runtime, arguments[2])
-			if wanted < 0 {
-				throw runtime.raise(.outOfRange, "Number of characters argument to substr out of range. Is: \(wanted), should be in 0..^Inf; use *-\(abs(wanted)) if you want to index relative to the end")
+			let given = runtime.heap.decont(arguments[2])
+			let unlimited = (given.isObject && runtime.heap.typeID(of: given) == .whatever) || (given.isNum && given.numValue == .infinity)
+			if !unlimited {
+				let wanted: Int
+				if Trees.isCallable(runtime, given) {
+					wanted = try wholeNumber(&runtime, try runtime.call(given, [.int(Int64(length))], named: []))
+				} else {
+					wanted = try wholeNumber(&runtime, given)
+				}
+				if wanted < 0 {
+					throw runtime.raise(.outOfRange, "Number of characters argument to substr out of range. Is: \(wanted), should be in 0..^Inf; use *-\(abs(wanted)) if you want to index relative to the end")
+				}
+				length = min(wanted, length)
 			}
-			length = min(wanted, length)
 		}
 		return runtime.heap.makeStr(String(text[start..<(start + length)]))
 	}

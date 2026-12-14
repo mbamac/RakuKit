@@ -231,15 +231,77 @@ extension Runtime {
 		resultSlot: Int,
 		returnPC: UnsafePointer<UInt64>?
 	) throws(Raise) -> UnsafePointer<UInt64> {
-		try enterFrameWith(
+		do {
+			return try enterFrameWith(
+				task,
+				callee,
+				arguments,
+				base: base,
+				resultSlot: resultSlot,
+				returnPC: returnPC,
+				chosenBy: Value(tagWord: Value.absentTag, payload: 0),
+				previous: Value(tagWord: Value.absentTag, payload: 0)
+			)
+		} catch {
+			// The call cannot be made as it is. An object that is no
+			// code is called through its method `CALL-ME`, when it has
+			// one. With a junction among the arguments that the code
+			// does not take, the call is made for each value of the
+			// junction instead; nothing asks about either before a call
+			// has failed.
+			if callee.isObject && !heap.isInvocable(callee) && !heap.isDispatcher(callee) {
+				return try enterCallMe(task, callee, arguments, base: base, resultSlot: resultSlot, returnPC: returnPC)
+			}
+			return try enterThreaded(task, callee, arguments, base: base, resultSlot: resultSlot, returnPC: returnPC)
+		}
+	}
+
+	// A call of an object that is no code, for the failure that is
+	// pending: when the object has a method `CALL-ME`, the frame of the
+	// code that calls the method with the arguments of the call is
+	// entered in place of the frame of the call. Otherwise the failure is
+	// thrown on as it is. `callee` and the arguments are rooted by the
+	// caller.
+	@inline(never)
+	mutating func enterCallMe(
+		_ task: UnsafeMutablePointer<VMTask>,
+		_ callee: Value,
+		_ arguments: CallArguments,
+		base: Int,
+		resultSlot: Int,
+		returnPC: UnsafePointer<UInt64>?
+	) throws(Raise) -> UnsafePointer<UInt64> {
+		guard threadingApplies, let driver = classSupport.callMeDriver else {
+			throw Raise()
+		}
+		// `Nil` answers every method it does not have with itself; that is
+		// no `CALL-ME`, and a call of `Nil` stays the failure it is.
+		guard callee != nilValue, findMethod(classSupport.callMe, on: callee).kind != .absent else {
+			throw Raise()
+		}
+		if base + 2 > task.pointee.registerCapacity {
+			// The failure of the call stays the one that is told.
+			throw Raise()
+		}
+		clearPendingFailure()
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		// The arguments may lie in the very registers the frame starts
+		// with, so they are recorded before those are written.
+		let record = heap.keep(makeCallRecord(arguments, dispatcher: .absent))
+		let closure = heap.permanentRoot(driver)
+		// Nothing allocates between this and the frame, which makes the
+		// registers roots.
+		task.pointee.registers[base] = callee
+		task.pointee.registers[base + 1] = record
+		return try pushFrame(
 			task,
-			callee,
-			arguments,
+			callee: closure.ref,
+			entry: heap.payloadPointer(closure.ref),
 			base: base,
+			argumentCount: 2,
 			resultSlot: resultSlot,
-			returnPC: returnPC,
-			chosenBy: Value(tagWord: Value.absentTag, payload: 0),
-			previous: Value(tagWord: Value.absentTag, payload: 0)
+			returnPC: returnPC
 		)
 	}
 
@@ -466,7 +528,7 @@ extension Runtime {
 				if kind == ParameterInfo.Kind.slurpyPositional.rawValue {
 					let how = parameter.pointee.flags & (ParameterBinding.slurpsOneArgument | ParameterBinding.slurpsUnflattened)
 					if how == 0 {
-						bound[slot] = slurpPositionals(arguments, from: most)
+						bound[slot] = try slurpPositionals(arguments, from: most)
 					} else {
 						bound[slot] = try collectPositionals(arguments, from: most, how)
 					}
@@ -621,16 +683,33 @@ extension Runtime {
 				}
 			}
 		} else if sigil == ParameterInfo.Sigil.array.rawValue {
-			if !heap.isList(value) {
+			if !heap.isList(value) && !passesForSigil(value, classSupport.positionalRole) {
 				throw argumentTypeFailure(code, slot, expected: "Positional", type: nil, value)
 			}
 		} else if sigil == ParameterInfo.Sigil.hash.rawValue {
-			if !heap.isHash(value) {
+			if !heap.isHash(value) && !passesForSigil(value, classSupport.associativeRole) {
 				throw argumentTypeFailure(code, slot, expected: "Associative", type: .map, value)
 			}
 		} else if !heap.isInvocable(value) && !heap.isDispatcher(value) {
 			throw argumentTypeFailure(code, slot, expected: "Callable", type: nil, value)
 		}
+	}
+
+	// Whether a value that is no list (no hash) of its own may still be
+	// bound to a parameter with the sigil of `role`: an instance of a type
+	// that does the role (a `Range` for `@`, a `Pair` for `%`), and a
+	// `Seq` for `@`, which is read through the values it keeps. Asked only
+	// where the common case has said no.
+	@inline(never)
+	func passesForSigil(_ value: Value, _ role: TypeID) -> Bool {
+		guard value.isObject, !heap.header(of: value.ref).isTypeObject else {
+			return false
+		}
+		if role == classSupport.positionalRole && isSeq(value) {
+			return true
+		}
+		let type = heap.typeID(of: value)
+		return type != .null && typeConforms(type, to: role)
 	}
 
 	// The failure of an argument that does not fit parameter `slot` of
@@ -938,16 +1017,90 @@ extension Runtime {
 	// `*@a`: a new array of the positional arguments from `start` on,
 	// flattened. Every element gets a container of its own, so nothing the
 	// callee does to the array reaches the caller's variables.
-	mutating func slurpPositionals(_ arguments: CallArguments, from start: Int) -> Value {
+	//
+	// A last argument that says its values have no end is not read here:
+	// its values come behind the others when the array is asked for them
+	// (`slurpLazily`). In any other place such an argument fails the
+	// call.
+	mutating func slurpPositionals(_ arguments: CallArguments, from start: Int) throws(Raise) -> Value {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let array = heap.keep(makeArray())
 		var index = start
 		while index < arguments.positionalCount {
-			slurp(withoutSlipHolder(arguments.positional[index]), into: array)
+			let argument = withoutSlipHolder(arguments.positional[index])
+			if index == arguments.positionalCount - 1, try slurpLazily(argument, into: array) {
+				break
+			}
+			try slurp(argument, into: array)
 			index += 1
 		}
 		return array
+	}
+
+	// The last argument of a collecting parameter, when it stands outside
+	// of a container and says that its values have no end
+	// (`comesWithoutEnd`): the array gets a pending part that gives the
+	// values of the source behind the elements it has, each in a
+	// container of its own, and the result is true. The values are taken
+	// as they come: a list among them is one element. Any other argument
+	// adds nothing: a lazy source that has an end is read to it, like
+	// every other. Both values lie in rooted memory.
+	@inline(never)
+	mutating func slurpLazily(_ argument: Value, into array: Value) throws(Raise) -> Bool {
+		guard !argument.isContainer, comesWithoutEnd(argument) else {
+			return false
+		}
+		let iterator = try makeValueIterator(over: argument)
+		guard iterator.isObject, heap.typeID(of: iterator) == .forIterator else {
+			return false
+		}
+		// Nothing allocates between the making of the iterator and here.
+		heap.setField(array.ref, ListLayout.pending, iterator)
+		return true
+	}
+
+	// The elements of a positional object, a `Seq` or a `Range` that
+	// stands where every one of them is needed, as a positional object
+	// that has them all. A source without an end refuses
+	// (`X::Cannot::Lazy`). The value lies in rooted memory, outside of a
+	// container; the result is not rooted.
+	@inline(never)
+	mutating func wholeList(of source: Value) throws(Raise) -> Value {
+		if heap.isList(source) {
+			if isLazyList(source) {
+				if comesWithoutEnd(source) {
+					throw cannotBeLazy("list", onto: "List")
+				}
+				_ = try reifyList(source, toCount: Int.max)
+			}
+			return source
+		}
+		return try reify(source)
+	}
+
+	// Tells whether a value, outside of a container, says that its values
+	// have no end: a `Seq` marked so, a range without an end, or a
+	// positional object whose pending part comes, however many lists
+	// away, from one of the two.
+	func comesWithoutEnd(_ value: Value) -> Bool {
+		var current = value
+		var depth = 0
+		while true {
+			if isEndlessSeq(current) || (isRange(current) && isInfiniteRange(current.ref)) {
+				return true
+			}
+			guard isLazyList(current) else {
+				return false
+			}
+			// As deep as lists made of lists go; a chain longer than
+			// this is taken for one without an end.
+			if depth >= 64 {
+				return true
+			}
+			current = heap.field(heap.field(current.ref, ListLayout.pending).ref, ForIteratorLayout.source)
+			depth += 1
+		}
 	}
 
 	// A `Slip` among the arguments gives its elements to a collecting
@@ -1027,12 +1180,17 @@ extension Runtime {
 		if single.isContainer {
 			// An item is one thing, whatever it holds.
 			return false
+		} else if try slurpLazily(single, into: array) {
+			// Values without an end are not read: the array has them as
+			// its pending part.
+			return true
 		} else if isSeq(single) || isRange(single) {
 			elements = heap.keep(try reify(single))
 		} else if heap.isHash(single) {
 			elements = heap.keep(hashPairs(single.ref))
 		} else if heap.isList(single) {
-			elements = single
+			// All of them: a part not computed yet is computed here.
+			elements = heap.keep(try wholeList(of: single))
 		} else {
 			return false
 		}
@@ -1060,7 +1218,10 @@ extension Runtime {
 			return array
 		}
 		if how == ParameterInfo.Slurp.flattening.rawValue {
-			slurp(withoutSlipHolder(element), into: array)
+			let argument = withoutSlipHolder(element)
+			if try !slurpLazily(argument, into: array) {
+				try slurp(argument, into: array)
+			}
 			return array
 		}
 		if how == ParameterInfo.Slurp.singleArgument.rawValue, try collectElements(of: element, into: array) {
@@ -1071,16 +1232,26 @@ extension Runtime {
 	}
 
 	// Adds an argument to a slurpy array. A positional value outside of a
-	// container gives its elements, each by the same rule; a hash outside
-	// of a container gives its pairs; everything else, a list held in a
-	// container included, is one element. `argument` lies in rooted
+	// container gives its elements, each by the same rule, and so do a
+	// `Seq` and a `Range`, which are read to their end here; a hash
+	// outside of a container gives its pairs; everything else, a list held
+	// in a container included, is one element. `argument` lies in rooted
 	// memory, `array` too.
-	mutating func slurp(_ argument: Value, into array: Value) {
-		if !argument.isContainer && heap.isList(argument) {
+	mutating func slurp(_ argument: Value, into array: Value) throws(Raise) {
+		if !argument.isContainer && (heap.isList(argument) || isSeq(argument) || isRange(argument)) {
+			let scope = heap.openScope()
+			defer { heap.closeScope(scope) }
+			// Every element, or a refusal: nothing is left out silently.
+			let elements = heap.keep(try wholeList(of: argument))
 			var index = 0
-			while index < heap.listCount(argument.ref) {
-				let element = heap.listSlot(argument.ref, Int64(index))
-				slurp(element.isAbsent ? .object(core.anyObject) : element, into: array)
+			while index < heap.listCount(elements.ref) {
+				let element = heap.listSlot(elements.ref, Int64(index))
+				// The element is held while the ones nested in it are
+				// read: reading may run code that changes the list.
+				let inner = heap.openScope()
+				defer { heap.closeScope(inner) }
+				let held = heap.keep(element.isAbsent ? .object(core.anyObject) : element)
+				try slurp(held, into: array)
 				index += 1
 			}
 			return
@@ -1391,6 +1562,10 @@ extension Runtime {
 		}
 		// The native function to call, when the callee turns out to be one.
 		var native: NativeID? = nil
+		// The method to call on each value of the invocant, when that is a
+		// junction without such a method.
+		var threaded: Symbol? = nil
+		let ofMethod = words[0] & CallSite.calleeIsMethodName != 0
 		if words[0] & (CallSite.calleeIsMethodName | CallSite.calleeIsNative) != 0 {
 			guard callee.isInt, let number = UInt32(exactly: callee.intValue) else {
 				throw fail(.invalidOperand, "A call site whose callee is not what it describes")
@@ -1402,14 +1577,18 @@ extension Runtime {
 				// arguments or not, and holds no container.
 				let name = Symbol(id: number)
 				let entry = findMethod(name, on: registers[base])
-				switch entry.kind {
-				case .code:
-					callee = .object(entry.code)
-					registers[base - 1] = callee
-				case .native:
-					native = entry.native
-				case .absent:
-					throw methodNotFound(name, heap.decont(registers[base]))
+				if threadsOverInvocant(entry, heap.decont(registers[base])) {
+					threaded = name
+				} else {
+					switch entry.kind {
+					case .code:
+						callee = .object(entry.code)
+						registers[base - 1] = callee
+					case .native:
+						native = entry.native
+					case .absent:
+						throw methodNotFound(name, heap.decont(registers[base]))
+					}
 				}
 			}
 		}
@@ -1424,10 +1603,21 @@ extension Runtime {
 				named: UnsafePointer(registers + base + positionalCount),
 				namedCount: Int(words[2])
 			)
+			if let threaded {
+				let rest = CallArguments(
+					positional: arguments.positional + 1,
+					positionalCount: positionalCount - 1,
+					names: arguments.names,
+					named: arguments.named,
+					namedCount: arguments.namedCount
+				)
+				return try enterMethodThreaded(
+					task, threaded, invocant: registers[base], rest, base: base, resultSlot: base - 1, returnPC: returnPC)
+			}
 			if let native {
 				// No frame: the result is there when the function returns,
 				// and the caller goes on.
-				registers[base - 1] = try callNative(native, with: arguments)
+				registers[base - 1] = try callNativeThreading(native, with: arguments, ofMethod: ofMethod)
 				return returnPC
 			}
 			return try enterFrameBinding(task, callee, arguments, base: base, resultSlot: base - 1, returnPC: returnPC)
@@ -1468,6 +1658,18 @@ extension Runtime {
 			named: listElements(named.ref),
 			namedCount: names.count
 		)
+		if let threaded, arguments.positionalCount > 0 {
+			// The invocant is the first of the gathered arguments.
+			let rest = CallArguments(
+				positional: arguments.positional + 1,
+				positionalCount: arguments.positionalCount - 1,
+				names: arguments.names,
+				named: arguments.named,
+				namedCount: arguments.namedCount
+			)
+			return try enterMethodThreaded(
+				task, threaded, invocant: arguments.positional[0], rest, base: base, resultSlot: base - 1, returnPC: returnPC)
+		}
 		if let native {
 			var direct = arguments
 			if direct.positionalCount == 0 {
@@ -1476,7 +1678,7 @@ extension Runtime {
 				// that is its alone.
 				direct.positional = UnsafePointer(registers + base)
 			}
-			registers[base - 1] = try callNative(native, with: direct)
+			registers[base - 1] = try callNativeThreading(native, with: direct, ofMethod: ofMethod)
 			return returnPC
 		}
 		return try enterFrameBinding(task, callee, arguments, base: base, resultSlot: base - 1, returnPC: returnPC)
@@ -1490,6 +1692,10 @@ extension Runtime {
 	mutating func flatten(_ argument: Value, _ positional: Value, _ named: Value, _ names: inout [UInt32]) throws(Raise) {
 		let value = heap.decont(argument)
 		if heap.isList(value) {
+			if isLazyList(value) {
+				// Every element is an argument: all of them, or a refusal.
+				_ = try wholeList(of: value)
+			}
 			var index = 0
 			while index < heap.listCount(value.ref) {
 				let element = heap.listSlot(value.ref, Int64(index))

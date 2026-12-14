@@ -220,6 +220,10 @@ enum Ordering {
 		let a = runtime.heap.decont(lhs)
 		let b = runtime.heap.decont(rhs)
 		if a.isObject && a == b {
+			if runtime.heap.isJunction(a) {
+				// Compared through each of its values, even with itself.
+				throw runtime.junctionRefused(a)
+			}
 			return 0
 		}
 		let leftReal = isReal(runtime, a)
@@ -378,29 +382,50 @@ enum Ordering {
 	}
 
 	// Two values that hold values: element by element, then by length. A
-	// hash takes part as its pairs in their order.
+	// hash takes part as its pairs in their order. Elements of a lazy
+	// operand are computed one at a time, only as far as the first
+	// difference or the end of the shorter operand.
 	static func compareIterables(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Int {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let left = try runtime.heap.keep(orderedElements(&runtime, a))
 		let right = try runtime.heap.keep(orderedElements(&runtime, b))
 		var index = 0
-		// The counts are read on every turn: comparing elements can call
-		// methods of the program.
-		while index < runtime.heap.listCount(left.ref) && index < runtime.heap.listCount(right.ref) {
+		while true {
+			// The counts are read on every turn: comparing elements can
+			// call methods of the program.
+			let leftHas = try hasElement(&runtime, left, index)
+			let rightHas = try hasElement(&runtime, right, index)
+			guard leftHas && rightHas else {
+				return leftHas == rightHas ? 0 : (leftHas ? 1 : -1)
+			}
 			let order = try compare(&runtime, runtime.listValue(left.ref, index), runtime.listValue(right.ref, index))
 			if order != 0 {
 				return order
 			}
 			index += 1
 		}
-		let leftCount = runtime.heap.listCount(left.ref)
-		let rightCount = runtime.heap.listCount(right.ref)
-		return leftCount < rightCount ? -1 : (leftCount == rightCount ? 0 : 1)
 	}
 
-	// The elements of a value as a list; the pairs of a hash sorted.
+	// Whether a rooted list has an element at `index`, computing it when
+	// the list has a part not computed yet.
+	static func hasElement(_ runtime: inout Runtime, _ list: Value, _ index: Int) throws(Raise) -> Bool {
+		if index < runtime.heap.listCount(list.ref) {
+			return true
+		}
+		if !runtime.isLazyList(list) {
+			return false
+		}
+		return try runtime.reifyList(list, toCount: index + 1)
+	}
+
+	// The elements of a value as a list; the pairs of a hash sorted. A
+	// lazy `Seq` or a range without an end gives a list whose elements
+	// are computed when they are asked for.
 	static func orderedElements(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Value {
+		if !runtime.heap.isList(value) && runtime.isLazySource(value) {
+			return try runtime.makeLazyList(from: value)
+		}
 		if runtime.heap.isHash(value) {
 			let scope = runtime.heap.openScope()
 			defer { runtime.heap.closeScope(scope) }
@@ -510,10 +535,13 @@ enum Ordering {
 
 	// The values the operators and routines look at: the arguments, or the
 	// elements of the one argument when it is the only one and holds
-	// values (a list, a `Seq`, a hash).
-	static func candidates(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+	// values (a list, a `Seq`, a hash). Elements still to come have no
+	// extreme: a lazy one is refused, `action` names what was asked.
+	static func candidates(_ runtime: inout Runtime, _ arguments: Arguments, _ action: String) throws(Raise) -> Value {
 		if arguments.count == 1 && ObjectForms.isIterable(runtime, arguments[0]) && !runtime.isRange(runtime.heap.decont(arguments[0])) {
-			return try ListOrdering.elements(&runtime, runtime.heap.decont(arguments[0]))
+			let content = runtime.heap.decont(arguments[0])
+			try refuseLazy(&runtime, content, action)
+			return try ListOrdering.elements(&runtime, content)
 		}
 		var elements: [Value] = []
 		var index = 0
@@ -527,21 +555,21 @@ enum Ordering {
 	static func infixMin(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let list = try runtime.heap.keep(candidates(&runtime, arguments))
+		let list = try runtime.heap.keep(candidates(&runtime, arguments, ".min"))
 		return try extreme(&runtime, list, wanted: -1, by: .absent)
 	}
 
 	static func infixMax(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let list = try runtime.heap.keep(candidates(&runtime, arguments))
+		let list = try runtime.heap.keep(candidates(&runtime, arguments, ".max"))
 		return try extreme(&runtime, list, wanted: 1, by: .absent)
 	}
 
 	static func infixMinmax(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let list = try runtime.heap.keep(candidates(&runtime, arguments))
+		let list = try runtime.heap.keep(candidates(&runtime, arguments, ".minmax"))
 		return try minmax(&runtime, list)
 	}
 
@@ -563,7 +591,7 @@ enum Ordering {
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let list = try runtime.heap.keep(candidates(&runtime, arguments))
+		let list = try runtime.heap.keep(candidates(&runtime, arguments, wanted < 0 ? ".min" : ".max"))
 		return try extreme(&runtime, list, wanted: wanted, by: by)
 	}
 
@@ -583,6 +611,8 @@ enum Ordering {
 
 	static func methodExtreme(_ runtime: inout Runtime, _ arguments: Arguments, wanted: Int) throws(Raise) -> Value {
 		try refuseFailure(&runtime, arguments[0])
+		// Elements still to come have no extreme.
+		try refuseLazy(&runtime, runtime.heap.decont(arguments[0]), wanted == 1 ? ".max" : ".min")
 		var by = runtime.namedArgument("by", of: arguments)
 		if arguments.count > 1 {
 			by = arguments[1]
@@ -595,10 +625,19 @@ enum Ordering {
 
 	static func anyMinmax(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try refuseFailure(&runtime, arguments[0])
+		try refuseLazy(&runtime, runtime.heap.decont(arguments[0]), ".minmax")
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let list = try runtime.heap.keep(ListOrdering.elements(&runtime, runtime.heap.decont(arguments[0])))
 		return try minmax(&runtime, list)
+	}
+
+	// Refuses a list with a part not computed yet and a lazy `Seq`; a
+	// range answers `.min`, `.max` and `.minmax` itself.
+	static func refuseLazy(_ runtime: inout Runtime, _ value: Value, _ action: String) throws(Raise) {
+		if runtime.isLazyList(value) || (runtime.isSeq(value) && runtime.isLazySource(value)) {
+			throw runtime.lazyListRefused(action)
+		}
 	}
 
 	// A method of a `Failure` throws its exception, as any method a
@@ -688,6 +727,7 @@ enum Ordering {
 			if runtime.isRange(element) {
 				ends = rangeBounds(runtime, element)
 			} else if runtime.heap.isList(element) || runtime.isSeq(element) {
+				try refuseLazy(&runtime, element, ".minmax")
 				let inner = try runtime.heap.keep(minmax(&runtime, runtime.heap.keep(ListOrdering.elements(&runtime, element))))
 				guard runtime.isRange(inner) else {
 					continue

@@ -355,7 +355,9 @@ enum CoreHashes {
 	static func assignVariable(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "assign-variable", &runtime)
 		let target = arguments[0]
-		guard target.isContainer || runtime.heap.isList(target) || runtime.heap.isHash(target) else {
+		guard target.isContainer || runtime.heap.isList(target) || runtime.heap.isHash(target)
+			|| runtime.storesItself(target)
+		else {
 			throw runtime.raise(.adHoc, "Cannot assign to an immutable value")
 		}
 		try runtime.assign(arguments[1], to: target)

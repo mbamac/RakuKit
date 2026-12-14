@@ -1,0 +1,64 @@
+# Complex numbers (stage 29): the imaginary postfix and its hyper form.
+@@ is 4i, Complex.new(0, 4), 'postfix:<i> still works';
+#?rakukit skip 'stage 29: Complex (imaginary postfix)'
+@@ is 4\i, Complex.new(0, 4), 'postfix:<i> still works (2)';
+#?rakukit skip 'stage 29: Complex (imaginary postfix)'
+@@ is (2,3)»i, (Complex.new(0, 2), Complex.new(0, 3)),
+#?rakukit skip 'stage 29: Complex (hyper imaginary postfix)'
+@@ is (2,3)>>i, (Complex.new(0, 2), Complex.new(0, 3)),
+#?rakukit skip 'stage 29: Complex (hyper imaginary postfix)'
+# Hyper method calls on the nested array: the list and array methods that are
+# not in the library yet. Each statement is a single assertion.
+@@ is [[2, 3], [4, [5, 6]]]».antipairs.gist, "((2 => 0 3 => 1) (4 => 0 [5 6] => 1))", ".antipairs is nodal";
+#?rakukit skip 'stage 27: antipairs'
+@@ is [[2, 3], [4, [5, 6]]]».categorize(*.[0]).gist, '({2 => [2], 3 => [3]} {4 => [4], 5 => [[5 6]]})', ".categorize is nodal";
+#?rakukit 5 skip 'stage 25: categorize, classify, combinations, deepmap, duckmap'
+@@ is [[2, 3], [4, [5, 6]]]».flatmap(*+1).gist, "((3 4) (5 3))", ".flatmap is nodal";
+#?rakukit skip 'stage 24: flatmap'
+@@ is [[2, 3], [4, [5, 6]]]».keys.gist, "((0 1) (0 1))", ".keys is nodal";
+#?rakukit 2 skip 'stage 26: keys and kv'
+@@ is [[2, 3], [4, [5, 6]]]».nodemap(*+1).gist, "((3 4) (5 3))", ".nodemap is nodal";
+#?rakukit skip 'stage 24: nodemap'
+@@ is [[2, 3], [4, [5, 6]]]».pairs.gist, "((0 => 2 1 => 3) (0 => 4 1 => [5 6]))", ".pairs is nodal";
+#?rakukit skip 'stage 26: pairs'
+@@ is [[2, 3], [4, [5, 6]]]».pairup.gist, "((2 => 3) (4 => [5 6]))", ".pairup is nodal";
+#?rakukit skip 'stage 25: pairup'
+@@ is [[2, 3], [4, [5, 6]]]».produce(&[+]).gist, "((2 5) (4 6))", ".produce is nodal";
+#?rakukit skip 'stage 25: produce'
+@@ is [[2, 3], [4, [5, 6]]]».repeated.gist, "(() ())", ".repeated is nodal";
+#?rakukit skip 'stage 25: repeated'
+# roll(*) is not lazy yet, and printing its result never ends.
+@@ is [[2, 3], [4, [5, 6]]]».roll(*).gist, "((...) (...))", ".roll is nodal";
+#?rakukit skip 'stage 25: lazy roll(*)'
+@@ is [[2, 3], [4, [5, 6]]]».rotor(2).gist, "(((2 3)) ((4 [5 6])))", ".rotor is nodal";
+#?rakukit skip 'stage 25: rotor'
+@@ is [[2, 3], [4, [5, 6]]]».squish.gist, "((2 3) (4 [5 6]))", ".squish is nodal";
+#?rakukit skip 'stage 25: squish'
+@@ is [[2, 3], [4, [5, 6]]]».Supply.elems, 2, ".Supply is nodal";
+#?rakukit skip 'stage 54: Supply'
+@@ is ((2, 3), (2,3), (4, (5, (6, 7), (6, 7)), (5, (6, 7), (6, 7))))».unique(:with(&[eqv])).gist, "((2 3) (2 3) (4 (5 (6 7) (6 7))))", ".unique is nodal";
+#?rakukit skip 'stage 25: unique'
+# The block with the three deepmap calls (12th line holding only an opening brace).
+@@12 {
+#?rakukit skip 'stage 25: deepmap'
+# The hyper postfix as a routine: the declaration is not a test, so emit turns it
+# into a line comment, and the two assertions that use it are skipped.
+@@ my &post = &postfix:<»i>;
+#?rakukit emit #
+@@ is post((2,3,4)).gist, '(0+2i 0+3i 0+4i)', "Hyper postfix can autogen with &";
+#?rakukit 2 skip 'stage 29: Complex (hyper imaginary postfix as a routine)'
+# Method call variants of the hyper operator (&, $var, ::, ?, + and *). The method
+# lookup through the metaobject is not there yet (stage 35): emit turns the
+# declaration into a comment, and the assertions that use the variable are skipped.
+@@ my $var = ().^lookup: 'elems';
+#?rakukit emit my $var; #
+@@ is-deeply @a».&elems,     (2, 3), '».&';
+#?rakukit 3 skip 'stage 35: hyper call of a routine, a code variable and a qualified method'
+@@ is-deeply @a».?elems,      (2, 3), '».?';
+#?rakukit 15 skip 'stage 35: hyper calls with the ? + and * method call forms'
+# The block with the atomic integer; it also uses the method call forms of
+# stage 35 and a routine with the nodal trait (stage 33).
+@@26 {
+#?rakukit skip 'stage 53: atomicint'
+@@ throws-like { with ^1 .hyper { .iterator; .iterator.pull-one } },
+#?rakukit skip 'stage 56: hyper and HyperSeq'

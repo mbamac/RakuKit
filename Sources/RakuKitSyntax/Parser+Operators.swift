@@ -260,12 +260,26 @@ extension Parser {
 	/// The routine named in square brackets at `position`, as in
 	/// `[&atan2]`, as an infix operator that binds like `+`.
 	///
-	/// Only a plain name, with or without packages, is read.
+	/// A plain name, with or without packages, is read, and the routine of
+	/// an operator named by its category and symbol, as in `[&infix:<+>]`.
 	/// - Parameter position: Where the opening bracket stands; `&` follows it.
 	/// - Returns: The operator, or nil when the brackets hold anything else.
 	func infixedFunction(at position: Int) -> InfixMatch? {
 		guard var end = lexer.identifierEnd(from: position + 2) else {
 			return nil
+		}
+		if let category = OperatorCategory(rawValue: lexer.source.text(in: (position + 2)..<end)),
+			let named = operatorRoutineName(category: category, colonAt: end)
+		{
+			// The symbol is the name the routine of the operator is known
+			// by, whatever brackets the source wrote around it.
+			guard lexer.scalar(at: named.end) == "]" else {
+				return nil
+			}
+			let entry = OperatorEntry(
+				category: .infix, symbol: "&" + named.name, precedence: .additive, associativity: .left,
+				role: .infixedFunction)
+			return InfixMatch(entry: entry, length: named.end + 1 - position, assignmentBase: nil)
 		}
 		while lexer.scalar(at: end) == ":" && lexer.scalar(at: end + 1) == ":",
 			let next = lexer.identifierEnd(from: end + 2)
@@ -329,27 +343,107 @@ extension Parser {
 	/// it, as in `@a>>.abs` and `@a».abs`; the cursor is on the angle
 	/// brackets or the guillemet.
 	///
-	/// Every other thing applied to the elements this way (a subscript, a
-	/// call, a method of the metaobject, a method that may be missing) is
-	/// not handled.
+	/// Every other postfix operation may stand after the marks as well: a
+	/// postfix operator, a subscript, a call, and whatever may follow a
+	/// dot, as in `@a»++`, `@a>>[0]` and `@a».&f`.
 	/// - Returns: The operation, or nil (with the cursor unmoved) when
-	///   what stands at the cursor applies nothing to the elements.
+	///   no such marks stand at the cursor.
 	@inline(never)
 	mutating func parseHyperPostfix() throws -> PostfixOperation? {
 		let start = lexer.position
+		let marks = hyperMarks(at: start)
+		guard marks.length > 0, !marks.pointsLeft else {
+			return nil
+		}
 		if let dot = hyperMethodDot(at: start) {
 			lexer.position = dot + 1
 			let suffix = try parseMethodCallSuffix(dotStart: start)
-			if suffix.qualifier != nil {
-				throw notYetImplemented("Hyper operators", at: start)
+			if suffix.qualifier == nil {
+				return PostfixOperation.hyperMethodCall(suffix)
 			}
-			return .hyperMethodCall(suffix)
+			return PostfixOperation.hyper(.methodCall(suffix))
 		}
-		let marker = lexer.peek() == "»" ? 1 : (lexer.peek(1) == ">" ? 2 : 0)
-		if marker > 0 && lexer.peek(marker) == "." && CharacterClass.isOne(lexer.peek(marker + 1), of: "?+*^=&([{<") {
-			throw notYetImplemented("Hyper operators", at: start)
+		lexer.position = start + marks.length
+		// Whitespace hidden with a backslash between the marks and what
+		// they apply changes nothing, as in `@a»\ .++`.
+		try lexer.skipHiddenWhitespace()
+		if let power = parseHyperPower() {
+			return .hyper(power)
 		}
-		return nil
+		if let subscripted = try parseHyperSubscript() {
+			return .hyper(subscripted)
+		}
+		if let operation = try parseAttachedPostfix(afterNumber: false) {
+			return .hyper(operation)
+		}
+		let next = lexer.peek()
+		if CharacterClass.isWhitespace(next) {
+			throw makeError(.missing(what: "postfix"), at: lexer.position)
+		}
+		if CharacterClass.isIdentifierStart(next) {
+			throw makeError(.missing(what: "dot on method call"), at: lexer.position)
+		}
+		throw makeError(.malformed(what: "postfix"), at: lexer.position)
+	}
+
+	/// Parses a positional subscript after the marks that apply what
+	/// follows to every element, with or without a dot in front of it, as
+	/// in `@a»[0]` and `@a».[1;1]`. Applied to every element a subscript
+	/// only reads, so here it may have several dimensions.
+	/// - Returns: The operation, or nil (with the cursor unmoved) when no
+	///   bracket stands there.
+	@inline(never)
+	mutating func parseHyperSubscript() throws -> PostfixOperation? {
+		let start = lexer.position
+		let hasDot = lexer.peek() == "."
+		guard lexer.peek(hasDot ? 1 : 0) == "[" else {
+			return nil
+		}
+		if hasDot {
+			lexer.advance()
+		}
+		return try parseSubscript(start: start, readsDimensions: true)
+	}
+
+	/// Reads raised digits after the marks that apply what follows to
+	/// every element, with or without a dot in front of them, as in
+	/// `@a»²` and `@a».²`: every element is raised to that power.
+	/// - Returns: The operation, or nil (with the cursor unmoved) when no
+	///   raised digit stands there.
+	@inline(never)
+	mutating func parseHyperPower() -> PostfixOperation? {
+		let start = lexer.position
+		if lexer.peek() == "." {
+			lexer.advance()
+		}
+		let digitsStart = lexer.position
+		guard let entry = operators.entry(.infix, "**"), let exponent = scanSuperscriptExponent() else {
+			lexer.position = start
+			return nil
+		}
+		return .power(entry, exponent: exponent, range: SourceRange(digitsStart, lexer.position))
+	}
+
+	/// Parses code called with the term in front of it as its first
+	/// argument: `.&` and a block, or an expression in parentheses that
+	/// gives the code, and after either the further arguments in
+	/// parentheses, as in `$x.&{ $_ + 1 }` and `$x.&(&f)(2)`. The cursor
+	/// is on the dot.
+	@inline(never)
+	mutating func parseCodeCall(dotStart: Int) throws -> PostfixOperation {
+		lexer.advance(2)
+		let callee: Expr
+		if lexer.peek() == "{" {
+			let block = try parseBlock()
+			callee = Expr(kind: .block(block), range: block.range)
+		} else {
+			callee = try parseParenthesizedTerm().expression
+		}
+		var arguments = ArgumentList(arguments: [], range: SourceRange(lexer.position, lexer.position))
+		if lexer.peek() == "(" {
+			arguments = try parseParenthesizedArguments()
+		}
+		return .codeCall(callee: callee, arguments: arguments, range: SourceRange(dotStart, lexer.position))
 	}
 
 	/// The node for a method called on every element of an expression: a
@@ -371,39 +465,37 @@ extension Parser {
 	struct ReductionHead {
 		/// A backslash stands in front of the operator: every intermediate result is wanted.
 		var isTriangle: Bool
-		/// An exclamation mark stands in front of the operator and is no part of it.
-		var isNegated: Bool
 		var match: InfixMatch
-		/// Where the operator starts, the exclamation mark not counted.
+		/// Where the operator starts.
 		var operatorStart: Int
 		/// The offset just past the closing bracket.
 		var end: Int
 	}
 
-	/// The reduction that the bracket at `index` opens: an infix operator,
-	/// alone, negated or after a backslash, and the closing bracket. Nil
-	/// when the brackets hold anything else and compose an array.
+	/// The reduction that the bracket at `index` opens: an infix operator
+	/// or a metaoperator, alone or after a backslash, and the closing
+	/// bracket. Nil when the brackets hold anything else and compose an
+	/// array.
 	func reductionHead(at index: Int) -> ReductionHead? {
 		var position = index + 1
 		let isTriangle = lexer.scalar(at: position) == "\\"
 		if isTriangle {
 			position += 1
 		}
-		if let match = infixOperator(at: position), match.assignmentBase == nil,
+		guard let match = infixOperator(at: position, reportingRefusals: true), match.assignmentBase == nil,
 			lexer.scalar(at: position + match.length) == "]"
-		{
-			return ReductionHead(
-				isTriangle: isTriangle, isNegated: false, match: match, operatorStart: position,
-				end: position + match.length + 1)
+		else {
+			return nil
 		}
-		if lexer.scalar(at: position) == "!", let match = infixOperator(at: position + 1), match.assignmentBase == nil,
-			lexer.scalar(at: position + 1 + match.length) == "]"
+		if match.meta != nil, CharacterClass.isIdentifierStart(lexer.scalar(at: position)),
+			environment.classify(Name(match.entry.symbol)) != .unknown
 		{
-			return ReductionHead(
-				isTriangle: isTriangle, isNegated: true, match: match, operatorStart: position + 1,
-				end: position + match.length + 2)
+			// A name the program knows that only reads like a metaoperator,
+			// as the type in `[Seq]`.
+			return nil
 		}
-		return nil
+		return ReductionHead(
+			isTriangle: isTriangle, match: match, operatorStart: position, end: position + match.length + 1)
 	}
 
 	/// The name of the routine that makes the reducing routine for an
@@ -419,7 +511,11 @@ extension Parser {
 			return "METAOP_REDUCE_CHAIN"
 		case .list:
 			return "METAOP_REDUCE_LIST"
-		case .left, .non, .unary:
+		case .non:
+			// Two operands at most: with more the routine reports that the
+			// operator does not associate.
+			return "METAOP_REDUCE_NONASSOC"
+		case .left, .unary:
 			return "METAOP_REDUCE_LEFT"
 		}
 	}
@@ -437,8 +533,8 @@ extension Parser {
 		if entry.role == .assignment || entry.role == .binding {
 			throw notYetImplemented("Reduction with the operator \(entry.symbol)", at: start)
 		}
-		if head.isNegated {
-			try refuseMetaoperator("!", on: entry, at: start)
+		if let refusal = head.match.meta?.refusal {
+			throw makeError(refusal, at: start)
 		}
 		let reason: String
 		if entry.traits.contains(.fiddly) {
@@ -469,34 +565,32 @@ extension Parser {
 		guard let head = reductionHead(at: start) else {
 			return nil
 		}
+		if head.match.entry.role == .assignment, head.match.meta == nil, !head.isTriangle {
+			return try parseAssignmentReduction(head, start: start)
+		}
 		try refuseReduction(head, at: start)
 		let entry = head.match.entry
 		let operatorRange = SourceRange(head.operatorStart, head.end - 1)
 		let headRange = SourceRange(start, head.end)
 		lexer.position = head.end
 
-		let routineName = entry.role == .infixedFunction ? Parser.infixedFunctionName(entry.symbol) : entry.routineName
-		var routine = try variableReference(Variable(sigil: .code, name: routineName, range: operatorRange))
-		if head.isNegated {
-			let negated = Call(
-				name: Name(Parser.negatingRoutineName), nameRange: operatorRange,
-				arguments: ArgumentList(arguments: [.positional(routine)], range: operatorRange))
-			routine = Expr(kind: .call(negated), range: operatorRange)
+		var routine: Expr
+		if let meta = head.match.meta {
+			try noteRoutines(of: meta.shape, range: operatorRange)
+			routine = Parser.metaRoutine(meta.shape, range: operatorRange)
+		} else {
+			let routineName = entry.role == .infixedFunction ? Parser.infixedFunctionName(entry.symbol) : entry.routineName
+			routine = try variableReference(Variable(sigil: .code, name: routineName, range: operatorRange))
 		}
-		var makerArguments = [Argument.positional(routine)]
-		if head.isTriangle {
-			makerArguments.append(.positional(Expr(kind: .termName(Name("True")), range: operatorRange)))
-		}
-		let maker = Call(
-			name: Name(Parser.reducerName(for: entry)), nameRange: headRange,
-			arguments: ArgumentList(arguments: makerArguments, range: operatorRange))
-		let callee = Expr(kind: .call(maker), range: headRange)
 
 		var arguments = ArgumentList(arguments: [], range: SourceRange(head.end, head.end))
 		var tookList = false
 		if lexer.peek() == "(" {
 			arguments = try parseParenthesizedArguments(pairsAreValues: true)
-		} else {
+		} else if CharacterClass.isWhitespace(lexer.peek()) {
+			// Like a routine called by its name, the reduction takes a
+			// list only after whitespace: `[+]@x` is two terms in a row,
+			// and in `[+], 1` the reduction has nothing to reduce.
 			try lexer.skipWhitespace()
 			if isAtListEnd() {
 				lexer.position = head.end
@@ -507,9 +601,166 @@ extension Parser {
 				tookList = true
 			}
 		}
+		if let meta = head.match.meta,
+			let delayed = Parser.delayingArguments(arguments.arguments, under: meta.shape, operatorRange: operatorRange)
+		{
+			// A cross or a zip of an operator that does not compute all
+			// its operands: the lists are those of the operator written
+			// between them.
+			arguments.arguments = delayed
+			routine = Parser.metaRoutine(meta.shape, range: operatorRange, delayed: true)
+		} else {
+			try delayReductionArguments(&arguments, routine: &routine, head: head, operatorRange: operatorRange)
+		}
+		var makerArguments = [Argument.positional(routine)]
+		if head.isTriangle {
+			makerArguments.append(.positional(Expr(kind: .termName(Name("True")), range: operatorRange)))
+		}
+		let maker = Call(
+			name: Name(Parser.reducerName(for: entry)), nameRange: headRange,
+			arguments: ArgumentList(arguments: makerArguments, range: operatorRange))
+		let callee = Expr(kind: .call(maker), range: headRange)
 		let range = SourceRange(start, max(head.end, arguments.range.upperBound))
 		let node = Invocation(callee: callee, arguments: arguments)
 		return TermResult(expression: Expr(kind: .invocation(node), range: range), acceptsPostfix: !tookList)
+	}
+
+	/// Writes out as code the values of a reduction that its operator
+	/// computes only when it needs them
+	/// (``delayingReductionArguments(_:under:operatorRange:)``), and puts the
+	/// routine that knows about such code in the place of the routine of
+	/// the operator; the operators that hand a topic to their right side
+	/// keep their own routine, which calls code as it is. A single list
+	/// written in parentheses, as in `[&&] (0, f())`, counts as its values
+	/// written out. Anything else is left as it is.
+	@inline(never)
+	func delayReductionArguments(
+		_ arguments: inout ArgumentList,
+		routine: inout Expr,
+		head: ReductionHead,
+		operatorRange: SourceRange
+	) throws {
+		let shape = head.match.meta?.shape ?? .plain(head.match.entry)
+		var written = arguments.arguments
+		if written.count == 1, case .positional(let only) = written[0], case .parentheses(let statements) = only.kind,
+			statements.count == 1, statements[0].labels.isEmpty, case .expression(let list) = statements[0].kind,
+			case .listInfix(let reference, _) = list.kind, reference.symbol == ","
+		{
+			written = try self.arguments(from: list, pairsAreValues: true)
+		}
+		guard let delayed = Parser.delayingReductionArguments(written, under: shape, operatorRange: operatorRange) else {
+			return
+		}
+		arguments.arguments = delayed
+		if head.match.meta != nil || Parser.delayedOperand(of: head.match.entry, at: nil) == .value {
+			routine = Parser.metaRoutine(shape, range: operatorRange, delayed: true)
+		}
+	}
+
+	/// The routine that reduces its arguments with the operator written in
+	/// the brackets at `start`, as named by `&prefix:<[+]>`: the routine a
+	/// reduction calls with its list, not called.
+	/// - Parameters:
+	///   - start: Where the opening bracket stands.
+	///   - symbolEnd: The offset just past the closing bracket.
+	/// - Returns: The routine, or nil when the brackets hold no operator
+	///   a routine can stand for.
+	@inline(never)
+	mutating func reducingRoutine(at start: Int, symbolEnd: Int) throws -> Expr? {
+		guard lexer.scalar(at: start) == "[" else {
+			return nil
+		}
+		// The operator ends at the closing bracket of the reduction, not
+		// at the bracket that closes the name.
+		let outerLimit = infixScanLimit
+		infixScanLimit = symbolEnd - 1
+		let found = reductionHead(at: start)
+		infixScanLimit = outerLimit
+		guard let head = found, head.end == symbolEnd else {
+			return nil
+		}
+		let entry = head.match.entry
+		if entry.role == .assignment, head.match.meta == nil {
+			// Assignment needs the containers of its targets, which a
+			// routine called with values does not get.
+			return nil
+		}
+		try refuseReduction(head, at: start)
+		let operatorRange = SourceRange(head.operatorStart, head.end - 1)
+		let headRange = SourceRange(start, head.end)
+		let routine: Expr
+		if let meta = head.match.meta {
+			try noteRoutines(of: meta.shape, range: operatorRange)
+			routine = Parser.metaRoutine(meta.shape, range: operatorRange)
+		} else {
+			let routineName = entry.role == .infixedFunction ? Parser.infixedFunctionName(entry.symbol) : entry.routineName
+			routine = try variableReference(Variable(sigil: .code, name: routineName, range: operatorRange))
+		}
+		var makerArguments = [Argument.positional(routine)]
+		if head.isTriangle {
+			makerArguments.append(.positional(Expr(kind: .termName(Name("True")), range: operatorRange)))
+		}
+		let maker = Call(
+			name: Name(Parser.reducerName(for: entry)), nameRange: headRange,
+			arguments: ArgumentList(arguments: makerArguments, range: operatorRange))
+		return Expr(kind: .call(maker), range: headRange)
+	}
+
+	/// Parses a reduction with the assignment operator; the cursor is on
+	/// the opening bracket.
+	///
+	/// Assignment associates to the right and needs the containers of its
+	/// targets, which no routine called with the list would get. So the
+	/// reduction is read as the assignments it stands for:
+	/// `[=] $a, $b, 42` is `$a = ($b = 42)`. That takes a list written out
+	/// with commas whose values but the last are scalar variables or
+	/// elements; any other list is not supported.
+	@inline(never)
+	mutating func parseAssignmentReduction(_ head: ReductionHead, start: Int) throws -> TermResult {
+		let operatorRange = SourceRange(head.operatorStart, head.end - 1)
+		lexer.position = head.end
+		var arguments: [Argument] = []
+		var tookList = false
+		if lexer.peek() == "(" {
+			arguments = try parseParenthesizedArguments(pairsAreValues: true).arguments
+		} else if CharacterClass.isWhitespace(lexer.peek()) {
+			try lexer.skipWhitespace()
+			if !isAtListEnd() {
+				let expression = try parseExpression(tighterThan: .listPrefix)
+				arguments = try self.arguments(from: expression, pairsAreValues: true)
+				tookList = true
+			}
+		}
+		let unsupported = "Reduction with the operator = over a list not written out"
+		var values: [Expr] = []
+		for argument in arguments {
+			guard case .positional(let value) = argument else {
+				throw notYetImplemented(unsupported, at: start)
+			}
+			values.append(value)
+		}
+		guard var result = values.popLast(), !values.isEmpty else {
+			throw notYetImplemented(unsupported, at: start)
+		}
+		let end = result.range.upperBound
+		for target in values.reversed() {
+			let kind: AssignmentKind
+			switch target.kind {
+			case .variable(let variable) where variable.sigil == .scalar:
+				kind = .item
+			case .subscripted:
+				kind = .list
+			default:
+				throw notYetImplemented(unsupported, at: start)
+			}
+			let assignment = Assignment(kind: kind, target: target, value: result, operatorRange: operatorRange)
+			result = Expr(kind: .assignment(assignment), range: SourceRange(target.range.lowerBound, end))
+		}
+		// The whole reduction is one term: what follows it applies to the
+		// value of the first assignment.
+		let statement = Statement(kind: .expression(result), range: result.range)
+		let grouped = Expr(kind: .parentheses([statement]), range: SourceRange(start, lexer.position))
+		return TermResult(expression: grouped, acceptsPostfix: !tookList)
 	}
 
 	// MARK: Pairs passed to an operator or a call

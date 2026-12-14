@@ -1,20 +1,6 @@
-# The negated operator !=== (stage 21) and Complex values (stage 29).
-@@ ok 1/2 !=== 3/2,               "!=== on Rats";
-#?rakukit skip 'stage 21: negated operator !==='
-@@ isa-ok 1/2 !=== 3/2, Bool,     "!=== on Rats yields Bool";
-#?rakukit skip 'stage 21: negated operator !==='
-@@ ok 0.5e0 !=== 1.5e0,           "!=== on Nums";
-#?rakukit skip 'stage 21: negated operator !==='
-@@ isa-ok 0.5e0 !=== 1.5e0, Bool, "!=== on Nums yields Bool";
-#?rakukit skip 'stage 21: negated operator !==='
+# Complex values (stage 29).
 @@ ok 1i === 1i,                  "=== on Complex (1)";
 #?rakukit 6 skip 'stage 29: Complex'
-# Block 8: eight assertions with !===.
-@@8 {
-#?rakukit skip 'stage 21: negated operator !==='
-# Junctions.
-@@ ok     1|2 === 1,  '=== does autothread (1)';
-#?rakukit 2 skip 'stage 21: junctions'
 # Block 10: an anonymous role and a Complex value.
 @@10 {
 #?rakukit skip 'stage 37: anonymous role (role { }); 1i is stage 29'

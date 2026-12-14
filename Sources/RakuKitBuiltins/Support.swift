@@ -40,27 +40,32 @@ enum Support {
 		value == runtime.nilValue
 	}
 
-	/// Writes one warning line to the standard error.
+	/// Gives a warning: the handlers of the program are asked (`quietly`,
+	/// a `CONTROL` block), and without one the text goes to the standard
+	/// error. The caller then goes on.
+	///
+	/// A handler block may run before this returns, so the call can
+	/// allocate; and it throws when such a block has taken the warning,
+	/// which ends the code the block stands in. Pass the throw on.
 	///
 	/// The location line that follows a warning in the language needs the
-	/// position of the running instruction, which native code cannot read
-	/// yet; only the text is written.
-	static func warn(_ runtime: borrowing Runtime, _ text: String) {
-		runtime.warn(text)
+	/// position of the running instruction, which native code cannot
+	/// read; only the text is written.
+	static func warn(_ runtime: inout Runtime, _ text: String) throws(Raise) {
+		try runtime.warn(text)
 	}
 
 	/// The warning for a type object used as a string.
-	static func warnUndefinedString(_ runtime: borrowing Runtime, _ value: Value) {
-		warn(
-			runtime,
-			"Use of uninitialized value of type \(runtime.typeName(of: value)) in string context.\n"
-				+ "Methods .^name, .raku, .gist, or .say can be used to stringify it to something meaningful."
-		)
+	static func warnUndefinedString(_ runtime: inout Runtime, _ value: Value) throws(Raise) {
+		let text = "Use of uninitialized value of type \(runtime.typeName(of: value)) in string context.\n"
+			+ "Methods .^name, .raku, .gist, or .say can be used to stringify it to something meaningful."
+		try warn(&runtime, text)
 	}
 
 	/// The warning for a type object used as a number.
-	static func warnUndefinedNumeric(_ runtime: borrowing Runtime, _ value: Value) {
-		warn(runtime, "Use of uninitialized value of type \(runtime.typeName(of: value)) in numeric context")
+	static func warnUndefinedNumeric(_ runtime: inout Runtime, _ value: Value) throws(Raise) {
+		let text = "Use of uninitialized value of type \(runtime.typeName(of: value)) in numeric context"
+		try warn(&runtime, text)
 	}
 
 	/// The text a type object shows in `.gist`: the last component of its

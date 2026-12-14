@@ -145,7 +145,7 @@ enum BufferForms {
 	static func bufferStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		if Support.isTypeObject(runtime, invocant) {
-			return TextForms.undefinedStr(&runtime, invocant)
+			return try TextForms.undefinedStr(&runtime, invocant)
 		}
 		let name = runtime.typeName(of: invocant)
 		// The exception carries the buffer itself, which a plain field

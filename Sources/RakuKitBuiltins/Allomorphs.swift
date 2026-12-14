@@ -149,7 +149,8 @@ enum Allomorphs {
 			return value
 		}
 		guard runtime.heap.isStr(value) else {
-			runtime.warn(uselessValMessage(runtime.typeName(of: value)))
+			let text = uselessValMessage(runtime.typeName(of: value))
+			try runtime.warn(text)
 			return value
 		}
 		if runtime.heap.typeID(of: value) != .str {
@@ -264,7 +265,7 @@ enum Allomorphs {
 	static func allomorphNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
-			Support.warnUndefinedNumeric(runtime, invocant)
+			try Support.warnUndefinedNumeric(&runtime, invocant)
 			let type = runtime.heap.typeID(of: invocant)
 			if runtime.types.isSubtype(type, of: .num) {
 				return .num(0)
@@ -280,7 +281,7 @@ enum Allomorphs {
 	static func allomorphInt(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
-			Support.warnUndefinedNumeric(runtime, invocant)
+			try Support.warnUndefinedNumeric(&runtime, invocant)
 			return .int(0)
 		}
 		let number = numericPart(runtime, invocant)
@@ -290,7 +291,7 @@ enum Allomorphs {
 	static func allomorphNum(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
-			Support.warnUndefinedNumeric(runtime, invocant)
+			try Support.warnUndefinedNumeric(&runtime, invocant)
 			return .num(0)
 		}
 		let number = numericPart(runtime, invocant)

@@ -523,7 +523,12 @@ extension Runtime {
 				wanted = sigilRole(parameter.pointee.sigil).raw
 			}
 			if type == .null || (type.raw != wanted && !typeConforms(type, to: TypeID(raw: wanted))) {
-				return false
+				// A `Seq` is taken where the sigil asks for something
+				// positional, as the binding takes it.
+				let isSigil = parameter.pointee.sigil != ParameterInfo.Sigil.scalar.rawValue
+				if !(isSigil && passesForSigil(heap.decont(argument), TypeID(raw: wanted))) {
+					return false
+				}
 			}
 			let bits = parameter.pointee.flags
 			let asked = bits & ParameterBinding.definedness

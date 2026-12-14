@@ -398,6 +398,22 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
+	// A loop whose block takes one element a turn, in a parameter of a
+	// type a junction does not have (`-> Any $x`), runs its block for
+	// each value of an element that is a junction: the list the loop
+	// walks is made over with those values in place of the junction.
+	// Every other loop walks its elements as they are.
+	@inline(never)
+	mutating func emitJunctionTurns(_ parameters: [Parameter], _ list: Register, _ runtime: inout Runtime) throws {
+		guard parameters.count == 1, let only = parameters.first, only.kind == .positional, only.type != nil,
+			try refusesJunction(only, ofBlock: true, runtime),
+			let native = runtime.findRoutine(Runtime.junctionTurnsRoutineName)
+		else {
+			return
+		}
+		builder.emitCallNative(native, list, argumentCount: 1)
+	}
+
 	// Tells whether the signature after an arrow is one variable and
 	// nothing else: the case a loop handles with one instruction per turn.
 	func isSinglePlainParameter(_ signature: Signature) -> Bool {
@@ -457,6 +473,7 @@ extension CodeGenerator {
 		try emitExpression(loop.source, into: list, &runtime)
 		setLine(position)
 		builder.emitCallNative(runtime.intrinsics.forSource, list, argumentCount: 1)
+		try emitJunctionTurns(parameters, list, &runtime)
 		builder.emit(.move, count, list)
 		builder.emitCallNative(runtime.intrinsics.forCount, count, argumentCount: 1)
 		builder.emitLoadInt(index, 0)

@@ -160,6 +160,13 @@ public struct Runtime: ~Copyable {
 	var routineSignatures: [NativeID: RoutineSignature]
 	// The types that stand for built-in roles, by type number.
 	var builtinRoles: [UInt32: BuiltinRole]
+	// Types of the prelude that were said to do a built-in role; every
+	// type that is or does one of them does the role.
+	var builtinRoleDoers: [(type: TypeID, role: BuiltinRole)]
+	// The types of the hashes that keep their keys as objects, by type
+	// number, with the type their keys have to be of; the null type for
+	// keys of any type.
+	var objectHashKeyTypes: [UInt32: TypeID]
 	// Types by name, for code that names a type instead of holding it: the
 	// classes of exceptions, a type name given as a string.
 	var typeNames: [Symbol: TypeID]
@@ -237,6 +244,19 @@ public struct Runtime: ~Copyable {
 	// the failed compilation into an exception of the program asks for
 	// it; nil until the first one. Behind everything the loop reads too.
 	var compileTimeExceptionRoot: RootIndex?
+	/// Set by ``junctionRefused(_:)`` when native code throws because it
+	/// was handed a junction where it takes one value: the loop that
+	/// catches the throw makes the call over for each value of the
+	/// junction, and the junction of the results is the result of the
+	/// instruction. Every description of a new failure clears it. Behind
+	/// everything the loop reads too.
+	public internal(set) var junctionIsPending = false
+	// The type `Junction` and the code that makes a call over for each
+	// value of one. Behind everything the loop reads too.
+	var junctionSupport = JunctionSupport()
+	// What a warning of native code is handed to its handlers with; see
+	// `Warnings.swift`. Behind everything the loop reads too.
+	var warningSupport = WarningSupport()
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.
@@ -287,6 +307,8 @@ public struct Runtime: ~Copyable {
 		precondition(hashKind == PayloadKind.hash, "the hash kind has to be the tenth registered kind")
 		let pairKind = heap.registerRawKind()
 		precondition(pairKind == PayloadKind.pair, "the pair kind has to be the eleventh registered kind")
+		let junctionKind = heap.registerRawKind()
+		precondition(junctionKind == PayloadKind.junction, "the junction kind has to be the twelfth registered kind")
 		var symbols = SymbolTable()
 		let names = CoreSymbols(interningIn: &symbols)
 
@@ -330,6 +352,8 @@ public struct Runtime: ~Copyable {
 		stashes = [:]
 		routineSignatures = [:]
 		builtinRoles = [:]
+		builtinRoleDoers = []
+		objectHashKeyTypes = [:]
 		defineCoreTypes()
 		installCoreMethods()
 		installCoreOperators()
@@ -362,6 +386,14 @@ public struct Runtime: ~Copyable {
 		// The last two types of a new runtime, `Signature` and
 		// `HyperWhatever`, and the last native functions.
 		installCoreBinding()
+		// No type, and native functions behind all the others.
+		installCoreAutothreading()
+		installCoreLazySequences()
+		installCoreLazyLists()
+		installCoreCoercions()
+		installCoreSameKindArray()
+		// No type and no native function: code and a mark.
+		installWarningSupport()
 	}
 
 	deinit {
@@ -381,18 +413,6 @@ public struct Runtime: ~Copyable {
 		if let handler = outputHandler {
 			handler(channel, text)
 		}
-	}
-
-	/// Reports a warning of the running program: text on the program's
-	/// standard error, after which the program goes on.
-	///
-	/// Every warning of built-in code goes through here, so that there is
-	/// one place to give warnings what they still lack: the position in the
-	/// program they belong to.
-	///
-	/// - Parameter message: The text without a final line end.
-	public func warn(_ message: String) {
-		write(message + "\n", to: .standardError)
 	}
 
 	// MARK: Routines
@@ -608,6 +628,33 @@ public struct Runtime: ~Copyable {
 		return .container(container)
 	}
 
+	// Everything the `item` instruction does not decide in the loop. A
+	// junction comes here beside the values that can be walked, so that
+	// the loop has one test for all that is not the plain case. It is one
+	// value and needs no container; but a parameter that takes a single
+	// value (`mode` is `ItemMode.refusingJunctions`) does not take it, and
+	// the throw lets the call the frame belongs to be made over, once for
+	// each value of the junction (`deliverAutothreaded`).
+	@inline(never)
+	mutating func makeItem(_ source: Value, holding value: Value, mode: Int) throws(Raise) -> Value {
+		if heap.isJunction(value) {
+			if mode == ItemMode.refusingJunctions {
+				throw junctionRefused(value)
+			}
+			return value
+		}
+		if value.isObject && heap.header(of: value.ref).payloadKind.raw == PayloadKind.junction.raw {
+			// The type object `Junction`: one value, which a parameter
+			// that takes an `Any` does not take, and which there is
+			// nothing to make the call over for.
+			if mode == ItemMode.refusingJunctions {
+				throw bindingTypeFailure("<anon>", expected: types.name(of: .any), type: .any, value)
+			}
+			return value
+		}
+		return makeItem(source, holding: value)
+	}
+
 	/// The type object of a value's type: what `.WHAT` returns. A container
 	/// is asked about its content.
 	public func typeObject(of value: Value) -> Value {
@@ -810,6 +857,18 @@ public struct Runtime: ~Copyable {
 		return .container(scalar)
 	}
 
+	/// Tells whether a value, outside of a container, is an object whose
+	/// class says what an assignment to it means: one with a method
+	/// `STORE` written in the language. A variable that stands for such an
+	/// object (`my %h is SetHash`) is assigned to through that method.
+	@inline(never)
+	mutating func storesItself(_ target: Value) -> Bool {
+		guard target.isObject, heap.isDefined(target) else {
+			return false
+		}
+		return findMethod(symbols.intern("STORE"), on: target).kind == .code
+	}
+
 	/// Assigns a value to a target: a container, an array, or a list of
 	/// targets.
 	///
@@ -849,14 +908,17 @@ public struct Runtime: ~Copyable {
 				// reason is worth more than "immutable Failure".
 				throw raise(failure: target)
 			}
-			if target.isObject && heap.isDefined(target) {
+			if heap.isJunction(target) && holdsOnlyContainers(target.ref) {
+				// The elements a junction of keys or indices stands for:
+				// each of them is assigned to.
+				try assignToEach(of: target, value)
+				return
+			}
+			if storesItself(target) {
 				// An object that says itself what an assignment to it
 				// means: its method `STORE` is given the value.
-				let store = symbols.intern("STORE")
-				if findMethod(store, on: target).kind == .code {
-					_ = try callMethod(store, on: target, [value])
-					return
-				}
+				_ = try callMethod(symbols.intern("STORE"), on: target, [value])
+				return
 			}
 			let shown = describeForMessage(target)
 			throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")

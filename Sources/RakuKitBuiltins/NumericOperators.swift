@@ -182,7 +182,7 @@ enum NumericOperators {
 	}
 
 	static func infixPower(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if let answer = try runtime.fewOperands(arguments, "infix:<**>", identity: .int(1), single: .number) {
+		if let answer = try runtime.fewOperands(arguments, "infix:<**>", identity: .int(1), single: .numberOrFailure) {
 			return answer
 		}
 		try Support.expect(2, arguments, "infix:<**>", &runtime)
@@ -237,7 +237,7 @@ enum NumericOperators {
 	}
 
 	static func infixDivide(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if let answer = try runtime.fewOperands(arguments, "infix:</>", identity: nil, single: .number) {
+		if let answer = try runtime.fewOperands(arguments, "infix:</>", identity: nil, single: .numberOrFailure) {
 			return answer
 		}
 		try Support.expect(2, arguments, "infix:</>", &runtime)

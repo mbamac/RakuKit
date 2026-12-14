@@ -155,9 +155,24 @@ enum CoreControlExceptions {
 	// `warn`: the arguments joined are the message. The call returns 0
 	// once the warning has been dealt with and resumed, which is done by
 	// whoever takes it, not here.
+	//
+	// A junction among the arguments gives a warning for each of its
+	// values. The machine would call the function for each value, but the
+	// first warning thrown would end that: they are given here instead,
+	// one after the other, each where it stands (`Runtime.warn`).
 	static func warn(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		var text = ""
 		var index = 0
+		while index < arguments.count {
+			if runtime.isJunction(arguments[index]) {
+				for text in try junctionWarningTexts(&runtime, arguments) {
+					try runtime.warn(text)
+				}
+				return .int(0)
+			}
+			index += 1
+		}
+		var text = ""
+		index = 0
 		while index < arguments.count {
 			text += try runtime.stringify(arguments[index])
 			index += 1
@@ -166,6 +181,47 @@ enum CoreControlExceptions {
 			text = "Warning: something's wrong"
 		}
 		throw runtime.resumable(runtime.raiseControl(.warn, message: text, payload: .absent))
+	}
+
+	// The texts of the warnings `warn` gives for arguments among which
+	// stand junctions: one for each combination of values, the leftmost
+	// argument varying slowest. All of them are made before the first
+	// warning is given, which may run code of the program.
+	static func junctionWarningTexts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> [String] {
+		var texts = [""]
+		var index = 0
+		while index < arguments.count {
+			let pieces = try warningPieces(&runtime, arguments[index])
+			var joined: [String] = []
+			joined.reserveCapacity(texts.count * pieces.count)
+			for text in texts {
+				for piece in pieces {
+					joined.append(text + piece)
+				}
+			}
+			texts = joined
+			index += 1
+		}
+		return texts
+	}
+
+	// What a value stands for in the text of a warning: the value as a
+	// `Str`; for a junction, what each of its values stands for, a junction
+	// among them with its own values. The values stay reachable through
+	// the junction, which a register of the call holds.
+	static func warningPieces(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> [String] {
+		guard let junction = CoreJunctions.parts(runtime, runtime.heap.decont(value)) else {
+			return [try runtime.stringify(value)]
+		}
+		var pieces: [String] = []
+		let count = runtime.heap.listCount(junction.values)
+		var index = 0
+		while index < count {
+			let element = runtime.heap.listSlot(junction.values, Int64(index))
+			pieces += try warningPieces(&runtime, element)
+			index += 1
+		}
+		return pieces
 	}
 
 	// `emit`: hands a value to whoever receives the values of the block
@@ -431,6 +487,7 @@ extension Runtime {
 		pendingFault = InternalFault(code: .exception, message: message, typeName: typeName(of: thrown))
 		throwerResumes = false
 		pendingRethrown = false
+		junctionIsPending = false
 		pendingThrowDepth = -1
 		pendingCategory = category.rawValue
 		heap.setPermanentRoot(core.pendingException, to: thrown)

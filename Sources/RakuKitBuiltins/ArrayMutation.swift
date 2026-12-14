@@ -41,6 +41,7 @@ enum ArrayMutation {
 		}
 		try rejectNonList(&runtime, arguments, "push")
 		let array = try target(&runtime, arguments[0], "push")
+		try runtime.refuseLazy(array, "push to", onto: "Array")
 		try appendValues(&runtime, array, arguments, spread: false)
 		return array
 	}
@@ -53,6 +54,7 @@ enum ArrayMutation {
 		}
 		try rejectNonList(&runtime, arguments, "append")
 		let array = try target(&runtime, arguments[0], "append")
+		try runtime.refuseLazy(array, "append to", onto: "Array")
 		try appendValues(&runtime, array, arguments, spread: true)
 		return array
 	}
@@ -78,9 +80,11 @@ enum ArrayMutation {
 	// container.
 	static func pop(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let array = try target(&runtime, arguments[0], "pop")
+		// An array with elements still to come has no last one.
+		try runtime.refuseLazy(array, "pop from", onto: "Array")
 		let count = runtime.heap.listCount(array.ref)
 		if count == 0 {
-			throw runtime.raise(.cannotEmpty, "Cannot pop from an empty \(runtime.typeName(of: array))")
+			throw emptyFailure(&runtime, "pop", array)
 		}
 		let value = runtime.listValue(array.ref, count - 1)
 		let storage = runtime.heap.field(array.ref, ListLayout.storage).ref
@@ -93,9 +97,13 @@ enum ArrayMutation {
 	// the container.
 	static func shift(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let array = try target(&runtime, arguments[0], "shift")
+		if runtime.heap.listCount(array.ref) == 0 {
+			// The first of the elements still to come, if there are any.
+			_ = try runtime.reifyList(array, toCount: 1)
+		}
 		let count = runtime.heap.listCount(array.ref)
 		if count == 0 {
-			throw runtime.raise(.cannotEmpty, "Cannot shift from an empty \(runtime.typeName(of: array))")
+			throw emptyFailure(&runtime, "shift", array)
 		}
 		let value = runtime.listValue(array.ref, 0)
 		let storage = runtime.heap.field(array.ref, ListLayout.storage).ref
@@ -107,6 +115,18 @@ enum ArrayMutation {
 		runtime.heap.setField(storage, count - 1, .absent)
 		runtime.heap.setField(array.ref, ListLayout.count, .int(Int64(count - 1)))
 		return value
+	}
+
+	// The failure of taking an element out of an array that has none. The
+	// attributes are those the message of the class is made of, so that a
+	// class of the same name written in the language can make it too.
+	static func emptyFailure(_ runtime: inout Runtime, _ action: String, _ array: Value) -> Raise {
+		let what = runtime.typeName(of: array)
+		return runtime.raise(
+			.cannotEmpty,
+			"Cannot \(action) from an empty \(what)",
+			fields: [FaultField("action", .string(action)), FaultField("what", .string(what))]
+		)
 	}
 
 	// `.splice(offset, size, *new)`: removes `size` elements from `offset`
@@ -272,7 +292,8 @@ enum ArrayMutation {
 			}
 		}
 		if previous != nil {
-			Support.warn(runtime, "Trailing item in \(runtime.typeName(of: hash)).\(append ? "append" : "push")")
+			let text = "Trailing item in \(runtime.typeName(of: hash)).\(append ? "append" : "push")"
+			try Support.warn(&runtime, text)
 		}
 	}
 

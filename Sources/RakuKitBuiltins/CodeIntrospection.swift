@@ -1,4 +1,5 @@
-// `Code.name` and `Mu.can`: what a program asks about the methods it finds.
+// `Code.name`, `.gist` of routines and `Mu.can`: what a program asks about
+// the methods it finds.
 
 import RakuKitCore
 
@@ -15,6 +16,40 @@ enum CodeIntrospection {
 		runtime.addMethod("count", to: .code, codeCount)
 		runtime.addMethod("arity", to: .code, codeArity)
 		runtime.addMethod("can", to: .mu, muCan)
+	}
+
+	// Installed after the other built-ins, so that the native functions
+	// registered before keep their numbers.
+	static func installGist(into runtime: inout Runtime) {
+		runtime.addMethod("gist", to: .routine, routineGist)
+		runtime.addMethod("gist", to: .method, methodGist)
+	}
+
+	// MARK: Text
+
+	// `.gist` of a routine: its name after `&`, or, for one without a
+	// name, the word that declares its kind with an empty body
+	// (`sub { }`).
+	static func routineGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
+		}
+		let name = ListRoutines.nameOfCode(&runtime, invocant)
+		if !name.isEmpty {
+			return runtime.heap.makeStr("&" + name)
+		}
+		let word = runtime.typeName(of: invocant).prefix(while: { $0 == "_" || $0.isLetter || $0.isNumber })
+		return runtime.heap.makeStr(word.lowercased() + " { }")
+	}
+
+	// `.gist` of a method: its name.
+	static func methodGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
+		}
+		return runtime.heap.makeStr(ListRoutines.nameOfCode(&runtime, invocant))
 	}
 
 	// MARK: Signature counts

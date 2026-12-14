@@ -44,31 +44,36 @@ struct ReductionProgramTests {
 		PrintedCase("my @a = [+] 1,2,3; say @a", "[6]\n"),
 	]
 
-	// The cross and zip operators, alone or as metaoperators, come with the
-	// metaoperators of a later stage.
-	static let laterStageCases: [String] = [
-		"say [Z] (1,2),(3,4)", "say [X] (1,2),(3,4)",
+	// The cross and zip operators reduce a list of lists.
+	static let zipAndCrossCases: [PrintedCase] = [
+		PrintedCase("say [Z] (1,2),(3,4)", "((1 3) (2 4))\n"),
+		PrintedCase("say [X] (1,2),(3,4)", "((1 3) (1 4) (2 3) (2 4))\n"),
+		PrintedCase("say [Z] (1,2),(3,4),(5,6)", "((1 3 5) (2 4 6))\n"),
 	]
 
-	// A metaoperator applied to another operator inside a reduction is not
-	// parsed yet; any error is right, a printed answer is not.
-	static let laterStageMetaoperatorCases = [
-		"say [Z+] (1,2),(3,4)", "say [Zcmp] (1,2),(1,3)",
-	]
-
-	@Test("zip and cross reductions are not yet implemented, not a wrong answer", arguments: ReductionProgramTests.laterStageCases)
-	func laterStage(_ source: String) throws {
-		let host = try CollectedInterpreter()
-		let result = host.run(source)
-		#expect(result.error?.typeName == "X::NYI", "\(source.debugDescription): \(String(describing: result.error))")
+	@Test("zip and cross reduce a list of lists", arguments: ReductionProgramTests.zipAndCrossCases)
+	func zipAndCross(_ testCase: PrintedCase) throws {
+		try expectStageOutput(testCase)
 	}
 
-	@Test("reductions over a metaoperator are an error, not a wrong answer", arguments: ReductionProgramTests.laterStageMetaoperatorCases)
-	func laterStageMetaoperator(_ source: String) throws {
-		let host = try CollectedInterpreter()
-		let result = host.run(source)
-		#expect(result.error != nil, "\(source.debugDescription)")
-		#expect(result.printed.isEmpty)
+	// A metaoperator applied to another operator inside a reduction.
+	static let metaoperatorCases: [PrintedCase] = [
+		PrintedCase("say [Z+] (1,2),(3,4)", "(4 6)\n"),
+		PrintedCase("say [Zcmp] (1,2),(1,3)", "(Same Less)\n"),
+		PrintedCase("say [Z~] <a b>, <c d>", "(ac bd)\n"),
+		PrintedCase("say [X~] <a b>,<c d>", "(ac ad bc bd)\n"),
+		PrintedCase("say [X*] (1,2),(3,4)", "(3 4 6 8)\n"),
+		PrintedCase("say [R-] 1,2,3; say [R~] <a b c>; say [R+] 1,2,3", "0\ncba\n6\n"),
+		PrintedCase("say [R,] 1,2,3", "(3 2 1)\n"),
+		PrintedCase("say [!==] 1,2; say [+] (1,2,3) »*« (4,5,6)", "True\n32\n"),
+		PrintedCase("say [\\R-] 1,2,3", "(3 1 0)\n"),
+		PrintedCase("say [\\X+] (1,2),(10,20); say [\\Z+] (1,2),(10,20)", "((3) (11 21 12 22))\n((3) (11 22))\n"),
+		PrintedCase("say [S+] 1,2", "3\n"),
+	]
+
+	@Test("a reduction over a metaoperator", arguments: ReductionProgramTests.metaoperatorCases)
+	func metaoperators(_ testCase: PrintedCase) throws {
+		try expectStageOutput(testCase)
 	}
 
 	@Test("a reduction of a list of several values", arguments: ReductionProgramTests.manyCases)

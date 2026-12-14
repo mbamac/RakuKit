@@ -10,5 +10,7 @@
 #?rakukit 19 skip 'stage 29: Complex, imaginary literals'
 @@ ok -𝑒 ** −π\i ≅ 1, "We can write 1 in funny ways too";
 #?rakukit skip 'stage 29: Complex, imaginary literal π\i'
+# The block with the subtest on Unicode digits needs the Unicode property
+# routines (4th line that holds only an opening brace).
 @@4 {
-#?rakukit skip 'stage 21: hyper method call >>.chr'
+#?rakukit skip 'stage 45: uniprop and unival'

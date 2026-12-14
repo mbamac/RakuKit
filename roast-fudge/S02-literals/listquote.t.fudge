@@ -1,8 +1,4 @@
-# The hyper operator |<< is stage 21 and does not compile; the inherited todo
-# marker is replaced by an own skip of the whole block.
+# The inherited todo marker of this block is lifted.
 ~~ {
-#?rakukit skip 'stage 21: hyper operator |<<'
-@@ ok( ?((1 | 3) < 3), '(...) < 3 no parsefail');
-#?rakukit skip 'stage 21: Junction.Numeric and comparison of junctions'
 @@ isa-ok @a[5], Complex, '< ... -2+3i ...> is a Complex';
 #?rakukit todo 'stage 29: Complex'

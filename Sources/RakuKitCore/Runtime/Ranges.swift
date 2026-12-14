@@ -153,6 +153,11 @@ extension Runtime {
 		if low.isInt && high.isInt {
 			return makeRange(min: low.intValue, max: high.intValue, flags: flags)
 		}
+		for end in [low, high] where heap.isJunction(end) {
+			// A range has one value at each end: the operator is carried
+			// out for each value of the junction.
+			throw junctionRefused(end)
+		}
 		for end in [low, high] where isRange(end) {
 			throw invalidRangeEnd(end)
 		}

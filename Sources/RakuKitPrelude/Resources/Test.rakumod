@@ -144,14 +144,14 @@ sub exception-text($error) {
 }
 
 # The form `.raku` has for a list or a hash held in a scalar, which is what
-# a routine parameter makes of it.
-sub deep-raku($value) {
+# a routine parameter makes of it. A junction is shown as it is.
+sub deep-raku(Mu $value) {
 	my $text = $value.raku;
 	if $value.defined {
-		if $value ~~ List {
+		if $value.WHAT ~~ List {
 			$text = '$' ~ $text;
 		}
-		elsif $value ~~ Hash {
+		elsif $value.WHAT ~~ Hash {
 			$text = '$' ~ $text;
 		}
 	}
@@ -163,8 +163,10 @@ sub abs-of($number) {
 }
 
 # Reports one test. `$prefix` goes before the description without being
-# escaped.
-sub proclaim($cond, $desc, $prefix) is hidden-from-backtrace {
+# escaped. The condition is taken as `Mu`, so that a junction is one test
+# whose truth is that of the junction, not a test for every value in it.
+sub proclaim(Mu $condition, $desc, $prefix) is hidden-from-backtrace {
+	my $cond = ?$condition;
 	$run = $run + 1;
 	my $tap = $indents;
 	if !$cond {
@@ -208,7 +210,7 @@ sub proclaim($cond, $desc, $prefix) is hidden-from-backtrace {
 	if $todo_upto == $run && !die-on-fail-enabled() {
 		$todo_reason = '';
 	}
-	?$cond;
+	$cond;
 }
 
 # Ends the program after a failure when the environment asks for it. A
@@ -356,7 +358,7 @@ sub operator-name($op) {
 }
 
 # The text of a value in a `cmp-ok` diagnostic.
-sub stringify($value) {
+sub stringify(Mu $value) {
 	my $text;
 	try {
 		$text = $value.raku;
@@ -408,20 +410,23 @@ sub flunk($desc?) is export is test-assertion is hidden-from-backtrace {
 	finish(proclaim(False, $desc // '', ''));
 }
 
-multi sub ok($cond) is export is test-assertion is hidden-from-backtrace {
+# The values compared by the routines below are taken as `Mu`: any value
+# is accepted, and a junction is one value, not a test for each of its
+# values.
+multi sub ok(Mu $cond) is export is test-assertion is hidden-from-backtrace {
 	finish(proclaim($cond, '', ''));
 }
 
-multi sub ok($cond, $desc) is export is test-assertion is hidden-from-backtrace {
+multi sub ok(Mu $cond, $desc) is export is test-assertion is hidden-from-backtrace {
 	finish(proclaim($cond, $desc, ''));
 }
 
-multi sub nok($cond) is export is test-assertion is hidden-from-backtrace {
-	finish(proclaim(!$cond, '', ''));
+multi sub nok(Mu $cond) is export is test-assertion is hidden-from-backtrace {
+	finish(proclaim(!?$cond, '', ''));
 }
 
-multi sub nok($cond, $desc) is export is test-assertion is hidden-from-backtrace {
-	finish(proclaim(!$cond, $desc, ''));
+multi sub nok(Mu $cond, $desc) is export is test-assertion is hidden-from-backtrace {
+	finish(proclaim(!?$cond, $desc, ''));
 }
 
 multi sub is(Mu $got, Mu $expected) is export is test-assertion is hidden-from-backtrace {
@@ -434,7 +439,7 @@ multi sub is(Mu $got, Mu $expected, $desc) is export is test-assertion is hidden
 
 # The comparison of `isnt`: a defined value is compared as text, an
 # undefined one by identity.
-sub check-isnt($got, $expected, $desc) {
+sub check-isnt(Mu $got, Mu $expected, $desc) {
 	my $ok;
 	if $expected.defined() {
 		if $got.defined() {
@@ -453,7 +458,8 @@ sub check-isnt($got, $expected, $desc) {
 			$ok = proclaim(True, $desc, '');
 		}
 		else {
-			my $test = !($got === $expected);
+			my $mu = same-as-mu($got, $expected);
+			my $test = $mu.defined ?? !$mu !! !($got === $expected);
 			$ok = proclaim($test, $desc, '');
 			if !$test {
 				emit-diag("expected: anything except '" ~ $expected.raku() ~ "'\n     got: '" ~ $got.raku() ~ "'");
@@ -463,15 +469,15 @@ sub check-isnt($got, $expected, $desc) {
 	finish($ok);
 }
 
-multi sub isnt($got, $expected) is export is test-assertion is hidden-from-backtrace {
+multi sub isnt(Mu $got, Mu $expected) is export is test-assertion is hidden-from-backtrace {
 	check-isnt($got, $expected, '');
 }
 
-multi sub isnt($got, $expected, $desc) is export is test-assertion is hidden-from-backtrace {
+multi sub isnt(Mu $got, Mu $expected, $desc) is export is test-assertion is hidden-from-backtrace {
 	check-isnt($got, $expected, $desc);
 }
 
-sub cmp-ok($got, $op, $expected, $desc?) is export is test-assertion is hidden-from-backtrace {
+sub cmp-ok(Mu $got, $op, Mu $expected, $desc?) is export is test-assertion is hidden-from-backtrace {
 	if $got ~~ Failure {
 		# Looking at a failure marks it as handled.
 		$got.defined;
@@ -556,15 +562,16 @@ sub is-approx($got, $expected, $third?, $fourth?, :$rel-tol, :$abs-tol) is expor
 	check-approx($got, $expected, Nil, 1e-6, $third // '');
 }
 
-sub is-deeply($got, $expected, $desc?) is export is test-assertion is hidden-from-backtrace {
+sub is-deeply(Mu $got, Mu $expected, $desc?) is export is test-assertion is hidden-from-backtrace {
 	# A sequence is compared as the list it makes; the type object `Seq`
-	# has no values and is compared as it is.
+	# has no values and is compared as it is. The type is asked of the
+	# value's type object, so that a junction is not taken apart here.
 	my $left = $got;
 	my $right = $expected;
-	if $left.defined && $left ~~ Seq {
+	if $left.defined && $left.WHAT ~~ Seq {
 		$left = $left.cache;
 	}
-	if $right.defined && $right ~~ Seq {
+	if $right.defined && $right.WHAT ~~ Seq {
 		$right = $right.cache;
 	}
 	my $test = $left eqv $right;
@@ -585,11 +592,15 @@ sub is-deeply($got, $expected, $desc?) is export is test-assertion is hidden-fro
 	finish($ok);
 }
 
-sub isa-ok($var, $type, $desc?) is export is test-assertion is hidden-from-backtrace {
+sub isa-ok(Mu $var, Mu $type, $desc?) is export is test-assertion is hidden-from-backtrace {
 	my $text = $desc.defined ?? $desc !! "The object is-a '" ~ $type.raku() ~ "'";
 	my $result;
 	if $type.defined && $type ~~ Str {
 		$result = $var.isa($type);
+	}
+	elsif $var.WHAT === Junction {
+		# A junction is of its own type, not of the types of its values.
+		$result = $type.WHAT === Junction || $type.WHAT === Mu;
 	}
 	else {
 		$result = $var ~~ $type.WHAT;
@@ -601,7 +612,7 @@ sub isa-ok($var, $type, $desc?) is export is test-assertion is hidden-from-backt
 	finish($ok);
 }
 
-sub does-ok($var, $type, $desc?) is export is test-assertion is hidden-from-backtrace {
+sub does-ok(Mu $var, Mu $type, $desc?) is export is test-assertion is hidden-from-backtrace {
 	my $text = $desc.defined ?? $desc !! "The object does role '" ~ $type.raku() ~ "'";
 	my $ok = proclaim($var.does($type), $text, '');
 	if !$ok {
@@ -610,7 +621,7 @@ sub does-ok($var, $type, $desc?) is export is test-assertion is hidden-from-back
 	finish($ok);
 }
 
-sub can-ok($var, $meth, $desc?) is export is test-assertion is hidden-from-backtrace {
+sub can-ok(Mu $var, $meth, $desc?) is export is test-assertion is hidden-from-backtrace {
 	my $text = $desc;
 	if !$desc.defined {
 		$text = ($var.defined ?? "An object of type '" !! "The type '") ~ $var.WHAT.raku() ~ "' can do the method '" ~ $meth ~ "'";

@@ -9,9 +9,6 @@
 #?rakukit skip 'stage 26: array slice assignment'
 @@14 {
 #?rakukit skip 'stage 26: array slice assignment'
-# The R metaoperator (the statement does not compile).
-@@33 {
-#?rakukit skip 'stage 21: R metaoperator (R~=)'
 # A symbol looked up by an interpolated name.
 @@56 {
 #?rakukit skip 'stage 38: ::(...) name lookup'

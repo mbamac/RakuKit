@@ -354,6 +354,7 @@ extension CodeGenerator {
 				isCandidate: isCandidate,
 				dispatchRecord: dispatchRecord,
 				descriptor: descriptors[position],
+				startsRoutine: true,
 				&runtime
 			)
 		}
@@ -377,10 +378,18 @@ extension CodeGenerator {
 		isCandidate: Bool,
 		dispatchRecord: Register?,
 		descriptor: Constant?,
+		startsRoutine: Bool = false,
 		_ runtime: inout Runtime
 	) throws {
 		let position = parameter.range.lowerBound
 		setLine(position)
+		// At the start of a routine the argument may have come in
+		// unchecked: a parameter that takes one value looks for a
+		// junction itself.
+		var refusingJunctions = false
+		if startsRoutine {
+			refusingJunctions = try refusesJunction(parameter, ofBlock: ofBlock, runtime)
+		}
 		if let value = parameter.defaultValue {
 			let present = builder.newLabel()
 			builder.emitJumpIfPresent(register, to: present)
@@ -397,7 +406,9 @@ extension CodeGenerator {
 			break
 		case .positional, .named:
 			if parameter.sigilless == nil {
-				try emitParameterValue(parameter, from: register, into: register, scope: scope, &runtime)
+				try emitParameterValue(parameter, from: register, into: register, scope: scope, refusingJunctions: refusingJunctions, &runtime)
+			} else if refusingJunctions {
+				try emitJunctionRefusal(register, at: position)
 			}
 		}
 		if let inner = parameter.subSignature {
@@ -796,7 +807,18 @@ extension CodeGenerator {
 	// own with a copy; with `is rw` or `is raw`, whatever was passed. An
 	// array or hash parameter is the caller's object itself, or, with
 	// `is copy`, a new one with the same elements.
-	mutating func emitParameterValue(_ parameter: Parameter, from argument: Register, into register: Register, scope: ScopeID, _ runtime: inout Runtime) throws {
+	//
+	// `refusingJunctions` says that the parameter is one of a routine, at
+	// its start, and takes one value: a junction passed for it is refused
+	// there, see `ItemMode.refusingJunctions`.
+	mutating func emitParameterValue(
+		_ parameter: Parameter,
+		from argument: Register,
+		into register: Register,
+		scope: ScopeID,
+		refusingJunctions: Bool = false,
+		_ runtime: inout Runtime
+	) throws {
 		let position = parameter.range.lowerBound
 		let isCopy = parameter.traits.contains(.copy)
 		let keepsArgument = parameter.traits.contains(.rw) || parameter.traits.contains(.raw)
@@ -806,6 +828,11 @@ extension CodeGenerator {
 		}
 		switch parameter.variable?.sigil ?? .scalar {
 		case .scalar:
+			if refusingJunctions && (isCopy || keepsArgument) {
+				// Nothing below looks at the argument the way the item
+				// of a plain parameter does.
+				try emitJunctionRefusal(argument, at: position)
+			}
 			if isCopy {
 				let type = try parameterType(parameter, runtime)
 				let descriptor = builder.constant(
@@ -824,7 +851,7 @@ extension CodeGenerator {
 					builder.emit(.move, register, argument)
 				}
 			} else {
-				builder.emit(.item, register, argument, immediate: 0)
+				builder.emit(.item, register, argument, immediate: refusingJunctions ? ItemMode.refusingJunctions : ItemMode.always)
 			}
 		case .array, .hash:
 			builder.emit(.decont, register, argument)
@@ -846,6 +873,32 @@ extension CodeGenerator {
 		case .code:
 			builder.emit(.decont, register, argument)
 		}
+	}
+
+	// The check a parameter that keeps its argument as it came makes in
+	// place of the item of a plain one: the item is made into a register
+	// nobody reads, which refuses a junction on the way.
+	@inline(never)
+	mutating func emitJunctionRefusal(_ argument: Register, at position: Int) throws {
+		let mark = nextRegister
+		let unread = try allocate(at: position)
+		builder.emit(.item, unread, argument, immediate: ItemMode.refusingJunctions)
+		release(to: mark)
+	}
+
+	// Tells whether a parameter at the start of a routine refuses a
+	// junction: a positional scalar one whose type a junction does not
+	// have. The parameters of a block take `Mu`, like the binding says.
+	// Every other parameter is bound by the general binding, which checks
+	// its type itself.
+	func refusesJunction(_ parameter: Parameter, ofBlock: Bool, _ runtime: borrowing Runtime) throws -> Bool {
+		guard parameter.kind == .positional, parameter.type?.native == nil,
+			(parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar) == .scalar, !parameter.subSignatureInBrackets
+		else {
+			return false
+		}
+		let type = try parameterType(parameter, runtime) ?? (ofBlock ? .mu : .any)
+		return !runtime.takesJunction(type)
 	}
 
 	// A parameter the program binds with `:=` is kept in a cell, like any

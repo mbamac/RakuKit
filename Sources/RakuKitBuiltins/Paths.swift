@@ -425,7 +425,7 @@ enum Paths {
 	static func pathStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let value = runtime.heap.decont(arguments[0])
 		guard isPath(runtime, value) else {
-			Support.warnUndefinedString(runtime, value)
+			try Support.warnUndefinedString(&runtime, value)
 			return runtime.heap.makeStr("")
 		}
 		return runtime.heap.field(value.ref, PathLayout.path)

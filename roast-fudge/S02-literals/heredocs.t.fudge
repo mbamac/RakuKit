@@ -1,7 +1,4 @@
-# The block uses the reduction metaoperator [eq]; compile error, so the whole block goes.
-@@8 {
-#?rakukit skip 'stage 21: reduction metaoperator [eq]'
-# The inherited marker of the next block is lifted: RakuKit passes it.
+# The inherited marker of this block is lifted: RakuKit passes it.
 ~~9 {
 # Str.trim is a method of stage 43 (a missing method is a runtime error).
 @@ is $a.trim, 'a', "heredoc list element 0";

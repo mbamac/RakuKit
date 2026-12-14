@@ -320,6 +320,12 @@ extension Runtime {
 			FaultField("typename", .string(type)),
 			FaultField("private", .boolean(false)),
 		]
+		// A junction has few methods of its own: a call of any other is
+		// a call on each of its values, which whoever made the call may
+		// still turn it into.
+		if heap.isJunction(value) {
+			junctionIsPending = true
+		}
 		return error
 	}
 
@@ -833,12 +839,13 @@ extension Runtime {
 					// Nearly every value is its own item. One that can be
 					// walked (a list, a hash, a sequence, a range) needs a
 					// container to stay one; for a result only if it came
-					// in one.
-					if !heap.isIterable(value) || (Instruction.c(word) != 0 && !source.isContainer) {
+					// in one. A junction is looked at there too: a
+					// parameter that takes one value refuses it.
+					if !heap.needsItemCare(value) || (Instruction.c(word) == 1 && !source.isContainer) {
 						regs[a] = value
 						continue
 					}
-					regs[a] = makeItem(source, holding: value)
+					regs[a] = try makeItem(source, holding: value, mode: Instruction.c(word))
 
 				case .control:
 					// Whatever the instruction did, it may have entered or

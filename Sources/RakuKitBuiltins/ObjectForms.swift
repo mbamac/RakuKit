@@ -75,8 +75,11 @@ enum ObjectForms {
 		runtime.heap.protect(source)
 		let count = runtime.heap.listCount(source.ref)
 		let type = runtime.heap.typeID(of: source)
-		let result = runtime.heap.keep(runtime.makeEmptyList(type: type, capacity: count))
 		let isArray = runtime.heap.isArray(source)
+		// An array keeps the type constraint and the default of its
+		// elements.
+		let result = runtime.heap.keep(
+			isArray ? runtime.makeArray(like: source) : runtime.makeEmptyList(type: type, capacity: count))
 		var index = 0
 		while index < count {
 			if isArray {
@@ -224,6 +227,9 @@ enum ObjectForms {
 			let scope = runtime.heap.openScope()
 			defer { runtime.heap.closeScope(scope) }
 			runtime.heap.protect(value)
+			if runtime.isLazyList(value) {
+				return try lazyListText(&runtime, value, itemized: itemized)
+			}
 			var parts: [String] = []
 			var index = 0
 			while index < runtime.heap.listCount(value.ref) {
@@ -259,6 +265,9 @@ enum ObjectForms {
 		if runtime.heap.isHash(value) && runtime.isObjectHash(value.ref) {
 			return try objectHashText(&runtime, value)
 		}
+		if runtime.heap.isHash(value) && !runtime.types.isSubtype(runtime.heap.typeID(of: value), of: .hash) {
+			return try mapText(&runtime, value, itemized: itemized)
+		}
 		if runtime.heap.isHash(value) {
 			let result = try HashMethods.sortedTexts(&runtime, value, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
 				try entryText(&runtime, key, runtime.heap.decont(slot), itemized: true, shortBoolean: false)
@@ -266,6 +275,40 @@ enum ObjectForms {
 			return (itemized ? "${" : "{") + result.texts.joined(separator: ", ") + "}"
 		}
 		return nil
+	}
+
+	/// Number of elements the `.raku` form of a list with elements still to
+	/// come shows before it ends with `...`.
+	static let lazyRakuElementLimit = 100
+
+	// A list with elements still to come shows its first elements, computed
+	// for that, and says it is lazy: `(1, 2, 3).lazy`, or `(1, 2, …,
+	// 100...).lazy` when there are more. An array shows none of them,
+	// `[...]`. The list lies in rooted memory.
+	static func lazyListText(_ runtime: inout Runtime, _ value: Value, itemized: Bool) throws(Raise) -> String {
+		if runtime.heap.isArray(value) {
+			return itemized ? "$[...]" : "[...]"
+		}
+		let more = try runtime.reifyList(value, toCount: lazyRakuElementLimit + 1)
+		var parts: [String] = []
+		var index = 0
+		while index < lazyRakuElementLimit && index < runtime.heap.listCount(value.ref) {
+			parts.append(try rakuText(&runtime, runtime.listValue(value.ref, index), itemized: false))
+			index += 1
+		}
+		return (itemized ? "$(" : "(") + parts.joined(separator: ", ") + (more ? "...).lazy" : ").lazy")
+	}
+
+	// A `Map` shows as the call that makes it from its pairs, sorted by
+	// key and written as pairs on their own are: `Map.new((:a(1),:b(2)))`.
+	// Its values are no containers, so a list among them has no `$`.
+	static func mapText(_ runtime: inout Runtime, _ map: Value, itemized: Bool) throws(Raise) -> String {
+		let name = runtime.typeName(of: map)
+		let result = try HashMethods.sortedTexts(&runtime, map, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
+			try entryText(&runtime, key, runtime.heap.decont(slot), itemized: false, shortBoolean: true)
+		}
+		let form = result.texts.isEmpty ? name + ".new" : name + ".new((" + result.texts.joined(separator: ",") + "))"
+		return itemized ? "$(" + form + ")" : form
 	}
 
 	// A hash that keeps its keys as objects shows as the declaration that

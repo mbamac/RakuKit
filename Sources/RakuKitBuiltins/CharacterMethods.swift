@@ -1,4 +1,5 @@
-// `chr`, `.index` and the case changes `lc`, `uc`, `fc` and `tc`.
+// `chr`, the searches `index`, `rindex` and `indices`, and the case changes
+// `lc`, `uc`, `fc` and `tc`.
 
 import RakuKitCore
 
@@ -45,6 +46,7 @@ enum CharacterMethods {
 		while index < arguments.count {
 			let argument = runtime.heap.decont(arguments[index])
 			if runtime.heap.isList(argument) || runtime.isSeq(argument) || runtime.isRange(argument) {
+				try runtime.refuseLazy(argument, ".chrs", onto: "Array")
 				let elements = try runtime.heap.keep(ListOrdering.elements(&runtime, argument))
 				numbers.append(contentsOf: ListOrdering.values(runtime, of: elements))
 			} else {
@@ -117,34 +119,210 @@ enum CharacterMethods {
 		return runtime.heap.makeStr(result)
 	}
 
+	// MARK: Searching
+
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installSearches(into runtime: inout Runtime) {
+		runtime.addMethod("rindex", to: .cool, coolRindex)
+		runtime.addMethod("indices", to: .cool, coolIndices)
+		runtime.registerRoutine("index", indexRoutine)
+		runtime.registerRoutine("rindex", rindexRoutine)
+		runtime.registerRoutine("indices", indicesRoutine)
+		let shape = RoutineSignature("($, $, $?, *%)", required: 2, most: 3)
+		runtime.declareSignature(of: "index", shape)
+		runtime.declareSignature(of: "rindex", shape)
+		runtime.declareSignature(of: "indices", shape)
+	}
+
+	// Which occurrences of the needle a search gives.
+	enum SearchKind {
+		// The first one at or after the start.
+		case first
+		// The last one that starts at or before the start.
+		case last
+		// The positions of all of them from the start on.
+		case all
+	}
+
 	// `.index(NEEDLE)` and `.index(NEEDLE, START)`: the position, in
 	// characters, of the first occurrence of the needle at or after START;
-	// `Nil` when there is none or START is past the end.
+	// `Nil` when there is none or START is past the end. A list of needles
+	// gives the first position any of them is found at.
 	static func coolIndex(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		guard arguments.count == 2 || arguments.count == 3 else {
 			throw runtime.fail(.wrongArgumentCount, "index takes 1 or 2 arguments, but got \(arguments.count - 1)")
 		}
+		return try search(&runtime, arguments, "index", .first)
+	}
+
+	// `.rindex(NEEDLE)` and `.rindex(NEEDLE, START)`: the position of the
+	// last occurrence of the needle that starts at or before START (the
+	// end of the text without one); `Nil` when there is none. A list of
+	// needles gives the last position any of them is found at.
+	static func coolRindex(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 2 || arguments.count == 3 else {
+			throw runtime.fail(.wrongArgumentCount, "rindex takes 1 or 2 arguments, but got \(arguments.count - 1)")
+		}
+		return try search(&runtime, arguments, "rindex", .last)
+	}
+
+	// `.indices(NEEDLE)` and `.indices(NEEDLE, START)`: a list of the
+	// positions of the occurrences of the needle from START on, each
+	// search going on behind the last match, or one character further
+	// with `:overlap`.
+	static func coolIndices(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 2 || arguments.count == 3 else {
+			throw runtime.fail(.wrongArgumentCount, "indices takes 1 or 2 arguments, but got \(arguments.count - 1)")
+		}
+		return try search(&runtime, arguments, "indices", .all)
+	}
+
+	// `index(TEXT, NEEDLE, START?)`, `rindex(…)` and `indices(…)`: the
+	// methods of the text. A junction among the arguments makes one call
+	// for each of its values.
+	static func indexRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try searchRoutine(&runtime, arguments, "index", .first)
+	}
+
+	static func rindexRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try searchRoutine(&runtime, arguments, "rindex", .last)
+	}
+
+	static func indicesRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try searchRoutine(&runtime, arguments, "indices", .all)
+	}
+
+	static func searchRoutine(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String, _ kind: SearchKind) throws(Raise) -> Value {
+		guard arguments.count == 2 || arguments.count == 3 else {
+			throw runtime.fail(.wrongArgumentCount, "\(name) takes 2 or 3 arguments, but got \(arguments.count)")
+		}
+		var index = 0
+		while index < arguments.count {
+			if runtime.isJunction(arguments[index]) {
+				throw runtime.junctionRefused(arguments[index])
+			}
+			index += 1
+		}
+		return try search(&runtime, arguments, name, kind)
+	}
+
+	// The search of the methods and routines above: the text is the first
+	// argument, the needle the second, the start the third, if any.
+	static func search(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String, _ kind: SearchKind) throws(Raise) -> Value {
 		let wanted = runtime.heap.decont(arguments[1])
 		if wanted.isObject && runtime.heap.typeID(of: wanted) == .regex {
-			throw runtime.raise(.notYetImplemented, "index with a regex is not yet implemented.")
+			throw runtime.raise(.notYetImplemented, "\(name) with a regex is not yet implemented.")
+		}
+		var overlap = false
+		if kind == .all {
+			overlap = try runtime.namedFlag("overlap", of: arguments)
 		}
 		let hay = Array(try runtime.stringify(arguments[0]))
-		let needle = Array(try runtime.stringify(wanted))
-		var start = 0
-		if arguments.count == 3 {
-			let number = runtime.heap.plainInt(try runtime.numify(runtime.heap.decont(arguments[2])))
-			guard number.isInt, number.intValue >= 0 else {
-				throw runtime.raise(.outOfRange, "Start argument to index out of range")
+		var needles: [[Character]] = []
+		let isNeedleList = runtime.heap.isList(wanted) && !Support.isTypeObject(runtime, wanted) && !runtime.isJunction(wanted)
+		if kind != .all && isNeedleList {
+			// The count is read again on every turn: `.Str` of an element
+			// is a method call, and it may change the list.
+			var element = 0
+			while element < runtime.heap.listCount(wanted.ref) {
+				needles.append(Array(try runtime.stringify(runtime.listValue(wanted.ref, element))))
+				element += 1
 			}
-			start = Int(clamping: number.intValue)
+		} else {
+			needles.append(Array(try runtime.stringify(wanted)))
 		}
-		var position = start
+		var start: Int? = nil
+		if arguments.count == 3 {
+			guard let given = try searchStart(&runtime, arguments[2], name, hay.count) else {
+				// There is nothing to find past the end of the text.
+				return kind == .all ? runtime.makeEmptyList(type: .list) : runtime.nilValue
+			}
+			start = given
+		}
+		switch kind {
+		case .first:
+			var best: Int? = nil
+			for needle in needles {
+				if let found = occurrence(of: needle, in: hay, from: start ?? 0), found < (best ?? Int.max) {
+					best = found
+				}
+			}
+			return best.map { Value.int(Int64($0)) } ?? runtime.nilValue
+		case .last:
+			var best: Int? = nil
+			for needle in needles {
+				if let found = lastOccurrence(of: needle, in: hay, upTo: start ?? hay.count), found > (best ?? -1) {
+					best = found
+				}
+			}
+			return best.map { Value.int(Int64($0)) } ?? runtime.nilValue
+		case .all:
+			let needle = needles[0]
+			var positions: [Value] = []
+			var from = start ?? 0
+			while let found = occurrence(of: needle, in: hay, from: from) {
+				positions.append(.int(Int64(found)))
+				from = found + (overlap ? 1 : max(needle.count, 1))
+			}
+			return runtime.makeList(positions)
+		}
+	}
+
+	// The start of a search, truncated to an integer: nil when it is past
+	// the end of the text. A negative start, or one too large for any
+	// text, is a failure.
+	static func searchStart(_ runtime: inout Runtime, _ given: Value, _ name: String, _ chars: Int) throws(Raise) -> Int? {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let number = runtime.heap.keep(try runtime.numify(runtime.heap.decont(given)))
+		let whole = runtime.heap.plainInt(try NumberConversions.truncatedInteger(&runtime, number))
+		if whole.isInt && whole.intValue >= 0 {
+			return whole.intValue > Int64(chars) ? nil : Int(whole.intValue)
+		}
+		var shown = ""
+		var got = FaultField.Content.string("")
+		if whole.isInt {
+			shown = String(whole.intValue)
+			got = .integer(Int(whole.intValue))
+		} else {
+			shown = try runtime.stringify(number)
+			got = .string(shown)
+		}
+		throw runtime.asFailure(
+			runtime.raise(
+				.outOfRange,
+				"Position in calling '\(name)' out of range. Is: \(shown), should be in 0..\(chars)",
+				fields: [
+					FaultField("what", .string("Position in calling '\(name)'")), FaultField("got", got),
+					FaultField("range", .string("0..\(chars)")),
+				]
+			))
+	}
+
+	// The first position at or after `from` where `needle` stands in
+	// `hay`.
+	static func occurrence(of needle: [Character], in hay: [Character], from: Int) -> Int? {
+		var position = from
 		while position + needle.count <= hay.count {
 			if hay[position..<(position + needle.count)].elementsEqual(needle) {
-				return .int(Int64(position))
+				return position
 			}
 			position += 1
 		}
-		return runtime.nilValue
+		return nil
+	}
+
+	// The last position at or before `limit` where `needle` stands in
+	// `hay`.
+	static func lastOccurrence(of needle: [Character], in hay: [Character], upTo limit: Int) -> Int? {
+		var position = min(limit, hay.count - needle.count)
+		while position >= 0 {
+			if hay[position..<(position + needle.count)].elementsEqual(needle) {
+				return position
+			}
+			position -= 1
+		}
+		return nil
 	}
 }

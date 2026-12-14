@@ -714,9 +714,14 @@ extension CodeGenerator {
 	@inline(never)
 	mutating func emitSmartmatchValue(of pattern: Expr, _ right: Register, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		switch pattern.kind {
-		case .integer, .decimal, .floating, .string, .interpolated, .typeName, .wordList, .regex, .definiteType, .parameterizedType:
-			// A regex, or something whose answer is a truth value already.
+		case .regex:
+			// The match, or the junction of the matches of a junction.
 			return
+		case .integer, .decimal, .floating, .string, .interpolated, .typeName, .wordList, .definiteType, .parameterizedType:
+			// The answer is a truth value, except for a left side that is
+			// a junction: each of its values was asked, and the match is
+			// the truth of the junction of the answers.
+			builder.emit(.toBool, target, target)
 		case .block, .arrowBlock, .routine, .whateverCode:
 			builder.emit(.toBool, target, target)
 		default:

@@ -73,7 +73,7 @@ enum Rationals {
 	static func ratNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isRational(invocant) else {
-			Support.warnUndefinedNumeric(runtime, invocant)
+			try Support.warnUndefinedNumeric(&runtime, invocant)
 			return .int(0)
 		}
 		return invocant
@@ -99,7 +99,7 @@ enum Rationals {
 	static func ratStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isRational(invocant) else {
-			return TextForms.undefinedStr(&runtime, invocant)
+			return try TextForms.undefinedStr(&runtime, invocant)
 		}
 		let text = try RationalText.string(&runtime, invocant)
 		return runtime.heap.makeStr(text)

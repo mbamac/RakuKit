@@ -173,6 +173,19 @@ class X::Parameter::InvalidConcreteness is Exception {
 	has $.param-is-invocant;
 }
 
+# A coercion to `target-type` of a value of `from-type`. The interpreter
+# gives the message of the subclass it throws, so neither class declares
+# one: a `message` here would be inherited in place of that text.
+class X::Coerce is Exception {
+	has $.target-type;
+	has $.from-type;
+}
+
+# A coercion that cannot be made; `hint` tells why.
+class X::Coerce::Impossible is X::Coerce {
+	has $.hint;
+}
+
 # Assignment, binding, containers.
 
 class X::Assignment::RO is Exception {
@@ -245,9 +258,52 @@ class X::Cannot::Lazy is Exception {
 	}
 }
 
+# Thrown by `pop` and `shift` of an empty array, which fill in both
+# attributes, and made by programs and the library with `.new`; the
+# message is built from the attributes the same way either way.
 class X::Cannot::Empty is Exception {
 	has $.action;
 	has $.what;
+	method message() {
+		"Cannot $.action from an empty $.what"
+	}
+}
+
+# A sequence operator with values on its left that follow no rule it knows,
+# and no code to make the next value.
+class X::Sequence::Deduction is Exception {
+	has $.from;
+	method message() {
+		$!from
+			?? "Unable to deduce arithmetic or geometric sequence from: $!from\nDid you really mean '..'?"
+			!! 'Unable to deduce sequence for some unfathomable reason'
+	}
+}
+
+# A hyper operator whose sides have different numbers of elements, where
+# neither side may be repeated to match the other.
+class X::HyperOp::NonDWIM is Exception {
+	has $.operator;
+	has $.left-elems;
+	has $.right-elems;
+	has $.recursing;
+	method message() {
+		"Lists on either side of non-dwimmy hyperop of " ~ $.operator.name
+			~ " are not of the same length" ~ ($.recursing ?? " while recursing" !! "")
+			~ "\nleft: " ~ $.left-elems ~ " elements, right: " ~ $.right-elems ~ " elements"
+	}
+}
+
+# A hyper operator with a side that has no end, where that side would have
+# to be read to its end; `side` is `left`, `right` or `both`.
+class X::HyperOp::Infinite is Exception {
+	has $.operator;
+	has $.side;
+	method message() {
+		$.side eq "both"
+			?? "Lists on both sides of hyperop of " ~ $.operator.name ~ " are known to be infinite"
+			!! "List on " ~ $.side ~ " side of hyperop of " ~ $.operator.name ~ " is known to be infinite"
+	}
 }
 
 # Thrown by `..` for a value that cannot be the end of a range.
@@ -980,4 +1036,11 @@ class X::Worry::P5::LeadingZero is X::Worry::P5 {
 		"Leading 0 has no meaning. If you meant to create an octal number, use '0o' prefix"
 			~ "; like, '0o$.value'. If you meant to create a string, please add quotation marks."
 	}
+}
+
+# A prefix `|` or `~` in front of the left end of a range applies to that end
+# only. Under `use fatal` the warning is thrown, as a compile-time error, so
+# it carries the place in the source like one. The parser gives the message.
+class X::Worry::Precedence::Range is X::Worry does X::Comp {
+	has $.action;
 }

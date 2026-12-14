@@ -189,7 +189,7 @@ enum Captures {
 	static func captureStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let value = runtime.heap.decont(arguments[0])
 		guard isCapture(runtime, value) else {
-			return TextForms.undefinedStr(&runtime, value)
+			return try TextForms.undefinedStr(&runtime, value)
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }

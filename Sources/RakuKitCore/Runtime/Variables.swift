@@ -108,6 +108,7 @@ enum BuiltinRole {
 	case positional
 	case associative
 	case callable
+	case iterable
 }
 
 /// The native functions compiled code calls for variables and elements.
@@ -537,8 +538,10 @@ extension Runtime {
 	}
 
 	// The check of an assignment to a container typed with a subset:
-	// whether the value belongs to it. False at once for a constraint
-	// that is no subset. The conditions are code of the program, so
+	// whether the value belongs to it. A constraint that is no subset
+	// is answered at once: it holds only when it is one of the built-in
+	// roles, which are outside of the type hierarchy, and the type of
+	// the value does it. The conditions are code of the program, so
 	// everything the assignment still needs is protected for the calls;
 	// `settled` is null when the container keeps its descriptor.
 	@inline(never)
@@ -550,7 +553,7 @@ extension Runtime {
 		_ settled: ObjRef
 	) throws(Raise) -> Bool {
 		guard types.isSubset(constraint) else {
-			return false
+			return builtinRoles[constraint.raw] != nil && typeConforms(heap.typeID(of: value), to: constraint)
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
@@ -669,9 +672,9 @@ extension Runtime {
 	/// stands for.
 	///
 	/// Roles are not part of the type hierarchy yet. Until they are, the
-	/// names `Numeric`, `Real`, `Stringy`, `Positional`, `Associative` and
-	/// `Callable` are types of their own, and what does them is decided
-	/// here, by the built-in types each of them covers. The binding of
+	/// names `Numeric`, `Real`, `Stringy`, `Positional`, `Associative`,
+	/// `Callable` and `Iterable` are types of their own, and what does
+	/// them is decided here, by the built-in types each of them covers. The binding of
 	/// parameters and the choice among `multi` candidates ask this
 	/// function; a smartmatch against one of the names does not.
 	public func typeConforms(_ type: TypeID, to wanted: TypeID) -> Bool {
@@ -681,25 +684,46 @@ extension Runtime {
 		guard let role = builtinRoles[wanted.raw] else {
 			return false
 		}
+		let builtin: Bool
 		switch role {
 		case .numeric, .real:
-			return types.isSubtype(type, of: .int) || types.isSubtype(type, of: .num)
+			builtin = types.isSubtype(type, of: .int) || types.isSubtype(type, of: .num)
 				|| types.isSubtype(type, of: .rat) || types.isSubtype(type, of: .fatRat)
 		case .stringy:
-			return types.isSubtype(type, of: .str)
+			builtin = types.isSubtype(type, of: .str)
 		case .positional:
-			return types.isSubtype(type, of: .list)
+			builtin = types.isSubtype(type, of: .list) || types.isSubtype(type, of: .range)
 		case .associative:
-			return types.isSubtype(type, of: .map)
+			builtin = types.isSubtype(type, of: .map) || types.isSubtype(type, of: .pair)
 		case .callable:
-			return types.isSubtype(type, of: .code)
+			builtin = types.isSubtype(type, of: .code)
+		case .iterable:
+			// What flattens: lists, sequences, ranges and maps. A pair
+			// and a junction do not.
+			builtin = types.isSubtype(type, of: .list) || types.isSubtype(type, of: .seq)
+				|| types.isSubtype(type, of: .range) || types.isSubtype(type, of: .map)
 		}
+		return builtin || doesDeclaredRole(type, role)
+	}
+
+	// Whether a type is or does one a program of the prelude said does
+	// the built-in role (`Runtime.declareRoleRoutineName`). Asked only
+	// where the built-in types have answered no.
+	@inline(never)
+	func doesDeclaredRole(_ type: TypeID, _ role: BuiltinRole) -> Bool {
+		for doer in builtinRoleDoers where doer.role == role {
+			if types.isSubtype(type, of: doer.type) {
+				return true
+			}
+		}
+		return false
 	}
 
 	mutating func defineBuiltinRoles() {
 		let roles: [(String, BuiltinRole)] = [
 			("Numeric", .numeric), ("Real", .real), ("Stringy", .stringy),
 			("Positional", .positional), ("Associative", .associative), ("Callable", .callable),
+			("Iterable", .iterable),
 		]
 		for (name, role) in roles {
 			guard let type = try? defineType(name: name, parents: [.any]) else {

@@ -17,9 +17,6 @@
 #?rakukit emit #
 @@26 {
 #?rakukit 3 skip 'stage 36: is rw trait on an attribute'
-# Blocks 40 and 41: the Z operator.
-@@40 {
-#?rakukit 2 skip 'stage 21: Z operator'
 # The s/// substitution is stage 40; block 65, then blocks 67 and 68.
 @@65 {
 #?rakukit skip 'stage 40: s/// substitution'

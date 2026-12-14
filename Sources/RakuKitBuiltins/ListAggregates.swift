@@ -49,6 +49,8 @@ enum ListAggregates {
 	static func values(_ runtime: inout Runtime, _ invocant: Value) throws(Raise) -> Value {
 		let value = runtime.heap.decont(invocant)
 		if runtime.heap.isList(value) && !Support.isTypeObject(runtime, value) {
+			// A list with elements still to come cannot give them all.
+			try runtime.refuseLazy(value, "list", onto: "List")
 			return value
 		}
 		if runtime.isSeq(value) || runtime.isRange(value) {
@@ -151,6 +153,16 @@ enum ListAggregates {
 				)
 			}
 			return try runtime.rangeValue(invocant, at: index)
+		}
+		if runtime.isLazyList(invocant) {
+			// The elements up to the one asked for are computed now.
+			if wholeOnly {
+				throw runtime.lazyListRefused(".head")
+			}
+			guard try runtime.reifyList(invocant, toCount: index + 1) else {
+				return .absent
+			}
+			return runtime.listValue(invocant.ref, index)
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }

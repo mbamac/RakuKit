@@ -11,13 +11,3 @@
 # unit package A and our sub (stage 38).
 @@ is_run ｢unit package A; our sub need() {}; for <s> { A::need }; print 'pass'｣,
 #?rakukit skip 'stage 38: unit package with our sub'
-# The Z+= metaoperator is stage 21; its lines are hidden with a line comment
-# (emit joins its text with the anchor line).
-@@ my $a; $a Z+= 2 for ^3;
-#?rakukit emit #
-@@ is-deeply $a, 6, 'postfix `for`, Z+= op';
-#?rakukit skip 'stage 21: Z+= metaoperator'
-@@ my $b; for ^3 { $b Z+= 2 }
-#?rakukit emit #
-@@ is-deeply $b, 6, 'block `for`, Z+= op';
-#?rakukit skip 'stage 21: Z+= metaoperator'

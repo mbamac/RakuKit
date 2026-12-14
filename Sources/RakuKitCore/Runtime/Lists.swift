@@ -214,7 +214,14 @@ enum CoreLists {
 			return .int(first + Int64(position))
 		}
 		if runtime.heap.isList(object) {
-			let slot = runtime.heap.listSlot(object.ref, Int64(position))
+			var slot = runtime.heap.listSlot(object.ref, Int64(position))
+			if slot.isAbsent && runtime.isLazyList(object) {
+				// An element that is not computed yet is computed now, with
+				// those before it. The list lies in the register of the
+				// operand, or in the container that does.
+				_ = try runtime.reifyList(object, toCount: position + 1)
+				slot = runtime.heap.listSlot(object.ref, Int64(position))
+			}
 			if !slot.isAbsent {
 				return slot
 			}
@@ -565,6 +572,7 @@ extension Runtime {
 			return last < first ? 0 : last - first + 1
 		}
 		if heap.isList(object) {
+			try refuseLazy(object, ".elems")
 			return Int64(heap.listCount(object.ref))
 		}
 		if heap.isHash(object) {
@@ -788,6 +796,16 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		heap.protect(.object(array))
 		heap.protect(source)
+		if !source.isContainer && isLazySource(source) {
+			// Values that are produced on demand and may have no end are
+			// taken when the array is asked for them.
+			if source.isObject && source.ref == array {
+				return
+			}
+			try setPending(array, from: source)
+			heap.setAux(of: array, to: heap.aux(of: array) & ~AttributeMark.unassigned)
+			return
+		}
 		// What is produced on demand is produced now, all of it. A hash
 		// outside of a container gives its pairs.
 		let whole: Value
@@ -809,6 +827,7 @@ extension Runtime {
 		}
 		heap.setField(array, ListLayout.storage, heap.field(fresh.ref, ListLayout.storage))
 		heap.setField(array, ListLayout.count, .int(Int64(count)))
+		heap.setField(array, ListLayout.pending, .absent)
 		// The array of an attribute has been given a value.
 		heap.setAux(of: array, to: heap.aux(of: array) & ~AttributeMark.unassigned)
 	}
@@ -832,21 +851,34 @@ extension Runtime {
 			}
 		}
 		heap.protect(source)
-		let whole: Value
-		if let needed = containerCount(of: targets), isRange(source), isInfiniteRange(source.ref) {
-			// A range without an upper end cannot be read to its end, and
-			// does not have to be: every target takes one value.
-			whole = heap.keep(makeEmptyList(type: .list, capacity: needed))
-			var taken = 0
-			while taken < needed {
-				let value = try rangeValue(source, at: taken)
-				if value.isAbsent {
-					break
+		var whole = Value.absent
+		// What gives the values that are left to the first array among
+		// the targets, when the right side is not read to its end.
+		var remainder = Value.absent
+		if !source.isContainer, isLazySource(source), let needed = singleTakerCount(of: targets, fedBy: source) {
+			// Values without a known end cannot be read to their end, and
+			// do not have to be: every target in front takes one value,
+			// and an array behind them takes the rest when it is asked.
+			let iterator = heap.keep(try makeValueIterator(over: source))
+			if iterator.isObject && heap.typeID(of: iterator) == .forIterator {
+				whole = heap.keep(makeEmptyList(type: .list, capacity: needed))
+				var taken = 0
+				var ended = false
+				while taken < needed {
+					let value = try forIteratorNext(iterator)
+					if value.isAbsent {
+						ended = true
+						break
+					}
+					listPush(whole, value)
+					taken += 1
 				}
-				listPush(whole, value)
-				taken += 1
+				if !ended && needed < heap.listCount(targets) {
+					remainder = iterator
+				}
 			}
-		} else {
+		}
+		if whole.isAbsent {
 			whole = heap.keep(try reify(source))
 		}
 		let values = heap.keep(snapshotElements(of: whole))
@@ -859,6 +891,16 @@ extension Runtime {
 				let value = cursor < available ? heap.listSlot(values.ref, Int64(cursor)) : nilValue
 				cursor += 1
 				try assign(value, to: target)
+			} else if heap.isArray(target) && remainder.isObject {
+				// The array becomes one without elements whose values are
+				// those the right side has not given yet. The iterator is
+				// reachable from the array before anything else allocates.
+				heap.setField(target.ref, ListLayout.pending, remainder)
+				heap.setField(target.ref, ListLayout.storage, .absent)
+				heap.setField(target.ref, ListLayout.count, .int(0))
+				heap.setAux(of: target.ref, to: heap.aux(of: target.ref) & ~AttributeMark.unassigned)
+				remainder = .absent
+				cursor = available
 			} else if heap.isArray(target) {
 				let rest = heap.keep(makeEmptyList(type: .list, capacity: max(available - cursor, 0)))
 				while cursor < available {
@@ -886,19 +928,46 @@ extension Runtime {
 		}
 	}
 
-	// The number of targets of a list assignment when every one of them
-	// is a container, which takes one value; nil when one of them takes
-	// all the values that are left, or cannot be assigned to.
-	func containerCount(of targets: ObjRef) -> Int? {
+	// The number of targets in front of a list assignment that take one
+	// value each (a container, or `*`, which skips one), when the values
+	// of a lazy right side can be handed out without reading it to its
+	// end: every target is such a one, or the first that is not is an
+	// array, which takes the rest when it is asked. Nil when the first
+	// other target is anything else (a hash needs every value), or is
+	// the array the values come from, which cannot be emptied and read
+	// at once.
+	func singleTakerCount(of targets: ObjRef, fedBy source: Value) -> Int? {
 		let count = heap.listCount(targets)
 		var index = 0
 		while index < count {
-			if !heap.listSlot(targets, Int64(index)).isContainer {
-				return nil
+			let target = heap.listSlot(targets, Int64(index))
+			if !target.isContainer && !(target.isObject && target.ref == core.whateverInstance) {
+				guard heap.isArray(target), !comesFrom(source, target.ref) else {
+					return nil
+				}
+				return index
 			}
 			index += 1
 		}
 		return count
+	}
+
+	// Whether a lazy source is a positional object, or takes its pending
+	// values, however many lists away, from it.
+	func comesFrom(_ source: Value, _ list: ObjRef) -> Bool {
+		var current = source
+		var depth = 0
+		while current.isObject && depth < 64 {
+			if current.ref == list {
+				return true
+			}
+			guard isLazyList(current) else {
+				return false
+			}
+			current = heap.field(heap.field(current.ref, ListLayout.pending).ref, ForIteratorLayout.source)
+			depth += 1
+		}
+		return depth >= 64
 	}
 
 	/// Installs the routines of positional objects. Called once, when the

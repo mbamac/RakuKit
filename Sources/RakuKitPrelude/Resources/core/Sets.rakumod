@@ -43,6 +43,13 @@ my sub qh-finite($operand, $action) {
 	$operand
 }
 
+# Throws `X::Cannot::Lazy` for the values of a constructor that have no end.
+my sub qh-endless(@items, $kind) {
+	if @items.is-lazy {
+		die X::Cannot::Lazy.new(action => 'coerce', what => $kind);
+	}
+}
+
 # The roles that tell the kinds of container apart: sets, bags, mixes
 # (a mix is a kind of bag).
 role Setty {
@@ -86,6 +93,20 @@ role QuantHash {
 		my $key = qh-key($element);
 		my $held = %!entries{$key}:exists ?? %!entries{$key}.value !! 0;
 		self.qh-store($element, $held + $weight)
+	}
+
+	# What an assignment to a mutable container stores in place of what it
+	# held: the value taken as a set operator takes an operand, so a pair
+	# gives its key with its value as the weight; an inner list is one
+	# element. The value is read in full before anything is removed, as it
+	# may be made of this container.
+	method qh-assign(Mu \values) {
+		my $coerced = qh-coerce(values, self.rank, False, False);
+		%!entries = ();
+		for $coerced.qh-entries -> $entry {
+			self.qh-store($entry.key, $entry.value);
+		}
+		self
 	}
 
 	method qh-weight($element) {
@@ -223,6 +244,18 @@ role QuantHash {
 		}
 		'(' ~ @entries.map({ .key.raku ~ '=>' ~ .value.raku }).join(',') ~ ').' ~ self.qh-kind
 	}
+	# What a container accepts as the right side of a smartmatch: whatever
+	# has the same elements with the same weights once made a container of
+	# its kind — a set for a set, a bag for a bag or a mix; a container of
+	# that kind is taken as it is. A type object accepts as any type object
+	# does, by its type.
+	method ACCEPTS(Mu $topic) {
+		return TYPE-ACCEPTS(self, $topic) unless self.defined;
+		if self.rank == 0 {
+			return qh-equal(self, $topic.defined && $topic ~~ Setty ?? $topic !! $topic.Set);
+		}
+		qh-equal(self, $topic.defined && $topic ~~ Baggy ?? $topic !! $topic.Bag)
+	}
 	method WHICH() {
 		if !self.defined {
 			return self.qh-kind ~ '|U';
@@ -231,11 +264,20 @@ role QuantHash {
 	}
 }
 
+# Sets, bags and mixes are hashes as far as types tell: they bind to a `%`
+# parameter and smartmatch `Associative`. A class of the prelude cannot
+# compose that role, so the runtime is told.
+DECLARE-BUILTIN-ROLE(QuantHash, Associative);
+
+# The constructors take their arguments as elements, as they are: a list
+# among them is one element. A single list argument gives its elements.
+
 class Set does QuantHash does Setty {
 	method rank() { 0 }
 	method mutable() { False }
 	method qh-kind() { 'Set' }
-	method new(*@items) {
+	method new(+@items) {
+		qh-endless(@items, self.qh-kind);
 		my $set = self.bless;
 		for @items -> $item { $set.qh-store($item, 1) }
 		$set
@@ -246,11 +288,13 @@ class SetHash does QuantHash does Setty {
 	method rank() { 0 }
 	method mutable() { True }
 	method qh-kind() { 'SetHash' }
-	method new(*@items) {
+	method new(+@items) {
+		qh-endless(@items, self.qh-kind);
 		my $set = self.bless;
 		for @items -> $item { $set.qh-store($item, 1) }
 		$set
 	}
+	method STORE(Mu \values) { self.qh-assign(values) }
 	method ASSIGN-KEY($element, $value) { self.qh-store($element, $value) }
 	method DELETE-KEY($element) {
 		my $held = self.qh-weight($element) != 0;
@@ -263,7 +307,8 @@ class Bag does QuantHash does Baggy {
 	method rank() { 1 }
 	method mutable() { False }
 	method qh-kind() { 'Bag' }
-	method new(*@items) {
+	method new(+@items) {
+		qh-endless(@items, self.qh-kind);
 		my $bag = self.bless;
 		for @items -> $item { $bag.qh-add($item, 1) }
 		$bag
@@ -274,11 +319,13 @@ class BagHash does QuantHash does Baggy {
 	method rank() { 1 }
 	method mutable() { True }
 	method qh-kind() { 'BagHash' }
-	method new(*@items) {
+	method new(+@items) {
+		qh-endless(@items, self.qh-kind);
 		my $bag = self.bless;
 		for @items -> $item { $bag.qh-add($item, 1) }
 		$bag
 	}
+	method STORE(Mu \values) { self.qh-assign(values) }
 	method ASSIGN-KEY($element, $value) { self.qh-store($element, $value) }
 	method DELETE-KEY($element) {
 		my $held = self.qh-weight($element);
@@ -291,7 +338,8 @@ class Mix does QuantHash does Mixy {
 	method rank() { 2 }
 	method mutable() { False }
 	method qh-kind() { 'Mix' }
-	method new(*@items) {
+	method new(+@items) {
+		qh-endless(@items, self.qh-kind);
 		my $mix = self.bless;
 		for @items -> $item { $mix.qh-add($item, 1) }
 		$mix
@@ -302,11 +350,13 @@ class MixHash does QuantHash does Mixy {
 	method rank() { 2 }
 	method mutable() { True }
 	method qh-kind() { 'MixHash' }
-	method new(*@items) {
+	method new(+@items) {
+		qh-endless(@items, self.qh-kind);
 		my $mix = self.bless;
 		for @items -> $item { $mix.qh-add($item, 1) }
 		$mix
 	}
+	method STORE(Mu \values) { self.qh-assign(values) }
 	method ASSIGN-KEY($element, $value) { self.qh-store($element, $value) }
 	method DELETE-KEY($element) {
 		my $held = self.qh-weight($element);
@@ -345,8 +395,11 @@ my sub qh-weigh($result, $rank, $element, $value) {
 # mutability asked for. A container keeps its weights as far as the rank
 # allows; a hash gives the keys whose value is true (a set) or the values
 # as weights; a list gives its elements, and a `Pair` in it gives its key
-# with the value as weight; anything else is one element.
-my sub qh-coerce($operand, $rank, $mutable) {
+# with the value as weight; anything else is one element. The elements of
+# a list are those of `.flat` (an inner list that is not in a container
+# gives its own elements), unless `$flat` is off: then they are taken as
+# they are, as an assignment to a mutable container takes them.
+my sub qh-coerce($operand, $rank, $mutable, $flat = True) {
 	qh-check($operand);
 	my $result = qh-make($rank, $mutable);
 	if $operand === Nil {
@@ -373,7 +426,7 @@ my sub qh-coerce($operand, $rank, $mutable) {
 	}
 	if $operand ~~ List || $operand ~~ Seq || $operand ~~ Range {
 		qh-finite($operand, 'coerce');
-		for $operand.list -> $item {
+		for ($flat ?? $operand.flat !! $operand.list) -> $item {
 			if $item ~~ Pair {
 				qh-weigh($result, $rank, $item.key, $item.value);
 			}
@@ -387,10 +440,18 @@ my sub qh-coerce($operand, $rank, $mutable) {
 	$result
 }
 
+# Whether the value is walked as a whole: a list, a sequence, a range or a
+# hash, as opposed to a container of weights or a single element.
+my sub qh-iterable($operand) {
+	$operand.defined && !($operand ~~ QuantHash) && !($operand ~~ Pair)
+		&& ($operand ~~ List || $operand ~~ Seq || $operand ~~ Range || $operand ~~ Associative)
+}
+
 # The operands of a list operator as containers all of one rank. The rank
 # is the highest among the operands (at least `$least`); the result is
-# mutable when the first operand is a mutable container.
-my sub qh-operands(@operands, $least) {
+# mutable when the first operand is a mutable container. The first
+# `$as-given` operands give their elements without flattening.
+my sub qh-operands(@operands, $least, $as-given = 0) {
 	my $rank = $least;
 	for @operands -> $operand {
 		qh-check($operand);
@@ -399,7 +460,12 @@ my sub qh-operands(@operands, $least) {
 		}
 	}
 	my $mutable = @operands.elems > 0 && @operands[0].defined && @operands[0] ~~ QuantHash && @operands[0].mutable;
-	my @coerced = @operands.map({ qh-coerce($_, $rank, False) });
+	my @coerced;
+	my $index = 0;
+	for @operands -> $operand {
+		@coerced.push(qh-coerce($operand, $rank, False, $index >= $as-given));
+		$index++;
+	}
 	[$rank, $mutable, |@coerced]
 }
 
@@ -416,11 +482,11 @@ my sub qh-universe(@containers) {
 
 # Combines the weights the containers give to every element of the union of
 # their elements. `&combine` gets the list of the weights and the rank.
-my sub qh-combine(@operands, $least, &combine, $force-immutable = False) {
+my sub qh-combine(@operands, $least, &combine, $force-immutable = False, $as-given = 0) {
 	if @operands.elems == 0 {
 		return $least == 0 ?? Set.new !! Bag.new;
 	}
-	my ($rank, $mutable, @containers) = qh-operands(@operands, $least);
+	my ($rank, $mutable, @containers) = qh-operands(@operands, $least, $as-given);
 	my $result = qh-make($rank, $mutable && !$force-immutable);
 	my %elements = qh-universe(@containers);
 	for %elements.values -> $element {
@@ -568,11 +634,15 @@ multi sub infix:<(+)>(**@operands) {
 			}
 		}
 	}
+	# Two lists (or hashes) added first are counted element by element, as
+	# they are: an inner list is one element. Any other operand is
+	# flattened as a coercion to a bag flattens it.
+	my $as-given = @operands.elems >= 2 && qh-iterable(@operands[0]) && qh-iterable(@operands[1]) ?? 2 !! 0;
 	qh-combine(@operands, $least, -> @w, $rank {
 		my $sum = 0;
 		for @w -> $weight { $sum += $weight }
 		$sum
-	}, @operands.elems == 1)
+	}, @operands.elems == 1, $as-given)
 }
 
 multi sub infix:<(.)>(**@operands) {
@@ -610,6 +680,7 @@ class RakuKit::Core::Any {
 	method MixHash() { qh-coerce(self, 2, True) }
 }
 
-sub set(+@items) { Set.new(@items) }
-sub bag(+@items) { Bag.new(@items) }
-sub mix(+@items) { Mix.new(@items) }
+# Unlike the constructors, these flatten their arguments.
+sub set(*@items) { Set.new(@items) }
+sub bag(*@items) { Bag.new(@items) }
+sub mix(*@items) { Mix.new(@items) }

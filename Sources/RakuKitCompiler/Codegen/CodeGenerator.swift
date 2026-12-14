@@ -108,6 +108,12 @@ struct CodeGenerator {
 		/// variable it is called with, when it runs and where its keyword
 		/// stands, in the order of the declarations.
 		var actions: [(closure: Register, argument: Register, flags: LeaveInfo.Flags, position: Int)] = []
+		/// Set for an entry that is no scope with leave actions but the
+		/// range of a handler for warnings (`openWarningRange`): the
+		/// register that holds the mark while the frame is inside the
+		/// range. A jump out of the range takes the mark out; nothing
+		/// else of this structure is used for such an entry.
+		var warningMark: Register? = nil
 	}
 
 	/// A `when` or `default` block around the code being generated, in
@@ -275,9 +281,10 @@ struct CodeGenerator {
 	// being compiled. Only then are the blocks of a scope looked through
 	// for one when the scope is entered.
 	var stateIsDeclared = false
-	// The hash variables the code declares with a key type, by name; see
+	// The hash variables the code declares with a key type, by the
+	// position of the name in the declaration; see
 	// `TreeSurvey.keyTypedHashes`.
-	var keyTypedHashes: [String: TypeConstraint] = [:]
+	var keyTypedHashes: [Int: TypeConstraint] = [:]
 	// Whether `FIRST` or `LAST` is written anywhere in the code being
 	// compiled. Only then does a loop keep a register that tells whether
 	// a turn of it has started.
@@ -1012,7 +1019,7 @@ struct CodeGenerator {
 			// variable goes to before it could get here.
 			throw internalError("A state variable asked for storage of its own", at: position)
 		case .my:
-			if isHash, type == nil, let keyType = keyTypedHashes[variable.name] {
+			if isHash, type == nil, let keyType = keyTypedHashes[variable.range.lowerBound] {
 				// Declared with a key type: a hash that keeps its keys
 				// as the objects they are.
 				try emitKeyTypedHash(keyType, into: register, at: position, &runtime)
@@ -1520,10 +1527,23 @@ struct CodeGenerator {
 			openControlHandlers += 1
 		}
 		var succeed: Label?
+		// With a `CONTROL` block the range holds a mark for native code
+		// that warns. A `when` that ends the scope at a place the caller
+		// named would jump out of the range past the instruction that
+		// takes the mark out: it goes to a place of this scope first.
+		var succeedOutside: Label?
 		if succeeds {
-			let label = succeedAt ?? builder.newLabel()
+			var label = succeedAt ?? builder.newLabel()
+			if hasControl && succeedAt != nil {
+				label = builder.newLabel()
+				succeedOutside = label
+			}
 			succeedTargets.append(SucceedTarget(label: label, register: target, leavingDepth: leavingScopes.count))
 			succeed = label
+		}
+		var warningMark: Register?
+		if hasControl, let first = handlers.first {
+			warningMark = try openWarningRange(at: first.keywordRange.lowerBound, &runtime)
 		}
 		try emitStatements(statements, into: target, &runtime)
 		if let succeed {
@@ -1542,7 +1562,17 @@ struct CodeGenerator {
 		let caught = builder.newLabel()
 		let done = builder.newLabel()
 		builder.bind(end)
+		if let warningMark {
+			closeWarningRange(warningMark)
+		}
 		builder.emitJump(to: done)
+		if let succeedOutside, let succeedAt {
+			builder.bind(succeedOutside)
+			if let warningMark {
+				builder.emit(.loadNil, warningMark)
+			}
+			builder.emitJump(to: succeedAt)
+		}
 		builder.bind(caught)
 		builder.emit(.loadNil, target)
 		if let caughtTarget {
@@ -1560,7 +1590,8 @@ struct CodeGenerator {
 				categories: handler.kind == .catch ? .catch : .control,
 				block: handler.closure,
 				storingInto: storage,
-				group: handlerGroupCount
+				group: handlerGroupCount,
+				mark: handler.kind == .control ? warningMark : nil
 			)
 		}
 	}

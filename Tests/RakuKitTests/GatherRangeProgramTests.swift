@@ -136,11 +136,11 @@ struct RangeProgramTests {
 		try expectOutput(testCase)
 	}
 
-	// The language makes a lazy array of these; this program has no lazy
-	// arrays yet, so it says so.
-	@Test("a range with no end cannot be put into an array")
+	// A range with no end makes a lazy array: its elements are computed when
+	// they are asked for, and its count cannot be known.
+	@Test("a range with no end put into an array makes a lazy array")
 	func infiniteIntoArray() throws {
-		try expectOutput(PrintedCase("try { my @a = 1..*; }; say $!.^name", "X::Cannot::Lazy\n"))
+		try expectOutput(PrintedCase("my @a = 1..*; say @a[^3]; say @a.is-lazy; try { say @a.elems }; say $!.^name", "(1 2 3)\nTrue\nX::Cannot::Lazy\n"))
 	}
 
 	// Two strings give the strings between them, and the range itself is a

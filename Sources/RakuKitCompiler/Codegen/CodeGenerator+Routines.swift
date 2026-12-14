@@ -1151,6 +1151,9 @@ extension CodeGenerator {
 		// be that, whatever the arguments of the call are.
 		let isWord = name == "return" || name == "next" || name == "last" || name == "redo" || name == "die"
 		if !isWord && runtime.findRoutine(name) == nil {
+			if try emitTypeCoercion(call, at: position, into: target, &runtime) {
+				return
+			}
 			throw undeclaredName(name, hasArguments: !call.arguments.arguments.isEmpty, at: call.nameRange.lowerBound)
 		}
 		let arguments = try positionalArguments(call.arguments)
@@ -1199,6 +1202,50 @@ extension CodeGenerator {
 			return false
 		}
 		try emitCall(.native(native), call.arguments, at: position, into: target, &runtime)
+		return true
+	}
+
+	// `Type(…)`, the name of a type called with arguments where no routine
+	// has that name: the arguments are turned into the type. The routine
+	// that does it gets the type object in front of the arguments, which
+	// go as they are written. Returns false, having emitted nothing, for
+	// a name that is no type and for a call without arguments, which
+	// names a type of its own instead of making a value.
+	@inline(never)
+	mutating func emitTypeCoercion(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		guard !call.arguments.arguments.isEmpty, call.name.parts.count == 1,
+			typeID(named: call.name.text, runtime) != nil,
+			let native = runtime.findRoutine(Runtime.coercionRoutineName)
+		else {
+			return false
+		}
+		if call.arguments.arguments.count == 1, case .positional(let only) = call.arguments.arguments[0] {
+			switch only.kind {
+			case .typeName, .definiteType, .parameterizedType:
+				// A type between the parentheses names the type of the
+				// values that are turned: a type again, not a value.
+				throw notYetImplemented("Coercion types", at: position)
+			default:
+				break
+			}
+		}
+		let wanted = Expr(kind: .typeName(call.name), range: call.nameRange)
+		var values: [Expr] = [wanted]
+		for argument in call.arguments.arguments {
+			guard case .positional(let expression) = argument else {
+				// An argument passed by name or flattened: the call is
+				// described to the routine, which takes the flattened
+				// ones and refuses the named.
+				let arguments = ArgumentList(
+					arguments: [.positional(wanted)] + call.arguments.arguments,
+					range: call.arguments.range
+				)
+				try emitCall(.native(native), arguments, at: position, into: target, &runtime)
+				return true
+			}
+			values.append(expression)
+		}
+		try emitRoutineCall(native, values, at: position, into: target, &runtime)
 		return true
 	}
 

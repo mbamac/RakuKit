@@ -52,8 +52,8 @@ enum TextForms {
 	}
 
 	/// What `.Str` of a type object does: a warning and the empty string.
-	static func undefinedStr(_ runtime: inout Runtime, _ invocant: Value) -> Value {
-		Support.warnUndefinedString(runtime, invocant)
+	static func undefinedStr(_ runtime: inout Runtime, _ invocant: Value) throws(Raise) -> Value {
+		try Support.warnUndefinedString(&runtime, invocant)
 		return runtime.heap.makeStr("")
 	}
 
@@ -78,7 +78,7 @@ enum TextForms {
 	static func muStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if !runtime.heap.isDefined(invocant) {
-			return undefinedStr(&runtime, invocant)
+			return try undefinedStr(&runtime, invocant)
 		}
 		if invocant.holdsReference {
 			return runtime.heap.makeStr("\(runtime.typeName(of: invocant))<\(invocant.ref.index)>")
@@ -101,7 +101,7 @@ enum TextForms {
 	static func numStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard invocant.isNum || invocant.isNativeNum else {
-			return undefinedStr(&runtime, invocant)
+			return try undefinedStr(&runtime, invocant)
 		}
 		return runtime.heap.makeStr(NumText.format(invocant.numValue))
 	}
@@ -109,7 +109,7 @@ enum TextForms {
 	static func strStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isStr(invocant) else {
-			return undefinedStr(&runtime, invocant)
+			return try undefinedStr(&runtime, invocant)
 		}
 		return invocant
 	}
@@ -117,7 +117,7 @@ enum TextForms {
 	static func boolStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard invocant.isBool else {
-			return undefinedStr(&runtime, invocant)
+			return try undefinedStr(&runtime, invocant)
 		}
 		return runtime.heap.makeStr(invocant.boolValue ? "True" : "False")
 	}
@@ -128,7 +128,7 @@ enum TextForms {
 	}
 
 	static func nilStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		Support.warn(runtime, "Use of Nil in string context")
+		try Support.warn(&runtime, "Use of Nil in string context")
 		return runtime.heap.makeStr("")
 	}
 }

@@ -57,9 +57,10 @@ struct RoundThreeParserTests {
 		#expect(rejected?.typeName == "X::Syntax::Regex::UnrecognizedMetachar")
 	}
 
-	@Test("a hyper operator in front of a list of words is not yet implemented", arguments: ["|<< <a x y z>", "|\u{00AB} <a x y z>"])
-	func hyperPrefix(code: String) {
-		let rejected = failure(of: code)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	@Test("a hyper operator in front of a list of words applies to the words", arguments: ["|<< <a x y z>", "|\u{00AB} <a x y z>"])
+	func hyperPrefix(code: String) throws {
+		let text = try tree(code)
+		#expect(text.hasPrefix("(call METAOP_HYPER_PREFIX "), "parsing \(code): \(text)")
+		#expect(text.contains(#"(words "a" "x" "y" "z")"#), "parsing \(code): \(text)")
 	}
 }

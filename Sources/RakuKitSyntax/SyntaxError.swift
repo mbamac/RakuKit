@@ -271,6 +271,8 @@ public struct SyntaxError: Error, Equatable, Sendable {
 		case obsolete(old: String, replacement: String, when: String)
 		/// `X::Worry::P5::LeadingZero`: a decimal literal written with a leading zero.
 		case leadingZero(value: String)
+		/// `X::Worry::Precedence::Range`: a prefix operator in front of the left end of a range, where it applies to that end only.
+		case rangePrecedence(action: String)
 		/// `X::NYI`: a construct this implementation does not handle yet.
 		case notYetImplemented(feature: String)
 		/// `X::Comp::AdHoc`: a compile-time error that has no class of its own.
@@ -310,6 +312,7 @@ public struct SyntaxError: Error, Equatable, Sendable {
 			case .undeclared: return "X::Undeclared"
 			case .obsolete: return "X::Obsolete"
 			case .leadingZero: return "X::Worry::P5::LeadingZero"
+			case .rangePrecedence: return "X::Worry::Precedence::Range"
 			case .notYetImplemented: return "X::NYI"
 			case .adHoc: return "X::Comp::AdHoc"
 			case .custom(let typeName, _, _): return typeName
@@ -371,6 +374,8 @@ public struct SyntaxError: Error, Equatable, Sendable {
 				return [Field("old", .string(old)), Field("replacement", .string(replacement)), Field("when", .string(when))]
 			case .leadingZero(let value):
 				return [Field("value", .string(value))]
+			case .rangePrecedence(let action):
+				return [Field("action", .string(action))]
 			case .notYetImplemented(let feature):
 				return [Field("feature", .string(feature))]
 			case .adHoc(let payload):
@@ -501,6 +506,10 @@ public struct SyntaxError: Error, Equatable, Sendable {
 					? ", but note that \(value) is not a valid octal number" : "; like, '0o\(value)'"
 				return Kind.wrapped(
 					"Leading 0 has no meaning. If you meant to create an octal number, use '0o' prefix\(hint). If you meant to create a string, please add quotation marks.")
+			case .rangePrecedence(let action):
+				// Two sentences on a line each, whatever their length.
+				return "To \(action) a range, parenthesize the whole range.\n"
+					+ "(Or parenthesize the whole endpoint expression, if you meant that.)"
 			case .notYetImplemented(let feature):
 				return "\(feature) not yet implemented. Sorry."
 			case .adHoc(let payload):

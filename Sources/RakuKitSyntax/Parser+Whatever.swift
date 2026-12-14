@@ -140,13 +140,67 @@ extension Parser {
 			binding.value = curryingWhatever(binding.value)
 			return Expr(kind: .binding(binding), range: range)
 		case .invocation(var invocation):
+			if let applied = curryingMetaoperator(invocation, range: range) {
+				return applied
+			}
 			invocation.callee = curryingWhatever(invocation.callee)
 			return Expr(kind: .invocation(invocation), range: range)
+		case .call(let call) where call.name.text == chainRoutineName:
+			return curryingMetaChain(call, range: range)
 		case .methodCallAssignment(var call):
 			call.invocant = curryingWhatever(call.invocant)
 			return Expr(kind: .methodCallAssignment(call), range: range)
 		default:
 			return expression
+		}
+	}
+
+	/// The routines of the library whose result, called with operands,
+	/// is an operator applied to them like any other: a star among the
+	/// operands becomes a parameter. A cross and a zip build lists and
+	/// keep a star as the value it is.
+	static let curriedMetaoperatorMakers: Set<String> = [negatingRoutineName, reversingRoutineName, hyperRoutineName]
+
+	/// Rewrites a metaoperator applied to operands, as in `* !eq 'a'`.
+	/// - Returns: The rewritten call, or nil when the node is the call
+	///   of anything else.
+	@inline(never)
+	private static func curryingMetaoperator(_ invocation: Invocation, range: SourceRange) -> Expr? {
+		guard case .call(let maker) = invocation.callee.kind, curriedMetaoperatorMakers.contains(maker.name.text) else {
+			return nil
+		}
+		var operands: [Expr] = []
+		for argument in invocation.arguments.arguments {
+			guard case .positional(let operand) = argument else {
+				return nil
+			}
+			operands.append(operand)
+		}
+		return curried(operands, .both, range: range) { rewritten in
+			var node = invocation
+			node.arguments.arguments = rewritten.map { Argument.positional($0) }
+			return Expr(kind: .invocation(node), range: range)
+		}
+	}
+
+	/// Rewrites a comparison written out as a call of the library routine
+	/// that compares neighbours: its operands are every other argument,
+	/// with the routines of the operators between them.
+	@inline(never)
+	private static func curryingMetaChain(_ call: Call, range: SourceRange) -> Expr {
+		var operands: [Expr] = []
+		for (index, argument) in call.arguments.arguments.enumerated() where index % 2 == 0 {
+			guard case .positional(let operand) = argument else {
+				return Expr(kind: .call(call), range: range)
+			}
+			operands.append(operand)
+		}
+		return curried(operands, .both, range: range) { rewritten in
+			var node = call
+			for (index, operand) in rewritten.enumerated() {
+				node.arguments.arguments[index * 2] = .positional(operand)
+			}
+			return Expr(kind: .call(node), range: range)
 		}
 	}
 
@@ -209,7 +263,9 @@ extension Parser {
 			if policy.takesStar, case .term("*") = inner.kind {
 				rewritten.append(Expr(kind: .whateverParameter(parameterCount), range: inner.range))
 				parameterCount += 1
-			} else if policy.takesCode, !isGrouped, let code = whateverCode(in: inner) {
+			} else if policy.takesCode, !isGrouped, let code = whateverCode(in: inner), code.parameterCount > 0 {
+				// Code without parameters is an operand written out to be
+				// computed later, not a routine made from stars.
 				rewritten.append(renumbered(code.body, by: parameterCount))
 				parameterCount += code.parameterCount
 			} else {
@@ -279,8 +335,26 @@ extension Parser {
 		case .subscripted(var node):
 			node.base = renumbered(node.base, by: offset)
 			return Expr(kind: .subscripted(node), range: range)
+		case .invocation(var invocation):
+			// A metaoperator applied to operands, or a routine that was called.
+			invocation.callee = renumbered(invocation.callee, by: offset)
+			invocation.arguments.arguments = renumbered(invocation.arguments.arguments, by: offset)
+			return Expr(kind: .invocation(invocation), range: range)
+		case .call(var call) where call.name.text == chainRoutineName:
+			call.arguments.arguments = renumbered(call.arguments.arguments, by: offset)
+			return Expr(kind: .call(call), range: range)
 		default:
 			return expression
+		}
+	}
+
+	/// Arguments with the parameters among the positional ones numbered from `offset` on.
+	private static func renumbered(_ arguments: [Argument], by offset: Int) -> [Argument] {
+		return arguments.map { argument in
+			if case .positional(let value) = argument {
+				return .positional(renumbered(value, by: offset))
+			}
+			return argument
 		}
 	}
 }

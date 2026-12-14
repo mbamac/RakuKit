@@ -642,6 +642,7 @@ extension Runtime {
 	public mutating func fail(_ code: InternalFault.Code, _ message: String) -> Raise {
 		pendingFault = InternalFault(code: code, message: message)
 		throwerResumes = false
+		junctionIsPending = false
 		pendingThrowDepth = -1
 		pendingCategory = ExceptionCategories.catch.rawValue
 		heap.setPermanentRoot(core.pendingException, to: .absent)
@@ -666,6 +667,7 @@ extension Runtime {
 	public mutating func raise(_ name: ExceptionName, _ message: String) -> Raise {
 		pendingFault = InternalFault(code: .exception, message: message, typeName: name.name)
 		throwerResumes = false
+		junctionIsPending = false
 		pendingThrowDepth = -1
 		pendingCategory = ExceptionCategories.catch.rawValue
 		heap.setPermanentRoot(core.pendingException, to: .absent)
@@ -791,6 +793,8 @@ extension Runtime {
 		pendingSearchedFloor = -1
 		resumeRecord = -1
 		failureIsPending = false
+		junctionIsPending = false
+		warningSupport.takenDepth = -1
 		heap.setPermanentRoot(core.pendingException, to: .absent)
 		heap.setPermanentRoot(core.pendingLabel, to: .absent)
 		heap.setPermanentRoot(core.pendingOrigin, to: .absent)

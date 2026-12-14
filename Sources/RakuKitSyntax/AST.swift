@@ -1048,12 +1048,19 @@ public struct ConstantDeclaration: Equatable, Sendable {
 /// stands for each of them, numbered from the left. It has no scope and no
 /// topic of its own and declares nothing: every name in the body means
 /// what it means around the expression. Its type is `WhateverCode`.
+///
+/// A routine without parameters is an operand that an operator computes
+/// only when it needs it, written out as code: under a cross, a zip or a
+/// negation of an operator that does not compute all its operands, as in
+/// `0 Xand (f(),)`, the operand is this node with the operand as its body,
+/// and the routine of the operator calls it for the value.
 public struct WhateverCode: Equatable, Sendable {
 	/// The expression the routine computes: an operator applied to
 	/// operands of which at least one is a parameter, or holds one under
-	/// operators of its own.
+	/// operators of its own; any expression for a routine without parameters.
 	public var body: Expr
-	/// How many arguments the routine takes; at least one.
+	/// How many arguments the routine takes; zero only for an operand
+	/// written out as code.
 	public var parameterCount: Int
 
 	/// Creates a routine node.

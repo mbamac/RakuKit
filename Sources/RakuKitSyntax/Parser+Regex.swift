@@ -209,10 +209,13 @@ extension Parser {
 	/// of a variable of its own, declared before the pattern is read so
 	/// that the regex can call itself.
 	mutating func parseRegexDeclaration(keyword: String, start: Int, scope: DeclarationScope) throws -> TermResult {
+		// The regex shows its text from its own keyword on, without the
+		// scope declarator that may stand before it.
+		let keywordStart = lexer.position - keyword.unicodeScalars.count
 		try lexer.skipWhitespace()
 		guard let nameEnd = lexer.identifierEnd(from: lexer.position) else {
 			if lexer.peek() == "{" {
-				return try parseAnonymousRegex(keyword: keyword, start: start)
+				return try parseAnonymousRegex(keyword: keyword, start: start, keywordStart: keywordStart)
 			}
 			throw notYetImplemented("Regexes declared with '\(keyword)' without a name", at: lexer.position)
 		}
@@ -226,13 +229,12 @@ extension Parser {
 		let variable = Parser.regexVariable(named: name, range: nameRange)
 		try declare(.variable(scope: scope, variable: variable))
 
-		let bodyStart = lexer.position
 		lexer.advance()
 		var context = RegexContext(terminator: "}")
 		// A token does not backtrack; a rule also takes its whitespace as significant.
 		context.isRatchet = keyword != "regex"
 		context.isSigspace = keyword == "rule"
-		let body = try parseRegexBody(context, start: bodyStart)
+		let body = try parseRegexBody(context, start: keywordStart)
 		markStatementEnd()
 		let declaration = VariableDeclaration(scope: scope, variable: variable, initializer: .assign(body.expression))
 		let range = SourceRange(start, lexer.position)
@@ -242,13 +244,16 @@ extension Parser {
 	/// Parses `regex`, `token` or `rule` with a pattern in braces and no
 	/// name; the cursor is on the opening brace. Nothing is declared: the
 	/// term is the regex itself, like one written between slashes.
-	mutating func parseAnonymousRegex(keyword: String, start: Int) throws -> TermResult {
-		let bodyStart = lexer.position
+	/// - Parameters:
+	///   - start: Where the term starts, a scope declarator included.
+	///   - keywordStart: Where the keyword starts when something stands
+	///     before it; the text the regex shows of itself starts there.
+	mutating func parseAnonymousRegex(keyword: String, start: Int, keywordStart: Int? = nil) throws -> TermResult {
 		lexer.advance()
 		var context = RegexContext(terminator: "}")
 		context.isRatchet = keyword != "regex"
 		context.isSigspace = keyword == "rule"
-		var term = try parseRegexBody(context, start: bodyStart)
+		var term = try parseRegexBody(context, start: keywordStart ?? start)
 		markStatementEnd()
 		term.expression.range = SourceRange(start, lexer.position)
 		return term

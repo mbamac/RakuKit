@@ -1,6 +1,2 @@
-# Block 2: the negated operator !%% (stage 21).
-@@2 {
-#?rakukit skip 'stage 21: negated operator !%%'
-# The EVAL of !%% throws another exception; the inherited todo before it is dropped.
+# The inherited todo marker of this assertion is lifted.
 ~~ throws-like { EVAL "9 !%% 0" }, X::Numeric::DivideByZero,
-#?rakukit todo 'stage 21: negated operator !%%'

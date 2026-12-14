@@ -15,15 +15,6 @@
 # sprintf is stage 44 (an undeclared routine is a compile error).
 @@30 {
 #?rakukit skip 'stage 44: sprintf'
-# The sequence operator ... is stage 21; the whole block does not compile.
-@@28 {
-#?rakukit skip 'stage 21: sequence operator ...'
-# The hyper method call >>. is stage 21 (metaoperators). The generated lines
-# use the equivalent map.
-@@ my @a = @x>>.Str;
-#?rakukit emit my @a = @x.map({ .Str }); #
-@@ my @b = @x>>.Str;
-#?rakukit emit my @b = @x.map({ .Str }); #
 # Operator synonyms through constant &infix:<...> and the user-defined
 # operators in the same blocks are stage 33.
 @@37 {

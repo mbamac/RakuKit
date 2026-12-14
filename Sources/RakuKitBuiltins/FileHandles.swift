@@ -633,7 +633,7 @@ enum FileHandles {
 	static func handleStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let value = runtime.heap.decont(arguments[0])
 		guard isHandle(runtime, value) else {
-			Support.warnUndefinedString(runtime, value)
+			try Support.warnUndefinedString(&runtime, value)
 			return runtime.heap.makeStr("")
 		}
 		let path = runtime.heap.field(value.ref, HandleLayout.path)
