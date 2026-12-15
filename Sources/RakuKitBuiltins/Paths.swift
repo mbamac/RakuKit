@@ -892,6 +892,7 @@ enum Paths {
 	static func collectPaths(_ runtime: inout Runtime, _ argument: Value, into paths: inout [(given: String, absolute: String)]) throws(Raise) {
 		let value = runtime.heap.decont(argument)
 		if runtime.heap.isList(value) {
+			try runtime.refuseLazy(value, "list", onto: "List")
 			var index = 0
 			while index < runtime.heap.listCount(value.ref) {
 				try collectPaths(&runtime, runtime.listValue(value.ref, index), into: &paths)

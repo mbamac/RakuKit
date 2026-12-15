@@ -205,7 +205,7 @@ extension Runtime {
 					return slot
 				}
 				if slot.isAbsent && LocalizerRules.removesMissingPosition && (!untilSuccess || LocalizerRules.letRemovesMissingKey) {
-					let count = Value.int(Int64(heap.listCount(object.ref)))
+					let count = Value.int(Int64(heap.reifiedCount(object.ref)))
 					appendLocalized(list, kind: LocalizedKind.missingPosition | mark, target: object, place: position, saved: count)
 					return makeVivifier(object.ref, Int(position.intValue))
 				}
@@ -259,7 +259,9 @@ extension Runtime {
 		}
 		let twin = heap.keep(makeEmptyList(type: heap.typeID(of: target)))
 		copyListFields(from: object, to: twin.ref)
-		let count = heap.listCount(twin.ref)
+		// The elements there are; a part still to come is shared by the
+		// two objects, and whichever is read first takes its values.
+		let count = heap.reifiedCount(twin.ref)
 		let fresh = heap.keep(makeEmptyList(type: .list, capacity: count))
 		var index = 0
 		while index < count {
@@ -316,7 +318,7 @@ extension Runtime {
 		if isFailure(content) {
 			return false
 		}
-		if heap.isSlip(content) && heap.listCount(content.ref) == 0 {
+		if heap.isSlip(content) && heap.reifiedCount(content.ref) == 0 && !isLazyList(content) {
 			return false
 		}
 		return true
@@ -368,7 +370,7 @@ extension Runtime {
 	// it has to be: as long as it was then, unless it holds elements
 	// further on.
 	mutating func removeLocalizedElement(of array: ObjRef, at position: Int, countBefore: Int) {
-		var count = heap.listCount(array)
+		var count = heap.reifiedCount(array)
 		if position < count {
 			heap.setField(heap.field(array, ListLayout.storage).ref, position, .absent)
 		}

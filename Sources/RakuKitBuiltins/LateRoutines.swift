@@ -1,7 +1,7 @@
 // Routines and methods installed after all the others, so that the native
 // functions registered before keep their numbers: `atan2`, `sort` as a
 // routine, the smartmatch operators as values, the text of code, and
-// `Range.iterator` with `Seq.new` as far as a range needs them.
+// `Seq.new` of an iterator object.
 
 import Darwin
 import RakuKitCore
@@ -16,7 +16,6 @@ enum LateRoutines {
 		runtime.addMethod("Str", to: .code, codeStr)
 		runtime.addMethod("of", to: .code, codeOf)
 		runtime.addMethod("returns", to: .code, codeOf)
-		runtime.addMethod("iterator", to: .range, rangeIterator)
 		runtime.addMethod("new", to: .seq, seqNew)
 		runtime.registerRoutine("prefix:<~^>", prefixBufferNot)
 		runtime.addMethod("new", to: .list, listNew)
@@ -69,6 +68,10 @@ enum LateRoutines {
 		if arguments.count == 2 && !arguments[1].isContainer {
 			let only = elements[0]
 			if runtime.heap.isList(only) || runtime.isSeq(only) || runtime.isRange(only) {
+				if runtime.reach(of: only) >= .lazy {
+					// Lazy values stay so in the array.
+					return try runtime.makeLazyList(type: type, from: only)
+				}
 				let values = runtime.heap.keep(try runtime.reify(only))
 				elements = []
 				var position = 0
@@ -207,32 +210,19 @@ enum LateRoutines {
 		runtime.returnType(of: arguments[0])
 	}
 
-	// MARK: Iteration of a range
+	// MARK: Sequences of iterators
 
-	// `Range.iterator`: what `Seq.new` makes a sequence of. Until there are
-	// iterator objects, a range of an end gives the `Seq` of its values and
-	// one without an end gives itself.
-	static func rangeIterator(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let invocant = runtime.heap.decont(arguments[0])
-		guard runtime.isRange(invocant) else {
-			throw Support.typeObjectInvocant(&runtime, "iterator", "Range", invocant)
-		}
-		if runtime.isInfiniteRange(invocant.ref) {
-			return invocant
-		}
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		let list = runtime.heap.keep(try runtime.reify(invocant))
-		return runtime.makeSeq(of: list)
-	}
-
-	// `Seq.new(iterator)`: a sequence of what the iterator gives. Only what
-	// `.iterator` of a range gives is taken yet.
+	// `Seq.new(iterator)`: a sequence of what an iterator object gives,
+	// taken from the same place as the iterator takes them. A `Seq` or a
+	// range is taken as its own sequence of values.
 	static func seqNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		guard arguments.count == 2 else {
 			throw runtime.raise(.notYetImplemented, "Seq.new without an iterator not yet implemented. Sorry.")
 		}
 		let source = runtime.heap.decont(arguments[1])
+		if runtime.isIterator(source) {
+			return runtime.makeSeq(overIterator: source)
+		}
 		if runtime.isSeq(source) || runtime.isRange(source) {
 			return source
 		}

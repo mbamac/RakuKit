@@ -1,0 +1,44 @@
+# The class lists are looked up by name with ::($class); a name that is not
+# declared yet fails four assertions per name, and the plan counts the list
+# lengths. The names below are removed from the lists before the plan line, so
+# the plan shrinks with them. Each group names the stage that adds its types;
+# the lists are filtered at the end of the last group. Each reason is an
+# embedded comment closed on its own line, because emit joins its text with
+# the next line and a trailing line comment would swallow it.
+@@ plan 7 + 4 * ( @normal + @exception + @concurrent + @moar ) + 2*@definite;
+#?rakukit emit my %cut-names; %cut-names{$_} = True for <byte int int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 num num32 num64 str Instant Duration Deprecation>; #`('stage 23: native sized types, Instant, Duration, Deprecation')
+#?rakukit emit %cut-names{$_} = True for <Hashray>; #`('stage 27: Hashray role')
+#?rakukit emit %cut-names{$_} = True for <IntAttrRef IntLexRef IntPosRef NumAttrRef NumLexRef NumPosRef StrAttrRef StrLexRef StrPosRef UIntAttrRef UIntLexRef UIntPosRef>; #`('stage 28: native references')
+#?rakukit emit %cut-names{$_} = True for <Parameter>; #`('stage 31: Parameter')
+#?rakukit emit %cut-names{$_} = True for <Operator OperatorProperties>; #`('stage 33: operator metadata types')
+#?rakukit emit %cut-names{$_} = True for <Submethod>; #`('stage 35: Submethod')
+#?rakukit emit %cut-names{$_} = True for <Metamodel::Primitives>; #`('stage 37: Metamodel::Primitives')
+#?rakukit emit %cut-names{$_} = True for <Slang ScalarVAR>; #`('stage 38: Slang, ScalarVAR')
+#?rakukit emit %cut-names{$_} = True for <StrDistance>; #`('stage 40: StrDistance')
+#?rakukit emit %cut-names{$_} = True for <SignedBlob UnsignedBlob utf16 utf32 utf8 NFC NFD NFKC NFKD>; #`('stage 44: buffer roles, encodings, normalization types')
+#?rakukit emit %cut-names{$_} = True for <Unicode>; #`('stage 45: Unicode')
+#?rakukit emit %cut-names{$_} = True for <CompUnit CompUnit::RepositoryRegistry CompUnit::Repository::FileSystem CompUnit::Repository::Installation>; #`('stage 47: compilation units and repositories')
+#?rakukit emit %cut-names{$_} = True for <IO::Path::Cygwin IO::Path::QNX IO::Path::Unix IO::Path::Win32 IO::Spec IO::Spec::Cygwin IO::Spec::QNX IO::Spec::Unix IO::Spec::Win32 IO::Special>; #`('stage 49: path flavours and IO::Spec')
+#?rakukit emit %cut-names{$_} = True for <IO::ArgFiles IO::CatHandle>; #`('stage 50: IO::ArgFiles, IO::CatHandle')
+#?rakukit emit %cut-names{$_} = True for <Compiler Perl>; #`('stage 51: Compiler, Perl')
+#?rakukit emit %cut-names{$_} = True for <Date DateTime X::Anon::Augment X::Assignment::RO::Comp X::Attribute::Package X::Attribute::Regex X::Augment::NoSuchType X::Buf::Pack X::Buf::Pack::NonASCII X::Caller::NotDynamic X::Comp::Trait::NotOnNative X::DateTime::InvalidDeltaUnit X::DateTime::TimezoneClash X::Declaration::Scope::Multi X::Dynamic::Package X::Dynamic::Postdeclaration X::Export::NameClash X::EXPORTHOW::Conflict X::EXPORTHOW::InvalidDirective X::EXPORTHOW::NothingToSupersede X::IllegalOnFixedDimensionArray X::IO::Copy X::IO::Cwd X::IO::Dir X::IO::Link X::IO::NotAFile X::IO::Rename X::IO::Symlink X::Import::MissingSymbols X::Import::OnlystarProto X::Import::Positional X::Import::Redeclaration X::Inheritance::NotComposed X::Inheritance::Unsupported X::Method::Private::Permission X::Method::Private::Unqualified X::NYI::Available X::NYI::BigInt X::NotEnoughDimensions X::Numeric::Real X::Package::Stubbed X::Package::UseLib X::Pairup::OddNumber X::Parameter::BadType X::Parameter::Placeholder X::Parameter::Twigil X::Placeholder::NonPlaceholder X::PoisonedAlias X::Pragma::NoArgs X::PseudoPackage::InDeclaration X::Role::Initialization X::Routine::Unwrap X::Seq::Consumed X::Seq::NotIndexable X::Set::Coerce X::Signature::NameClash X::Str::Match::x X::Str::Trans::IllegalKey X::Str::Trans::InvalidArg X::Syntax::AddCategorical::TooFewParts X::Syntax::AddCategorical::TooManyParts X::Syntax::Argument::MOPMacro X::Syntax::Augment::Illegal X::Syntax::Augment::WithoutMonkeyTyping X::Syntax::Extension::Category X::Syntax::Extension::Null X::Syntax::Extension::SpecialForm X::Syntax::Extension::TooComplex X::Syntax::Name::Null X::Syntax::P5 X::Syntax::Perl5Var X::Syntax::Pod::BeginWithoutEnd X::Syntax::Pod::BeginWithoutIdentifier X::Syntax::Regex::Adverb X::Syntax::Variable::BadType X::Syntax::Variable::IndirectDeclaration X::Syntax::Variable::Match X::Syntax::VirtualCall X::Temporal::InvalidFormat X::TooLateForREPR X::Trait::NotOnNative X::TypeCheck::Splice X::Value::Dynamic X::Worry::P5::BackReference X::Worry::P5::Reference>; #`('stage 52: Date, DateTime and the rest of the exception hierarchy')
+#?rakukit emit %cut-names{$_} = True for <Cancellation CurrentThreadScheduler ThreadPoolScheduler Semaphore Thread X::Channel::ReceiveOnClosed X::Channel::SendOnClosed X::Lock::ConditionVariable::New X::Promise::CauseOnlyValidOnBroken X::Promise::Combinator X::Promise::Vowed>; #`('stage 53: schedulers, semaphore, thread, channel, promise and lock exceptions')
+#?rakukit emit %cut-names{$_} = True for <Supplier Tap IO::Notification>; #`('stage 54: Supplier, Tap, IO::Notification')
+#?rakukit emit %cut-names{$_} = True for <X::Supply::Migrate::Needs>; #`('stage 55: Supply migrate')
+#?rakukit emit %cut-names{$_} = True for <HyperConfiguration HyperSeq ParallelSequence IO::Socket::INET IO::Socket::Async X::Proc::Async::AlreadyStarted X::Proc::Async::CharsOrBytes X::Proc::Async::MustBeStarted X::Proc::Async::OpenForWriting X::Proc::Async::TapBeforeSpawn>; #`('stage 56: hyper sequences, sockets, asynchronous process exceptions')
+#?rakukit emit %cut-names{$_} = True for <Pod::Block Pod::Block::Code Pod::Block::Comment Pod::Block::Declarator Pod::Block::Named Pod::Block::Para Pod::Block::Table Pod::Config Pod::Defn Pod::FormattingCode Pod::Heading Pod::Item Pod::Raw>; #`('stage 57: Pod classes')
+#?rakukit emit %cut-names{$_} = True for <AST CompUnit::Repository::NQP CompUnit::Repository::Perl5 X::NQP::NotFound X::Pragma::CannotPrecomp>; @normal = @normal.grep({ !%cut-names{$_} }).Array; @exception = @exception.grep({ !%cut-names{$_} }).Array; @concurrent = @concurrent.grep({ !%cut-names{$_} }).Array; @moar = @moar.grep({ !%cut-names{$_} }).Array; #`('excluded: type absent from the language')
+# The first subtest builds objects with start and supply blocks (and the
+# imaginary unit), which end the whole file at compile time. The subtest is cut
+# out by an embedded comment and replaced by one skip; the comment is closed
+# before the next line that stays.
+@@ subtest 'ObjAt.raku gives distinct results for different objects' => {
+#?rakukit emit skip('stage 54: start and supply blocks (also Complex i, stage 29)', 1); #`{{
+@@ # https://github.com/Raku/old-issue-tracker/issues/5860
+#?rakukit emit }}#`('stage 54: end of the skipped subtest');
+# The second subtest names Submethod, an undeclared type, and mixes a role into
+# type objects; the same technique cuts it out.
+@@ subtest 'Mixins to Code:U objects do not cause crash on .WHICH' => {
+#?rakukit emit skip('stage 37: but on type objects (Submethod: stage 35)', 1); #`{{
+@@ # vim: expandtab shiftwidth=4
+#?rakukit emit }}#`('stage 37: end of the skipped subtest');

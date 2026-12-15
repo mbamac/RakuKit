@@ -14,7 +14,9 @@
 #   constraint and without a default that the missing value would need.
 # - A class the interpreter throws declares no `message`: the text the
 #   interpreter gave is what `message` answers. A class that programs
-#   make with `.new` gets a `message` built from its attributes.
+#   make with `.new` gets a `message` built from its attributes; one the
+#   interpreter throws too may have it only when every place that throws
+#   it fills in the attributes the text is made of.
 # - A role cannot have a parent yet, so the roles below carry only
 #   attributes; every class that does one of them names `Exception`
 #   as its parent itself.
@@ -68,6 +70,11 @@ role X::OS {
 }
 
 role X::IO does X::OS {
+}
+
+# A type that cannot be used the way it was asked to (`action`).
+role X::BadType {
+	has $.type;
 }
 
 # Numbers and strings.
@@ -269,6 +276,24 @@ class X::Cannot::Empty is Exception {
 	}
 }
 
+# `.new` of a type that has no instances to make. The interpreter fills in
+# the type, so the text can be made from it.
+class X::Cannot::New is Exception {
+	has $.class;
+	method message() {
+		"Cannot make a " ~ $.class.^name ~ " object using .new"
+	}
+}
+
+# A name looked up while the program runs (`::("Name")`) that names
+# nothing. The interpreter fills in the name.
+class X::NoSuchSymbol is Exception {
+	has $.symbol;
+	method message() {
+		"No such symbol '$.symbol'"
+	}
+}
+
 # A sequence operator with values on its left that follow no rule it knows,
 # and no code to make the next value.
 class X::Sequence::Deduction is Exception {
@@ -311,6 +336,28 @@ class X::Range::InvalidArg is Exception {
 	has $.got;
 	method message() {
 		$.got.^name ~ " objects are not valid endpoints for Ranges"
+	}
+}
+
+# An index that names no element at all (`Inf`, `NaN`); `aggregate` is
+# the subscripted value. Made by programs with `.new`; the message is
+# built from the attributes.
+class X::Item is Exception {
+	has $.aggregate;
+	has $.index;
+	method message() {
+		"Cannot index " ~ $.aggregate.^name ~ " with " ~ $.index
+	}
+}
+
+# A negative index where only indices from 0 are allowed; `type` is the
+# subscripted value or its type. Made by programs with `.new`; the
+# message is built from the attributes.
+class X::Subscript::Negative is Exception {
+	has $.index;
+	has $.type;
+	method message() {
+		"Calculated index (" ~ $.index ~ ") is negative, but " ~ $.type.^name ~ " allows only 0-based indexing"
 	}
 }
 
@@ -606,6 +653,12 @@ class X::Constructor::Positional is Exception {
 	}
 }
 
+# `.new` of an enumeration (`Bool.new`). The interpreter throws it with
+# `type` filled in and gives the text, wrapped, itself.
+class X::Constructor::BadType is Exception does X::BadType {
+	method action() { 'be instantiated' }
+}
+
 class X::Role::Unresolved is Exception does X::RoleApplier does X::RoleApplier::Method {
 }
 
@@ -723,6 +776,15 @@ class X::Comp::FailGoal is Exception does X::Comp {
 class X::QuoteWords::Missing::Closer is Exception does X::Comp {
 	has $.opener;
 	has $.closer;
+}
+
+# `**` and `*` (or a second `**`) under one operator, as in `** + *`.
+# The text needs no attribute, so the class may give it while the
+# compiler throws it too.
+class X::HyperWhatever::Multiple is Exception does X::Comp {
+	method message() {
+		'Multiple HyperWhatevers and Whatevers may not be used together'
+	}
 }
 
 class X::Eval::NoSuchLang is Exception {

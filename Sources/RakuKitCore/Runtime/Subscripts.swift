@@ -234,7 +234,8 @@ extension Runtime {
 	///   array has no element there. Not rooted: the array no longer
 	///   holds it.
 	public mutating func arrayDelete(_ array: ObjRef, at index: Int) -> Value {
-		var count = heap.listCount(array)
+		// Among the elements there are: one still to come is not there.
+		var count = heap.reifiedCount(array)
 		guard index >= 0, index < count else {
 			return .absent
 		}
@@ -307,7 +308,7 @@ extension Runtime {
 						wanted = 1
 					}
 				}
-				let count = Value.int(try positionCount(of: target))
+				let count = Value.int(try codeIndexCount(of: target))
 				// What the code gives is taken as it is: a list or a
 				// range it gives outside of a container is a slice.
 				given = heap.keep(try call(given, [Value](repeating: count, count: wanted)))
@@ -358,6 +359,13 @@ extension Runtime {
 				// An endless range of indices ends with the target,
 				// which says so itself when it has no end either.
 				last = try positionCount(of: target) - 1
+				if next > last && next > 0 && isListOfItself(heap.decont(target)) {
+					// As in `appendLazyKeys`: indices that start past the
+					// one position of a value that is not positional keep
+					// the first, and the element under it fails.
+					listPush(keys, .int(next))
+					return true
+				}
 			}
 			guard last < next || last - next < 1 << 28 else {
 				throw raise(.internalError, "A slice of more than \(1 << 28) elements cannot be made")
@@ -373,7 +381,8 @@ extension Runtime {
 			return true
 		}
 		var list = given
-		if isRange(given) || isSeq(given) {
+		if isRange(given) || isSeq(given) || isLazyList(given) {
+			// Every key: values still to come are computed here.
 			list = heap.keep(try reify(given))
 		}
 		guard heap.isList(list) else {
@@ -415,7 +424,7 @@ extension Runtime {
 	mutating func appendLazyKeys(_ index: Value, in target: Value, to keys: Value) throws(Raise) {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
-		if isEndlessSeq(index) && isLazySource(heap.decont(target)) {
+		if comesWithoutEnd(index) && isLazySource(heap.decont(target)) {
 			// Neither side would ever end the slice.
 			throw raise(
 				ExceptionName("X::Cannot::Lazy"),
@@ -427,6 +436,7 @@ extension Runtime {
 		guard iterator.isObject, heap.typeID(of: iterator) == .forIterator else {
 			return
 		}
+		var isFirst = true
 		while true {
 			// One scope an index: their number has no bound.
 			let turn = heap.openScope()
@@ -448,10 +458,63 @@ extension Runtime {
 			}
 			let position = try elementPosition(key)
 			guard try positionExists(position, in: target) else {
+				if isFirst && position > 0 && isListOfItself(heap.decont(target)) {
+					// A value that is not positional has the one position,
+					// and indices that start past it point at nothing:
+					// the index is kept, and the element under it fails
+					// the way it does in a slice that is not lazy.
+					listPush(keys, key)
+				}
 				return
 			}
+			isFirst = false
 			listPush(keys, key)
 		}
+	}
+
+	// Whether a value without a container around it counts as a list of
+	// itself in `[ ]`: a defined value that is neither positional nor one
+	// of those whose elements past the end are `Nil`.
+	func isListOfItself(_ object: Value) -> Bool {
+		guard heap.isDefined(object), object != nilValue else {
+			return false
+		}
+		return !(isSeq(object) || isRange(object) || heap.isList(object) || isMatch(object) || isCapture(object)
+			|| isFailure(object))
+	}
+
+	// Whether a value without a container around it is the type object
+	// `Mu`: the subscripts are routines whose candidates take `Any`, so it
+	// has no elements at all, not even the missing ones of a variable
+	// waiting to become an array. Only `Mu` itself is asked about: roles,
+	// subsets and junction types stand outside `Any` too and have rules of
+	// their own.
+	func hasNoSubscript(_ object: Value) -> Bool {
+		object.isObject && heap.header(of: object.ref).isTypeObject && heap.typeID(of: object) == .mu
+	}
+
+	// The failure of a subscript of such a type object: no candidate of
+	// the routine takes it. `[ ]` shows what it was called with as values,
+	// `{ }` as types.
+	@inline(never)
+	mutating func subscriptRefused(_ object: Value, _ index: Value, positional: Bool) -> Raise {
+		let key = heap.decont(index)
+		let keyIsTypeObject = key.isObject && heap.header(of: key.ref).isTypeObject
+		let passed: String
+		if positional {
+			var shown = keyIsTypeObject ? "(\(typeName(of: key)))" : ((try? stringify(key)) ?? typeName(of: key))
+			if shown.count > 23 {
+				shown = String(shown.prefix(20)) + "..."
+			}
+			passed = "(\(typeName(of: object))), \(shown)"
+		} else {
+			passed = "\(typeName(of: object)):U, \(typeName(of: key))\(keyIsTypeObject ? ":U" : ":D")"
+		}
+		let routine = positional ? "postcircumfix:<[ ]>" : "postcircumfix:<{ }>"
+		return raise(
+			.multiNoMatch,
+			"Cannot resolve caller \(routine)(\(passed)); none of these signatures matches:\n    (Any \\SELF, |)"
+		)
 	}
 
 	// Whether the target of `[ ]` has an element at a position; an element
@@ -475,7 +538,7 @@ extension Runtime {
 			return rangeFirst(object.ref) + position <= last
 		}
 		if heap.isList(object) {
-			if position >= Int64(heap.listCount(object.ref)) && isLazyList(object) {
+			if position >= Int64(heap.reifiedCount(object.ref)) && isLazyList(object) {
 				_ = try reifyList(object, toCount: Int(position) + 1)
 			}
 			return !heap.listSlot(object.ref, position).isAbsent
@@ -521,7 +584,13 @@ extension Runtime {
 				if position < 0 {
 					let object = heap.decont(target)
 					let holdsNothing = target.isContainer && !heap.isDefined(object) && object != nilValue
-					let isItem = !(isSeq(object) || isRange(object) || heap.isList(object) || isMatch(object) || holdsNothing)
+					if holdsNothing {
+						// Counted from the end of a variable that holds
+						// nothing: no element, and nothing that could
+						// become one.
+						return .object(core.anyObject)
+					}
+					let isItem = !(isSeq(object) || isRange(object) || heap.isList(object) || isMatch(object))
 					throw indexOutOfRange(ElementPlace(position: position, isComputed: true), ofItem: isItem)
 				}
 			}
@@ -732,7 +801,8 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let listed = heap.keep(heap.decont(try callMethod(classSupport.list, on: source)))
-		let whole = heap.isList(listed) ? listed : try reify(listed)
+		// Every element: a list with a part still to come is computed.
+		let whole = try reify(listed)
 		return heap.isList(whole) ? whole : nil
 	}
 
@@ -811,12 +881,15 @@ extension Runtime {
 	}
 
 	/// The type a hash was declared to hold values of (`my Int %h`): the
-	/// type object its value containers are constrained to.
+	/// type object its value containers are constrained to, or for a hash
+	/// of instances only or type objects only (`my Int:D %h`) the type
+	/// narrowed the same way, made now and not rooted.
 	///
-	/// - Parameter value: Any value, outside of a container.
-	/// - Returns: The type object; nil for a hash declared without a type
-	///   of values, for a type object and for what is no hash.
-	public func hashValueType(_ value: Value) -> Value? {
+	/// - Parameter value: Any value, outside of a container, reachable
+	///   from a root.
+	/// - Returns: The type; nil for a hash declared without a type of
+	///   values, for a type object and for what is no hash.
+	public mutating func hashValueType(_ value: Value) -> Value? {
 		guard value.isObject, heap.isHash(value), !heap.header(of: value.ref).isTypeObject else {
 			return nil
 		}
@@ -828,7 +901,7 @@ extension Runtime {
 		guard constraint.isObject, heap.typeID(of: constraint) != .mu else {
 			return nil
 		}
-		return constraint
+		return declaredType(ofDescriptor: descriptor.ref)
 	}
 
 	/// The name of the type of a hash from `:{ … }`: any value under any

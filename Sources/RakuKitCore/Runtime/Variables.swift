@@ -214,9 +214,14 @@ enum CoreVariables {
 		guard runtime.heap.isArray(object) else {
 			throw runtime.raise(.bind, "Cannot use bind operator with this left-hand side")
 		}
+		if runtime.isLazyList(object) {
+			// The elements in front of the place are computed first: what
+			// is still to come stays behind the one bound here.
+			_ = try runtime.reifyList(object, toCount: position + 1)
+		}
 		let bound = runtime.heap.keep(runtime.boundElement(arguments[2]))
 		let array = object.ref
-		let count = runtime.heap.listCount(array)
+		let count = runtime.heap.reifiedCount(array)
 		runtime.reserveList(array, position + 1)
 		let storage = runtime.heap.field(array, ListLayout.storage).ref
 		// Whatever an earlier, longer life of the array left beyond its
@@ -272,6 +277,11 @@ enum CoreVariables {
 		let position = Int(place.position)
 		let object = runtime.heap.decont(arguments[0])
 		if runtime.heap.isList(object) {
+			if position >= runtime.heap.reifiedCount(object.ref) && runtime.isLazyList(object) {
+				// An element still to come is computed to find out, and
+				// those in front of it with it.
+				_ = try runtime.reifyList(object, toCount: position == Int.max ? position : position + 1)
+			}
 			return .bool(!runtime.heap.listSlot(object.ref, Int64(position)).isAbsent)
 		}
 		if runtime.isMatch(object) {
@@ -553,7 +563,12 @@ extension Runtime {
 		_ settled: ObjRef
 	) throws(Raise) -> Bool {
 		guard types.isSubset(constraint) else {
-			return builtinRoles[constraint.raw] != nil && typeConforms(heap.typeID(of: value), to: constraint)
+			if builtinRoles[constraint.raw] != nil {
+				return typeConforms(heap.typeID(of: value), to: constraint)
+			}
+			// `Array[T]`, `Hash[T]`: no object has such a type as its
+			// own; an array or a hash with elements of that type is one.
+			return isTypedContainer(value, of: constraint)
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }

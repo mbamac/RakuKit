@@ -44,6 +44,9 @@ extension CodeGenerator {
 	// loop nobody reads.
 	mutating func beginLoopValues(_ collecting: Bool, at position: Int, _ runtime: inout Runtime) throws -> Register? {
 		pendingLoopFlag = nil
+		// Meant for this loop and for none nested in it.
+		let taking = loopTurnsAreTaken
+		loopTurnsAreTaken = false
 		if loopPhasersAreUsed {
 			// Every loop starts here, in front of its first turn: the
 			// register that tells whether a turn has started lives as
@@ -60,7 +63,19 @@ extension CodeGenerator {
 		let window = try allocate(2, at: position)
 		setLine(position)
 		builder.emitCallNative(list, window, argumentCount: 0)
+		if taking {
+			takenLoopWindow = (depth: enclosing.count, register: window)
+		}
 		return window
+	}
+
+	// Tells whether the loop whose values live in `values` hands each of
+	// them over instead of keeping them (`loopTurnsAreTaken`).
+	func turnsAreTaken(of values: Register) -> Bool {
+		guard let taken = takenLoopWindow else {
+			return false
+		}
+		return taken.depth == enclosing.count && taken.register == values
 	}
 
 	// Adds the value of the turn, which lies above the list, to the list.
@@ -75,6 +90,13 @@ extension CodeGenerator {
 		if asValue {
 			builder.emit(.decont, values.advanced(by: 1), values.advanced(by: 1))
 		}
+		if turnsAreTaken(of: values), let take = runtime.findRoutine("take-rw") {
+			// The loop of a lazy sequence stops here until the next value
+			// is asked for; a `Slip` gives its elements where the
+			// sequence takes the value in.
+			builder.emitCallNative(take, values.advanced(by: 1), argumentCount: 1)
+			return
+		}
 		builder.emitCallNative(collect, values, argumentCount: 2)
 	}
 
@@ -83,6 +105,13 @@ extension CodeGenerator {
 	mutating func emitLoopValue(_ values: Register?, asSeq: Bool, at position: Int, into target: Register, _ runtime: inout Runtime) {
 		emitFinishedLoopPhases()
 		guard let values else {
+			builder.emit(.loadNil, target)
+			return
+		}
+		if turnsAreTaken(of: values) {
+			// Every value has been handed over: the loop itself gives
+			// nothing.
+			takenLoopWindow = nil
 			builder.emit(.loadNil, target)
 			return
 		}
@@ -280,7 +309,8 @@ extension CodeGenerator {
 	// MARK: The method return
 
 	// `value.return`: returns the value from the routine the call is
-	// written in, as `return value` does. No method of the library could:
+	// written in, as `return value` does; `value.return-rw` returns it
+	// with its container. No method of the library could:
 	// the routine to end is known here, where the call stands, and the
 	// value goes as one thing, a junction included.
 	//
@@ -311,7 +341,8 @@ extension CodeGenerator {
 		builder.emitJump(to: end)
 		release(to: mark)
 		builder.bind(plain)
-		try emitReturnOfValue(at: position, into: target, &runtime)
+		// `.return-rw` hands out the container the invocant sits in.
+		try emitReturnOfValue(at: position, into: target, keepingContainer: call.name == "return-rw", &runtime)
 		builder.bind(end)
 	}
 

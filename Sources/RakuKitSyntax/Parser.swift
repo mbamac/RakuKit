@@ -91,6 +91,16 @@ public struct Parser {
 	/// `CALLER::` has been met in it.
 	var callerContextUses: [Bool] = []
 
+	/// The invocant of the argument list in parentheses that was read
+	/// last, as in `name($object: 1, 2)`; nil when that list had none.
+	/// Whoever asked the list for an invocant takes it from here at once.
+	var indirectInvocant: Expr? = nil
+
+	/// Set when the term `**` was read and the expression it stands in
+	/// is not complete yet: that expression reports two stars mixed with
+	/// other stars under one operator.
+	var sawHyperWhatever = false
+
 	/// A character that ends the expression being parsed where an infix
 	/// operator could start with it: the `>` that closes `<name: args>` in
 	/// a regex. Inside parentheses and braces it does not count.

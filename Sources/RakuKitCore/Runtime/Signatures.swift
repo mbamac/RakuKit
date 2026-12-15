@@ -255,7 +255,11 @@ enum CoreSignatures {
 			let made = runtime.heap.keep(type == .array ? runtime.makeArray() : runtime.makeEmptyList(type: .list))
 			let given = runtime.heap.decont(arguments[1])
 			var elements = Value.absent
-			if runtime.isSeq(given) || runtime.isRange(given) {
+			if !arguments[1].isContainer && runtime.isLazySource(given) {
+				// Lazy values stay so: none is asked for here.
+				return try runtime.makeLazyList(type: type, from: given)
+			}
+			if runtime.isSeq(given) || runtime.isRange(given) || (runtime.isLazyList(given) && !arguments[1].isContainer) {
 				elements = runtime.heap.keep(try runtime.reify(given))
 			} else if runtime.heap.isList(given) && !arguments[1].isContainer {
 				elements = given
@@ -556,6 +560,10 @@ extension Runtime {
 			return
 		}
 		if heap.isList(value) {
+			if isLazyList(value) {
+				// Every element: those still to come are computed here.
+				_ = try reify(value)
+			}
 			var index = 0
 			// Read again on every turn: adding to a list can collect, and
 			// nothing of the value is held across it.
@@ -592,6 +600,13 @@ extension Runtime {
 			listPush(named, heap.pairValue(value.ref))
 			return
 		}
+		if isMatch(value) {
+			// A match stands for its captures: the numbered ones by
+			// position, the named ones by name. Its `Capture` is the match
+			// itself, so asking for it would not end.
+			unpackCaptures(of: value, positional, named, &names)
+			return
+		}
 		let method = symbols.intern("Capture")
 		guard findMethod(method, on: value).isPresent else {
 			throw cannotCapture(value)
@@ -603,6 +618,35 @@ extension Runtime {
 			throw cannotCapture(value)
 		}
 		try unpack(made, positional, named, &names)
+	}
+
+	// The captures of a match as arguments. Everything lies in rooted
+	// memory; the lists of the match are read again on every turn, since
+	// adding to a list can collect.
+	@inline(never)
+	mutating func unpackCaptures(of match: Value, _ positional: Value, _ named: Value, _ names: inout [UInt32]) {
+		var index = 0
+		while true {
+			let list = matchPositionalCaptures(of: match)
+			guard list.isObject, index < heap.listCount(list.ref) else {
+				break
+			}
+			let element = heap.listSlot(list.ref, Int64(index))
+			listPush(positional, element.isAbsent ? nilValue : element)
+			index += 1
+		}
+		// Names and values, one after the other.
+		index = 0
+		while true {
+			let list = matchNamedCaptures(of: match)
+			guard list.isObject, index + 1 < heap.listCount(list.ref) else {
+				break
+			}
+			let key = heap.decont(heap.listSlot(list.ref, Int64(index)))
+			names.append(symbols.intern(heap.string(of: key)).id)
+			listPush(named, heap.listSlot(list.ref, Int64(index + 1)))
+			index += 2
+		}
 	}
 
 	// The entries of a hash as named arguments. Everything lies in rooted
@@ -1065,6 +1109,20 @@ extension Runtime {
 	}
 
 	// MARK: The text of a signature
+
+	/// The signature of a routine as a failure shows it, with its
+	/// parentheses: `(Int $a, :$b --> Str)`.
+	///
+	/// - Parameter callable: A closure or a code object, outside of a
+	///   container.
+	/// - Returns: The text; `nil` for any other value, a routine with
+	///   several candidates among them.
+	public func signatureGist(ofCallable callable: Value) -> String? {
+		guard heap.isInvocable(callable) else {
+			return nil
+		}
+		return signatureText(ofCode: heap.codeObject(of: callable.ref), depth: 0)
+	}
 
 	// A signature as it is written between its parentheses, with them:
 	// `(Int $a, :$b --> Str)`. A parameter that takes `Any` is written

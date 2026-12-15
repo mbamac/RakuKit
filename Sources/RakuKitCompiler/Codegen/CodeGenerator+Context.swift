@@ -432,6 +432,68 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
+	// `lazy for …`, `lazy while …`, `lazy loop …`: the loop does not run
+	// where it stands. It becomes the producer of a sequence that says it
+	// is lazy, and each turn runs when its value is asked for. False,
+	// with nothing emitted, for anything else.
+	//
+	// The prefix is written in the tree as the method `lazy` called on a
+	// `do` construct, with the name standing in front of its invocant;
+	// that is what tells it from a method call the program wrote.
+	// The name the producer of `lazy for` finds the source of its loop
+	// under. No variable of a program has a space in its name.
+	static let lazySourceName = " lazy source"
+
+	@inline(never)
+	mutating func emitLazyLoop(_ call: MethodCall, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		guard call.name == "lazy", call.arguments.arguments.isEmpty,
+			call.nameRange.lowerBound <= call.invocant.range.lowerBound,
+			case .statementPrefix(let prefix) = call.invocant.kind, prefix.keyword == .do,
+			case .statement(let statement) = prefix.body
+		else {
+			return false
+		}
+		switch statement.kind {
+		case .forLoop, .whileLoop, .loop:
+			break
+		default:
+			return false
+		}
+		guard let maker = runtime.findRoutine(Runtime.lazyGatherRoutineName), runtime.findRoutine("take-rw") != nil,
+			runtime.findRoutine(Runtime.loopCollectRoutineName) != nil
+		else {
+			return false
+		}
+		let mark = nextRegister
+		var detached = statement
+		var holdsSource = false
+		if case .forLoop(var loop) = statement.kind {
+			// What a `for` loop goes through is computed here and now;
+			// only its turns wait. The producer reads it under a name no
+			// program can write, which it captures like a variable.
+			let holder = try allocate(at: position)
+			try emitExpression(loop.source, into: holder, &runtime)
+			let alias = Variable(sigil: .scalar, name: CodeGenerator.lazySourceName, range: loop.source.range)
+			// The name is looked for as the variable is written, sigil
+			// included.
+			pushName(alias.text, holder)
+			holdsSource = true
+			loop.source = Expr(kind: .variable(alias), range: loop.source.range)
+			detached.kind = .forLoop(loop)
+		}
+		let function = try compileDetachedStatement(detached, name: "", takingTurns: true, at: position, &runtime)
+		if holdsSource {
+			popTopic()
+		}
+		let window = try allocate(at: position)
+		setLine(position)
+		emitClosure(function, into: window)
+		builder.emitCallNative(maker, window, argumentCount: 1)
+		builder.emit(.move, target, window)
+		release(to: mark)
+		return true
+	}
+
 	// MARK: CALLER::
 
 	// `CALLER::`: the context the calling place handed over, `Nil` when

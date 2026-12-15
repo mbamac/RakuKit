@@ -306,7 +306,7 @@ extension Expr {
 			}
 			head.append(
 				attribute.hasLexicalAlias ? attribute.variable.sigil.rawValue + attribute.variable.name : attribute.variable.text)
-			var parts: [String] = []
+			var parts = TreeText.variableTraits(attribute.traits)
 			if let defaultValue = attribute.defaultValue {
 				parts.append("(= \(defaultValue.expression.treeDescription))")
 			}
@@ -755,6 +755,9 @@ enum TreeText {
 		for phaser in traits.phasers {
 			let block = "(arrow \(phaser.block.signature.treeDescription) \(phaser.block.body.treeDescription))"
 			parts.append("(will \(phaser.phase.rawValue) \(block))")
+		}
+		if let constraint = traits.constraint {
+			parts.append("(where \(constraint.expression.treeDescription))")
 		}
 		return parts
 	}

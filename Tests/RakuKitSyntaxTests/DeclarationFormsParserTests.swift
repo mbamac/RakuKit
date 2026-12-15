@@ -302,7 +302,7 @@ struct CaptureAndTypeParserTests {
 		#expect(environment.completedRoutines.first?.signature?.parameters.isEmpty == true)
 	}
 
-	@Test("a value after the arrow is not yet implemented", arguments: ["sub f(--> 42) { }", "sub f returns Int { }"])
+	@Test("a value after the arrow is not yet implemented", arguments: ["sub f(--> 42) { }"])
 	func returnTypeNotYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
 	}

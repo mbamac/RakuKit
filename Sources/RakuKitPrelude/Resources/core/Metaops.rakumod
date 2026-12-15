@@ -427,13 +427,11 @@ my sub cross-call(&op, &reduce, Mu \first, Mu \second, \more) {
 my sub cross-lists(&op, &reduce, \operands, $whole) {
 	my @sources;
 	my @sizes;
-	my $lazy = False;
 	my $index = 0;
 	while $index < operands.elems {
 		my \source = operand-source(operands[$index], $whole, False);
 		@sources.push(source);
 		if source.is-lazy {
-			$lazy = True;
 			@sizes.push(Inf);
 		}
 		else {
@@ -443,10 +441,18 @@ my sub cross-lists(&op, &reduce, \operands, $whole) {
 	}
 	my $pairwise = @sources.elems == 2;
 	my &combine = $pairwise ?? &op !! reduce(&op);
-	my $values = gather {
+	# Bound, not held in a scalar: the sequence given back is run when the
+	# call is sunk, so that `@a X*= 10;` assigns. It is lazy when one of
+	# the lists is, and without an end when one of them is.
+	my \values = gather {
 		cross-take(&op, &combine, $pairwise, @sources, @sizes, 0, ());
 	};
-	$lazy ?? $values.lazy !! $values.list.Seq
+	# Marked once for each list; the sequence is bound, so that marking it
+	# is not sinking it.
+	for @sources -> \source {
+		my \marked = SEQUENCE-LAZY-LIKE(values, source);
+	}
+	values
 }
 
 # Takes the combinations that start with the values in `prefix`, one from
@@ -527,13 +533,11 @@ my sub zip-lists(&op, &reduce, \operands, $whole) {
 	}
 	my $pairwise = @sources.elems == 2;
 	my &combine = $pairwise ?? &op !! reduce(&op);
-	my $values = gather {
+	# Bound, not held in a scalar, as for `X`.
+	my \values = gather {
 		zip-take(&op, &combine, $pairwise, @sources, @ends, @holds, $count);
 	};
-	if $count == Inf {
-		return $lazy ?? $values.lazy !! $values;
-	}
-	$values.list.Seq
+	$lazy ?? values.lazy !! values
 }
 
 # Without a list that has an end (`$count` is `Inf`), the zip ends where
@@ -1509,11 +1513,11 @@ sub REPEAT-VALUE(Mu $value, $count) {
 		$times = $count.Numeric;
 	}
 	if $times == Inf {
-		return (gather {
+		return SEQUENCE-LAZY(gather {
 			loop {
 				take $value;
 			}
-		}).lazy;
+		});
 	}
 	my $wanted = $times < 0 ?? 0 !! $times.Int;
 	gather {
@@ -1543,7 +1547,7 @@ sub REPEAT-THUNK($thunk, $count) {
 		$times = $count.Numeric;
 	}
 	if $times == Inf {
-		return (gather {
+		return SEQUENCE-LAZY(gather {
 			loop {
 				my $value = $thunk();
 				if $value ~~ Slip {
@@ -1560,7 +1564,7 @@ sub REPEAT-THUNK($thunk, $count) {
 					take $value ~~ Seq ?? $value.list !! $value;
 				}
 			}
-		}).lazy;
+		});
 	}
 	my @copies;
 	my $wanted = $times < 0 ?? 0 !! $times.Int;
@@ -1578,6 +1582,18 @@ sub REPEAT-THUNK($thunk, $count) {
 		$made++;
 	}
 	@copies.List.Seq
+}
+
+# `.roll(*)` of a range: values picked at random without end, each when it
+# is asked for. The interpreter hands the range here; an empty one has
+# nothing to pick from and gives an empty sequence.
+sub ROLL-ENDLESS(\source) {
+	return ().Seq if source.elems == 0;
+	SEQUENCE-LAZY(gather {
+		loop {
+			take source.roll;
+		}
+	})
 }
 
 # The methods of code.
@@ -1653,7 +1669,8 @@ my sub hyper-weights(\object, Str $name, |arguments) {
 }
 
 # Any other method, called on every leaf of the values. A set, a bag or a
-# mix among the values is a leaf.
+# mix among the values is a leaf, and so is a pair: only the operand itself
+# is walked by its value (`(a => 1, b => 2)».key` gives the keys).
 my sub hyper-deep(Mu \object, Str $name, |arguments) {
 	if quanthash(object) {
 		return hyper-leaf(object, $name, |arguments);
@@ -1662,24 +1679,31 @@ my sub hyper-deep(Mu \object, Str $name, |arguments) {
 		if object ~~ Map && !(object ~~ Hash) {
 			my @pairs;
 			for object.pairs -> $pair {
-				@pairs.push(Pair.new($pair.key, hyper-deep($pair.value, $name, |arguments)));
+				@pairs.push(Pair.new($pair.key, hyper-inner($pair.value, $name, |arguments)));
 			}
 			return Map.new(@pairs);
 		}
 		my %result;
 		for object.pairs -> $pair {
-			%result{$pair.key} = hyper-deep($pair.value, $name, |arguments);
+			%result{$pair.key} = hyper-inner($pair.value, $name, |arguments);
 		}
 		return %result;
 	}
 	if object ~~ List || object ~~ Seq || object ~~ Range {
 		my @result;
 		for object.list -> $item {
-			@result.push(hyper-deep($item, $name, |arguments));
+			@result.push(hyper-inner($item, $name, |arguments));
 		}
 		return hyper-result(object, @result);
 	}
 	hyper-leaf(object, $name, |arguments)
+}
+
+# A value inside the operand of `hyper-deep`.
+my sub hyper-inner(Mu \object, Str $name, |arguments) {
+	object ~~ Pair
+		?? hyper-leaf(object, $name, |arguments)
+		!! hyper-deep(object, $name, |arguments)
 }
 
 # The methods a list has that ask about it as a whole, or change it as a

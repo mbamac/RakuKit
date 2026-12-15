@@ -1,10 +1,3 @@
-# .values on a gather result gives an eager List until lazy lists exist
-# (stage 22), so the first assertion of the first block fails.
-@@ ok(!$i, "not yet gathered");
-#?rakukit todo 'stage 22: lazy List from gather'
-# gather { ... }.List is not lazy yet (stage 22, lazy lists); block 8.
-@@8 {
-#?rakukit skip 'stage 22: lazy List from gather'
 # The is rw trait on an attribute is stage 36 (block 14).
 @@14 {
 #?rakukit skip 'stage 36: is rw trait on an attribute'

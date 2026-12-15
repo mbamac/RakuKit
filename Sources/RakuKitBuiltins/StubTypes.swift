@@ -16,14 +16,24 @@ enum StubTypes {
 	static let table: [(name: String, feature: String)] = [
 		("Promise", "Promise"),
 		("Kept", "Kept"),
+		// `Locks` gives the stand-in the methods a lock of one task has.
 		("Lock", "Lock"),
-		("Iterator", "Iterator"),
-		("IterationEnd", "IterationEnd"),
 		("Distribution", "Distribution"),
 		("Distribution::Path", "Distribution::Path"),
 		("Proc::Async", "Proc::Async"),
 		("Complex", "Complex"),
 		("ComplexStr", "ComplexStr"),
+		("array", "array"),
+		("Supply", "Supply"),
+		("Channel", "Channel"),
+		("IterationBuffer", "IterationBuffer"),
+		("PseudoStash", "PseudoStash"),
+		("Uni", "Uni"),
+		("Proxy", "Proxy"),
+		// The class of `$*RAKU`.
+		("Raku", "Raku"),
+		// What a trait on a variable is given.
+		("Variable", "Variable"),
 	]
 
 	// The name of each routine and the feature its failure names.

@@ -1,0 +1,4 @@
+# Punning a role with .^pun is stage 37; the call aborts the file, so the whole
+# block is skipped.
+@@12 {
+#?rakukit skip 'stage 37: Iterable.^pun'

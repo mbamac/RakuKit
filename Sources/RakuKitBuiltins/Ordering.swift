@@ -410,13 +410,7 @@ enum Ordering {
 	// Whether a rooted list has an element at `index`, computing it when
 	// the list has a part not computed yet.
 	static func hasElement(_ runtime: inout Runtime, _ list: Value, _ index: Int) throws(Raise) -> Bool {
-		if index < runtime.heap.listCount(list.ref) {
-			return true
-		}
-		if !runtime.isLazyList(list) {
-			return false
-		}
-		return try runtime.reifyList(list, toCount: index + 1)
+		try runtime.firstElements(of: list, index + 1) > index
 	}
 
 	// The elements of a value as a list; the pairs of a hash sorted. A
@@ -586,8 +580,8 @@ enum Ordering {
 	static func routineExtreme(_ runtime: inout Runtime, _ arguments: Arguments, wanted: Int) throws(Raise) -> Value {
 		let by = runtime.namedArgument("by", of: arguments)
 		if arguments.count == 1 && runtime.isRange(runtime.heap.decont(arguments[0])) && by.isAbsent {
-			let range = runtime.heap.decont(arguments[0])
-			return try runtime.callMethod(runtime.symbols.intern(wanted < 0 ? "min" : "max"), on: range)
+			// The adverbs `:k`, `:kv`, `:p` go on with the arguments.
+			return try RangeMethods.end(&runtime, runtime.heap.decont(arguments[0]), wanted: wanted, arguments)
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -632,11 +626,11 @@ enum Ordering {
 		return try minmax(&runtime, list)
 	}
 
-	// Refuses a list with a part not computed yet and a lazy `Seq`; a
-	// range answers `.min`, `.max` and `.minmax` itself.
+	// Refuses a lazy list or `Seq`, and computes one nobody called lazy;
+	// a range answers `.min`, `.max` and `.minmax` itself.
 	static func refuseLazy(_ runtime: inout Runtime, _ value: Value, _ action: String) throws(Raise) {
-		if runtime.isLazyList(value) || (runtime.isSeq(value) && runtime.isLazySource(value)) {
-			throw runtime.lazyListRefused(action)
+		if runtime.heap.isList(value) || runtime.isSeq(value) {
+			try runtime.refuseLazy(value, action)
 		}
 	}
 

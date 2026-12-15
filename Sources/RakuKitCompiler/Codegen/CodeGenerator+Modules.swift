@@ -390,8 +390,8 @@ extension CodeGenerator {
 	// captures of a constant has to be the cell the constant is computed
 	// into.
 	@inline(never)
-	mutating func emitConstantHomes(_ statements: [Statement], in registers: [String: Register], _ runtime: inout Runtime) {
-		for expression in TreeSurvey.constants(in: statements) {
+	mutating func emitConstantHomes(_ constants: [Expr], in registers: [String: Register], _ runtime: inout Runtime) {
+		for expression in constants {
 			guard case .constantDeclaration(let declaration) = expression.kind,
 				let name = CodeGenerator.constantName(declaration), let home = registers[name]
 			else {
@@ -407,8 +407,8 @@ extension CodeGenerator {
 	// they are written, and exports those the unit of a module marks. The
 	// names have their cells already; see `emitConstantHomes`.
 	@inline(never)
-	mutating func emitConstants(of scope: ScopeID, _ statements: [Statement], _ runtime: inout Runtime) throws {
-		for expression in TreeSurvey.constants(in: statements) {
+	mutating func emitConstants(of scope: ScopeID, _ constants: [Expr], _ runtime: inout Runtime) throws {
+		for expression in constants {
 			guard case .constantDeclaration(let declaration) = expression.kind else {
 				continue
 			}

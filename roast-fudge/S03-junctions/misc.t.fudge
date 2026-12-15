@@ -1,21 +1,6 @@
-# The comparison helper from the test utilities needs a lock (stage 53).
-@@ is-deeply-junction Junction.new([^3], :type<all> ),
-#?rakukit skip 'stage 53: Lock in is-deeply-junction'
-@@ is-deeply-junction Junction.new([^3], :type<one> ),
-#?rakukit skip 'stage 53: Lock in is-deeply-junction'
-@@ is-deeply-junction Junction.new([^3], :type<any> ),
-#?rakukit skip 'stage 53: Lock in is-deeply-junction'
-@@ is-deeply-junction Junction.new([^3], :type<none>),
-#?rakukit skip 'stage 53: Lock in is-deeply-junction'
-@@ is-deeply-junction $j.raku.EVAL, $j, "Junction.raku on $t junction roundtrips";
-#?rakukit skip 'stage 53: Lock in is-deeply-junction'
 # The helper that runs a program in a separate process needs Proc::Async (stage 56).
 @@ doesn't-hang 'my $j = 1; $j ' ~ $op ~ '= 2; print $j.gist',
 #?rakukit skip 'stage 56: Proc::Async in the hang check'
-@@ is-deeply-junction (all("a","b","c") ~ any("d","e")),
-#?rakukit skip 'stage 53: Lock in is-deeply-junction'
-@@ is-deeply-junction (any("a","b","c") ~ all("d","e")),
-#?rakukit skip 'stage 53: Lock in is-deeply-junction'
 # The method substr-eq is not in the library yet (stage 43); the missing method
 # stops the file on the last assertion.
 @@ is-deeply "foo".substr-eq("f"|"b"), (True | False),   'substr-eq';

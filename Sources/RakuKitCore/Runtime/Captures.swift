@@ -62,8 +62,9 @@ enum CoreCaptures {
 		let namedCount = runtime.namedArgumentCount(of: arguments)
 		index = 0
 		while index < namedCount {
-			// A name passed twice keeps the value passed last.
-			let value = runtime.heap.decont(runtime.namedArgumentValue(at: index, of: arguments))
+			// A name passed twice keeps the argument passed last; like a
+			// positional one it keeps the container it was written with.
+			let value = runtime.namedArgumentValue(at: index, of: arguments)
 			runtime.hashBind(named.ref, key: runtime.namedArgumentName(at: index, of: arguments), value)
 			index += 1
 		}
@@ -85,7 +86,13 @@ enum CoreCaptures {
 		if runtime.isCapture(content) {
 			content = runtime.heap.field(content.ref, CaptureObjectLayout.positional)
 		}
-		if runtime.isSeq(content) || runtime.isRange(content) {
+		if runtime.isLazySource(content) {
+			// A lazy `Slip`: none of the values is asked for here, and
+			// the list it is put into takes them when it is asked.
+			return try runtime.makeLazyList(type: .slip, from: content)
+		}
+		if runtime.isSeq(content) || runtime.isRange(content) || runtime.isLazyList(content) {
+			// Values still to come that are not lazy are computed now.
 			content = runtime.heap.keep(try runtime.reify(content))
 		} else if runtime.heap.isHash(content) {
 			content = runtime.heap.keep(runtime.hashPairs(content.ref))
@@ -115,11 +122,8 @@ enum CoreCaptures {
 		guard type.isObject, wantsDefined.isInt else {
 			throw runtime.fail(.invalidOperand, "definite-type needs a type and a number")
 		}
-		let made = runtime.definiteTypeType()
-		let object = runtime.heap.allocate(type: made, fieldCount: DefiniteTypeLayout.fieldCount)
-		runtime.heap.setField(object, DefiniteTypeLayout.type, runtime.heap.decont(arguments[0]))
-		runtime.heap.setField(object, DefiniteTypeLayout.wantsDefined, wantsDefined)
-		return .object(object)
+		// The argument lies in a register of the caller for the whole call.
+		return runtime.makeDefiniteType(type, wantsDefined: wantsDefined.intValue != 0)
 	}
 
 	// The narrowed type accepts what the type accepts, when it is defined
@@ -384,7 +388,18 @@ extension Runtime {
 		addMethod("raku", to: type, CoreCaptures.definiteRaku)
 		addMethod("gist", to: type, CoreCaptures.definiteGist)
 		addMethod("Str", to: type, CoreCaptures.definiteRaku)
+		classSupport.definiteType = type
 		return type
+	}
+
+	// A type narrowed to instances or to type objects, as a value.
+	// `type` has to be reachable from a root: the allocation can collect.
+	mutating func makeDefiniteType(_ type: Value, wantsDefined: Bool) -> Value {
+		let made = definiteTypeType()
+		let object = heap.allocate(type: made, fieldCount: DefiniteTypeLayout.fieldCount)
+		heap.setField(object, DefiniteTypeLayout.type, type)
+		heap.setField(object, DefiniteTypeLayout.wantsDefined, .int(wantsDefined ? 1 : 0))
+		return .object(object)
 	}
 
 	/// Tells whether a value is a `Capture` that is not a type object.
@@ -398,8 +413,9 @@ extension Runtime {
 	}
 
 	/// Makes a `Capture` of a `List` of positional arguments and a `Map`
-	/// of named ones. Both lie in rooted memory, hold values without
-	/// containers, and are not changed afterwards.
+	/// of named ones. Both lie in rooted memory and are not changed
+	/// afterwards; an element that is a container is the variable the
+	/// argument was passed in.
 	///
 	/// - Returns: The capture; not rooted.
 	public mutating func makeCapture(positional: Value, named: Value) -> Value {
@@ -418,7 +434,11 @@ extension Runtime {
 		let list = heap.keep(makeEmptyList(type: .list, capacity: max(arguments.positionalCount - start, 0)))
 		var index = start
 		while index < arguments.positionalCount {
-			listPush(list, heap.decont(arguments.positional[index]))
+			// An argument keeps the container it was passed in: assigning
+			// to an element of the capture assigns to the caller's
+			// variable, and a signature the capture is passed on to can
+			// ask for the variable itself (`is rw`).
+			listPush(list, arguments.positional[index])
 			index += 1
 		}
 		let hash = heap.keep(makeHash(type: .map))
@@ -426,7 +446,8 @@ extension Runtime {
 			index = 0
 			while index < arguments.namedCount {
 				if !isDeclaredName(arguments, index, info) {
-					hashBind(hash.ref, key: symbols.name(of: Symbol(id: names[index])), heap.decont(named[index]))
+					// A name passed twice keeps the argument passed last.
+					hashBind(hash.ref, key: symbols.name(of: Symbol(id: names[index])), named[index])
 				}
 				index += 1
 			}

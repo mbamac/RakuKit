@@ -421,7 +421,7 @@ struct DeclarationErrorFieldTests {
 			]),
 		DeclarationErrorCase(
 			code: "my Int ($a, Str $b)", typeName: "X::Syntax::Variable::ConflictingTypes",
-			fields: [Field("outer", .string("Int")), Field("inner", .string("Str"))]),
+			fields: [Field("outer", .type("Int")), Field("inner", .type("Str"))]),
 		DeclarationErrorCase(
 			code: "my Int constant @q = 1", typeName: "X::ParametricConstant", fields: []),
 		DeclarationErrorCase(

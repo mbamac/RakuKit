@@ -1,8 +1,19 @@
-// `===`: whether two values are the same thing.
+// `===`: whether two values are the same thing; `.WHICH`, what tells them
+// apart, and the types `ObjAt` and `ValueObjAt` it gives.
 
 import RakuKitCore
 
+/// Field indices of an `ObjAt` or a `ValueObjAt`.
+enum ObjAtLayout {
+	/// The text of the identity, a `Str`.
+	static let text = 0
+	static let fieldCount = 1
+}
+
 enum ValueIdentity {
+	static let objAtName = "ObjAt"
+	static let valueObjAtName = "ValueObjAt"
+
 	static func install(into runtime: inout Runtime) {
 		runtime.registerRoutine("infix:<===>", infixIdentical)
 	}
@@ -10,23 +21,245 @@ enum ValueIdentity {
 	// Installed after everything else, so that the native functions
 	// registered before keep their numbers.
 	static func installWhich(into runtime: inout Runtime) {
+		guard let objAt = try? runtime.defineType(name: objAtName, parents: [.any]),
+			let valueObjAt = try? runtime.defineType(name: valueObjAtName, parents: [objAt])
+		else {
+			fatalError("RakuKit: the types \(objAtName) and \(valueObjAtName) cannot be defined")
+		}
 		runtime.addMethod("WHICH", to: .mu, muWhich)
+		for type in [objAt, valueObjAt] {
+			runtime.addMethod("new", to: type, objAtNew)
+			runtime.addMethod("Str", to: type, objAtStr)
+			runtime.addMethod("gist", to: type, objAtGist)
+			runtime.addMethod("raku", to: type, objAtRaku)
+			runtime.addMethod("WHICH", to: type, objAtWhich)
+		}
 	}
 
-	// `.WHICH`: the text of the identity of the invocant, the one a hash
-	// that keeps its keys as objects keys it by. A range is a value, told
-	// by its type and the text that makes it.
+	// MARK: ObjAt
+
+	/// Makes the identity of a value: a `ValueObjAt` for a value told by
+	/// what it holds, an `ObjAt` for an object told by where it lives.
+	///
+	/// - Returns: The object; not rooted.
+	static func makeObjAt(_ runtime: inout Runtime, _ text: String, isValue: Bool) -> Value {
+		let name = isValue ? valueObjAtName : objAtName
+		guard let type = runtime.findType(named: name) else {
+			return runtime.heap.makeStr(text)
+		}
+		return makeObjAt(&runtime, text, type: type)
+	}
+
+	// An identity of the given type; not rooted.
+	static func makeObjAt(_ runtime: inout Runtime, _ text: String, type: TypeID) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let string = runtime.heap.keep(runtime.heap.makeStr(text))
+		let object = runtime.heap.allocate(type: type, fieldCount: ObjAtLayout.fieldCount)
+		runtime.heap.setField(object, ObjAtLayout.text, string)
+		return .object(object)
+	}
+
+	/// Whether a value is an instance of `ObjAt`, `ValueObjAt` among them.
+	static func isObjAt(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		guard value.isObject, !runtime.heap.header(of: value.ref).isTypeObject,
+			let type = runtime.findType(named: objAtName)
+		else {
+			return false
+		}
+		return runtime.types.isSubtype(runtime.heap.typeID(of: value), of: type)
+	}
+
+	// The text of an identity.
+	static func objAtText(_ runtime: borrowing Runtime, _ value: Value) -> String {
+		runtime.heap.string(of: runtime.heap.field(value.ref, ObjAtLayout.text))
+	}
+
+	// `ObjAt.new(text)`: an identity of the invocant's type with the text.
+	static func objAtNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count < 2 {
+			throw runtime.fail(.wrongArgumentCount, "Too few positionals passed; expected 2 arguments but got \(arguments.count)")
+		}
+		try Support.expect(2, arguments, "new", &runtime)
+		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		let text = try runtime.stringify(arguments[1])
+		return makeObjAt(&runtime, text, type: type)
+	}
+
+	// `.Str` of an identity: its text.
+	static func objAtStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard isObjAt(runtime, invocant) else {
+			return try TextForms.undefinedStr(&runtime, invocant)
+		}
+		return runtime.heap.field(invocant.ref, ObjAtLayout.text)
+	}
+
+	// `.gist` of an identity: its text.
+	static func objAtGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard isObjAt(runtime, invocant) else {
+			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
+		}
+		return runtime.heap.field(invocant.ref, ObjAtLayout.text)
+	}
+
+	// `.raku` of an identity: the call that makes it, `ValueObjAt.new("Int|42")`.
+	static func objAtRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		let name = runtime.typeName(of: invocant)
+		guard isObjAt(runtime, invocant) else {
+			return runtime.heap.makeStr(name)
+		}
+		return runtime.heap.makeStr(name + ".new(" + StringMethods.quoted(objAtText(runtime, invocant)) + ")")
+	}
+
+	// `.WHICH` of an identity: an identity of the same type, its text
+	// behind the name of the type.
+	static func objAtWhich(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard isObjAt(runtime, invocant) else {
+			return try muWhich(&runtime, arguments)
+		}
+		let type = runtime.heap.typeID(of: invocant)
+		return makeObjAt(&runtime, runtime.typeName(of: invocant) + "|" + objAtText(runtime, invocant), type: type)
+	}
+
+	// MARK: WHICH
+
+	// `.WHICH`: the identity of the invocant. A value told by what it
+	// holds (a number, a string, a range, a version, a capture or a pair
+	// of such values, a type object) gives a `ValueObjAt` of its type and
+	// content; any other object an `ObjAt` of its type and its place.
 	static func muWhich(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
-		if runtime.isRange(invocant) {
-			let text = try RangeForms.text(&runtime, invocant.ref)
-			return runtime.heap.makeStr(runtime.typeName(of: invocant) + "|" + text)
+		let which = try whichText(&runtime, invocant)
+		return makeObjAt(&runtime, which.text, isValue: which.isValue)
+	}
+
+	/// The text of the identity of a value, outside of a container, and
+	/// whether it is told by what it holds.
+	static func whichText(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> (text: String, isValue: Bool) {
+		if value.isAbsent {
+			return ("Any|U", true)
 		}
-		if invocant.isNum {
-			// Shown by its text, which tells `0e0` from `-0e0` too.
-			return runtime.heap.makeStr("Num|" + (try runtime.stringify(invocant)))
+		if value.isBool {
+			return (value.boolValue ? "Bool|1" : "Bool|0", true)
 		}
-		return runtime.heap.makeStr(try runtime.identityText(of: invocant))
+		if value.isInt || value.isNativeInt {
+			return ("Int|\(value.intValue)", true)
+		}
+		if value.isNum || value.isNativeNum {
+			// Its text tells `0e0` from `-0e0` too.
+			return ("Num|" + (try runtime.stringify(value)), true)
+		}
+		guard value.isObject else {
+			return ("Mu|", true)
+		}
+		let name = runtime.typeName(of: value)
+		if runtime.heap.header(of: value.ref).isTypeObject {
+			return (name + "|U\(value.ref.index)", true)
+		}
+		if runtime.heap.isStr(value) {
+			let text = runtime.heap.string(of: value)
+			if Allomorphs.isAllomorph(runtime, value) {
+				// An allomorph is its number and its text.
+				let number = try whichText(&runtime, Allomorphs.numericPart(runtime, value))
+				return (name + "|" + number.text + "|Str|" + text, true)
+			}
+			return (name + "|" + text, true)
+		}
+		if runtime.heap.isBigInt(value) {
+			return (name + "|" + runtime.intDecimalString(value), true)
+		}
+		if runtime.heap.isRational(value) {
+			let parts = runtime.rationalParts(of: value)
+			return (name + "|" + (try runtime.stringify(parts.numerator)) + "/" + (try runtime.stringify(parts.denominator)), true)
+		}
+		if runtime.isRange(value) {
+			return (name + "|" + (try RangeForms.text(&runtime, value.ref)), true)
+		}
+		if Versions.isVersion(runtime, value) {
+			return (name + "|" + Versions.text(runtime, value), true)
+		}
+		if runtime.isCapture(value) && runtime.heap.typeID(of: value) == runtime.captureType() {
+			return (try captureWhich(&runtime, value), true)
+		}
+		if runtime.heap.isPair(value), let text = try pairWhich(&runtime, value) {
+			return (text, true)
+		}
+		return (name + "|\(value.ref.index)", false)
+	}
+
+	// The identity of a capture: the identities of its positional
+	// arguments, of the container of one that has it, then those of its
+	// named arguments by name in order: `Capture|(Int|1)|a(Int|2)`.
+	static func captureWhich(_ runtime: inout Runtime, _ capture: Value) throws(Raise) -> String {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(capture)
+		var text = "Capture"
+		let positional = Captures.positional(runtime, capture)
+		if positional.isObject && runtime.heap.listCount(positional.ref) > 0 {
+			text += "|"
+			var index = 0
+			while index < runtime.heap.listCount(positional.ref) {
+				let slot = runtime.heap.listSlot(positional.ref, Int64(index))
+				if slot.isContainer {
+					text += "(Scalar|\(slot.ref.index))"
+				} else {
+					text += "(" + (try whichText(&runtime, slot.isAbsent ? runtime.nilValue : slot)).text + ")"
+				}
+				index += 1
+			}
+		}
+		let named = Captures.named(runtime, capture)
+		if named.isObject && runtime.heap.isHash(named) {
+			var entries: [(key: String, slot: Value)] = []
+			var entry = 0
+			while entry < runtime.heap.hashEntryCount(named.ref) {
+				let key = runtime.heap.hashEntryKey(named.ref, entry)
+				if !key.isAbsent {
+					entries.append((runtime.heap.string(of: key), runtime.heap.hashEntrySlot(named.ref, entry)))
+				}
+				entry += 1
+			}
+			for entry in entries.sorted(by: { $0.key < $1.key }) {
+				text += "|" + entry.key + "(" + (try whichText(&runtime, runtime.heap.decont(entry.slot))).text + ")"
+			}
+		}
+		return text
+	}
+
+	// The identity of a pair whose key and value are both told by what
+	// they hold, `Pair|(Str|a)|(Int|1)`; nil for any other pair, which is
+	// an object like any other.
+	static func pairWhich(_ runtime: inout Runtime, _ pair: Value) throws(Raise) -> String? {
+		let slot = runtime.heap.pairValue(pair.ref)
+		if slot.isContainer {
+			return nil
+		}
+		let key = try whichText(&runtime, runtime.heap.decont(runtime.heap.pairKey(pair.ref)))
+		let value = try whichText(&runtime, slot)
+		guard key.isValue && value.isValue else {
+			return nil
+		}
+		return runtime.typeName(of: pair) + "|(" + key.text + ")|(" + value.text + ")"
+	}
+
+	// The identity of a value told by what it holds, or nil for another
+	// value, or one whose identity cannot be told (its failure is
+	// dropped).
+	static func valueWhich(_ runtime: inout Runtime, _ value: Value) -> String? {
+		do {
+			let which = try whichText(&runtime, value)
+			return which.isValue ? which.text : nil
+		} catch {
+			if runtime.takeFailure() == nil {
+				_ = runtime.takeFault()
+			}
+			return nil
+		}
 	}
 
 	// With fewer than two operands nothing can differ.
@@ -108,6 +341,18 @@ enum ValueIdentity {
 				return false
 			}
 			return runtime.intCompare(x.denominator, y.denominator) == 0
+		}
+		// Two identities of one type are the same when their texts are.
+		if isObjAt(runtime, a) && isObjAt(runtime, b) {
+			return objAtText(runtime, a) == objAtText(runtime, b)
+		}
+		// A capture, and a pair, of values told by what they hold is such a
+		// value too.
+		if (runtime.isCapture(a) && runtime.isCapture(b)) || (runtime.heap.isPair(a) && runtime.heap.isPair(b)) {
+			guard let left = valueWhich(&runtime, a), let right = valueWhich(&runtime, b) else {
+				return false
+			}
+			return left == right
 		}
 		return false
 	}

@@ -143,19 +143,11 @@ sub exception-text($error) {
 	$text;
 }
 
-# The form `.raku` has for a list or a hash held in a scalar, which is what
-# a routine parameter makes of it. A junction is shown as it is.
+# The form `.raku` has for a value as a routine parameter holds it: `.raku`
+# itself marks a list or a hash held in a scalar with `$`. A junction is
+# shown as it is.
 sub deep-raku(Mu $value) {
-	my $text = $value.raku;
-	if $value.defined {
-		if $value.WHAT ~~ List {
-			$text = '$' ~ $text;
-		}
-		elsif $value.WHAT ~~ Hash {
-			$text = '$' ~ $text;
-		}
-	}
-	$text;
+	$value.raku;
 }
 
 sub abs-of($number) {

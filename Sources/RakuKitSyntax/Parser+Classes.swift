@@ -33,10 +33,21 @@ extension Parser {
 		let nameStart = lexer.position
 		// Without a name the class is a value and nothing else: it is
 		// declared nowhere, and its body follows the keyword at once.
-		let isAnonymous = lexer.peek() == "{"
-		if isAnonymous && (scope != nil || isGrammar) {
-			throw notYetImplemented("Classes without a name that have a declarator, and grammars without a name", at: nameStart)
+		// Two colons with no word after them stand where the name would:
+		// they say outright that there is none, and traits may follow.
+		let hasEmptyName =
+			lexer.peek() == ":" && lexer.peek(1) == ":" && !CharacterClass.isIdentifierStart(lexer.peek(2))
+		let isAnonymous = lexer.peek() == "{" || hasEmptyName
+		if hasEmptyName {
+			lexer.advance()
+			lexer.advance()
 		}
+		if isAnonymous && isGrammar {
+			throw notYetImplemented("Grammars without a name", at: nameStart)
+		}
+		// A declarator in front of a class without a name has nothing to
+		// declare; the class is the same value with it and without it.
+		let scope = isAnonymous ? nil : scope
 		let name: Name
 		let nameEnd: Int
 		if isAnonymous {
@@ -505,10 +516,14 @@ extension Parser {
 		if CharacterClass.isOne(lexer.peek(), of: "[{(<") {
 			throw notYetImplemented("Shapes in attribute declarations", at: lexer.position)
 		}
-		var probe = lexer
-		try probe.skipWhitespace()
-		if let word = probe.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
-			throw notYetImplemented("Traits on attributes", at: probe.position)
+		var traitDefault: AttributeDefault? = nil
+		var isRW = false
+		let traits = try parseAttributeTraits(
+			sigil: variable.sigil, variableStart: variableStart, traitDefault: &traitDefault, isRW: &isRW)
+		if isRW && variable.twigil != .accessor {
+			// Without an accessor there is nothing the trait could make writable.
+			let shown = "\(variable.sigil.rawValue)!\(variable.name)"
+			worries.append(makeError(.adHoc(payload: "useless use of 'is rw' on \(shown)"), at: variableStart))
 		}
 
 		if hasLexicalAlias {
@@ -549,10 +564,99 @@ extension Parser {
 		}
 
 		let declaration = AttributeDeclaration(
-			type: type, variable: variable, defaultValue: defaultValue, hasLexicalAlias: hasLexicalAlias)
+			type: type, variable: variable, defaultValue: defaultValue, hasLexicalAlias: hasLexicalAlias,
+			traits: traits, traitDefault: traitDefault, isRW: isRW)
 		return TermResult(
 			expression: Expr(kind: .attributeDeclaration(declaration), range: SourceRange(start, lexer.position)),
 			acceptsPostfix: false)
+	}
+
+	/// Puts the return type a trait of a method gives where `-->` in its
+	/// signature would put it. A method without a signature of its own,
+	/// and one whose signature names a return type already, are not
+	/// handled.
+	@inline(never)
+	func setReturnType(_ type: TypeConstraint?, ofMethod signature: inout Signature?) throws {
+		guard let type else {
+			return
+		}
+		guard signature != nil, signature?.returnType == nil else {
+			throw notYetImplemented(
+				"A return type given by a trait of a method without a signature of its own",
+				at: type.range.lowerBound)
+		}
+		signature?.returnType = type
+	}
+
+	/// Parses the traits after the name of an attribute; the cursor is
+	/// just past the name and ends up past the last trait.
+	///
+	/// Four are handled: `is default(…)`, `is rw`, `is Type` on an array
+	/// or a hash, and a condition after `where`, which comes last. The
+	/// ones after `is` come in any order.
+	/// - Parameters:
+	///   - sigil: The sigil of the attribute.
+	///   - variableStart: Where the variable starts; worries point there.
+	///   - traitDefault: Set to the expression of `is default(…)` and the
+	///     scope it was read in, when the trait is written.
+	///   - isRW: Set to true when `is rw` is written.
+	@inline(never)
+	mutating func parseAttributeTraits(
+		sigil: Sigil,
+		variableStart: Int,
+		traitDefault: inout AttributeDefault?,
+		isRW: inout Bool
+	) throws -> VariableTraits {
+		var traits = VariableTraits()
+		while true {
+			var probe = lexer
+			try probe.skipWhitespace()
+			guard let word = probe.peekIdentifier(), Parser.traitKeywords.contains(word.text),
+				isKeywordEnd(at: word.end)
+			else {
+				break
+			}
+			let traitStart = probe.position
+			probe.position = word.end
+			try probe.skipWhitespace()
+			if word.text == "where" {
+				lexer.position = probe.position
+				if isAtListEnd() {
+					throw makeError(.malformed(what: "has"), at: traitStart)
+				}
+				traits.constraint = try parseWhereClause(tighterThan: .itemAssignment)
+				break
+			}
+			guard word.text == "is", let written = probe.peekIdentifier() else {
+				throw notYetImplemented("Traits on attributes", at: traitStart)
+			}
+			if written.text == "default" && lexer.scalar(at: written.end) == "(" {
+				// The value is an expression read where the class is
+				// declared; it sees what is declared around the class. It
+				// has a scope of its own, so that it can be compiled apart
+				// from the body of the class, like the value after `=`.
+				lexer.position = written.end
+				let scope = openScope(.attributeDefault)
+				let value = try parseParenthesizedTerm().expression
+				closeScope()
+				traits.defaultValue = value
+				traitDefault = AttributeDefault(expression: value, scope: scope)
+			} else if written.text == "rw" && isKeywordEnd(at: written.end)
+				&& !CharacterClass.isOne(lexer.scalar(at: written.end), of: "(:<[")
+			{
+				// An argument after the trait is not handled.
+				if isRW {
+					worries.append(makeError(.adHoc(payload: "Duplicate 'is rw' trait"), at: variableStart))
+				}
+				isRW = true
+				lexer.position = written.end
+			} else if sigil == .array || sigil == .hash, let type = try parseContainerType(at: probe.position) {
+				try setContainerType(type, in: &traits, at: traitStart)
+			} else {
+				throw notYetImplemented("Traits on attributes", at: traitStart)
+			}
+		}
+		return traits
 	}
 
 	// MARK: Methods
@@ -584,15 +688,26 @@ extension Parser {
 		if let word = lexer.peekIdentifier() {
 			// Any word names a method, also one that is a keyword elsewhere.
 			var nameEnd = word.end
+			var operatorName: String? = nil
 			if lexer.scalar(at: word.end) == ":" {
-				// `a:b<c>` is a plain name that happens to be long.
-				guard let extended = nameExtensionEnd(from: word.end) else {
+				if let extended = nameExtensionEnd(from: word.end) {
+					// `a:b<c>` is a plain name that happens to be long.
+					nameEnd = extended
+				} else if let category = OperatorCategory(rawValue: word.text),
+					let named = operatorRoutineName(category: category, colonAt: word.end)
+				{
+					// `postcircumfix:<{ }>`: a method under the name the
+					// routine of an operator goes by. It is a method like
+					// any other, found by that name alone; no operator
+					// applied to the object calls it.
+					operatorName = named.name
+					nameEnd = named.end
+				} else {
 					throw notYetImplemented("Method names of this form", at: lexer.position)
 				}
-				nameEnd = extended
 			}
 			let range = SourceRange(lexer.position, nameEnd)
-			let methodName = lexer.source.text(in: lexer.position..<nameEnd)
+			let methodName = operatorName ?? lexer.source.text(in: lexer.position..<nameEnd)
 			name = methodName
 			nameRange = range
 			lexer.position = nameEnd
@@ -636,7 +751,11 @@ extension Parser {
 			try lexer.skipWhitespace()
 		}
 		let traitsStart = lexer.position
-		let (traits, export) = try parseRoutineTraits(unsupported: "Traits on methods")
+		var returnType: TypeConstraint? = nil
+		let (traits, export) = try parseRoutineTraits(unsupported: "Traits on methods", returnType: &returnType)
+		if returnType != nil {
+			try setReturnType(returnType, ofMethod: &signature)
+		}
 		if let export, export.tags != [ExportTrait.defaultTag] {
 			throw notYetImplemented("Export tags on methods", at: traitsStart)
 		}

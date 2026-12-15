@@ -13,12 +13,6 @@
 #?rakukit emit for ^14 -> $idx { my $ref = @is_prime[$idx]; #
 @@ is +primetest($idx + 2), $ref, "primality test for { $idx + 2 } works";
 #?rakukit skip 'stage 26: .kv on Array'
-# The comparison helper from the test utilities needs a lock (stage 53); the
-# first call stops the file. Both calls (one per order of autothreading) are skipped.
-@@ is-deeply-junction $res,
-#?rakukit skip 'stage 53: Lock in is-deeply-junction'
-@@2 is-deeply-junction $res,
-#?rakukit skip 'stage 53: Lock in is-deeply-junction'
 # The subtest looks up variables and routines by a symbolic name (stage 38); the
 # expression in its plan stops the compilation of the whole file. The subtest is
 # hidden by an embedded comment with curly brackets, opened and closed by emit

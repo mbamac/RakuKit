@@ -186,7 +186,9 @@ public enum Opcode: UInt8, CaseIterable, Sendable {
 	case decont
 	/// `r[a] =` a new `Scalar` with the descriptor `constant[bc]`
 	case newScalar
-	/// assigns `r[b]` to the container `r[a]`
+	/// assigns `r[b]` to the container `r[a]`; operand c, when it is not
+	/// 0, is the register of what `r[a]` was read out of as an element,
+	/// which only the report of a failed assignment looks at
 	case assign
 
 	// MARK: Arithmetic

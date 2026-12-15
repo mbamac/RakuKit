@@ -81,14 +81,22 @@ struct ReductionThunkParserTests {
 		"[xx] $a, 2",
 		// The reversed operator computes the right operand first.
 		"[R&&] 0, $a",
-		// A star is a value that is a code block already.
-		"[&&] 0, *+1",
-		"[||] 0, *+1",
 	])
 	func notThunked(code: String) throws {
 		let text = try tree(code, declared: reductionVariables)
 		#expect(!text.contains("METAOP_THUNKED"), "parsing \(code): \(text)")
 		#expect(!text.contains("whatever-code 0 (var $a)"), "parsing \(code): \(text)")
+	}
+
+	// Code made of stars is a value of the reduction; the thunked form hands
+	// it over as it is, where the routine of the operator would call it.
+	@Test("code made of stars sends a reduction through the thunked form", arguments: [
+		"[&&] 0, *+1",
+		"[||] 0, *+1",
+	])
+	func starCodeIsHandedOver(code: String) throws {
+		let text = try tree(code, declared: reductionVariables)
+		#expect(text.contains("METAOP_THUNKED"), "parsing \(code): \(text)")
 	}
 
 	@Test("a pair is a value in a reduction and is not made a code block", arguments: ["[&&] 1, foo => $a"])

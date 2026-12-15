@@ -222,6 +222,7 @@ enum CharacterMethods {
 		var needles: [[Character]] = []
 		let isNeedleList = runtime.heap.isList(wanted) && !Support.isTypeObject(runtime, wanted) && !runtime.isJunction(wanted)
 		if kind != .all && isNeedleList {
+			try runtime.refuseLazy(wanted, name)
 			// The count is read again on every turn: `.Str` of an element
 			// is a method call, and it may change the list.
 			var element = 0

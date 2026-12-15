@@ -404,6 +404,15 @@ extension Runtime {
 		guard let native = findRoutine(name) else {
 			return nil
 		}
+		return callableValue(of: native, named: name)
+	}
+
+	// A native function as a value that can be called: code that hands
+	// every argument it is called with, as it was passed, to the
+	// function. Made once for each function and kept. A built-in routine
+	// by its name, and a built-in method called by a qualified name
+	// (`self.Mu::WHICH`), whose first argument is the invocant.
+	mutating func callableValue(of native: NativeID, named name: String) -> Value? {
 		if let root = operatorValues[native.raw] {
 			return heap.permanentRoot(root)
 		}

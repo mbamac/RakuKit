@@ -829,7 +829,13 @@ extension Parser {
 			}
 			let value = curryingWhatever(operand)
 			switch value.kind {
-			case .term("*"), .whateverCode, .pair:
+			case .whateverCode:
+				// Code made of stars is a value of the reduction: marking the
+				// arguments as changed routes it through the thunked form,
+				// which hands such code over without calling it.
+				isChanged = true
+				continue
+			case .term("*"), .pair:
 				continue
 			default:
 				break

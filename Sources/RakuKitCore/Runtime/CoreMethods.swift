@@ -57,9 +57,37 @@ enum CoreMethods {
 	}
 
 	// `Mu.WHAT`: the type object of the invocant's type, which for a type
-	// object is the invocant itself. No allocation.
+	// object is the invocant itself. No allocation, except the first time
+	// an array or a hash with typed elements is asked: its type is made
+	// then.
 	static func muWhat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		runtime.typeObject(of: arguments[0])
+		let value = arguments[0]
+		if value.isObject, runtime.heap.isList(value) || runtime.heap.isHash(value),
+			let typed = runtime.typedContainerObject(of: value)
+		{
+			// An array or a hash declared with a type for its elements.
+			return typed
+		}
+		if value.isObject, runtime.classSupport.definiteType != .null,
+			runtime.heap.typeID(of: value) == runtime.classSupport.definiteType,
+			!runtime.heap.header(of: value.ref).isTypeObject
+		{
+			// `Int:D` is a type, though it is kept as a value that holds
+			// one: asked what it is, it is itself. A type parameter of a
+			// role given `Int:D` stands for just that.
+			return value
+		}
+		return runtime.typeObject(of: value)
+	}
+
+	// What a type object gives as a string: nothing, with a warning. The
+	// value lies in rooted memory; the warning can run code.
+	static func uninitializedStr(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Value {
+		try runtime.warn(
+			"Use of uninitialized value of type \(runtime.typeName(of: value)) in string context.\n"
+				+ "Methods .^name, .raku, .gist, or .say can be used to stringify it to something meaningful."
+		)
+		return runtime.heap.makeStr("")
 	}
 
 	// `Int.Str`: an allocation whose result is returned at once, the type
@@ -70,11 +98,7 @@ enum CoreMethods {
 		if !runtime.heap.isDefined(invocant) {
 			// A type object has no digits: it stringifies to nothing, and
 			// says so.
-			try runtime.warn(
-				"Use of uninitialized value of type \(runtime.typeName(of: invocant)) in string context.\n"
-					+ "Methods .^name, .raku, .gist, or .say can be used to stringify it to something meaningful."
-			)
-			return runtime.heap.makeStr("")
+			return try uninitializedStr(&runtime, invocant)
 		}
 		guard runtime.heap.isInteger(invocant) else {
 			throw runtime.fail(.unsupported, "Int.Str is implemented only for a defined Int, not for \(runtime.typeName(of: invocant))")
@@ -119,6 +143,18 @@ enum CoreMethods {
 	static func nilFallback(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		runtime.nilValue
 	}
+
+	// The methods that would store into `Nil` are not answered with `Nil`
+	// like every other: nothing can be bound or assigned there.
+	static func nilBind(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		throw runtime.raise(ExceptionName("X::Bind"), "Cannot bind to Nil", fields: [FaultField("target", .string("Nil"))])
+	}
+
+	// Storing a whole value and storing into one element are refused the
+	// same way: `Nil` is a value that cannot be modified.
+	static func nilStore(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		throw runtime.fail(.readOnlyAssignment, "Cannot modify an immutable Nil value")
+	}
 }
 
 extension Runtime {
@@ -129,6 +165,17 @@ extension Runtime {
 		addMethod("WHAT", to: .mu, CoreMethods.muWhat)
 		addMethod("Str", to: .int, CoreMethods.intStr)
 		setFallbackMethod(of: .nilType, CoreMethods.nilFallback)
+	}
+
+	/// Installs the methods of `Nil` that refuse instead of giving `Nil`.
+	/// Called once, when the runtime is created, behind every other
+	/// native function, so that the numbers of those stay as they are.
+	mutating func installCoreNilRefusals() {
+		addMethod("BIND-POS", to: .nilType, CoreMethods.nilBind)
+		addMethod("BIND-KEY", to: .nilType, CoreMethods.nilBind)
+		addMethod("ASSIGN-POS", to: .nilType, CoreMethods.nilStore)
+		addMethod("ASSIGN-KEY", to: .nilType, CoreMethods.nilStore)
+		addMethod("STORE", to: .nilType, CoreMethods.nilStore)
 	}
 
 	/// Gives a type a native function to run when a method is called that

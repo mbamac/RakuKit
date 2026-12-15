@@ -72,13 +72,12 @@ extension CodeGenerator {
 			}
 			var base = TypeID.any
 			if let written = declaration.baseType {
-				guard written.arguments == nil, written.definedness == nil || written.definedness == .any, written.native == nil else {
+				guard written.arguments == nil, written.native == nil else {
 					throw notYetImplemented("A subset of the type '\(written.text)'", at: written.range.lowerBound)
 				}
-				guard let found = typeID(named: written.name.text, from: outer, runtime) else {
-					throw notYetImplemented("The type '\(written.name.text)'", at: written.range.lowerBound)
-				}
-				base = found
+				// A base written with `:D`, `:U` or a source is a type of
+				// its own, which narrows or coerces.
+				base = try ensureWrittenType(written, from: outer, &runtime)
 			}
 			let type = runtime.declareSubset(name: environment.packagePrefix(of: outer) + declaration.name.text, base: base)
 			if declaration.constraint != nil {
@@ -408,6 +407,9 @@ extension CodeGenerator {
 			if attribute.hasAccessor {
 				flags |= 4
 			}
+			if attribute.isRW && attribute.hasAccessor {
+				flags |= 8
+			}
 			// Kept for as long as the body runs: the methods capture it.
 			let key = try allocate(at: declared)
 			let mark = nextRegister
@@ -472,6 +474,10 @@ extension CodeGenerator {
 				setLine(declared)
 				try emitClassCall(runtime.classIntrinsics.addMethod, nil, name: attribute.variable.name, function: function, at: declared)
 			}
+			if let container = attribute.traits.containerType {
+				try emitAttributeContainerType(container, key: key, at: declared, &runtime)
+			}
+			try emitAttributeTraits(attribute, key: key, at: declared, &runtime)
 			if let value = attribute.defaultValue {
 				let function = try compileAttributeDefault(value, name: attribute.storageName, &runtime)
 				setLine(declared)
@@ -717,7 +723,10 @@ extension CodeGenerator {
 			throw internalError("The role has no attribute '\(attribute.storageName)'", at: position)
 		}
 		emitLoad(key, into: window.advanced(by: 1))
-		let native = attribute.variable.sigil == .scalar ? runtime.classIntrinsics.attributeValue : runtime.classIntrinsics.attribute
+		// Declared `is rw`, the accessor of a scalar gives the container
+		// of the attribute, as it is: see `compileAccessor`.
+		let givesValue = attribute.variable.sigil == .scalar && !attribute.isRW
+		let native = givesValue ? runtime.classIntrinsics.attributeValue : runtime.classIntrinsics.attribute
 		builder.emitCallNative(native, window, argumentCount: 2)
 		builder.emit(.ret, window)
 		let code = try builder.finish(&runtime)
@@ -755,7 +764,9 @@ extension CodeGenerator {
 		guard let arguments = constraint.arguments else {
 			throw internalError("The type '\(constraint.text)' has no arguments", at: position)
 		}
-		if let type = typeID(named: constraint.name.text, runtime), !runtime.types.isRole(type) {
+		// `Array[T]` and `Hash[T]` are no roles, and take an argument all
+		// the same: the type of their elements.
+		if let type = typeID(named: constraint.name.text, runtime), !runtime.types.isRole(type), type != .array, type != .hash {
 			throw compileTimeError("X::NotParametric", "\(constraint.name.text) cannot be parameterized", at: position)
 		}
 		let expressions = try positionalArguments(arguments.list)
@@ -851,6 +862,93 @@ extension CodeGenerator {
 	// The methods of the metaobject that tell about the class standing in
 	// for a role when they are asked about the role.
 	static let metaMethodsOfPun: Set<String> = ["methods", "attributes", "can", "find_method", "mro", "parents"]
+
+	// The type object of the type written after `is` on a variable or an
+	// attribute with the sigil `@` or `%`: what `new` is called on to make
+	// the object the name stands for. A role, with or without arguments,
+	// gives the class that stands in for it.
+	@inline(never)
+	mutating func emitContainerTypeObject(_ container: TypeConstraint, into target: Register, _ runtime: inout Runtime) throws {
+		let position = container.range.lowerBound
+		try emitRoleValue(container, into: target, &runtime)
+		// Only what can be a role is asked: the question is a call.
+		var mayBeRole = container.arguments != nil || environment.isTypeCapture(named: container.name.text, from: lexicalScope)
+		if !mayBeRole, let type = typeID(named: container.name.text, runtime) {
+			mayBeRole = runtime.types.isRole(type)
+		}
+		if mayBeRole {
+			try emitPunIfRole(target, at: position, &runtime)
+		}
+	}
+
+	// `has @.a is Buf`: tells the class, when its body runs, the type the
+	// attribute of every new object is an object of. `key` holds the key
+	// of the attribute.
+	@inline(never)
+	mutating func emitAttributeContainerType(_ container: TypeConstraint, key: Register, at position: Int, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Runtime.attributeContainerRoutineName) else {
+			throw notYetImplemented("An attribute with the trait 'is \(container.text)'", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		try emitContainerTypeObject(container, into: window.advanced(by: 1), &runtime)
+		builder.emit(.move, window, key)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 2)
+		release(to: mark)
+	}
+
+	// `has $.x is default(42) where * > 0`: tells the class, when its body
+	// runs, the condition and the default of the attribute. `key` holds
+	// the key of the attribute.
+	//
+	// The condition makes the constraint of the attribute a subset of its
+	// declared type, without a name, the way `where` on a variable does;
+	// the closure of the condition is made here. The default is computed
+	// here, once, in the scope the parser read it in.
+	@inline(never)
+	mutating func emitAttributeTraits(_ attribute: RakuKitSyntax.AttributeDeclaration, key: Register, at position: Int, _ runtime: inout Runtime) throws {
+		let clause = attribute.traits.constraint
+		let value = attribute.traitDefault
+		guard clause != nil || value != nil else {
+			return
+		}
+		guard attribute.variable.sigil == .scalar, attribute.type?.native == nil,
+			let native = runtime.findRoutine(Runtime.attributeTraitsRoutineName)
+		else {
+			throw notYetImplemented("'where' and 'is default' on the attribute \(attribute.storageName)", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		if let clause {
+			var base = TypeID.any
+			if let type = attribute.type {
+				base = try declaredVariableTypes(type, &runtime).constraint
+			}
+			let subset = runtime.declareSubset(name: "<anon>", base: base)
+			let function = try compileRefinement(clause, name: "<anon>", &runtime)
+			setLine(position)
+			let pooled = builder.constant(typeObject: subset)
+			builder.emit(.loadConst, window, pooled)
+			emitClosure(function, into: window.advanced(by: 1))
+			builder.emitCallNative(runtime.roleIntrinsics.setSubsetRefinement, window, argumentCount: 2)
+			builder.emit(.loadConst, window.advanced(by: 1), pooled)
+		} else {
+			builder.emit(.loadNil, window.advanced(by: 1))
+		}
+		var count = 2
+		if let value {
+			let statement = Statement(kind: .expression(value.expression), range: value.expression.range)
+			try enterScope(value.scope, [statement], at: value.expression.range.lowerBound, &runtime)
+			try emitValue(value.expression, into: window.advanced(by: 2), &runtime)
+			leaveScope()
+			count = 3
+		}
+		builder.emit(.move, window, key)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: count)
+		release(to: mark)
+	}
 
 	// When the register holds the type object of a role: replaces it with
 	// the class that stands in for the role, composing the role into that
@@ -1027,6 +1125,16 @@ extension CodeGenerator {
 	// Tells whether a parameter asks for more than the binding of a call
 	// checks: the code of the callee then checks the rest.
 	func isConstrained(_ parameter: Parameter, _ runtime: borrowing Runtime) -> Bool {
+		hasConditions(parameter, runtime)
+			// A coercion may refuse what the binding let through.
+			|| parameter.type?.coercionSource != nil
+	}
+
+	// Tells whether a parameter asks more of its argument than a type and
+	// a coercion do: a `where` clause, a literal, a parameterized type or
+	// a subset. The binding a loop does for its block coerces an element
+	// itself and so asks only about these.
+	func hasConditions(_ parameter: Parameter, _ runtime: borrowing Runtime) -> Bool {
 		!parameter.constraints.isEmpty || parameter.isLiteral || parameter.type?.arguments != nil
 			|| subsetType(of: parameter, runtime) != nil
 	}

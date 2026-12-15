@@ -73,8 +73,14 @@ enum ObjectForms {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(source)
-		let count = runtime.heap.listCount(source.ref)
 		let type = runtime.heap.typeID(of: source)
+		if runtime.reach(of: source) >= .lazy {
+			// A lazy copy takes the values of the original as it is asked
+			// for them.
+			return try runtime.makeLazyList(type: type, from: source)
+		}
+		try runtime.refuseLazy(source, "clone")
+		let count = runtime.heap.listCount(source.ref)
 		let isArray = runtime.heap.isArray(source)
 		// An array keeps the type constraint and the default of its
 		// elements.
@@ -83,13 +89,60 @@ enum ObjectForms {
 		var index = 0
 		while index < count {
 			if isArray {
-				try runtime.arrayPush(result, runtime.listValue(source.ref, index))
+				// A hole stays a hole: the clone does not make the element
+				// exist.
+				if runtime.heap.listSlot(source.ref, Int64(index)).isAbsent {
+					runtime.listPush(result, .absent)
+				} else {
+					try runtime.arrayPush(result, runtime.listValue(source.ref, index))
+				}
 			} else {
 				runtime.listPush(result, runtime.heap.listSlot(source.ref, Int64(index)))
 			}
 			index += 1
 		}
 		return result
+	}
+
+	// `.clone` of a `Pair`: a new pair with the same key and value. Named
+	// arguments are ignored: a pair takes no new attribute values when it
+	// is cloned. A value in a `Scalar` gets a container of its own, made
+	// with the same descriptor, so the clone keeps the type and the name
+	// of the variable but no longer stands for it; a value outside of a
+	// container stays outside, so the clone cannot be assigned to either.
+	// The type object is its own clone, and refuses named arguments. A
+	// type derived from `Pair` may have attributes of its own, which this
+	// copy would lose. Installed by `LateForms`.
+	static func pairClone(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let source = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isDefined(source) else {
+			if runtime.namedArgumentCount(of: arguments) > 0 {
+				throw runtime.raise(.adHoc, "Cannot set attribute values when cloning a type object")
+			}
+			return source
+		}
+		guard runtime.heap.isPair(source) else {
+			return source
+		}
+		guard runtime.heap.typeID(of: source) == .pair else {
+			throw runtime.raise(
+				.notYetImplemented,
+				"Cloning an object of type \(runtime.typeName(of: source)) not yet implemented. Sorry.")
+		}
+		// The source stays in its argument register, so its key and its
+		// value container are rooted; the new container is protected by
+		// `makePair` before it allocates.
+		let key = runtime.heap.pairKey(source.ref)
+		var value = runtime.heap.pairValue(source.ref)
+		if value.isContainer && runtime.heap.typeID(of: value) == .scalar {
+			let descriptor = runtime.heap.field(value.ref, ScalarLayout.descriptor)
+			if descriptor.isObject {
+				let copy = runtime.makeScalar(descriptor: descriptor.ref)
+				runtime.heap.setField(copy.ref, ScalarLayout.value, runtime.heap.decont(value))
+				value = copy
+			}
+		}
+		return runtime.makePair(key: key, value: value)
 	}
 
 	// `.clone` of a `Map` or a `Hash`: a new object of the same type with
@@ -191,8 +244,16 @@ enum ObjectForms {
 	/// - Parameter itemized: Whether the value is the value of a hash
 	///   entry. There a list, an array and a hash show with a `$` in
 	///   front, and an empty list as `$( )`.
-	static func coreRakuText(_ runtime: inout Runtime, _ operand: Value, itemized: Bool) throws(Raise) -> String? {
+	/// - Parameter entered: Whether the value, a list or a hash, is in the
+	///   row of structures being written already (`SelfReferenceForms`).
+	static func coreRakuText(_ runtime: inout Runtime, _ operand: Value, itemized: Bool, entered: Bool = false) throws(Raise) -> String? {
 		let value = runtime.heap.decont(operand)
+		if !entered && isStructure(runtime, value) {
+			// A structure may hold itself.
+			return try SelfReferenceForms.write(&runtime, value, .raku) { (runtime: inout Runtime) throws(Raise) -> String in
+				try coreRakuText(&runtime, value, itemized: itemized, entered: true) ?? ""
+			}
+		}
 		if value.isAbsent {
 			return "Any"
 		}
@@ -227,17 +288,29 @@ enum ObjectForms {
 			let scope = runtime.heap.openScope()
 			defer { runtime.heap.closeScope(scope) }
 			runtime.heap.protect(value)
-			if runtime.isLazyList(value) {
+			if runtime.reach(of: value) >= .lazy {
 				return try lazyListText(&runtime, value, itemized: itemized)
 			}
+			// Elements nobody called lazy are computed to be shown.
+			try runtime.refuseLazy(value, "raku")
+			let isArray = runtime.heap.isArray(value)
 			var parts: [String] = []
 			var index = 0
 			while index < runtime.heap.listCount(value.ref) {
-				let element = runtime.listValue(value.ref, index)
-				parts.append(try rakuText(&runtime, element, itemized: false))
+				// An element of a list held in a container shows as one item;
+				// every element of an array has a container of its own.
+				let slot = runtime.heap.listSlot(value.ref, Int64(index))
+				let held = !isArray && slot.isContainer
+				let element = slot.isAbsent || isArray ? runtime.listValue(value.ref, index) : slot
+				parts.append(try rakuText(&runtime, element, itemized: held))
 				index += 1
 			}
 			let body = parts.joined(separator: ", ")
+			if isArray, let constraint = elementConstraintName(runtime, value) {
+				// An array that holds its elements to a type shows as the
+				// call that makes such an array.
+				return "\(runtime.typeName(of: value))[\(constraint)].new(" + body + ")"
+			}
 			if runtime.heap.isArray(value) {
 				// One element that holds values of its own keeps a comma
 				// after it: without it, the text makes an array of those
@@ -277,6 +350,40 @@ enum ObjectForms {
 		return nil
 	}
 
+	// Whether `.raku` writes a value as a structure of elements, which may
+	// hold itself: a defined list or array (not a buffer) or a hash.
+	static func isStructure(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		guard value.isObject, !Support.isTypeObject(runtime, value) else {
+			return false
+		}
+		if runtime.heap.isHash(value) {
+			return true
+		}
+		guard runtime.heap.isList(value) else {
+			return false
+		}
+		let type = runtime.heap.typeID(of: value)
+		return type == .list || type == .array || !BufferForms.isBuffer(runtime, value)
+	}
+
+	// The name of the type an array holds its elements to; nil for an
+	// array that holds any value.
+	static func elementConstraintName(_ runtime: borrowing Runtime, _ array: Value) -> String? {
+		let descriptor = runtime.heap.field(array.ref, ListLayout.descriptor)
+		guard descriptor.isObject else {
+			return nil
+		}
+		let constraint = runtime.heap.field(descriptor.ref, DescriptorLayout.constraint)
+		guard constraint.isObject else {
+			return nil
+		}
+		let type = runtime.heap.typeID(of: constraint)
+		if type == .mu || type == .any {
+			return nil
+		}
+		return runtime.typeName(of: constraint)
+	}
+
 	/// Number of elements the `.raku` form of a list with elements still to
 	/// come shows before it ends with `...`.
 	static let lazyRakuElementLimit = 100
@@ -289,10 +396,11 @@ enum ObjectForms {
 		if runtime.heap.isArray(value) {
 			return itemized ? "$[...]" : "[...]"
 		}
-		let more = try runtime.reifyList(value, toCount: lazyRakuElementLimit + 1)
+		let present = try runtime.firstElements(of: value, lazyRakuElementLimit + 1)
+		let more = present > lazyRakuElementLimit
 		var parts: [String] = []
 		var index = 0
-		while index < lazyRakuElementLimit && index < runtime.heap.listCount(value.ref) {
+		while index < lazyRakuElementLimit && index < present {
 			parts.append(try rakuText(&runtime, runtime.listValue(value.ref, index), itemized: false))
 			index += 1
 		}
@@ -362,17 +470,29 @@ enum ObjectForms {
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(pair)
 		let key = runtime.heap.decont(runtime.heap.pairKey(pair.ref))
+		// A value held in a container shows as one item.
+		let held = runtime.heap.pairValue(pair.ref).isContainer
 		let content = runtime.heap.decont(runtime.heap.pairValue(pair.ref))
-		if runtime.heap.isStr(key) {
+		if runtime.heap.isStr(key) && !Support.isTypeObject(runtime, key) {
 			let keyName = runtime.heap.string(of: key)
-			return try entryText(&runtime, keyName, content, itemized: false, shortBoolean: true)
+			return try entryText(&runtime, keyName, content, itemized: held, shortBoolean: true)
 		}
 		// A `Bool` key reads as the name `True` or `False`.
 		if key.isBool {
-			return try entryText(&runtime, key.boolValue ? "True" : "False", content, itemized: false, shortBoolean: true)
+			return try entryText(&runtime, key.boolValue ? "True" : "False", content, itemized: held, shortBoolean: true)
+		}
+		let valueText = try rakuText(&runtime, content, itemized: held)
+		// A type object as the key shows as its name in parentheses, a pair
+		// as the key in parentheses, so that the text reads back as the
+		// same pair.
+		if Support.isTypeObject(runtime, key) {
+			return "(" + runtime.typeName(of: key) + ") => " + valueText
 		}
 		let keyText = try rakuText(&runtime, key, itemized: false)
-		return keyText + " => " + (try rakuText(&runtime, content, itemized: false))
+		if runtime.heap.isPair(key) {
+			return "(" + keyText + ") => " + valueText
+		}
+		return keyText + " => " + valueText
 	}
 
 	// One key and value as a pair shows them. The value of a hash entry is

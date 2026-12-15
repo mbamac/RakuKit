@@ -95,6 +95,10 @@ struct AttributeRecord {
 	// The role whose composition declared the attribute; null for an
 	// attribute the class declares itself.
 	var sourceRole: TypeID = .null
+	// For `@` and `%` declared with `is Type`: the type object of the
+	// type the attribute of every new object is an object of; null for
+	// an attribute that is an `Array` or a `Hash`.
+	var containerType: ObjRef = .null
 }
 
 /// One step of the construction of an object.
@@ -121,16 +125,22 @@ public struct ConstructionStep: Sendable, Equatable {
 		/// ``ConstructionStep/type``, with the object and the named
 		/// arguments.
 		case tweak = 3
+		/// Makes the attribute a new object of the type whose type
+		/// object is ``ConstructionStep/callee``, for an attribute
+		/// declared with `is Type`. The steps of this kind come first
+		/// among those of a class: whatever runs later finds the object.
+		case makeContainer = 4
 	}
 
 	/// What the step does.
 	public var kind: Kind
 	/// The class the step belongs to.
 	public var type: TypeID
-	/// For ``Kind/applyDefault``: the index of the attribute among those
-	/// of ``type``; 0 otherwise.
+	/// For ``Kind/applyDefault`` and ``Kind/makeContainer``: the index of
+	/// the attribute among those of ``type``; 0 otherwise.
 	public var attribute: Int
-	/// The code to call; null for ``Kind/initialize``.
+	/// The code to call; null for ``Kind/initialize``. For
+	/// ``Kind/makeContainer``, a type object instead.
 	public var callee: ObjRef
 
 	/// Describes a step.
@@ -212,6 +222,10 @@ struct ClassRecord {
 			let thunk = info.pointee.attributes[index].defaultThunk
 			if !thunk.isNull {
 				heap.markRoot(.object(thunk))
+			}
+			let container = info.pointee.attributes[index].containerType
+			if !container.isNull {
+				heap.markRoot(.object(container))
 			}
 			index += 1
 		}
@@ -328,6 +342,7 @@ extension TypeTable {
 		var index = 0
 		while index < info.pointee.attributes.count {
 			info.pointee.attributes[index].defaultThunk = .null
+			info.pointee.attributes[index].containerType = .null
 			index += 1
 		}
 		info.pointee.isComposed = false
@@ -429,6 +444,14 @@ extension TypeTable {
 			guard let declared = classInfo(member) else {
 				continue
 			}
+			var attribute = 0
+			while attribute < declared.pointee.attributes.count {
+				let container = declared.pointee.attributes[attribute].containerType
+				if !container.isNull {
+					plan.append(ConstructionStep(kind: .makeContainer, type: member, attribute: attribute, callee: container))
+				}
+				attribute += 1
+			}
 			// The lookup is that of a method call on the class: its own
 			// submethod first, then a method by its linearization. Only
 			// code written in the language takes part.
@@ -438,7 +461,7 @@ extension TypeTable {
 			} else if declared.pointee.attributes.contains(where: { $0.declaration.isPublic }) {
 				plan.append(ConstructionStep(kind: .initialize, type: member))
 			}
-			var attribute = 0
+			attribute = 0
 			while attribute < declared.pointee.attributes.count {
 				let thunk = declared.pointee.attributes[attribute].defaultThunk
 				if !thunk.isNull {

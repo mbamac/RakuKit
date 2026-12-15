@@ -123,7 +123,7 @@ enum CoreJunctions {
 		let values = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: max(arguments.count - start, 0)))
 		if arguments.count - start == 1 {
 			var only = arguments[start]
-			if !only.isContainer && (runtime.isSeq(only) || runtime.isRange(only)) {
+			if !only.isContainer && (runtime.isSeq(only) || runtime.isRange(only) || runtime.isLazyList(only)) {
 				only = runtime.heap.keep(try runtime.reify(only))
 			}
 			if !only.isContainer && runtime.heap.isList(only) {

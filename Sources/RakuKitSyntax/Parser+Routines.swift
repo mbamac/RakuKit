@@ -61,7 +61,14 @@ extension Parser {
 		var declaredOperator: DeclaredOperator? = nil
 		if let word = lexer.peekIdentifier() {
 			var nameEnd = word.end
-			if lexer.scalar(at: word.end) == ":" {
+			var qualifiedName: Name? = nil
+			if lexer.scalar(at: word.end) == ":", let qualified = peekQualifiedName(), qualified.name.parts.count > 1 {
+				// `Pkg::name`: the routine belongs to the package named in
+				// front of its own name. The name has one part for every
+				// word, which tells it from a plain name that holds colons.
+				qualifiedName = qualified.name
+				nameEnd = qualified.end
+			} else if lexer.scalar(at: word.end) == ":" {
 				// `a::b` is a name in a package and `infix:<+>` declares an
 				// operator; `a:b<c>` is a plain name that happens to be long.
 				if let declared = try declareOperator(named: word) {
@@ -77,7 +84,7 @@ extension Parser {
 			let range = SourceRange(lexer.position, nameEnd)
 			// An operator is named the way a use of it looks for its
 			// routine, however the declaration brackets the symbol.
-			let routineName = Name(declaredOperator?.name ?? lexer.source.text(in: lexer.position..<nameEnd))
+			let routineName = qualifiedName ?? Name(declaredOperator?.name ?? lexer.source.text(in: lexer.position..<nameEnd))
 			name = routineName
 			nameRange = range
 			lexer.position = nameEnd
@@ -114,7 +121,8 @@ extension Parser {
 		if let declaredOperator {
 			try parseOperatorTraits(of: declaredOperator)
 		}
-		let (traits, export) = try parseRoutineTraits(unsupported: "Traits on routines")
+		var returnType = returnType
+		let (traits, export) = try parseRoutineTraits(unsupported: "Traits on routines", returnType: &returnType)
 		if let declaredOperator {
 			try parseOperatorTraits(of: declaredOperator)
 		}
@@ -183,11 +191,16 @@ extension Parser {
 	///
 	/// The traits of ``RoutineTraits`` are known, each written as `is` and
 	/// its word; only `export` takes an argument, the tags in parentheses.
-	/// - Parameter feature: How the traits that are not handled are named in the diagnostic.
+	/// `returns Type` and `of Type` give the type of what is returned.
+	/// - Parameters:
+	///   - feature: How the traits that are not handled are named in the diagnostic.
+	///   - returnType: The return type written so far, outside the
+	///     signature; set to the one a trait gives. A routine takes one.
 	/// - Returns: The traits that were written, and `is export` with its
 	///   tags when it is among them.
 	mutating func parseRoutineTraits(
-		unsupported feature: String
+		unsupported feature: String,
+		returnType: inout TypeConstraint?
 	) throws -> (traits: RoutineTraits, export: ExportTrait?) {
 		var traits: RoutineTraits = []
 		var export: ExportTrait? = nil
@@ -196,6 +209,22 @@ extension Parser {
 			var probe = lexer
 			probe.position = word.end
 			try probe.skipWhitespace()
+			if word.text == "returns" || word.text == "of" {
+				// `returns Type` and `of Type` say what `-->` in the
+				// signature says.
+				lexer.position = probe.position
+				guard let (typeName, typeEnd) = peekQualifiedName() else {
+					throw makeError(.malformed(what: "trait"), at: probe.position)
+				}
+				guard isTypeName(typeName), let type = try parseTypeConstraint() else {
+					throw invalidTypeName(typeName, at: typeEnd)
+				}
+				if returnType != nil {
+					throw notYetImplemented("Two return types of one routine", at: type.range.lowerBound)
+				}
+				returnType = type
+				continue
+			}
 			guard word.text == "is", let written = probe.peekIdentifier(),
 				let known = RoutineTraits.words.first(where: { $0.word == written.text })
 			else {
@@ -448,7 +477,16 @@ extension Parser {
 	///     give a name to the type of its argument.
 	///   - inBrackets: The signature is one nested in a parameter and
 	///     stands in square brackets (the cursor is on the opening one).
-	mutating func parseSignature(ofMethod: Bool = false, ofRole: Bool = false, inBrackets: Bool = false) throws -> Signature {
+	///   - isLiteral: The signature is written as a value. It may be that
+	///     of a method, so its first parameter takes the colon of an
+	///     invocant; nothing is ever bound to it, so that parameter is
+	///     declared like the others.
+	mutating func parseSignature(
+		ofMethod: Bool = false,
+		ofRole: Bool = false,
+		inBrackets: Bool = false,
+		isLiteral: Bool = false
+	) throws -> Signature {
 		let start = lexer.position
 		let closing: Unicode.Scalar = ofRole || inBrackets ? "]" : ")"
 		lexer.advance()
@@ -483,14 +521,14 @@ extension Parser {
 			// optional or named one refuses what follows it.
 			try checkOrder(of: parameter, zone: &zone)
 			if hasInvocantMarker {
-				if misplacedMarker == nil && !ofMethod {
+				if misplacedMarker == nil && !ofMethod && !isLiteral {
 					misplacedMarker = invocantNotAllowed
 				} else if misplacedMarker == nil && !isFirst {
 					misplacedMarker = SyntaxError.Kind.custom(
 						typeName: "X::Syntax::Signature::InvocantMarker", fields: [],
 						message: "Can only use : as invocant marker in a signature after the first parameter")
 				}
-				if ofMethod && isFirst {
+				if (ofMethod || isLiteral) && isFirst {
 					invocant = parameter
 				} else {
 					parameters.append(parameter)
@@ -566,6 +604,30 @@ extension Parser {
 		return environment.classify(name) == .type
 	}
 
+	/// The error for a second type written after the type of a parameter
+	/// or of what a declarator declares, as in `my Int Str $x`; the cursor
+	/// is where that second type would start.
+	/// - Parameter asParameter: The types stand in a signature.
+	/// - Returns: Nil when no name of a type stands at the cursor.
+	@inline(never)
+	func secondTypeConstraintError(asParameter: Bool) -> SyntaxError? {
+		guard let (name, end) = peekQualifiedName(), isTypeName(name) else {
+			return nil
+		}
+		if asParameter {
+			return makeError(
+				.custom(
+					typeName: "X::Parameter::MultipleTypeConstraints", fields: [],
+					message: "A parameter may only have one prefix type constraint"),
+				at: end)
+		}
+		return makeError(
+			.custom(
+				typeName: "X::Comp::NYI", fields: [SyntaxError.Field("feature", .string("Multiple prefix constraints"))],
+				message: "Multiple prefix constraints not yet implemented. Sorry."),
+			at: end)
+	}
+
 	/// Parses the type in front of a parameter or a declared variable, when
 	/// a word stands at the cursor, and the space after it.
 	/// - Returns: The type, or nil (with the cursor unmoved) when no word stands at the cursor.
@@ -615,16 +677,101 @@ extension Parser {
 			definedness = written
 			end = smileyEnd
 		}
-		if lexer.scalar(at: end) == "(" {
-			throw notYetImplemented("Coercion types", at: start)
-		}
 		guard isTypeName(name) else {
 			throw makeError(.invalidParameterType(typename: lexer.source.text(in: start..<nameEnd)), at: start)
 		}
+		var coercionSource: TypeConstraint? = nil
+		if lexer.scalar(at: end) == "(" {
+			lexer.position = end
+			coercionSource = try parseCoercionSource()
+			end = lexer.position
+		}
 		lexer.position = end
 		try lexer.skipWhitespace()
-		return TypeConstraint(
-			name: name, arguments: arguments, definedness: definedness, range: SourceRange(start, end))
+		let type = TypeConstraint(
+			name: name, arguments: arguments, definedness: definedness, coercionSource: coercionSource,
+			range: SourceRange(start, end))
+		if lexer.position > end, lexer.peek() == "o", lexer.peek(1) == "f", arguments == nil, coercionSource == nil {
+			return try parseElementTypeSuffix(of: type)
+		}
+		return type
+	}
+
+	/// Parses `of` and a type after the type of a parameter or a declared
+	/// variable, as in `Array of Int`: the type after `of` is the one
+	/// argument of the type in front, so the whole reads as `Array[Int]`.
+	/// The type after `of` may have an `of` of its own, which makes
+	/// `Array of Array of Int` the same as `Array[Array[Int]]`.
+	///
+	/// A function of its own: the form is rare, and the type in front of
+	/// every parameter and variable goes through its caller.
+	/// - Parameter type: The type in front, which has no arguments; the
+	///   cursor is past the space after it.
+	/// - Returns: The type with its argument, with the cursor past the
+	///   space after it; `type` itself, with the cursor unmoved, when the
+	///   word at the cursor is not `of`.
+	@inline(never)
+	mutating func parseElementTypeSuffix(of type: TypeConstraint) throws -> TypeConstraint {
+		let keywordEnd = lexer.position + 2
+		guard !CharacterClass.isWord(lexer.scalar(at: keywordEnd)), isKeywordEnd(at: keywordEnd) else {
+			return type
+		}
+		lexer.position = keywordEnd
+		try lexer.skipWhitespace()
+		let elementStart = lexer.position
+		guard elementStart > keywordEnd, let (elementName, elementNameEnd) = peekQualifiedName() else {
+			throw makeError(.malformed(what: "trait"), at: elementStart > keywordEnd ? elementStart : keywordEnd)
+		}
+		guard isTypeName(elementName), let element = try parseTypeConstraint() else {
+			throw invalidTypeName(elementName, at: elementNameEnd)
+		}
+		let kind: ExprKind
+		if element.coercionSource != nil {
+			throw notYetImplemented("Coercion types after 'of' in a type", at: elementStart)
+		} else if element.definedness != nil {
+			kind = .definiteType(element)
+		} else if element.arguments != nil {
+			kind = .parameterizedType(element)
+		} else {
+			kind = .typeName(element.name)
+		}
+		let list = ArgumentList(
+			arguments: [.positional(Expr(kind: kind, range: element.range))], range: element.range)
+		var parameterized = type
+		// The text is the one brackets would give, so that the type goes
+		// by the same name whichever way it is written.
+		parameterized.arguments = TypeArguments(list: list, text: "[" + element.text + "]")
+		parameterized.range = SourceRange(type.range.lowerBound, element.range.upperBound)
+		return parameterized
+	}
+
+	/// Parses the parentheses directly after a type that make it a
+	/// coercion type, as in `Int(Str)`: they hold the type of the values
+	/// the coercion accepts. The cursor is on the opening parenthesis and
+	/// is left just past the closing one.
+	///
+	/// Empty parentheses accept anything. The type inside may have
+	/// parentheses of its own.
+	@inline(never)
+	mutating func parseCoercionSource() throws -> TypeConstraint {
+		let open = lexer.position
+		let line = lexer.source.line(at: open)
+		lexer.advance()
+		try lexer.skipWhitespace()
+		let source: TypeConstraint
+		if lexer.peek() == ")" {
+			source = TypeConstraint(name: Name("Any"), range: SourceRange(lexer.position, lexer.position))
+		} else {
+			guard let written = try parseTypeConstraint() else {
+				throw makeError(.failGoal(dba: "coercion type", goal: "')'", lineReal: line), at: lexer.position)
+			}
+			source = written
+		}
+		guard lexer.peek() == ")" else {
+			throw makeError(.failGoal(dba: "coercion type", goal: "')'", lineReal: line), at: lexer.position)
+		}
+		lexer.advance()
+		return source
 	}
 
 	/// Parses the arguments of a type in square brackets; the cursor is on the opening bracket.
@@ -697,6 +844,11 @@ extension Parser {
 			type = try parseTypeConstraint()
 			if type != nil && lexer.matches("::") {
 				throw notYetImplemented("Type captures after a type", at: lexer.position)
+			}
+			if type != nil, CharacterClass.isIdentifierStart(lexer.peek()),
+				let refusal = secondTypeConstraintError(asParameter: true)
+			{
+				throw refusal
 			}
 		}
 
@@ -911,6 +1063,9 @@ extension Parser {
 			guard word.text == "is", let traitWord = probe.peekIdentifier(),
 				let trait = ParameterTrait(rawValue: traitWord.text)
 			else {
+				if word.text == "is", let error = try secondContainerTypeError(firstTypeAt: probe.position, traitStart: traitStart) {
+					throw error
+				}
 				throw notYetImplemented("Traits on parameters", at: traitStart)
 			}
 			traits.append(trait)
@@ -1055,6 +1210,46 @@ extension Parser {
 		return (parameter, hasInvocantMarker)
 	}
 
+	/// Looks for a second type after `is` on a variable of a declared list,
+	/// as in `my (@a is Int is Str)`: a variable is an object of one type.
+	/// Traits of a parameter may stand between the two types. Outside a
+	/// declared list a type after `is` is no trait of a parameter at all.
+	/// The cursor is left where it was.
+	/// - Parameters:
+	///   - position: Where the word after the first `is` starts.
+	///   - traitStart: Where that `is` starts; the error points there.
+	/// - Returns: The error, or nil when no two types are written.
+	@inline(never)
+	mutating func secondContainerTypeError(firstTypeAt position: Int, traitStart: Int) throws -> SyntaxError? {
+		guard signatureDeclarationScope != nil else {
+			return nil
+		}
+		let saved = lexer.position
+		defer {
+			lexer.position = saved
+		}
+		guard let outer = try parseContainerType(at: position) else {
+			return nil
+		}
+		while true {
+			try lexer.skipWhitespace()
+			guard let word = lexer.peekIdentifier(), word.text == "is",
+				CharacterClass.isWhitespace(lexer.scalar(at: word.end))
+			else {
+				return nil
+			}
+			lexer.position = word.end
+			try lexer.skipWhitespace()
+			if let inner = try parseContainerType(at: lexer.position) {
+				return makeError(Parser.conflictingTypes(outer: outer, inner: inner), at: traitStart)
+			}
+			guard let traitWord = lexer.peekIdentifier(), ParameterTrait(rawValue: traitWord.text) != nil else {
+				return nil
+			}
+			lexer.position = traitWord.end
+		}
+	}
+
 	/// Declares the name of a parameter, when it has one.
 	///
 	/// A parameter of a signature nested in another parameter is not filled
@@ -1115,7 +1310,7 @@ extension Parser {
 		let outerDeclarationScope = signatureDeclarationScope
 		subSignatureDepth = 0
 		signatureDeclarationScope = nil
-		let signature = try parseSignature()
+		let signature = try parseSignature(isLiteral: true)
 		subSignatureDepth = outerDepth
 		signatureDeclarationScope = outerDeclarationScope
 		callerContextUses.removeLast()

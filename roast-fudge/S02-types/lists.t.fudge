@@ -1,0 +1,6 @@
+# augment class is stage 34 (the keyword ends the file at compile time). The
+# declaration is commented out and the assertion about it is skipped.
+@@ augment class List { method rt62836_x { 62836 } };
+#?rakukit emit # 'stage 34: augment class'
+@@ is <1 2 3>.rt62836_x, 62836, 'call user-declared method in List:: class';
+#?rakukit skip 'stage 34: augment class'

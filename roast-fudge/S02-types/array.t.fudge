@@ -1,0 +1,6 @@
+# Package-qualified array lookup with a symbolic name is stage 38 (pseudo-packages).
+@@ is @::R1832::('bar')[^1], 42, 'can reference values in an `our` var';
+#?rakukit 1 skip 'stage 38: @::Pkg::(...) symbolic lookup'
+# The block declares a shaped array (`is shape`), which ends the file at compile time.
+~~13 {
+#?rakukit skip 'stage 28: shaped arrays (is shape)'

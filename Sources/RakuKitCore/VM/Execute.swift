@@ -296,7 +296,16 @@ extension Runtime {
 	mutating func notCallable(_ value: Value) -> Raise {
 		// Calling a value is calling its `CALL-ME` method, which only code
 		// has.
-		fail(.notCallable, "No such method 'CALL-ME' for invocant of type '\(typeName(of: value))'")
+		let type = typeName(of: heap.decont(value))
+		let error = fail(.notCallable, "No such method 'CALL-ME' for invocant of type '\(type)'")
+		// The attributes of `X::Method::NotFound`, as `methodNotFound`
+		// describes them.
+		pendingFault?.fields = [
+			FaultField("method", .string("CALL-ME")),
+			FaultField("typename", .string(type)),
+			FaultField("private", .boolean(false)),
+		]
+		return error
 	}
 
 	@inline(never)

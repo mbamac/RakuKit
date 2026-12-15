@@ -45,7 +45,8 @@ sub FEED-APPEND(\target, \source) {
 	if $values.can('is-lazy') && $values.is-lazy {
 		die X::Cannot::Lazy.new(action => 'push', what => target.^name);
 	}
-	target.append($values);
+	# Out of its container the list gives its elements, each one value.
+	target.append($values<>);
 	$values.List
 }
 
@@ -64,7 +65,8 @@ class RakuKit::Core::Any {
 				$count = $declared;
 			}
 		}
-		gather {
+		# The sequence is lazy, and refuses to be counted, when the list is.
+		SEQUENCE-LAZY-LIKE(gather {
 			if $count == 1 {
 				for self -> $value {
 					take $code($value);
@@ -86,7 +88,7 @@ class RakuKit::Core::Any {
 				}
 				take $code(|$arguments) if $arguments.elems;
 			}
-		}
+		}, self)
 	}
 
 	# The values of the list the matcher accepts, as they are asked for:
@@ -105,7 +107,7 @@ class RakuKit::Core::Any {
 		if $group ~~ Int && $group > 1 {
 			# The values are taken as they come, as for `map`; `:k` gives
 			# the index of the first value of a group.
-			return gather {
+			return SEQUENCE-LAZY-LIKE(gather {
 				my $taken = [];
 				my $at = 0;
 				my $next = 0;
@@ -123,9 +125,9 @@ class RakuKit::Core::Any {
 				if $taken.elems {
 					take $k ?? $at !! $taken.List if $matcher(|$taken);
 				}
-			};
+			}, self);
 		}
-		gather {
+		SEQUENCE-LAZY-LIKE(gather {
 			my $index = -1;
 			for self -> $value {
 				$index++;
@@ -145,7 +147,76 @@ class RakuKit::Core::Any {
 					}
 				}
 			}
-		}
+		}, self)
+	}
+
+	# The indices of the values, from 0; `kv` gives index and value one
+	# after the other, `pairs` pairs of them, `antipairs` pairs of value and
+	# index. A value that is no list is a list of itself. The values are
+	# those of the list, an element of an array in its container, so that
+	# `for @a.kv -> $i, $v is rw` writes to the array. Each is a sequence
+	# made as it is read, lazy when the list is; a type object gives an
+	# empty list.
+	method keys() {
+		return () unless self.defined;
+		SEQUENCE-LAZY-LIKE(gather {
+			my $index = 0;
+			for self -> Mu \value {
+				take $index;
+				$index++;
+			}
+		}, self)
+	}
+
+	method kv() {
+		return () unless self.defined;
+		SEQUENCE-LAZY-LIKE(gather {
+			my $index = 0;
+			for self -> Mu \value {
+				take $index;
+				take-rw value;
+				$index++;
+			}
+		}, self)
+	}
+
+	method pairs() {
+		return () unless self.defined;
+		SEQUENCE-LAZY-LIKE(gather {
+			my $index = 0;
+			for self -> Mu \value {
+				take Pair.new($index, value);
+				$index++;
+			}
+		}, self)
+	}
+
+	method antipairs() {
+		return () unless self.defined;
+		SEQUENCE-LAZY-LIKE(gather {
+			my $index = 0;
+			for self -> Mu \value {
+				# The index out of its variable, which goes on counting.
+				take Pair.new(value, $index<>);
+				$index++;
+			}
+		}, self)
+	}
+
+	# Every pair of the list turned round, as `Pair.invert` turns it: a
+	# value that is a list gives one pair per element. Anything but a pair
+	# among the values is an error.
+	method invert() {
+		SEQUENCE-LAZY-LIKE(gather {
+			for self -> Mu \pair {
+				unless pair ~~ Pair {
+					die X::TypeCheck.new(operation => 'invert', got => pair.WHAT, expected => Pair);
+				}
+				for pair.invert -> Mu \inverted {
+					take inverted;
+				}
+			}
+		}, self)
 	}
 
 	# The first value of the list the matcher accepts, as `grep` decides,
@@ -271,11 +342,11 @@ class RakuKit::Core::Any {
 			return @values.elems > 0 ?? @values[(rand * @values.elems).Int] !! Nil;
 		}
 		if $count ~~ Whatever || $count == Inf {
-			return gather {
+			return SEQUENCE-LAZY(gather {
 				loop {
 					take @values[(rand * @values.elems).Int];
 				}
-			};
+			});
 		}
 		my @chosen;
 		my $made = 0;
@@ -312,8 +383,10 @@ class RakuKit::Core::Seq {
 		self.elems
 	}
 
+	# A lazy sequence is not produced for its text: it is `...`.
 	method Str() {
 		return '' unless self.defined;
+		return '...' if self.is-lazy;
 		self.list.Str
 	}
 
@@ -329,6 +402,7 @@ class RakuKit::Core::Seq {
 
 	method join($separator = '') {
 		return '' unless self.defined;
+		return '...' if self.is-lazy;
 		self.list.join($separator)
 	}
 }
@@ -336,6 +410,29 @@ class RakuKit::Core::Seq {
 # The values as a `Slip`: they join the list that holds the call.
 sub slip(+@values) {
 	@values.Slip
+}
+
+# `** + 1`, `**.abs`: the compiler gives the operation on `**` as code of
+# one argument, and this makes of it a routine that applies it to each of
+# the values it is called with, flattened. The results come as a `Seq`,
+# lazy when the values are.
+sub HYPERWHATEVER-CODE(&code) {
+	sub (*@_) { @_.map(&code) }
+}
+
+# `flat` of a source without a known end: the interpreter hands it here,
+# so that its values are taken apart only as they are asked for.
+# `FLAT-PIECE` takes one value apart as `flat` does (a value held in a
+# container stays one value, which is why it is given as it lies), and
+# `take-rw` keeps such a container in the result.
+sub FLAT-LAZY(\source) {
+	SEQUENCE-LAZY-LIKE(gather {
+		for source -> Mu \value {
+			for FLAT-PIECE(value) -> Mu \piece {
+				take-rw piece;
+			}
+		}
+	}, source)
 }
 
 # What a value is taken apart as in a signature written behind a parameter
@@ -380,6 +477,18 @@ class RakuKit::Core::Code {
 }
 
 class RakuKit::Core::Whatever {
+	method Capture() { die X::Cannot::Capture.new(what => self) }
+}
+
+class RakuKit::Core::HyperWhatever {
+	method Capture() { die X::Cannot::Capture.new(what => self) }
+}
+
+class RakuKit::Core::Signature {
+	method Capture() { die X::Cannot::Capture.new(what => self) }
+}
+
+class RakuKit::Core::Version {
 	method Capture() { die X::Cannot::Capture.new(what => self) }
 }
 
@@ -446,14 +555,16 @@ class RakuKit::Core::Pair {
 		(Pair.new(self.value, self.key),).Seq
 	}
 
-	# One pair per value, each with the key as its value: a list, a
-	# sequence or a range gives one pair per element (an inner list is one
-	# element), anything else (a hash too) one pair.
+	# One pair per value, each with the key as its value: what is
+	# `Iterable` (a list, a sequence, a range, a hash, in a container or
+	# not) gives one pair per element (an inner list is one element, a
+	# hash gives its pairs); anything else (a set too, a type object) one
+	# pair.
 	method invert() {
 		return () unless self.defined;
 		my \value = self.value;
 		my @inverted;
-		if value ~~ List || value ~~ Seq || value ~~ Range {
+		if value.defined && value ~~ Iterable {
 			for value.list -> \element {
 				@inverted.push(Pair.new(element, self.key));
 			}
@@ -668,7 +779,7 @@ my sub sequence-output($skip-first) {
 					$skip = False;
 					my $index = 1;
 					while $index < @values.elems {
-						take @values[$index];
+						take @values[$index]<>;
 						$index++;
 					}
 				}
@@ -677,7 +788,9 @@ my sub sequence-output($skip-first) {
 			$skip = False;
 			return;
 		}
-		take value;
+		# A value, never the variable that held it: a list among the values
+		# is flattened by `flat` as any list outside of a container is.
+		take value<>;
 	}
 }
 

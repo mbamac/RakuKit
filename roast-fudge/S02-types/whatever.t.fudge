@@ -1,0 +1,5 @@
+# The markers inherited from the reference implementation on the EVAL warning
+# check and on the regex closure are dropped; the dummy assignment to `*` stays
+# inherited (assigning to a Whatever is an error in the language).
+~~ is_run "my &f = EVAL '*+*'", { err => '' }, '*+* does not warn from inside EVAL';
+~~38 {

@@ -1,9 +1,3 @@
-# A Capture keeps no containers yet, so a reduction of three or more operands
-# with the container identity operator compares values.
-@@ ok (    [=:=]  $x, $x, $x), '[=:=] basic sanity 1';
-#?rakukit skip 'stage 22: Capture that holds containers'
-@@ ok (    [=:=]  $y, $x, $y), '[=:=] after binding';
-#?rakukit skip 'stage 22: Capture that holds containers'
 # reduce as a routine.
 @@ is-deeply (reduce &infix:<+>, "2"), 2, "functional form of reduce works with the plus operator";
 #?rakukit skip 'stage 25: reduce routine'

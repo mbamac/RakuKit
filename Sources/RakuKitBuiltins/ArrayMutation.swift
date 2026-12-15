@@ -42,7 +42,7 @@ enum ArrayMutation {
 		try rejectNonList(&runtime, arguments, "push")
 		let array = try target(&runtime, arguments[0], "push")
 		try runtime.refuseLazy(array, "push to", onto: "Array")
-		try appendValues(&runtime, array, arguments, spread: false)
+		try appendValues(&runtime, array, arguments, spread: false, action: nil)
 		return array
 	}
 
@@ -55,7 +55,8 @@ enum ArrayMutation {
 		try rejectNonList(&runtime, arguments, "append")
 		let array = try target(&runtime, arguments[0], "append")
 		try runtime.refuseLazy(array, "append to", onto: "Array")
-		try appendValues(&runtime, array, arguments, spread: true)
+		// A lazy source is refused as the push it amounts to.
+		try appendValues(&runtime, array, arguments, spread: true, action: "push")
 		return array
 	}
 
@@ -79,12 +80,14 @@ enum ArrayMutation {
 	// `.pop`: removes the last element and returns its value, without the
 	// container.
 	static func pop(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try refuseImmutable(&runtime, arguments, "pop")
+		try onlyArray(&runtime, arguments)
 		let array = try target(&runtime, arguments[0], "pop")
 		// An array with elements still to come has no last one.
 		try runtime.refuseLazy(array, "pop from", onto: "Array")
 		let count = runtime.heap.listCount(array.ref)
 		if count == 0 {
-			throw emptyFailure(&runtime, "pop", array)
+			throw runtime.asFailure(emptyFailure(&runtime, "pop", array))
 		}
 		let value = runtime.listValue(array.ref, count - 1)
 		let storage = runtime.heap.field(array.ref, ListLayout.storage).ref
@@ -96,14 +99,14 @@ enum ArrayMutation {
 	// `.shift`: removes the first element and returns its value, without
 	// the container.
 	static func shift(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try refuseImmutable(&runtime, arguments, "shift")
+		try onlyArray(&runtime, arguments)
 		let array = try target(&runtime, arguments[0], "shift")
-		if runtime.heap.listCount(array.ref) == 0 {
-			// The first of the elements still to come, if there are any.
-			_ = try runtime.reifyList(array, toCount: 1)
-		}
-		let count = runtime.heap.listCount(array.ref)
+		// Only the first element is computed; the rest, still to come, stays
+		// behind those the array has.
+		let count = try runtime.firstElements(of: array, 1)
 		if count == 0 {
-			throw emptyFailure(&runtime, "shift", array)
+			throw runtime.asFailure(emptyFailure(&runtime, "shift", array))
 		}
 		let value = runtime.listValue(array.ref, 0)
 		let storage = runtime.heap.field(array.ref, ListLayout.storage).ref
@@ -115,6 +118,16 @@ enum ArrayMutation {
 		runtime.heap.setField(storage, count - 1, .absent)
 		runtime.heap.setField(array.ref, ListLayout.count, .int(Int64(count - 1)))
 		return value
+	}
+
+	// `pop` and `shift` take the array and nothing else.
+	static func onlyArray(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) {
+		if arguments.count == 0 {
+			throw runtime.fail(.wrongArgumentCount, "Too few positionals passed; expected 1 argument but got 0")
+		}
+		if arguments.count > 1 {
+			throw runtime.fail(.wrongArgumentCount, "Too many positionals passed; expected 1 argument but got \(arguments.count)")
+		}
 	}
 
 	// The failure of taking an element out of an array that has none. The
@@ -137,35 +150,49 @@ enum ArrayMutation {
 	// single new argument that is positional gives its elements; with
 	// several, each is one element. The slots of the elements that stay
 	// are only moved, so an element bound to a variable stays bound.
+	//
+	// Of an array with elements still to come only as many are computed as
+	// the splice reaches; an offset that counts from the end, or code that
+	// is given the number of elements, needs them all. Without a size the
+	// part still to come goes to the result as it is, uncomputed.
 	static func splice(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let array = try target(&runtime, arguments[0], "splice")
-		let elements = runtime.heap.listCount(array.ref)
+		if runtime.isLazyList(array) && spliceNeedsCount(&runtime, arguments) {
+			try runtime.refuseLazy(array, ".elems")
+		}
+		// prefix: the elements computed so far; see the reach below.
+		var elements = runtime.heap.reifiedCount(array.ref)
 		let offset = try spliceNumber(&runtime, arguments, 1, defaultValue: 0, elements: elements)
+		let sizeIsRest = arguments.count < 3 || isWhatever(&runtime, arguments[2])
+		if runtime.isLazyList(array) {
+			if offset < 0 {
+				try runtime.refuseLazy(array, ".elems")
+			} else {
+				_ = try runtime.firstElements(of: array, offset)
+			}
+			elements = runtime.heap.reifiedCount(array.ref)
+		}
 		if offset < 0 || offset > elements {
 			throw spliceOutOfRange(&runtime, "Offset argument to splice", offset, "0..\(elements)")
+		}
+		if sizeIsRest && runtime.isLazyList(array) {
+			return try spliceRest(&runtime, array, arguments, from: offset)
 		}
 		let size = try spliceNumber(&runtime, arguments, 2, defaultValue: elements - offset, elements: elements - offset)
 		if size < 0 {
 			throw spliceOutOfRange(&runtime, "Size argument to splice", size, "0..^\(elements - offset)")
 		}
+		if runtime.isLazyList(array) {
+			// As far as the splice reaches, or to the end of the values.
+			let (reach, overflow) = offset.addingReportingOverflow(size)
+			_ = try runtime.firstElements(of: array, overflow ? Int.max : reach)
+			elements = runtime.heap.reifiedCount(array.ref)
+		}
 		let removed = min(size, elements - offset)
 		// What goes in, in new containers, held until it is in place.
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		var fresh: [Value] = []
-		if arguments.count == 4 {
-			for value in try values(&runtime, of: arguments[3], spread: true) {
-				fresh.append(try spliceContainer(&runtime, array, value))
-			}
-		} else if arguments.count > 4 {
-			var position = 3
-			while position < arguments.count {
-				for value in try values(&runtime, of: arguments[position], spread: false) {
-					fresh.append(try spliceContainer(&runtime, array, value))
-				}
-				position += 1
-			}
-		}
+		let fresh = try spliceFresh(&runtime, array, arguments)
 		// The removed slots go to the result as they are.
 		let result = runtime.heap.keep(runtime.makeArray())
 		var index = 0
@@ -177,9 +204,10 @@ enum ArrayMutation {
 		if removed == 0 && fresh.isEmpty {
 			return result
 		}
-		// Room for the new count, then the slots shifted in place.
+		// Room for the new count, then the slots shifted in place; elements
+		// still to come stay behind them.
 		let total = elements - removed + fresh.count
-		while runtime.heap.listCount(array.ref) < total {
+		while runtime.heap.reifiedCount(array.ref) < total {
 			// A slot that is written over before anybody looks at it.
 			runtime.listPush(array, .int(0))
 		}
@@ -230,6 +258,82 @@ enum ArrayMutation {
 		return number.isInt ? Int(number.intValue) : Int.max
 	}
 
+	// Whether a splice needs the number of elements before it can tell
+	// what it takes: `*` as the offset, or code as the offset or the size.
+	static func spliceNeedsCount(_ runtime: inout Runtime, _ arguments: Arguments) -> Bool {
+		if arguments.count > 1 {
+			let offset = runtime.heap.decont(arguments[1])
+			if isWhatever(&runtime, offset) || runtime.heap.isInvocable(offset) {
+				return true
+			}
+		}
+		return arguments.count > 2 && runtime.heap.isInvocable(runtime.heap.decont(arguments[2]))
+	}
+
+	// Whether an argument is `*`.
+	static func isWhatever(_ runtime: inout Runtime, _ value: Value) -> Bool {
+		let content = runtime.heap.decont(value)
+		return content.isObject && runtime.heap.typeID(of: content) == .whatever
+	}
+
+	// The new elements of a splice, each in a new container: a single new
+	// argument that is positional gives its elements, several are one
+	// element each. A lazy source is refused. Kept alive by the caller's
+	// scope.
+	static func spliceFresh(_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments) throws(Raise) -> [Value] {
+		var fresh: [Value] = []
+		if arguments.count == 4 {
+			for value in try values(&runtime, of: arguments[3], spread: true, refusing: "splice in") {
+				fresh.append(try spliceContainer(&runtime, array, value))
+			}
+		} else if arguments.count > 4 {
+			var position = 3
+			while position < arguments.count {
+				for value in try values(&runtime, of: arguments[position], spread: false, refusing: "splice in") {
+					fresh.append(try spliceContainer(&runtime, array, value))
+				}
+				position += 1
+			}
+		}
+		return fresh
+	}
+
+	// A splice without a size of an array with elements still to come:
+	// the elements from `offset` on and the part still to come go to the
+	// result as they are, nothing of that part computed; the new elements
+	// take their place at the end of the array, which has no part to come
+	// any more.
+	static func spliceRest(
+		_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments, from offset: Int
+	) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let fresh = try spliceFresh(&runtime, array, arguments)
+		let result = runtime.heap.keep(runtime.makeArray())
+		// prefix: the part still to come moves to the result below.
+		let elements = runtime.heap.reifiedCount(array.ref)
+		var index = offset
+		while index < elements {
+			let storage = runtime.heap.field(array.ref, ListLayout.storage).ref
+			runtime.listPush(result, runtime.heap.field(storage, index))
+			index += 1
+		}
+		runtime.heap.setField(result.ref, ListLayout.pending, runtime.heap.field(array.ref, ListLayout.pending))
+		runtime.heap.setField(array.ref, ListLayout.pending, .absent)
+		index = offset
+		while index < elements {
+			// An array that has no elements has no storage either.
+			let storage = runtime.heap.field(array.ref, ListLayout.storage).ref
+			runtime.heap.setField(storage, index, .absent)
+			index += 1
+		}
+		runtime.heap.setField(array.ref, ListLayout.count, .int(Int64(offset)))
+		for container in fresh {
+			runtime.listPush(array, container)
+		}
+		return result
+	}
+
 	static func spliceOutOfRange(_ runtime: inout Runtime, _ what: String, _ got: Int, _ range: String) -> Raise {
 		runtime.raise(
 			.outOfRange,
@@ -268,6 +372,9 @@ enum ArrayMutation {
 	// that the new one joins; `append` spreads the values it adds. A key
 	// without a value at the end is warned about and left out.
 	static func hashAdd(_ runtime: inout Runtime, _ hash: Value, _ arguments: Arguments, append: Bool) throws(Raise) {
+		// The pairs of a hash argument are held until they are in place.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
 		var items: [Value] = []
 		if arguments.count == 2 {
 			items = try values(&runtime, of: arguments[1], spread: true)
@@ -341,7 +448,7 @@ enum ArrayMutation {
 	// The arguments are shown by type and definedness.
 	static func rejectNonList(_ runtime: inout Runtime, _ arguments: Arguments, _ method: String) throws(Raise) {
 		let content = runtime.heap.decont(arguments[0])
-		if !runtime.heap.isDefined(content) || runtime.heap.isList(content) {
+		if !runtime.heap.isDefined(content) || runtime.heap.isList(content) || runtime.isRange(content) {
 			return
 		}
 		func shown(_ runtime: borrowing Runtime, _ value: Value) -> String {
@@ -375,22 +482,66 @@ enum ArrayMutation {
 			try runtime.assign(fresh, to: invocant)
 			return runtime.heap.decont(invocant)
 		}
-		throw runtime.raise(.immutable, "Cannot call '\(method)' on an immutable '\(runtime.typeName(of: content))'")
+		if runtime.heap.isDefined(content) && !runtime.heap.isList(content) && !runtime.isRange(content) {
+			// A value that is no list at all has no such method.
+			throw runtime.fail(.methodNotFound, "No such method '\(method)' for invocant of type '\(runtime.typeName(of: content))'")
+		}
+		throw immutable(&runtime, content, method)
+	}
+
+	// `pop` and `shift` of a list or a range refuse the change whatever
+	// they were passed, before the arguments are counted.
+	static func refuseImmutable(_ runtime: inout Runtime, _ arguments: Arguments, _ method: String) throws(Raise) {
+		guard arguments.count > 0 else {
+			return
+		}
+		let content = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isDefined(content), !runtime.heap.isArray(content),
+			runtime.heap.isList(content) || runtime.isRange(content)
+		else {
+			return
+		}
+		throw immutable(&runtime, content, method)
+	}
+
+	// The refusal to change a list or a range. The type named is the one
+	// whose methods refuse: `List` for every list (a slip and a class
+	// derived from `List` too), `Range` for a range.
+	static func immutable(_ runtime: inout Runtime, _ content: Value, _ method: String) -> Raise {
+		let typename = runtime.isRange(content) ? "Range" : "List"
+		return runtime.raise(
+			.immutable,
+			"Cannot call '\(method)' on an immutable '\(typename)'",
+			fields: [FaultField("typename", .string(typename)), FaultField("method", .string(method))]
+		)
 	}
 
 	// The values an argument stands for: a slip gives its elements, a
 	// positional argument too when `spread` is set, anything else is one
-	// value. A `Seq` or a `Range` spread gives all it holds. Everything
-	// returned is held by the argument (a `Seq` keeps what it produced),
-	// or is a number of a range, so it stays alive.
-	static func values(_ runtime: inout Runtime, of argument: Value, spread: Bool) throws(Raise) -> [Value] {
+	// value. A `Seq` or a `Range` spread gives all it holds. Values still
+	// to come are computed; with `refusing`, the action a refusal names,
+	// lazy ones are refused instead. Everything returned is held by the
+	// argument (a `Seq` keeps what it produced), or is a number of a range,
+	// so it stays alive.
+	static func values(
+		_ runtime: inout Runtime, of argument: Value, spread: Bool, refusing action: String? = nil
+	) throws(Raise) -> [Value] {
 		var content = runtime.heap.decont(argument)
+		let walked = spread || runtime.heap.isSlip(content)
+		if walked, let action, runtime.heap.isList(content) || runtime.isSeq(content) || runtime.isRange(content) {
+			try runtime.refuseLazy(content, action, onto: "Array")
+		}
 		if spread && (runtime.isSeq(content) || runtime.isRange(content)) {
 			content = try runtime.reify(content)
+		} else if spread && runtime.heap.isHash(content) && !Support.isTypeObject(runtime, content) {
+			// A hash gives its pairs; the list of them is held by the
+			// scope of the caller.
+			content = runtime.heap.keep(runtime.hashPairs(content.ref))
 		}
-		guard runtime.heap.isList(content), spread || runtime.heap.isSlip(content) else {
+		guard runtime.heap.isList(content), walked else {
 			return [argument]
 		}
+		try runtime.forceWhole(content, "list", onto: "List")
 		var result: [Value] = []
 		var index = 0
 		while index < runtime.heap.listCount(content.ref) {
@@ -400,10 +551,19 @@ enum ArrayMutation {
 		return result
 	}
 
-	static func appendValues(_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments, spread: Bool) throws(Raise) {
+	static func appendValues(
+		_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments, spread: Bool, action: String?
+	) throws(Raise) {
+		// The pairs of a hash argument are held until they are in place.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		// Only a single argument outside of a container gives its elements;
+		// of several, each is one element.
+		let single = arguments.count == 2
 		var position = 1
 		while position < arguments.count {
-			for value in try values(&runtime, of: arguments[position], spread: spread) {
+			let spreads = spread && single && !arguments[position].isContainer
+			for value in try values(&runtime, of: arguments[position], spread: spreads, refusing: action) {
 				try runtime.arrayPush(array, value)
 			}
 			position += 1
@@ -413,10 +573,12 @@ enum ArrayMutation {
 	// Pushes the new elements after the old ones, then rotates the storage
 	// so that they stand in front. The rotation only moves slots that are
 	// held by the storage, and allocates nothing.
+	// prefix: elements still to come stay behind the new ones, which go in
+	// front of those the array has.
 	static func prependValues(_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments, spread: Bool) throws(Raise) {
-		let before = runtime.heap.listCount(array.ref)
-		try appendValues(&runtime, array, arguments, spread: spread)
-		let total = runtime.heap.listCount(array.ref)
+		let before = runtime.heap.reifiedCount(array.ref)
+		try appendValues(&runtime, array, arguments, spread: spread, action: nil)
+		let total = runtime.heap.reifiedCount(array.ref)
 		if before == 0 || total == before {
 			return
 		}

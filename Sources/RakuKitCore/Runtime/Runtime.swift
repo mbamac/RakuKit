@@ -92,6 +92,12 @@ public struct Runtime: ~Copyable {
 	// to the consumer of the producer that runs, kept in the slot of the
 	// pending label. The loop that catches the throw suspends its task.
 	var taking: Bool
+	// Set when an iterator object gave no value because the list it reads
+	// is being given one right now by code further down the native stack
+	// (`reifyList`), not because the values have ended. Whoever takes the
+	// values of a pending part through such an object clears it before
+	// asking and looks at it when no value comes.
+	var sourceIsBusy = false
 	// Set by `asFailure` when native code throws what the program is to
 	// get as a `Failure`: the loop that catches the throw makes the
 	// `Failure` the result of the instruction, and goes on behind it.
@@ -167,6 +173,29 @@ public struct Runtime: ~Copyable {
 	// number, with the type their keys have to be of; the null type for
 	// keys of any type.
 	var objectHashKeyTypes: [UInt32: TypeID]
+	// What makes a type one that narrows or coerces (`Int:D`, `Int(Str)`),
+	// by type number; see `CoercionRecord`.
+	var coercionRecords: [UInt32: CoercionRecord]
+	// The same types by what they are made of, so that one is made once.
+	var coercionIndex: [CoercionRecord: TypeID]
+	// The type of iterator objects and the type whose type object ends an
+	// iteration; null until `installCoreIterators` has run.
+	var iteratorType = TypeID.null
+	var iterationEndType = TypeID.null
+	// The type of the iterator objects that can tell how many values they
+	// have left without producing one; derived from the type above.
+	var predictiveIteratorType = TypeID.null
+	// The types `Array[T]` and `Hash[T]` by type number, with the type of
+	// their elements, and the same types by base and element.
+	var containerElementTypes: [UInt32: TypeID]
+	var containerParameterizations: [UInt64: TypeID]
+	// Those of them whose elements have to be instances, or type objects
+	// (`Array[Str:D]`), by type number.
+	var containerElementDefinedness: [UInt32: ParameterInfo.Definedness] = [:]
+	// The objects being written out as text right now, the outermost
+	// first, by their place, and whether a name was written for one in
+	// the place of an element (`SelfReference.swift`).
+	var writingObjects: [(place: Int64, isNamed: Bool)] = []
 	// Types by name, for code that names a type instead of holding it: the
 	// classes of exceptions, a type name given as a string.
 	var typeNames: [Symbol: TypeID]
@@ -354,6 +383,10 @@ public struct Runtime: ~Copyable {
 		builtinRoles = [:]
 		builtinRoleDoers = []
 		objectHashKeyTypes = [:]
+		coercionRecords = [:]
+		coercionIndex = [:]
+		containerElementTypes = [:]
+		containerParameterizations = [:]
 		defineCoreTypes()
 		installCoreMethods()
 		installCoreOperators()
@@ -392,6 +425,18 @@ public struct Runtime: ~Copyable {
 		installCoreLazyLists()
 		installCoreCoercions()
 		installCoreSameKindArray()
+		installCoreReach()
+		installCoreCoercionTypes()
+		installCoreItemForms()
+		installCoreParameterizedContainers()
+		installCoreSlipParts()
+		installCoreNilRefusals()
+		// Two types behind every other of a new runtime, `Iterator` and
+		// `IterationEnd`, and the native functions of their methods.
+		installCoreIterators()
+		// One native function behind those, and no type.
+		installCoreAttributeContainers()
+		installCoreAttributeTraits()
 		// No type and no native function: code and a mark.
 		installWarningSupport()
 	}
@@ -920,7 +965,9 @@ public struct Runtime: ~Copyable {
 				_ = try callMethod(symbols.intern("STORE"), on: target, [value])
 				return
 			}
-			let shown = describeForMessage(target)
+			// `Nil` is what an element that is not there reads as; it is
+			// named without the form a value is shown in.
+			let shown = target == nilValue ? "Nil value" : describeForMessage(target)
 			throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")
 		}
 		let container = target.ref
@@ -991,45 +1038,25 @@ public struct Runtime: ~Copyable {
 			// No value has a subset as its type, so a variable typed with
 			// one always comes this way, and the subset is asked on a slow
 			// path of its own, which runs its condition.
-			if !types.isSubtype(heap.typeID(of: stored), of: constraint),
-				try !assignedBelongsToSubset(stored, constraint, to: container, descriptor, settled)
-			{
-				if flags.contains(.coercing) {
-					// The variable makes a value of its type out of this
-					// one; a slow path of its own, which runs a method.
-					try assignCoerced(stored, to: container, descriptor)
-					return
+			if !types.isSubtype(heap.typeID(of: stored), of: constraint) {
+				// A constraint that narrows or coerces (`Int:D`, `Int(Str)`,
+				// a subset of one) says itself what is stored; absent
+				// for every other constraint.
+				var coerced = Value.absent
+				if !coercionRecords.isEmpty {
+					coerced = try assignedThroughCoercion(stored, constraint, to: container, descriptor, settled)
 				}
-				let name = heap.string(of: heap.field(descriptor, DescriptorLayout.name))
-				// The value is the content of what was assigned, which the
-				// caller keeps alive.
-				let shown = describeAsWritten(stored, expected: constraint)
-				var message = "Type check failed in assignment to \(name); expected \(types.name(of: constraint)) but got \(shown)"
-				if isFailure(stored) && !isHandled(stored) {
-					// A failure nobody looked at is what went wrong first.
-					markHandled(stored)
-					message = "Earlier failure:\n " + failureText(stored) + "Final error:\n " + message
+				if !coerced.isAbsent {
+					stored = coerced
+				} else if try !assignedBelongsToSubset(stored, constraint, to: container, descriptor, settled) {
+					if flags.contains(.coercing) {
+						// The variable makes a value of its type out of this
+						// one; a slow path of its own, which runs a method.
+						try assignCoerced(stored, to: container, descriptor)
+						return
+					}
+					throw assignmentTypeFailure(stored, descriptor, constraint)
 				}
-				if types.classInfo(defineExceptionType(.typeCheckAssignment)) != nil {
-					// The class is declared in Raku: its attributes hold
-					// what was assigned, what was expected and the name.
-					let scope = heap.openScope()
-					defer { heap.closeScope(scope) }
-					heap.protect(stored)
-					let symbol = heap.keep(heap.makeStr(name))
-					let made = heap.keep(
-						makeException(
-							.typeCheckAssignment,
-							message: message,
-							fields: [
-								(name: "got", value: stored),
-								(name: "expected", value: .object(types.typeObject(of: constraint))),
-								(name: "symbol", value: symbol),
-							]
-						))
-					throw raise(exception: made)
-				}
-				throw fail(.typeCheckFailed, message)
 			}
 		}
 		if isVivifying {
@@ -1039,6 +1066,42 @@ public struct Runtime: ~Copyable {
 			heap.setField(container, ScalarLayout.descriptor, .object(settled))
 		}
 		heap.setField(container, ScalarLayout.value, stored)
+	}
+
+	// The failure of an assignment of a value that the constraint of the
+	// container does not take. `stored` is the content of what was
+	// assigned, which the caller keeps alive.
+	@inline(never)
+	mutating func assignmentTypeFailure(_ stored: Value, _ descriptor: ObjRef, _ constraint: TypeID) -> Raise {
+		let name = heap.string(of: heap.field(descriptor, DescriptorLayout.name))
+		let shown = describeAsWritten(stored, expected: constraint)
+		var message = "Type check failed in assignment to \(name); expected \(types.name(of: constraint)) but got \(shown)"
+		if isFailure(stored) && !isHandled(stored) {
+			// A failure nobody looked at is what went wrong first.
+			markHandled(stored)
+			message = "Earlier failure:\n " + failureText(stored) + "Final error:\n " + message
+		}
+		guard types.classInfo(defineExceptionType(.typeCheckAssignment)) != nil else {
+			return fail(.typeCheckFailed, message)
+		}
+		// The class is declared in Raku: its attributes hold what was
+		// assigned, what was expected and the name.
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(stored)
+		heap.protect(.object(descriptor))
+		let symbol = heap.keep(heap.makeStr(name))
+		let made = heap.keep(
+			makeException(
+				.typeCheckAssignment,
+				message: message,
+				fields: [
+					(name: "got", value: stored),
+					(name: "expected", value: .object(types.typeObject(of: constraint))),
+					(name: "symbol", value: symbol),
+				]
+			))
+		return raise(exception: made)
 	}
 
 	// What a variable declared with `:D` or `:U` asks of a value on top

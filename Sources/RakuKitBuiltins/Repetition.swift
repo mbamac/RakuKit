@@ -91,10 +91,10 @@ enum Repetition {
 		let endless = try copies(&runtime, count) == nil
 		let sequence = runtime.heap.decont(try runtime.call(producer, [left, count], named: []))
 		if endless && runtime.isSeq(sequence) {
-			ListMethods.markLazy(&runtime, sequence)
 			// Asking for all its values fails instead of producing them
 			// without end.
-			runtime.heap.setAux(of: sequence.ref, to: runtime.heap.aux(of: sequence.ref) | Runtime.endlessSeqFlag)
+			runtime.heap.setAux(
+				of: sequence.ref, to: runtime.heap.aux(of: sequence.ref) | SeqFlags.lazy | Runtime.endlessSeqFlag)
 		}
 		return sequence
 	}
@@ -112,6 +112,10 @@ enum Repetition {
 			// A sequence can be read once; every copy is the list of its
 			// values.
 			value = runtime.heap.keep(try runtime.reify(value))
+		}
+		if runtime.heap.isSlip(value) {
+			// Every copy of a slip gives all its elements.
+			try runtime.forceWhole(value, "list", onto: "List")
 		}
 		guard let count = try copies(&runtime, arguments[1]), count <= Int64(listedCopyLimit) else {
 			// Copies of an empty slip without end would give nothing ever:

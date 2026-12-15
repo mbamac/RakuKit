@@ -1,0 +1,62 @@
+%% inherit none
+# Blocks that declare a variable of a type owned by a later stage; an undeclared
+# type name ends the whole file, so each block is skipped as a whole.
+# Blocks naming a type that does not exist in the language are excluded for good;
+# they replace the markers inherited from the reference implementation.
+@@6 {
+#?rakukit skip 'excluded: type absent from the language'
+@@18 {
+#?rakukit skip 'excluded: type absent from the language'
+@@21 {
+#?rakukit skip 'excluded: type absent from the language'
+@@22 {
+#?rakukit skip 'excluded: type absent from the language'
+@@23 {
+#?rakukit skip 'excluded: type absent from the language'
+@@24 {
+#?rakukit skip 'excluded: type absent from the language'
+@@55 {
+#?rakukit skip 'excluded: type absent from the language'
+@@59 {
+#?rakukit skip 'excluded: type absent from the language'
+@@60 {
+#?rakukit skip 'excluded: type absent from the language'
+@@61 {
+#?rakukit skip 'excluded: type absent from the language'
+@@62 {
+#?rakukit skip 'excluded: type absent from the language'
+@@67 {
+#?rakukit skip 'excluded: type absent from the language'
+@@3 {
+#?rakukit skip 'stage 29: Complex'
+@@8 {
+#?rakukit skip 'stage 23: Set'
+@@14 {
+#?rakukit skip 'stage 44: Buf'
+@@31 {
+#?rakukit skip 'stage 23: Bag'
+@@35 {
+#?rakukit skip 'stage 23: Instant'
+@@36 {
+#?rakukit skip 'stage 23: Duration'
+@@37 {
+#?rakukit skip 'stage 23: QuantHash'
+@@38 {
+#?rakukit skip 'stage 23: SetHash'
+@@39 {
+#?rakukit skip 'stage 23: BagHash'
+@@48 {
+#?rakukit skip 'stage 35: Submethod'
+# utf8 is not declared yet; the declaration and the type check go.
+@@ my utf8 $ubi;
+#?rakukit emit my $ubi; #
+@@ isa-ok($ubi,utf8);
+#?rakukit emit skip('stage 44: utf8 type', 1); #
+@@ my utf16 $upaxa;
+#?rakukit emit my $upaxa; #
+@@ isa-ok($upaxa,utf16);
+#?rakukit emit skip('stage 44: utf16 type', 1); #
+@@ my utf32 $ucire;
+#?rakukit emit my $ucire; #
+@@ isa-ok($ucire,utf32);
+#?rakukit emit skip('stage 44: utf32 type', 1); #

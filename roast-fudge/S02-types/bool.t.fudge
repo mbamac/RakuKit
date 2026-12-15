@@ -1,0 +1,4 @@
+# Mixing a value that is not a role into a value is stage 37; the construct
+# ends the file at compile time, so the four assertions are skipped.
+@@ ok (0 but Bool::True), 'Bool::True works with "but"';
+#?rakukit 4 skip 'stage 37: but with a Bool value'

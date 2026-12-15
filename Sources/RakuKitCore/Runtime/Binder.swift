@@ -835,7 +835,8 @@ extension Runtime {
 			var index = 0
 			// Read again on every turn: writing an element can call
 			// methods.
-			while heap.isList(value) && index < heap.listCount(value.ref) {
+			// The elements there are: a message computes nothing.
+			while heap.isList(value) && index < heap.reifiedCount(value.ref) {
 				let slot = heap.listSlot(value.ref, Int64(index))
 				parts.append(writtenForm(of: slot.isAbsent ? .object(core.anyObject) : slot, depth: depth + 1))
 				index += 1
@@ -1039,16 +1040,16 @@ extension Runtime {
 	}
 
 	// The last argument of a collecting parameter, when it stands outside
-	// of a container and says that its values have no end
-	// (`comesWithoutEnd`): the array gets a pending part that gives the
-	// values of the source behind the elements it has, each in a
-	// container of its own, and the result is true. The values are taken
-	// as they come: a list among them is one element. Any other argument
-	// adds nothing: a lazy source that has an end is read to it, like
-	// every other. Both values lie in rooted memory.
+	// of a container and says that it is lazy (`isLazySource`): the
+	// array gets a pending part that gives the values of the source
+	// behind the elements it has, each in a container of its own, and the
+	// result is true. The values are taken as they come: a list among
+	// them is one element. Any other argument adds nothing: a source that
+	// does not say it is lazy is read to its end, like every other. Both
+	// values lie in rooted memory.
 	@inline(never)
 	mutating func slurpLazily(_ argument: Value, into array: Value) throws(Raise) -> Bool {
-		guard !argument.isContainer, comesWithoutEnd(argument) else {
+		guard !argument.isContainer, isLazySource(argument) else {
 			return false
 		}
 		let iterator = try makeValueIterator(over: argument)
@@ -1067,16 +1068,9 @@ extension Runtime {
 	// container; the result is not rooted.
 	@inline(never)
 	mutating func wholeList(of source: Value) throws(Raise) -> Value {
-		if heap.isList(source) {
-			if isLazyList(source) {
-				if comesWithoutEnd(source) {
-					throw cannotBeLazy("list", onto: "List")
-				}
-				_ = try reifyList(source, toCount: Int.max)
-			}
-			return source
-		}
-		return try reify(source)
+		// Asked firmly: an argument that is lazy and has an end is read
+		// to it where it is not the last one.
+		try wholeElements(of: source, "list", onto: "List", forcing: true)
 	}
 
 	// Tells whether a value, outside of a container, says that its values
@@ -1084,23 +1078,7 @@ extension Runtime {
 	// positional object whose pending part comes, however many lists
 	// away, from one of the two.
 	func comesWithoutEnd(_ value: Value) -> Bool {
-		var current = value
-		var depth = 0
-		while true {
-			if isEndlessSeq(current) || (isRange(current) && isInfiniteRange(current.ref)) {
-				return true
-			}
-			guard isLazyList(current) else {
-				return false
-			}
-			// As deep as lists made of lists go; a chain longer than
-			// this is taken for one without an end.
-			if depth >= 64 {
-				return true
-			}
-			current = heap.field(heap.field(current.ref, ListLayout.pending).ref, ForIteratorLayout.source)
-			depth += 1
-		}
+		reach(of: value) == .endless
 	}
 
 	// A `Slip` among the arguments gives its elements to a collecting
@@ -1128,7 +1106,9 @@ extension Runtime {
 		let slip = withoutSlipHolder(argument)
 		if heap.isSlip(slip) {
 			var index = 0
-			while index < heap.listCount(slip.ref) {
+			// The elements there are: a `Slip` with a part still to come
+			// gives the ones computed so far.
+			while index < heap.reifiedCount(slip.ref) {
 				let element = heap.listSlot(slip.ref, Int64(index))
 				let holder = heap.keep(makeItemHolder(element.isAbsent ? .object(core.anyObject) : element))
 				listPush(array, holder)
@@ -1448,7 +1428,7 @@ extension Runtime {
 				return pc
 			}
 			// A `Slip` without elements stands for no value at all.
-			let isEmptySlip = heap.isSlip(content) && heap.listCount(content.ref) == 0
+			let isEmptySlip = heap.isSlip(content) && heap.reifiedCount(content.ref) == 0 && !isLazyList(content)
 			regs[a] = .bool(heap.isDefined(content) && !isEmptySlip)
 			return pc
 
@@ -1684,7 +1664,8 @@ extension Runtime {
 		return try enterFrameBinding(task, callee, arguments, base: base, resultSlot: base - 1, returnPC: returnPC)
 	}
 
-	// An argument written with `|`: a positional object gives its elements
+	// An argument written with `|`: a positional object, a `Seq` and a
+	// range give their elements
 	// as positional arguments, as they are, without looking into them; a
 	// hash gives its entries, and a pair itself, as named arguments;
 	// anything else is one positional argument. A container is read first,
@@ -1702,6 +1683,16 @@ extension Runtime {
 				listPush(positional, element.isAbsent ? .object(core.anyObject) : element)
 				index += 1
 			}
+			return
+		}
+		if isSeq(value) || isRange(value) {
+			// Values that are produced on demand are arguments one by one
+			// as well: all of them, by the rule of a list with a part
+			// still to come. The list of them is a positional object that
+			// is whole, and goes the way above.
+			let scope = heap.openScope()
+			defer { heap.closeScope(scope) }
+			try flatten(heap.keep(try wholeList(of: value)), positional, named, &names)
 			return
 		}
 		if heap.isHash(value) {

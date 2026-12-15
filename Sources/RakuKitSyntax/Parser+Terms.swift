@@ -91,6 +91,9 @@ extension Parser {
 			return try parseParenthesizedTerm()
 		}
 		if CharacterClass.isIdentifierStart(next) {
+			if next == "m" || next == "o", let declaration = try parseDeclaratorTerm() {
+				return declaration
+			}
 			return try parseIdentifierTerm()
 		}
 		if lexer.matches("->") || lexer.matches("<->") {
@@ -112,6 +115,10 @@ extension Parser {
 		}
 		if let match = operators.longestMatch(.term, in: lexer.scalars, at: start) {
 			lexer.advance(match.length)
+			if match.entry.symbol == "**" {
+				// The expression around the two stars is looked over once more when it is complete.
+				sawHyperWhatever = true
+			}
 			return TermResult(expression: termExpression(match.entry, range: SourceRange(start, lexer.position)))
 		}
 
@@ -173,8 +180,40 @@ extension Parser {
 		}
 	}
 
+	/// Parses a declaration that starts with `my` or `our`, when one of
+	/// the two words stands at the cursor as a declarator.
+	///
+	/// A way around the parser of terms that start with a word: a
+	/// declaration is the most common place for an initializer, a block
+	/// and further declarations to nest in, and the large frame of that
+	/// parser would stay on the stack for every one of them. The word is
+	/// a declarator under the conditions that parser has for it: no colon
+	/// directly after it, and no `=>`, which would make it the key of a
+	/// pair.
+	/// - Returns: The declaration, or nil (with the cursor unmoved) when
+	///   neither word stands at the cursor as a declarator.
+	@inline(never)
+	mutating func parseDeclaratorTerm() throws -> TermResult? {
+		let start = lexer.position
+		guard let end = lexer.identifierEnd(from: start) else {
+			return nil
+		}
+		let isMy = end - start == 2 && lexer.matches("my")
+		let isOur = end - start == 3 && lexer.matches("our")
+		guard isMy || isOur, lexer.scalar(at: end) != ":", !isFollowedByFatArrow(at: end) else {
+			return nil
+		}
+		lexer.position = end
+		return try parseDeclaration(scope: isMy ? .my : .our, start: start)
+	}
+
+	/// The library routine behind `::( … )`: it takes the name as a
+	/// string and gives what goes by that name.
+	static let indirectLookupRoutineName = "INDIRECT-NAME-LOOKUP"
+
 	/// Parses a name with two colons in front of it, which say that it is
-	/// the name of a type and change nothing else about it.
+	/// the name of a type and change nothing else about it; or an
+	/// expression in parentheses after the colons, which gives the name.
 	///
 	/// A function of its own: `parseTerm` stays on the stack through every
 	/// nested term, and the locals of a form this rare would be part of
@@ -183,6 +222,15 @@ extension Parser {
 	/// - Returns: The type, or nil (with the cursor unmoved) when no name follows the colons.
 	@inline(never)
 	mutating func parseMarkedTypeName(start: Int) throws -> TermResult? {
+		if lexer.scalar(at: start + 2) == "(" {
+			// `::( … )`: whatever goes by the name the expression gives,
+			// looked up when the code runs.
+			lexer.position = start + 2
+			let arguments = try parseParenthesizedArguments()
+			let range = SourceRange(start, lexer.position)
+			let call = Call(name: Name(Parser.indirectLookupRoutineName), nameRange: range, arguments: arguments)
+			return TermResult(expression: Expr(kind: .call(call), range: range))
+		}
 		guard var nameEnd = lexer.identifierEnd(from: start + 2) else {
 			return nil
 		}
@@ -413,8 +461,22 @@ extension Parser {
 	@inline(never)
 	mutating func parseContextualizedVariable() throws -> TermResult? {
 		let start = lexer.position
-		guard let sigil = Sigil(scalar: lexer.peek()), sigil != .code else {
+		guard let sigil = Sigil(scalar: lexer.peek()) else {
 			return nil
+		}
+		if sigil == .code {
+			// `&$x` takes what the scalar holds as code, which it is
+			// already or no call of it will work: the term is the
+			// variable. Parentheses after it call the code.
+			var probe = lexer
+			probe.advance()
+			guard probe.peek() == "$", probe.scanVariable() != nil else {
+				return nil
+			}
+			lexer.advance()
+			var content = try parseVariableTerm().expression
+			content.range = SourceRange(start, lexer.position)
+			return TermResult(expression: content)
 		}
 		var probe = lexer
 		probe.advance()
@@ -720,6 +782,13 @@ extension Parser {
 		// runs, and a routine may be declared further down; neither can be
 		// refused here.
 		let isFoundLater = variable.twigil == .dynamic || variable.sigil == .code
+		if !isDeclared, variable.sigil == .code, variable.twigil == nil,
+			let regex = regexCallee(named: variable.name, range: variable.range)
+		{
+			// `&name` of a regex declared under that name with `my`: the
+			// regex is the value of a variable of its own.
+			return regex
+		}
 		if !isDeclared && !isFoundLater {
 			// The error points at the start of the name, although the whole
 			// name had to be read to know that nothing declares it.
@@ -1021,10 +1090,7 @@ extension Parser {
 		}
 		if isCallable, let open = try argumentListStart(after: end) {
 			lexer.position = open
-			let arguments = try parseParenthesizedArguments(
-				pairsAreValues: Parser.pairValueRoutines.contains(word.text))
-			let call = Call(name: callName, nameRange: range, arguments: arguments)
-			return TermResult(expression: Expr(kind: .call(call), range: SourceRange(start, lexer.position)))
+			return try parseNamedCall(callName, nameRange: range)
 		}
 		if isKeywordEnd(at: end) {
 			if let phaser = try parsePhaserWord(word, start: start) {
@@ -1588,6 +1654,24 @@ extension Parser {
 		return CharacterClass.isIdentifierStart(after)
 	}
 
+	/// True when a pair written with a colon starts at `index`, one made
+	/// from a variable (`:$x`, `:@list`, `:$*out`) included. Such a pair is
+	/// no adverb of what stands in front of it; it only counts as the next
+	/// member of a list of pairs written without commas.
+	func pairFollows(at index: Int) -> Bool {
+		if adverbFollows(at: index) {
+			return true
+		}
+		guard lexer.scalar(at: index) == ":", Sigil(scalar: lexer.scalar(at: index + 1)) != nil else {
+			return false
+		}
+		var nameStart = index + 2
+		if CharacterClass.isOne(lexer.scalar(at: nameStart), of: "*?!.^") {
+			nameStart += 1
+		}
+		return CharacterClass.isIdentifierStart(lexer.scalar(at: nameStart))
+	}
+
 	/// True when a prefix operator applied like a method starts at
 	/// `index`: a dot, a colon and a bracket that holds the operator.
 	func prefixCallFollows(at index: Int) -> Bool {
@@ -1677,8 +1761,15 @@ extension Parser {
 	static let pairValueRoutines: Set<String> = ["return"]
 
 	/// Parses arguments in parentheses; the cursor is on the opening parenthesis.
-	/// - Parameter pairsAreValues: See ``arguments(from:pairsAreValues:)``.
-	mutating func parseParenthesizedArguments(pairsAreValues: Bool = false) throws -> ArgumentList {
+	/// - Parameters:
+	///   - pairsAreValues: See ``arguments(from:pairsAreValues:)``.
+	///   - takesInvocant: The list may start with an invocant, a value
+	///     with a colon after it, which is then left in
+	///     ``indirectInvocant`` and is not among the arguments.
+	mutating func parseParenthesizedArguments(
+		pairsAreValues: Bool = false,
+		takesInvocant: Bool = false
+	) throws -> ArgumentList {
 		let start = lexer.position
 		let line = lexer.source.line(at: start)
 		lexer.advance()
@@ -1694,6 +1785,8 @@ extension Parser {
 			try lexer.skipWhitespace()
 			if lexer.peek() == ";" {
 				arguments = try parseArgumentDimensions(first: expression)
+			} else if takesInvocant && lexer.peek() == ":" && invocantColonStands(after: expression) {
+				arguments = try parseArgumentsAfterInvocant(expression)
 			} else {
 				arguments = try self.arguments(from: expression, pairsAreValues: pairsAreValues)
 			}
@@ -1703,6 +1796,73 @@ extension Parser {
 		}
 		lexer.advance()
 		return ArgumentList(arguments: arguments, range: SourceRange(start, lexer.position))
+	}
+
+	/// True when the colon at the cursor marks the expression in front of
+	/// it as the invocant of an argument list: space or the closing
+	/// parenthesis follows the colon, and the expression is one value, not
+	/// a list written with commas.
+	@inline(never)
+	func invocantColonStands(after expression: Expr) -> Bool {
+		let following = lexer.peek(1)
+		guard following == ")" || CharacterClass.isWhitespace(following) else {
+			return false
+		}
+		if case .listInfix(let reference, _) = expression.kind, reference.symbol == "," {
+			return false
+		}
+		return true
+	}
+
+	/// Parses what follows the invocant of an argument list in
+	/// parentheses, as in `name($object: 1, 2)`; the cursor is on the
+	/// colon and ends up on what follows the last argument, which should
+	/// be the closing parenthesis.
+	///
+	/// The invocant is left in ``indirectInvocant`` once the arguments
+	/// have been read: a list nested in them may leave one of its own.
+	/// - Returns: The arguments after the colon.
+	@inline(never)
+	mutating func parseArgumentsAfterInvocant(_ invocant: Expr) throws -> [Argument] {
+		lexer.advance()
+		try lexer.skipWhitespace()
+		var arguments: [Argument] = []
+		if lexer.peek() != ")" {
+			let outerStopper = expressionStopper
+			expressionStopper = nil
+			let expression = try parseExpression(tighterThan: .listPrefix)
+			expressionStopper = outerStopper
+			try lexer.skipWhitespace()
+			arguments = try self.arguments(from: expression)
+		}
+		indirectInvocant = invocant
+		return arguments
+	}
+
+	/// Parses the parentheses after the name of a routine and gives the
+	/// call; the cursor is on the opening parenthesis.
+	///
+	/// With an invocant in the list, as in `name($object: 1, 2)`, the
+	/// call is that of a method: the same as `$object.name(1, 2)`.
+	///
+	/// A function of its own: the term parser that calls it stays on the
+	/// stack through every nested term, and the nodes built here would be
+	/// part of its frame.
+	/// - Parameters:
+	///   - name: The name, of one part.
+	///   - nameRange: Where the name is written; the term starts there.
+	@inline(never)
+	mutating func parseNamedCall(_ name: Name, nameRange: SourceRange) throws -> TermResult {
+		let arguments = try parseParenthesizedArguments(
+			pairsAreValues: Parser.pairValueRoutines.contains(name.text), takesInvocant: true)
+		let range = SourceRange(nameRange.lowerBound, lexer.position)
+		if let invocant = indirectInvocant {
+			indirectInvocant = nil
+			let call = MethodCall(invocant: invocant, name: name.text, nameRange: nameRange, arguments: arguments)
+			return TermResult(expression: Expr(kind: .methodCall(call), range: range))
+		}
+		let call = Call(name: name, nameRange: nameRange, arguments: arguments)
+		return TermResult(expression: Expr(kind: .call(call), range: range))
 	}
 
 	/// Parses the rest of an argument list in parentheses that semicolons
@@ -2166,19 +2326,47 @@ extension Parser {
 		guard lexer.peek() == "]" else {
 			throw makeError(.failGoal(dba: "subscript", goal: "']'", lineReal: line), at: lexer.position)
 		}
-		if let index, case .prefix(let reference, let operand) = index.kind, reference.canonicalSymbol == "-",
-			case .integer(let literal) = operand.kind
-		{
-			// A negative literal never names an element; counting from the end is written differently.
-			throw makeError(
-				.obsolete(
-					old: "a negative -\(literal.digits) subscript to index from the end",
-					replacement: "a function such as *-\(literal.digits)",
-					when: "in Raku"),
-				at: lexer.position)
+		if let index, let obsolete = obsoleteNegativeSubscript(index) {
+			throw obsolete
 		}
 		lexer.advance()
 		return .subscripted(kind: .positional, index: index, range: SourceRange(start, lexer.position))
+	}
+
+	/// The error for a subscript that counts from the end with a negative
+	/// literal, or nil when the index is not of that form.
+	///
+	/// A negative literal never names an element; counting from the end is
+	/// written with a star. Two forms of the whole index are refused: the
+	/// minus sign in front of an integer literal, and a range closed at its
+	/// end (`..` only) whose right operand is such a literal. An index
+	/// that only computes a negative number, one of several in a list, one
+	/// in parentheses and one written with the typographic minus are left
+	/// to fail when the program runs.
+	/// - Parameter index: The whole index of the subscript; the cursor is on the closing bracket.
+	@inline(never)
+	func obsoleteNegativeSubscript(_ index: Expr) -> SyntaxError? {
+		var end = index
+		// A star on the left end makes the whole range a routine; the right end is still written out.
+		if case .whateverCode(let code) = end.kind, code.parameterCount > 0 {
+			end = code.body
+		}
+		if case .infix(let range, _, let right) = end.kind, range.symbol == ".." {
+			end = right
+		}
+		guard case .prefix(let sign, let operand) = end.kind, sign.symbol == "-",
+			case .integer(let literal) = operand.kind
+		else {
+			return nil
+		}
+		// The message shows the number, not the spelling: `-0x1F` reads as -31.
+		let number = literal.value.map { String($0) } ?? literal.digits
+		return makeError(
+			.obsolete(
+				old: "a negative -\(number) subscript to index from the end",
+				replacement: "a function such as *-\(number)",
+				when: "in Raku"),
+			at: lexer.position)
 	}
 
 	/// The routine of the library that reads the element a subscript with
@@ -2425,6 +2613,10 @@ extension Parser {
 		if facts.declares || facts.usesTopic {
 			return false
 		}
+		if startsWithEmptyStatement(block) {
+			// `{; :a }`: the braces are a block.
+			return false
+		}
 		guard block.statements.count == 1, case .expression(let expression) = first.kind else {
 			return false
 		}
@@ -2444,6 +2636,40 @@ extension Parser {
 		default:
 			return false
 		}
+	}
+
+	/// True when an empty statement stands in front of the first statement
+	/// of a block: a semicolon directly after the opening brace, whitespace
+	/// aside. The tree keeps no node for an empty statement.
+	func startsWithEmptyStatement(_ block: Block) -> Bool {
+		guard let first = block.statements.first else {
+			return false
+		}
+		var index = block.range.lowerBound + 1
+		while index < first.range.lowerBound, CharacterClass.isWhitespace(lexer.scalar(at: index)) {
+			index += 1
+		}
+		return index < first.range.lowerBound && lexer.scalar(at: index) == ";"
+	}
+
+	/// Reports a block that is called where it stands although all it
+	/// holds is one expression with a star among its operands, as in
+	/// `{ * + 1 }()`: such an expression is a routine already, so the call
+	/// would only hand that routine out.
+	/// - Parameters:
+	///   - term: The term in front of the postfixes.
+	///   - postfixes: What is applied to the term, in source order.
+	@inline(never)
+	func refuseDoubleClosure(_ term: Expr, calledBy postfixes: [PostfixOperation]) throws {
+		guard case .invocation? = postfixes.first, case .block(let block) = term.kind, block.statements.count == 1,
+			block.statements[0].labels.isEmpty, case .expression(let expression) = block.statements[0].kind,
+			case .whateverCode(let code) = expression.kind, code.parameterCount > 0, !startsWithEmptyStatement(block)
+		else {
+			return
+		}
+		let what = "double closure; WhateverCode is already a closure without curlies, "
+			+ "so either remove the curlies or use valid parameter syntax instead of *"
+		throw makeError(.malformed(what: what), at: term.range.upperBound)
 	}
 
 	// MARK: Declarations
@@ -2529,6 +2755,9 @@ extension Parser {
 			}
 			type = try parseTypeConstraint()
 			next = lexer.peek()
+			if CharacterClass.isIdentifierStart(next), let refusal = secondTypeConstraintError(asParameter: false) {
+				throw refusal
+			}
 			if next == "(" {
 				return try parseDeclarationList(scope: scope, type: type, start: start)
 			}
@@ -2585,11 +2814,11 @@ extension Parser {
 			keyType = try parseKeyType(of: variable)
 		}
 
-		let isImplicit = applyVariablesPragma(to: &type, sigil: variable.sigil, at: variable.range.lowerBound)
-
-		// The traits stand between the name and the initializer.
+		// The traits stand between the name and the initializer. One of
+		// them may give the type, so the pragma is asked after them.
 		let (export, writtenTraits) = try parseVariableTraits(
-			sigil: variable.sigil, variableStart: variable.range.lowerBound)
+			sigil: variable.sigil, variableStart: variable.range.lowerBound, type: &type)
+		let isImplicit = applyVariablesPragma(to: &type, sigil: variable.sigil, at: variable.range.lowerBound)
 		var traits = writtenTraits
 		traits.keyType = keyType
 		if let export, scope != .our {
@@ -2771,7 +3000,8 @@ extension Parser {
 	///   - variableStart: Where the variable starts; errors about a trait point there.
 	mutating func parseVariableTraits(
 		sigil: Sigil,
-		variableStart: Int
+		variableStart: Int,
+		type: inout TypeConstraint?
 	) throws -> (export: ExportTrait?, traits: VariableTraits) {
 		var export: ExportTrait? = nil
 		var traits = VariableTraits()
@@ -2786,6 +3016,21 @@ extension Parser {
 			let traitStart = probe.position
 			probe.position = word.end
 			try probe.skipWhitespace()
+			if word.text == "of" {
+				lexer.position = probe.position
+				try parseVariableOfType(into: &type, variableStart: variableStart)
+				continue
+			}
+			if word.text == "where" {
+				// The condition comes after every other trait; only the
+				// initializer may follow it.
+				lexer.position = probe.position
+				if isAtListEnd() {
+					throw makeError(.malformed(what: "trait"), at: traitStart)
+				}
+				traits.constraint = try parseWhereClause(tighterThan: .itemAssignment)
+				break
+			}
 			if word.text == "will" {
 				guard let phaseWord = probe.peekIdentifier() else {
 					throw makeError(.missing(what: "block"), at: word.end)
@@ -2837,7 +3082,7 @@ extension Parser {
 				lexer.position = written.end
 				traits.isDynamic = true
 			} else if sigil == .array || sigil == .hash, let type = try parseContainerType(at: probe.position) {
-				traits.containerType = type
+				try setContainerType(type, in: &traits, at: variableStart)
 			} else if let first = written.text.unicodeScalars.first, first.properties.isLowercase,
 				!Parser.variableTraitNames.contains(written.text), environment.classify(Name(written.text)) != .type
 			{
@@ -2847,6 +3092,59 @@ extension Parser {
 			}
 		}
 		return (export, traits)
+	}
+
+	/// Parses the type after the `of` of a declared variable, as in
+	/// `my $x of Int`: it says what a type in front of the variable says.
+	/// The cursor is on the type and ends up just past it.
+	/// - Parameters:
+	///   - type: The type of the declaration so far; set to the one read.
+	///     A declaration that has a type already takes no other.
+	///   - variableStart: Where the variable starts.
+	@inline(never)
+	mutating func parseVariableOfType(into type: inout TypeConstraint?, variableStart: Int) throws {
+		let typeStart = lexer.position
+		guard let (name, nameEnd) = peekQualifiedName() else {
+			throw makeError(.malformed(what: "trait"), at: typeStart)
+		}
+		guard isTypeName(name), let written = try parseTypeConstraint() else {
+			throw invalidTypeName(name, at: nameEnd)
+		}
+		// The space after the type belongs to whatever follows.
+		lexer.position = written.range.upperBound
+		if let outer = type {
+			throw makeError(Parser.conflictingTypes(outer: outer, inner: written), at: variableStart)
+		}
+		type = written
+	}
+
+	/// The error for a type given to a variable that has one already.
+	/// - Parameters:
+	///   - outer: The type the variable has.
+	///   - inner: The type written after it.
+	static func conflictingTypes(outer: TypeConstraint, inner: TypeConstraint) -> SyntaxError.Kind {
+		return .custom(
+			typeName: "X::Syntax::Variable::ConflictingTypes",
+			fields: [
+				SyntaxError.Field("outer", .type(outer.name.text)),
+				SyntaxError.Field("inner", .type(inner.name.text)),
+			],
+			message: "\(inner.name.text) not allowed here; variable list already declared with type \(outer.name.text)")
+	}
+
+	/// Takes the type after the `is` of a declared array or hash as the
+	/// type the variable is an object of. A variable is an object of one
+	/// type: a second one is refused.
+	/// - Parameters:
+	///   - type: The type that was read.
+	///   - traits: The traits read so far; the type is put there.
+	///   - position: Where the error about a second type points.
+	@inline(never)
+	func setContainerType(_ type: TypeConstraint, in traits: inout VariableTraits, at position: Int) throws {
+		if let outer = traits.containerType {
+			throw makeError(Parser.conflictingTypes(outer: outer, inner: type), at: position)
+		}
+		traits.containerType = type
 	}
 
 	/// Parses the name of a type after the `is` of a declared array or
@@ -3064,17 +3362,7 @@ extension Parser {
 			if CharacterClass.isIdentifierStart(lexer.peek()) {
 				type = try parseTypeConstraint()
 				if let outerType, let inner = type {
-					let message = "\(inner.name.text) not allowed here; variable list already declared with type "
-						+ outerType.name.text
-					throw makeError(
-						.custom(
-							typeName: "X::Syntax::Variable::ConflictingTypes",
-							fields: [
-								SyntaxError.Field("outer", .string(outerType.name.text)),
-								SyntaxError.Field("inner", .string(inner.name.text)),
-							],
-							message: message),
-						at: lexer.position)
+					throw makeError(Parser.conflictingTypes(outer: outerType, inner: inner), at: lexer.position)
 				}
 			}
 			var isStarred = false
@@ -3156,7 +3444,11 @@ extension Parser {
 
 		// Traits after the parenthesis hold for every variable of the list.
 		// A block that runs while the program is read is handed a scalar.
-		let (export, traits) = try parseVariableTraits(sigil: .scalar, variableStart: open)
+		var typeAfterList: TypeConstraint? = nil
+		let (export, traits) = try parseVariableTraits(sigil: .scalar, variableStart: open, type: &typeAfterList)
+		if let typeAfterList {
+			throw notYetImplemented("The trait 'of' on a list of variables", at: typeAfterList.range.lowerBound)
+		}
 		if let export {
 			throw notYetImplemented("The trait 'is export' on a list of variables", at: export.range.lowerBound)
 		}

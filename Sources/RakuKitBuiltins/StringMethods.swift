@@ -369,6 +369,11 @@ enum StringMethods {
 		if runtime.types.isClass(runtime.heap.typeID(of: runtime.heap.decont(invocant))) && !Support.isTypeObject(runtime, invocant) {
 			return runtime.heap.makeStr(try ObjectForms.instanceForm(&runtime, invocant))
 		}
+		let type = runtime.heap.typeID(of: runtime.heap.decont(invocant))
+		if (type == .mu || type == .any) && !Support.isTypeObject(runtime, invocant) {
+			// `Mu.new` and `Any.new` have no attributes to show.
+			return runtime.heap.makeStr("\(runtime.typeName(of: invocant)).new")
+		}
 		guard Support.isTypeObject(runtime, invocant) else {
 			throw runtime.fail(.methodNotFound, "No such method 'raku' for invocant of type '\(runtime.typeName(of: invocant))'")
 		}

@@ -32,12 +32,16 @@
 /// 	guard runtime.heap.isList(invocant) else {
 /// 		return .int(1)
 /// 	}
+/// 	// Every element is needed: one still to come is computed here,
+/// 	// and a lazy list refuses.
+/// 	try runtime.refuseLazy(invocant, ".elems")
 /// 	return .int(Int64(runtime.heap.listCount(invocant.ref)))
 /// }
 ///
 /// // The texts of the elements, joined by a space.
 /// static func listStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 /// 	let invocant = arguments[0]
+/// 	try runtime.refuseLazy(invocant, ".Str")
 /// 	var parts: [String] = []
 /// 	var index = 0
 /// 	// The count is read again on every turn: `.Str` of an element is a
@@ -54,7 +58,11 @@
 /// - `heap.isList(_:)` tells a positional object from everything else,
 ///   the type objects `List` and `Array` included; `heap.isArray(_:)` and
 ///   `heap.isSlip(_:)` tell the kinds apart;
-/// - `heap.listCount(_:)` is the number of elements;
+/// - `heap.listCount(_:)` is the number of elements of a list that has
+///   them all: a method says first how much of the list it needs
+///   (`runtime.refuseLazy`, `forceWhole`, `wholeElements`,
+///   `firstElements`; see `LazyLists.swift`), or reads
+///   `heap.reifiedCount(_:)`, the number of elements computed so far;
 /// - `runtime.listValue(_:_:)` is the value of an element, without its
 ///   container; an element of an array that was never assigned reads as
 ///   the default of the array's elements;
@@ -96,6 +104,13 @@ enum CoreLists {
 		while index < arguments.count {
 			let argument = runtime.withoutSlipHolder(arguments[index])
 			if runtime.heap.isSlip(argument) {
+				if runtime.isLazyList(argument) {
+					// Nothing of a `Slip` with a part still to come is
+					// asked for here, lazy or not: it and what stands
+					// behind it come when the list is asked for them.
+					try runtime.chainRest(of: arguments, from: index, onto: list)
+					return list
+				}
 				var inner = 0
 				while inner < runtime.heap.listCount(argument.ref) {
 					let slot = runtime.heap.listSlot(argument.ref, Int64(inner))
@@ -185,8 +200,16 @@ enum CoreLists {
 			// was: whoever uses it finds out what went wrong.
 			return object
 		}
+		if runtime.hasNoSubscript(object) {
+			throw runtime.subscriptRefused(object, index, positional: true)
+		}
 		let holdsNothing = target.isContainer && !runtime.heap.isDefined(object) && object != runtime.nilValue
 		if place.position < 0 {
+			if holdsNothing && place.isComputed {
+				// Counted from the end of a variable that holds nothing:
+				// no element, and nothing that could become one.
+				return .object(runtime.core.anyObject)
+			}
 			// There is no such element anywhere. The failure is the
 			// result of the subscript, thrown once somebody uses it.
 			let isItem = !(runtime.isSeq(object) || runtime.isRange(object) || runtime.heap.isList(object)
@@ -248,6 +271,10 @@ enum CoreLists {
 			}
 			let slot = runtime.heap.listSlot(positional.ref, Int64(position))
 			return slot.isAbsent ? runtime.nilValue : slot
+		}
+		if object == runtime.nilValue {
+			// Every element of `Nil` is `Nil`, at whatever position.
+			return object
 		}
 		guard position == 0 else {
 			throw runtime.indexOutOfRange(place, ofItem: true)
@@ -315,10 +342,48 @@ extension Heap {
 		return (type == TypeID.seq.raw || type == TypeID.range.raw) && !cell.isTypeObject
 	}
 
-	/// Number of elements of a positional object.
+	/// Number of elements of a positional object that has them all.
+	///
+	/// Of an object with a part that is not computed yet this is the
+	/// number of elements computed so far, and a reader that takes it for
+	/// the number of all of them is wrong without knowing: such an object
+	/// goes through `Runtime.refuseLazy`, `forceWhole`, `wholeElements`
+	/// or `firstElements` first, or the reader asks ``reifiedCount(_:)``.
+	/// A debug build ends the process here when the configuration says so
+	/// (``HeapConfiguration/trapsPrefixReads``).
 	@inlinable @inline(__always)
 	public func listCount(_ list: ObjRef) -> Int {
+		#if DEBUG
+		if configuration.trapsPrefixReads {
+			checkWholeList(list)
+		}
+		#endif
+		return Int(field(list, ListLayout.count).intValue)
+	}
+
+	/// Number of elements of a positional object that are computed: all of
+	/// them, or the ones in front of a part that is still to come. For a
+	/// reader that knows of that part.
+	@inlinable @inline(__always)
+	public func reifiedCount(_ list: ObjRef) -> Int {
 		Int(field(list, ListLayout.count).intValue)
+	}
+
+	// Ends the process when a positional object has a part that is not
+	// computed yet: see `listCount`.
+	@usableFromInline @inline(never)
+	func checkWholeList(_ list: ObjRef) {
+		let cell = header(of: list)
+		guard cell.payloadKind.raw == PayloadKind.list.raw, cell.fieldCount > UInt32(ListLayout.pending) else {
+			return
+		}
+		if field(list, ListLayout.pending).isObject {
+			fatalError(
+				"listCount of a positional object (type \(cell.typeID.raw), \(field(list, ListLayout.count).intValue) elements computed) "
+					+ "whose other elements are still to come: the reader has to ask Runtime.refuseLazy, forceWhole, wholeElements "
+					+ "or firstElements first, or Heap.reifiedCount"
+			)
+		}
 	}
 
 	/// The slot of an element as it is stored: a value, or a container.
@@ -384,7 +449,7 @@ extension Runtime {
 		// made; objects do not move, so it can be read afterwards.
 		let grown = heap.allocate(type: .storage, fieldCount: max(needed, capacity * 2, 4))
 		if storage.isObject {
-			let count = heap.listCount(list)
+			let count = heap.reifiedCount(list)
 			var index = 0
 			while index < count {
 				heap.setField(grown, index, heap.field(storage.ref, index))
@@ -403,7 +468,9 @@ extension Runtime {
 	///   - element: The value or container to store.
 	public mutating func listPush(_ list: Value, _ element: Value) {
 		let object = list.ref
-		let count = heap.listCount(object)
+		// Behind the elements there are: a part still to come stays behind
+		// what is pushed.
+		let count = heap.reifiedCount(object)
 		let storage = heap.field(object, ListLayout.storage)
 		if !storage.isObject || count == Int(heap.header(of: storage.ref).fieldCount) {
 			let scope = heap.openScope()
@@ -520,8 +587,7 @@ extension Runtime {
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
-		let elements = try positionCount(of: target)
-		let count = Value.int(elements)
+		let count = Value.int(try codeIndexCount(of: target))
 		// Code may give code again. The bound keeps code that gives itself
 		// from going on for ever: what is left then is no number, and the
 		// conversion below says so.
@@ -543,7 +609,19 @@ extension Runtime {
 		return ElementPlace(position: position, isComputed: true)
 	}
 
-	// The number of elements code given as an index is told: that of a
+	// The number of elements code given as an index is called with. A
+	// variable that holds nothing yet has no element: `[*-0]` on it is the
+	// first one of the array the assignment makes. Every place that calls
+	// such code asks here. The target lies in rooted memory.
+	mutating func codeIndexCount(of target: Value) throws(Raise) -> Int64 {
+		let held = heap.decont(target)
+		if target.isContainer && !heap.isDefined(held) && held != nilValue {
+			return 0
+		}
+		return try positionCount(of: target)
+	}
+
+	// The number of elements of what is subscripted: that of a
 	// positional object, a `Seq` (produced to its end), a `Range`, the
 	// keys of a hash, the groups of a match; anything else is a list of
 	// itself. The target lies in rooted memory.
@@ -734,7 +812,7 @@ extension Runtime {
 			heap.setField(container, VivifierLayout.index, .absent)
 			reserveList(array, index + 1)
 			heap.setField(heap.field(array, ListLayout.storage).ref, index, .container(container))
-			if index >= heap.listCount(array) {
+			if index >= heap.reifiedCount(array) {
 				heap.setField(array, ListLayout.count, .int(Int64(index + 1)))
 			}
 			return
@@ -801,6 +879,11 @@ extension Runtime {
 			// taken when the array is asked for them.
 			if source.isObject && source.ref == array {
 				return
+			}
+			if heap.isList(source) {
+				// What stands in front of the first lazy part of a list
+				// written with parts is computed by the assignment.
+				try reifyUntilLazyPart(source)
 			}
 			try setPending(array, from: source)
 			heap.setAux(of: array, to: heap.aux(of: array) & ~AttributeMark.unassigned)

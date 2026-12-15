@@ -381,11 +381,20 @@ struct RoutineTraitsParserTests {
 	@Test("a trait with an argument and a trait the parser does not know are not yet implemented", arguments: [
 		"sub f is test-assertion(1) { }",
 		"sub f is pure { }", "sub f is rw { }", "sub f is nonsense { }", "sub f is default(True) { }",
-		"sub f returns Int { }", "sub f is export is pure { }", "sub f is pure is export { }",
+		"sub f is export is pure { }", "sub f is pure is export { }",
 		"class A { method m is rw { } }", "class A { method m is export(:ALL) { } }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("the words returns and of name the type of the value a routine gives, like the arrow", arguments: [
+		TreeCase("sub f returns Int { }", "(sub f (sig (returns Int)) (block))"),
+		TreeCase("sub f of Int { }", "(sub f (sig (returns Int)) (block))"),
+		TreeCase("sub f($a) returns Str:D { }", "(sub f (sig (param $a) (returns Str:D)) (block))"),
+	])
+	func returnTypeAsTrait(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
 	}
 }
 

@@ -42,14 +42,80 @@ enum TreeSurvey {
 		return found
 	}
 
-	/// The declarations of constants in a scope, in source order, each as
-	/// the expression it is: its place in the source tells two constants
-	/// without a name apart.
-	static func constants(in statements: [Statement]) -> [Expr] {
-		var found: [Expr] = []
+	/// Everything the entry of a scope asks about the statements of the
+	/// scope itself, gathered in one walk; the lists are in source order.
+	/// A scope is entered for every block of a program, so a walk for
+	/// each question adds up.
+	struct ScopeSurvey {
+		/// The named routines the scope declares; what
+		/// ``TreeSurvey/routines(in:)`` gives.
+		var routines: [RoutineDeclaration] = []
+		/// The declarations of constants, each as the expression it is:
+		/// its place in the source tells two constants without a name
+		/// apart.
+		var constants: [Expr] = []
+		/// The blocks of packages, classes, roles and subsets; what
+		/// ``TreeSurvey/packageBlocks(in:)`` gives.
+		var packageBlocks: [Expr] = []
+		/// The enumerations declared directly in the scope.
+		var enums: [EnumDeclaration] = []
+		/// The `END` blocks written directly in the scope.
+		var endPhasers: [StatementPrefix] = []
+		/// The `INIT` constructs written directly in the scope.
+		var initPhasers: [StatementPrefix] = []
+		/// The names, with their sigils, of the variables declared
+		/// `is dynamic`.
+		var dynamicTraitNames: Set<String> = []
+		/// The types the variables of the scope are declared with, by the
+		/// name of the variable with its sigil. The type of a declaration
+		/// is written in the tree only, and the storage of a variable is
+		/// made when its scope is entered, before the declaration is
+		/// reached.
+		var declaredTypes: [String: TypeConstraint] = [:]
+	}
+
+	/// Surveys the statements of a scope for its entry; see ``ScopeSurvey``.
+	static func scopeSurvey(of statements: [Statement]) -> ScopeSurvey {
+		var found = ScopeSurvey()
 		visit(statements, reach: .scope) { expression in
-			if case .constantDeclaration = expression.kind {
-				found.append(expression)
+			switch expression.kind {
+			case .routine(let declaration):
+				if declaration.name != nil {
+					found.routines.append(declaration)
+				}
+			case .constantDeclaration:
+				found.constants.append(expression)
+			case .package, .classDeclaration, .roleDeclaration, .subsetDeclaration, .anonymousClass:
+				found.packageBlocks.append(expression)
+			case .enumDeclaration(let declaration):
+				found.enums.append(declaration)
+			case .statementPrefix(let prefix):
+				if prefix.keyword == .end {
+					found.endPhasers.append(prefix)
+				} else if prefix.keyword == .initial {
+					found.initPhasers.append(prefix)
+				}
+			case .declaration(let declaration):
+				if declaration.traits.isDynamic {
+					found.dynamicTraitNames.insert(declaration.variable.text)
+				}
+				if let type = declaration.type {
+					found.declaredTypes[declaration.variable.text] = type
+				}
+			case .declarationList(let list):
+				for element in list.elements {
+					guard let variable = element.variable else {
+						continue
+					}
+					if list.traits.isDynamic {
+						found.dynamicTraitNames.insert(variable.text)
+					}
+					if let type = element.type {
+						found.declaredTypes[variable.text] = type
+					}
+				}
+			default:
+				break
 			}
 		}
 		return found
@@ -573,28 +639,6 @@ enum TreeSurvey {
 		return found
 	}
 
-	/// The `END` blocks written directly in a scope, in source order.
-	static func endPhasers(in statements: [Statement]) -> [StatementPrefix] {
-		var found: [StatementPrefix] = []
-		visit(statements, reach: .scope) { expression in
-			if case .statementPrefix(let prefix) = expression.kind, prefix.keyword == .end {
-				found.append(prefix)
-			}
-		}
-		return found
-	}
-
-	/// The `INIT` constructs written directly in a scope, in source order.
-	static func initPhasers(in statements: [Statement]) -> [StatementPrefix] {
-		var found: [StatementPrefix] = []
-		visit(statements, reach: .scope) { expression in
-			if case .statementPrefix(let prefix) = expression.kind, prefix.keyword == .initial {
-				found.append(prefix)
-			}
-		}
-		return found
-	}
-
 	/// Tells whether an `INIT` construct stands anywhere in the statements,
 	/// in whatever scope or nested function.
 	static func hasInitPhaser(_ statements: [Statement]) -> Bool {
@@ -727,56 +771,6 @@ enum TreeSurvey {
 		return touches
 	}
 
-	/// The names, with their sigils, of the variables the statements
-	/// declare `is dynamic` in their own scope.
-	static func dynamicTraitNames(in statements: [Statement]) -> Set<String> {
-		var found: Set<String> = []
-		visit(statements, reach: .scope) { expression in
-			switch expression.kind {
-			case .declaration(let declaration):
-				if declaration.traits.isDynamic {
-					found.insert(declaration.variable.text)
-				}
-			case .declarationList(let list):
-				if list.traits.isDynamic {
-					for element in list.elements {
-						if let variable = element.variable {
-							found.insert(variable.text)
-						}
-					}
-				}
-			default:
-				break
-			}
-		}
-		return found
-	}
-
-	/// The types the variables of a scope are declared with, by the name
-	/// of the variable with its sigil. The type of a declaration is written
-	/// in the tree only, and the storage of a variable is made when its
-	/// scope is entered, before the declaration is reached.
-	static func declaredTypes(in statements: [Statement]) -> [String: TypeConstraint] {
-		var found: [String: TypeConstraint] = [:]
-		visit(statements, reach: .scope) { expression in
-			switch expression.kind {
-			case .declaration(let declaration):
-				if let type = declaration.type {
-					found[declaration.variable.text] = type
-				}
-			case .declarationList(let list):
-				for element in list.elements {
-					if let type = element.type, let variable = element.variable {
-						found[variable.text] = type
-					}
-				}
-			default:
-				break
-			}
-		}
-		return found
-	}
-
 	/// Tells whether a `return` stands in a block nested in the routine
 	/// whose body the statements are: a block used as a value, which runs
 	/// in a frame of its own. Such a `return` has to find the frame of the
@@ -787,6 +781,12 @@ enum TreeSurvey {
 			visit(statements, reach: reach) { expression in
 				// `fail` returns too: the failure it makes.
 				if case .call(let call) = expression.kind, call.name.text == "return" || call.name.text == "fail" {
+					found += 1
+				}
+				// So does the method: `$x.return`, `$x.return-rw`.
+				if case .methodCall(let call) = expression.kind, call.name == "return" || call.name == "return-rw",
+					call.arguments.arguments.isEmpty
+				{
 					found += 1
 				}
 			}
@@ -1285,6 +1285,11 @@ enum TreeSurvey {
 		}
 		guard reach == .unit || reach == .routine else {
 			return
+		}
+		// A condition after `where` is a function of its own, like the
+		// condition of a subset.
+		if let clause = traits.constraint {
+			visit(clause.expression, reach: reach, body, each: each)
 		}
 		for phaser in traits.phasers {
 			visit(phaser.block.signature, reach: reach, body, each: each)

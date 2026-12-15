@@ -115,14 +115,14 @@ struct ArrayMutationTests {
 		#expect(popped.returned.text == "b", "\(popped)")
 	}
 
-	@Test("pop and shift of an empty array are X::Cannot::Empty with the message of the language", arguments: HeapMode.allCases)
+	@Test("pop and shift of an empty array give a Failure of X::Cannot::Empty with the message of the language", arguments: HeapMode.allCases)
 	func empty(_ mode: HeapMode) throws {
 		let popped = try mutate(mode, .array([]), [("pop", [])])
-		#expect(popped.returned.matches(.exceptionMessage("X::Cannot::Empty", "Cannot pop from an empty Array")), "\(popped)")
+		#expect(popped.returned.matches(.failureMessage("X::Cannot::Empty", "Cannot pop from an empty Array")), "\(popped)")
 		let shifted = try mutate(mode, .array([]), [("shift", [])])
-		#expect(shifted.returned.matches(.exceptionMessage("X::Cannot::Empty", "Cannot shift from an empty Array")), "\(shifted)")
+		#expect(shifted.returned.matches(.failureMessage("X::Cannot::Empty", "Cannot shift from an empty Array")), "\(shifted)")
 		let twice = try mutate(mode, .array([.int(1)]), [("pop", []), ("pop", [])])
-		#expect(twice.returned.matches(.exceptionMessage("X::Cannot::Empty", "Cannot pop from an empty Array")), "\(twice)")
+		#expect(twice.returned.matches(.failureMessage("X::Cannot::Empty", "Cannot pop from an empty Array")), "\(twice)")
 	}
 
 	@Test("a list cannot be changed, and the error names the method", arguments: HeapMode.allCases, ["push", "pop", "shift", "unshift", "append", "prepend"])
@@ -149,7 +149,7 @@ struct ArrayMutationTests {
 		#expect(callMethodNamed(&runtime, "gist", on: array).text == "[2 3]")
 		let empty = Operand.array([]).realize(&runtime)
 		let failure = try callRoutine(&runtime, "pop", values: [empty])
-		#expect(failure.matches(.exceptionMessage("X::Cannot::Empty", "Cannot pop from an empty Array")), "\(failure)")
+		#expect(failure.matches(.failureMessage("X::Cannot::Empty", "Cannot pop from an empty Array")), "\(failure)")
 	}
 
 	@Test("a scalar that holds nothing becomes an array when it is pushed to as a routine", arguments: HeapMode.allCases)

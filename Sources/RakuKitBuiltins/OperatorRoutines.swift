@@ -1,7 +1,8 @@
 // The routines of operators that compiled code evaluates in place: the
 // short-circuit operators, exclusive or, and assignment. Code calls them
 // only through their names (`infix:<&&>(…)`, `&infix:<||>`), with every
-// operand already evaluated. Also the Boolean operators `?|`, `?&`, `?^`,
+// operand already evaluated; an operand that is code stands for a thunk
+// (`reachedOperand`). Also the Boolean operators `?|`, `?&`, `?^`,
 // and `not` and `so` as routines.
 
 import RakuKitCore
@@ -32,12 +33,33 @@ enum OperatorRoutines {
 		return arguments[0]
 	}
 
+	// The operand at an index, without its container. Called as a routine,
+	// a short-circuit operator stands in for the thunk the operator form
+	// makes: an operand that is code is called without arguments when it is
+	// reached. With two operands that is only the second; with more, every
+	// one (`firstIsCalled`) or every one after the first. A lone operand is
+	// given back as it is. The result is kept alive until the caller's
+	// scope closes.
+	static func reachedOperand(
+		_ runtime: inout Runtime, _ arguments: Arguments, _ index: Int, firstIsCalled: Bool
+	) throws(Raise) -> Value {
+		let operand = runtime.heap.decont(arguments[index])
+		let called = arguments.count == 2 ? index == 1 : arguments.count > 2 && (index > 0 || firstIsCalled)
+		guard called, Trees.isCallable(runtime, operand) else {
+			return operand
+		}
+		let result = try runtime.call(operand)
+		return runtime.heap.keep(runtime.heap.decont(result))
+	}
+
 	// `&&` and `and`: the first false operand, else the last; `True`
 	// without operands.
 	static func infixAnd(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
 		var index = 0
 		while index < arguments.count {
-			let operand = runtime.heap.decont(arguments[index])
+			let operand = try reachedOperand(&runtime, arguments, index, firstIsCalled: true)
 			if index == arguments.count - 1 {
 				return operand
 			}
@@ -52,9 +74,11 @@ enum OperatorRoutines {
 	// `||` and `or`: the first true operand, else the last; `False`
 	// without operands.
 	static func infixOr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
 		var index = 0
 		while index < arguments.count {
-			let operand = runtime.heap.decont(arguments[index])
+			let operand = try reachedOperand(&runtime, arguments, index, firstIsCalled: true)
 			if index == arguments.count - 1 {
 				return operand
 			}
@@ -69,9 +93,11 @@ enum OperatorRoutines {
 	// `//`: the first defined operand, else the last; `Any` without
 	// operands.
 	static func infixDefinedOr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
 		var index = 0
 		while index < arguments.count {
-			let operand = runtime.heap.decont(arguments[index])
+			let operand = try reachedOperand(&runtime, arguments, index, firstIsCalled: true)
 			if index == arguments.count - 1 || runtime.heap.isDefined(operand) {
 				return operand
 			}
@@ -86,11 +112,13 @@ enum OperatorRoutines {
 		if arguments.count == 0 {
 			return .bool(false)
 		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
 		var chosen = runtime.heap.decont(arguments[0])
 		var chosenIsTrue = try runtime.truth(of: chosen)
 		var index = 1
 		while index < arguments.count {
-			let operand = runtime.heap.decont(arguments[index])
+			let operand = try reachedOperand(&runtime, arguments, index, firstIsCalled: false)
 			index += 1
 			if try runtime.truth(of: operand) {
 				if chosenIsTrue {

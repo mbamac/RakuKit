@@ -148,9 +148,16 @@ let coreLastTypeCases: [(name: String, parent: String)] = [
 /// type of metaobjects (`Perl6::Metamodel::ClassHOW`) with the types that
 /// follow it, the exception classes of roles, the type of attribute objects
 /// (`Attribute`), the type of grammars (`Grammar`), the exception classes of
-/// the host interface, the types of `coreLastTypeCases`, `Stash` and, last,
-/// the types of `coreBindingTypeCases`.
-let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreMetaobjectTypeNames.count + coreRoleExceptionClassNames.count + 1 + 1 + coreHostExceptionClassNames.count + coreLastTypeCases.count + 1 + coreBindingTypeCases.count
+/// the host interface, the types of `coreLastTypeCases`, `Stash`, the types
+/// of `coreBindingTypeCases` and, last, the types of `coreIteratorTypeNames`.
+let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreMetaobjectTypeNames.count + coreRoleExceptionClassNames.count + 1 + 1 + coreHostExceptionClassNames.count + coreLastTypeCases.count + 1 + coreBindingTypeCases.count + coreIteratorTypeNames.count
+
+/// The types defined behind every other of a new runtime: the type of
+/// iterators and the type of the end marker, each directly under `Any`, and
+/// the type of iterators that can tell their length, under `Iterator`. The
+/// name of the last one comes from the core, so that a renamed type does not
+/// need a second edit here.
+let coreIteratorTypeNames: [String] = ["Iterator", "IterationEnd", Runtime.predictiveIteratorTypeName]
 
 /// The two types that follow `Stash`: the type of signatures and the type of
 /// the value `**` stands for.
@@ -228,7 +235,7 @@ struct CoreTypesTests {
 	@Test(arguments: HeapMode.allCases)
 	func hostExceptionClassesAreDefinedLastUnderException(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
-		let first = startingTypeCount - coreBindingTypeCases.count - 1 - coreLastTypeCases.count - coreHostExceptionClassNames.count + 1
+		let first = startingTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count - 1 - coreLastTypeCases.count - coreHostExceptionClassNames.count + 1
 		for (index, name) in coreHostExceptionClassNames.enumerated() {
 			let found = runtime.findType(named: name)
 			let id = try #require(found, "\(name)")
@@ -241,7 +248,7 @@ struct CoreTypesTests {
 	@Test(arguments: HeapMode.allCases)
 	func theLastTypesFollowTheHostExceptionClasses(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
-		let first = startingTypeCount - coreBindingTypeCases.count - 1 - coreLastTypeCases.count + 1
+		let first = startingTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count - 1 - coreLastTypeCases.count + 1
 		for (index, testCase) in coreLastTypeCases.enumerated() {
 			let found = runtime.findType(named: testCase.name)
 			let id = try #require(found, "\(testCase.name)")
@@ -256,13 +263,30 @@ struct CoreTypesTests {
 	@Test(arguments: HeapMode.allCases)
 	func theTypeOfSignaturesAndOfHyperWhateverComeLast(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
-		let first = startingTypeCount - coreBindingTypeCases.count + 1
+		let first = startingTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count + 1
 		for (index, testCase) in coreBindingTypeCases.enumerated() {
 			let found = runtime.findType(named: testCase.name)
 			let id = try #require(found, "\(testCase.name)")
 			let parents = runtime.types.parents(of: id)
 			#expect(id.raw == UInt32(first + index), "\(testCase.name)")
 			#expect(parents == [.any], "\(testCase.name)")
+		}
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func theTypesOfIteratorsComeAfterEveryOtherTypeUnderAny(mode: HeapMode) throws {
+		let runtime = try makeRuntime(mode)
+		let first = startingTypeCount - coreIteratorTypeNames.count + 1
+		for (index, name) in coreIteratorTypeNames.enumerated() {
+			let found = runtime.findType(named: name)
+			let id = try #require(found, "\(name)")
+			let parents = runtime.types.parents(of: id)
+			#expect(id.raw == UInt32(first + index), "\(name)")
+			if name == Runtime.predictiveIteratorTypeName {
+				#expect(parents == [TypeID(raw: UInt32(first))], "\(name)")
+			} else {
+				#expect(parents == [.any], "\(name)")
+			}
 		}
 	}
 

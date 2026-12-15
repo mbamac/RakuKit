@@ -19,10 +19,15 @@ enum ListOrdering {
 	// The elements of a value: a positional object itself, a `Seq` or a
 	// `Range` as the list of all it holds, a hash as the list of its
 	// pairs, anything else (a type object too) as a list of the one value.
+	// Elements of a list nobody called lazy are computed here; a lazy list
+	// is given as it is, for the caller to refuse or to read its front.
 	// `value` lies in rooted memory; the result can be fresh and is not
 	// rooted.
 	static func elements(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Value {
 		if runtime.heap.isList(value) {
+			if runtime.reach(of: value) == .unreified {
+				try runtime.refuseLazy(value, "list", onto: "List")
+			}
 			return value
 		}
 		let content = runtime.heap.decont(value)
@@ -61,7 +66,7 @@ enum ListOrdering {
 		}
 		// Elements still to come cannot be put in order.
 		let invocant = runtime.heap.decont(arguments[0])
-		if runtime.isLazyList(invocant) || (runtime.isSeq(invocant) && runtime.isLazySource(invocant)) {
+		if runtime.reach(of: invocant) >= .lazy && (runtime.heap.isList(invocant) || runtime.isSeq(invocant)) {
 			throw runtime.lazyListRefused(".sort", onto: runtime.heap.isArray(invocant) ? "Array" : "List")
 		}
 		let scope = runtime.heap.openScope()
@@ -78,14 +83,14 @@ enum ListOrdering {
 		for element in sorted {
 			runtime.listPush(result, element)
 		}
-		return runtime.makeSeq(of: result)
+		return Support.countedSeq(&runtime, of: result)
 	}
 
-	// `.reverse`: the elements, last first. A list with elements still to
-	// come has no last one: that is a `Failure`.
+	// `.reverse`: the elements, last first, as a `Seq`. A list with
+	// elements still to come has no last one: that is a `Failure`.
 	static func anyReverse(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
-		if runtime.isLazyList(invocant) {
+		if runtime.heap.isList(invocant) && runtime.reach(of: invocant) >= .lazy {
 			let isArray = runtime.heap.isArray(invocant)
 			throw runtime.asFailure(runtime.lazyListRefused(isArray ? ".reverse" : "reverse", onto: isArray ? "Array" : "List"))
 		}
@@ -102,7 +107,7 @@ enum ListOrdering {
 			runtime.listPush(result, runtime.listValue(source.ref, index))
 			index -= 1
 		}
-		return result
+		return Support.countedSeq(&runtime, of: result)
 	}
 
 	// `.join`: the texts of the elements with the separator between them;
@@ -116,6 +121,11 @@ enum ListOrdering {
 		var separator = ""
 		if arguments.count == 2 {
 			separator = try runtime.stringify(arguments[1])
+		}
+		let invocant = runtime.heap.decont(arguments[0])
+		if runtime.isSeq(invocant) && runtime.reach(of: invocant) >= .lazy {
+			// None of the values of a lazy sequence is asked for.
+			return runtime.heap.makeStr("...")
 		}
 		let source = try runtime.heap.keep(elements(&runtime, arguments[0]))
 		return try joinText(&runtime, source, separator, endless: runtime.isLazyList(source))
@@ -132,7 +142,7 @@ enum ListOrdering {
 		var index = 1
 		while index < arguments.count {
 			let argument = arguments[index]
-			if !argument.isContainer && runtime.isLazyList(argument) {
+			if !argument.isContainer && runtime.heap.isList(argument) && runtime.reach(of: argument) >= .lazy {
 				// The elements computed so far, then the mark of those
 				// still to come; nothing behind them is reached.
 				try ListMethods.flattenElements(&runtime, of: argument, into: source, computedOnly: true)
@@ -153,7 +163,8 @@ enum ListOrdering {
 		var index = 0
 		// The count is read again on every turn: `.Str` of an element is a
 		// method call, and it may change the list.
-		while index < runtime.heap.listCount(source.ref) {
+		// prefix: a lazy list gives the elements computed so far.
+		while index < runtime.heap.reifiedCount(source.ref) {
 			let element = runtime.listValue(source.ref, index)
 			parts.append(try runtime.stringify(element))
 			index += 1

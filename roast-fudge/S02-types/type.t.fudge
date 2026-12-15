@@ -1,0 +1,14 @@
+# .elems on the type objects of Bag and Set aborts the file (stage 23); the
+# assertion inside the loop is skipped.
+@@ is $type.elems, 1, "$type.^name()\.elems is 1";
+#?rakukit 1 skip 'stage 23: .elems of Bag and Set type objects'
+# The Complex literal and the imaginary suffix come with stage 29; the
+# assertions run and are expected to fail.
+@@ throws-like q[my Int $n; $n = <42+0i>], X::Syntax::Number::LiteralType, 'Int does not accept Complex';
+#?rakukit 2 todo 'stage 29: Complex literal'
+@@ throws-like q[my Rat $n; $n = <42+0i>], X::Syntax::Number::LiteralType, 'Rat does not accept Complex';
+#?rakukit 2 todo 'stage 29: Complex literal'
+@@ throws-like q[my Num $n; $n = <42+0i>], X::Syntax::Number::LiteralType, 'Num does not accept Complex';
+#?rakukit 2 todo 'stage 29: Complex literal'
+@@ throws-like q[my int $n; $n = <42+0i>], X::Syntax::Number::LiteralType, 'int does not accept Complex';
+#?rakukit 2 todo 'stage 29: Complex literal'

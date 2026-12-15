@@ -941,6 +941,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		defer { runtime.heap.closeScope(scope) }
 		let content = runtime.heap.keep(runtime.heap.decont(value))
 		if runtime.heap.isList(content) {
+			if runtime.isLazyList(content) {
+				// Every directory: those still to come are computed here.
+				_ = try runtime.reify(content)
+			}
 			var index = 0
 			while index < runtime.heap.listCount(content.ref) {
 				try collectDirectories(of: runtime.heap.listSlot(content.ref, Int64(index)), into: &directories, &runtime)

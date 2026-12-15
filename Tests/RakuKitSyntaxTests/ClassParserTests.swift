@@ -125,11 +125,19 @@ struct ClassDeclarationParserTests {
 	}
 
 	@Test("forms of classes outside the supported subset are not yet implemented", arguments: [
-		"my class { }", "grammar { }", "class A does Int:D { }", "class A is repr('P6int') { }",
+		"grammar { }", "class A does Int:D { }", "class A is repr('P6int') { }",
 		"class A:ver<1> { }", "class A { also is Int }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a declarator in front of a class without a name is left out of the node", arguments: [
+		TreeCase("my class { }", "(class <anon> (block))"),
+		TreeCase("my $c = my class { }", "(my $c (= (class <anon> (block))))"),
+	])
+	func declaratorBeforeAnonymousClass(_ testCase: TreeCase) throws {
+		try expectTree(testCase)
 	}
 }
 
@@ -260,7 +268,7 @@ struct AttributeParserTests {
 	}
 
 	@Test("forms of attributes outside the supported subset are not yet implemented", arguments: [
-		"class A { has $.x is rw }", "class A { has ($.a, $.b) }", "class A { has Int:D $.x = 1 }",
+		"class A { has ($.a, $.b) }", "class A { has Int:D $.x = 1 }",
 		"class A { has &!cb }", "class A { has $.x .= new }",
 	])
 	func notYetImplemented(code: String) {

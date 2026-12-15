@@ -158,6 +158,10 @@ extension Parser {
 		var pending: [PendingOperator] = []
 		var expectsRightOperand = afterInfix
 		var leadingTerm = leading
+		// A pair written with a colon binds like an item assignment; only
+		// where that still belongs to this expression can the pair go to an
+		// operator instead of to the subscript in front of it.
+		let adverbsReachPrefixes = limit.map { Precedence.itemAssignment > $0 } ?? true
 
 		parsing: while true {
 			// Nothing is skipped after a term parsed by the caller: only what
@@ -172,7 +176,7 @@ extension Parser {
 			}
 			try parseOperand(
 				into: &operands, pending: &pending, afterInfix: expectsRightOperand, leading: leadingTerm,
-				adverbsAreTooLoose: adverbsAreTooLoose)
+				adverbsAreTooLoose: adverbsAreTooLoose, adverbsReachPrefixes: adverbsReachPrefixes)
 			leadingTerm = nil
 
 			while true {
@@ -201,7 +205,7 @@ extension Parser {
 						// they are one term, a list of their own.
 						var pairs = [first.expression]
 						var end = lexer.position
-						while adverbFollows(at: lexer.position) {
+						while pairFollows(at: lexer.position) {
 							let start = lexer.position
 							let pair = try parseColonPair()
 							pairs.append(Expr(kind: .pair(pair), range: SourceRange(start, lexer.position)))
@@ -349,7 +353,8 @@ extension Parser {
 		guard let result = operands.first else {
 			throw makeError(.confused(reason: "Confused"), at: lexer.position)
 		}
-		let expression = Parser.curryingWhatever(result.expression)
+		let expression =
+			try sawHyperWhatever ? curryingHyperWhatever(result.expression) : Parser.curryingWhatever(result.expression)
 		if Parser.isFeed(expression) {
 			// The feed operators bind loosest of all, so a feed is always
 			// the whole of the expression it stands in.
@@ -559,12 +564,15 @@ extension Parser {
 	/// - Parameters:
 	///   - leading: A term the caller has parsed already; it takes no prefix operators.
 	///   - adverbsAreTooLoose: A pair written with a colon after a subscript is not taken as its adverb.
+	///   - adverbsReachPrefixes: The expression takes a pair written with a colon after an operand, so
+	///     one after a subscript under a prefix operator is left for the expression to hand to that operator.
 	mutating func parseOperand(
 		into operands: inout [Operand],
 		pending: inout [PendingOperator],
 		afterInfix: Bool,
 		leading: TermResult? = nil,
-		adverbsAreTooLoose: Bool = false
+		adverbsAreTooLoose: Bool = false,
+		adverbsReachPrefixes: Bool = false
 	) throws {
 		var prefixes: [PendingPrefix] = []
 		let term: TermResult
@@ -591,6 +599,7 @@ extension Parser {
 				var probe = lexer
 				try probe.skipWhitespace()
 				if !adverbsAreTooLoose, adverbFollows(at: probe.position),
+					!(adverbsReachPrefixes && Parser.adverbGoesToPrefix(prefixes)),
 					case .subscripted(let kind, let index, let range, var adverbs)? = postfixes.last
 				{
 					lexer.position = probe.position
@@ -599,7 +608,7 @@ extension Parser {
 					postfixes[postfixes.count - 1] = .subscripted(kind: kind, index: index, range: extended, adverbs: adverbs)
 					continue
 				}
-				if case .pair = term.expression.kind, postfixes.isEmpty, adverbFollows(at: lexer.position) {
+				if case .pair = term.expression.kind, postfixes.isEmpty, pairFollows(at: lexer.position) {
 					// A pair directly after a pair is the next element of
 					// the list, not something applied to the first.
 					break
@@ -615,6 +624,9 @@ extension Parser {
 					break
 				}
 				postfixes.append(postfix)
+			}
+			if case .block = term.expression.kind, !postfixes.isEmpty {
+				try refuseDoubleClosure(term.expression, calledBy: postfixes)
 			}
 		}
 		// A scalar variable with anything applied after it no longer makes an
@@ -660,6 +672,24 @@ extension Parser {
 			return false
 		}
 		return true
+	}
+
+	/// True when a pair written with a colon after the operand of these
+	/// prefix operators belongs to one of them and not to the subscript it
+	/// stands after, as in `!%h<a>:exists`.
+	///
+	/// The pair binds like an item assignment, so it goes to the loosest
+	/// operation that binds tighter than that: with a prefix operator of
+	/// such a precedence in front of the term, that is the prefix. After a
+	/// loose prefix such as `so` the subscript keeps the pair. `temp` and
+	/// `let` make no call that could carry the pair, so the subscript
+	/// keeps it there as well.
+	///
+	/// A function of its own: the case is rare, and `parseOperand` stays
+	/// on the stack through every nested term.
+	@inline(never)
+	static func adverbGoesToPrefix(_ prefixes: [PendingPrefix]) -> Bool {
+		return prefixes.contains { $0.entry.precedence > .itemAssignment && $0.entry.role != .localizer }
 	}
 
 	/// A prefix operator read from the source.
@@ -780,7 +810,7 @@ extension Parser {
 	/// follows at the cursor.
 	func impliedComma(after operand: Operand?) -> InfixMatch? {
 		guard let operand, case .pair = operand.expression.kind,
-			adverbFollows(at: lexer.position), let comma = operators.entry(.infix, ",")
+			pairFollows(at: lexer.position), let comma = operators.entry(.infix, ",")
 		else {
 			return nil
 		}
@@ -1184,7 +1214,8 @@ extension Parser {
 			// `$x.&{ … }(1)` calls the block with `$x` and 1.
 			let whole = expression.range.union(range)
 			let passed = ArgumentList(arguments: [.positional(expression)] + arguments.arguments, range: whole)
-			return Expr(kind: .invocation(Invocation(callee: callee, arguments: passed)), range: whole)
+			let node = Invocation(callee: callee, arguments: passed, hasInvocantArgument: true)
+			return Expr(kind: .invocation(node), range: whole)
 		case .power(let entry, let exponent, let range):
 			let reference = OperatorReference(entry: entry, range: range)
 			return Expr(kind: .infix(reference, expression, exponent), range: expression.range.union(range))
@@ -1194,7 +1225,9 @@ extension Parser {
 			let range = expression.range.union(suffix.range)
 			let arguments = ArgumentList(arguments: [.positional(expression)] + suffix.arguments.arguments, range: range)
 			let nameStart = suffix.qualifier?.range.lowerBound ?? suffix.nameRange.lowerBound
-			let call = Call(name: name, nameRange: SourceRange(nameStart, suffix.nameRange.upperBound), arguments: arguments)
+			let call = Call(
+				name: name, nameRange: SourceRange(nameStart, suffix.nameRange.upperBound), arguments: arguments,
+				hasInvocantArgument: true)
 			return Expr(kind: .call(call), range: range)
 		case .subscripted(let kind, let index, let range, let adverbs):
 			let node = Subscript(base: expression, kind: kind, index: index, bracketRange: range, adverbs: adverbs)

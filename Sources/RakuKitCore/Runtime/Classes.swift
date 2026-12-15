@@ -190,6 +190,9 @@ struct ClassSupport: BitwiseCopyable {
 	var iterator = Symbol.null
 	var list = Symbol.null
 	var iteratorMethodCount: Int32 = 0
+	// The type of the values `Type:D` and `Type:U` stand for, once the
+	// first of them has been made (`Runtime.definiteTypeType`).
+	var definiteType = TypeID.null
 	// The type of metaobjects.
 	var metaType = TypeID.null
 	// The types of the metaobjects of roles, subsets and enumerations,
@@ -429,6 +432,10 @@ enum CoreClasses {
 		case .applyDefault:
 			let isSet = try runtime.isAttributeSet(of: object, declaredBy: step.type, index: step.attribute)
 			return .int(isSet ? 0 : 2)
+		case .makeContainer:
+			try runtime.makeAttributeContainer(
+				of: object, declaredBy: step.type, index: step.attribute, type: .object(step.callee), from: .absent)
+			return .int(0)
 		}
 	}
 
@@ -514,7 +521,24 @@ enum CoreClasses {
 
 	// `.^name`.
 	static func howName(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let type = subject(&runtime, arguments)
+		var type = subject(&runtime, arguments)
+		if arguments.count > 1 {
+			// An array or a hash declared with a type for its elements is
+			// named after that type, as its `.WHAT` is.
+			let asked = runtime.heap.decont(arguments[1])
+			if asked.isObject, type != .null, type == runtime.classSupport.definiteType,
+				!runtime.heap.header(of: asked.ref).isTypeObject
+			{
+				// A type narrowed by `:D` or `:U` is a value that holds
+				// the type; its name is the name it is written with.
+				return runtime.heap.makeStr(CoreCaptures.definiteText(&runtime, asked))
+			}
+			if asked.isObject, runtime.heap.isList(asked) || runtime.heap.isHash(asked),
+				let typed = runtime.typedContainerObject(of: asked)
+			{
+				type = runtime.heap.typeID(of: typed)
+			}
+		}
 		return runtime.heap.makeStr(runtime.types.name(of: type))
 	}
 
@@ -659,20 +683,7 @@ extension Runtime {
 			// The same constraint, default and name, so that everything
 			// that reads a descriptor reads this one alike; and the
 			// descriptor to change to.
-			let settled = record.descriptor
-			var flags = DescriptorFlags(rawValue: heap.aux(of: settled))
-			flags.remove(.unconstrained)
-			flags.insert(.uninitialized)
-			let fresh = heap.allocate(
-				type: .containerDescriptor,
-				fieldCount: DescriptorLayout.uninitializedFieldCount,
-				aux: flags.rawValue
-			)
-			heap.setField(fresh, DescriptorLayout.constraint, heap.field(settled, DescriptorLayout.constraint))
-			heap.setField(fresh, DescriptorLayout.defaultValue, heap.field(settled, DescriptorLayout.defaultValue))
-			heap.setField(fresh, DescriptorLayout.name, heap.field(settled, DescriptorLayout.name))
-			heap.setField(fresh, DescriptorLayout.settled, .object(settled))
-			record.freshDescriptor = fresh
+			record.freshDescriptor = makeUninitializedDescriptor(settlingTo: record.descriptor)
 		}
 		// Nothing allocates between the last descriptor and this line,
 		// from which on the class keeps both alive.
@@ -1037,7 +1048,7 @@ extension Runtime {
 		// An array or a hash has been given a value when it was assigned to
 		// as a whole, or holds something: an element stored into it counts.
 		if heap.isList(content) {
-			return heap.aux(of: content.ref) & AttributeMark.unassigned == 0 || heap.listCount(content.ref) > 0
+			return heap.aux(of: content.ref) & AttributeMark.unassigned == 0 || heap.reifiedCount(content.ref) > 0
 		}
 		if heap.isHash(content) {
 			return heap.aux(of: content.ref) & AttributeMark.unassigned == 0 || heap.hashCount(content.ref) > 0
@@ -1133,6 +1144,13 @@ extension Runtime {
 			// constructor's register, for as long as it is used here.
 			let found = hashFind(named.ref, declaration.name)
 			if found.isAbsent {
+				continue
+			}
+			let container = info.pointee.attributes[index - 1].containerType
+			if !container.isNull {
+				// Declared with `is Type`: the object is made of the value.
+				try makeAttributeContainer(
+					of: object, declaredBy: owner, index: index - 1, type: .object(container), from: heap.decont(found))
 				continue
 			}
 			let target = try attribute(of: object, declaredBy: owner, index: index - 1)

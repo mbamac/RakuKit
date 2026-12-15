@@ -344,6 +344,14 @@ extension Runtime {
 			return
 		}
 		let endless = isPositiveInfinity(high) || (high.isNum && high.numValue.isNaN)
+		// `NaN` is below nothing but itself: a range that starts at it has
+		// values, `NaN` again and again, only when it also ends at it and
+		// keeps that end.
+		if low.isNum && low.numValue.isNaN
+			&& !(high.isNum && high.numValue.isNaN && !flags.contains(.excludesMax))
+		{
+			return
+		}
 		// A range whose lower end lies above its upper end is empty. An
 		// upper end that is no end is above everything.
 		if !endless, try rangeOrder(low, high) > 0 {

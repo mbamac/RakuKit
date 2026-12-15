@@ -65,7 +65,7 @@ enum CoreSliceBinding {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		var indices = content
-		if !runtime.heap.isList(content) {
+		if !runtime.heap.isList(content) || runtime.isLazyList(content) {
 			indices = runtime.heap.keep(try runtime.reify(content))
 		}
 		// The right side: a positional value outside of a container gives
@@ -73,7 +73,7 @@ enum CoreSliceBinding {
 		// else is the one value there is.
 		let right = runtime.heap.decont(arguments[2])
 		var values = Value.absent
-		if runtime.isSeq(right) || runtime.isRange(right) {
+		if runtime.isSeq(right) || runtime.isRange(right) || (runtime.isLazyList(right) && !arguments[2].isContainer) {
 			values = runtime.heap.keep(try runtime.reify(right))
 		} else if runtime.heap.isList(right) && !arguments[2].isContainer {
 			values = right

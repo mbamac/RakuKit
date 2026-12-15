@@ -364,7 +364,8 @@ extension InterpreterCore {
 	// and for any other value nothing, which stands for the value alone.
 	// The result is kept in the scope the caller has open.
 	static func walked(_ target: Value, _ runtime: inout Runtime) throws -> Value? {
-		if runtime.isSeq(target) || runtime.isRange(target) {
+		if runtime.isSeq(target) || runtime.isRange(target) || runtime.isLazyList(target) {
+			// Every value: those still to come are computed here.
 			return runtime.heap.keep(try runtime.reify(target))
 		}
 		if runtime.heap.isList(target) {
@@ -496,7 +497,10 @@ extension InterpreterCore {
 				return rooted(.int(number), &runtime)
 			}
 			if runtime.heap.isList(target) {
-				guard position < runtime.heap.listCount(target.ref) else {
+				// An element still to come is computed now, with those
+				// before it, so a lazy list can be walked like a `Seq`.
+				let present = try runtime.firstElements(of: target, position + 1)
+				guard position < present else {
 					return nil
 				}
 				return rooted(runtime.listValue(target.ref, position), &runtime)

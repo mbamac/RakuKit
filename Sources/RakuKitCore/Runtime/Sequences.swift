@@ -67,9 +67,21 @@ public enum SeqLayout {
 	@inlinable @inline(__always)
 	public static var produced: Int { 1 }
 
+	/// For a sequence that takes its values from another value instead
+	/// of from code of its own: the iterator object it takes them
+	/// through. Absent in every other sequence, and once those values
+	/// have ended.
+	@inlinable @inline(__always)
+	public static var source: Int { 2 }
+
+	/// The list of the values that `.cache` and `.list` give, once one
+	/// of them has been asked for; absent before.
+	@inlinable @inline(__always)
+	public static var cache: Int { 3 }
+
 	/// Number of fields.
 	@inlinable @inline(__always)
-	public static var fieldCount: Int { 2 }
+	public static var fieldCount: Int { 4 }
 }
 
 /// Field indices of a `Range`. The header's free bits say which ends are
@@ -106,12 +118,15 @@ public struct RangeFlags: OptionSet, Sendable {
 	public static let excludesMax = RangeFlags(rawValue: 1 << 1)
 }
 
-// Field indices of the object a `for` loop walks produced values through.
+// Field indices of the object a `for` loop walks produced values through;
+// the pending part of a list and the source of a `Seq` that has no code
+// are such objects too. The free bits of the header say what the source
+// said of its values when the object was made (`ForIteratorFlags`).
 enum ForIteratorLayout {
-	// What is walked: a `Seq` or a `Range`.
+	// What is walked: a `Seq`, a `Range` or a positional object.
 	static var source: Int { 0 }
-	// For a `Seq` the number of values handed to the loop so far, for a
-	// `Range` the next number.
+	// For a `Seq` and a positional object the number of values handed out
+	// so far, for a `Range` the next number.
 	static var next: Int { 1 }
 	static var fieldCount: Int { 2 }
 }
@@ -274,13 +289,15 @@ extension Runtime {
 	///
 	/// - Parameter list: A `List` or an `Array`; its elements are copied
 	///   as they are. It does not have to be rooted. Any other value
-	///   gives an empty sequence.
+	///   gives an empty sequence. Of a list with a part still to come
+	///   only the elements computed so far are taken: such a list goes
+	///   to ``makeSeq(over:lazy:)`` instead.
 	/// - Returns: The `Seq`; not rooted.
 	public mutating func makeSeq(of list: Value) -> Value {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let source = heap.keep(heap.decont(list))
-		let count = heap.isList(source) ? heap.listCount(source.ref) : 0
+		let count = heap.isList(source) ? heap.reifiedCount(source.ref) : 0
 		let produced = heap.keep(makeEmptyList(type: .list, capacity: count))
 		var index = 0
 		while index < count {
@@ -509,12 +526,26 @@ extension Runtime {
 		while heap.listCount(produced.ref) <= index {
 			let value = try resumeProducer(seq)
 			if value.isAbsent {
-				return .absent
+				// No code, or code that is over: a sequence over another
+				// value takes the next one from there.
+				guard try takeFromSource(seq, into: produced) else {
+					return .absent
+				}
+				continue
 			}
 			if heap.isSlip(value) {
 				// A `Slip` handed over gives its elements, as it does in
 				// any list; an empty one gives nothing, and the producer
-				// is asked again.
+				// is asked again. One with elements still to come is
+				// computed first; one without an end refuses.
+				if isLazyList(value) {
+					let scope = heap.openScope()
+					defer { heap.closeScope(scope) }
+					let slip = heap.keep(value)
+					try forceWhole(slip, "flatten")
+					pushSlip(slip, onto: produced)
+					continue
+				}
 				pushSlip(value, onto: produced)
 				continue
 			}
@@ -523,24 +554,73 @@ extension Runtime {
 		return heap.listSlot(produced.ref, Int64(index))
 	}
 
+	// Takes the next value of a `Seq` that reads another value
+	// (`SeqLayout.source`) and puts it behind the values the `Seq` has.
+	// False when the `Seq` has no such source or its values have ended;
+	// the end is remembered. `seq` and `produced` lie in rooted memory.
+	@inline(never)
+	mutating func takeFromSource(_ seq: Value, into produced: Value) throws(Raise) -> Bool {
+		let source = heap.field(seq.ref, SeqLayout.source)
+		guard source.isObject else {
+			return false
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		// Code that produces the value may read this `Seq` to its end.
+		let iterator = heap.keep(source)
+		sourceIsBusy = false
+		let value = try forIteratorNext(iterator)
+		if value.isAbsent {
+			if !sourceIsBusy && heap.field(seq.ref, SeqLayout.source) == iterator {
+				heap.setField(seq.ref, SeqLayout.source, .absent)
+			}
+			return false
+		}
+		listPush(produced, value)
+		return true
+	}
+
 	/// Runs the producer of a `Seq` to its end and keeps none of the
 	/// values it hands over: what happens to a sequence nobody reads.
 	/// The values produced before stay. A sequence marked as endless
-	/// (``Runtime/endlessSeqFlag``) is left as it is; any other producer
-	/// that never ends keeps this from returning.
+	/// (``Runtime/endlessSeqFlag``) is left as it is, except one that
+	/// runs code over its source (``SeqFlags/runsUnread``); any other
+	/// producer that never ends keeps this from returning.
 	///
 	/// - Parameter seq: A `Seq`, in rooted memory.
 	/// - Throws: ``Raise`` for what the producer throws.
 	public mutating func drain(_ seq: Value) throws(Raise) {
-		// A producer that never ends has nothing to finish.
-		if isEndlessSeq(seq) {
+		// A producer that never ends has nothing to finish, unless it
+		// runs code for each value of its source: that code is what the
+		// statement was written for, and it can end the walk.
+		if isEndlessSeq(seq) && heap.aux(of: seq.ref) & SeqFlags.runsUnread == 0 {
 			return
 		}
 		while true {
 			let value = try resumeProducer(seq)
 			if value.isAbsent {
-				return
+				break
 			}
+		}
+		// A sequence over another value (`.list.Seq`, `.lazy`) has no
+		// producer of its own: what it reads is walked to its end, which
+		// runs whatever produces that.
+		let source = heap.field(seq.ref, SeqLayout.source)
+		guard source.isObject else {
+			return
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let iterator = heap.keep(source)
+		while true {
+			sourceIsBusy = false
+			let value = try forIteratorNext(iterator)
+			if value.isAbsent {
+				break
+			}
+		}
+		if !sourceIsBusy && heap.field(seq.ref, SeqLayout.source) == iterator {
+			heap.setField(seq.ref, SeqLayout.source, .absent)
 		}
 	}
 
@@ -562,29 +642,33 @@ extension Runtime {
 	}
 
 	/// Everything a `Seq` or a `Range` holds, as a `List`: the producer of
-	/// a `Seq` runs to its end. Any other value is returned as it is.
+	/// a `Seq` runs to its end, and so does whatever gives a positional
+	/// object the part of it that is still to come, lazy or not. Any
+	/// other value is returned as it is.
 	///
-	/// This is what a built-in that needs all the values at once calls
-	/// first (`elems`, `join`, a sort, an assignment to an array).
+	/// This asks firmly, the way an assignment to an array does once it
+	/// has decided to take every value. A built-in that has to refuse a
+	/// lazy operand asks ``refuseLazy(_:_:onto:)`` or
+	/// ``wholeElements(of:_:onto:forcing:)`` instead.
 	///
 	/// - Parameter value: The value, in rooted memory; a container is
 	///   returned as it is, because a container is one thing.
 	/// - Returns: The list. For a `Seq` it is the list the `Seq` keeps,
 	///   which is alive as long as the `Seq` is; for a `Range` it is new
-	///   and not rooted.
+	///   and not rooted; a positional object is itself.
 	/// - Throws: ``Raise`` for what a producer throws, and of class
-	///   `X::Cannot::Lazy` for a range without an upper end.
+	///   `X::Cannot::Lazy` for values known to have no end.
 	public mutating func reify(_ value: Value) throws(Raise) -> Value {
 		if isSeq(value) {
 			if isEndlessSeq(value) {
 				throw cannotBeLazy("list", onto: "List")
 			}
-			while true {
-				let produced = heap.field(value.ref, SeqLayout.produced)
-				if try seqValue(value, at: heap.listCount(produced.ref)).isAbsent {
-					return produced
-				}
-			}
+			try computeToEnd(value)
+			return heap.field(value.ref, SeqLayout.produced)
+		}
+		if isLazyList(value) {
+			try forceWhole(value, "list", onto: "List")
+			return value
 		}
 		guard isRange(value) else {
 			return value
@@ -668,14 +752,29 @@ extension Runtime {
 			let value = try seqValue(source, at: Int(position))
 			if !value.isAbsent {
 				heap.setField(iterator.ref, ForIteratorLayout.next, .int(position + 1))
+				return value
+			}
+			// The end of a sequence is an end, whatever the code that ran
+			// for it found busy on its own way; only a sequence that
+			// still has a value to read from was kept from reading it.
+			if !heap.field(source.ref, SeqLayout.source).isObject {
+				sourceIsBusy = false
 			}
 			return value
 		}
 		if heap.isList(source) {
+			if heap.aux(of: iterator.ref) & ForIteratorFlags.chain != 0 {
+				return try chainNext(iterator, source, Int(position))
+			}
 			// A list whose elements may not be computed yet: the element
 			// as it is stored, computed now if it has to be.
-			if position >= Int64(heap.listCount(source.ref)) {
+			if position >= Int64(heap.reifiedCount(source.ref)) {
 				guard try reifyList(source, toCount: Int(position) + 1) else {
+					if isBeingProduced(source.ref) {
+						// Not the end: the list is being given a value
+						// right now, by code that came to ask here.
+						sourceIsBusy = true
+					}
 					return .absent
 				}
 			}
@@ -693,6 +792,40 @@ extension Runtime {
 		}
 		heap.setField(iterator.ref, ForIteratorLayout.next, .int(position &+ 1))
 		return .int(position)
+	}
+
+	// The next value of an iterator object over parts that follow one
+	// another (`ForIteratorFlags.chain`): `parts` is its source, a list
+	// whose elements are values, each given once, and iterator objects,
+	// each walked to its end; `position` is the part that is next. The
+	// iterator lies in rooted memory.
+	@inline(never)
+	mutating func chainNext(_ iterator: Value, _ parts: Value, _ position: Int) throws(Raise) -> Value {
+		var position = position
+		while position < heap.listCount(parts.ref) {
+			let part = heap.listSlot(parts.ref, Int64(position))
+			guard part.isObject, heap.typeID(of: part) == .forIterator else {
+				heap.setField(iterator.ref, ForIteratorLayout.next, .int(Int64(position + 1)))
+				return part
+			}
+			// The part is held by the list of the parts, which nothing
+			// changes.
+			sourceIsBusy = false
+			heap.setAux(of: iterator.ref, to: heap.aux(of: iterator.ref) | ForIteratorFlags.entered)
+			let value = try forIteratorNext(part)
+			if !value.isAbsent {
+				return value
+			}
+			if sourceIsBusy {
+				// Not the end of the part: see `forIteratorNext`.
+				return .absent
+			}
+			position += 1
+			heap.setField(iterator.ref, ForIteratorLayout.next, .int(Int64(position)))
+			// The part that is next has not been asked for anything.
+			heap.setAux(of: iterator.ref, to: heap.aux(of: iterator.ref) & ~ForIteratorFlags.entered)
+		}
+		return .absent
 	}
 
 	// MARK: Reporting producers to a collection
@@ -861,26 +994,60 @@ enum CoreSequences {
 		return try runtime.makeRange(from: .int(0), to: number, flags: .excludesMax)
 	}
 
-	// `.list` and `.eager` of a `Seq` or a `Range`: all its values. A range
-	// without an end cannot give them all; it is its own list, which gives
-	// its values when they are asked for.
+	// `.list` of a `Range`: a new `List` every time that takes the values
+	// of the range when they are asked for. The list of a range without
+	// an end says it is lazy. That of a range with an end does not: it
+	// is a list with a part still to come, which whoever needs every
+	// element computes without a word, and whose iterator does not tell
+	// how many values it has left until that has happened.
 	static func list(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
-		if runtime.isRange(invocant) && runtime.isInfiniteRange(invocant.ref) {
-			return invocant
+		guard runtime.isRange(invocant) else {
+			return try runtime.reify(invocant)
 		}
-		return try runtime.reify(invocant)
-	}
-
-	// `.list` of a `Seq`: a sequence that says it is lazy gives a list
-	// whose elements are computed when they are asked for; any other one
-	// all its values.
-	static func seqList(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let invocant = arguments[0]
-		if runtime.isSeq(invocant) && runtime.isLazySource(invocant) {
+		if runtime.isInfiniteRange(invocant.ref) {
 			return try runtime.makeLazyList(type: .list, from: invocant)
 		}
-		return try runtime.reify(invocant)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var source = runtime.heap.keep(invocant)
+		if !runtime.isIntegerRange(invocant.ref) {
+			// A range that is not walked by number is walked through the
+			// list of its values.
+			source = runtime.heap.keep(try runtime.reify(invocant))
+		}
+		let list = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		try runtime.setPending(list.ref, from: source)
+		return list
+	}
+
+	// `.eager` of a `Seq` or a `Range`: a list of all its values, every
+	// one computed here, those of a lazy sequence too. Values known to
+	// have no end refuse.
+	static func eager(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		try runtime.forceWhole(invocant, ".eager")
+		guard runtime.isSeq(invocant) else {
+			return try runtime.reify(invocant)
+		}
+		// The list the sequence gives everyone, now with every element.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let list = runtime.heap.keep(try runtime.cachedList(of: invocant))
+		try runtime.forceWhole(list, ".eager")
+		return list
+	}
+
+	// `.list` of a `Seq`: the list of its values, none of which is
+	// produced here. The elements are computed when they are asked for;
+	// whoever needs them all gets them without a word unless the sequence
+	// says it is lazy.
+	static func seqList(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		guard runtime.isSeq(invocant) else {
+			return try runtime.reify(invocant)
+		}
+		return try runtime.cachedList(of: invocant)
 	}
 
 	// Adds the value of one turn to the values of a loop whose value is
@@ -897,6 +1064,9 @@ enum CoreSequences {
 		}
 		let value = arguments[1]
 		if runtime.heap.isSlip(value) {
+			// Elements still to come are computed first; a `Slip` without
+			// an end refuses.
+			try runtime.forceWhole(value, "flatten")
 			runtime.pushSlip(value, onto: list)
 			return list
 		}
@@ -920,7 +1090,7 @@ enum CoreSequences {
 		guard runtime.isSeq(invocant) else {
 			return .int(1)
 		}
-		if runtime.isEndlessSeq(invocant) {
+		if runtime.reach(of: invocant) >= .lazy {
 			throw runtime.asFailure(runtime.cannotBeLazy(".elems"))
 		}
 		let list = try runtime.reify(invocant)
@@ -964,7 +1134,7 @@ enum CoreSequences {
 			return .bool(runtime.isInfiniteRange(invocant.ref))
 		}
 		if runtime.isSeq(invocant) {
-			return .bool(runtime.heap.aux(of: invocant.ref) & SeqFlags.lazy != 0)
+			return .bool(runtime.reach(of: invocant) >= .lazy)
 		}
 		return .bool(false)
 	}
@@ -989,6 +1159,14 @@ enum CoreSequences {
 public enum SeqFlags {
 	/// The values have no end that is known: `.is-lazy` is true.
 	public static let lazy: UInt16 = 1
+	// Bit 1 is `Runtime.endlessSeqFlag`.
+	/// The sequence runs code for the values of a source (`map`, `grep`):
+	/// nobody reading it, that code still runs, even over a source
+	/// without an end, where only a `last` in the code stops it.
+	public static let runsUnread: UInt16 = 1 << 2
+	/// The iterator over the sequence tells how many values it has left:
+	/// set through `Runtime.foretellCount(of:)`.
+	public static let foretellsCount: UInt16 = 1 << 3
 }
 
 extension Runtime {
@@ -1017,7 +1195,7 @@ extension Runtime {
 			} else {
 				addMethod("list", to: type, CoreSequences.list)
 			}
-			addMethod("eager", to: type, CoreSequences.list)
+			addMethod("eager", to: type, CoreSequences.eager)
 			addMethod("elems", to: type, CoreSequences.elems)
 			addMethod("is-lazy", to: type, CoreSequences.isLazy)
 		}

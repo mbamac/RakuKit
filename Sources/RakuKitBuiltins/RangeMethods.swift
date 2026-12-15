@@ -1,8 +1,15 @@
 // Methods of `Range` beyond its text forms: what it says about its ends,
-// its number, sum and random values, its reverse, smartmatching against
-// it, and `Range.new`. Arithmetic on a range is in the core.
+// its number, indices, sum and random values, its reverse, smartmatching against
+// it, and `Range.new`; also `.Range` of the number types. Arithmetic on a
+// range is in the core.
 
 import RakuKitCore
+
+extension ExceptionName {
+	/// `X::Range::Rand::InvalidEndpoints`: `.rand` of a range that has no
+	/// number to choose.
+	static let rangeRandInvalidEndpoints = ExceptionName("X::Range::Rand::InvalidEndpoints")
+}
 
 enum RangeMethods {
 	static func install(into runtime: inout Runtime) {
@@ -21,6 +28,28 @@ enum RangeMethods {
 		runtime.addMethod("reverse", to: .range, reverse)
 		runtime.addMethod("ACCEPTS", to: .range, accepts)
 		runtime.addMethod("elems", to: .range, elems)
+	}
+
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installKeys(into runtime: inout Runtime) {
+		runtime.addMethod("keys", to: .range, keys)
+	}
+
+	// `.keys`: the indices of the values, a `Seq` over the range `0..^n`
+	// for the `n` values counted without walking them, so its iterator
+	// can tell how many are left; for a range without an end, over `0..*`,
+	// lazy. The type object has none, as for any other value.
+	static func keys(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard runtime.isRange(invocant) else {
+			return runtime.makeEmptyList(type: .list)
+		}
+		if runtime.isInfiniteRange(invocant.ref) {
+			return try runtime.makeSeq(over: runtime.makeRange(min: 0, max: nil))
+		}
+		let count = try runtime.rangeCount(invocant)
+		return try runtime.makeSeq(over: runtime.makeRange(from: .int(0), to: count, flags: .excludesMax))
 	}
 
 	// `.elems`: the number of values. A range without an end has none it
@@ -205,6 +234,10 @@ enum RangeMethods {
 	// integers counts the steps of one that fit between its ends without
 	// walking them; a range without an end has `Inf` of them.
 	static func numeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if !runtime.heap.isDefined(runtime.heap.decont(arguments[0])) {
+			// The type object is a value without a number, as for `Mu`.
+			return try Numification.muNumeric(&runtime, arguments)
+		}
 		let invocant = try range(&runtime, arguments, "Numeric")
 		let min = runtime.rangeLowerEnd(invocant.ref)
 		let max = runtime.rangeUpperEnd(invocant.ref)
@@ -273,8 +306,12 @@ enum RangeMethods {
 
 	// MARK: Random values
 
+	/// The routine of the prelude that makes the lazy sequence without end
+	/// of `.roll(*)`: one argument, what to call `.roll` on.
+	static let endlessRollRoutineName = "ROLL-ENDLESS"
+
 	// `.roll`: one value at random, `Nil` for an empty range; `.roll(n)`:
-	// a sequence of n of them, each chosen anew.
+	// a sequence of n of them, each chosen anew; `.roll(*)` without end.
 	static func roll(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = try range(&runtime, arguments, "roll")
 		if arguments.count < 2 {
@@ -284,7 +321,12 @@ enum RangeMethods {
 		defer { runtime.heap.closeScope(scope) }
 		let wanted = runtime.heap.decont(arguments[1])
 		if wanted.isObject && runtime.heap.typeID(of: wanted) == .whatever {
-			throw runtime.raise(.notYetImplemented, "roll(*) of a Range not yet implemented. Sorry.")
+			// Values without end come from the prelude, one `.roll` each
+			// time the sequence is asked for one.
+			guard let producer = runtime.exportedRoutine(named: endlessRollRoutineName, ofModule: Repetition.coreModuleName) else {
+				throw runtime.raise(.notYetImplemented, "roll(*) of a Range not yet implemented. Sorry.")
+			}
+			return try runtime.call(producer, [invocant])
 		}
 		let count = try repetitions(&runtime, wanted)
 		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
@@ -319,10 +361,13 @@ enum RangeMethods {
 			return runtime.makeSeq(of: runtime.heap.keep(runtime.makeEmptyList(type: .list)))
 		}
 		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		var machineSized = false
 		if runtime.isIntegerRange(invocant.ref), let last = runtime.rangeLast(invocant.ref) {
 			let first = runtime.rangeFirst(invocant.ref)
-			let size = last < first ? 0 : last - first + 1
-			if size > 0 && Int64(count) < size / 3 {
+			let (difference, overflow) = last.subtractingReportingOverflow(first)
+			machineSized = !overflow && difference < Int64.max
+			let size = last < first ? 0 : difference + 1
+			if machineSized && size > 0 && Int64(count) < size / 3 {
 				// Few of many: chosen one by one, without listing the range.
 				var chosen = Set<Int64>()
 				while chosen.count < count {
@@ -330,6 +375,28 @@ enum RangeMethods {
 					if chosen.insert(number).inserted {
 						runtime.listPush(result, .int(number))
 					}
+				}
+				return runtime.makeSeq(of: result)
+			}
+		}
+		if !machineSized, !all, hasIntegerEnds(runtime, invocant), let found = try intBounds(&runtime, invocant) {
+			// Few of a number of values no machine integer holds: offsets
+			// at random, told apart by their digits.
+			let (from, to) = found
+			runtime.heap.protect(from)
+			runtime.heap.protect(to)
+			let span = runtime.heap.keep(runtime.intAdd(runtime.heap.keep(runtime.intSubtract(to, from)), .int(1)))
+			let third = runtime.heap.keep(runtime.intFloorDivide(span, .int(3)))
+			if runtime.intSign(span) > 0 && runtime.intCompare(.int(Int64(count)), third) < 0 {
+				var chosen = Set<String>()
+				while chosen.count < count {
+					let step = runtime.heap.openScope()
+					let offset = runtime.heap.keep(try randomBelow(&runtime, span))
+					let number = runtime.heap.keep(runtime.intAdd(from, offset))
+					if chosen.insert(runtime.intDecimalString(number)).inserted {
+						runtime.listPush(result, number)
+					}
+					runtime.heap.closeScope(step)
 				}
 				return runtime.makeSeq(of: result)
 			}
@@ -364,16 +431,201 @@ enum RangeMethods {
 			guard last >= first else {
 				return runtime.nilValue
 			}
-			return .int(first + Int64.random(in: 0...(last - first)))
+			let (span, overflow) = last.subtractingReportingOverflow(first)
+			if !overflow {
+				return .int(first + Int64.random(in: 0...span))
+			}
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
+		if hasIntegerEnds(runtime, range), let found = try intBounds(&runtime, range) {
+			// Ends of any size: an offset at random, without listing the
+			// range.
+			let (from, to) = found
+			runtime.heap.protect(from)
+			runtime.heap.protect(to)
+			let span = runtime.heap.keep(runtime.intAdd(runtime.heap.keep(runtime.intSubtract(to, from)), .int(1)))
+			guard runtime.intSign(span) > 0 else {
+				return runtime.nilValue
+			}
+			let offset = runtime.heap.keep(try randomBelow(&runtime, span))
+			return runtime.intAdd(from, offset)
+		}
 		let list = runtime.heap.keep(try runtime.reify(range))
 		let count = runtime.heap.listCount(list.ref)
 		guard count > 0 else {
 			return runtime.nilValue
 		}
 		return runtime.listValue(list.ref, Int.random(in: 0..<count))
+	}
+
+	// Installed last, so that the native functions registered before keep
+	// their numbers.
+	static func installRandAndTypeRanges(into runtime: inout Runtime) {
+		runtime.defineExceptionType(.rangeRandInvalidEndpoints)
+		runtime.addMethod("rand", to: .range, rangeRand)
+		runtime.addMethod("Range", to: .int) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try typeRange(&runtime, arguments, "Int")
+		}
+		runtime.addMethod("Range", to: .num) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try typeRange(&runtime, arguments, "Num")
+		}
+		for (type, name) in [(TypeID.rat, "Rat"), (TypeID.fatRat, "FatRat")] {
+			runtime.addMethod("Range", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+				try typeRange(&runtime, arguments, name)
+			}
+		}
+	}
+
+	// Installed last, in the place of the methods of the core, which know
+	// no adverbs.
+	static func installEndAdverbs(into runtime: inout Runtime) {
+		runtime.addMethod("min", to: .range) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try end(&runtime, runtime.heap.decont(arguments[0]), wanted: -1, arguments)
+		}
+		runtime.addMethod("max", to: .range) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try end(&runtime, runtime.heap.decont(arguments[0]), wanted: 1, arguments)
+		}
+	}
+
+	// `.min` and `.max` of a range (`wanted` below or above 0): the end as
+	// written, `Inf` for one without an upper end. `:k` gives the index of
+	// the end instead (0, or the last index, `Inf` when there is none),
+	// `:kv` both, `:p` both as a pair; of the three the first present
+	// decides, and a false one gives the end. The routines `min` and `max`
+	// of a range alone hand their arguments on, adverbs included.
+	static func end(_ runtime: inout Runtime, _ range: Value, wanted: Int, _ arguments: Arguments) throws(Raise) -> Value {
+		guard runtime.isRange(range) else {
+			return runtime.nilValue
+		}
+		let value = wanted < 0 ? runtime.rangeLowerEnd(range.ref) : runtime.rangeUpperEnd(range.ref)
+		var form = ""
+		for name in ["k", "kv", "p"] where !runtime.namedArgument(name, of: arguments).isAbsent {
+			form = name
+			break
+		}
+		guard !form.isEmpty, try runtime.namedFlag(form, of: arguments) else {
+			return value
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(range)
+		let index = runtime.heap.keep(wanted < 0 ? .int(0) : lastIndex(&runtime, range))
+		switch form {
+		case "k":
+			return index
+		case "kv":
+			return runtime.makeList([index, value])
+		default:
+			return runtime.makePair(key: index, value: value)
+		}
+	}
+
+	// The last index of a range, `Inf` when it cannot be counted.
+	static func lastIndex(_ runtime: inout Runtime, _ range: Value) -> Value {
+		if runtime.isInfiniteRange(range.ref) {
+			return .num(.infinity)
+		}
+		do {
+			let count = runtime.heap.plainInt(try runtime.rangeCount(range))
+			guard runtime.heap.isInteger(count) else {
+				return .num(.infinity)
+			}
+			return runtime.intSubtract(count, .int(1))
+		} catch {
+			// What cannot be counted has no last index to give.
+			_ = runtime.takeFault()
+			return .num(.infinity)
+		}
+	}
+
+	// `Int.Range`, `Num.Range`, `Rat.Range`, `FatRat.Range`: the values a
+	// type object of a number type stands for. `Int` has no end on either
+	// side and takes neither infinity, `UInt` starts at 0; the others run
+	// from `-Inf` to `Inf`. An instance has no such method.
+	static func typeRange(_ runtime: inout Runtime, _ arguments: Arguments, _ declaring: String) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		let name = runtime.typeName(of: invocant)
+		guard Support.isTypeObject(runtime, invocant) else {
+			throw runtime.raise(
+				.invalidConcreteness,
+				Support.wrapWords(
+					"Invocant of method 'Range' must be a type object of type '\(declaring)', not an object instance of type '\(name)'.  Did you forget a 'multi'?"))
+		}
+		if declaring != "Int" {
+			return try runtime.makeRange(from: .num(-.infinity), to: .num(.infinity), flags: [])
+		}
+		if name == "UInt" {
+			return try runtime.makeRange(from: .int(0), to: .num(.infinity), flags: [.excludesMax])
+		}
+		return try runtime.makeRange(from: .num(-.infinity), to: .num(.infinity), flags: [.excludesMin, .excludesMax])
+	}
+
+	// `.rand` of a range: a `Num` at random between the ends, never one an
+	// end leaves out. Only a range of real numbers has one, and only when
+	// its ends are finite and further apart than 1e-15; anything else is a
+	// failure.
+	static func rangeRand(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = try range(&runtime, arguments, "rand")
+		let min = runtime.rangeLowerEnd(invocant.ref)
+		let max = runtime.rangeUpperEnd(invocant.ref)
+		guard (min.isNum || runtime.isRealNumber(min)) && (max.isNum || runtime.isRealNumber(max)) else {
+			throw runtime.asFailure(runtime.raise(.adHoc, "Can only get a random value on Real values, did you mean .pick?"))
+		}
+		let low = runtime.double(ofNumber: try runtime.numify(min))
+		let high = runtime.double(ofNumber: try runtime.numify(max))
+		var problem: String?
+		if low > high {
+			let lowText = try runtime.stringify(min)
+			let highText = try runtime.stringify(max)
+			problem = "Impossible to get a random number from range containing no values.\n"
+				+ "The sequence (...) operator supports descension between \(lowText) and \(highText),\n"
+				+ "but for a random number between \(lowText) and \(highText), (\(highText)..\(lowText)).rand is\n"
+				+ "likely to be functionally equivalent to what was meant by (\(lowText)..\(highText)).rand"
+		} else if low == high {
+			problem = "Impossible to generate random numbers for a range where endpoints are equal"
+		} else if high - low < 1e-15 {
+			problem = "Currently unable to generate random numbers for a range where endpoints are within 1e-15 of each other"
+		} else if low.isNaN || high.isNaN {
+			problem = "Impossible to get a random from a range with a NaN endpoint"
+		} else if low.isInfinite || high.isInfinite {
+			problem = "Impossible to get a random number from an infinite range"
+		}
+		if let problem {
+			throw runtime.asFailure(runtime.raise(.rangeRandInvalidEndpoints, problem))
+		}
+		let flags = runtime.rangeFlags(invocant.ref)
+		let span = high - low
+		var value: Double
+		repeat {
+			value = low + Double.random(in: 0..<1) * span
+		} while (flags.contains(.excludesMin) && value == low) || (flags.contains(.excludesMax) && value == high)
+		return .num(value)
+	}
+
+	// A random integer from 0 up to, not including, a positive bound of
+	// any size. Below a bound that fits a machine integer it is exact;
+	// above, 64 bits more are drawn than the bound has, which leaves the
+	// bias of the remainder below one part in 2^64.
+	static func randomBelow(_ runtime: inout Runtime, _ bound: Value) throws(Raise) -> Value {
+		let plain = runtime.heap.plainInt(bound)
+		if plain.isInt {
+			return .int(Int64.random(in: 0..<plain.intValue))
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(bound)
+		let target = runtime.heap.keep(try runtime.intShiftLeft(bound, .int(64)))
+		var drawn: Value = .int(0)
+		var reach: Value = .int(1)
+		while runtime.intCompare(reach, target) < 0 {
+			// 62 bits at a time: a chunk is a small `Int` and never negative.
+			let chunk = Value.int(Int64(UInt64.random(in: 0...UInt64.max) >> 2))
+			let shifted = runtime.heap.keep(try runtime.intShiftLeft(drawn, .int(62)))
+			drawn = runtime.heap.keep(runtime.intAdd(shifted, chunk))
+			reach = runtime.heap.keep(try runtime.intShiftLeft(reach, .int(62)))
+		}
+		return runtime.intFloorRemainder(drawn, bound)
 	}
 
 	// MARK: Order
@@ -400,6 +652,10 @@ enum RangeMethods {
 		while index >= 0 {
 			runtime.listPush(reversed, runtime.listValue(list.ref, index))
 			index -= 1
+		}
+		// The numbers of a range of integers are counted, as forwards.
+		if hasIntegerEnds(runtime, invocant) {
+			return Support.countedSeq(&runtime, of: reversed)
 		}
 		return runtime.makeSeq(of: reversed)
 	}

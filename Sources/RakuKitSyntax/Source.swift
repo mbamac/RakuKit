@@ -15,6 +15,9 @@ public struct Source: Sendable {
 	/// Offsets at which lines start; the first entry is always 0.
 	private let lineStarts: [Int]
 
+	/// The longest text, in scalars, that ``text(in:)`` checks for being pure ASCII.
+	private static let shortTextLimit = 64
+
 	/// Creates a source from program text.
 	/// - Parameters:
 	///   - text: The program text.
@@ -50,6 +53,25 @@ public struct Source: Sendable {
 	public func text(in range: Range<Int>) -> String {
 		let lower = max(0, min(range.lowerBound, scalars.count))
 		let upper = max(lower, min(range.upperBound, scalars.count))
+		let length = upper - lower
+		// Identifiers and variable names dominate the calls and are short
+		// ASCII: their scalars are their UTF-8 bytes, so the string can be
+		// filled in place instead of grown one scalar at a time.
+		if length <= Source.shortTextLimit {
+			var isASCII = true
+			for index in lower..<upper where scalars[index].value >= 0x80 {
+				isASCII = false
+				break
+			}
+			if isASCII {
+				return String(unsafeUninitializedCapacity: length) { buffer in
+					for offset in 0..<length {
+						buffer[offset] = UInt8(truncatingIfNeeded: scalars[lower + offset].value)
+					}
+					return length
+				}
+			}
+		}
 		var view = String.UnicodeScalarView()
 		view.append(contentsOf: scalars[lower..<upper])
 		return String(view)

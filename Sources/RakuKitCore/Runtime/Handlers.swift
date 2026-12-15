@@ -172,6 +172,51 @@ extension Runtime {
 		}
 	}
 
+	// An assignment has just failed, in the topmost frame of `task`, at
+	// the instruction in front of `pc`, because its target is no
+	// container. When the target was read as an element out of a list or
+	// a range, which the instruction names in its third operand
+	// (`CodeBuilder.emitAssign`), that is what cannot be modified: the
+	// pending failure becomes one that says so and carries the list or
+	// the range as its `value`. An array, a hash, a `Seq` and a value that
+	// is a list of itself leave the failure as it is: there the element
+	// itself is what could not be assigned to.
+	//
+	// Looked at only once an assignment has failed, so an assignment
+	// that works pays nothing for it.
+	@inline(never)
+	mutating func nameElementOwner(_ task: UnsafeMutablePointer<VMTask>, _ pc: UnsafePointer<UInt64>) {
+		guard task.pointee.frameCount > 0, !exiting, !returning, pendingCategory == ExceptionCategories.catch.rawValue else {
+			return
+		}
+		let word = (pc - 1).pointee
+		guard Instruction.opcode(word) == .assign, Instruction.c(word) != 0 else {
+			return
+		}
+		let frame = task.pointee.frames[task.pointee.frameCount - 1]
+		let held = heap.decont(task.pointee.registers[Int(frame.base) + Instruction.c(word)])
+		guard held.isObject, !heap.header(of: held.ref).isTypeObject,
+			isRange(held) || (heap.isList(held) && !heap.isArray(held))
+		else {
+			return
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let owner = heap.keep(held)
+		// Showing the owner can run code, which must find nothing
+		// pending; the failure is described anew below.
+		clearPendingFailure()
+		let message = "Cannot modify an immutable \(describeForMessage(owner))"
+		clearPendingFailure()
+		guard types.classInfo(defineExceptionType(.assignmentRO)) != nil else {
+			// No class with attributes to fill in.
+			_ = fail(.readOnlyAssignment, message)
+			return
+		}
+		let made = heap.keep(makeException(.assignmentRO, message: message, fields: [(name: "value", value: owner)]))
+		_ = raise(exception: made)
+	}
+
 	// MARK: The search
 
 	// Looks for the handler of the pending failure among the frames of one
@@ -258,6 +303,9 @@ extension Runtime {
 		}
 		if resuming {
 			return finishResume(task, pc, floor: floor)
+		}
+		if pendingThrowDepth < 0 && pendingFault?.code == .readOnlyAssignment {
+			nameElementOwner(task, pc)
 		}
 		let firstSight = pendingThrowDepth < 0
 		noteFaultLocation(task, pc)

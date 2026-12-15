@@ -88,6 +88,11 @@ enum ListMethods {
 		if runtime.isCapture(content) {
 			content = runtime.heap.field(content.ref, CaptureObjectLayout.positional)
 		}
+		if runtime.reach(of: content) != .whole && (runtime.heap.isList(content) || runtime.isSeq(content)) {
+			// Values still to come stay so in the slip, which a list it goes
+			// into takes as they are asked for.
+			return try runtime.makeLazyList(type: .slip, from: content)
+		}
 		if runtime.isSeq(content) || runtime.isRange(content) {
 			content = try runtime.heap.keep(runtime.reify(content))
 		} else if runtime.heap.isHash(content) {
@@ -137,10 +142,12 @@ enum ListMethods {
 			try runtime.arrayPush(array, source)
 			return array
 		}
-		if runtime.isLazyList(source) {
+		if runtime.reach(of: source) >= .lazy {
 			// Elements still to come stay so in the array.
 			return try runtime.makeLazyList(type: .array, from: source)
 		}
+		// Those of a source nobody called lazy are computed now.
+		try runtime.refuseLazy(source, "Array")
 		var index = 0
 		while index < runtime.heap.listCount(source.ref) {
 			try runtime.arrayPush(array, runtime.listValue(source.ref, index))
@@ -185,10 +192,15 @@ enum ListMethods {
 		return list
 	}
 
-	// `.eager`: the list `.list` gives, all of whose values exist. A `Seq`
-	// and a `Range` have a method of their own.
+	// `.eager`: the list `.list` gives, all of whose values are computed
+	// here, those of a lazy list too; values known to have no end refuse.
+	// A `Seq` and a `Range` have a method of their own.
 	static func anyEager(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try listOf(&runtime, runtime.heap.decont(arguments[0]))
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let list = runtime.heap.keep(try listOf(&runtime, runtime.heap.decont(arguments[0])))
+		try runtime.forceWhole(list, ".eager")
+		return list
 	}
 
 	// `.values`: a positional object gives a sequence of its elements (an
@@ -202,11 +214,11 @@ enum ListMethods {
 			return runtime.makeEmptyList(type: .list)
 		}
 		if runtime.isSeq(invocant) {
-			// A `List`, as `.list` gives; eager until lists can be lazy.
-			return try listOf(&runtime, invocant)
+			// The list `.list` gives, none of whose values is produced here.
+			return try runtime.cachedList(of: invocant)
 		}
 		if runtime.isLazyList(invocant) {
-			return try lazySeq(&runtime, of: invocant)
+			return try runtime.makeSeq(over: invocant)
 		}
 		if runtime.heap.isList(invocant) {
 			return runtime.makeSeq(of: invocant)
@@ -236,46 +248,15 @@ enum ListMethods {
 
 	// MARK: Laziness
 
-	/// The bit of the header of a `Seq` that `.lazy` sets: the sequence
-	/// says it is lazy, whatever its values are.
-	static let lazySeqFlag: UInt16 = 1 << 0
-
-	// `.lazy` of a value that can be walked: a `Seq` of the same values
-	// that says it is lazy. A `Seq` is marked itself, so that none of its
-	// code runs here; a range without an end is lazy already and is its
-	// own answer. A list with elements still to come gives them as they are
-	// asked for; the values of the others are all there when the `Seq` is
-	// made.
+	// `.lazy` of a value that can be walked: a new `Seq` of the same values
+	// that says it is lazy. Nothing of the invocant runs here; its values
+	// are taken from it as the `Seq` is asked for them.
 	static func iterableLazy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		if Support.isTypeObject(runtime, invocant) {
 			throw Support.typeObjectInvocant(&runtime, "lazy", runtime.typeName(of: invocant), invocant)
 		}
-		if runtime.isLazyList(invocant) {
-			return try lazySeq(&runtime, of: invocant)
-		}
-		if runtime.isSeq(invocant) {
-			markLazy(&runtime, invocant)
-			return invocant
-		}
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		var values = invocant
-		if runtime.isRange(invocant) {
-			if runtime.isInfiniteRange(invocant.ref) {
-				return invocant
-			}
-			values = runtime.heap.keep(try runtime.reify(invocant))
-		} else if runtime.heap.isHash(invocant) {
-			values = runtime.heap.keep(runtime.hashPairs(invocant.ref))
-		}
-		let seq = runtime.heap.keep(runtime.makeSeq(of: values))
-		markLazy(&runtime, seq)
-		return seq
-	}
-
-	static func markLazy(_ runtime: inout Runtime, _ seq: Value) {
-		runtime.heap.setAux(of: seq.ref, to: runtime.heap.aux(of: seq.ref) | lazySeqFlag)
+		return try runtime.makeSeq(over: invocant, lazy: true)
 	}
 
 	// `.is-lazy` of a value that is not a sequence: false.
@@ -283,13 +264,14 @@ enum ListMethods {
 		.bool(false)
 	}
 
-	// `.is-lazy` of a `Seq`: whether `.lazy` made or marked it.
+	// `.is-lazy` of a `Seq`: whether its values come from a source that
+	// said it is lazy, or `.lazy` made it.
 	static func seqIsLazy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		guard runtime.isSeq(invocant) else {
 			return .bool(false)
 		}
-		return .bool(runtime.heap.aux(of: invocant.ref) & lazySeqFlag != 0)
+		return .bool(runtime.reach(of: invocant) >= .lazy)
 	}
 
 	// `.sink`: what is done with a value nobody reads. For most values that
@@ -316,9 +298,14 @@ enum ListMethods {
 			throw Support.typeObjectInvocant(&runtime, "Seq", "List", invocant)
 		}
 		if runtime.isLazyList(invocant) {
-			return try lazySeq(&runtime, of: invocant)
+			// Elements still to come are taken as the sequence is asked for
+			// them.
+			return try runtime.makeSeq(over: invocant)
 		}
-		return runtime.makeSeq(of: invocant)
+		// All the elements are there: the iterator can tell how many.
+		let seq = runtime.makeSeq(of: invocant)
+		runtime.foretellCount(of: seq)
+		return seq
 	}
 
 	// `.Seq` of a range: a sequence of its numbers.
@@ -329,12 +316,20 @@ enum ListMethods {
 		}
 		if runtime.isLazySource(invocant) {
 			// A range without an end gives its numbers as they are asked for.
-			return try lazySeq(&runtime, of: invocant)
+			return try runtime.makeSeq(over: invocant)
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let list = try runtime.heap.keep(runtime.reify(invocant))
-		return runtime.makeSeq(of: list)
+		let seq = runtime.makeSeq(of: list)
+		// A range of integers or of strings tells how many values it has;
+		// one of other numbers does not.
+		let min = runtime.rangeLowerEnd(invocant.ref)
+		let max = runtime.rangeUpperEnd(invocant.ref)
+		if RangeMethods.hasIntegerEnds(runtime, invocant) || (runtime.heap.isStr(min) && runtime.heap.isStr(max)) {
+			runtime.foretellCount(of: seq)
+		}
+		return seq
 	}
 
 	// `.cache` of a list: the list itself, which keeps its elements.
@@ -347,14 +342,15 @@ enum ListMethods {
 		runtime.heap.decont(arguments[0])
 	}
 
-	// `.cache` of a sequence: the list of its values, which the sequence
-	// keeps, so it can be read again.
+	// `.cache` of a sequence: the list of its values, the same every time,
+	// which the sequence keeps, so it can be read again. None of the values
+	// is produced here.
 	static func seqCache(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		guard runtime.isSeq(invocant) else {
 			throw Support.typeObjectInvocant(&runtime, "cache", "Seq", invocant)
 		}
-		return try runtime.reify(invocant)
+		return try runtime.cachedList(of: invocant)
 	}
 
 	/// Number of elements `.gist` shows before it ends the list with `...`.
@@ -369,10 +365,12 @@ enum ListMethods {
 		guard runtime.heap.isList(invocant) else {
 			return .int(1)
 		}
-		if runtime.isLazyList(invocant) {
-			// Elements still to come have no number.
+		if runtime.reach(of: invocant) >= .lazy {
+			// Lazy elements still to come have no number.
 			throw runtime.asFailure(runtime.lazyListRefused(".elems"))
 		}
+		// Those of a list nobody called lazy are computed to be counted.
+		try runtime.refuseLazy(invocant, ".elems")
 		return .int(Int64(runtime.heap.listCount(invocant.ref)))
 	}
 
@@ -385,47 +383,68 @@ enum ListMethods {
 			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
 		}
 		let isArray = runtime.heap.isArray(invocant)
-		if runtime.isLazyList(invocant) {
-			// Elements still to come are not computed to be shown.
-			return runtime.heap.makeStr(isArray ? "[...]" : "(...)")
-		}
-		var parts: [String] = []
-		var index = 0
-		// The count is read again on every turn: `.gist` of an element is
-		// a method call, and it may change the array.
-		while index < runtime.heap.listCount(invocant.ref) {
-			if index == gistElementLimit {
-				parts.append("...")
-				break
+		if runtime.reach(of: invocant) >= .lazy {
+			if runtime.isInsideLazyPart(invocant) {
+				// Lazy elements still to come are not computed to be shown.
+				return runtime.heap.makeStr(isArray ? "[...]" : "(...)")
 			}
-			let element = runtime.listValue(invocant.ref, index)
-			parts.append(try TextForms.gist(&runtime, element))
-			index += 1
+			// A list whose lazy `Slip` nothing has entered yet is read like
+			// any other, as far as the text shows; the list may stay
+			// unfinished.
+			_ = try runtime.firstElements(of: invocant, gistElementLimit + 1)
+		} else {
+			// Those of a list nobody called lazy are computed.
+			try runtime.refuseLazy(invocant, "gist")
 		}
-		let body = parts.joined(separator: " ")
-		return runtime.heap.makeStr(isArray ? "[" + body + "]" : "(" + body + ")")
+		let text = try SelfReferenceForms.write(&runtime, invocant, .gist) { (runtime: inout Runtime) throws(Raise) -> String in
+			var parts: [String] = []
+			var index = 0
+			// The count is read again on every turn: `.gist` of an element is
+			// a method call, and it may change the array. Only the computed
+			// elements are read.
+			while index < runtime.heap.reifiedCount(invocant.ref) {
+				if index == gistElementLimit {
+					parts.append("...")
+					break
+				}
+				let element = runtime.listValue(invocant.ref, index)
+				parts.append(try TextForms.gist(&runtime, element))
+				index += 1
+			}
+			let body = parts.joined(separator: " ")
+			return isArray ? "[" + body + "]" : "(" + body + ")"
+		}
+		return runtime.heap.makeStr(text)
 	}
 
 	// `.Str`: the texts of the elements, separated by a space. A list inside
 	// the list contributes its own `.Str`, so nesting disappears. A list
-	// with elements still to come gives those it has and `...`.
+	// with lazy elements still to come gives those it has and `...`; one
+	// nobody called lazy computes them all.
 	static func listStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isList(invocant) else {
 			return try TextForms.undefinedStr(&runtime, invocant)
 		}
+		if runtime.reach(of: invocant) == .unreified {
+			try runtime.refuseLazy(invocant, "Str")
+		}
 		let endless = runtime.isLazyList(invocant)
-		var parts: [String] = []
-		var index = 0
-		while index < runtime.heap.listCount(invocant.ref) {
-			let element = runtime.listValue(invocant.ref, index)
-			parts.append(try runtime.stringify(element))
-			index += 1
+		let text = try SelfReferenceForms.write(&runtime, invocant, .str) { (runtime: inout Runtime) throws(Raise) -> String in
+			var parts: [String] = []
+			var index = 0
+			// prefix: a lazy list shows the elements computed so far.
+			while index < runtime.heap.reifiedCount(invocant.ref) {
+				let element = runtime.listValue(invocant.ref, index)
+				parts.append(try runtime.stringify(element))
+				index += 1
+			}
+			if endless {
+				parts.append("...")
+			}
+			return parts.joined(separator: " ")
 		}
-		if endless {
-			parts.append("...")
-		}
-		return runtime.heap.makeStr(parts.joined(separator: " "))
+		return runtime.heap.makeStr(text)
 	}
 
 	// `.Bool`: true when there is an element. A list with elements still to
@@ -435,19 +454,20 @@ enum ListMethods {
 		guard runtime.heap.isList(invocant) else {
 			return .bool(false)
 		}
-		if runtime.heap.listCount(invocant.ref) == 0 && runtime.isLazyList(invocant) {
-			return .bool(try runtime.reifyList(invocant, toCount: 1))
-		}
-		return .bool(runtime.heap.listCount(invocant.ref) > 0)
+		return .bool(try runtime.firstElements(of: invocant, 1) > 0)
 	}
 
 	// `.Numeric` and `.Int`: the number of elements. The type object counts
-	// as 0, with the warning of an undefined value.
+	// as 0, with the warning of an undefined value; a lazy list has no
+	// number.
 	static func listNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isList(invocant) else {
 			try Support.warnUndefinedNumeric(&runtime, invocant)
 			return .int(0)
+		}
+		if runtime.reach(of: invocant) >= .lazy {
+			throw runtime.asFailure(runtime.lazyListRefused(".elems"))
 		}
 		try runtime.refuseLazy(invocant, ".elems")
 		return .int(Int64(runtime.heap.listCount(invocant.ref)))
@@ -455,14 +475,15 @@ enum ListMethods {
 
 	// `.flat`: the elements of a positional invocant, a `Seq` or a `Range`
 	// with every list inside it taken apart, except those held in a
-	// container; any other value is a list of itself. A source whose values
-	// cannot all be asked for gives a `Seq` that takes them on demand.
+	// container; any other value is its only value. The result is a `Seq`;
+	// a source whose values cannot all be asked for gives one that takes
+	// them on demand.
 	static func anyFlat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		if isOpenEnded(runtime, invocant) {
-			return try lazySeq(&runtime, of: invocant)
+			return try lazyFlat(&runtime, invocant)
 		}
 		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
 		var tail = Value.absent
@@ -481,7 +502,7 @@ enum ListMethods {
 	// `flat`: the arguments with every list among them taken apart, the
 	// lists inside those too, except a list held in a container. A single
 	// argument is taken apart even when it is in a container, as an
-	// assignment to an array does.
+	// assignment to an array does. The result is a `Seq`, as of `.flat`.
 	static func flatRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -490,7 +511,7 @@ enum ListMethods {
 		if arguments.count == 1 {
 			let only = runtime.heap.decont(arguments[0])
 			if isOpenEnded(runtime, only) {
-				return try lazySeq(&runtime, of: only)
+				return try lazyFlat(&runtime, only)
 			}
 			if runtime.heap.isList(only) {
 				try flattenElements(&runtime, of: only, into: result, tail: &tail)
@@ -512,28 +533,74 @@ enum ListMethods {
 	// MARK: Flattening
 
 	// Whether a value outside of a container gives values that cannot all
-	// be asked for now: a list with elements still to come, a range without
-	// an end, a `Seq` whose producer is not known to end.
+	// be asked for now: a list with lazy elements still to come, a range
+	// without an end, a `Seq` known to have none. Values that are merely
+	// not computed yet are computed by whoever walks them, and so are those
+	// of a lazy `Seq` with an end, whose result says it is lazy again.
 	static func isOpenEnded(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
-		if runtime.isRange(value) {
-			return runtime.isInfiniteRange(value.ref)
+		if runtime.isSeq(value) {
+			return runtime.reach(of: value) == .endless
 		}
-		return runtime.isLazyList(value) || runtime.isEndlessSeq(value)
+		return runtime.reach(of: value) >= .lazy
 	}
 
-	// What `flat` gives for the values it has taken apart. When a source
-	// without a known end was met (`tail`), the values before it come first
-	// and its own values follow as they are asked for; such a `Seq` does not
-	// say it is lazy, as its source list does not. A `Seq` marked lazy gives
-	// a `Seq` marked so too.
+	/// The name of the routine of the prelude that takes apart the values
+	/// of a source without a known end as they are asked for: one
+	/// argument, the source; it gives a `Seq` that says of itself what the
+	/// source says, and asks ``flatPieceRoutineName`` for each value.
+	static let lazyFlatRoutineName = "FLAT-LAZY"
+
+	/// The name of the routine that takes one value apart for `flat`: one
+	/// argument, the value as it lies (a container is kept); it gives a
+	/// list of what the value gives, or, for a source without a known end,
+	/// a `Seq` that takes it apart on demand.
+	static let flatPieceRoutineName = "FLAT-PIECE"
+
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installLazyFlat(into runtime: inout Runtime) {
+		runtime.registerRoutine(flatPieceRoutineName, flatPiece)
+	}
+
+	// The values of a source without a known end, each taken apart when it
+	// is asked for. A range gives values that are no lists, so its own
+	// `Seq` does. Without the routine of the prelude (a runtime without
+	// it) the values are given as they are.
+	static func lazyFlat(_ runtime: inout Runtime, _ source: Value) throws(Raise) -> Value {
+		if !runtime.isRange(source),
+			let producer = runtime.exportedRoutine(named: lazyFlatRoutineName, ofModule: Repetition.coreModuleName) {
+			return runtime.heap.decont(try runtime.call(producer, [source], named: []))
+		}
+		return try runtime.makeSeq(over: source, lazy: true)
+	}
+
+	// See `flatPieceRoutineName`. A value held in a container is one
+	// value; a list, a `Seq` or a range outside of one gives its values,
+	// each taken apart the same way.
+	static func flatPiece(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, flatPieceRoutineName, &runtime)
+		let value = arguments[0]
+		if !value.isContainer && isOpenEnded(runtime, value) {
+			return try lazyFlat(&runtime, value)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		try flatten(&runtime, value, into: result)
+		return result
+	}
+
+	// What `flat` gives for the values it has taken apart: always a `Seq`.
+	// When a source without a known end was met (`tail`), the values before
+	// it come first and its own values follow as they are asked for; such a
+	// `Seq` says of itself what the tail says. A `Seq` marked lazy gives a
+	// `Seq` marked so too; otherwise every value is at hand already.
 	static func flatResult(_ runtime: inout Runtime, _ result: Value, tail: Value, of source: Value) throws(Raise) -> Value {
 		if tail.isAbsent {
 			if !source.isAbsent && runtime.isSeq(source) && runtime.isLazySource(source) {
-				let seq = runtime.heap.keep(runtime.makeSeq(of: result))
-				markLazy(&runtime, seq)
-				return seq
+				return try runtime.makeSeq(over: result, lazy: true)
 			}
-			return result
+			return runtime.makeSeq(of: result)
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -547,11 +614,7 @@ enum ListMethods {
 			runtime.listPush(list, runtime.heap.listSlot(result.ref, Int64(index)))
 			index += 1
 		}
-		let seq = runtime.heap.keep(try lazySeq(&runtime, of: list))
-		if runtime.isSeq(seq) {
-			runtime.heap.setAux(of: seq.ref, to: runtime.heap.aux(of: seq.ref) & ~SeqFlags.lazy)
-		}
-		return seq
+		return try runtime.makeSeq(over: list)
 	}
 
 	// Refuses a source without a known end that `flatten` met, where its
@@ -628,7 +691,9 @@ enum ListMethods {
 			try runtime.refuseLazy(list, "flat")
 		}
 		var index = 0
-		while index < runtime.heap.listCount(list.ref) {
+		// prefix: with `computedOnly` the elements computed so far are all
+		// that is asked for; otherwise there is nothing else.
+		while index < runtime.heap.reifiedCount(list.ref) {
 			if !tail.isAbsent && runtime.isRange(tail) {
 				// Nothing behind a range without an end is reached.
 				return
@@ -650,46 +715,14 @@ enum ListMethods {
 	// Installed after everything else, so that the native functions
 	// registered before keep their numbers.
 	static func installLazyForms(into runtime: inout Runtime) {
-		runtime.registerRoutine(lazyValueRoutineName, lazyValue)
 		runtime.addMethod("end", to: .any, anyEnd)
 		runtime.registerRoutine("end", anyEnd)
 		runtime.declareSignature(of: "end", RoutineSignature("($, *%)", required: 1, most: 1))
 	}
 
-	// The name of the routine that gives its argument back: the code with
-	// which `.map` walks a list that has elements still to come. A name no
-	// program can write.
-	static let lazyValueRoutineName = "lazy list value"
-
-	// See `lazyValueRoutineName`.
-	static func lazyValue(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try Support.expect(1, arguments, "lazy list value", &runtime)
-		return runtime.heap.decont(arguments[0])
-	}
-
-	// A `Seq` of the values of a source that gives them on demand (a list
-	// with elements still to come, a range without an end), taken from it
-	// as they are asked for. It says it is lazy, and asking it for all its
-	// values fails instead of producing them without end. The walk is that
-	// of `.map` of the prelude, which runs as code of the language and so
-	// can stop between two values; nested lists are not taken apart. The
-	// source lies in rooted memory; the result is not rooted.
-	static func lazySeq(_ runtime: inout Runtime, of source: Value) throws(Raise) -> Value {
-		guard let code = runtime.routineValue(named: lazyValueRoutineName) else {
-			throw runtime.raise(.internalError, "The routine \(lazyValueRoutineName) is missing")
-		}
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		runtime.heap.protect(code)
-		let seq = runtime.heap.keep(runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("map"), on: source, [code])))
-		if runtime.isSeq(seq) {
-			runtime.heap.setAux(of: seq.ref, to: runtime.heap.aux(of: seq.ref) | SeqFlags.lazy | Runtime.endlessSeqFlag)
-		}
-		return seq
-	}
-
 	// `.end` and `end(…)`: the index of the last element, one less than
-	// `.elems`. A list with elements still to come has none.
+	// `.elems`. A lazy list has none; one nobody called lazy is computed
+	// to know.
 	static func anyEnd(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "end", &runtime)
 		let invocant = runtime.heap.decont(arguments[0])

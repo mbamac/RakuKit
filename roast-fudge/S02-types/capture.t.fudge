@@ -1,0 +1,34 @@
+# Buffer types are stage 44; utf8 is not declared yet, which ends the file.
+@@ is-deeply Buf .new(1, 2, 42).Capture, \(1, 2, 42), 'Buf';
+#?rakukit 2 skip 'stage 44: Buf and utf8 buffers'
+# A supply block is stage 54 (the keyword ends the file at compile time).
+@@ is-deeply .Capture, \('a', 'b', 'c', :42z), 'Supply'
+#?rakukit 1 skip 'stage 54: supply block'
+# The calls below are not test functions, so each one is replaced by a skip of
+# one subtest through emit, which also comments the call out.
+@@ <42+1i>.&has-nameds: %(:re(42e0), :im(1e0));
+#?rakukit emit skip('stage 29: Complex literal <42+1i>', 1); #
+@@ < 42+1i >.&has-nameds: %(:re(42e0), :im(1e0));
+#?rakukit emit skip('stage 29: Complex literal <42+1i>', 1); #
+# Channel is not declared yet; the block header becomes an empty loop so the
+# body still parses and one subtest is skipped.
+@@ with Channel.new -> $c {
+#?rakukit emit skip('stage 53: Channel', 1); for () -> $c { #
+@@ (start {sleep .5}).&has-nameds: %(:status(PromiseStatus::Planned));
+#?rakukit emit skip('stage 53: start block', 1); #
+# Date, DateTime and Duration are not declared yet; each call is replaced by a
+# skip, because an undeclared type name ends the whole file.
+@@ DateTime.new(|$_).&has-nameds: $_ with %(:2015year, :12month, :25day);
+#?rakukit emit skip('stage 52: DateTime', 1); #
+@@ Date.new(|$_).&has-nameds: $_ with %(:2015year, :12month, :25day);
+#?rakukit emit skip('stage 52: Date', 1); #
+@@ Duration.new(42).&has-nameds: %(:tai(42.0));
+#?rakukit emit skip('stage 23: Duration', 1); #
+@@ DateTime.new(:2015year).Instant.&has-nameds: %(:tai(1420070435.0));
+#?rakukit emit skip('stage 52: DateTime and Instant', 1); #
+# The handle block keeps its plan (the DOES line stays); IO::CatHandle and the
+# chomp, encoding and nl-out methods of IO::Handle are stage 50.
+@@ make-temp-file.open(:w).&has-nameds: $_;
+#?rakukit emit skip('stage 50: IO::Handle chomp, encoding, nl-out', 1); #
+@@ IO::CatHandle.new(make-temp-file :content<foo>).&has-nameds: $_;
+#?rakukit emit skip('stage 50: IO::CatHandle', 1); #

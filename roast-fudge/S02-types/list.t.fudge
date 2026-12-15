@@ -1,0 +1,4 @@
+# Mixing a role into a List is stage 37; the mixing statement aborts the file,
+# so the whole block is skipped.
+@@6 {
+#?rakukit skip 'stage 37: but with a role on a List'

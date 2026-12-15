@@ -53,7 +53,8 @@ enum JunctionMethods {
 			texts.append(try runtime.stringify(runtime.callMethod(which, on: value)))
 			index += 1
 		}
-		return runtime.heap.makeStr(typeName + "|" + kindName(parts.kind) + "(" + texts.joined(separator: ", ") + ")")
+		let text = typeName + "|" + kindName(parts.kind) + "(" + texts.joined(separator: ", ") + ")"
+		return ValueIdentity.makeObjAt(&runtime, text, isValue: true)
 	}
 
 	// A junction called with arguments: each of its values is called with
@@ -164,6 +165,7 @@ enum JunctionMethods {
 		}
 		var elements: [Value] = []
 		if runtime.heap.isList(content) && !Support.isTypeObject(runtime, content) {
+			try runtime.refuseLazy(content, "Junction.new")
 			var index = 0
 			while index < runtime.heap.listCount(content.ref) {
 				elements.append(runtime.heap.decont(runtime.listValue(content.ref, index)))

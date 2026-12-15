@@ -215,6 +215,11 @@ struct CodeGenerator {
 	// Those of them, and the parameters, that are declared `int`: their
 	// arithmetic wraps around at 64 bits.
 	var nativeIntVariables: [ScopeID: Set<String>] = [:]
+	// The scalar variables declared with exactly one of the types `Int`,
+	// `Num`, `Rat` and `Complex`, or with the native `int` or `num`, by
+	// the scope that declares them, with that type: a number literal of
+	// another kind is never assigned to one (`checkLiteralAssignment`).
+	var numericVariables: [ScopeID: [String: String]] = [:]
 	// The dynamic variables of the scopes entered and not yet left: what
 	// the code object will say about each once the end of its scope is
 	// known.
@@ -327,6 +332,15 @@ struct CodeGenerator {
 	// or a block included. `emitStatement` takes the word and clears it,
 	// so it never reaches a statement nested in the one it was meant for.
 	var loopValueIsRead = false
+	// Said together with `loopValueIsRead` to the loop of `lazy for`: the
+	// value of a turn is handed to whoever reads the sequence the loop
+	// produces for (`take-rw`), not added to a list. The loop takes the
+	// word when it starts (`beginLoopValues`).
+	var loopTurnsAreTaken = false
+	// The loop that took that word: the registers of its values and the
+	// number of functions around the one it is in, which tells it from a
+	// loop of a function nested in its body.
+	var takenLoopWindow: (depth: Int, register: Register)?
 	// Number of scopes with handler blocks the function being generated
 	// has had so far: each is a group of handlers in its code.
 	var handlerGroupCount = 0
@@ -393,6 +407,11 @@ struct CodeGenerator {
 	// methods were made at the entry of the scope around them, and whose
 	// statements are still to come. See `preEnterPackages`.
 	var preEntered: Set<ScopeID> = []
+	// The methods declared with `my` or `our` whose code was put in their
+	// registers at the entry of the body of a class or a role, by the
+	// position their bodies start at. One declared anywhere else is made
+	// where it stands (`emitMethodValue`).
+	var filledMethodHomes: Set<Int> = []
 
 	// The name `self` is found under, like a variable: a register of the
 	// method, and a capture of the blocks nested in it. No variable of a
@@ -800,10 +819,13 @@ struct CodeGenerator {
 		// A parameter that the program binds was put in a cell by the
 		// function prologue.
 		var boxed: Set<String> = boxedVariables[scope] ?? []
-		let types = TreeSurvey.declaredTypes(in: statements)
+		// One walk over the statements of the scope answers everything
+		// asked of them from here to the end of the entry.
+		let surveyed = TreeSurvey.scopeSurvey(of: statements)
+		let types = surveyed.declaredTypes
 		// The variables declared `is dynamic`, which the code the scope
 		// calls finds by name.
-		let dynamicNames = TreeSurvey.dynamicTraitNames(in: statements)
+		let dynamicNames = surveyed.dynamicTraitNames
 		for variable in environment.declarations(in: scope) where registers[variable.name] == nil {
 			switch variable.role {
 			case .parameter:
@@ -861,7 +883,7 @@ struct CodeGenerator {
 		// What the blocks written in the scope keep from one run to the
 		// next lives as long as this entry of the scope.
 		try emitStateHomes(of: statements, in: scope, into: &registers, at: position, &runtime)
-		emitConstantHomes(statements, in: registers, &runtime)
+		emitConstantHomes(surveyed.constants, in: registers, &runtime)
 		variableRegisters[scope] = registers
 		if !boxed.isEmpty {
 			boxedVariables[scope] = boxed
@@ -874,13 +896,13 @@ struct CodeGenerator {
 				builder.emit(.loadConst, register, pooled)
 			}
 		}
-		try emitRoutines(of: scope, statements, at: position, &runtime)
-		try emitEndPhasers(statements, at: position, &runtime)
-		try emitInitPhasers(statements, &runtime)
-		try preEnterRoles(statements, &runtime)
-		try preEnterPackages(statements, &runtime)
-		try emitConstants(of: scope, statements, &runtime)
-		try emitEnumValues(of: scope, statements, &runtime)
+		try emitRoutines(of: scope, surveyed.routines, at: position, &runtime)
+		try emitEndPhasers(surveyed.endPhasers, at: position, &runtime)
+		try emitInitPhasers(surveyed.initPhasers, &runtime)
+		try preEnterRoles(surveyed.packageBlocks, &runtime)
+		try preEnterPackages(surveyed.packageBlocks, &runtime)
+		try emitConstants(of: scope, surveyed.constants, &runtime)
+		try emitEnumValues(of: scope, surveyed.enums, &runtime)
 	}
 
 	// Tells whether a name with its sigil has the twigil of a dynamic
@@ -1044,19 +1066,28 @@ struct CodeGenerator {
 					if native == .int {
 						nativeIntVariables[scope, default: []].insert(variable.name)
 					}
-				} else {
-					guard type.arguments == nil, let found = typeID(named: type.name.text, runtime) else {
-						throw notYetImplemented("The type '\(type.text)'", at: type.range.lowerBound)
+					if native != .str {
+						// Under the name of the native type: a literal of
+						// another kind of number is refused like for the
+						// types of objects.
+						numericVariables[scope, default: [:]][variable.name] = native.rawValue
 					}
+				} else {
 					// With `:D` or `:U` the containers take only instances,
 					// or only type objects; what they start with is the
-					// type object either way.
+					// type object either way. A coercion constrains them
+					// as a type of its own, and they start with the type
+					// object of its target.
+					let types = try declaredVariableTypes(type, &runtime)
 					descriptor = builder.constant(
-						descriptorWithConstraint: found,
-						defaultType: found,
+						descriptorWithConstraint: types.constraint,
+						defaultType: types.initial,
 						name: variable.name,
 						definedness: CodeGenerator.descriptorDefinedness(of: type)
 					)
+					if !isArray, !isHash, CodeGenerator.isPlainNumericType(type) {
+						numericVariables[scope, default: [:]][variable.name] = type.name.text
+					}
 				}
 				if isArray {
 					// The type is that of the elements.
@@ -1641,10 +1672,14 @@ struct CodeGenerator {
 	mutating func emitBlock(_ block: Block, placing placed: [String: Register] = [:], into target: Register, _ runtime: inout Runtime) throws {
 		let mark = nextRegister
 		for placeholder in block.placeholders where placed[placeholder.written.text] == nil {
-			// The block of a statement runs in the frame around it: its
-			// parameters are bound by the statement, and this one hands
-			// the block nothing.
-			throw notYetImplemented("Placeholder variables in the block of a statement of this kind", at: placeholder.written.range.lowerBound)
+			// The block of a statement runs in the frame around it, and
+			// its parameters are bound by the statement. This statement
+			// hands the block nothing, so the block is called as the
+			// function it is, and the binding fails as that of any call
+			// without arguments does.
+			loopBodyIsNext = false
+			try emitBlockCalledBare(block, at: placeholder.written.range.lowerBound, into: target, &runtime)
+			return
 		}
 		if !placed.isEmpty {
 			variableRegisters[block.scope] = placed
@@ -1673,6 +1708,21 @@ struct CodeGenerator {
 		scopeIsLoopBody = false
 		valueIsUnread = false
 		leaveScope()
+		release(to: mark)
+	}
+
+	// A block used as a statement that names parameters of its own (`$^x`)
+	// where nothing is handed to it: a closure of the block, called at
+	// once without arguments. The value of the call is that of the block.
+	@inline(never)
+	mutating func emitBlockCalledBare(_ block: Block, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let function = try compileFunction(kind: .block, name: "", body: block, signature: nil, closureType: .block, &runtime)
+		let mark = nextRegister
+		let window = try allocate(at: position)
+		setLine(position)
+		emitClosure(function, into: window)
+		builder.emitCall(window, argumentCount: 0)
+		builder.emit(.move, target, window)
 		release(to: mark)
 	}
 

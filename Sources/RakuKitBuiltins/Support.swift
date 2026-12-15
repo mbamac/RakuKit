@@ -35,6 +35,17 @@ enum Support {
 		return runtime.raise(.multiNoMatch, "Cannot resolve caller \(name)(Mu:U); none of these signatures matches:\n" + lines)
 	}
 
+	/// A `Seq` of the elements of a list that has all of them, whose
+	/// iterator tells how many are left (`count-only`, `bool-only`).
+	///
+	/// - Parameter list: The list; it does not have to be rooted.
+	/// - Returns: The `Seq`; not rooted.
+	static func countedSeq(_ runtime: inout Runtime, of list: Value) -> Value {
+		let seq = runtime.makeSeq(of: list)
+		runtime.foretellCount(of: seq)
+		return seq
+	}
+
 	/// True for `Nil`.
 	static func isNil(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
 		value == runtime.nilValue

@@ -81,6 +81,10 @@ enum HashMethods {
 
 	// MARK: Views
 
+	// The views of a hash (`.keys`, `.values`, `.pairs`, `.kv`,
+	// `.antipairs`) are sequences over a list made at the call, as their
+	// `.raku` shows (`("a", 1).Seq`); a type object gives an empty list.
+
 	// `.keys`: the keys in the order of the hash. A type object has none.
 	static func mapKeys(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
@@ -102,7 +106,7 @@ enum HashMethods {
 			}
 			entry += 1
 		}
-		return result
+		return runtime.makeSeq(of: result)
 	}
 
 	// `.values`: the containers of the values, in the order of the hash, so
@@ -122,7 +126,7 @@ enum HashMethods {
 			}
 			entry += 1
 		}
-		return result
+		return runtime.makeSeq(of: result)
 	}
 
 	// `.pairs`: one `Pair` per key, in the order of the hash.
@@ -131,7 +135,8 @@ enum HashMethods {
 		guard runtime.heap.isHash(invocant) else {
 			return runtime.makeEmptyList(type: .list)
 		}
-		return runtime.hashPairs(invocant.ref)
+		// `makeSeq(of:)` holds the list before it allocates.
+		return runtime.makeSeq(of: runtime.hashPairs(invocant.ref))
 	}
 
 	// `.kv`: a key and its value after it, key after key.
@@ -152,7 +157,7 @@ enum HashMethods {
 			}
 			entry += 1
 		}
-		return result
+		return runtime.makeSeq(of: result)
 	}
 
 	// `.antipairs`: one `Pair` per key with the value as its key and the
@@ -175,7 +180,7 @@ enum HashMethods {
 			}
 			entry += 1
 		}
-		return result
+		return runtime.makeSeq(of: result)
 	}
 
 	// `.keyof`: the type of the keys; `Str` but for a hash that keeps its
@@ -211,6 +216,9 @@ enum HashMethods {
 	// gets the answer the constructor of every other type gives.
 	static func mapNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		if type == runtime.findType(named: Runtime.stashTypeName) {
+			return try stashNew(&runtime, arguments, type: type)
+		}
 		guard type == .map || type == .hash else {
 			// The type of a hash that keeps its keys as objects makes
 			// another such hash.
@@ -237,6 +245,25 @@ enum HashMethods {
 			entry += 1
 		}
 		return map
+	}
+
+	// `Stash.new(…)`: a hash of the type `Stash` that belongs to no
+	// package, with the pairs `Hash.new` would have.
+	static func stashNew(_ runtime: inout Runtime, _ arguments: Arguments, type: TypeID) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let hash = runtime.heap.keep(try buildHash(&runtime, arguments, from: 1, named: arguments.count == 1))
+		let stash = runtime.heap.keep(runtime.makeHash(type: type))
+		var entry = 0
+		while entry < runtime.heap.hashEntryCount(hash.ref) {
+			let key = runtime.heap.hashEntryKey(hash.ref, entry)
+			if !key.isAbsent {
+				let value = runtime.heap.keep(runtime.heap.decont(runtime.heap.hashEntrySlot(hash.ref, entry)))
+				try runtime.hashStore(stash.ref, key: runtime.heap.string(of: key), value)
+			}
+			entry += 1
+		}
+		return stash
 	}
 
 	// A new `Hash` of the positional arguments from `first` on and, when
@@ -344,10 +371,13 @@ enum HashMethods {
 		guard runtime.heap.isHash(invocant) else {
 			return try TextForms.undefinedStr(&runtime, invocant)
 		}
-		let result = try sortedTexts(&runtime, invocant, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
-			key + "\t" + (try runtime.stringify(slot))
+		let text = try SelfReferenceForms.write(&runtime, invocant, .str) { (runtime: inout Runtime) throws(Raise) -> String in
+			let result = try sortedTexts(&runtime, invocant, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
+				key + "\t" + (try runtime.stringify(slot))
+			}
+			return result.texts.joined(separator: "\n")
 		}
-		return runtime.heap.makeStr(result.texts.joined(separator: "\n"))
+		return runtime.heap.makeStr(text)
 	}
 
 	// The pairs of a hash as `.gist` shows them: sorted by key, at most
@@ -370,8 +400,10 @@ enum HashMethods {
 		guard runtime.heap.isHash(invocant) else {
 			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
 		}
-		let body = try gistBody(&runtime, invocant)
-		return runtime.heap.makeStr("{" + body + "}")
+		let text = try SelfReferenceForms.write(&runtime, invocant, .gist) { (runtime: inout Runtime) throws(Raise) -> String in
+			"{" + (try gistBody(&runtime, invocant)) + "}"
+		}
+		return runtime.heap.makeStr(text)
 	}
 
 	// `Map.gist`: unlike a hash, a map shows as the call that makes it.
@@ -380,8 +412,10 @@ enum HashMethods {
 		guard runtime.heap.isHash(invocant) else {
 			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
 		}
-		let body = try gistBody(&runtime, invocant)
-		return runtime.heap.makeStr(runtime.typeName(of: invocant) + ".new((" + body + "))")
+		let text = try SelfReferenceForms.write(&runtime, invocant, .gist) { (runtime: inout Runtime) throws(Raise) -> String in
+			runtime.typeName(of: invocant) + ".new((" + (try gistBody(&runtime, invocant)) + "))"
+		}
+		return runtime.heap.makeStr(text)
 	}
 
 	// `Pair.kv`: the key and the value, as a list of two. The value is

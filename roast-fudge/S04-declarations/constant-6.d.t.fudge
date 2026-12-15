@@ -108,13 +108,6 @@
 #?rakukit skip 'stage 38: ::(...) name lookup'
 @@ ok ::('%oihs9'), 'implied scope declarator behaves like `our`';
 #?rakukit skip 'stage 38: ::(...) name lookup'
-# Pair.Pair is a method of stage 22 (Pair; a missing method ends the file).
-@@ is-deeply %iihs7, :42foo.Pair, 'Pair remains same';
-#?rakukit skip 'stage 22: Pair.Pair'
-@@ is-deeply   %mihs7, :42foo.Pair, 'Pair remains same';
-#?rakukit skip 'stage 22: Pair.Pair'
-@@ is-deeply    %oihs7, :42foo.Pair, 'Pair remains same';
-#?rakukit skip 'stage 22: Pair.Pair'
 # bag() is the Bag type of stage 23 (an undeclared routine ends the file); the
 # declarations are commented out and the assertions about them skipped.
 @@ constant  %iihs8 = bag(<a a a b c>);

@@ -142,6 +142,7 @@ enum Processes {
 	static func collectWords(_ runtime: inout Runtime, _ argument: Value, into words: inout [String]) throws(Raise) {
 		let value = runtime.heap.decont(argument)
 		if runtime.heap.isList(value) {
+			try runtime.refuseLazy(value, "list", onto: "List")
 			var index = 0
 			while index < runtime.heap.listCount(value.ref) {
 				try collectWords(&runtime, runtime.listValue(value.ref, index), into: &words)
@@ -274,6 +275,7 @@ enum Processes {
 			let value = runtime.heap.pairValue(source.ref)
 			try addEntry(&runtime, key, value, to: &entries)
 		} else if runtime.heap.isList(source) {
+			try runtime.refuseLazy(source, "list", onto: "List")
 			var index = 0
 			while index < runtime.heap.listCount(source.ref) {
 				let element = runtime.heap.decont(runtime.listValue(source.ref, index))

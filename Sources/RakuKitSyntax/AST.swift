@@ -1778,12 +1778,18 @@ public struct Call: Equatable, Sendable {
 	public var nameRange: SourceRange
 	/// The arguments.
 	public var arguments: ArgumentList
+	/// Whether the first argument was written in front of the name, as
+	/// the invocant of `.&name`. The call is the same either way; a star
+	/// written there makes a routine of the call, as it does in front of
+	/// a method.
+	public var hasInvocantArgument: Bool
 
 	/// Creates a call node.
-	public init(name: Name, nameRange: SourceRange, arguments: ArgumentList) {
+	public init(name: Name, nameRange: SourceRange, arguments: ArgumentList, hasInvocantArgument: Bool = false) {
 		self.name = name
 		self.nameRange = nameRange
 		self.arguments = arguments
+		self.hasInvocantArgument = hasInvocantArgument
 	}
 }
 
@@ -1922,7 +1928,49 @@ public struct VariableTraits: Equatable, Sendable {
 	/// `my @a is List`: the variable is an object of this type instead of
 	/// a `Hash` or an `Array`, built from the values of the initializer
 	/// (`Type.new(values)`). Only a variable with the sigil `@` or `%` takes one.
-	public var containerType: TypeConstraint?
+	public var containerType: TypeConstraint? {
+		get {
+			return rareStorage.first?.containerType
+		}
+		set {
+			setRareTraits(containerType: newValue, constraint: constraint)
+		}
+	}
+
+	/// The traits few variables have. The node is copied by value in the
+	/// parser's deepest functions, so they are kept out of line together.
+	private struct RareTraits: Equatable, Sendable {
+		var containerType: TypeConstraint?
+		var constraint: WhereClause?
+	}
+
+	/// Holds ``containerType`` and ``constraint``: empty or one element.
+	private var rareStorage: [RareTraits]
+
+	/// Stores the rare traits; nothing is stored when there are none, so
+	/// that two nodes without them compare equal.
+	private mutating func setRareTraits(containerType: TypeConstraint?, constraint: WhereClause?) {
+		if containerType == nil && constraint == nil {
+			rareStorage = []
+		} else {
+			rareStorage = [RareTraits(containerType: containerType, constraint: constraint)]
+		}
+	}
+
+	/// The condition written after `where`, as in
+	/// `my $x where * > 0 = 1`; nil when none is written. Every value
+	/// assigned to the variable has to be of the declared type (`Any`
+	/// without one) and match the condition, the way a value has to fit
+	/// a subset without a name made of the two; the value the variable
+	/// starts out with is not checked.
+	public var constraint: WhereClause? {
+		get {
+			return rareStorage.first?.constraint
+		}
+		set {
+			setRareTraits(containerType: containerType, constraint: newValue)
+		}
+	}
 
 	/// Creates a set of traits.
 	public init(
@@ -1930,18 +1978,21 @@ public struct VariableTraits: Equatable, Sendable {
 		phasers: [VariablePhaser] = [],
 		keyType: TypeConstraint? = nil,
 		isDynamic: Bool = false,
-		containerType: TypeConstraint? = nil
+		containerType: TypeConstraint? = nil,
+		constraint: WhereClause? = nil
 	) {
 		self.defaultValue = defaultValue
 		self.phasers = phasers
 		self.keyType = keyType
 		self.isDynamic = isDynamic
-		self.containerType = containerType
+		self.rareStorage = []
+		setRareTraits(containerType: containerType, constraint: constraint)
 	}
 
 	/// True when no trait is written.
 	public var isEmpty: Bool {
 		return defaultValue == nil && phasers.isEmpty && keyType == nil && !isDynamic && containerType == nil
+			&& constraint == nil
 	}
 }
 
@@ -2312,13 +2363,88 @@ public struct AttributeDeclaration: Equatable, Sendable {
 	/// uses itself (``ExprKind/attributeVariable(_:)``), so nothing else has
 	/// to know the short name.
 	public var hasLexicalAlias: Bool
+	/// The traits written between the name and the default value. Of
+	/// those a variable takes, an attribute has three:
+	/// ``VariableTraits/defaultValue`` (`is default(…)`: the value of the
+	/// attribute when the object is built without one, and after `Nil`
+	/// is assigned to it), ``VariableTraits/containerType`` (`is Type` on
+	/// `@` and `%`: the attribute of every new object is a new object of
+	/// that type) and ``VariableTraits/constraint`` (`where`). `is rw` is
+	/// not among them: see ``isRW``.
+	public var traits: VariableTraits {
+		get {
+			return traitStorage.first?.traits ?? VariableTraits()
+		}
+		set {
+			setTraitParts(traits: newValue, traitDefault: traitDefault, isRW: isRW)
+		}
+	}
+	/// The expression of `is default(…)` with the scope it was read in,
+	/// opened with ``ScopeKind/attributeDefault`` like the scope of
+	/// ``defaultValue``; nil when the trait is not written. The
+	/// expression is the one in ``VariableTraits/defaultValue`` of
+	/// ``traits``. Unlike the value after `=` it may not name `self`.
+	public var traitDefault: AttributeDefault? {
+		get {
+			return traitStorage.first?.traitDefault
+		}
+		set {
+			setTraitParts(traits: traits, traitDefault: newValue, isRW: isRW)
+		}
+	}
+	/// True when `is rw` is written. For an attribute with an accessor
+	/// (``hasAccessor``) and the sigil `$`, the accessor then gives the
+	/// container of the attribute instead of its value, so that the
+	/// caller can assign to it; the assignment is checked against the
+	/// type, the condition and the default of the attribute like one
+	/// made inside the class. For `@` and `%`, and for an attribute
+	/// without an accessor, the trait changes nothing.
+	public var isRW: Bool {
+		get {
+			return traitStorage.first?.isRW ?? false
+		}
+		set {
+			setTraitParts(traits: traits, traitDefault: traitDefault, isRW: newValue)
+		}
+	}
+
+	/// What the traits of an attribute give. The node is copied by value,
+	/// and few attributes have traits, so the parts are kept out of line.
+	private struct TraitParts: Equatable, Sendable {
+		var traits: VariableTraits
+		var traitDefault: AttributeDefault?
+		var isRW: Bool
+	}
+
+	/// Holds ``traits``, ``traitDefault`` and ``isRW``: empty or one element.
+	private var traitStorage: [TraitParts]
+
+	/// Stores the parts; nothing is stored when there are none, so that
+	/// two nodes without traits compare equal.
+	private mutating func setTraitParts(traits: VariableTraits, traitDefault: AttributeDefault?, isRW: Bool) {
+		if traits.isEmpty && traitDefault == nil && !isRW {
+			traitStorage = []
+		} else {
+			traitStorage = [TraitParts(traits: traits, traitDefault: traitDefault, isRW: isRW)]
+		}
+	}
 
 	/// Creates an attribute declaration node.
-	public init(type: TypeConstraint?, variable: Variable, defaultValue: AttributeDefault?, hasLexicalAlias: Bool = false) {
+	public init(
+		type: TypeConstraint?,
+		variable: Variable,
+		defaultValue: AttributeDefault?,
+		hasLexicalAlias: Bool = false,
+		traits: VariableTraits = VariableTraits(),
+		traitDefault: AttributeDefault? = nil,
+		isRW: Bool = false
+	) {
 		self.type = type
 		self.variable = variable
 		self.defaultValue = defaultValue
 		self.hasLexicalAlias = hasLexicalAlias
+		self.traitStorage = []
+		setTraitParts(traits: traits, traitDefault: traitDefault, isRW: isRW)
 	}
 
 	/// True for an attribute declared with a dot: the class gets a method
@@ -2491,11 +2617,17 @@ public struct Invocation: Equatable, Sendable {
 	public var callee: Expr
 	/// The arguments.
 	public var arguments: ArgumentList
+	/// Whether the first argument was written in front of the callee, as
+	/// the invocant of `.&{ … }` or `.&( … )`. The call is the same
+	/// either way; a star written there makes a routine of the call, as
+	/// it does in front of a method.
+	public var hasInvocantArgument: Bool
 
 	/// Creates an invocation node.
-	public init(callee: Expr, arguments: ArgumentList) {
+	public init(callee: Expr, arguments: ArgumentList, hasInvocantArgument: Bool = false) {
 		self.callee = callee
 		self.arguments = arguments
+		self.hasInvocantArgument = hasInvocantArgument
 	}
 }
 
@@ -2754,15 +2886,24 @@ public struct TypeArguments: Equatable, Sendable {
 public struct TypeConstraint: Equatable, Sendable {
 	/// The name of the type.
 	public var name: Name
-	/// Holds ``arguments``: empty or one element. The node is copied by
-	/// value all over the compiler, mostly without arguments, so they are
-	/// kept out of line.
-	private var argumentStorage: [TypeArguments]
+	/// Holds ``arguments`` and ``coercionSource``: empty or one element.
+	/// The node is copied by value all over the compiler, mostly without
+	/// either, so they are kept out of line.
+	private var rareStorage: [RareParts]
 	/// The source covered by the name and what is written after it.
 	public var range: SourceRange
 	/// What is written after the name about the value being defined, as in
 	/// `Foo:D`; nil when nothing is written.
 	public var definedness: TypeDefinedness?
+
+	/// The parts of a constraint that few have, kept together so that the
+	/// node stays one word larger than without them, however many there
+	/// are.
+	private struct RareParts: Equatable, Sendable {
+		var arguments: TypeArguments?
+		/// Empty or one element: the node holds one of its own kind.
+		var coercionSource: [TypeConstraint]
+	}
 
 	/// The arguments written in square brackets directly after the name, as
 	/// in `R[Int]`; nil when none are written. With arguments the constraint
@@ -2770,10 +2911,40 @@ public struct TypeConstraint: Equatable, Sendable {
 	/// stands for.
 	public var arguments: TypeArguments? {
 		get {
-			return argumentStorage.first
+			return rareStorage.first?.arguments
 		}
 		set {
-			argumentStorage = newValue.map { [$0] } ?? []
+			setRareParts(arguments: newValue, coercionSource: coercionSource)
+		}
+	}
+
+	/// Stores the rare parts; nothing is stored when there are none, so
+	/// that two nodes without them compare equal.
+	private mutating func setRareParts(arguments: TypeArguments?, coercionSource: TypeConstraint?) {
+		if arguments == nil && coercionSource == nil {
+			rareStorage = []
+		} else {
+			rareStorage = [RareParts(arguments: arguments, coercionSource: coercionSource.map { [$0] } ?? [])]
+		}
+	}
+
+	/// The type written in parentheses directly after the rest, as in
+	/// `Int(Str)`; nil when no parentheses are written. With it the node
+	/// is a coercion type: a value of the source type is accepted and
+	/// turned into one of the type the rest of the node names, the
+	/// target. Empty parentheses, as in `Int()`, give the source `Any`
+	/// with an empty range. The source may be a coercion type itself, as
+	/// in `Str(Num(Rat))`.
+	///
+	/// ``name``, ``arguments`` and ``definedness`` describe the target:
+	/// in `Int:D(Str)` it is the result of the coercion that has to be
+	/// defined.
+	public var coercionSource: TypeConstraint? {
+		get {
+			return rareStorage.first?.coercionSource.first
+		}
+		set {
+			setRareParts(arguments: arguments, coercionSource: newValue)
 		}
 	}
 
@@ -2782,18 +2953,27 @@ public struct TypeConstraint: Equatable, Sendable {
 		name: Name,
 		arguments: TypeArguments? = nil,
 		definedness: TypeDefinedness? = nil,
+		coercionSource: TypeConstraint? = nil,
 		range: SourceRange
 	) {
 		self.name = name
-		self.argumentStorage = arguments.map { [$0] } ?? []
+		self.rareStorage = []
 		self.definedness = definedness
 		self.range = range
+		setRareParts(arguments: arguments, coercionSource: coercionSource)
 	}
 
-	/// The constraint as written: the name, the arguments in their
-	/// brackets when there are any, then a colon and the letter when one
-	/// is written.
+	/// The constraint by the name its type goes by: the name, the
+	/// arguments in their brackets when there are any, a colon and the
+	/// letter when one is written, then the source of a coercion in
+	/// parentheses.
 	public var text: String {
+		return targetText + (coercionSource.map { "(" + $0.text + ")" } ?? "")
+	}
+
+	/// ``text`` without the source of a coercion: the type a value has to
+	/// be of once the constraint has accepted it.
+	public var targetText: String {
 		return name.text + (arguments?.text ?? "") + (definedness.map { ":" + $0.rawValue } ?? "")
 	}
 

@@ -41,6 +41,10 @@ enum TypeAndEquivalence {
 	// MARK: eqv
 
 	static func infixEquivalent(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count < 2 {
+			// Nothing, or one thing, is equivalent to itself.
+			return .bool(true)
+		}
 		try Support.expect(2, arguments, "infix:<eqv>", &runtime)
 		// A junction is compared through each of its values.
 		if runtime.isJunction(arguments[0]) {
@@ -100,23 +104,37 @@ enum TypeAndEquivalence {
 			}
 			// The elements computed so far say nothing about the rest: a
 			// lazy object is equivalent to itself only.
-			if runtime.isLazyList(a) || runtime.isLazyList(b) {
+			if runtime.reach(of: a) >= .lazy || runtime.reach(of: b) >= .lazy {
 				return false
 			}
-			let count = runtime.heap.listCount(a.ref)
-			guard count == runtime.heap.listCount(b.ref) else {
-				return false
-			}
+			// Elements nobody called lazy are computed as far as the
+			// comparison goes: one past the end of the shorter list.
 			var index = 0
-			while index < count {
-				let left = runtime.heap.listSlot(a.ref, Int64(index))
-				let right = runtime.heap.listSlot(b.ref, Int64(index))
-				if !equivalent(&runtime, left, right) {
-					return false
+			do {
+				while true {
+					let inLeft = try runtime.firstElements(of: a, index + 1) > index
+					let inRight = try runtime.firstElements(of: b, index + 1) > index
+					if inLeft != inRight {
+						return false
+					}
+					if !inLeft {
+						return true
+					}
+					let left = runtime.heap.listSlot(a.ref, Int64(index))
+					let right = runtime.heap.listSlot(b.ref, Int64(index))
+					if !equivalent(&runtime, left, right) {
+						return false
+					}
+					index += 1
 				}
-				index += 1
+			} catch {
+				// A list whose values cannot be computed is equivalent to
+				// nothing; its failure is dropped.
+				if runtime.takeFailure() == nil {
+					_ = runtime.takeFault()
+				}
+				return false
 			}
-			return true
 		}
 		// Sequences: the values of both, in order. One that is lazy is
 		// not read, and is equivalent to itself only.
@@ -226,7 +244,7 @@ enum TypeAndEquivalence {
 		try Support.expect(1, arguments, "defined", &runtime)
 		let content = runtime.heap.decont(arguments[0])
 		if runtime.heap.isSlip(content) && !Support.isTypeObject(runtime, content) {
-			return .bool(runtime.heap.listCount(content.ref) > 0)
+			return .bool(try runtime.firstElements(of: content, 1) > 0)
 		}
 		if runtime.isFailure(content) {
 			// Asking whether a `Failure` is defined handles it, as the
@@ -245,7 +263,7 @@ enum TypeAndEquivalence {
 		guard runtime.heap.isSlip(invocant), !Support.isTypeObject(runtime, invocant) else {
 			return .bool(false)
 		}
-		return .bool(runtime.heap.listCount(invocant.ref) > 0)
+		return .bool(try runtime.firstElements(of: invocant, 1) > 0)
 	}
 
 	// `isa` takes a type object or the name of a type. A name nobody
@@ -329,6 +347,13 @@ enum TypeAndEquivalence {
 			}
 			return try runtime.truth(of: runtime.call(condition, [content]))
 		}
+		// An array or a hash declared with a type for its elements is of
+		// `Array[T]` or `Hash[T]`, though the heap knows it as a plain one.
+		if runtime.containerElementType(of: selfType) != nil,
+			let typed = runtime.typedContainerObject(of: content)
+		{
+			return runtime.typeConforms(runtime.heap.typeID(of: typed), to: selfType)
+		}
 		// The built-in roles (`Positional`, `Associative`, `Numeric`...) are
 		// types of their own; what does them is decided by `typeConforms`.
 		return runtime.typeConforms(topicType, to: selfType)
@@ -339,6 +364,11 @@ enum TypeAndEquivalence {
 		let invocant = runtime.heap.decont(arguments[0])
 		if Support.isTypeObject(runtime, invocant) {
 			return try typeAccepts(&runtime, invocant, arguments[1])
+		}
+		// A bare `Mu` instance accepts the type object `Mu` itself.
+		let topic = runtime.heap.decont(arguments[1])
+		if runtime.heap.typeID(of: invocant) == .mu, runtime.heap.typeID(of: topic) == .mu, Support.isTypeObject(runtime, topic) {
+			return .bool(true)
 		}
 		let identical = ValueIdentity.identical(&runtime, invocant, arguments[1])
 		if !identical && runtime.isJunction(arguments[1]) {
@@ -480,10 +510,10 @@ enum TypeAndEquivalence {
 			if isWalkableType(runtime, type) {
 				return .bool(false)
 			}
-			return listAnswerForItem(&runtime, invocant)
+			return try listAnswerForItem(&runtime, invocant)
 		}
 		guard runtime.heap.isIterable(topic) else {
-			return listAnswerForItem(&runtime, invocant)
+			return try listAnswerForItem(&runtime, invocant)
 		}
 		if try isLazyValue(&runtime, topic) {
 			return .bool(false)
@@ -502,6 +532,11 @@ enum TypeAndEquivalence {
 			elements = runtime.heap.keep(runtime.hashPairs(topic.ref))
 		}
 		guard runtime.heap.isList(elements) else {
+			return .bool(false)
+		}
+		// A lazy list of patterns accepts nothing; one nobody called lazy
+		// is computed by the question.
+		if try isLazyValue(&runtime, invocant) {
 			return .bool(false)
 		}
 		let count = runtime.heap.listCount(invocant.ref)
@@ -636,8 +671,8 @@ enum TypeAndEquivalence {
 
 	// What a list answers for a topic that is one item: itself when it is
 	// empty or its first element is a match, false otherwise.
-	static func listAnswerForItem(_ runtime: inout Runtime, _ list: Value) -> Value {
-		if runtime.heap.listCount(list.ref) == 0 {
+	static func listAnswerForItem(_ runtime: inout Runtime, _ list: Value) throws(Raise) -> Value {
+		if try runtime.firstElements(of: list, 1) == 0 {
 			return list
 		}
 		let first = runtime.listValue(list.ref, 0)

@@ -457,8 +457,8 @@ extension CodeGenerator {
 				throw notYetImplemented("Parameters of a loop's block other than positional ones", at: parameter.range.lowerBound)
 			}
 			// The loop binds its parameters itself and checks no
-			// conditions.
-			guard !isConstrained(parameter, runtime), parameter.typeCapture == nil else {
+			// conditions; a coercion it applies to the element.
+			guard !hasConditions(parameter, runtime), parameter.typeCapture == nil else {
 				throw notYetImplemented("A condition on a parameter of a loop's block", at: parameter.range.lowerBound)
 			}
 			if !parameter.isOptional {
@@ -598,6 +598,11 @@ extension CodeGenerator {
 				builder.bind(reuse)
 				builder.emit(.move, element, slot)
 				builder.bind(ready)
+			}
+			if parameter.type != nil, isCoerced(parameter.type, runtime) {
+				// As at the start of a routine: the element is what the
+				// type makes of it.
+				try emitParameterCoercion(parameter, element, record: nil, &runtime)
 			}
 			if let type = try parameterType(parameter, runtime) {
 				let inner = nextRegister

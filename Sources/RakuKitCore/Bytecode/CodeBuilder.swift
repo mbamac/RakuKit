@@ -898,6 +898,24 @@ public struct CodeBuilder {
 		append(opcode, a: a.index, b: b.index)
 	}
 
+	/// Emits the assignment of a value to an element that was read out of
+	/// a positional object. The instruction is `assign`, and does what it
+	/// always does; the third operand only matters once the assignment
+	/// has failed because the element is no container: the failure then
+	/// names what the element was read out of, when that is a list or a
+	/// range, which is what cannot be modified.
+	///
+	/// - Parameters:
+	///   - target: The register of the element.
+	///   - value: The register of the value.
+	///   - owner: The register of what the element was read out of, as it
+	///     is; it has to hold that until the instruction has run. Never
+	///     register 0, which stands for no owner.
+	public mutating func emitAssign(_ target: Register, _ value: Register, elementOf owner: Register) {
+		precondition(owner.index != 0, "register 0 cannot name what an element was read out of")
+		append(.assign, a: target.index, b: value.index, c: owner.index)
+	}
+
 	/// Emits an instruction that takes three registers.
 	public mutating func emit(_ opcode: Opcode, _ a: Register, _ b: Register, _ c: Register) {
 		precondition(opcode.shape == .registerTriple, "\(opcode) does not take three registers")
@@ -1239,6 +1257,11 @@ public struct CodeBuilder {
 				break
 			case .registerPair, .registerPairImmediate, .registerPairJump:
 				reach = max(reach, b + 1)
+				if instruction.opcode == .assign {
+					// The register of what the element was read out of,
+					// or 0 (`emitAssign`).
+					reach = max(reach, c + 1)
+				}
 			case .registerTriple:
 				reach = max(reach, b + 1, c + 1)
 			case .registerConstant:

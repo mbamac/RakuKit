@@ -30,6 +30,17 @@ public struct HeapConfiguration: Sendable, Equatable {
 	/// a stale reference yields an invalid value instead of the old content.
 	public var poisonFreedCells: Bool
 
+	/// End the process when ``Heap/listCount(_:)`` is asked about a
+	/// positional object with a part that is not computed yet: the reader
+	/// would take the elements computed so far for all of them. Only a
+	/// debug build looks at this; a reader that means the computed
+	/// elements asks ``Heap/reifiedCount(_:)``.
+	///
+	/// Declared next to the other flags on purpose: here it lies in the
+	/// padding behind them. One more word in this structure moves every
+	/// field of the heap, and of whatever holds a heap, that follows it.
+	public var trapsPrefixReads: Bool
+
 	/// Number of collections a freed cell stays out of reuse. While it is
 	/// quarantined, a stale reference to it is detected by the next
 	/// collection and its poison is not overwritten by a new object. Works
@@ -41,9 +52,14 @@ public struct HeapConfiguration: Sendable, Equatable {
 	/// stay valid.
 	public var scopedRootCapacity: Int
 
+	/// The name of the environment variable that turns
+	/// ``trapsPrefixReads`` on.
+	public static let prefixTrapEnvironmentVariable = "RAKUKIT_LAZY_TRAP"
+
 	/// The production configuration: 64 GiB reserved, a 16 MiB threshold,
 	/// no test mode.
 	public init() {
+		trapsPrefixReads = false
 		reservedBytes = 1 << 36
 		minimumThresholdBytes = 16 << 20
 		liveHeapMultiplier = 1.0
@@ -61,11 +77,13 @@ public struct HeapConfiguration: Sendable, Equatable {
 	}
 
 	/// Turns the stress mode on: a collection before every allocation,
-	/// poisoned freed memory and a quarantine of 32 collections.
+	/// poisoned freed memory, a quarantine of 32 collections, and the
+	/// trap for readers of a list that is not whole.
 	public mutating func enableStress() {
 		collectOnEveryAllocation = true
 		poisonFreedCells = true
 		quarantineCollections = 32
+		trapsPrefixReads = true
 	}
 
 	/// The production configuration, with the stress mode turned on when the
@@ -78,6 +96,13 @@ public struct HeapConfiguration: Sendable, Equatable {
 		}
 		if stressRequested(byEnvironmentValue: value) {
 			configuration.enableStress()
+		}
+		var trap: String? = nil
+		if let raw = getenv(prefixTrapEnvironmentVariable) {
+			trap = String(cString: raw)
+		}
+		if stressRequested(byEnvironmentValue: trap) {
+			configuration.trapsPrefixReads = true
 		}
 		return configuration
 	}

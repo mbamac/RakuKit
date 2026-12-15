@@ -80,4 +80,16 @@ public func installBuiltins(into runtime: inout Runtime) {
 	CodeIntrospection.installGist(into: &runtime)
 	CharacterMethods.installSearches(into: &runtime)
 	ListMethods.installLazyForms(into: &runtime)
+	LateForms.install(into: &runtime)
+	ListMethods.installLazyFlat(into: &runtime)
+	RangeMethods.installKeys(into: &runtime)
+	Locks.install(into: &runtime)
+	ListAggregates.installCombinations(into: &runtime)
+	// After every routine it wraps is registered.
+	PrefixAdverbs.install(into: &runtime)
+	RangeMethods.installRandAndTypeRanges(into: &runtime)
+	Captures.installLateForms(into: &runtime)
+	ExceptionForms.installFail(into: &runtime)
+	RangeMethods.installEndAdverbs(into: &runtime)
+	TypeObjectForms.install(into: &runtime)
 }

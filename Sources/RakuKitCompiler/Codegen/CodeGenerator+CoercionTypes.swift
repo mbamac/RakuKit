@@ -1,0 +1,534 @@
+// The code generator: types that narrow or coerce where a parameter, a
+// variable or a subset is typed with one (`Int()`, `Int(Str)`,
+// `Int:D(Str)`, a subset of such a type), and the condition written after
+// a variable (`my $x where * > 0`).
+//
+// The runtime keeps each such type as a type of its own
+// (`Runtime.coercionType`). What the generator asks about one while it only
+// looks at a signature (`writtenBindingType`, `isCoerced`) is answered from
+// the way the type is written, so that it does not matter whether the
+// type has been made yet; the type is made where code that uses it is
+// emitted.
+
+import RakuKitCore
+import RakuKitSyntax
+
+extension CodeGenerator {
+	// MARK: What a written type stands for
+
+	// The one type of the hierarchy whose values a written constraint
+	// takes, as the binding of a call compares types: see
+	// `Runtime.bindingType(of:)`. Nil for a coercion whose target and
+	// source are not related; the code of the callee then checks the
+	// argument.
+	func writtenBindingType(_ constraint: TypeConstraint, from scope: ScopeID, _ runtime: borrowing Runtime) throws -> TypeID? {
+		guard let found = typeID(named: constraint.name.text, from: scope, runtime) else {
+			throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
+		}
+		guard let target = runtime.bindingType(of: found) else {
+			return nil
+		}
+		guard let written = constraint.coercionSource else {
+			return target
+		}
+		guard let source = try writtenBindingType(written, from: scope, runtime) else {
+			return nil
+		}
+		if source == .mu || runtime.types.isSubtype(target, of: source) {
+			return source
+		}
+		if runtime.types.isSubtype(source, of: target) {
+			return target
+		}
+		return nil
+	}
+
+	// Tells whether a value typed with a constraint may have to be turned
+	// into another, or is asked about by more than its type: the
+	// constraint is written as a coercion, or names a subset of a type
+	// that narrows or coerces.
+	func isCoerced(_ constraint: TypeConstraint?, _ runtime: borrowing Runtime) -> Bool {
+		guard let constraint, constraint.native == nil, constraint.arguments == nil else {
+			return false
+		}
+		if constraint.coercionSource != nil {
+			return true
+		}
+		guard let found = typeID(named: constraint.name.text, runtime) else {
+			return false
+		}
+		return runtime.isCoercionType(runtime.types.subsetBase(of: found))
+	}
+
+	// The type of the runtime a constraint written with a source, or with
+	// `:D` or `:U`, stands for; the type its name stands for otherwise.
+	// Made on the way when nobody has asked for it yet.
+	@inline(never)
+	mutating func ensureWrittenType(_ constraint: TypeConstraint, from scope: ScopeID, _ runtime: inout Runtime) throws -> TypeID {
+		guard constraint.arguments == nil, constraint.native == nil else {
+			throw notYetImplemented("The type '\(constraint.text)' here", at: constraint.range.lowerBound)
+		}
+		guard let found = typeID(named: constraint.name.text, from: scope, runtime) else {
+			throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
+		}
+		let definedness = CodeGenerator.descriptorDefinedness(of: constraint)
+		guard let written = constraint.coercionSource else {
+			if definedness == .any {
+				return found
+			}
+			return runtime.coercionType(target: found, definedness: definedness, source: .null)
+		}
+		let source = try ensureWrittenType(written, from: scope, &runtime)
+		return runtime.coercionType(target: found, definedness: definedness, source: source)
+	}
+
+	// The type that narrows or coerces a constraint stands for, when it
+	// does: the one it is written as, or the one a subset it names
+	// refines. Nil for every other constraint.
+	@inline(never)
+	mutating func coercionType(of constraint: TypeConstraint?, _ runtime: inout Runtime) throws -> TypeID? {
+		guard isCoerced(constraint, runtime), let constraint else {
+			return nil
+		}
+		if constraint.coercionSource != nil {
+			return try ensureWrittenType(constraint, from: lexicalScope, &runtime)
+		}
+		guard let found = typeID(named: constraint.name.text, runtime) else {
+			return nil
+		}
+		return runtime.types.subsetBase(of: found)
+	}
+
+	// MARK: Parameters
+
+	// What a parameter typed with a coercion does with its argument before
+	// anything else looks at it: the value in `register` is replaced by
+	// what the type makes of it. An argument the type does not take fails
+	// the call, or, in a `multi` candidate, which then has the record of
+	// its call in `record`, hands the call on to the next candidate.
+	@inline(never)
+	mutating func emitParameterCoercion(_ parameter: Parameter, _ register: Register, record: Register?, _ runtime: inout Runtime) throws {
+		guard let coercion = try coercionType(of: parameter.type, &runtime) else {
+			return
+		}
+		let position = parameter.range.lowerBound
+		switch parameter.kind {
+		case .slurpy, .capture:
+			throw notYetImplemented("A coercion type on a parameter that collects arguments", at: position)
+		case .positional, .named:
+			break
+		}
+		guard (parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar) == .scalar, !parameter.subSignatureInBrackets else {
+			throw notYetImplemented("A coercion type on a parameter that is no scalar", at: position)
+		}
+		guard let native = runtime.findRoutine(Runtime.coerceArgumentRoutineName) else {
+			throw notYetImplemented("Coercion types", at: position)
+		}
+		let passed = builder.newLabel()
+		let mark = nextRegister
+		let window = try allocate(4, at: position)
+		builder.emit(.move, window, register)
+		let typeObject = builder.constant(typeObject: coercion)
+		builder.emit(.loadConst, window.advanced(by: 1), typeObject)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 2)
+		builder.emitJumpIfPresent(window, to: passed)
+		// Not taken: the failure of a condition, with the type as what
+		// was expected.
+		if let record {
+			builder.emit(.move, window, record)
+		} else {
+			builder.emit(.loadNil, window)
+		}
+		let name = builder.constant(string: parameter.variable?.text ?? parameter.sigilless?.name ?? "<anon>")
+		builder.emit(.loadConst, window.advanced(by: 1), name)
+		builder.emit(.move, window.advanced(by: 2), register)
+		let expected = builder.constant(string: parameter.type?.text ?? "")
+		builder.emit(.loadConst, window.advanced(by: 3), expected)
+		builder.emitCallNative(runtime.roleIntrinsics.constraintFailed, window, argumentCount: 4)
+		if let record {
+			// The native has found another candidate to try: it runs in
+			// a frame above this one, and what it returns is what this
+			// call returns.
+			builder.emitDispatch(window, arguments: record)
+			builder.emit(.ret, window)
+		}
+		builder.bind(passed)
+		builder.emit(.move, register, window)
+		release(to: mark)
+	}
+
+	// A scalar parameter declared `is rw` takes a variable: an argument
+	// that is a value without a container fails the call where the
+	// parameter is bound, not where the routine first assigns to it.
+	@inline(never)
+	mutating func emitWritableCheck(_ register: Register, name: String, at position: Int, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Runtime.writableArgumentRoutineName) else {
+			return
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		builder.emit(.move, window, register)
+		let pooled = builder.constant(string: name)
+		builder.emit(.loadConst, window.advanced(by: 1), pooled)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 2)
+		release(to: mark)
+	}
+
+	// MARK: Methods that ask about the container
+
+	// `.VAR`, and `.raku` on something that may sit in a container: a
+	// method is handed its invocant without the container, so these two go
+	// to routines of the runtime, with the invocant as it is. Returns
+	// false, with nothing emitted, for a call that is an ordinary method
+	// call after all.
+	@inline(never)
+	mutating func emitContainerMethod(_ call: MethodCall, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		var routine = Runtime.variableObjectRoutineName
+		// Parentheses around one expression change nothing about its
+		// container, so `(${ … }).raku` asks about what stands inside. The
+		// expression is emitted without them: a statement list gives its
+		// value, not its container.
+		var subject = call.invocant
+		while case .parentheses(let statements) = subject.kind, statements.count == 1, statements[0].labels.isEmpty,
+			case .expression(let inner) = statements[0].kind
+		{
+			subject = inner
+		}
+		if call.name != "VAR" {
+			// What is written as a value where it stands is in no
+			// container, whatever it is.
+			switch subject.kind {
+			case .variable(let variable):
+				guard variable.sigil == .scalar else {
+					return false
+				}
+			case .subscripted, .methodCall, .call, .contextualizer, .termName, .invocation, .indirectMethodCall:
+				break
+			default:
+				return false
+			}
+			routine = Runtime.itemFormRoutineName
+		}
+		guard let native = runtime.findRoutine(routine) else {
+			return false
+		}
+		try emitExpression(subject, into: target, &runtime)
+		setLine(call.nameRange.lowerBound)
+		builder.emitCallNative(native, target, argumentCount: 1)
+		return true
+	}
+
+	// `@a.VAR.name` and `%h.VAR.name`: an array or a hash is its own
+	// container and keeps no name, so the name is taken from the variable
+	// the call is written on. Returns false, with nothing emitted, for
+	// every other call of `name`.
+	//
+	// The array reached another way (a parameter it was passed to, `.VAR`
+	// kept in a variable) has no name to give: that needs a field of the
+	// object.
+	@inline(never)
+	mutating func emitVariableNameMethod(_ call: MethodCall, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		guard call.arguments.arguments.isEmpty, case .methodCall(let inner) = call.invocant.kind, inner.name == "VAR",
+			inner.arguments.arguments.isEmpty, case .variable(let variable) = inner.invocant.kind,
+			variable.sigil == .array || variable.sigil == .hash, !variable.isQualified
+		else {
+			return false
+		}
+		// Emitted for the failure of a variable that is not declared.
+		try emitExpression(inner.invocant, into: target, &runtime)
+		let name = builder.constant(string: variable.text)
+		builder.emit(.loadConst, target, name)
+		return true
+	}
+
+	// MARK: Variables
+
+	// The constraint of the containers of a variable declared with a type,
+	// and the type whose type object they start with: for a coercion the
+	// target, since that is what the variable holds.
+	@inline(never)
+	mutating func declaredVariableTypes(_ type: TypeConstraint, _ runtime: inout Runtime) throws -> (constraint: TypeID, initial: TypeID) {
+		if type.arguments != nil {
+			let made = try writtenContainerType(type, &runtime)
+			return (constraint: made, initial: made)
+		}
+		guard type.arguments == nil, type.native == nil, let found = typeID(named: type.name.text, runtime) else {
+			throw notYetImplemented("The type '\(type.text)'", at: type.range.lowerBound)
+		}
+		guard type.coercionSource != nil else {
+			return (constraint: found, initial: found)
+		}
+		let coercion = try ensureWrittenType(type, from: lexicalScope, &runtime)
+		return (constraint: coercion, initial: found)
+	}
+
+	// `Array[Int]`, `Hash[Str:D]`, `Array[Array[Int]]` written as the type
+	// of a variable: the type of the arrays or hashes whose elements are
+	// of the one type between the brackets. It is made here, while the
+	// code is generated, since the descriptor of the variable is a
+	// constant that names it. Every other type with arguments (a role,
+	// `Hash[Value, Key]`, an argument that is no name of a type) is not
+	// one a variable can be declared with yet.
+	@inline(never)
+	mutating func writtenContainerType(_ type: TypeConstraint, _ runtime: inout Runtime) throws -> TypeID {
+		let position = type.range.lowerBound
+		guard let arguments = type.arguments, type.native == nil, type.coercionSource == nil,
+			let base = typeID(named: type.name.text, runtime), base == .array || base == .hash,
+			arguments.list.arguments.count == 1, case .positional(let written) = arguments.list.arguments[0]
+		else {
+			throw notYetImplemented("The type '\(type.text)'", at: position)
+		}
+		var element: TypeID? = nil
+		var definedness = ParameterInfo.Definedness.any
+		switch written.kind {
+		case .typeName(let name):
+			element = typeID(named: name.text, runtime)
+		case .parameterizedType(let inner):
+			element = try writtenContainerType(inner, &runtime)
+		case .definiteType(let inner):
+			definedness = CodeGenerator.descriptorDefinedness(of: inner)
+			if inner.arguments != nil {
+				var bare = inner
+				bare.definedness = nil
+				element = try writtenContainerType(bare, &runtime)
+			} else if inner.native == nil, inner.coercionSource == nil {
+				element = typeID(named: inner.name.text, runtime)
+			}
+		default:
+			break
+		}
+		guard let found = element else {
+			throw notYetImplemented("The type '\(type.text)'", at: position)
+		}
+		return try runtime.parameterizedContainerType(base, element: found, definedness: definedness)
+	}
+
+	// A scalar variable declared without an initializer and without a
+	// default, with a subset of a type that takes only instances: there is
+	// nothing it could hold. A type written with `:D` itself is refused
+	// when the declaration is read.
+	@inline(never)
+	func requireInitializer(for declaration: VariableDeclaration, _ runtime: borrowing Runtime) throws {
+		guard declaration.initializer == nil, declaration.variable.sigil == .scalar, let type = declaration.type,
+			type.native == nil, type.arguments == nil, type.coercionSource == nil, type.definedness == nil,
+			let found = typeID(named: type.name.text, runtime)
+		else {
+			return
+		}
+		let base = runtime.types.subsetBase(of: found)
+		guard base != found, runtime.isCoercionType(base), runtime.coercionDefinedness(of: base) == .defined else {
+			return
+		}
+		throw SyntaxError(
+			.custom(
+				typeName: "X::Syntax::Variable::MissingInitializer",
+				fields: [
+					SyntaxError.Field("type", .string(type.text)),
+					SyntaxError.Field("what", .string("variable")),
+					SyntaxError.Field("implicit", .string("")),
+					SyntaxError.Field("maybe", .undefined),
+				],
+				message: "Variable definition of type \(type.text) needs to be given an initializer"),
+			at: declaration.variable.range.lowerBound,
+			in: source)
+	}
+
+	// `my $x where condition`: the variable takes only values of its type
+	// that meet the condition, the way a variable typed with a subset of
+	// that type does. The subset is made here, without a name; its
+	// condition is a closure made where the declaration stands, and the
+	// container is told its new constraint there too. What the variable
+	// holds at that moment is not asked about.
+	@inline(never)
+	mutating func emitVariableCondition(_ variable: Variable, _ clause: WhereClause, type: TypeConstraint?, at position: Int, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Runtime.constrainVariableRoutineName) else {
+			throw notYetImplemented("'where' on a variable", at: position)
+		}
+		guard let location = locate(variable.text) else {
+			throw internalError("Variable '\(variable.text)' has no storage", at: position)
+		}
+		var base = TypeID.any
+		if let type {
+			base = try declaredVariableTypes(type, &runtime).constraint
+		}
+		let subset = runtime.declareSubset(name: "<anon>", base: base)
+		let function = try compileRefinement(clause, name: "<anon>", &runtime)
+		setLine(position)
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		let pooled = builder.constant(typeObject: subset)
+		builder.emit(.loadConst, window, pooled)
+		emitClosure(function, into: window.advanced(by: 1))
+		builder.emitCallNative(runtime.roleIntrinsics.setSubsetRefinement, window, argumentCount: 2)
+		emitLoadVariable(variable.text, location, into: window)
+		builder.emit(.loadConst, window.advanced(by: 1), pooled)
+		builder.emitCallNative(native, window, argumentCount: 2)
+		release(to: mark)
+	}
+
+	// MARK: Number literals of the wrong kind
+
+	// The types a number literal is told apart by: a variable declared
+	// with exactly one of them never takes a literal of another.
+	static let plainNumericTypes: Set<String> = ["Int", "Num", "Rat", "Complex"]
+
+	// Tells whether a variable is declared with one of those types and
+	// nothing else: no `:D`, no coercion, no arguments.
+	static func isPlainNumericType(_ type: TypeConstraint) -> Bool {
+		type.native == nil && type.arguments == nil && type.coercionSource == nil && type.definedness == nil
+			&& plainNumericTypes.contains(type.name.text)
+	}
+
+	// `$variable = literal`: refused while compiling when the variable is
+	// declared `Int`, `Num`, `Rat` or `Complex`, or with the native `int`
+	// or `num`, and the literal is a number of another of these kinds.
+	// Only a literal standing alone is judged; anything computed fails
+	// when the program runs.
+	@inline(never)
+	func checkLiteralAssignment(to target: Expr, _ value: Expr) throws {
+		guard case .variable(let variable) = target.kind, variable.sigil == .scalar, variable.twigil == nil, !variable.isQualified,
+			let scope = innermostProgramScope, let declaring = environment.declaringScope(of: variable.text, from: scope),
+			let declared = numericVariables[declaring]?[variable.text]
+		else {
+			return
+		}
+		if let native = NativeType(rawValue: declared) {
+			// A native variable: the same refusal as where it is declared.
+			try checkNativeInitializer(native, variable, .assign(value), at: target.range.lowerBound)
+			return
+		}
+		try checkNumberLiteral(value, for: variable.text, declared: declared)
+	}
+
+	// The same for `my Type $variable = literal`.
+	@inline(never)
+	func checkLiteralInitializer(_ declaration: VariableDeclaration) throws {
+		guard let type = declaration.type, CodeGenerator.isPlainNumericType(type), declaration.variable.sigil == .scalar,
+			case .assign(let value)? = declaration.initializer
+		else {
+			return
+		}
+		try checkNumberLiteral(value, for: declaration.variable.text, declared: type.name.text)
+	}
+
+	func checkNumberLiteral(_ value: Expr, for variable: String, declared: String) throws {
+		let literalType: String
+		// The literal written as a value of the declared type, when that
+		// is short to tell.
+		var rewritten = ""
+		switch value.kind {
+		case .integer(let literal):
+			literalType = "Int"
+			if let number = literal.value {
+				switch declared {
+				case "Num":
+					rewritten = "\(number)e0"
+				case "Rat":
+					rewritten = "\(number).0"
+				case "Complex":
+					rewritten = "<\(number)+0i>"
+				default:
+					break
+				}
+			}
+		case .decimal(let literal):
+			literalType = "Rat"
+			let whole = String(literal.integerDigits.drop(while: { $0 == "0" }))
+			var fraction = literal.fractionDigits
+			while fraction.hasSuffix("0") {
+				fraction.removeLast()
+			}
+			let integral = whole.isEmpty ? "0" : whole
+			switch declared {
+			case "Int":
+				rewritten = integral
+			case "Num" where integral.count + fraction.count <= 15:
+				rewritten = fraction.isEmpty ? "\(integral)e0" : "\(integral).\(fraction)e0"
+			case "Complex" where fraction.isEmpty:
+				rewritten = "<\(integral)+0i>"
+			default:
+				break
+			}
+		case .floating(let literal):
+			literalType = "Num"
+			let truncated = literal.value.rounded(.towardZero)
+			if let number = Int64(exactly: truncated), abs(truncated) < 1e15 {
+				let isIntegral = truncated == literal.value
+				switch declared {
+				case "Int":
+					rewritten = String(number)
+				case "Rat":
+					if isIntegral {
+						rewritten = "\(number).0"
+					} else {
+						// Up to three digits behind the point are exactly
+						// what the nearest simple fraction is.
+						let text = "\(literal.value)"
+						if let point = text.firstIndex(of: "."), !text.contains("e"), text.distance(from: point, to: text.endIndex) <= 4 {
+							rewritten = text
+						}
+					}
+				case "Complex" where isIntegral:
+					rewritten = "<\(number)+0i>"
+				default:
+					break
+				}
+			}
+		default:
+			return
+		}
+		guard literalType != declared else {
+			return
+		}
+		let text = source.text(in: value.range)
+		let suggestion = declared == "Complex" ? "Numeric" : "Real"
+		var message = "Cannot assign a literal of type \(literalType) (\(text)) to a variable (\(variable)) of type \(declared). "
+		message += "You can declare the variable to be of type \(suggestion), or try to coerce the value with "
+		message += "\(text).\(declared) or \(declared)(\(text))"
+		message += rewritten.isEmpty ? "." : ", or just write the value as \(rewritten)."
+		throw SyntaxError(
+			.custom(
+				typeName: "X::Syntax::Number::LiteralType",
+				fields: [
+					SyntaxError.Field("varname", .string(variable)),
+					SyntaxError.Field("vartype", .string(declared)),
+					SyntaxError.Field("valuetype", .string(literalType)),
+					SyntaxError.Field("suggestiontype", .string(suggestion)),
+				],
+				message: CodeGenerator.wordWrapped(message)
+			),
+			at: value.range.lowerBound,
+			in: source
+		)
+	}
+
+	// A long message broken into lines at its spaces. A word goes onto a
+	// new line when the line would reach `width` characters with it; the
+	// first line counts one character more than it has.
+	static func wordWrapped(_ text: String, width: Int = 72) -> String {
+		var lines: [String] = []
+		var line: [Substring] = []
+		var used = 0
+		for word in text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }) {
+			if used + word.count >= width {
+				if line.isEmpty {
+					lines.append(String(word))
+					used = 0
+				} else {
+					lines.append(line.joined(separator: " "))
+					line = [word]
+					used = word.count
+				}
+			} else {
+				line.append(word)
+				used += 1 + word.count
+			}
+		}
+		if !line.isEmpty {
+			lines.append(line.joined(separator: " "))
+		}
+		return lines.joined(separator: "\n")
+	}
+}

@@ -256,11 +256,17 @@ role QuantHash {
 		}
 		qh-equal(self, $topic.defined && $topic ~~ Baggy ?? $topic !! $topic.Bag)
 	}
-	method WHICH() {
+	# The identity of an immutable container: its kind and its entries,
+	# whatever order they were given in (`qh-entries` sorts them), so that
+	# equal containers are `===`. The mutable kinds keep the identity of an
+	# object, by where it lives.
+	method qh-which() {
 		if !self.defined {
-			return self.qh-kind ~ '|U';
+			# A type object is told by its name and its place, as by
+			# `Mu.WHICH`, which a method here cannot call.
+			return ValueObjAt.new(self.^name ~ '|U' ~ self.WHERE);
 		}
-		self.qh-kind ~ '|' ~ self.qh-entries.map({ qh-key(.key) ~ '=>' ~ .value }).join(',')
+		ValueObjAt.new(self.qh-kind ~ '|' ~ self.qh-entries.map({ qh-key(.key) ~ '=>' ~ .value }).join(','))
 	}
 }
 
@@ -276,6 +282,7 @@ class Set does QuantHash does Setty {
 	method rank() { 0 }
 	method mutable() { False }
 	method qh-kind() { 'Set' }
+	method WHICH() { self.qh-which }
 	method new(+@items) {
 		qh-endless(@items, self.qh-kind);
 		my $set = self.bless;
@@ -307,6 +314,7 @@ class Bag does QuantHash does Baggy {
 	method rank() { 1 }
 	method mutable() { False }
 	method qh-kind() { 'Bag' }
+	method WHICH() { self.qh-which }
 	method new(+@items) {
 		qh-endless(@items, self.qh-kind);
 		my $bag = self.bless;
@@ -338,6 +346,7 @@ class Mix does QuantHash does Mixy {
 	method rank() { 2 }
 	method mutable() { False }
 	method qh-kind() { 'Mix' }
+	method WHICH() { self.qh-which }
 	method new(+@items) {
 		qh-endless(@items, self.qh-kind);
 		my $mix = self.bless;

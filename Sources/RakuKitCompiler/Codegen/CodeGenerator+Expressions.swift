@@ -98,7 +98,7 @@ extension CodeGenerator {
 	func mayYieldContainer(_ expression: Expr) -> Bool {
 		switch expression.kind {
 		case .variable, .declaration, .assignment, .compoundAssignment, .parentheses, .ternary, .listInfix, .subscripted, .statementPrefix, .binding,
-			.attributeVariable, .contextualizer, .methodCallAssignment, .anonymousVariable, .localized:
+			.attributeVariable, .contextualizer, .methodCallAssignment, .anonymousVariable, .localized, .whateverParameter:
 			return true
 		case .infix(let reference, _, _):
 			let row = OperatorLowering.infix[reference.canonicalSymbol]
@@ -147,6 +147,66 @@ extension CodeGenerator {
 		if tryDepth > 0 || environment.usesFatal {
 			noteFatalExemption(expression)
 		}
+		// Every nested expression passes through this function, so its
+		// frame is what the depth of a program costs. It only tells the
+		// kinds apart: it takes no part of the node out, and what a kind
+		// needs lies in the frame of the function that compiles it.
+		switch expression.kind {
+		case .integer, .decimal, .floating, .string, .interpolated:
+			try emitLiteralExpression(expression, into: target, &runtime)
+		case .variable:
+			try emitVariableExpression(expression, into: target, &runtime)
+		case .typeName, .termName, .termDeclaration, .term:
+			try emitNameExpression(expression, into: target, &runtime)
+		case .parentheses:
+			try emitParentheses(expression, into: target, &runtime)
+		case .prefix, .postfix, .infix, .listInfix, .chain, .ternary:
+			try emitOperatorExpression(expression, into: target, &runtime)
+		case .assignment, .compoundAssignment:
+			try emitAssignmentExpression(expression, into: target, &runtime)
+		case .methodCall:
+			try emitMethodCallExpression(expression, into: target, &runtime)
+		case .declaration:
+			try emitDeclarationExpression(expression, into: target, &runtime)
+		case .wordList, .arrayComposer, .block:
+			try emitComposerExpression(expression, into: target, &runtime)
+		case .subscripted:
+			try emitSubscriptExpression(expression, into: target, &runtime)
+		case .call, .invocation, .routine:
+			try emitCallableExpression(expression, into: target, &runtime)
+		case .statementPrefix:
+			try emitStatementPrefixExpression(expression, into: target, &runtime)
+		case .callerContext, .label, .regex, .binding, .pair, .hashComposer, .objectHashComposer, .arrowBlock,
+			.protoDispatch, .indirectMethodCall, .package, .classDeclaration, .attributeDeclaration, .method,
+			.regexMethod, .selfReference, .attributeVariable, .currentClass, .metaMethodCall, .contextualizer:
+			try emitOtherExpression(expression, into: target, &runtime)
+		case .roleDeclaration, .subsetDeclaration, .parameterizedType, .currentRole, .composingClass, .currentPackage,
+			.qualifiedMethodCall:
+			try emitRoleExpression(expression, into: target, &runtime)
+		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup,
+			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .localized,
+			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary:
+			try emitLaterExpression(expression, into: target, &runtime)
+		}
+		if tryDepth > 0 || environment.usesFatal {
+			// Where a `Failure` counts as thrown, a call that gave one
+			// throws it.
+			try emitFatalCheck(expression, target, &runtime)
+		}
+	}
+
+	// The functions below compile the kinds of expression, a few kinds
+	// each. A kind handed to the wrong one is a mistake of the switch
+	// above, which is the one that must name every kind.
+	func misplacedExpression(at position: Int) -> SyntaxError {
+		internalError("An expression was handed to the wrong part of the generator", at: position)
+	}
+
+	// MARK: Literals
+
+	@inline(never)
+	mutating func emitLiteralExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
 		switch expression.kind {
 		case .integer(let literal):
 			if let value = literal.value {
@@ -180,6 +240,17 @@ extension CodeGenerator {
 		case .interpolated(let segments):
 			try emitInterpolation(segments, at: position, into: target, &runtime)
 
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// MARK: Variables
+
+	@inline(never)
+	mutating func emitVariableExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
 		case .variable(let variable):
 			if variable.isQualified {
 				if let name = CodeGenerator.callerVariableName(variable) {
@@ -249,6 +320,17 @@ extension CodeGenerator {
 				builder.emit(.decont, target, target)
 			}
 
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// MARK: Names and terms
+
+	@inline(never)
+	mutating func emitNameExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
 		case .typeName(let name):
 			if emitTypeCapture(name, into: target) {
 				break
@@ -313,6 +395,19 @@ extension CodeGenerator {
 			let pooled = builder.constant(rooted: .object(runtime.core.whateverInstance))
 			builder.emit(.loadConst, target, pooled)
 
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// MARK: Parentheses
+
+	// Parentheses are what a program nests deepest, so they have a
+	// function, and a frame, of their own.
+	@inline(never)
+	mutating func emitParentheses(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
 		case .parentheses(let statements):
 			if statements.isEmpty {
 				// `()`: the list without elements.
@@ -327,6 +422,17 @@ extension CodeGenerator {
 				try emitStatements(statements, into: target, &runtime)
 			}
 
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// MARK: Operators
+
+	@inline(never)
+	mutating func emitOperatorExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
 		case .prefix(let reference, let operand):
 			try emitUnary(reference, operand, rows: OperatorLowering.prefix, into: target, &runtime)
 
@@ -352,16 +458,31 @@ extension CodeGenerator {
 			try emitExpression(ternary.whenFalse, into: target, &runtime)
 			builder.bind(end)
 
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// MARK: Assignments
+
+	@inline(never)
+	mutating func emitAssignmentExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
 		case .assignment(let assignment):
 			if case .indirectMethodCall(let call) = assignment.value.kind, call.invocant == assignment.target {
 				// `target .= "name"()`: the target is written once.
 				try emitIndirectMethodAssignment(assignment, call, at: position, into: target, &runtime)
 				break
 			}
+			if case .item = assignment.kind {
+				try checkLiteralAssignment(to: assignment.target, assignment.value)
+			}
 			// The target register holds the target while the value is
 			// computed, and afterwards is the result: an assignment yields
 			// what it assigned to.
-			try emitExpression(assignment.target, into: target, &runtime)
+			let outer = nextRegister
+			let owner = try emitElementTarget(assignment.target, into: target, &runtime)
 			let mark = nextRegister
 			let value = try allocate(at: position)
 			switch assignment.kind {
@@ -378,40 +499,110 @@ extension CodeGenerator {
 				// The right side has run, as it would have; the store is
 				// what fails.
 				builder.emitCallNative(runtime.intrinsics.readonlyAssignment, value, argumentCount: 0)
+			} else if let owner, owner.index != 0 {
+				// Register 0 cannot be named as the owner.
+				builder.emitAssign(target, value, elementOf: owner)
 			} else {
 				try emitStore(value, into: target, of: assignment.target, at: position, &runtime)
 			}
 			release(to: mark)
+			release(to: outer)
 
 		case .compoundAssignment(let compound):
 			try emitCompoundAssignment(compound, into: target, &runtime)
 
-		case .call(let call):
-			try emitNamedCall(call, at: position, into: target, &runtime)
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
 
+	// Compiles the target of an assignment as it is, like `emitExpression`.
+	// A target that is one element under a number (`base[index]`) keeps
+	// what it was read out of in a register of its own, which is the
+	// result and stays allocated: the store names it
+	// (`CodeBuilder.emitAssign`), so that an assignment to an element of a
+	// list or a range, which is no container, fails as one to the list or
+	// the range. The instructions are those of the subscript, and as
+	// many. Nil for every other target.
+	@inline(never)
+	mutating func emitElementTarget(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws -> Register? {
+		guard case .subscripted(let subscripted) = expression.kind, subscripted.adverbs.isEmpty,
+			subscripted.kind == .positional, let index = subscripted.index,
+			!(CodeGenerator.mayBeSlice(index) && runtime.findRoutine(Runtime.positionalSubscriptRoutineName) != nil)
+		else {
+			try emitExpression(expression, into: target, &runtime)
+			return nil
+		}
+		let position = expression.range.lowerBound
+		setLine(position)
+		let owner = try allocate(at: position)
+		try emitExpression(subscripted.base, into: owner, &runtime)
+		let mark = nextRegister
+		let place = try allocate(at: position)
+		try emitValue(index, into: place, &runtime)
+		setLine(subscripted.bracketRange.lowerBound)
+		builder.emit(.atPos, target, owner, place)
+		release(to: mark)
+		return owner
+	}
+
+	// MARK: Method calls
+
+	// The method names the generator compiles in a way of their own.
+	static let specialMethodNames: Set<String> = ["WHAT", "HOW", "EVAL", "lazy", "VAR", "raku", "perl", "new", "return", "return-rw", "name"]
+
+	// A method call the generator has its own code for: the words no
+	// class can give another meaning, and the calls that are a construct
+	// of the language written as a method. It tells whether the call was
+	// one of them, and compiled.
+	@inline(never)
+	mutating func emitSpecialMethodCall(_ call: MethodCall, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		if (call.name == "WHAT" || call.name == "HOW") && call.arguments.arguments.isEmpty {
+			// Not method calls: a class cannot give these words another
+			// meaning.
+			try emitValue(call.invocant, into: target, &runtime)
+			builder.emit(.decont, target, target)
+			setLine(call.nameRange.lowerBound)
+			let native = call.name == "WHAT" ? runtime.classIntrinsics.what : runtime.classIntrinsics.how
+			builder.emitCallNative(native, target, argumentCount: 1)
+			return true
+		}
+		if call.name == "EVAL", try emitEvalMethod(call, at: position, into: target, &runtime) {
+			return true
+		}
+		if call.name == "lazy", try emitLazyLoop(call, at: position, into: target, &runtime) {
+			return true
+		}
+		if (call.name == "VAR" || call.name == "raku" || call.name == "perl") && call.arguments.arguments.isEmpty,
+			try emitContainerMethod(call, into: target, &runtime)
+		{
+			return true
+		}
+		if call.name == "name", try emitVariableNameMethod(call, into: target, &runtime) {
+			return true
+		}
+		if call.name == "new", try emitKeyTypedHashConstruction(call, at: position, into: target, &runtime) {
+			return true
+		}
+		if (call.name == "return" || call.name == "return-rw") && call.arguments.arguments.isEmpty {
+			try emitReturnMethod(call, at: position, into: target, &runtime)
+			return true
+		}
+		if call.name == "new" && call.arguments.arguments.isEmpty,
+			try emitFailureFromError(call, at: position, into: target, &runtime)
+		{
+			return true
+		}
+		return false
+	}
+
+	@inline(never)
+	mutating func emitMethodCallExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
 		case .methodCall(let call):
-			if (call.name == "WHAT" || call.name == "HOW") && call.arguments.arguments.isEmpty {
-				// Not method calls: a class cannot give these words another
-				// meaning.
-				try emitValue(call.invocant, into: target, &runtime)
-				builder.emit(.decont, target, target)
-				setLine(call.nameRange.lowerBound)
-				let native = call.name == "WHAT" ? runtime.classIntrinsics.what : runtime.classIntrinsics.how
-				builder.emitCallNative(native, target, argumentCount: 1)
-				break
-			}
-			if call.name == "EVAL", try emitEvalMethod(call, at: position, into: target, &runtime) {
-				break
-			}
-			if call.name == "new", try emitKeyTypedHashConstruction(call, at: position, into: target, &runtime) {
-				break
-			}
-			if call.name == "return" && call.arguments.arguments.isEmpty {
-				try emitReturnMethod(call, at: position, into: target, &runtime)
-				break
-			}
-			if call.name == "new" && call.arguments.arguments.isEmpty,
-				try emitFailureFromError(call, at: position, into: target, &runtime)
+			if CodeGenerator.specialMethodNames.contains(call.name),
+				try emitSpecialMethodCall(call, at: position, into: target, &runtime)
 			{
 				break
 			}
@@ -466,10 +657,19 @@ extension CodeGenerator {
 			builder.emit(.move, target, window)
 			release(to: mark)
 
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// MARK: Declarations
+
+	@inline(never)
+	mutating func emitDeclarationExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
 		case .declaration(let declaration):
 			if declaration.scope == .state || !declaration.traits.isEmpty {
-				// Kept out of this function: what these need would lie
-				// in its frame.
 				try emitSpecialDeclaration(declaration, at: position, into: target, &runtime)
 				break
 			}
@@ -478,6 +678,10 @@ extension CodeGenerator {
 			}
 			if let native = declaration.type?.native, let initializer = declaration.initializer {
 				try checkNativeInitializer(native, declaration.variable, initializer, at: position)
+			} else if declaration.initializer == nil, declaration.type != nil {
+				try requireInitializer(for: declaration, runtime)
+			} else if declaration.type != nil {
+				try checkLiteralInitializer(declaration)
 			}
 			// The container was made when the scope was entered; the
 			// declaration only names it and runs the initializer.
@@ -533,6 +737,17 @@ extension CodeGenerator {
 				builder.emit(.move, target, home)
 			}
 
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// MARK: Composers
+
+	@inline(never)
+	mutating func emitComposerExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
 		case .wordList(let list):
 			try emitWordList(list, at: position, into: target, &runtime)
 
@@ -556,6 +771,17 @@ extension CodeGenerator {
 			setLine(position)
 			emitClosure(function, into: target)
 
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// MARK: Subscripts
+
+	@inline(never)
+	mutating func emitSubscriptExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
 		case .subscripted(let subscripted):
 			if !subscripted.adverbs.isEmpty {
 				try emitSubscriptAdverbs(subscripted, at: position, into: target, &runtime)
@@ -610,12 +836,37 @@ extension CodeGenerator {
 				release(to: mark)
 			}
 
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// MARK: Calls and routines
+
+	@inline(never)
+	mutating func emitCallableExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
+		case .call(let call):
+			try emitNamedCall(call, at: position, into: target, &runtime)
+
 		case .invocation(let invocation):
 			try emitInvocation(invocation, at: position, into: target, &runtime)
 
 		case .routine(let declaration):
 			try emitRoutineValue(declaration, at: position, into: target, &runtime)
 
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// MARK: Statement prefixes
+
+	@inline(never)
+	mutating func emitStatementPrefixExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
 		case .statementPrefix(let prefix):
 			switch prefix.keyword {
 			case .try:
@@ -652,6 +903,17 @@ extension CodeGenerator {
 				try emitQuietly(prefix, into: target, &runtime)
 			}
 
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// MARK: Other expressions
+
+	@inline(never)
+	mutating func emitOtherExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
 		case .callerContext:
 			try emitCallerContext(at: position, into: target, &runtime)
 
@@ -784,26 +1046,11 @@ extension CodeGenerator {
 		case .metaMethodCall(let call):
 			try emitMetaMethodCall(call, at: position, into: target, &runtime)
 
-		case .roleDeclaration, .subsetDeclaration, .parameterizedType, .currentRole, .composingClass, .currentPackage,
-			.qualifiedMethodCall:
-			// Kept out of this function, which every nested expression
-			// passes through: what these need would lie in its frame.
-			try emitRoleExpression(expression, into: target, &runtime)
-
 		case .contextualizer(let contextualizer):
 			try emitContextualizer(contextualizer, at: position, into: target, &runtime)
 
-		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup,
-			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .localized,
-			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary:
-			// Kept out of this function, which every nested expression
-			// passes through: what these need would lie in its frame.
-			try emitLaterExpression(expression, into: target, &runtime)
-		}
-		if tryDepth > 0 || environment.usesFatal {
-			// Where a `Failure` counts as thrown, a call that gave one
-			// throws it.
-			try emitFatalCheck(expression, target, &runtime)
+		default:
+			throw misplacedExpression(at: position)
 		}
 	}
 
@@ -1638,7 +1885,44 @@ extension CodeGenerator {
 			try emitOperatorCode(code, operands, at: position, into: target, &runtime)
 			return
 		}
+		if reference.canonicalSymbol == ",", operands.contains(where: CodeGenerator.isSlipPart),
+			let part = runtime.findRoutine(Runtime.slipPartRoutineName)
+		{
+			try emitListWithSlipParts(native, part, operands, at: position, into: target, &runtime)
+			return
+		}
 		try emitRoutineCall(native, operands, at: position, into: target, &runtime)
+	}
+
+	// Tells whether an operand of the comma is `|value` with the `|` of
+	// the language.
+	static func isSlipPart(_ operand: Expr) -> Bool {
+		if case .prefix(let reference, _) = operand.kind {
+			return reference.canonicalSymbol == "|" && !reference.isDeclaredInProgram
+		}
+		return false
+	}
+
+	// A list written with `|value` among its elements. Such an element
+	// is made by a routine of its own, which computes nothing of a value
+	// whose elements are still to come: the list takes them when it is
+	// asked. Every other operand goes as it is, like those of any list.
+	@inline(never)
+	mutating func emitListWithSlipParts(_ list: NativeID, _ part: NativeID, _ operands: [Expr], at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let mark = nextRegister
+		let window = try allocate(max(operands.count, 1), at: position)
+		for (index, operand) in operands.enumerated() {
+			let slot = window.advanced(by: index)
+			if case .prefix(let reference, let inner) = operand.kind, CodeGenerator.isSlipPart(operand) {
+				try emitRoutineCall(part, [inner], at: reference.range.lowerBound, into: slot, &runtime)
+			} else {
+				try emitExpression(operand, into: slot, &runtime)
+			}
+		}
+		setLine(position)
+		builder.emitCallNative(list, window, argumentCount: operands.count)
+		builder.emit(.move, target, window)
+		release(to: mark)
 	}
 
 	// Exclusive or over a list of operands. The result is the one true
@@ -1681,6 +1965,7 @@ extension CodeGenerator {
 
 	// Chained comparisons: every operand is evaluated at most once, and the
 	// first comparison that fails ends the chain with its `False`.
+	@inline(never)
 	mutating func emitChain(_ chain: Chain, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		guard chain.operands.count == chain.operators.count + 1, !chain.operators.isEmpty else {
 			throw internalError("A malformed comparison chain", at: position)
@@ -1722,15 +2007,9 @@ extension CodeGenerator {
 				// A subset is no type a value has: a match against one is
 				// the check of its base type and of its condition.
 				if !(try emitSubsetSmartmatch(pattern, left, negated: reference.canonicalSymbol == "!~~", at: reference.range.lowerBound, into: target, &runtime)) {
-					// A block written in place is handed the variable; every
+					// Code written in place is handed the variable; every
 					// other right side is asked about the value.
-					var asked = left
-					switch pattern.kind {
-					case .block, .arrowBlock:
-						asked = topic
-					default:
-						break
-					}
+					let asked = CodeGenerator.isCodeWrittenInPlace(pattern) ? topic : left
 					try emitSmartmatch(negated: reference.canonicalSymbol == "!~~", asked, right, at: reference.range.lowerBound, into: target, &runtime)
 					if reference.canonicalSymbol == "~~" {
 						try emitSmartmatchValue(of: pattern, right, at: reference.range.lowerBound, into: target, &runtime)
@@ -1746,7 +2025,11 @@ extension CodeGenerator {
 				}
 			} else if reference.canonicalSymbol == "=:=" {
 				try emitExpression(chain.operands[index + 1], into: right, &runtime)
-				try emitComparison(reference, left, right, into: target, runtime)
+				// The misuse is one that can be read off the program: both
+				// operands written as values. What a call or a variable
+				// gives is compared by identity.
+				let misused = CodeGenerator.isWrittenValue(chain.operands[index]) && CodeGenerator.isWrittenValue(chain.operands[index + 1])
+				try emitComparison(reference, left, right, into: target, knowsMisuse: misused, runtime)
 			} else {
 				try emitValue(chain.operands[index + 1], into: right, &runtime)
 				try emitComparison(reference, left, right, into: target, runtime)
@@ -1767,7 +2050,25 @@ extension CodeGenerator {
 	}
 
 	// One comparison of two values already in registers.
-	mutating func emitComparison(_ reference: OperatorReference, _ left: Register, _ right: Register, into target: Register, _ runtime: borrowing Runtime) throws {
+	// An operand of `=:=` that is a value where it is written: a literal
+	// or the name of a type. Two of them have no container to be the same.
+	static func isWrittenValue(_ operand: Expr) -> Bool {
+		switch operand.kind {
+		case .integer, .decimal, .floating, .string, .typeName:
+			return true
+		default:
+			return false
+		}
+	}
+
+	mutating func emitComparison(
+		_ reference: OperatorReference,
+		_ left: Register,
+		_ right: Register,
+		into target: Register,
+		knowsMisuse: Bool = false,
+		_ runtime: borrowing Runtime
+	) throws {
 		let position = reference.range.lowerBound
 		setLine(position)
 		if reference.isDeclaredInProgram, let code = operatorCode(of: reference, declaredOnly: true, runtime) {
@@ -1780,7 +2081,7 @@ extension CodeGenerator {
 		}
 		// `=:=` written between its operands is more than its routine: it
 		// knows a misuse the routine, which is handed values, cannot see.
-		guard let native = reference.canonicalSymbol == "=:=" ? runtime.intrinsics.sameContainer : routine(of: reference, runtime) else {
+		guard let native = knowsMisuse ? runtime.intrinsics.sameContainer : routine(of: reference, runtime) else {
 			guard let code = operatorCode(of: reference, declaredOnly: false, runtime) else {
 				throw unknownOperator(reference)
 			}

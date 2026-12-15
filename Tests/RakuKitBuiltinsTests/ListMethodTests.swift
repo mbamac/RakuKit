@@ -114,7 +114,19 @@ private func flatGist(_ operands: [Operand], _ mode: HeapMode) throws -> Reply {
 	}
 	// The result is not rooted: root it before anything else allocates.
 	_ = runtime.heap.addPermanentRoot(reply.value)
-	return callMethodNamed(&runtime, "gist", on: reply.value)
+	return listGist(&runtime, reply.value)
+}
+
+/// Gist of a value taken as a `List`: `flat` gives a `Seq`, whose `gist` lives in the prelude,
+/// which the library test environment does not load.
+private func listGist(_ runtime: inout Runtime, _ value: Value) -> Reply {
+	let list = callMethodNamed(&runtime, "List", on: value)
+	if list.fault != nil {
+		return list
+	}
+	// The conversion result is not rooted either.
+	_ = runtime.heap.addPermanentRoot(list.value)
+	return callMethodNamed(&runtime, "gist", on: list.value)
 }
 
 struct FlatCase: Sendable, CustomTestStringConvertible {
@@ -163,11 +175,11 @@ struct FlatTests {
 		let box = try makeContainer(&runtime, holding: list)
 		let alone = try callRoutine(&runtime, "flat", values: [box])
 		_ = runtime.heap.addPermanentRoot(alone.value)
-		let aloneGist = callMethodNamed(&runtime, "gist", on: alone.value)
+		let aloneGist = listGist(&runtime, alone.value)
 		#expect(aloneGist.matches(.text("(1 2 3)")), "got \(aloneGist)")
 		let together = try callRoutine(&runtime, "flat", values: [box, .int(4)])
 		_ = runtime.heap.addPermanentRoot(together.value)
-		let togetherGist = callMethodNamed(&runtime, "gist", on: together.value)
+		let togetherGist = listGist(&runtime, together.value)
 		#expect(togetherGist.matches(.text("((1 2 3) 4)")), "got \(togetherGist)")
 	}
 }

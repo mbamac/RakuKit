@@ -535,6 +535,21 @@ public struct TypeTable: ~Copyable {
 			found = submethod
 			index = entry.pointee.mroCount
 		}
+		if index == 0, let subset = entry.pointee.subsetInfo, entry.pointee.ownMethods[name] == nil,
+			isValid(subset.pointee.base), subset.pointee.base.raw != type.raw
+		{
+			// A subset has no methods of its own: a method called on its
+			// type object is one of the type it refines, a fallback of
+			// that type included, and the subset stays the invocant. The
+			// answer is cached below like any other; the search of the
+			// base goes through the cache of the base.
+			found = findMethod(name, in: subset.pointee.base)
+			index = entry.pointee.mroCount
+			if found.isPresent {
+				TypeTable.cache(found, for: name, in: entry)
+				return found
+			}
+		}
 		while index < entry.pointee.mroCount {
 			let owner = entry.pointee.mro[index]
 			if let declared = table.records[Int(owner.raw)].ownMethods[name] {
@@ -557,17 +572,23 @@ public struct TypeTable: ~Copyable {
 			}
 		}
 
-		// `Symbol.null` cannot be cached: its number marks an empty slot.
-		if name.id != 0 {
-			if entry.pointee.cache == nil || (entry.pointee.cacheCount + 1) * 2 > entry.pointee.cacheCapacity {
-				TypeTable.growCache(of: entry)
-			}
-			if let cache = entry.pointee.cache {
-				TypeTable.insert(MethodCacheSlot(symbol: name.id, entry: found), into: cache, capacity: entry.pointee.cacheCapacity)
-				entry.pointee.cacheCount += 1
-			}
-		}
+		TypeTable.cache(found, for: name, in: entry)
 		return found
+	}
+
+	// Remembers what a name resolved to on a type, until the epoch moves.
+	static func cache(_ found: MethodEntry, for name: Symbol, in entry: UnsafeMutablePointer<TypeRecord>) {
+		// `Symbol.null` cannot be cached: its number marks an empty slot.
+		guard name.id != 0 else {
+			return
+		}
+		if entry.pointee.cache == nil || (entry.pointee.cacheCount + 1) * 2 > entry.pointee.cacheCapacity {
+			TypeTable.growCache(of: entry)
+		}
+		if let cache = entry.pointee.cache {
+			TypeTable.insert(MethodCacheSlot(symbol: name.id, entry: found), into: cache, capacity: entry.pointee.cacheCapacity)
+			entry.pointee.cacheCount += 1
+		}
 	}
 
 	static func insert(_ slot: MethodCacheSlot, into cache: UnsafeMutablePointer<MethodCacheSlot>, capacity: Int) {

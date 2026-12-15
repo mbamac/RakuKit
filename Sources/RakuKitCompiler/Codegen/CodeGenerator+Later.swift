@@ -67,7 +67,7 @@ extension CodeGenerator {
 			emitClosure(function, into: target)
 		case .whateverParameter(let index):
 			// The arguments of the function made for the expression lie
-			// in its first registers, without their containers.
+			// in its first registers, as they were passed.
 			builder.emit(.move, target, Register(index))
 		case .anonymousClass(let declaration):
 			try emitClassDeclaration(declaration, into: target, &runtime)
@@ -193,11 +193,9 @@ extension CodeGenerator {
 					}
 					descriptor = builder.constant(nativeDescriptor: kind, name: name)
 				} else {
-					guard let found = typeID(named: type.name.text, runtime) else {
-						throw notYetImplemented("The type '\(type.name.text)'", at: type.range.lowerBound)
-					}
+					let types = try declaredVariableTypes(type, &runtime)
 					descriptor = builder.constant(
-						descriptorWithConstraint: found, defaultType: found, name: name,
+						descriptorWithConstraint: types.constraint, defaultType: types.initial, name: name,
 						definedness: CodeGenerator.descriptorDefinedness(of: type))
 				}
 			}
@@ -206,11 +204,12 @@ extension CodeGenerator {
 			var descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: name)
 			if let type {
 				// The type is that of the elements.
-				guard type.native == nil, type.arguments == nil, let found = typeID(named: type.name.text, runtime) else {
+				guard type.native == nil else {
 					throw notYetImplemented("Variables of this kind declared with the type '\(type.text)'", at: type.range.lowerBound)
 				}
+				let types = try declaredVariableTypes(type, &runtime)
 				descriptor = builder.constant(
-					descriptorWithConstraint: found, defaultType: found, name: name,
+					descriptorWithConstraint: types.constraint, defaultType: types.initial, name: name,
 					definedness: CodeGenerator.descriptorDefinedness(of: type))
 			}
 			if sigil == .array {
@@ -239,11 +238,11 @@ extension CodeGenerator {
 			guard type.native == nil else {
 				throw notYetImplemented("A state variable of a native type", at: type.range.lowerBound)
 			}
-			guard let found = typeID(named: type.name.text, runtime) else {
-				throw notYetImplemented("The type '\(type.name.text)'", at: type.range.lowerBound)
-			}
-			let initial = Value.object(runtime.types.typeObject(of: found))
-			let descriptor = runtime.makeDescriptor(constraint: found, defaultValue: initial, name: name)
+			let types = try declaredVariableTypes(type, &runtime)
+			let initial = Value.object(runtime.types.typeObject(of: types.initial))
+			let descriptor = runtime.makeDescriptor(
+				constraint: types.constraint, defaultValue: initial, name: name,
+				definedness: CodeGenerator.descriptorDefinedness(of: type))
 			runtime.heap.protect(.object(descriptor))
 			storage = runtime.makeScalar(descriptor: descriptor)
 		} else {
@@ -335,6 +334,14 @@ extension CodeGenerator {
 			// The initializer and the default run the first time the
 			// declaration is reached, and never again.
 			skip = try emitStateOnceGuard(at: position, &runtime)
+		}
+		if let clause = traits.constraint {
+			// In front of the default, which keeps the constraint it
+			// finds and is not asked about itself.
+			guard !isState else {
+				throw notYetImplemented("'where' on a state variable", at: position)
+			}
+			try emitVariableCondition(declaration.variable, clause, type: declaration.type, at: position, &runtime)
 		}
 		if let value = traits.defaultValue {
 			try emitVariableDefault(declaration.variable, value, at: position, &runtime)
@@ -648,8 +655,8 @@ extension CodeGenerator {
 	// a cell like a constant. A key without a value of its own gets the
 	// value after that of the key in front of it, the first one zero.
 	@inline(never)
-	mutating func emitEnumValues(of scope: ScopeID, _ statements: [Statement], _ runtime: inout Runtime) throws {
-		for declaration in TreeSurvey.enums(in: statements, everywhere: false) {
+	mutating func emitEnumValues(of scope: ScopeID, _ enums: [EnumDeclaration], _ runtime: inout Runtime) throws {
+		for declaration in enums {
 			let position = declaration.nameRange.lowerBound
 			let items = try enumItems(declaration)
 			let mark = nextRegister
@@ -687,6 +694,26 @@ extension CodeGenerator {
 			return Expr(kind: .regex(literal), range: expression.range)
 		}
 		return expression
+	}
+
+	// Whether the right side of a smartmatch is code written where it
+	// stands: a block, or an expression with a Whatever star, in
+	// parentheses or not. Such code is called with the left side as the
+	// variable it is, so it can change the variable and ask which one it
+	// is.
+	static func isCodeWrittenInPlace(_ pattern: Expr) -> Bool {
+		var written = pattern
+		while case .parentheses(let statements) = written.kind, statements.count == 1, statements[0].labels.isEmpty,
+			case .expression(let inner) = statements[0].kind
+		{
+			written = inner
+		}
+		switch written.kind {
+		case .block, .arrowBlock, .whateverCode:
+			return true
+		default:
+			return false
+		}
 	}
 
 	// `m/…/`: the regex matched against the topic where it stands. The
@@ -785,9 +812,11 @@ extension CodeGenerator {
 		defer { endFunction() }
 		var index = 0
 		while index < code.parameterCount {
+			// The arguments stay as they were passed: `*++` changes the
+			// variable it is called with, and `* =:= $x` asks about it.
+			// What reads a star for its value takes it out of the
+			// container, as it does with a variable (`mayYieldContainer`).
 			builder.declareParameter(index, ParameterInfo(name: "", type: .mu))
-			// The operators and methods of the expression get values.
-			builder.emit(.decont, Register(index), Register(index))
 			index += 1
 		}
 		let result = try allocate(at: position)
@@ -1313,7 +1342,9 @@ extension CodeGenerator {
 		guard let native = runtime.findRoutine(Runtime.returnTypeCheckRoutineName) else {
 			return
 		}
-		guard constraint.arguments == nil, constraint.native == nil else {
+		// A return value is not coerced yet: said aloud, since checking it
+		// against the target alone would refuse what the type takes.
+		guard constraint.arguments == nil, constraint.native == nil, !isCoerced(constraint, runtime) else {
 			throw notYetImplemented("The return type '\(constraint.text)'", at: constraint.range.lowerBound)
 		}
 		guard let found = typeID(named: constraint.name.text, runtime) else {

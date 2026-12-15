@@ -25,9 +25,6 @@
 # Typed arrays (my Int @a) are stage 28; block 79.
 @@79 {
 #?rakukit skip 'stage 28: typed array my Int @a'
-# lazy for gives a lazy List (stage 22); block 78.
-@@78 {
-#?rakukit skip 'stage 22: lazy lists (lazy for)'
 # The labeled-next subtest (block 72) uses the bare sigil @ (stage 38) and --> in
 # pointy blocks (stage 31).
 @@72 {

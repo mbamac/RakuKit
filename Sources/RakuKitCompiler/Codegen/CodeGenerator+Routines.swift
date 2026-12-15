@@ -378,8 +378,10 @@ extension CodeGenerator {
 	// What is left are single routines that capture a single routine made
 	// at the same time or later, themselves included; those captures are
 	// set once all the closures exist.
-	mutating func emitRoutines(of scope: ScopeID, _ statements: [Statement], at position: Int, _ runtime: inout Runtime) throws {
-		let declarations = TreeSurvey.routines(in: statements)
+	//
+	// `declarations` are the named routines of the scope
+	// (`TreeSurvey.ScopeSurvey.routines`).
+	mutating func emitRoutines(of scope: ScopeID, _ declarations: [RoutineDeclaration], at position: Int, _ runtime: inout Runtime) throws {
 		if declarations.isEmpty {
 			return
 		}
@@ -531,8 +533,10 @@ extension CodeGenerator {
 
 	// MARK: END
 
-	mutating func emitEndPhasers(_ statements: [Statement], at position: Int, _ runtime: inout Runtime) throws {
-		for prefix in TreeSurvey.endPhasers(in: statements) {
+	// The `END` blocks written directly in a scope
+	// (`TreeSurvey.ScopeSurvey.endPhasers`).
+	mutating func emitEndPhasers(_ phasers: [StatementPrefix], at position: Int, _ runtime: inout Runtime) throws {
+		for prefix in phasers {
 			try emitEndPhaser(prefix, &runtime)
 		}
 	}
@@ -635,7 +639,18 @@ extension CodeGenerator {
 	// Compiles a statement as a function of its own that takes nothing
 	// and returns the value of the statement: the form of `INIT` without
 	// a block.
-	mutating func compileDetachedStatement(_ statement: Statement, name: String, at position: Int, _ runtime: inout Runtime) throws -> CompiledFunction {
+	//
+	// With `takingTurns` the statement is a loop whose turns are the
+	// values of a lazy sequence: each value is handed over where the
+	// turn ends (`loopTurnsAreTaken`), and the function is the producer
+	// of that sequence.
+	mutating func compileDetachedStatement(
+		_ statement: Statement,
+		name: String,
+		takingTurns: Bool = false,
+		at position: Int,
+		_ runtime: inout Runtime
+	) throws -> CompiledFunction {
 		beginFunction(kind: .phaser, name: name, parameterCount: 0, closureType: .block, at: position)
 		defer { endFunction() }
 		let result = try allocate(at: position)
@@ -645,7 +660,12 @@ extension CodeGenerator {
 		// becomes of the value of the blocks it runs: the body of a loop
 		// gives its value to nobody, here as anywhere.
 		blockValueIsUnread = blocksAreUnread(in: statement, unread: false, listIsUnread: false)
+		if takingTurns {
+			loopValueIsRead = true
+			loopTurnsAreTaken = true
+		}
 		try emitStatement(statement, into: result, &runtime)
+		loopTurnsAreTaken = false
 		blockValueIsUnread = false
 		builder.emit(.decont, result, result)
 		builder.emit(.ret, result)
@@ -734,8 +754,10 @@ extension CodeGenerator {
 
 	// MARK: INIT
 
-	mutating func emitInitPhasers(_ statements: [Statement], _ runtime: inout Runtime) throws {
-		for prefix in TreeSurvey.initPhasers(in: statements) {
+	// The `INIT` constructs written directly in a scope
+	// (`TreeSurvey.ScopeSurvey.initPhasers`).
+	mutating func emitInitPhasers(_ phasers: [StatementPrefix], _ runtime: inout Runtime) throws {
+		for prefix in phasers {
 			_ = try emitInitPhaser(prefix, &runtime)
 		}
 	}
@@ -1052,103 +1074,162 @@ extension CodeGenerator {
 	// A call of a routine by name. A routine of the program hides a
 	// built-in of the same name; `return` and a `die` without arguments
 	// are not calls at all.
+	//
+	// A call nests in its own arguments (`f(f(f(1)))`), so this function
+	// only chooses: every kind of call is compiled by a function of its
+	// own, and none of their locals lies in the frame that recurses.
 	mutating func emitNamedCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
-		let name = call.name.text
-		if let routine = locate("&" + name) {
-			try checkCall(of: name, call.arguments, at: position, runtime)
-			if calleeWantsContext(name, routine, runtime) {
-				try emitCallHandingContext(routine, call.arguments, at: position, into: target, &runtime)
-				return
-			}
-			try emitCall(.located(routine), call.arguments, at: position, into: target, &runtime)
+		if try emitProgramRoutineCall(call, at: position, into: target, &runtime) {
 			return
 		}
 		if call.name.parts.count > 1 {
-			// A routine named with its package: what the package holds
-			// under the name when the call runs. The package may be
-			// declared further down; its routines are known under its
-			// name from the entry of the scope it is declared in.
-			var parts = call.name.parts
-			if parts[0] == "GLOBAL" && parts.count > 2 {
-				parts.removeFirst()
-			}
-			let routineName = parts.removeLast()
-			let package = parts.joined(separator: "::")
-			let container = runtime.globalVariable("&" + package + "::" + routineName)
-			var found: Label?
-			if call.arguments.arguments.isEmpty {
-				// Without arguments the name may be that of a constant of
-				// the package, which is its value. Whether the package
-				// has one is known when the code runs: a package may be
-				// declared further down, or by another unit. A constant
-				// holds a defined value; anything else goes on to the
-				// routine.
-				let constant = runtime.globalVariable(packageTermKey(call.name))
-				let pooled = builder.constant(rooted: constant)
-				let done = builder.newLabel()
-				builder.emit(.loadConst, target, pooled)
-				builder.emit(.decont, target, target)
-				builder.emitJump(.jumpIfDefined, target, to: done)
-				found = done
-			}
-			defer {
-				if let found {
-					builder.bind(found)
-				}
-			}
-			try emitCall(
-				.packageRoutine(container: container, name: routineName, package: package),
-				call.arguments,
-				at: position,
-				into: target,
-				&runtime
-			)
+			try emitPackageRoutineCall(call, at: position, into: target, &runtime)
 			return
 		}
-		if let scope = compileTimeScope, environment.role(of: "&" + name, from: scope) == .routine {
-			// Code that runs while the program is read: the routines the
-			// program declares have no code yet. One that has been read
-			// to its end is compiled for this code.
-			if let container = try compileTimeRoutine(name, from: scope, &runtime) {
-				try emitCall(
-					.packageRoutine(container: container, name: name, package: "GLOBAL"),
-					call.arguments, at: position, into: target, &runtime)
-				return
-			}
-			throw notYetImplemented("Calling the routine '\(name)' of the program from BEGIN", at: position)
-		}
-		if name == "fail", try emitFail(call, at: position, into: target, &runtime) {
+		if try emitCompileTimeRoutineCall(call, at: position, into: target, &runtime) {
 			return
 		}
-		if name == "succeed" || name == "proceed", try emitWhenJump(call, at: position, into: target, &runtime) {
+		if try emitWordCall(call, at: position, into: target, &runtime) {
 			return
 		}
-		if name == "leave", runtime.findRoutine(name) == nil, try emitLeave(call, at: position, into: target, &runtime) {
-			return
-		}
-		if name == "EVAL" {
-			try checkEvalPolicy(call, at: position)
-			if try emitEval(call, at: position, into: target, &runtime) {
-				return
-			}
-		}
-		if runtime.findRoutine(name) == nil, let routine = coreRoutine(named: name, runtime) {
-			// A routine of the library that is written in the language:
-			// code the runtime keeps, called like any code.
-			let location = Location.constant(routine)
-			if calleeWantsContext(name, location, runtime) {
-				try emitCallHandingContext(location, call.arguments, at: position, into: target, &runtime)
-			} else {
-				try emitCall(.located(location), call.arguments, at: position, into: target, &runtime)
-			}
+		if try emitCoreRoutineCall(call, at: position, into: target, &runtime) {
 			return
 		}
 		if try emitBuiltinCallWithNamed(call, at: position, into: target, &runtime) {
 			return
 		}
-		// What is left is a call with positional arguments, or one of the
-		// words below, which take no others. A name nothing has is said to
-		// be that, whatever the arguments of the call are.
+		try emitBuiltinCall(call, at: position, into: target, &runtime)
+	}
+
+	// A call of a routine the program declares, or one a scope around
+	// the call holds. Returns false, having emitted nothing, when no
+	// scope has the name.
+	@inline(never)
+	mutating func emitProgramRoutineCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		let name = call.name.text
+		guard let routine = locate("&" + name) else {
+			return false
+		}
+		try checkCall(of: name, call.arguments, at: position, runtime)
+		if calleeWantsContext(name, routine, runtime) {
+			try emitCallHandingContext(routine, call.arguments, at: position, into: target, &runtime)
+			return true
+		}
+		try emitCall(.located(routine), call.arguments, at: position, into: target, &runtime)
+		return true
+	}
+
+	// A routine named with its package: what the package holds under the
+	// name when the call runs. The package may be declared further down;
+	// its routines are known under its name from the entry of the scope
+	// it is declared in.
+	@inline(never)
+	mutating func emitPackageRoutineCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		var parts = call.name.parts
+		if parts[0] == "GLOBAL" && parts.count > 2 {
+			parts.removeFirst()
+		}
+		let routineName = parts.removeLast()
+		let package = parts.joined(separator: "::")
+		let container = runtime.globalVariable("&" + package + "::" + routineName)
+		var found: Label?
+		if call.arguments.arguments.isEmpty {
+			// Without arguments the name may be that of a constant of
+			// the package, which is its value. Whether the package has
+			// one is known when the code runs: a package may be declared
+			// further down, or by another unit. A constant holds a
+			// defined value; anything else goes on to the routine.
+			let constant = runtime.globalVariable(packageTermKey(call.name))
+			let pooled = builder.constant(rooted: constant)
+			let done = builder.newLabel()
+			builder.emit(.loadConst, target, pooled)
+			builder.emit(.decont, target, target)
+			builder.emitJump(.jumpIfDefined, target, to: done)
+			found = done
+		}
+		defer {
+			if let found {
+				builder.bind(found)
+			}
+		}
+		try emitCall(
+			.packageRoutine(container: container, name: routineName, package: package),
+			call.arguments,
+			at: position,
+			into: target,
+			&runtime
+		)
+	}
+
+	// Code that runs while the program is read: the routines the program
+	// declares have no code yet. One that has been read to its end is
+	// compiled for this code. Returns false, having emitted nothing, for
+	// any other call.
+	@inline(never)
+	mutating func emitCompileTimeRoutineCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		let name = call.name.text
+		guard let scope = compileTimeScope, environment.role(of: "&" + name, from: scope) == .routine else {
+			return false
+		}
+		guard let container = try compileTimeRoutine(name, from: scope, &runtime) else {
+			throw notYetImplemented("Calling the routine '\(name)' of the program from BEGIN", at: position)
+		}
+		try emitCall(
+			.packageRoutine(container: container, name: name, package: "GLOBAL"),
+			call.arguments, at: position, into: target, &runtime)
+		return true
+	}
+
+	// The words that are a construct of the language written as a call:
+	// `fail`, `succeed`, `proceed`, `leave`, `EVAL`. Returns false, having
+	// emitted nothing, for any other name, and for one of these that
+	// turns out to be an ordinary call.
+	@inline(never)
+	mutating func emitWordCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		let name = call.name.text
+		if name == "fail", try emitFail(call, at: position, into: target, &runtime) {
+			return true
+		}
+		if name == "succeed" || name == "proceed", try emitWhenJump(call, at: position, into: target, &runtime) {
+			return true
+		}
+		if name == "leave", runtime.findRoutine(name) == nil, try emitLeave(call, at: position, into: target, &runtime) {
+			return true
+		}
+		if name == "EVAL" {
+			try checkEvalPolicy(call, at: position)
+			if try emitEval(call, at: position, into: target, &runtime) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// A routine of the library that is written in the language: code the
+	// runtime keeps, called like any code. Returns false, having emitted
+	// nothing, for any other name.
+	@inline(never)
+	mutating func emitCoreRoutineCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		let name = call.name.text
+		guard runtime.findRoutine(name) == nil, let routine = coreRoutine(named: name, runtime) else {
+			return false
+		}
+		let location = Location.constant(routine)
+		if calleeWantsContext(name, location, runtime) {
+			try emitCallHandingContext(location, call.arguments, at: position, into: target, &runtime)
+		} else {
+			try emitCall(.located(location), call.arguments, at: position, into: target, &runtime)
+		}
+		return true
+	}
+
+	// What is left of the calls by name: a built-in routine called with
+	// positional arguments, or one of the words `return`, `next`, `last`,
+	// `redo` and `die`, which take no others. A name nothing has is said
+	// to be that, whatever the arguments of the call are.
+	@inline(never)
+	mutating func emitBuiltinCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		let name = call.name.text
 		let isWord = name == "return" || name == "next" || name == "last" || name == "redo" || name == "die"
 		if !isWord && runtime.findRoutine(name) == nil {
 			if try emitTypeCoercion(call, at: position, into: target, &runtime) {
@@ -1328,14 +1409,19 @@ extension CodeGenerator {
 	// Returns the value in `target` from the routine the code stands in:
 	// what `return` does once its value is computed, and what `fail` does
 	// with the failure it made.
-	mutating func emitReturnOfValue(at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+	//
+	// `keepingContainer` says that the value goes out with the container
+	// it sits in, whatever the routine is declared with.
+	mutating func emitReturnOfValue(
+		at position: Int, into target: Register, keepingContainer: Bool = false, _ runtime: inout Runtime
+	) throws {
 		setLine(position)
 		if let written = returnTypes.last, let returnType = written {
 			// Checked where the value is, before any frame is given up.
 			try emitReturnTypeCheck(target, returnType, at: position, &runtime)
 		}
 		// A routine declared `is raw` returns what it was given, as it is.
-		let returnsRaw = rawReturns.last ?? false
+		let returnsRaw = keepingContainer || (rawReturns.last ?? false)
 		if functionKind == .routine && !returnsThroughToken {
 			// As at the end of the body: a value, and an item as an item.
 			if !returnsRaw {

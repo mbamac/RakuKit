@@ -382,6 +382,10 @@ enum CoreRoles {
 		case .applyDefault:
 			let isSet = try runtime.isAttributeSet(of: object, declaredBy: step.type, index: step.attribute)
 			return .int(isSet ? 0 : 2)
+		case .makeContainer:
+			try runtime.makeAttributeContainer(
+				of: object, declaredBy: step.type, index: step.attribute, type: .object(step.callee), from: .absent)
+			return .int(0)
 		}
 	}
 
@@ -404,6 +408,10 @@ enum CoreRoles {
 		try CoreOperators.expect(2, arguments, "type-accepts", &runtime)
 		let type = try CoreClasses.typeArgument(&runtime, arguments[1], "type-accepts")
 		let actual = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		if runtime.isCoercionType(type) {
+			// The base of a subset of a type that narrows or coerces.
+			return .bool(try runtime.coercionAccepts(arguments[0], type))
+		}
 		return .bool(actual != .null && (type == .mu || runtime.typeConforms(actual, to: type)))
 	}
 
@@ -622,8 +630,30 @@ enum CoreRoles {
 		try attributeField(&runtime, arguments, AttributeObjectLayout.package)
 	}
 
-	// `gist`: the type and the name.
+	// Tells whether the invocant is the type object, which has no fields
+	// to read.
+	static func attributeIsTypeObject(_ runtime: inout Runtime, _ arguments: Arguments) -> Bool {
+		let invocant = runtime.heap.decont(arguments[0])
+		return invocant.isObject && runtime.heap.header(of: invocant.ref).isTypeObject
+	}
+
+	// `Str`: the name; the type object is no text and says so.
+	static func attributeStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if attributeIsTypeObject(&runtime, arguments) {
+			return try CoreMethods.uninitializedStr(&runtime, arguments[0])
+		}
+		return try attributeField(&runtime, arguments, AttributeObjectLayout.name)
+	}
+
+	// `gist`: the type and the name; the type object shows as any type
+	// object does.
 	static func attributeGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if attributeIsTypeObject(&runtime, arguments) {
+			let full = runtime.typeName(of: runtime.heap.decont(arguments[0]))
+			// Names contain no single colon, so splitting on `:` cuts at `::`.
+			let short = full.split(separator: ":").last.map(String.init) ?? full
+			return runtime.heap.makeStr("(\(short))")
+		}
 		let name = try attributeField(&runtime, arguments, AttributeObjectLayout.name)
 		let type = try attributeField(&runtime, arguments, AttributeObjectLayout.type)
 		return runtime.heap.makeStr("\(runtime.typeName(of: type)) \(runtime.heap.string(of: name))")
@@ -738,6 +768,35 @@ extension Runtime {
 	///   role.
 	public mutating func parameterizeRole(_ role: TypeID, _ arguments: [Value]) throws(Raise) -> TypeID {
 		guard let info = types.roleInfo(role), info.pointee.group == role else {
+			// `Array[T]`, `Hash[T]`: no roles, but types with one
+			// argument, the type of the elements.
+			if role == .array || role == .hash, arguments.count == 1, arguments[0].isObject {
+				if heap.header(of: arguments[0].ref).isTypeObject {
+					return try parameterizedContainerType(role, element: heap.typeID(of: arguments[0]))
+				}
+				// `Array[Str:D]`: a type narrowed to instances or to type
+				// objects is a value that holds the type.
+				if let narrowed = findType(named: Runtime.definiteTypeName), heap.typeID(of: arguments[0]) == narrowed {
+					let element = heap.field(arguments[0].ref, DefiniteTypeLayout.type)
+					let wantsDefined = heap.field(arguments[0].ref, DefiniteTypeLayout.wantsDefined).intValue != 0
+					if element.isObject, heap.header(of: element.ref).isTypeObject {
+						return try parameterizedContainerType(
+							role, element: heap.typeID(of: element), definedness: wantsDefined ? .defined : .undefined)
+					}
+				}
+			}
+			if role == .hash, arguments.count == 2, let values = containerArgument(arguments[0]),
+				let keys = containerArgument(arguments[1])
+			{
+				// `Hash[Value, Key]`: the type of the hashes that keep
+				// their keys as objects of the second type. Its method
+				// `new` finds the type of the keys under the type.
+				let made = objectHashType(named: "Hash[\(values.name),\(keys.name)]")
+				if made != .hash {
+					objectHashKeyTypes[made.raw] = keys.type
+				}
+				return made
+			}
 			throw raise(.notParametric, "\(types.name(of: role)) cannot be parameterized")
 		}
 		var key = ""
@@ -757,6 +816,29 @@ extension Runtime {
 		types.addConformance([role], to: made)
 		info.pointee.parameterizations[key] = made
 		return made
+	}
+
+	// What an argument of `Hash[Value, Key]` names: a type object, or a
+	// type narrowed to instances or to type objects (`Str:D`), which is a
+	// value that holds the type. Nil for anything else.
+	func containerArgument(_ argument: Value) -> (name: String, type: TypeID)? {
+		guard argument.isObject else {
+			return nil
+		}
+		if heap.header(of: argument.ref).isTypeObject {
+			let type = heap.typeID(of: argument)
+			return (types.name(of: type), type)
+		}
+		guard let narrowed = findType(named: Runtime.definiteTypeName), heap.typeID(of: argument) == narrowed else {
+			return nil
+		}
+		let held = heap.field(argument.ref, DefiniteTypeLayout.type)
+		guard held.isObject, heap.header(of: held.ref).isTypeObject else {
+			return nil
+		}
+		let type = heap.typeID(of: held)
+		let wantsDefined = heap.field(argument.ref, DefiniteTypeLayout.wantsDefined).intValue != 0
+		return (types.name(of: type) + (wantsDefined ? ":D" : ":U"), type)
 	}
 
 	/// The arguments of a parameterization; empty for a role without.
@@ -909,7 +991,12 @@ extension Runtime {
 		let entry = types.findMethod(symbol, in: qualifier)
 		guard entry.kind == .code else {
 			if entry.kind == .native {
-				throw raise(.notYetImplemented, "The built-in method '\(name)' called by a qualified name not yet implemented. Sorry.")
+				// A method written in Swift: code that hands the invocant
+				// and the arguments on to it.
+				guard let callable = callableValue(of: entry.native, named: name) else {
+					throw raise(.notYetImplemented, "The built-in method '\(name)' called by a qualified name not yet implemented. Sorry.")
+				}
+				return callable
 			}
 			throw raise(.invalidQualifier, missing)
 		}
@@ -1185,7 +1272,12 @@ extension Runtime {
 			return false
 		}
 		guard types.isSubset(type) else {
-			return type == .mu || typeConforms(valueType, to: type)
+			if isCoercionType(type) {
+				// A type that narrows or coerces takes what its target or
+				// its source takes.
+				return try coercionAccepts(content, type)
+			}
+			return type == .mu || typeConforms(valueType, to: type) || isTypedContainer(content, of: type)
 		}
 		if !(try belongs(content, to: types.directSubsetBase(of: type))) {
 			return false
@@ -1473,7 +1565,7 @@ extension Runtime {
 		installAssembledMethod(Runtime.assembleMetaMethod("methods", methods), as: ["methods"], to: metaType)
 
 		addMethod("name", to: attributeType, CoreRoles.attributeName)
-		addMethod("Str", to: attributeType, CoreRoles.attributeName)
+		addMethod("Str", to: attributeType, CoreRoles.attributeStr)
 		addMethod("type", to: attributeType, CoreRoles.attributeType)
 		addMethod("has_accessor", to: attributeType, CoreRoles.attributeHasAccessor)
 		addMethod("package", to: attributeType, CoreRoles.attributePackage)

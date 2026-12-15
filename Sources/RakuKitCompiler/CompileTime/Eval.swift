@@ -284,6 +284,8 @@ extension Compiler {
 				fields.append(FaultField(field.name, .integer(number)))
 			case .boolean(let flag):
 				fields.append(FaultField(field.name, .boolean(flag)))
+			case .type(let typeName):
+				fields.append(FaultField(field.name, .type(typeName)))
 			case .undefined:
 				// The attribute keeps what the class gives it.
 				break
@@ -318,6 +320,11 @@ extension Compiler {
 				fields.append((name: field.name, value: .int(Int64(number))))
 			case .boolean(let flag):
 				fields.append((name: field.name, value: .bool(flag)))
+			case .type(let typeName):
+				// A type the runtime does not know leaves the attribute as the class gives it.
+				if let type = runtime.findType(named: typeName) {
+					fields.append((name: field.name, value: .object(runtime.types.typeObject(of: type))))
+				}
 			case .undefined:
 				break
 			}
@@ -392,6 +399,11 @@ extension Compiler {
 				fields.append((name: field.name, value: .int(Int64(number))))
 			case .boolean(let flag):
 				fields.append((name: field.name, value: .bool(flag)))
+			case .type(let typeName):
+				// A type the runtime does not know leaves the attribute as the class gives it.
+				if let type = runtime.findType(named: typeName) {
+					fields.append((name: field.name, value: .object(runtime.types.typeObject(of: type))))
+				}
 			case .undefined:
 				break
 			}

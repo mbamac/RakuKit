@@ -48,6 +48,25 @@ enum ExceptionForms {
 	// What the trace of a thrown exception shows when nothing is known.
 	static let noBacktrace = "  (no backtrace available)"
 
+	// Installed last, so that the native functions registered before keep
+	// their numbers.
+	static func installFail(into runtime: inout Runtime) {
+		runtime.addMethod("fail", to: .exception, exceptionFail)
+		// The class is named by programs, not only thrown: `::('X::StubCode')`.
+		runtime.defineExceptionType(.stubCode)
+	}
+
+	// `.fail` of an exception: a `Failure` of it instead of the throw. The
+	// call gives the failure; it does not leave the routine it is in, so
+	// only as its last statement does the routine return it.
+	static func exceptionFail(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard runtime.isException(invocant), runtime.heap.isDefined(invocant) else {
+			throw Support.typeObjectInvocant(&runtime, "fail", "Exception", invocant)
+		}
+		throw runtime.asFailure(runtime.raise(exception: invocant))
+	}
+
 	static func install(into runtime: inout Runtime) {
 		runtime.addMethod("ACCEPTS", to: .whatever, whateverAccepts)
 		runtime.addMethod("message", to: .exception, exceptionMessage)
@@ -419,6 +438,7 @@ enum ExceptionForms {
 			elements = runtime.heap.keep(try runtime.reify(value))
 		}
 		if runtime.heap.isList(elements) {
+			try runtime.refuseLazy(elements, "list", onto: "List")
 			var parts: [String] = []
 			var index = 0
 			// The count is read again on every turn: a sequence among the

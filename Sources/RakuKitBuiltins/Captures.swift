@@ -227,8 +227,14 @@ enum Captures {
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(value)
 		var list: [String] = []
-		for element in ListOrdering.values(runtime, of: positional(runtime, value)) {
-			list.append(try argumentText(&runtime, element))
+		let arguments = positional(runtime, value)
+		var index = 0
+		while index < runtime.heap.listCount(arguments.ref) {
+			// An argument held in a container shows as one item.
+			let slot = runtime.heap.listSlot(arguments.ref, Int64(index))
+			let element = slot.isAbsent ? runtime.listValue(arguments.ref, index) : slot
+			list.append(try argumentText(&runtime, element, itemized: slot.isContainer))
+			index += 1
 		}
 		let pairs = try HashMethods.sortedTexts(&runtime, named(runtime, value), limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
 			try ObjectForms.entryText(&runtime, key, runtime.heap.decont(slot), itemized: false, shortBoolean: true)
@@ -250,7 +256,7 @@ enum Captures {
 
 	// A positional argument as it reads in an argument list: a pair with
 	// a text key is quoted, so it does not read as a named argument.
-	static func argumentText(_ runtime: inout Runtime, _ element: Value) throws(Raise) -> String {
+	static func argumentText(_ runtime: inout Runtime, _ element: Value, itemized: Bool = false) throws(Raise) -> String {
 		let value = runtime.heap.decont(element)
 		if runtime.heap.isPair(value) {
 			let key = runtime.heap.decont(runtime.heap.pairKey(value.ref))
@@ -259,11 +265,11 @@ enum Captures {
 				return StringMethods.quoted(runtime.heap.string(of: key)) + " => " + (try ObjectForms.rakuText(&runtime, content, itemized: false))
 			}
 		}
-		return try ObjectForms.rakuText(&runtime, value, itemized: false)
+		return try ObjectForms.rakuText(&runtime, value, itemized: itemized)
 	}
 
 	// `.Capture` of a list: its elements as positional arguments, except
-	// a pair with a text key, which is a named one.
+	// a pair, which is a named one under the text of its key.
 	static func listCapture(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let value = runtime.heap.decont(arguments[0])
 		guard runtime.heap.isList(value) else {
@@ -272,19 +278,140 @@ enum Captures {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(value)
+		try runtime.refuseLazy(value, "create a Capture from")
+		return try capture(ofList: value, &runtime)
+	}
+
+	// The capture of the elements of a list that lies in rooted memory.
+	static func capture(ofList value: Value, _ runtime: inout Runtime) throws(Raise) -> Value {
 		var positional: [Value] = []
 		var named: [(name: String, value: Value)] = []
 		for element in ListOrdering.values(runtime, of: value) {
 			if runtime.heap.isPair(element) {
 				let key = runtime.heap.decont(runtime.heap.pairKey(element.ref))
-				if runtime.heap.isStr(key) {
-					named.append((name: runtime.heap.string(of: key), value: runtime.heap.decont(runtime.heap.pairValue(element.ref))))
-					continue
-				}
+				let name = runtime.heap.isStr(key) ? runtime.heap.string(of: key) : try runtime.stringify(key)
+				named.append((name: name, value: runtime.heap.decont(runtime.heap.pairValue(element.ref))))
+				continue
 			}
 			positional.append(element)
 		}
 		return make(&runtime, positional: positional, named: named)
+	}
+
+	// Installed last, so that the native functions registered before keep
+	// their numbers.
+	static func installLateForms(into runtime: inout Runtime) {
+		runtime.addMethod("Capture", to: .pair, pairCapture)
+		runtime.addMethod("antipairs", to: runtime.captureType(), captureAntipairs)
+		// A match is a capture of what it caught already.
+		runtime.addMethod("Capture", to: .match, ObjectForms.muSelf)
+		runtime.addMethod("Hash", to: runtime.captureType(), captureHashCopy)
+		runtime.addMethod("Capture", to: .seq, seqCapture)
+		runtime.addMethod("Capture", to: .failure, failureCapture)
+		// Types made in Swift have no attributes `Mu.Capture` could read;
+		// their accessors stand in for them, in the order of their names.
+		let accessors: [(type: String, names: [String])] = [
+			(Paths.typeName, ["CWD", "path"]),
+			(Processes.typeName, ["command", "err", "exitcode", "in", "out", "pid", "signal"]),
+		]
+		for entry in accessors {
+			guard let type = runtime.findType(named: entry.type) else {
+				continue
+			}
+			let names = entry.names
+			runtime.addMethod("Capture", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+				try accessorCapture(&runtime, arguments, names)
+			}
+		}
+	}
+
+	// `.Capture` of an object whose attributes are read through methods:
+	// each as a named argument. The type object has no attributes to give.
+	static func accessorCapture(_ runtime: inout Runtime, _ arguments: Arguments, _ names: [String]) throws(Raise) -> Value {
+		let value = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isDefined(value) else {
+			throw Rationals.noAttributes(&runtime, value)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var named: [(name: String, value: Value)] = []
+		for name in names {
+			let answer = runtime.heap.keep(runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern(name), on: value)))
+			named.append((name: name, value: answer))
+		}
+		return make(&runtime, positional: [], named: named)
+	}
+
+	// `.Hash` of a capture: its named arguments as a new `Hash`.
+	static func captureHashCopy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let value = try invocant(&runtime, arguments, "Hash")
+		return try runtime.callMethod(runtime.symbols.intern("Hash"), on: named(runtime, value))
+	}
+
+	// `.Capture` of a `Seq`: that of the list of its values, which uses
+	// the sequence up.
+	static func seqCapture(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let value = runtime.heap.decont(arguments[0])
+		guard runtime.isSeq(value), runtime.heap.isDefined(value) else {
+			throw Support.typeObjectInvocant(&runtime, "Capture", "Seq", value)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		try runtime.refuseLazy(value, "create a Capture from")
+		let list = runtime.heap.keep(try runtime.reify(value))
+		return try capture(ofList: list, &runtime)
+	}
+
+	// `.Capture` of a `Failure`: one that nobody handled throws its
+	// exception, as every use of it does; the type object and a handled
+	// one cannot be taken apart.
+	static func failureCapture(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let value = runtime.heap.decont(arguments[0])
+		if runtime.isFailure(value) && !runtime.isHandled(value) {
+			throw runtime.raise(failure: value)
+		}
+		let shown = try runtime.stringify(runtime.callMethod(runtime.symbols.intern("gist"), on: value))
+		throw runtime.raise(
+			.cannotCapture,
+			"Cannot unpack or Capture `\(shown)`.\n"
+				+ "To create a Capture, add parentheses: \\(...)\n"
+				+ "If unpacking in a signature, perhaps you needlessly used parentheses? -> ($x) {} vs. -> $x {}\n"
+				+ "or missed `:` in signature unpacking? -> &c:(Int) {}")
+	}
+
+	// `.antipairs` of a capture: each positional argument with its
+	// position as the value, then each named one with its name as the
+	// value, as a `Seq`.
+	static func captureAntipairs(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let value = try invocant(&runtime, arguments, "antipairs")
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(value)
+		let list = positional(runtime, value)
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		var index = 0
+		while index < runtime.heap.listCount(list.ref) {
+			let element = runtime.heap.decont(runtime.listValue(list.ref, index))
+			runtime.listPush(result, runtime.makePair(key: element, value: .int(Int64(index))))
+			index += 1
+		}
+		for entry in entries(runtime, of: named(runtime, value)) {
+			let name = runtime.heap.keep(runtime.heap.makeStr(entry.name))
+			runtime.listPush(result, runtime.makePair(key: entry.value, value: name))
+		}
+		return runtime.makeSeq(of: result)
+	}
+
+	// `.Capture` of a `Pair`: its two attributes, `key` and `value`, as
+	// named arguments. The type object has no attributes to give.
+	static func pairCapture(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let value = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isPair(value), runtime.heap.isDefined(value) else {
+			throw Rationals.noAttributes(&runtime, value)
+		}
+		let key = runtime.heap.decont(runtime.heap.pairKey(value.ref))
+		let content = runtime.heap.decont(runtime.heap.pairValue(value.ref))
+		return make(&runtime, positional: [], named: [(name: "key", value: key), (name: "value", value: content)])
 	}
 
 	// `.Capture` of a `Map` or a `Hash`: its pairs as named arguments.
@@ -296,6 +423,12 @@ enum Captures {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(value)
+		if runtime.isObjectHash(value.ref) {
+			// The keys are objects: each named argument is under the text
+			// of its key.
+			let pairs = runtime.heap.keep(runtime.hashPairs(value.ref))
+			return try capture(ofList: pairs, &runtime)
+		}
 		return make(&runtime, positional: [], named: entries(runtime, of: value))
 	}
 }

@@ -135,6 +135,7 @@ extension CodeGenerator {
 	) throws {
 		var declared = RakuKitCore.AttributeDeclaration(name: attribute.variable.name, sigil: coreSigil(attribute.variable.sigil))
 		declared.isPublic = attribute.hasAccessor
+		declared.isRW = attribute.isRW && attribute.hasAccessor
 		if let constraint = attribute.type {
 			if let native = constraint.native {
 				guard attribute.variable.sigil == .scalar else {
@@ -229,8 +230,11 @@ extension CodeGenerator {
 
 	// Makes, at the entry of a scope, what the packages and classes
 	// declared in it need to exist before their statements run.
-	mutating func preEnterPackages(_ statements: [Statement], _ runtime: inout Runtime) throws {
-		for expression in TreeSurvey.packageBlocks(in: statements) {
+	//
+	// `blocks` are the package blocks of the scope
+	// (`TreeSurvey.ScopeSurvey.packageBlocks`).
+	mutating func preEnterPackages(_ blocks: [Expr], _ runtime: inout Runtime) throws {
+		for expression in blocks {
 			switch expression.kind {
 			case .package(let package):
 				try preEnterPackage(package.body, &runtime)
@@ -246,8 +250,8 @@ extension CodeGenerator {
 	// exists while the program runs: the bodies of the roles and the
 	// conditions of the subsets, closures over that scope. Done in front
 	// of the classes of the scope, which compose the roles.
-	mutating func preEnterRoles(_ statements: [Statement], _ runtime: inout Runtime) throws {
-		for expression in TreeSurvey.packageBlocks(in: statements) {
+	mutating func preEnterRoles(_ blocks: [Expr], _ runtime: inout Runtime) throws {
+		for expression in blocks {
 			switch expression.kind {
 			case .roleDeclaration(let declaration):
 				try preEnterRole(declaration, &runtime)
@@ -393,6 +397,20 @@ extension CodeGenerator {
 				setLine(position)
 				try emitClassCall(runtime.classIntrinsics.addMethod, type, name: attribute.variable.name, function: function, at: position)
 			}
+			if let container = attribute.traits.containerType {
+				let mark = nextRegister
+				let key = try allocate(at: position)
+				builder.emitLoadInt(key, Runtime.attributeKey(declaredBy: type, index: index))
+				try emitAttributeContainerType(container, key: key, at: position, &runtime)
+				release(to: mark)
+			}
+			if attribute.traits.constraint != nil || attribute.traitDefault != nil {
+				let mark = nextRegister
+				let key = try allocate(at: position)
+				builder.emitLoadInt(key, Runtime.attributeKey(declaredBy: type, index: index))
+				try emitAttributeTraits(attribute, key: key, at: position, &runtime)
+				release(to: mark)
+			}
 			if let value = attribute.defaultValue {
 				let function = try compileAttributeDefault(value, name: attribute.storageName, &runtime)
 				setLine(position)
@@ -443,6 +461,7 @@ extension CodeGenerator {
 			let function = try compileMethod(method, &runtime)
 			setLine(position)
 			emitClosure(function, into: home)
+			filledMethodHomes.insert(method.body.range.lowerBound)
 			let prefix = packagePrefix(of: scope)
 			if method.scope == .our, !prefix.isEmpty {
 				// Known under the name of its package too, like a
@@ -610,7 +629,12 @@ extension CodeGenerator {
 		let window = try allocate(2, at: position)
 		builder.emit(.decont, window, Register(0))
 		builder.emitLoadInt(window.advanced(by: 1), Runtime.attributeKey(declaredBy: type, index: index))
-		let native = attribute.variable.sigil == .scalar ? runtime.classIntrinsics.attributeValue : runtime.classIntrinsics.attribute
+		// Declared `is rw`, the accessor of a scalar gives the container
+		// of the attribute, as it is: an assignment to what the accessor
+		// gives is an assignment to the attribute, judged by the
+		// descriptor the container carries (type, condition, default).
+		let givesValue = attribute.variable.sigil == .scalar && !attribute.isRW
+		let native = givesValue ? runtime.classIntrinsics.attributeValue : runtime.classIntrinsics.attribute
 		builder.emitCallNative(native, window, argumentCount: 2)
 		builder.emit(.ret, window)
 		let code = try builder.finish(&runtime)
@@ -679,10 +703,27 @@ extension CodeGenerator {
 			return
 		}
 		if declaration.scope != nil, let location = locate("&" + name) {
+			if case .register(let home) = location, !filledMethodHomes.contains(declaration.body.range.lowerBound) {
+				try emitLexicalMethod(declaration, into: home, at: position, &runtime)
+			}
 			emitLoad(location, into: target)
 			return
 		}
 		builder.emit(.loadNil, target)
+	}
+
+	// `my method name { … }` outside the body of a class or a role, in a
+	// block or in a routine: nothing made the method when its scope was
+	// entered, so it is made where it stands, into the register `&name`
+	// reads. Its invocant is whatever it is called on.
+	@inline(never)
+	mutating func emitLexicalMethod(_ declaration: MethodDeclaration, into home: Register, at position: Int, _ runtime: inout Runtime) throws {
+		guard declaration.multiplicity == .single else {
+			throw notYetImplemented("A multi method declared with 'my' or 'our'", at: position)
+		}
+		let function = try compileMethod(declaration, &runtime)
+		setLine(position)
+		emitClosure(function, into: home)
 	}
 
 	// MARK: self and attributes

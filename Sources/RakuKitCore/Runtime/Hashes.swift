@@ -204,6 +204,10 @@ enum CoreHashes {
 		if runtime.heap.isList(key) {
 			let scope = runtime.heap.openScope()
 			defer { runtime.heap.closeScope(scope) }
+			if runtime.isLazyList(key) {
+				// Every key: those still to come are computed here.
+				_ = try runtime.reify(key)
+			}
 			let count = runtime.heap.listCount(key.ref)
 			let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
 			var index = 0
@@ -243,6 +247,9 @@ enum CoreHashes {
 			// become a hash: its elements are `Nil`.
 			if object == runtime.nilValue {
 				return object
+			}
+			if runtime.hasNoSubscript(object) {
+				throw runtime.subscriptRefused(object, key, positional: false)
 			}
 			if target.isContainer {
 				return runtime.makeVivifier(owner: target, key: text, from: key)
@@ -294,6 +301,10 @@ enum CoreHashes {
 	// whoever calls it, so it only compares; the misuse below is one of
 	// the operator as it is written.
 	static func infixSameContainer(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count < 2 {
+			// Nothing, or one thing, is the same as itself.
+			return .bool(true)
+		}
 		try CoreOperators.expect(2, arguments, "infix:<=:=>", &runtime)
 		return .bool(arguments[0] == arguments[1])
 	}
@@ -829,6 +840,7 @@ extension Runtime {
 		if isSeq(argument) || isRange(argument) {
 			let scope = heap.openScope()
 			defer { heap.closeScope(scope) }
+			try forceWhole(argument, "initialize", onto: "Hash")
 			let produced = heap.keep(try reify(argument))
 			var index = 0
 			while index < heap.listCount(produced.ref) {
@@ -841,6 +853,8 @@ extension Runtime {
 			// The elements of an array are items even when a slot holds
 			// a value without a container.
 			let holdsItems = heap.isArray(argument)
+			// A hash takes every element, those of a lazy list too.
+			try forceWhole(argument, "initialize", onto: "Hash")
 			var index = 0
 			// Counted every turn: producing a sequence further in runs
 			// code, which can change the list.
@@ -878,6 +892,9 @@ extension Runtime {
 		heap.protect(.object(hash))
 		heap.protect(source)
 		let content = heap.keep(heap.decont(source))
+		// A hash takes every value, those of a lazy source too; values
+		// known to have no end refuse.
+		try forceWhole(content, "initialize", onto: "Hash")
 		let whole = heap.keep(try reify(content))
 		var elements = Value.absent
 		if heap.isList(whole) {

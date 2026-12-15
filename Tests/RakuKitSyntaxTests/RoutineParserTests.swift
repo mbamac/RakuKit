@@ -391,12 +391,17 @@ struct RoutineErrorTests {
 	}
 
 	@Test("signatures and traits outside the supported subset are not yet implemented", arguments: [
-		"sub f(Int:D() $a) { }", "sub f(\"a$x\") { }",
+		"sub f(\"a$x\") { }",
 		"sub f(::T $a) { }", "module { }",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a coercion type with a definite target is accepted and says what it accepts")
+	func definiteCoercionParameter() throws {
+		try expectParsed(TreeCase("sub f(Int:D() $a) { }", "(sub f (sig (param Int:D(Any) $a)) (block))"))
 	}
 
 	@Test("a parameter that is a bare sigil, an unnamed named parameter or a list of parameters is accepted", arguments: [

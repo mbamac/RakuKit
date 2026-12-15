@@ -1,5 +1,5 @@
 // What is made of all the values of a list at once: `sum`, `.head`,
-// `.permutations`; the contextualizers `list` and `item` as routines;
+// `.permutations`, `.combinations`; the contextualizers `list` and `item` as routines;
 // `Pair.Hash`; and the constants `pi`, `tau` and `e`.
 
 import Foundation
@@ -36,7 +36,16 @@ enum ListAggregates {
 		var index = 0
 		while index < runtime.heap.listCount(list.ref) {
 			let element = runtime.listValue(list.ref, index)
-			let sum = try runtime.numericSum(runtime.heap.scopedRoot(total), element)
+			let sum: Value
+			if runtime.isJunction(element) || runtime.isJunction(runtime.heap.scopedRoot(total)),
+				let plus = runtime.routineValue(named: "infix:<+>")
+			{
+				// A junction is no argument of the call of `.sum`, so only
+				// a call of the operator threads through its values.
+				sum = try runtime.call(plus, [runtime.heap.scopedRoot(total), element])
+			} else {
+				sum = try runtime.numericSum(runtime.heap.scopedRoot(total), element)
+			}
 			runtime.heap.setScopedRoot(total, to: sum)
 			index += 1
 		}
@@ -45,15 +54,20 @@ enum ListAggregates {
 
 	// The values a method of all the values works on: those of a list, a
 	// `Seq` produced to its end, a range, the pairs of a hash; any other
-	// value is a list of itself. The result is not rooted.
-	static func values(_ runtime: inout Runtime, _ invocant: Value) throws(Raise) -> Value {
+	// value is a list of itself. A lazy source is refused with `action`
+	// and `what`. The result is not rooted.
+	static func values(
+		_ runtime: inout Runtime, _ invocant: Value, _ action: String = "list", onto what: String = "List"
+	) throws(Raise) -> Value {
 		let value = runtime.heap.decont(invocant)
 		if runtime.heap.isList(value) && !Support.isTypeObject(runtime, value) {
-			// A list with elements still to come cannot give them all.
-			try runtime.refuseLazy(value, "list", onto: "List")
+			// A list with lazy elements still to come cannot give them all.
+			try runtime.refuseLazy(value, action, onto: what)
 			return value
 		}
 		if runtime.isSeq(value) || runtime.isRange(value) {
+			// A lazy sequence cannot give them all either.
+			try runtime.refuseLazy(value, action, onto: what)
 			return try runtime.reify(value)
 		}
 		if runtime.heap.isHash(value) && !Support.isTypeObject(runtime, value) {
@@ -66,7 +80,7 @@ enum ListAggregates {
 	static func anySum(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let list = runtime.heap.keep(try values(&runtime, arguments[0]))
+		let list = runtime.heap.keep(try values(&runtime, arguments[0], ".sum", onto: "Seq"))
 		return try sumOf(&runtime, list)
 	}
 
@@ -156,7 +170,7 @@ enum ListAggregates {
 		}
 		if runtime.isLazyList(invocant) {
 			// The elements up to the one asked for are computed now.
-			if wholeOnly {
+			if wholeOnly && runtime.reach(of: invocant) >= .lazy {
 				throw runtime.lazyListRefused(".head")
 			}
 			guard try runtime.reifyList(invocant, toCount: index + 1) else {
@@ -216,7 +230,154 @@ enum ListAggregates {
 			order.swapAt(pivot, swap)
 			order[(pivot + 1)...].reverse()
 		}
-		return runtime.makeSeq(of: result)
+		return Support.countedSeq(&runtime, of: result)
+	}
+
+	// MARK: Combinations
+
+	// Installed last, so that the native functions registered before keep
+	// their numbers.
+	static func installCombinations(into runtime: inout Runtime) {
+		runtime.addMethod("combinations", to: .any, anyCombinations)
+	}
+
+	// `.combinations`: a `Seq` of the ways to choose values from the list,
+	// each a list in the order of their positions; the empty choice first,
+	// then the choices of one value, of two, up to all of them.
+	// `.combinations(k)` makes only the choices of `k` values, none for a
+	// `k` below 0 or above the count; `.combinations(range)` the choices of
+	// each size in the range, clipped to `0…count`.
+	static func anyCombinations(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count <= 2 else {
+			throw runtime.fail(.wrongArgumentCount, "Too many positionals passed; expected 1 or 2 arguments but got \(arguments.count)")
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let source = runtime.heap.keep(try values(&runtime, arguments[0]))
+		let count = runtime.heap.listCount(source.ref)
+		var smallest = 0
+		var largest = count
+		if arguments.count == 2 {
+			(smallest, largest) = try combinationSizes(&runtime, runtime.heap.decont(arguments[1]), count)
+		}
+		smallest = max(smallest, 0)
+		largest = min(largest, count)
+		var total = 0
+		if smallest <= largest {
+			for size in smallest...largest {
+				total += binomial(count, size, limit: permutationLimit)
+				if total > permutationLimit {
+					throw runtime.raise(.internalError, "More than \(permutationLimit) combinations cannot be made at once")
+				}
+			}
+		}
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: total))
+		if smallest > largest {
+			return Support.countedSeq(&runtime, of: result)
+		}
+		for size in smallest...largest {
+			// The positions of each choice, in lexicographic order.
+			var positions = Array(0..<size)
+			while true {
+				let choice = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: size))
+				for position in positions {
+					runtime.listPush(choice, runtime.listValue(source.ref, position))
+				}
+				runtime.listPush(result, choice)
+				var pivot = size - 1
+				while pivot >= 0 && positions[pivot] == count - size + pivot {
+					pivot -= 1
+				}
+				if pivot < 0 {
+					break
+				}
+				positions[pivot] += 1
+				var next = pivot + 1
+				while next < size {
+					positions[next] = positions[next - 1] + 1
+					next += 1
+				}
+			}
+		}
+		return Support.countedSeq(&runtime, of: result)
+	}
+
+	// The smallest and the largest size `.combinations` is asked for, by an
+	// integer or a range; possibly outside `0…count`, possibly empty.
+	static func combinationSizes(_ runtime: inout Runtime, _ wanted: Value, _ count: Int) throws(Raise) -> (Int, Int) {
+		guard runtime.isRange(wanted) else {
+			let size = clippedSize(runtime, try NumericOperators.integer(&runtime, wanted), count)
+			return (size, size)
+		}
+		if RangeMethods.hasIntegerEnds(runtime, wanted), let found = try RangeMethods.intBounds(&runtime, wanted) {
+			return (clippedSize(runtime, found.0, count), clippedSize(runtime, found.1, count))
+		}
+		// Other ends as numbers: a lower end below 0 starts at 0, an upper
+		// one beyond the count stops there; the rest is truncated.
+		let flags = runtime.rangeFlags(wanted.ref)
+		let low = try runtime.numify(runtime.rangeLowerEnd(wanted.ref))
+		let lowNumber = runtime.heap.keep(low)
+		let high = try runtime.numify(runtime.rangeUpperEnd(wanted.ref))
+		let lowValue = numberValue(&runtime, lowNumber)
+		let highValue = numberValue(&runtime, high)
+		guard !lowValue.isNaN, !highValue.isNaN else {
+			return (1, 0)
+		}
+		var smallest = 0
+		if lowValue >= 0 {
+			let start = lowValue + (flags.contains(.excludesMin) ? 1 : 0)
+			smallest = start > Double(count) ? count + 1 : Int(start)
+		}
+		var largest = count
+		if highValue <= Double(count) {
+			let end = highValue - (flags.contains(.excludesMax) ? 1 : 0)
+			largest = end < 0 ? -1 : Int(end)
+		}
+		return (smallest, largest)
+	}
+
+	// An integer as a size of a choice: one beyond the count of values, or
+	// below 0, chooses nothing however far it lies, so it is cut to one past
+	// either end.
+	static func clippedSize(_ runtime: borrowing Runtime, _ number: Value, _ count: Int) -> Int {
+		let plain = runtime.heap.plainInt(number)
+		guard plain.isInt else {
+			return runtime.intSign(plain) < 0 ? -1 : count + 1
+		}
+		return Int(max(min(plain.intValue, Int64(count) + 1), -1))
+	}
+
+	// A real number as a `Double`, for comparing range ends with counts.
+	static func numberValue(_ runtime: inout Runtime, _ number: Value) -> Double {
+		guard number.isNum || runtime.heap.isRational(number) || runtime.heap.isInteger(number) else {
+			return Double.nan
+		}
+		return runtime.double(ofNumber: number)
+	}
+
+	// The number of ways to choose `k` of `n` values, or a number above
+	// `limit` when it is larger.
+	static func binomial(_ n: Int, _ k: Int, limit: Int) -> Int {
+		let shorter = min(k, n - k)
+		guard shorter >= 0 else {
+			return 0
+		}
+		var result = 1
+		var step = 0
+		while step < shorter {
+			// Exact at each step: the product of i consecutive numbers is
+			// divisible by i!.
+			let (product, overflow) = result.multipliedReportingOverflow(by: n - step)
+			if overflow {
+				return limit + 1
+			}
+			result = product / (step + 1)
+			if result > limit {
+				return limit + 1
+			}
+			step += 1
+		}
+		return result
 	}
 
 	// MARK: Contextualizers

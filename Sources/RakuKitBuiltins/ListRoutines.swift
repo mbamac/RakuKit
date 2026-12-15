@@ -123,7 +123,14 @@ enum ListRoutines {
 			}
 			let walked = runtime.heap.isList(only) || runtime.isRange(only) || runtime.heap.isHash(only)
 			if !arguments[0].isContainer && runtime.heap.isDefined(only) && walked {
+				if runtime.heap.isList(only) && runtime.reach(of: only) >= .lazy {
+					// Lazy elements stay so in the array.
+					return try runtime.makeLazyList(type: .array, from: only)
+				}
 				var values = only
+				if runtime.heap.isList(only) {
+					try runtime.refuseLazy(only, "cache")
+				}
 				if runtime.heap.isHash(only) {
 					values = runtime.heap.keep(runtime.hashPairs(only.ref))
 				} else if runtime.isRange(only) {
@@ -192,6 +199,7 @@ enum ListRoutines {
 		if !runtime.heap.isList(list) {
 			list = runtime.heap.keep(runtime.makeList([list]))
 		}
+		try runtime.refuseLazy(list, "batch", onto: "List")
 		let count = Int64(runtime.heap.listCount(list.ref))
 		let batches = runtime.heap.keep(runtime.makeEmptyList(type: .list))
 		var start: Int64 = 0

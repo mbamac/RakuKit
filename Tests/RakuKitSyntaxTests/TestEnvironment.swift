@@ -271,7 +271,7 @@ final class TestEnvironment: CompilationEnvironment {
 		}
 		switch name.text {
 		case "Mu", "Any", "Cool", "Int", "Num", "Str", "Bool", "Nil", "Pair",
-			"Junction", "Callable", "Capture", "UInt", "Blob", "Iterator", "IO::Path", "Distribution":
+			"Junction", "Callable", "Capture", "UInt", "Blob", "Iterator", "IO::Path", "Distribution", "Map":
 			return .type
 		case "True", "False", "Bool::True", "Bool::False", "Kept":
 			// The values of an enumeration, which are also reached through the name of their type.

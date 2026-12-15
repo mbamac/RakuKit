@@ -70,6 +70,7 @@ enum BufferForms {
 			}
 			if runtime.heap.isList(argument) && !Support.isTypeObject(runtime, argument) {
 				runtime.heap.protect(argument)
+				try runtime.refuseLazy(argument, "new")
 				var inner = 0
 				while inner < runtime.heap.listCount(argument.ref) {
 					let element = runtime.listValue(argument.ref, inner)
@@ -96,6 +97,10 @@ enum BufferForms {
 		}
 		if value.isBool {
 			return value.boolValue ? 1 : 0
+		}
+		if Allomorphs.isAllomorph(runtime, value), runtime.heap.isInteger(Allomorphs.numericPart(runtime, value)) {
+			// An `IntStr` is its number; other allomorphs are refused.
+			return try byteValue(&runtime, Allomorphs.numericPart(runtime, value), position: position, type: type)
 		}
 		if runtime.heap.isBigInt(value) && runtime.heap.typeID(of: value) == .int {
 			// Only the lowest eight bits matter, and the decimal text of
