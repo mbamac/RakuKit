@@ -102,7 +102,9 @@ let package = Package(
 		),
 		.testTarget(
 			name: "RakuKitTests",
-			dependencies: ["RakuKit"]
+			// The startup state probes build a runtime from the modules the
+			// interpreter is made of, next to the public interface.
+			dependencies: ["RakuKit", "RakuKitCore", "RakuKitCompiler", "RakuKitBuiltins", "RakuKitPrelude"]
 		),
 	]
 )

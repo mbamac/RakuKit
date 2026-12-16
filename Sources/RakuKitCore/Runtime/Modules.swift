@@ -28,6 +28,17 @@ public enum ModuleState: Sendable, Equatable {
 	/// The unit did not compile or failed while it ran. The module is not
 	/// tried again: every later `use` gets the same answer.
 	case failed(typeName: String, message: String)
+	/// The unit ran before any program, for a `use` that may come: the
+	/// record holds what the module exports and its `END` blocks, and no
+	/// program sees any of it. A `use` of the name that finds a source
+	/// with this text takes the record over
+	/// (``Runtime/adoptParkedModule(_:)``); one that finds another text
+	/// drops it (``Runtime/discardParkedModule(_:)``) and loads what it
+	/// found.
+	///
+	/// A unit that did not compile or failed is parked too, with the
+	/// message every `use` of that text is to fail with.
+	case parked(text: TextDigest, failure: String?)
 }
 
 /// What kind of thing a module exports under a name.
@@ -259,6 +270,58 @@ extension Runtime {
 	/// a record.
 	public func moduleSourceName(_ name: String) -> String? {
 		moduleRegistry.records[name]?.sourceName
+	}
+
+	/// The names of the modules that have a record, whatever their state,
+	/// in the order of the names.
+	public var moduleNames: [String] {
+		moduleRegistry.records.keys.sorted()
+	}
+
+	// MARK: Modules run ahead of a `use`
+
+	/// Parks a module whose unit has just been compiled and run, or has
+	/// failed on the way: the record stays, in the state
+	/// ``ModuleState/parked(text:failure:)``. Nothing happens for a module
+	/// without a record.
+	///
+	/// - Parameters:
+	///   - name: The name of the module.
+	///   - text: The digest of the source the unit was compiled from.
+	///   - failure: The message of the failure, for a unit that did not
+	///     get to its end.
+	public mutating func parkModule(_ name: String, text: TextDigest, failure: String? = nil) {
+		moduleRegistry.records[name]?.state = .parked(text: text, failure: failure)
+	}
+
+	/// Makes a parked module a loaded one: a `use` has found the source
+	/// the module was parked with. Nothing happens for a module in any
+	/// other state, and for one that was parked with a failure.
+	public mutating func adoptParkedModule(_ name: String) {
+		guard case .parked(_, .none)? = moduleRegistry.records[name]?.state else {
+			return
+		}
+		moduleRegistry.records[name]?.state = .loaded
+	}
+
+	/// Forgets a parked module: a `use` has found another source under
+	/// the name. The record goes, with the roots of what it held; the
+	/// name is that of a module nothing has tried to load. Nothing
+	/// happens for a module in any other state.
+	public mutating func discardParkedModule(_ name: String) {
+		guard let record = moduleRegistry.records[name], case .parked = record.state else {
+			return
+		}
+		for entry in record.exports {
+			heap.removePermanentRoot(entry.root)
+		}
+		if let root = record.exportRoutine {
+			heap.removePermanentRoot(root)
+		}
+		for root in record.endPhasers {
+			heap.removePermanentRoot(root)
+		}
+		moduleRegistry.records[name] = nil
 	}
 
 	// MARK: Exports

@@ -8,7 +8,7 @@ RakuKit is an interpreter of the Raku language written in Swift: a library for e
 ## Project status
 
 > [!IMPORTANT]
-> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–21 are done (as of 2026-12-14). The library version is 0.1.0, and the API may still change.
+> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–22 are done (as of 2026-12-16). The library version is 0.1.0, and the API may still change.
 
 Done so far:
 
@@ -47,6 +47,8 @@ Everything after the program is passed to it as `@*ARGS`. Exit codes: the status
 rakuswift -e 'say "Hello"'
 rakuswift -I lib script.raku first second
 ```
+
+To start faster, `rakuswift` saves its starting state in a file. The directory is `~/Library/Caches/rakuswift`; the variable `RAKUKIT_STARTUP_CACHE` names another one. The value `off`, `0` or an empty value turns the file off. The first run after an update is slower, because it saves the file.
 
 ## Modules
 

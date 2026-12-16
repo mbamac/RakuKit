@@ -80,7 +80,7 @@ extension ExceptionName {
 //
 // The runtime keeps this in front of what the interpreter loop reads of
 // it: a field added here moves all of that.
-struct ControlSupport {
+struct ControlSupport: BitwiseCopyable {
 	var nextType = TypeID.null
 	var lastType = TypeID.null
 	var redoType = TypeID.null

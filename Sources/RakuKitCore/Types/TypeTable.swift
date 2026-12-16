@@ -172,6 +172,14 @@ public struct TypeTable: ~Copyable {
 
 	deinit {
 		let table = storage.pointee
+		TypeTable.releaseRecords(table)
+		table.records.deallocate()
+		storage.deallocate()
+	}
+
+	// Frees what the records of a table own and ends the records; the
+	// memory of the records themselves stays.
+	static func releaseRecords(_ table: TypeTableStorage) {
 		var index = 0
 		while index < table.count {
 			table.records[index].mro.deallocate()
@@ -191,8 +199,6 @@ public struct TypeTable: ~Copyable {
 			index += 1
 		}
 		table.records.deinitialize(count: table.count)
-		table.records.deallocate()
-		storage.deallocate()
 	}
 
 	static func makeRecord(name: String, parents: [TypeID], linearization: [TypeID]) -> TypeRecord {

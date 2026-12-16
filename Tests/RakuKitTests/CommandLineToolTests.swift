@@ -41,6 +41,12 @@ final class ToolSandbox {
 		try? FileManager.default.removeItem(at: root)
 	}
 
+	/// The directory of the tool's file of the starting state, for the
+	/// tests that turn it on; it is not made, the library makes it.
+	var cache: URL {
+		root.appendingPathComponent("startup-cache", isDirectory: true)
+	}
+
 	/// Writes a file in the working directory.
 	func write(_ name: String, _ text: String) throws {
 		try text.write(to: work.appendingPathComponent(name), atomically: true, encoding: .utf8)
@@ -98,7 +104,8 @@ func locateTool() -> URL? {
 ///   - input: The text the tool reads from its standard input, served from
 ///     a file of the sandbox; the null device when `nil`.
 ///   - environment: Variables added to the environment of the tool, which
-///     has only a home, a path and a language otherwise.
+///     has only a home, a path, a language and the switch that turns the
+///     file of the starting state off otherwise.
 func runTool(
 	_ tool: URL, _ arguments: [String], in sandbox: ToolSandbox, standardOutput: FileHandle? = nil, input: String? = nil,
 	environment: [String: String] = [:]
@@ -121,10 +128,18 @@ func runTool(
 	process.executableURL = tool
 	process.arguments = arguments
 	process.currentDirectoryURL = sandbox.work
+	// The file of the starting state is off unless a test says where it
+	// goes, so that no test of the tool writes to the real directory of
+	// caches of its user.
 	process.environment = [
 		"HOME": sandbox.home.path,
 		"PATH": "/usr/bin:/bin",
 		"LANG": "en_US.UTF-8",
+		"RAKUKIT_STARTUP_CACHE": "off",
+		// A tool built with coverage instrumentation writes its profile to the
+		// working directory by default; the profile goes beside the directories
+		// of the sandbox, so that tests of what the tool leaves behind do not see it.
+		"LLVM_PROFILE_FILE": sandbox.root.appendingPathComponent("coverage-%p.profraw").path,
 	].merging(environment) { _, added in added }
 	var inputHandle: FileHandle?
 	if let input {

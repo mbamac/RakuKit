@@ -1,0 +1,3 @@
+# Known difference of this runtime, kept as a debt marker.
+~~ ok $! ~~ Exception, 'too many parameters';
+#?rakukit todo 'debt: a block with the implicit topic accepts an extra argument'

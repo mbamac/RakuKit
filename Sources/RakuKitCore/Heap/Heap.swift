@@ -31,6 +31,9 @@ struct LargeRecord: BitwiseCopyable {
 struct PayloadEntry {
 	let finalize: (UnsafeMutableRawPointer) -> Void
 	let stride: Int
+	// Makes a second payload out of one, for the image of a heap; nil for
+	// a kind whose payloads cannot live in two heaps.
+	let copy: PayloadCopier?
 }
 
 // Grows a buffer of trivially copyable elements.
@@ -257,7 +260,7 @@ public struct Heap: ~Copyable {
 
 		// Strings are needed by everything, so their payload kind has a fixed
 		// number.
-		let strKind = registerPayloadKind(StrPayload.self)
+		let strKind = registerPayloadKind(StrPayload.self, copy: Heap.sharingCopier(of: StrPayload.self))
 		precondition(strKind == PayloadKind.str, "the string payload has to be the first registered kind")
 	}
 

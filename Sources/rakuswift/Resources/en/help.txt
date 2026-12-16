@@ -16,6 +16,11 @@ Options, all of them before the program:
 
 Everything after the program is given to it as its arguments (@*ARGS).
 The variable RAKULIB lists more module directories, separated by commas.
+The variable RAKUKIT_STARTUP_CACHE names the directory where rakuswift keeps
+its starting state, so that later runs start faster. When it is not set, the
+directory is ~/Library/Caches/rakuswift. The value 'off', '0' or an empty
+value turns this off. The first run after an update is slower, because it
+saves the state.
 
 Exit status: what the program passed to 'exit'; 0 when it ends normally;
 1 when it does not compile or fails; 2 for a wrong command line.

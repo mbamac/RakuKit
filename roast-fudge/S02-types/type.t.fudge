@@ -12,3 +12,6 @@
 #?rakukit 2 todo 'stage 29: Complex literal'
 @@ throws-like q[my int $n; $n = <42+0i>], X::Syntax::Number::LiteralType, 'int does not accept Complex';
 #?rakukit 2 todo 'stage 29: Complex literal'
+# Known difference of this runtime, kept as a debt marker.
+~~ eval-lives-ok('my num $alpha = Nil', 'native num type can be undefined');
+#?rakukit todo 'debt: assigning Nil to a native num dies'

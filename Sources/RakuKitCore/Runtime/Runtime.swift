@@ -315,7 +315,10 @@ public struct Runtime: ~Copyable {
 				errorNumber: errno
 			)
 		}
-		let codeKind = heap.registerPayloadKind(CodePayload.self)
+		// A copy of the payload shares the buffers of the code, which
+		// nothing writes once the code is assembled; the address of the
+		// constant pool in it is set right by whoever places the copy.
+		let codeKind = heap.registerPayloadKind(CodePayload.self, copy: Heap.sharingCopier(of: CodePayload.self))
 		precondition(codeKind == PayloadKind.code, "the code payload has to be the second registered kind")
 		// The representations recognized by their kind number alone.
 		let bigIntKind = heap.registerRawKind()

@@ -100,6 +100,33 @@ public final class Interpreter: Sendable {
 		/// `nil`, the initial value, leaves it undefined.
 		public var executablePath: String? = nil
 
+		/// The absolute path of a directory where the interpreter keeps
+		/// what makes the next start of the same program fast: the state
+		/// an interpreter is in before it runs anything, as a file. `nil`,
+		/// the initial value, keeps no file: the library writes nothing
+		/// unless a directory is named here.
+		///
+		/// With a directory, the first interpreter of a process takes its
+		/// state from the file there, and writes the file when there is
+		/// none that fits. A file fits one build of the host program and
+		/// the modules shipped with it; the directory keeps the files of
+		/// a few builds, and removes those nobody has used for two weeks.
+		/// A directory that is not there is made, for the user of the
+		/// process alone. Nothing about the directory is ever an error
+		/// and nothing is reported: when a file cannot be read or
+		/// written, the interpreter starts the way it does without one,
+		/// and behaves the same.
+		///
+		/// The content of the directory is trusted like the program
+		/// itself. Name a directory that belongs to the user of the
+		/// process and that nobody else can write to, such as one below
+		/// the caches directory of the application; a directory or file
+		/// that somebody else owns or can write to is passed by. The
+		/// setting says nothing about what the program may reach: it
+		/// applies whatever ``systemAccess`` says, and the program sees
+		/// nothing of it.
+		public var startupCacheDirectory: String? = nil
+
 		/// Creates the settings of an isolated interpreter: no access to
 		/// the system, no arguments, an empty environment.
 		public init() {}

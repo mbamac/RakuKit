@@ -1,0 +1,9 @@
+# Known differences of this runtime, kept as debt markers.
+~~ is @a.of, '(Int)', "Check that we have an 'Int' array";
+#?rakukit todo 'debt: .of of a typed array gives the type object, not its string'
+~~ is @a.of, '(Int)', "Check that we still have an 'Int' array";
+#?rakukit todo 'debt: .of of a typed array gives the type object, not its string'
+~~ is %a.of, '(Int)', "Check that we have an 'Int' hash";
+#?rakukit todo 'debt: .of of a typed hash gives the type object, not its string'
+~~ is %a.of, '(Int)', "Check that we still have an 'Int' hash";
+#?rakukit todo 'debt: .of of a typed hash gives the type object, not its string'

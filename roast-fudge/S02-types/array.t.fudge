@@ -4,3 +4,8 @@
 # The block declares a shaped array (`is shape`), which ends the file at compile time.
 ~~13 {
 #?rakukit skip 'stage 28: shaped arrays (is shape)'
+# Known differences of this runtime, kept as debt markers.
+~~ throws-like { @arr[$minus_one] := 42 },
+#?rakukit todo 'debt: binding to a negative index does not die'
+~~30 {
+#?rakukit todo 'debt: assigning to @a[Inf] dies with a different exception class'

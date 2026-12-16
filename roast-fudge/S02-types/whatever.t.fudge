@@ -1,5 +1,7 @@
 # The markers inherited from the reference implementation on the EVAL warning
-# check and on the regex closure are dropped; the dummy assignment to `*` stays
-# inherited (assigning to a Whatever is an error in the language).
+# check and on the regex closure are dropped; the dummy assignment to `*` gets
+# an own debt marker (assigning to a Whatever is an error in the language).
+~~ eval-lives-ok ' * = 5 ', 'can dummy-asign to *';
+#?rakukit todo 'debt: dummy assignment to * is an error'
 ~~ is_run "my &f = EVAL '*+*'", { err => '' }, '*+* does not warn from inside EVAL';
 ~~38 {

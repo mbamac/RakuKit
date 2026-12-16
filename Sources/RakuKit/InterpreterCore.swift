@@ -387,8 +387,13 @@ final class InterpreterCore: @unchecked Sendable {
 			// the program itself does.
 			Compiler.installEval(into: &runtime, sources: InterpreterCore.moduleSources)
 			// The part of the core written in Raku comes last: it is
-			// compiled with everything above in place.
-			try Compiler.loadCorePrelude(into: &runtime, modules: InterpreterCore.preludeModule)
+			// compiled with everything above in place, or taken from the
+			// snapshot an earlier interpreter of the process left, or an
+			// earlier process in the directory the host named for that.
+			// Nothing of the host is in the runtime yet, so every
+			// interpreter is in the same state here.
+			try Compiler.startRuntime(
+				&runtime, modules: InterpreterCore.preludeModule, cacheDirectory: configuration.startupCacheDirectory)
 			runtime.outputHandler = { channel, text in
 				handlers.deliver(text, to: channel)
 			}

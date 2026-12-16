@@ -181,6 +181,34 @@ func parse(_ words: [String]) throws(UsageError) -> Invocation {
 	return invocation
 }
 
+// The directory of the file of the starting state, from the value of
+// `RAKUKIT_STARTUP_CACHE`. Without the variable it is one of the tool's own
+// below the caches of the user; `off`, `0` or an empty value turn the file
+// off; any other value names the directory, and a relative one is taken
+// from the working directory, because the library passes a relative path
+// by. The library makes, checks and tidies the directory and stays silent
+// about it, so the tool only names it.
+func startupCacheDirectory(_ setting: String?) -> String? {
+	guard let setting else {
+		return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+			.appending(path: "rakuswift", directoryHint: .notDirectory)
+			.path(percentEncoded: false)
+	}
+	if setting.isEmpty || setting == "off" || setting == "0" {
+		return nil
+	}
+	if setting.hasPrefix("/") {
+		return setting
+	}
+	// Joined as text, not resolved: `..` after a symbolic link must mean
+	// what the system makes of it.
+	let workingDirectory = FileManager.default.currentDirectoryPath
+	guard workingDirectory.hasPrefix("/") else {
+		return nil
+	}
+	return workingDirectory.hasSuffix("/") ? workingDirectory + setting : workingDirectory + "/" + setting
+}
+
 // MARK: Running
 
 // A closed pipe on the output must end the process quietly. Restoring the
@@ -266,6 +294,7 @@ configuration.preloadedModules = invocation.modules
 // absolute path of the binary.
 configuration.executablePath = Bundle.main.executableURL?.resolvingSymlinksInPath().path
 	?? URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
+configuration.startupCacheDirectory = startupCacheDirectory(ProcessInfo.processInfo.environment["RAKUKIT_STARTUP_CACHE"])
 
 let result: Interpreter.ProgramResult
 do {

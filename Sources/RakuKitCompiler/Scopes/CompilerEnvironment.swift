@@ -1378,6 +1378,8 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				throw SyntaxError(.adHoc(payload: message), at: place.position, in: place.source)
 			}
 			throw SyntaxError(.custom(typeName: typeName, fields: [], message: message), at: place.position, in: place.source)
+		case .parked(let text, let failure)?:
+			try loadParkedModule(name, text: text, failure: failure, runtime, at: place)
 		case nil:
 			try loadNewModule(name, runtime, at: place)
 		}
@@ -1394,6 +1396,39 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// Finds, compiles and runs a module nothing has tried to load yet.
 	@inline(never)
 	func loadNewModule(_ name: String, _ runtime: UnsafeMutablePointer<Runtime>, at place: Place) throws {
+		let module = try findModule(name, runtime, at: place)
+		try runModule(name, module, runtime, at: place)
+	}
+
+	// Acts on a `use` of a module that was run ahead of every program. The
+	// module is looked for as if nothing had happened: a source with the
+	// text the module was parked with means the record is the module, and
+	// the unit is not run again. Any other source is a module of the
+	// program's own under the same name; the record goes and that source
+	// is loaded like every new module.
+	@inline(never)
+	func loadParkedModule(
+		_ name: String, text: TextDigest, failure: String?, _ runtime: UnsafeMutablePointer<Runtime>, at place: Place
+	) throws {
+		let module = try findModule(name, runtime, at: place)
+		guard TextDigest(of: module.text) == text else {
+			runtime.pointee.discardParkedModule(name)
+			try runModule(name, module, runtime, at: place)
+			return
+		}
+		if let failure {
+			// What the first `use` of a module that fails leaves and
+			// throws.
+			runtime.pointee.failModule(name, typeName: CompilerEnvironment.moduleFailureTypeName, message: failure)
+			throw SyntaxError(.adHoc(payload: failure), at: place.position, in: place.source)
+		}
+		runtime.pointee.adoptParkedModule(name)
+	}
+
+	// Finds the source of a module in the places modules are looked for
+	// in.
+	@inline(never)
+	func findModule(_ name: String, _ runtime: UnsafeMutablePointer<Runtime>, at place: Place) throws -> ModuleSource {
 		guard runtime.pointee.moduleLoadingDepth < Runtime.maximumModuleDepth else {
 			throw SyntaxError(
 				.adHoc(payload: "More than \(Runtime.maximumModuleDepth) modules are being loaded one inside the other, at '\(name)'"),
@@ -1418,6 +1453,12 @@ public final class CompilerEnvironment: CompilationEnvironment {
 					message: message),
 				at: place.position, in: place.source)
 		}
+		return module
+	}
+
+	// Compiles and runs the unit of a module that has no record yet.
+	@inline(never)
+	func runModule(_ name: String, _ module: ModuleSource, _ runtime: UnsafeMutablePointer<Runtime>, at place: Place) throws {
 		// The record exists before the unit is read: a `use` of the same
 		// name inside finds the circle, and the unit's `END` blocks have
 		// somewhere to go.

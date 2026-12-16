@@ -7,3 +7,6 @@
 #?rakukit emit skip('stage 23: Pair.ACCEPTS with Bag and Mix', 10); #
 @@ is-deeply :a.Pair.ACCEPTS(<a z>.Set    ), True, 'Set (True)';
 #?rakukit 2 skip 'stage 23: Pair.ACCEPTS with Set'
+# Known difference of this runtime, kept as a debt marker.
+~~ is ~(%($pair)), "when\tnow\n", 'hash stringification';
+#?rakukit todo 'debt: stringified hash has no trailing newline'

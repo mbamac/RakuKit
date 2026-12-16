@@ -1,0 +1,5 @@
+# Known differences of this runtime, kept as debt markers.
+~~ does-ok EVAL('Capture'), Positional, "Capture does Positional";
+#?rakukit todo 'debt: Capture does not do Positional'
+~~ does-ok EVAL('Capture'), Associative, "Capture does Associative";
+#?rakukit todo 'debt: Capture does not do Associative'

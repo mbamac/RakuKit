@@ -175,6 +175,23 @@ final class ProducerLink {
 // The Swift payload of a `Seq`.
 struct ProducerPayload {
 	let link: ProducerLink
+
+	// The copier of the payload (`PayloadCopier`). A producer is state
+	// that changes, so the copy gets a producer of its own; one that has
+	// a task is in the middle of its code and cannot be copied. The
+	// owner is the same reference: the copy lies at the same place of
+	// another heap.
+	static func copy(_ source: UnsafeRawPointer, _ destination: UnsafeMutableRawPointer) -> Bool {
+		let original = source.assumingMemoryBound(to: ProducerPayload.self).pointee.link.producer
+		guard original.task == nil, original.state == .fresh || original.state == .done else {
+			return false
+		}
+		let producer = Producer()
+		producer.state = original.state
+		producer.owner = original.owner
+		destination.initializeMemory(as: ProducerPayload.self, repeating: ProducerPayload(link: ProducerLink(producer)), count: 1)
+		return true
+	}
 }
 
 // The producers of one runtime that have a task, and the tasks that are
@@ -1174,7 +1191,7 @@ extension Runtime {
 	/// producers known to the heap. Called once, when the runtime is
 	/// created, after the routines of `for` loops are in place.
 	mutating func installCoreSequences() {
-		producers.kind = heap.registerPayloadKind(ProducerPayload.self)
+		producers.kind = heap.registerPayloadKind(ProducerPayload.self, copy: ProducerPayload.copy)
 		_ = heap.addLateRootSource(context: Unmanaged.passUnretained(producers).toOpaque(), scan: Runtime.scanProducers)
 		registerRoutine(Runtime.gatherRoutineName, CoreSequences.gather)
 		registerRoutine(Runtime.loopCollectRoutineName, CoreSequences.loopCollect)

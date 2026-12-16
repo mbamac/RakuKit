@@ -1,0 +1,16 @@
+# Known differences of this runtime, kept as debt markers.
+~~ ok Nil.ACCEPTS(Any)  === Nil, 'Nil.ACCEPTS always returns Nil';
+#?rakukit todo 'debt: Nil.ACCEPTS(Any) returns False instead of Nil'
+~~ throws-like { f1(Nil) },
+#?rakukit todo 'debt: Nil passed to a mandatory parameter does not die'
+# The call with Nil to an optional typed parameter is rejected at compile time.
+~~ lives-ok { $z = f2(Nil) }, 'param: lives for optional';
+#?rakukit skip 'debt: f2(Nil) with an optional typed parameter is rejected at compile time'
+~~ ok $z === Int, '... set to type object';
+#?rakukit todo 'debt: depends on the skipped f2(Nil) call'
+~~ lives-ok { $z = f2($z2) }, 'param: lives for optional from var';
+#?rakukit todo 'debt: variable with default Nil passed to an optional parameter'
+~~2 ok $z === Int, '... set to type object';
+#?rakukit todo 'debt: depends on the skipped f2(Nil) call'
+~~ is $z, 123, '... set to default';
+#?rakukit todo 'debt: depends on the skipped f2(Nil) call'

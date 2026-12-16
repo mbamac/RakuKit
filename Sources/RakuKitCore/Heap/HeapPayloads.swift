@@ -1,6 +1,33 @@
 // Swift values stored inside heap cells.
 
+/// Makes a second Swift payload out of one: the way a payload gets into
+/// the image of a heap, and from the image into another heap.
+///
+/// The destination holds the bytes of the source already, as plain memory
+/// that owns nothing; the function initializes it as a value of its own.
+/// The two payloads then live and die apart, in heaps that different
+/// threads may use, so they share only what never changes. The function
+/// keeps no state: it is called for heaps of several interpreters at once.
+///
+/// - Parameters:
+///   - source: An initialized payload. It is only read.
+///   - destination: Where the second payload is made.
+/// - Returns: `false` when this payload cannot be copied in the state it
+///   is in; the destination is then left as plain memory.
+public typealias PayloadCopier = (_ source: UnsafeRawPointer, _ destination: UnsafeMutableRawPointer) -> Bool
+
 extension Heap {
+	/// The copier of a payload type whose plain copy is a payload of its
+	/// own: a value type whose references, if it has any, lead only to
+	/// memory nobody writes any more (the text of a string, the
+	/// instructions of code).
+	public static func sharingCopier<T>(of type: T.Type) -> PayloadCopier {
+		{ source, destination in
+			destination.initializeMemory(as: T.self, from: source.assumingMemoryBound(to: T.self), count: 1)
+			return true
+		}
+	}
+
 	/// Registers a Swift type that will be stored as a payload in heap cells.
 	///
 	/// A payload is an initialized Swift value placed after the traced fields
@@ -9,11 +36,16 @@ extension Heap {
 	/// every cell that carries it: when the collector frees the cell, or when
 	/// the heap itself is destroyed.
 	///
-	/// - Parameter type: The payload type; its alignment must not exceed 16.
+	/// - Parameters:
+	///   - type: The payload type; its alignment must not exceed 16.
+	///   - copy: How a payload of the kind gets into the image of a heap
+	///     and from there into another heap, see ``PayloadCopier``.
+	///     Without one, a heap that holds a live payload of the kind has
+	///     no image.
 	/// - Returns: The kind to pass to
 	///   ``allocateWithPayload(type:payload:kind:fieldCount:flags:aux:)``.
 	///   At most 255 kinds can be registered in one heap.
-	public mutating func registerPayloadKind<T>(_ type: T.Type) -> PayloadKind {
+	public mutating func registerPayloadKind<T>(_ type: T.Type, copy: PayloadCopier? = nil) -> PayloadKind {
 		precondition(payloadKindCount < 256, "too many payload kinds")
 		precondition(MemoryLayout<T>.alignment <= Heap.granuleBytes, "a payload cannot be aligned stricter than a granule")
 		let kind = PayloadKind(raw: UInt8(payloadKindCount))
@@ -21,7 +53,8 @@ extension Heap {
 			finalize: { pointer in
 				_ = pointer.assumingMemoryBound(to: T.self).deinitialize(count: 1)
 			},
-			stride: MemoryLayout<T>.stride
+			stride: MemoryLayout<T>.stride,
+			copy: copy
 		)
 		(payloadEntries + payloadKindCount).initialize(to: entry)
 		payloadKindCount += 1
@@ -46,7 +79,7 @@ extension Heap {
 		let kind = PayloadKind(raw: UInt8(payloadKindCount))
 		// The stride of zero matches no Swift payload, which keeps the
 		// payload accessors from accepting such a cell.
-		let entry = PayloadEntry(finalize: { _ in }, stride: 0)
+		let entry = PayloadEntry(finalize: { _ in }, stride: 0, copy: nil)
 		(payloadEntries + payloadKindCount).initialize(to: entry)
 		payloadKindCount += 1
 		return kind
