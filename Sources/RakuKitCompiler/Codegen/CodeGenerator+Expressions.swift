@@ -678,6 +678,9 @@ extension CodeGenerator {
 			}
 			if let native = declaration.type?.native, let initializer = declaration.initializer {
 				try checkNativeInitializer(native, declaration.variable, initializer, at: position)
+				if let sized = declaration.type?.sizedNative {
+					try checkSizedInitializer(sized, declaration.variable, initializer)
+				}
 			} else if declaration.initializer == nil, declaration.type != nil {
 				try requireInitializer(for: declaration, runtime)
 			} else if declaration.type != nil {
@@ -1273,6 +1276,55 @@ extension CodeGenerator {
 		)
 	}
 
+	// An integer literal outside the range of a native type with a size
+	// is refused where a variable of the type is declared with it. Only
+	// there, and only a literal: a value that is computed, or assigned
+	// later, is cut down to the type when the program runs.
+	@inline(never)
+	func checkSizedInitializer(_ sized: SizedNativeType, _ variable: Variable, _ initializer: Initializer) throws {
+		guard case .assign(let value) = initializer, let bits = sized.integerBits else {
+			return
+		}
+		var isNegative = false
+		var literal = value
+		if case .prefix(let reference, let operand) = value.kind, reference.canonicalSymbol == "-" {
+			isNegative = true
+			literal = operand
+		}
+		// A literal too long for a machine word is refused when the
+		// program runs, like for every native integer.
+		guard case .integer(let written) = literal.kind, let magnitude = UInt64(written.digits, radix: written.radix) else {
+			return
+		}
+		let greatest: UInt64
+		let least: UInt64
+		if sized.isUnsigned {
+			greatest = bits == 64 ? UInt64.max : (UInt64(1) << UInt64(bits)) - 1
+			least = 0
+		} else {
+			least = UInt64(1) << UInt64(bits - 1)
+			greatest = least - 1
+		}
+		guard magnitude > (isNegative ? least : greatest) else {
+			return
+		}
+		let range = "\(sized.isUnsigned || least == 0 ? "0" : "-\(least)")..\(greatest)"
+		let got = source.text(in: value.range)
+		throw SyntaxError(
+			.custom(
+				typeName: "X::OutOfRange",
+				fields: [
+					SyntaxError.Field("what", .string("Literal for the native variable '\(variable.text)' of type \(sized.rawValue)")),
+					SyntaxError.Field("got", .string(got)),
+					SyntaxError.Field("range", .string(range)),
+				],
+				message: "Literal for the native variable '\(variable.text)' of type \(sized.rawValue) out of range. Is: \(got), should be in \(range)"
+			),
+			at: value.range.lowerBound,
+			in: source
+		)
+	}
+
 	// `target := value`: the variable stands for what the right side gives
 	// from now on: its container when it gives one, so that both names
 	// mean one variable, and otherwise the value itself, which cannot be
@@ -1409,11 +1461,23 @@ extension CodeGenerator {
 		case .code:
 			asked = .code
 		}
+		// An array or a hash declared with a type of its elements takes
+		// only one held to that type.
+		var elements: TypeID?
+		if asked != .code, let constraint = declaredBindingType(of: variable.text), constraint.native == nil,
+			constraint.arguments == nil, constraint.coercionSource == nil, let found = typeID(named: constraint.name.text, runtime)
+		{
+			elements = found
+		}
 		let mark = nextRegister
-		let window = try allocate(2, at: position)
+		let window = try allocate(3, at: position)
 		builder.emit(.move, window, value)
 		builder.emitLoadInt(window.advanced(by: 1), Int64(asked.rawValue))
-		builder.emitCallNative(runtime.bindingIntrinsics.checkSigilBinding, window, argumentCount: 2)
+		if let elements {
+			let wanted = builder.constant(typeObject: elements)
+			builder.emit(.loadConst, window.advanced(by: 2), wanted)
+		}
+		builder.emitCallNative(runtime.bindingIntrinsics.checkSigilBinding, window, argumentCount: elements == nil ? 2 : 3)
 		release(to: mark)
 	}
 

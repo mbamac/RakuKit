@@ -64,11 +64,21 @@ enum NumericFunctions {
 		return try NumberConversions.truncatedInteger(&runtime, runtime.numify(arguments[1]))
 	}
 
+	// `Num.new(VALUE)`: what the value's own method `Num` makes of it; a
+	// value without one is refused.
 	static func numNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		if arguments.count < 2 {
 			return .num(0)
 		}
-		return .num(Ordering.double(&runtime, try runtime.numify(arguments[1])))
+		let value = runtime.heap.decont(arguments[1])
+		if value.isNum {
+			return value
+		}
+		let answer = runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("Num"), on: value))
+		if answer.isNum || runtime.isFailure(answer) {
+			return answer
+		}
+		return .num(Ordering.double(&runtime, try runtime.numify(answer)))
 	}
 
 	// The number of the first argument; a type object has none.
@@ -133,7 +143,23 @@ enum NumericFunctions {
 	}
 
 	static func ceiling(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try rounded(&runtime, arguments, "ceiling", .up)
+		if arguments.count == 1, isNativeNumVariable(runtime, arguments[0]) {
+			// `ceiling` of a `num` variable is a `num`.
+			return .num(runtime.heap.decont(arguments[0]).numValue.rounded(.up))
+		}
+		return try rounded(&runtime, arguments, "ceiling", .up)
+	}
+
+	// A variable declared `num`, as a routine gets it.
+	static func isNativeNumVariable(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		guard value.isContainer, runtime.heap.typeID(of: value) == .scalar else {
+			return false
+		}
+		let descriptor = runtime.heap.field(value.ref, ScalarLayout.descriptor)
+		guard descriptor.isObject, runtime.heap.decont(value).isNum else {
+			return false
+		}
+		return DescriptorFlags(rawValue: runtime.heap.aux(of: descriptor.ref)).contains(.nativeNum)
 	}
 
 	static func truncate(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {

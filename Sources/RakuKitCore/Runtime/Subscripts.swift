@@ -117,6 +117,48 @@ extension Runtime {
 		return .container(container)
 	}
 
+	/// The name of the method that tells whether the elements of a class
+	/// that does the role named ``keyedRoleName`` can be changed. It is
+	/// asked of the type object.
+	public static let keyedMutabilityMethodName = "mutable"
+
+	// A subscript with a key of a container that holds the type object
+	// of a class of keyed elements (a set, a bag, a mix) first makes the
+	// container hold an empty object of the class, as a subscript of an
+	// empty variable makes it hold a hash; here already when the element
+	// is read, because what the element is belongs to the object. A
+	// class whose elements cannot be changed refuses. `receiver` is the
+	// type object, `target` the container, in rooted memory. Returns the
+	// new object, which the container keeps alive, or nil for every
+	// other type object.
+	@inline(never)
+	mutating func vivifiedKeyedObject(_ receiver: Value, in target: Value) throws(Raise) -> Value? {
+		guard hasSubscriptMethod(classSupport.atKey, receiver) else {
+			return nil
+		}
+		let type = heap.typeID(of: receiver)
+		guard takesKeyType(type), let asker = symbols.lookup(Runtime.keyedMutabilityMethodName),
+			types.findMethod(asker, in: type).isPresent
+		else {
+			return nil
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let answer = heap.keep(try callMethod(asker, on: receiver))
+		guard try truth(of: answer) else {
+			let message = "Cannot modify an immutable '\(types.name(of: type))' type object"
+			guard types.classInfo(defineExceptionType(.assignmentRO)) != nil else {
+				// No class with attributes to fill in.
+				throw fail(.readOnlyAssignment, message)
+			}
+			let exception = heap.keep(makeException(.assignmentRO, message: message, fields: [(name: "value", value: receiver)]))
+			throw raise(exception: exception)
+		}
+		let made = heap.keep(try callMethod(classSupport.new, on: receiver))
+		try assign(made, to: target)
+		return made
+	}
+
 	// Tells whether a container that stands for an element is one made by
 	// `elementThroughMethod`.
 	func isSubscriptProxy(_ container: ObjRef) -> Bool {
@@ -125,14 +167,15 @@ extension Runtime {
 
 	// An assignment to the container `elementThroughMethod` made: the
 	// class of the owner is told. The container and the value lie in
-	// rooted memory; the caller stores the value into the container
-	// afterwards, so that it reads as what was assigned.
-	mutating func storeThroughProxy(_ container: ObjRef, _ value: Value) throws(Raise) {
+	// rooted memory. Returns what the method answered, not rooted: the
+	// caller stores it into the container, which then reads as what the
+	// assignment gave.
+	mutating func storeThroughProxy(_ container: ObjRef, _ value: Value) throws(Raise) -> Value {
 		let owner = heap.field(container, VivifierLayout.array)
 		let place = heap.field(container, VivifierLayout.index)
 		let positional = heap.field(container, SubscriptProxyLayout.isPositional) == .bool(true)
 		let writer = positional ? classSupport.assignPos : classSupport.assignKey
-		_ = try callMethod(writer, on: owner, [place, value])
+		return try callMethod(writer, on: owner, [place, value])
 	}
 
 	// MARK: Existence and removal
@@ -170,6 +213,11 @@ extension Runtime {
 		let asker = positional ? classSupport.existsPos : classSupport.existsKey
 		guard hasSubscriptMethod(asker, receiver) else {
 			return nil
+		}
+		if !positional, heap.header(of: receiver.ref).isTypeObject, takesKeyType(heap.typeID(of: receiver)) {
+			// The type of a set, a bag or a mix has no elements, and
+			// asking makes none.
+			return false
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
@@ -875,7 +923,13 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let keyType: Value = keys == .null ? .absent : .object(types.typeObject(of: keys))
-		let hash = heap.keep(makeObjectHash(keyType: keyType, type: type))
+		var descriptor = ObjRef.null
+		if let values = containerElementTypes[type.raw], values != .any {
+			// The values are held to the type the hash type names.
+			descriptor = makeDescriptor(constraint: values, defaultValue: .object(types.typeObject(of: values)), name: "")
+			heap.protect(.object(descriptor))
+		}
+		let hash = heap.keep(makeObjectHash(keyType: keyType, descriptor: descriptor, type: type))
 		try CoreSubscripts.fill(&self, hash, arguments, from: first)
 		return hash
 	}
@@ -1049,7 +1103,20 @@ enum CoreSubscripts {
 		let name = "Hash[\(runtime.typeName(of: valueType)),\(runtime.typeName(of: keyType))]"
 		let type = runtime.objectHashType(named: name)
 		runtime.objectHashKeyTypes[type.raw] = runtime.heap.typeID(of: keyType)
-		let hash = runtime.heap.keep(runtime.makeObjectHash(keyType: keyType, type: type))
+		var descriptor = ObjRef.null
+		if valueType.isObject {
+			// The type of the values, which a binding to `my T %h` is
+			// checked against.
+			let values = runtime.heap.typeID(of: valueType)
+			runtime.containerElementTypes[type.raw] = values
+			if values != .any {
+				// The values are held to their type (`my Bool %h{Mu}`);
+				// one that takes anything needs no descriptor.
+				descriptor = runtime.makeDescriptor(constraint: values, defaultValue: valueType, name: "")
+				runtime.heap.protect(.object(descriptor))
+			}
+		}
+		let hash = runtime.heap.keep(runtime.makeObjectHash(keyType: keyType, descriptor: descriptor, type: type))
 		try fill(&runtime, hash, arguments, from: 2)
 		return hash
 	}

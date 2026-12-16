@@ -108,20 +108,6 @@
 #?rakukit skip 'stage 38: ::(...) name lookup'
 @@ ok ::('%oihs9'), 'implied scope declarator behaves like `our`';
 #?rakukit skip 'stage 38: ::(...) name lookup'
-# bag() is the Bag type of stage 23 (an undeclared routine ends the file); the
-# declarations are commented out and the assertions about them skipped.
-@@ constant  %iihs8 = bag(<a a a b c>);
-#?rakukit emit # stage 23: bag
-@@ is-deeply %iihs8, bag(<a a a b c>), 'Bag remains same';
-#?rakukit skip 'stage 23: bag'
-@@ my constant %mihs8 = bag(<a a a b c>);
-#?rakukit emit # stage 23: bag
-@@ is-deeply   %mihs8, bag(<a a a b c>), 'Bag remains same';
-#?rakukit skip 'stage 23: bag'
-@@ our constant %oihs8 = bag(<a a a b c>);
-#?rakukit emit # stage 23: bag
-@@ is-deeply    %oihs8, bag(<a a a b c>), 'Bag remains same';
-#?rakukit skip 'stage 23: bag'
 # The object hash literal :{...} is stage 27; each declaration is commented out
 # and the assertion about it is skipped.
 @@ constant  %iihs6 = :{:42foo, :70bar};

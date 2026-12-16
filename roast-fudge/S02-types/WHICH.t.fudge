@@ -6,8 +6,7 @@
 # embedded comment closed on its own line, because emit joins its text with
 # the next line and a trailing line comment would swallow it.
 @@ plan 7 + 4 * ( @normal + @exception + @concurrent + @moar ) + 2*@definite;
-#?rakukit emit my %cut-names; %cut-names{$_} = True for <byte int int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 num num32 num64 str Instant Duration Deprecation>; #`('stage 23: native sized types, Instant, Duration, Deprecation')
-#?rakukit emit %cut-names{$_} = True for <Hashray>; #`('stage 27: Hashray role')
+#?rakukit emit my %cut-names; %cut-names{$_} = True for <Hashray>; #`('stage 27: Hashray role')
 #?rakukit emit %cut-names{$_} = True for <IntAttrRef IntLexRef IntPosRef NumAttrRef NumLexRef NumPosRef StrAttrRef StrLexRef StrPosRef UIntAttrRef UIntLexRef UIntPosRef>; #`('stage 28: native references')
 #?rakukit emit %cut-names{$_} = True for <Parameter>; #`('stage 31: Parameter')
 #?rakukit emit %cut-names{$_} = True for <Operator OperatorProperties>; #`('stage 33: operator metadata types')

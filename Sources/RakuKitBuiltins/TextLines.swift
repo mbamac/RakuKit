@@ -129,6 +129,49 @@ enum TextLines {
 		return runtime.heap.makeStr(String(text))
 	}
 
+	// Registered behind everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installChop(into runtime: inout Runtime) {
+		runtime.addMethod("chop", to: .cool, coolChop)
+		runtime.registerRoutine("chop", chopRoutine)
+	}
+
+	// `.chop`: the text without its last character. `.chop(N)`: without
+	// its last N characters; nothing is left when it has no more than N,
+	// and all of it when N is negative.
+	static func coolChop(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, "chop", "Str", invocant)
+		}
+		if arguments.count > 2 {
+			throw runtime.fail(.wrongArgumentCount, "chop takes at most 1 argument, but got \(arguments.count - 1)")
+		}
+		let text = Array(try runtime.stringify(invocant))
+		var count = 1
+		if arguments.count == 2 {
+			let number = try NumberConversions.truncatedInteger(&runtime, try runtime.numify(arguments[1]))
+			// A count beyond every machine integer takes everything.
+			count = number.isInt ? Int(clamping: number.intValue) : (runtime.intSign(number) < 0 ? -1 : Int.max)
+		}
+		if count < 0 {
+			return runtime.heap.makeStr(String(text))
+		}
+		return runtime.heap.makeStr(text.count > count ? String(text.dropLast(count)) : "")
+	}
+
+	// `chop TEXT`, `chop TEXT, N`: what `.chop` of the text gives.
+	static func chopRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 1 || arguments.count == 2 else {
+			throw runtime.fail(.wrongArgumentCount, "chop takes 1 or 2 arguments, but got \(arguments.count)")
+		}
+		let symbol = runtime.symbols.intern("chop")
+		if arguments.count == 2 {
+			return try runtime.callMethod(symbol, on: arguments[0], [arguments[1]])
+		}
+		return try runtime.callMethod(symbol, on: arguments[0])
+	}
+
 	// `chomp TEXT`: what `.chomp` of the text gives; the text itself is
 	// left as it is.
 	static func chompRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {

@@ -92,4 +92,9 @@ public func installBuiltins(into runtime: inout Runtime) {
 	ExceptionForms.installFail(into: &runtime)
 	RangeMethods.installEndAdverbs(into: &runtime)
 	TypeObjectForms.install(into: &runtime)
+	Versions.installOrder(into: &runtime)
+	SleepAndRandom.installClock(into: &runtime)
+	Deprecations.install(into: &runtime)
+	TextLines.installChop(into: &runtime)
+	CharacterMethods.installCodes(into: &runtime)
 }

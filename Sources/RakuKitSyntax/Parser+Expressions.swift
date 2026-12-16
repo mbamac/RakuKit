@@ -62,6 +62,11 @@ extension Parser {
 		case metaMethodCall(MethodCallSuffix)
 		/// A subscript; the range covers the brackets and the adverbs after them.
 		case subscripted(kind: SubscriptKind, index: Expr?, range: SourceRange, adverbs: [PairLiteral] = [])
+		/// A positional subscript of several dimensions, each of them one
+		/// index whatever the program does, as in `@a[1; $i]`: the element
+		/// under the first index subscripted with the next, and so on. The
+		/// range covers the brackets.
+		case nestedSubscripts(indices: [Expr], range: SourceRange)
 		/// A call of the term's value; the range covers the argument list.
 		case invocation(ArgumentList, range: SourceRange)
 		/// A call of a method named by a quoted string; the range runs from
@@ -94,8 +99,8 @@ extension Parser {
 			switch self {
 			case .symbol(let entry, _): return entry.precedence
 			case .hyper(let operation): return operation.precedence
-			case .methodCall, .metaMethodCall, .subscripted, .invocation, .indirectMethodCall, .routineCall, .prefixCall,
-				.hyperMethodCall, .codeCall, .power:
+			case .methodCall, .metaMethodCall, .subscripted, .nestedSubscripts, .invocation, .indirectMethodCall, .routineCall,
+				.prefixCall, .hyperMethodCall, .codeCall, .power:
 				return .methodCall
 			}
 		}
@@ -112,6 +117,7 @@ extension Parser {
 			case .methodCall(let suffix): return "." + suffix.name
 			case .metaMethodCall(let suffix): return ".^" + suffix.name
 			case .subscripted(let kind, _, _, _): return kind == .positional ? "[ ]" : "{ }"
+			case .nestedSubscripts: return "[ ]"
 			case .invocation: return "( )"
 			case .indirectMethodCall: return ".\"\""
 			}
@@ -598,6 +604,9 @@ extension Parser {
 				// front of it, changes what the subscript does.
 				var probe = lexer
 				try probe.skipWhitespace()
+				if !adverbsAreTooLoose, Parser.endsWithSeveralDimensions(postfixes), adverbFollows(at: probe.position) {
+					throw notYetImplemented("Adverbs on a subscript with several dimensions", at: probe.position)
+				}
 				if !adverbsAreTooLoose, adverbFollows(at: probe.position),
 					!(adverbsReachPrefixes && Parser.adverbGoesToPrefix(prefixes)),
 					case .subscripted(let kind, let index, let range, var adverbs)? = postfixes.last
@@ -659,6 +668,47 @@ extension Parser {
 			pending.append(.postfix(postfixes[lastPostfix]))
 			lastPostfix -= 1
 		}
+	}
+
+	/// True when the last of the postfixes read so far is a positional
+	/// subscript whose indices are cut by semicolons, in either of the two
+	/// forms the parser gives it.
+	///
+	/// A function of its own for the reason ``endsWithMethodCall(_:)`` is.
+	@inline(never)
+	static func endsWithSeveralDimensions(_ postfixes: [PostfixOperation]) -> Bool {
+		switch postfixes.last {
+		case .nestedSubscripts?:
+			return true
+		case .routineCall(let suffix)?:
+			// No program can write the call: the name range is empty only
+			// when the brackets stood for it.
+			return suffix.qualifier == nil && suffix.name == dimensionedElementRoutineName && suffix.nameRange.count == 0
+		default:
+			return false
+		}
+	}
+
+	/// The node for a subscript of several dimensions that are each one
+	/// index: a subscript for every dimension, each on the one before it.
+	/// Written that way the element is read, assigned to, bound and made
+	/// when it is missing like any element of a nested array.
+	/// - Parameters:
+	///   - indices: The indices, at least two.
+	///   - bracketRange: The source covered by the brackets.
+	///   - expression: What is subscripted.
+	@inline(never)
+	static func nestedSubscripts(_ indices: [Expr], bracketRange: SourceRange, on expression: Expr) -> Expr {
+		var result = expression
+		for (level, index) in indices.enumerated() {
+			// Every level but the last ends at its index, so that no two
+			// nodes cover the same source.
+			let end = level == indices.count - 1 ? bracketRange.upperBound : index.range.upperBound
+			let covered = SourceRange(bracketRange.lowerBound, end)
+			let node = Subscript(base: result, kind: .positional, index: index, bracketRange: covered)
+			result = Expr(kind: .subscripted(node), range: expression.range.union(covered))
+		}
+		return result
 	}
 
 	/// True when the last of the postfixes read so far is a method call.
@@ -1232,6 +1282,8 @@ extension Parser {
 		case .subscripted(let kind, let index, let range, let adverbs):
 			let node = Subscript(base: expression, kind: kind, index: index, bracketRange: range, adverbs: adverbs)
 			return Expr(kind: .subscripted(node), range: expression.range.union(range))
+		case .nestedSubscripts(let indices, let range):
+			return nestedSubscripts(indices, bracketRange: range, on: expression)
 		case .invocation(let arguments, let range):
 			let node = Invocation(callee: expression, arguments: arguments)
 			return Expr(kind: .invocation(node), range: expression.range.union(range))

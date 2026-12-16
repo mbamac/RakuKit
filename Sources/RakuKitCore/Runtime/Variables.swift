@@ -44,6 +44,18 @@ extension DescriptorFlags {
 	// Any of the three.
 	static let native: DescriptorFlags = [.nativeInt, .nativeNum, .nativeStr]
 
+	// The size of a native type that cuts down what it is given
+	// (`NativeTypes.swift`), beside one of the kinds above: two bits for
+	// the width (8, 16 and 32 bits; both for 32) and one for an integer
+	// without a sign. A descriptor with any of them is never the exact
+	// pattern the short ways of `int` and `num` look for, so every store
+	// into such a variable takes the full way.
+	static let nativeWidth8 = DescriptorFlags(rawValue: 1 << 10)
+	static let nativeWidth16 = DescriptorFlags(rawValue: 1 << 11)
+	static let nativeWidth32: DescriptorFlags = [.nativeWidth8, .nativeWidth16]
+	static let nativeUnsigned = DescriptorFlags(rawValue: 1 << 12)
+	static let nativeSized: DescriptorFlags = [.nativeWidth8, .nativeWidth16, .nativeUnsigned]
+
 	/// The container turns a value that is not of its type into one that
 	/// is, by calling the method named in ``DescriptorLayout/coercion`` on
 	/// the value (`my IO() $x`). Such a descriptor is never
@@ -597,9 +609,7 @@ extension Runtime {
 		let constraint: TypeID
 		let zero: Value
 		let flag: DescriptorFlags
-		switch native {
-		case .none:
-			return makeDescriptor(constraint: .mu, defaultValue: .object(core.anyObject), name: name)
+		switch native.kind {
 		case .int:
 			constraint = .int
 			zero = .int(0)
@@ -612,9 +622,11 @@ extension Runtime {
 			constraint = .str
 			zero = heap.keep(heap.makeStr(""))
 			flag = .nativeStr
+		default:
+			return makeDescriptor(constraint: .mu, defaultValue: .object(core.anyObject), name: name)
 		}
 		let descriptor = makeDescriptor(constraint: constraint, defaultValue: zero, name: name)
-		heap.setAux(of: descriptor, to: DescriptorFlags([.rw, flag]).rawValue)
+		heap.setAux(of: descriptor, to: DescriptorFlags([.rw, flag, sizeFlags(of: native)]).rawValue)
 		return descriptor
 	}
 
@@ -624,9 +636,11 @@ extension Runtime {
 	mutating func unbox(_ value: Value, as native: ParameterInfo.Native) throws(Raise) -> Value {
 		let kind: String
 		let short: String
-		switch native {
-		case .none:
-			return value
+		if native.isSized {
+			// A type with a size makes of the value what fits it.
+			return try narrow(value, to: native)
+		}
+		switch native.kind {
 		case .int:
 			if value.isInt {
 				return value
@@ -649,6 +663,11 @@ extension Runtime {
 			if value.isNum {
 				return value
 			}
+			if value == nilValue {
+				// The one native kind with a value that stands for none:
+				// not a number.
+				return .num(.nan)
+			}
 			kind = "number"
 			short = "a num"
 		case .str:
@@ -657,16 +676,31 @@ extension Runtime {
 			}
 			kind = "string"
 			short = "a str"
+		default:
+			return value
 		}
+		if let number = numberBesideText(value) {
+			// A number with its text is taken as the number.
+			return try unbox(number, as: native)
+		}
+		throw cannotUnbox(value, kind: kind, short: short)
+	}
+
+	// The failure of a value that is not of the kind a native type takes.
+	@inline(never)
+	mutating func cannotUnbox(_ value: Value, kind: String, short: String) -> Raise {
 		let name = typeName(of: value)
 		if value.isObject && heap.header(of: value.ref).isTypeObject {
-			throw raise(.adHoc, "Cannot unbox a type object (\(name)) to \(short).")
+			return raise(.adHoc, "Cannot unbox a type object (\(name)) to \(short).")
 		}
-		throw raise(.adHoc, "This type cannot unbox to a native \(kind): P6opaque, \(name)")
+		return raise(.adHoc, "This type cannot unbox to a native \(kind): P6opaque, \(name)")
 	}
 
 	// The native type the containers of a descriptor are declared with.
 	func nativeType(of flags: DescriptorFlags) -> ParameterInfo.Native {
+		if !flags.isDisjoint(with: .nativeSized) {
+			return sizedNativeType(of: flags)
+		}
 		if flags.contains(.nativeInt) {
 			return .int
 		}

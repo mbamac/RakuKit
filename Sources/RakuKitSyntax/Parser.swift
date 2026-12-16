@@ -101,6 +101,12 @@ public struct Parser {
 	/// other stars under one operator.
 	var sawHyperWhatever = false
 
+	/// Set once the program has declared a term by its symbol, as in
+	/// `sub term:<x²>` and `my \term:<x²> = …`. Such a symbol may start like
+	/// a word and go on with what no word holds, so from then on the table
+	/// is asked before a word is read where a term is expected.
+	var declaresSymbolTerms = false
+
 	/// A character that ends the expression being parsed where an infix
 	/// operator could start with it: the `>` that closes `<name: args>` in
 	/// a regex. Inside parentheses and braces it does not count.

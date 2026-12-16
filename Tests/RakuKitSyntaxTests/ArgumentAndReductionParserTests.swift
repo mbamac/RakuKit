@@ -118,10 +118,11 @@ struct HyperCallParserTests {
 		#expect(!text.contains("ELEMENT-AT-DIMENSIONS"), "parsing \(code): \(text)")
 	}
 
-	@Test("a subscript of several dimensions anywhere else is not done yet", arguments: ["@a[1;1]", "@a.[1;1]"])
-	func elsewhere(code: String) {
-		let rejected = failure(of: code, declared: syntaxVariables)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	@Test("a subscript of several dimensions anywhere else is the subscripts one inside the other", arguments: ["@a[1;1]", "@a.[1;1]"])
+	func elsewhere(code: String) throws {
+		let text = try tree(code, declared: syntaxVariables)
+		let nested = try tree("@a[1][1]", declared: syntaxVariables)
+		#expect(text == nested, "parsing \(code)")
 	}
 }
 

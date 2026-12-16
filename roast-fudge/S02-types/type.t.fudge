@@ -1,7 +1,10 @@
-# .elems on the type objects of Bag and Set aborts the file (stage 23); the
-# assertion inside the loop is skipped.
+# The .elems assertion of the type-object loop: Hash and Map answer 0 instead of 1
+# (stage 27, a todo that still runs); Capture and Range die because the method
+# wants an object instance instead of falling back to the parent method (stage 35,
+# the skip leaves the loop for that type).
 @@ is $type.elems, 1, "$type.^name()\.elems is 1";
-#?rakukit 1 skip 'stage 23: .elems of Bag and Set type objects'
+#?rakukit emit todo('stage 27: Hash and Map type objects count one element', 1) if $type.^name eq any(<Hash Map>);
+#?rakukit emit if $type.^name eq any(<Capture Range>) { skip('stage 35: a :D method falls back to the parent method for a type object', 1); next };
 # The Complex literal and the imaginary suffix come with stage 29; the
 # assertions run and are expected to fail.
 @@ throws-like q[my Int $n; $n = <42+0i>], X::Syntax::Number::LiteralType, 'Int does not accept Complex';
@@ -12,6 +15,5 @@
 #?rakukit 2 todo 'stage 29: Complex literal'
 @@ throws-like q[my int $n; $n = <42+0i>], X::Syntax::Number::LiteralType, 'int does not accept Complex';
 #?rakukit 2 todo 'stage 29: Complex literal'
-# Known difference of this runtime, kept as a debt marker.
+# The inherited todo of the native num assertion is lifted: it passes.
 ~~ eval-lives-ok('my num $alpha = Nil', 'native num type can be undefined');
-#?rakukit todo 'debt: assigning Nil to a native num dies'

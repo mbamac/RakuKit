@@ -206,6 +206,9 @@ public struct SyntaxError: Error, Equatable, Sendable {
 		case boolean(Bool)
 		/// A type, given by its name: the attribute holds the type object.
 		case type(String)
+		/// A number, given by its text as a literal writes it (`1.5`,
+		/// `Inf`): the attribute holds the number the text gives.
+		case number(String)
 		/// An attribute left undefined.
 		case undefined
 	}

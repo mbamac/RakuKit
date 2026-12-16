@@ -458,7 +458,11 @@ extension CodeGenerator {
 				if registers[key] == nil {
 					let home = try allocate(at: position)
 					registers[key] = home
-					try emitFreshContainer(sigil: site.sigil, type: site.type, name: site.name, into: home, at: position, &runtime)
+					if let container = site.containerType {
+						try emitStateContainerOfType(container, into: home, at: position, &runtime)
+					} else {
+						try emitFreshContainer(sigil: site.sigil, type: site.type, name: site.name, into: home, at: position, &runtime)
+					}
 				}
 			}
 			if let guarded = site.initializedAt {

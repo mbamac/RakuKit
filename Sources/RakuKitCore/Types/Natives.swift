@@ -104,6 +104,10 @@ public struct FaultField: Sendable, Equatable {
 		/// The type object of the type of this name; the attribute is left
 		/// as it is when no type has the name.
 		case type(String)
+		/// A number, given by its text as a literal writes it (`1.5`,
+		/// `Inf`): the attribute holds the number the text gives, or the
+		/// text when it gives none.
+		case number(String)
 	}
 
 	/// The name of the attribute.

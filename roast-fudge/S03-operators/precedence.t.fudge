@@ -1,9 +1,6 @@
 # The superscript exponent works: the inherited todo markers are lifted.
 ~~ is(++$i², 9, "++ bind tighter than superscript exponent");
 ~~ is(2²**3, 256, "mixed exponent does right associative");
-# int is not a prefix operator and not a known type yet.
-@@ throws-like 'int 4.5', X::Syntax::Confused, 'there is no more prefix:<int>';
-#?rakukit todo 'stage 23: native type int'
 # A multi infix declaration with the is tighter trait.
 @@16 {
 #?rakukit skip 'stage 33: operator declaration with is tighter'

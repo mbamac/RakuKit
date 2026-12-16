@@ -40,18 +40,16 @@ enum ListMethods {
 
 	// MARK: Items
 
-	// `.item`: the invocant as one item, what `$(…)` makes of it. A value
-	// that can be walked (a list, a slip, a hash, a `Seq`, a `Range`) is
-	// put in a new read-only container, which keeps it one element of a
-	// list it goes into; a slip in one still gives its elements there, as
-	// the list decides. Any other value, a type object too, is its own
-	// item. The method gets the invocant without its container, so the
-	// container of `$x.item` is always a new one.
+	// `.item`: the invocant as one item, what `$(…)` makes of it: put in a
+	// new read-only container, which keeps a value that can be walked (a
+	// list, a hash, a `Seq`, a `Range`) one element of a list it goes
+	// into; a slip in one still gives its elements there, as the list
+	// decides. Any other value, a type object too, is in such a container
+	// as well, so that `.VAR` of it is a `Scalar`. The method gets the
+	// invocant without its container, so the container of `$x.item` is
+	// always a new one.
 	static func muItem(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
-		guard runtime.heap.isIterable(invocant) else {
-			return invocant
-		}
 		// The invocant stays in its argument register, so the allocation
 		// cannot lose it; the container is filled before anything else is
 		// allocated.
@@ -491,6 +489,9 @@ enum ListMethods {
 			try flattenElements(&runtime, of: invocant, into: result, tail: &tail)
 		} else if runtime.isSeq(invocant) || runtime.isRange(invocant) {
 			try flattenSequence(&runtime, invocant, into: result, tail: &tail)
+		} else if runtime.heap.isHash(runtime.heap.decont(invocant)) {
+			// A hash gives its pairs.
+			try flatten(&runtime, runtime.heap.decont(invocant), into: result, tail: &tail)
 		} else {
 			runtime.listPush(result, invocant)
 		}
@@ -517,6 +518,9 @@ enum ListMethods {
 				try flattenElements(&runtime, of: only, into: result, tail: &tail)
 			} else if runtime.isSeq(only) || runtime.isRange(only) {
 				try flattenSequence(&runtime, only, into: result, tail: &tail)
+			} else if runtime.heap.isHash(only) {
+				// A hash gives its pairs.
+				try flatten(&runtime, only, into: result, tail: &tail)
 			} else {
 				runtime.listPush(result, arguments[0])
 			}
@@ -659,6 +663,16 @@ enum ListMethods {
 			try flattenElements(&runtime, of: slot, into: result, tail: &tail)
 		} else if runtime.isSeq(slot) || runtime.isRange(slot) {
 			try flattenSequence(&runtime, slot, into: result, tail: &tail)
+		} else if runtime.heap.isHash(slot) && runtime.heap.isDefined(slot) {
+			// A hash outside of a container gives its pairs.
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let pairs = runtime.heap.keep(runtime.hashPairs(slot.ref))
+			var index = 0
+			while index < runtime.heap.listCount(pairs.ref) {
+				runtime.listPush(result, runtime.heap.decont(runtime.heap.listSlot(pairs.ref, Int64(index))))
+				index += 1
+			}
 		} else {
 			runtime.listPush(result, slot)
 		}

@@ -5,18 +5,6 @@
 #?rakukit emit skip('stage 52: Date and DateTime', 12); #`{{
 @@ 'DateTime ≠ DateTime (false)';
 #?rakukit emit }}#`('end of the skipped Date and DateTime assertions'); #
-@@ is-deeply v42 ≥ v10, True,  'Version ≥ Version (true)';
-#?rakukit skip 'stage 23: Version comparisons'
-@@ is-deeply v10 ≥ v42, False, 'Version ≥ Version (false)';
-#?rakukit skip 'stage 23: Version comparisons'
-@@ is-deeply v10 ≤ v42, True,  'Version ≤ Version (true)';
-#?rakukit skip 'stage 23: Version comparisons'
-@@ is-deeply v42 ≤ v10, False, 'Version ≤ Version (false)';
-#?rakukit skip 'stage 23: Version comparisons'
-@@ is-deeply v42 ≠ v10, True,  'Version ≠ Version (true)';
-#?rakukit skip 'stage 23: Version comparisons'
-@@ is-deeply v42 ≠ v42, False, 'Version ≠ Version (false)';
-#?rakukit skip 'stage 23: Version comparisons'
 # Mixing a non-role value (does 'text') into an object is a compile-time error
 # and aborts the file. The subtest body is hidden by an embedded comment with
 # curly brackets, opened and closed by emit (emit joins its text with the next

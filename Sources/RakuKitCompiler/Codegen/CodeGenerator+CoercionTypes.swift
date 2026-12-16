@@ -275,7 +275,7 @@ extension CodeGenerator {
 	mutating func writtenContainerType(_ type: TypeConstraint, _ runtime: inout Runtime) throws -> TypeID {
 		let position = type.range.lowerBound
 		guard let arguments = type.arguments, type.native == nil, type.coercionSource == nil,
-			let base = typeID(named: type.name.text, runtime), base == .array || base == .hash,
+			let base = typeID(named: type.name.text, runtime), base == .array || base == .hash || runtime.takesKeyType(base),
 			arguments.list.arguments.count == 1, case .positional(let written) = arguments.list.arguments[0]
 		else {
 			throw notYetImplemented("The type '\(type.text)'", at: position)
@@ -301,6 +301,11 @@ extension CodeGenerator {
 		}
 		guard let found = element else {
 			throw notYetImplemented("The type '\(type.text)'", at: position)
+		}
+		if base != .array, base != .hash {
+			// A set, a bag or a mix of keys of one type: a class of its
+			// own under the one named.
+			return try runtime.parameterizedKeyedType(base, key: found)
 		}
 		return try runtime.parameterizedContainerType(base, element: found, definedness: definedness)
 	}
@@ -493,7 +498,8 @@ extension CodeGenerator {
 				typeName: "X::Syntax::Number::LiteralType",
 				fields: [
 					SyntaxError.Field("varname", .string(variable)),
-					SyntaxError.Field("vartype", .string(declared)),
+					SyntaxError.Field("vartype", .type(declared)),
+					SyntaxError.Field("value", .number(text)),
 					SyntaxError.Field("valuetype", .string(literalType)),
 					SyntaxError.Field("suggestiontype", .string(suggestion)),
 				],

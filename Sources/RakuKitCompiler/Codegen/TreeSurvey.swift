@@ -370,6 +370,9 @@ enum TreeSurvey {
 		/// Where the expression of a declaration with an initializer
 		/// stands: what runs once is told apart by it. Nil without one.
 		var initializedAt: Int?
+		/// The type the variable stands for an object of (`is BagHash`),
+		/// if it is declared with one.
+		var containerType: TypeConstraint? = nil
 	}
 
 	/// The blocks an expression holds itself, not those of the expressions
@@ -465,7 +468,8 @@ enum TreeSurvey {
 					let needsGuard = declaration.initializer != nil || declaration.traits.defaultValue != nil
 					found.append(StateSite(
 						scope: block.scope, name: declaration.variable.text, sigil: declaration.variable.sigil,
-						type: declaration.type, anonymousAt: nil, initializedAt: needsGuard ? position : nil))
+						type: declaration.type, anonymousAt: nil, initializedAt: needsGuard ? position : nil,
+						containerType: declaration.traits.containerType))
 				case .declarationList(let list):
 					guard list.scope == .state else {
 						break

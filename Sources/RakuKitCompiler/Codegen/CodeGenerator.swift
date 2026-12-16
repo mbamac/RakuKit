@@ -1041,10 +1041,12 @@ struct CodeGenerator {
 			// variable goes to before it could get here.
 			throw internalError("A state variable asked for storage of its own", at: position)
 		case .my:
-			if isHash, type == nil, let keyType = keyTypedHashes[variable.range.lowerBound] {
+			if isHash, let keyType = keyTypedHashes[variable.range.lowerBound],
+				type == nil || CodeGenerator.isPlainValueType(type)
+			{
 				// Declared with a key type: a hash that keeps its keys
-				// as the objects they are.
-				try emitKeyTypedHash(keyType, into: register, at: position, &runtime)
+				// as the objects they are, and its values to their type.
+				try emitKeyTypedHash(keyType, values: type, into: register, at: position, &runtime)
 				break
 			}
 			if let type {
@@ -1052,18 +1054,13 @@ struct CodeGenerator {
 				// own kind, any other constrains the container.
 				let descriptor: Constant
 				if let native = type.native {
-					let kind: ParameterInfo.Native
-					switch native {
-					case .int:
-						kind = .int
-					case .num:
-						kind = .num
-					case .str:
-						kind = .str
-					}
+					let kind = coreNative(type)
 					descriptor = builder.constant(nativeDescriptor: kind, name: variable.name)
 					nativeVariables[scope, default: []].insert(variable.name)
-					if native == .int {
+					if kind == .int {
+						// Only the full word: what a smaller type or one
+						// without a sign computes does not wrap around at
+						// 64 bits.
 						nativeIntVariables[scope, default: []].insert(variable.name)
 					}
 					if native != .str {

@@ -58,6 +58,75 @@ public struct ParameterInfo: Sendable, Equatable {
 		case num
 		/// `str`.
 		case str
+		/// `int8`: an integer of 8 bits with a sign.
+		case int8
+		/// `int16`.
+		case int16
+		/// `int32`.
+		case int32
+		/// `uint8`, `byte`: an integer of 8 bits without a sign.
+		case uint8
+		/// `uint16`.
+		case uint16
+		/// `uint32`.
+		case uint32
+		/// `uint64`, `uint`.
+		case uint64
+		/// `num32`: a floating-point number of single precision.
+		case num32
+
+		/// What the values are: ``int``, ``num`` or ``str`` for every
+		/// native type, whatever its size, and ``none`` for none.
+		@inlinable
+		public var kind: Native {
+			switch self {
+			case .none, .int, .num, .str:
+				return self
+			case .int8, .int16, .int32, .uint8, .uint16, .uint32, .uint64:
+				return .int
+			case .num32:
+				return .num
+			}
+		}
+
+		/// Whether a value is cut down or rounded when it is stored: true
+		/// for every type but the three that take a value as it is.
+		@inlinable
+		public var isSized: Bool {
+			rawValue > Native.str.rawValue
+		}
+
+		/// The native type a name stands for; `nil` for a name that is
+		/// none. Several names mean one type: `int64` is `int`, `uint` is
+		/// `uint64`, `byte` is `uint8`, `num64` is `num`.
+		public init?(named name: String) {
+			switch name {
+			case "int", "int64":
+				self = .int
+			case "num", "num64":
+				self = .num
+			case "str":
+				self = .str
+			case "int8":
+				self = .int8
+			case "int16":
+				self = .int16
+			case "int32":
+				self = .int32
+			case "uint8", "byte":
+				self = .uint8
+			case "uint16":
+				self = .uint16
+			case "uint32":
+				self = .uint32
+			case "uint64", "uint":
+				self = .uint64
+			case "num32":
+				self = .num32
+			default:
+				return nil
+			}
+		}
 	}
 
 	/// What a parameter of kind ``Kind/slurpyPositional`` does with the

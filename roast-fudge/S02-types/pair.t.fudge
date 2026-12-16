@@ -1,12 +1,3 @@
-# Pair.ACCEPTS with a Bag, Mix or Set is stage 23; the first such call aborts the
-# subtest. The two statements that run over the lists are replaced by a skip
-# with the number of list elements (7 and 10), so the plan of the subtest holds.
-@@ is-deeply $p.ACCEPTS($_), True,  "{.raku} (True)"  for @true;
-#?rakukit emit skip('stage 23: Pair.ACCEPTS with Bag and Mix', 7); #
-@@ is-deeply $p.ACCEPTS($_), False, "{.raku} (False)" for @false;
-#?rakukit emit skip('stage 23: Pair.ACCEPTS with Bag and Mix', 10); #
-@@ is-deeply :a.Pair.ACCEPTS(<a z>.Set    ), True, 'Set (True)';
-#?rakukit 2 skip 'stage 23: Pair.ACCEPTS with Set'
 # Known difference of this runtime, kept as a debt marker.
 ~~ is ~(%($pair)), "when\tnow\n", 'hash stringification';
 #?rakukit todo 'debt: stringified hash has no trailing newline'

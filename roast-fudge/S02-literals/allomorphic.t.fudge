@@ -27,10 +27,6 @@
 #?rakukit emit skip('stage 29: ComplexStr in a word list', 1); #`{block 14:
 @@15 {
 #?rakukit emit }#`('stage 29: end of the skipped block')
-@@ lives-ok { want-int(val('42')) }, 'val("42") can be passed to native int parameter';
-#?rakukit todo 'stage 23: IntStr passed to a native int parameter'
-@@ lives-ok { want-num(val('4e2')) }, 'val("4e2") can be passed to native num parameter';
-#?rakukit todo 'stage 23: NumStr passed to a native num parameter'
 @@ subtest 'U+2212 parses correctly in compound literals' => {
 #?rakukit emit skip('stage 29: Complex literals', 1); #`{subtest 1:
 @@ subtest 'eqv with allomorphs' => {

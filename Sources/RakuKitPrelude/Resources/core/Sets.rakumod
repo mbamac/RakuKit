@@ -15,6 +15,10 @@
 # The text that stands for an element as a key. Pairs and lists are value
 # types: their keys are made of the keys of their parts.
 my sub qh-key($value) {
+	# A type object is told by its identity, even a type of list.
+	if !$value.defined {
+		return $value.WHICH;
+	}
 	if $value ~~ Pair {
 		return 'Pair|' ~ qh-key($value.key) ~ '=>' ~ qh-key($value.value);
 	}
@@ -34,10 +38,13 @@ my sub qh-check($operand) {
 }
 
 # Throws `X::Cannot::Lazy` for an operand that cannot be walked to its end.
-my sub qh-finite($operand, $action) {
+# A coercion names the kind of container it makes.
+my sub qh-finite($operand, $action, $what?) {
 	if $operand ~~ Range || $operand ~~ Seq || $operand ~~ List {
 		if $operand.is-lazy {
-			die X::Cannot::Lazy.new(action => $action);
+			die $what.defined
+				?? X::Cannot::Lazy.new(action => $action, what => $what)
+				!! X::Cannot::Lazy.new(action => $action);
 		}
 	}
 	$operand
@@ -50,28 +57,107 @@ my sub qh-endless(@items, $kind) {
 	}
 }
 
-# The roles that tell the kinds of container apart: sets, bags, mixes
-# (a mix is a kind of bag).
-role Setty {
-}
+# The empty immutable containers that `set()`, `bag()`, `mix()` and the
+# coercions of an empty list give: one of each, made when first asked for.
+my $qh-empty-set;
+my $qh-empty-bag;
+my $qh-empty-mix;
 
-role Baggy {
-}
+# The places of the containers whose text is being made, so that one that
+# holds itself is not written for ever.
+my %qh-rendering;
 
-role Mixy does Baggy {
-}
-
+# Every kind of container does this role, through `Setty`, `Baggy` or
+# `Mixy` below, which say its rank: 0 a set, 1 a bag, 2 a mix. A class
+# that does one of those without saying whether it can be changed cannot.
 role QuantHash {
 	has %!entries;
+	# Set once an immutable container has its elements: from then on an
+	# assignment to it is an error. A container made empty by `new` takes
+	# one assignment, which is how `my %h is Bag = …` fills it.
+	has $!qh-sealed;
 
-	# An empty container of the given rank (0 set, 1 bag, 2 mix) and kind
-	# of mutability. The classes are declared after the role, so a routine
-	# makes them.
+	method mutable() { False }
+
+	# An empty container of the given rank and kind of mutability. The
+	# classes are declared after the role, so a routine makes them.
 	method qh-new($rank, $mutable) { qh-make($rank, $mutable) }
+
+	method qh-seal() { $!qh-sealed = True; self }
+
+	# The constructor takes its arguments as elements, as they are: a list
+	# among them is one element. A single list argument gives its elements.
+	method new(+@items) {
+		qh-endless(@items, self.^name);
+		my $made = self.bless;
+		for @items -> $item { $made.qh-add($item, 1) }
+		@items.elems ?? $made.qh-seal !! $made
+	}
+
+	# Pairs give their keys with their values as weights; anything else is
+	# an element with the weight 1.
+	method new-from-pairs(*@pairs) {
+		qh-endless(@pairs, self.^name);
+		my $made = self.bless;
+		for @pairs -> $pair {
+			if $pair ~~ Pair {
+				qh-weigh($made, $made.rank, $pair.key, $pair.value, True);
+			}
+			else {
+				$made.qh-add($pair, 1);
+			}
+		}
+		$made.qh-seal
+	}
+
+	# What an assignment to the container means: a mutable container takes
+	# the new elements in place of what it held; an immutable one only
+	# once, when it was made empty (`my %h is Bag = …`). Two lists give
+	# the elements and their weights side by side.
+	method STORE(|arguments) {
+		if !self.mutable && $!qh-sealed {
+			die X::Assignment::RO.new(value => self);
+		}
+		if arguments.elems == 2 {
+			self.qh-assign(arguments[0].list Z=> arguments[1].list);
+		}
+		else {
+			self.qh-assign(arguments[0]);
+		}
+		self.mutable ?? self !! self.qh-seal
+	}
+
+	# The subscript assignments. An immutable container refuses them. The
+	# assignment gives what the element is afterwards, which need not be
+	# what was assigned: a set holds an element or not, and a bag no
+	# negative weight.
+	method ASSIGN-KEY($element, $value) {
+		die X::Assignment::RO.new(value => self) unless self.mutable;
+		self.qh-store($element, $value);
+		self.AT-KEY($element)
+	}
+	method DELETE-KEY($element) {
+		die X::Assignment::RO.new(value => self) unless self.mutable;
+		my $held = self.AT-KEY($element);
+		self.qh-store($element, 0);
+		$held
+	}
+
+	# A copy with storage of its own, of the same class.
+	method clone() {
+		my $copy = self.WHAT.bless;
+		for self.qh-entries -> $entry {
+			$copy.qh-store($entry.key, $entry.value);
+		}
+		$copy.qh-seal
+	}
 
 	# Gives the element the weight, in the way the rank of the container
 	# allows: a weight that does not qualify removes the element.
 	method qh-store($element, $weight) {
+		# A container of a class made with a type of keys (`Bag[Str]`)
+		# takes only keys of that type.
+		CHECK-KEY-TYPE(self, $element);
 		my $key = qh-key($element);
 		my $kept = $weight;
 		if self.rank == 0 {
@@ -81,7 +167,9 @@ role QuantHash {
 			$kept = $weight.Int;
 		}
 		if $kept > 0 || (self.rank == 2 && $kept != 0) {
-			%!entries{$key} = $element => $kept;
+			# Neither part keeps a container: what the methods hand out
+			# cannot be assigned to.
+			%!entries{$key} = $element<> => $kept<>;
 		}
 		elsif %!entries{$key}:exists {
 			%!entries{$key}:delete;
@@ -129,28 +217,101 @@ role QuantHash {
 		Capture.new(hash => %hash)
 	}
 
-	method elems() { %!entries.elems }
+	# A type object counts as one thing, as any value does.
+	method elems() { self.defined ?? %!entries.elems !! 1 }
 	method Bool() { self.defined && %!entries.elems > 0 }
 
-	# The type with the same mutability that keeps weights as a bag (or a
-	# mix) does. They are asked of a type object as often as of a container.
-	method Baggy() { qh-make(1, self.mutable).WHAT }
-	method Mixy() { qh-make(2, self.mutable).WHAT }
-	method keys() { self.qh-entries.map({ .key }).list }
+	# What a missing element weighs.
+	method default() { self.rank == 0 ?? False !! 0 }
+
+	# The type the keys have to be of: the one the class was made with
+	# (`Bag[Str]`), `Mu` for a class made with none. And the type of the
+	# weights, by the rank. Both are asked of a type object as often as of
+	# a container.
+	method keyof() { KEY-TYPE-OF(self) }
+	method of() { self.rank == 0 ?? Bool !! (self.rank == 1 ?? UInt !! Real) }
+
+	# The container of the same mutability that keeps weights as a set (a
+	# bag, a mix) does: of a type object its type, of a container the
+	# container itself or a copy made so.
+	method Setty() { self.qh-kind-of(0) }
+	method Baggy() { self.qh-kind-of(1) }
+	method Mixy() { self.qh-kind-of(2) }
+	method qh-kind-of($rank) {
+		return qh-type($rank, self.mutable) unless self.defined;
+		self.rank == $rank ?? self !! self.qh-convert($rank, self.mutable)
+	}
+
+	# The views of the entries are sequences, made afresh on every call.
+	# A set gives `True` as the weight of each element.
+	method keys() { self.qh-entries.map({ .key }) }
 	method values() {
-		self.qh-entries.map({ self.rank == 0 ?? True !! .value }).list
+		self.qh-entries.map({ self.rank == 0 ?? True !! .value })
 	}
 	method pairs() {
-		self.qh-entries.map({ .key => (self.rank == 0 ?? True !! .value) }).list
+		self.qh-entries.map({ .key => (self.rank == 0 ?? True !! .value) })
 	}
 	method kv() {
-		self.qh-entries.map({ |(.key, (self.rank == 0 ?? True !! .value)) }).list
+		self.qh-entries.map({ |(.key, (self.rank == 0 ?? True !! .value)) })
+	}
+	method antipairs() { self.pairs.map({ .antipair }) }
+	method invert() { self.pairs.map({ .antipair }) }
+	# Each element as many times as its weight.
+	method kxxv() {
+		fail ".kxxv is not supported on a {self.^name}" if self.rank == 2;
+		self.qh-entries.map({ |(.key xx (self.rank == 0 ?? 1 !! .value)) })
 	}
 	# What a container gives to the methods of lists is its pairs, element
 	# to weight (`True` for a set), as for `for`-less iteration.
-	method list() { self.pairs }
-	method iterator() { self.pairs }
+	method list() { self.pairs.list }
+	method Seq() { self.pairs }
+	method iterator() { self.pairs.iterator }
 	method map($code) { self.pairs.map($code) }
+
+	# As hashes: the keys stay the objects they are. `.hash` keeps the
+	# type of the weights, `.Hash` does not.
+	method hash() {
+		return Hash.new unless self.defined;
+		my %result := (self.rank == 0 ?? Hash[Bool, Mu] !! (self.rank == 1 ?? Hash[UInt, Mu] !! Hash[Real, Mu])).new;
+		for self.pairs -> $pair {
+			%result{$pair.key} = $pair.value;
+		}
+		%result
+	}
+	method Hash() {
+		my %result{Mu};
+		if self.defined {
+			for self.pairs -> $pair {
+				%result{$pair.key} = $pair.value;
+			}
+		}
+		%result
+	}
+
+	# The pairs with the smallest (the largest) weight.
+	method minpairs() { self.qh-extreme-pairs(-1) }
+	method maxpairs() { self.qh-extreme-pairs(1) }
+	method qh-extreme-pairs($sign) {
+		my @pairs = self.pairs;
+		return () unless @pairs;
+		my $best = @pairs[0].value;
+		for @pairs -> $pair {
+			$best = $pair.value if ($pair.value <=> $best) == ($sign < 0 ?? Less !! More);
+		}
+		@pairs.grep({ .value == $best }).List
+	}
+
+	# A format with one directive formats the elements, one with two the
+	# element and its weight.
+	method fmt($format = "%s\t%s", $separator = "\n") {
+		my @starts = qh-directives($format);
+		if @starts.elems < 2 {
+			return self.keys.list.fmt($format, $separator);
+		}
+		my $first = $format.substr(0, @starts[1]);
+		my $second = $format.substr(@starts[1]);
+		self.pairs.map({ (.key,).fmt($first) ~ (.value,).fmt($second) }).join($separator)
+	}
 	method grep(Mu $matcher, :$k, :$v, :$kv, :$p) {
 		self.pairs.grep($matcher, k => $k, v => $v, kv => $kv, p => $p)
 	}
@@ -161,26 +322,108 @@ role QuantHash {
 		$code.defined ?? self.pairs.sort($code) !! self.pairs.sort
 	}
 
-	# Each element as many times as its weight (a mix: as many times as
-	# the whole part of the weight, which is all `pick` and `roll` use).
-	method qh-expanded() {
-		my @all;
+	# The entries chance works with, each with its weight as a number: only
+	# the positive weights of a mix count.
+	method qh-chances() {
+		my @chances;
 		for self.qh-entries -> $entry {
-			my $copies = self.rank == 0 ?? 1 !! $entry.value.Int;
-			my $made = 0;
-			while $made < $copies {
-				@all.push($entry.key);
-				$made++;
+			my $weight = self.rank == 0 ?? 1 !! $entry.value;
+			@chances.push($entry.key => $weight) if $weight > 0;
+		}
+		@chances
+	}
+
+	# `roll`: elements chosen by their weights, each time from all of them.
+	# Without a count one element (`Nil` from an empty container); a count
+	# that is `*` or `Inf` gives a sequence without an end.
+	method roll($count?) {
+		my @chances = self.qh-chances;
+		my $total = qh-sum(@chances);
+		if !$count.defined {
+			return @chances ?? qh-choose(@chances, $total).key !! Nil;
+		}
+		my $todo = qh-count($count, $total);
+		return ().Seq if $todo < 1 || !@chances;
+		if $todo == Inf {
+			return gather { loop { take qh-choose(@chances, $total).key } };
+		}
+		(^$todo).map({ qh-choose(@chances, $total).key }).list.Seq
+	}
+
+	# `pick`: elements chosen by their weights, each one taken away from
+	# what is left to choose from (a bag gives each of its elements at most
+	# as many times as it holds it).
+	method pick($count?) {
+		fail ".pick is not supported on a {self.^name}, maybe use .roll instead?" if self.rank == 2;
+		return self.roll if !$count.defined;
+		self.qh-draw($count, False)
+	}
+
+	# `grab`: as `pick`, but what is chosen leaves the container.
+	method grab($count?) {
+		die X::Immutable.new(method => 'grab', typename => self.^name) unless self.mutable;
+		fail ".grab is not supported on a {self.^name}" if self.rank == 2;
+		if !$count.defined {
+			my @one = self.qh-draw(1, True);
+			return @one ?? @one[0] !! Nil;
+		}
+		self.qh-draw($count, True)
+	}
+
+	method qh-draw($count, $grab) {
+		my @chances = self.qh-chances;
+		my $total = qh-sum(@chances);
+		my $todo = qh-count($count, $total);
+		$todo = $total if $todo > $total;
+		my @drawn;
+		while $todo >= 1 {
+			my $index = qh-choose-index(@chances, $total);
+			@drawn.push(@chances[$index].key);
+			my $left = @chances[$index].value - 1;
+			$total -= 1;
+			if $left > 0 {
+				@chances[$index] = @chances[$index].key => $left;
+			}
+			else {
+				@chances.splice($index, 1);
+			}
+			$todo -= 1;
+		}
+		if $grab {
+			for @drawn -> $element {
+				self.qh-store($element, self.qh-weight($element) - 1);
 			}
 		}
-		@all
+		@drawn.List.Seq
 	}
-	method pick($count?) { self.qh-expanded.pick($count) }
-	method roll($count?) { self.qh-expanded.roll($count) }
+
+	# `pickpairs`: whole entries, each with the same chance. Without a
+	# count one `Pair`.
+	method pickpairs($count?) {
+		my @pairs = self.pairs;
+		if !$count.defined {
+			return @pairs ?? @pairs.pick !! Nil;
+		}
+		my $todo = qh-count($count, @pairs.elems);
+		return ().Seq if $todo < 1;
+		@pairs.pick($todo == Inf ?? * !! $todo).List.Seq
+	}
+
+	# `grabpairs`: as `pickpairs`, but the entries leave the container.
+	method grabpairs($count?) {
+		die X::Immutable.new(method => 'grabpairs', typename => self.^name) unless self.mutable;
+		my @chosen = $count.defined ?? self.pickpairs($count) !! (self.pickpairs,).grep(Pair);
+		for @chosen -> $pair {
+			self.qh-store($pair.key, 0);
+		}
+		$count.defined ?? @chosen.List.Seq !! (@chosen ?? @chosen[0] !! Nil)
+	}
 
 	# A container as a number is what it holds: the sum of the weights.
 	method Numeric() { self.total }
 	method Int() { self.total.Int }
+	method Num() { self.total.Num }
+	method Real() { self.total }
 
 	method total() {
 		my $sum = 0;
@@ -207,42 +450,71 @@ role QuantHash {
 		$copy
 	}
 
-	method Set() { self.qh-convert(0, False) }
-	method SetHash() { self.qh-convert(0, True) }
-	method Bag() { self.qh-convert(1, False) }
-	method BagHash() { self.qh-convert(1, True) }
-	method Mix() { self.qh-convert(2, False) }
-	method MixHash() { self.qh-convert(2, True) }
+	# An immutable container is already what it would be coerced to.
+	method Set() { self.qh-coerced(0, False) }
+	method SetHash() { self.qh-coerced(0, True) }
+	method Bag() { self.qh-coerced(1, False) }
+	method BagHash() { self.qh-coerced(1, True) }
+	method Mix() { self.qh-coerced(2, False) }
+	method MixHash() { self.qh-coerced(2, True) }
+	method qh-coerced($rank, $mutable) {
+		return self if !$mutable && !self.mutable && self.rank == $rank;
+		qh-done(self.qh-convert($rank, $mutable))
+	}
 
 	method gist() {
-		if !self.defined {
-			return '(' ~ self.qh-kind ~ ')';
-		}
-		my $body = self.qh-entries.map({
-			self.rank == 0 || .value == 1 ?? .key.gist !! .key.gist ~ '(' ~ .value ~ ')'
-		}).join(' ');
-		self.qh-kind ~ '(' ~ $body ~ ')'
+		return '(' ~ self.^name ~ ')' unless self.defined;
+		self.qh-render({
+			my $body = self.qh-entries.map({
+				self.rank == 0 || .value == 1 ?? .key.gist !! .key.gist ~ '(' ~ .value ~ ')'
+			}).join(' ');
+			self.^name ~ '(' ~ $body ~ ')'
+		})
 	}
 	method Str() {
-		self.qh-entries.map({
-			self.rank == 0 || .value == 1 ?? .key.Str !! .key.Str ~ '(' ~ .value ~ ')'
-		}).join(' ')
+		self.qh-render({
+			self.qh-entries.map({
+				self.rank == 0 || .value == 1 ?? .key.Str !! .key.Str ~ '(' ~ .value ~ ')'
+			}).join(' ')
+		})
 	}
 	method raku() {
-		if !self.defined {
-			return self.qh-kind;
-		}
+		return self.^name unless self.defined;
+		self.qh-render({ self.qh-raku })
+	}
+
+	# A container that holds itself, at any depth, is written by its name
+	# and its place inside its own text.
+	method qh-render(&render) {
+		my $place = self.WHERE;
+		return self.^name ~ '_' ~ $place if %qh-rendering{$place}:exists;
+		%qh-rendering{$place} = True;
+		LEAVE { %qh-rendering{$place}:delete }
+		render()
+	}
+
+	# A set lists its elements as arguments of `new`; a bag or a mix its
+	# pairs, coerced, or given to `new-from-pairs` when the class has a
+	# type of keys. The empty immutable containers of the core write as the
+	# routine that makes them.
+	method qh-raku() {
+		my $name = self.^name;
 		my @entries = self.qh-entries;
 		if self.rank == 0 {
-			if @entries.elems == 0 {
-				return self.mutable ?? 'SetHash.new' !! 'set()';
+			if @entries.elems == 0 && !self.mutable && (self.WHAT =:= qh-type(0, False)) {
+				return 'set()';
 			}
-			return self.qh-kind ~ '.new(' ~ @entries.map({ .key.raku }).join(',') ~ ')';
+			return $name ~ '.new(' ~ @entries.map({ .key.raku }).join(',') ~ ')';
 		}
 		if @entries.elems == 0 {
-			return self.mutable ?? self.qh-kind ~ '.new' !! (self.rank == 1 ?? 'bag()' !! 'mix()');
+			# The classes are declared below the role.
+			if !self.mutable && (self.WHAT =:= qh-type(self.rank, False)) {
+				return self.rank == 1 ?? 'bag()' !! 'mix()';
+			}
+			return '().' ~ $name;
 		}
-		'(' ~ @entries.map({ .key.raku ~ '=>' ~ .value.raku }).join(',') ~ ').' ~ self.qh-kind
+		my $pairs = @entries.map({ .key.raku ~ '=>' ~ .value.raku }).join(',');
+		self.keyof =:= Mu ?? '(' ~ $pairs ~ ').' ~ $name !! $name ~ '.new-from-pairs(' ~ $pairs ~ ')'
 	}
 	# What a container accepts as the right side of a smartmatch: whatever
 	# has the same elements with the same weights once made a container of
@@ -251,10 +523,12 @@ role QuantHash {
 	# does, by its type.
 	method ACCEPTS(Mu $topic) {
 		return TYPE-ACCEPTS(self, $topic) unless self.defined;
+		# The kinds are told by rank: `Setty` and `Baggy` are declared below.
+		my $kind = $topic.defined && $topic ~~ QuantHash;
 		if self.rank == 0 {
-			return qh-equal(self, $topic.defined && $topic ~~ Setty ?? $topic !! $topic.Set);
+			return qh-equal(self, $kind && $topic.rank == 0 ?? $topic !! $topic.Set);
 		}
-		qh-equal(self, $topic.defined && $topic ~~ Baggy ?? $topic !! $topic.Bag)
+		qh-equal(self, $kind && $topic.rank > 0 ?? $topic !! $topic.Bag)
 	}
 	# The identity of an immutable container: its kind and its entries,
 	# whatever order they were given in (`qh-entries` sorts them), so that
@@ -266,8 +540,22 @@ role QuantHash {
 			# `Mu.WHICH`, which a method here cannot call.
 			return ValueObjAt.new(self.^name ~ '|U' ~ self.WHERE);
 		}
-		ValueObjAt.new(self.qh-kind ~ '|' ~ self.qh-entries.map({ qh-key(.key) ~ '=>' ~ .value }).join(','))
+		ValueObjAt.new(self.^name ~ '|' ~ self.qh-entries.map({ qh-key(.key) ~ '=>' ~ .value }).join(','))
 	}
+}
+
+# The roles that tell the kinds of container apart: sets, bags, mixes
+# (a mix is a kind of bag). Each says the rank of what does it.
+role Setty does QuantHash {
+	method rank() { 0 }
+}
+
+role Baggy does QuantHash {
+	method rank() { 1 }
+}
+
+role Mixy does Baggy {
+	method rank() { 2 }
 }
 
 # Sets, bags and mixes are hashes as far as types tell: they bind to a `%`
@@ -275,118 +563,160 @@ role QuantHash {
 # compose that role, so the runtime is told.
 DECLARE-BUILTIN-ROLE(QuantHash, Associative);
 
-# The constructors take their arguments as elements, as they are: a list
-# among them is one element. A single list argument gives its elements.
+# The immutable kinds are values: equal containers have the same identity.
 
-class Set does QuantHash does Setty {
-	method rank() { 0 }
-	method mutable() { False }
-	method qh-kind() { 'Set' }
+class Set does Setty {
 	method WHICH() { self.qh-which }
-	method new(+@items) {
-		qh-endless(@items, self.qh-kind);
-		my $set = self.bless;
-		for @items -> $item { $set.qh-store($item, 1) }
-		$set
-	}
 }
 
-class SetHash does QuantHash does Setty {
-	method rank() { 0 }
+class SetHash does Setty {
 	method mutable() { True }
-	method qh-kind() { 'SetHash' }
-	method new(+@items) {
-		qh-endless(@items, self.qh-kind);
-		my $set = self.bless;
-		for @items -> $item { $set.qh-store($item, 1) }
-		$set
+
+	# Puts in (takes out) the value, or each value of a list.
+	method set(\values) {
+		for qh-each(values) -> $element { self.qh-store($element, 1) }
+		Nil
 	}
-	method STORE(Mu \values) { self.qh-assign(values) }
-	method ASSIGN-KEY($element, $value) { self.qh-store($element, $value) }
-	method DELETE-KEY($element) {
-		my $held = self.qh-weight($element) != 0;
-		self.qh-store($element, 0);
-		$held
+	method unset(\values) {
+		for qh-each(values) -> $element { self.qh-store($element, 0) }
+		Nil
 	}
 }
 
-class Bag does QuantHash does Baggy {
-	method rank() { 1 }
-	method mutable() { False }
-	method qh-kind() { 'Bag' }
+class Bag does Baggy {
 	method WHICH() { self.qh-which }
-	method new(+@items) {
-		qh-endless(@items, self.qh-kind);
-		my $bag = self.bless;
-		for @items -> $item { $bag.qh-add($item, 1) }
-		$bag
-	}
 }
 
-class BagHash does QuantHash does Baggy {
-	method rank() { 1 }
+class BagHash does Baggy {
 	method mutable() { True }
-	method qh-kind() { 'BagHash' }
-	method new(+@items) {
-		qh-endless(@items, self.qh-kind);
-		my $bag = self.bless;
-		for @items -> $item { $bag.qh-add($item, 1) }
-		$bag
+
+	# Adds one of the value, or of each value of a list; `remove` takes
+	# one away, down to none.
+	method add(\values) {
+		for qh-each(values) -> $element { self.qh-add($element, 1) }
+		Nil
 	}
-	method STORE(Mu \values) { self.qh-assign(values) }
-	method ASSIGN-KEY($element, $value) { self.qh-store($element, $value) }
-	method DELETE-KEY($element) {
-		my $held = self.qh-weight($element);
-		self.qh-store($element, 0);
-		$held
+	method remove(\values) {
+		for qh-each(values) -> $element {
+			self.qh-store($element, self.qh-weight($element) - 1) if self.qh-weight($element) > 0;
+		}
+		Nil
 	}
 }
 
-class Mix does QuantHash does Mixy {
-	method rank() { 2 }
-	method mutable() { False }
-	method qh-kind() { 'Mix' }
+# The values a method that changes a container is given: the elements of a
+# list, or the one value.
+my sub qh-each(\values) {
+	values ~~ List || values ~~ Seq || values ~~ Range ?? values.list !! (values,)
+}
+
+class Mix does Mixy {
 	method WHICH() { self.qh-which }
-	method new(+@items) {
-		qh-endless(@items, self.qh-kind);
-		my $mix = self.bless;
-		for @items -> $item { $mix.qh-add($item, 1) }
-		$mix
-	}
 }
 
-class MixHash does QuantHash does Mixy {
-	method rank() { 2 }
+class MixHash does Mixy {
 	method mutable() { True }
-	method qh-kind() { 'MixHash' }
-	method new(+@items) {
-		qh-endless(@items, self.qh-kind);
-		my $mix = self.bless;
-		for @items -> $item { $mix.qh-add($item, 1) }
-		$mix
-	}
-	method STORE(Mu \values) { self.qh-assign(values) }
-	method ASSIGN-KEY($element, $value) { self.qh-store($element, $value) }
-	method DELETE-KEY($element) {
-		my $held = self.qh-weight($element);
-		self.qh-store($element, 0);
-		$held
-	}
 }
 
-# An empty container of the rank and mutability asked for.
-my sub qh-make($rank, $mutable) {
+# The class of the rank and mutability asked for.
+my sub qh-type($rank, $mutable) {
 	if $rank == 0 {
-		return $mutable ?? SetHash.new !! Set.new;
+		return $mutable ?? SetHash !! Set;
 	}
 	if $rank == 1 {
-		return $mutable ?? BagHash.new !! Bag.new;
+		return $mutable ?? BagHash !! Bag;
 	}
-	$mutable ?? MixHash.new !! Mix.new
+	$mutable ?? MixHash !! Mix
 }
 
-# Adds an element given with a weight written in a hash or a pair.
-my sub qh-weigh($result, $rank, $element, $value) {
+# An empty container of the rank and mutability asked for, still open to
+# the routines here that fill it.
+my sub qh-make($rank, $mutable) {
+	qh-type($rank, $mutable).bless
+}
+
+# A container made by a coercion or an operator, filled: an empty immutable
+# one of the core classes is the one that `set()`, `bag()` or `mix()` give.
+my sub qh-done($made) {
+	if !$made.mutable && $made.elems == 0 {
+		return qh-empty($made.rank) if $made.WHAT =:= qh-type($made.rank, False);
+	}
+	$made.qh-seal
+}
+
+my sub qh-empty($rank) {
+	if $rank == 0 {
+		return $qh-empty-set //= Set.bless.qh-seal;
+	}
+	if $rank == 1 {
+		return $qh-empty-bag //= Bag.bless.qh-seal;
+	}
+	$qh-empty-mix //= Mix.bless.qh-seal
+}
+
+# The number of elements a `pick`, `roll` or `grab` asks for: code is given
+# how many there are to choose from, `*` is all of them (`Inf`), a negative
+# count none. A count that is not a number at all cannot be used.
+my sub qh-count($count, $available) {
+	my $wanted = $count;
+	if $wanted ~~ Whatever {
+		return Inf;
+	}
+	if $wanted ~~ Callable {
+		$wanted = $wanted($available);
+	}
+	return Inf if $wanted == Inf;
+	return 0 if $wanted < 0;
+	$wanted.Int
+}
+
+# The sum of the weights of the pairs.
+my sub qh-sum(@chances) {
+	my $sum = 0;
+	for @chances -> $pair { $sum += $pair.value }
+	$sum
+}
+
+# The index of a pair chosen at random, each with the chance its weight
+# gives it among all of them.
+my sub qh-choose-index(@chances, $total) {
+	my $point = rand * $total;
+	my $index = 0;
+	for @chances -> $pair {
+		$point -= $pair.value;
+		return $index if $point < 0;
+		$index++;
+	}
+	@chances.elems - 1
+}
+
+my sub qh-choose(@chances, $total) {
+	@chances[qh-choose-index(@chances, $total)]
+}
+
+# Where the directives of a format start (a `%%` is none).
+my sub qh-directives($format) {
+	my @starts;
+	my $position = 0;
+	my $length = $format.chars;
+	while $position < $length {
+		if $format.substr($position, 1) eq '%' {
+			if $position + 1 < $length && $format.substr($position + 1, 1) eq '%' {
+				$position += 2;
+				next;
+			}
+			@starts.push($position);
+		}
+		$position++;
+	}
+	@starts
+}
+
+# Adds an element given with a weight written in a hash or a pair. A
+# weight of a mix made by a coercion or `new-from-pairs` (`$strict`) has
+# to be a finite real number; an operand of a set operator gives a value
+# that is not a number as true (1) or false (0).
+my sub qh-weigh($result, $rank, $element, $value, $strict = False) {
 	if $rank == 0 {
 		if $value {
 			$result.qh-store($element, 1);
@@ -394,6 +724,12 @@ my sub qh-weigh($result, $rank, $element, $value) {
 	}
 	elsif $rank == 1 {
 		$result.qh-add($element, $value.Int);
+	}
+	elsif $strict {
+		if $value ~~ Num && ($value != $value || $value == Inf || $value == -Inf) {
+			die X::OutOfRange.new(what => 'Value', got => $value, range => '-Inf^..^Inf');
+		}
+		$result.qh-add($element, $value.Real);
 	}
 	else {
 		$result.qh-add($element, $value ~~ Numeric ?? $value !! ($value ?? 1 !! 0));
@@ -408,7 +744,7 @@ my sub qh-weigh($result, $rank, $element, $value) {
 # a list are those of `.flat` (an inner list that is not in a container
 # gives its own elements), unless `$flat` is off: then they are taken as
 # they are, as an assignment to a mutable container takes them.
-my sub qh-coerce($operand, $rank, $mutable, $flat = True) {
+my sub qh-coerce($operand, $rank, $mutable, $flat = True, :$strict) {
 	qh-check($operand);
 	my $result = qh-make($rank, $mutable);
 	if $operand === Nil {
@@ -424,20 +760,20 @@ my sub qh-coerce($operand, $rank, $mutable, $flat = True) {
 	}
 	# A lone pair is a hash of one entry: its key with its value as weight.
 	if $operand ~~ Pair {
-		qh-weigh($result, $rank, $operand.key, $operand.value);
+		qh-weigh($result, $rank, $operand.key, $operand.value, $strict);
 		return $result;
 	}
 	if $operand ~~ Associative {
 		for $operand.pairs -> $pair {
-			qh-weigh($result, $rank, $pair.key, $pair.value);
+			qh-weigh($result, $rank, $pair.key, $pair.value, $strict);
 		}
 		return $result;
 	}
 	if $operand ~~ List || $operand ~~ Seq || $operand ~~ Range {
-		qh-finite($operand, 'coerce');
+		qh-finite($operand, 'coerce', qh-type($rank, $mutable).^name);
 		for ($flat ?? $operand.flat !! $operand.list) -> $item {
 			if $item ~~ Pair {
-				qh-weigh($result, $rank, $item.key, $item.value);
+				qh-weigh($result, $rank, $item.key, $item.value, $strict);
 			}
 			else {
 				$result.qh-add($item, 1);
@@ -493,15 +829,22 @@ my sub qh-universe(@containers) {
 # their elements. `&combine` gets the list of the weights and the rank.
 my sub qh-combine(@operands, $least, &combine, $force-immutable = False, $as-given = 0) {
 	if @operands.elems == 0 {
-		return $least == 0 ?? Set.new !! Bag.new;
+		return qh-empty($least == 0 ?? 0 !! 1);
 	}
 	my ($rank, $mutable, @containers) = qh-operands(@operands, $least, $as-given);
-	my $result = qh-make($rank, $mutable && !$force-immutable);
+	# A first operand of a class of the kind of the result (a subclass of
+	# `Bag`) gives its class to the result.
+	my $type = qh-type($rank, $mutable && !$force-immutable);
+	my $first = @operands[0];
+	if $first.defined && $first ~~ $type {
+		$type = $first.WHAT;
+	}
+	my $result = $type.bless;
 	my %elements = qh-universe(@containers);
 	for %elements.values -> $element {
 		$result.qh-store($element, combine(@containers.map({ .qh-weight($element) }).list, $rank));
 	}
-	$result
+	qh-done($result)
 }
 
 # Two operands as containers of one rank, for the comparisons.
@@ -577,8 +920,10 @@ my sub qh-element($element, $container) {
 # The operators. The list operators take any number of operands; a call
 # with none gives the empty set (the empty bag for `(+)` and `(.)`).
 
+# The largest weight among the operands that hold the element: a negative
+# weight of a mix stays when no other operand has the element.
 multi sub infix:<(|)>(**@operands) {
-	qh-combine(@operands, 0, -> @w, $rank { @w.max })
+	qh-combine(@operands, 0, -> @w, $rank { @w.grep({ $_ != 0 }).max })
 }
 
 multi sub infix:<(&)>(**@operands) {
@@ -681,15 +1026,21 @@ multi sub infix:<≢>($left, $right) { !qh-equal($left, $right) }
 # The coercions of every value. A pair in a list or a hash gives an element
 # with its value as the weight; the containers have their own methods.
 class RakuKit::Core::Any {
-	method Set() { qh-coerce(self, 0, False) }
-	method SetHash() { qh-coerce(self, 0, True) }
-	method Bag() { qh-coerce(self, 1, False) }
-	method BagHash() { qh-coerce(self, 1, True) }
-	method Mix() { qh-coerce(self, 2, False) }
-	method MixHash() { qh-coerce(self, 2, True) }
+	method Set() { qh-done(qh-coerce(self, 0, False)) }
+	method SetHash() { qh-done(qh-coerce(self, 0, True)) }
+	method Bag() { qh-done(qh-coerce(self, 1, False)) }
+	method BagHash() { qh-done(qh-coerce(self, 1, True)) }
+	method Mix() { qh-done(qh-coerce(self, 2, False, :strict)) }
+	method MixHash() { qh-done(qh-coerce(self, 2, True, :strict)) }
 }
 
-# Unlike the constructors, these flatten their arguments.
-sub set(*@items) { Set.new(@items) }
-sub bag(*@items) { Bag.new(@items) }
-sub mix(*@items) { Mix.new(@items) }
+# Unlike the constructors, these flatten their arguments. Without any they
+# give the one empty container of their kind.
+sub set(*@items) { qh-listed(Set, @items) }
+sub bag(*@items) { qh-listed(Bag, @items) }
+sub mix(*@items) { qh-listed(Mix, @items) }
+
+my sub qh-listed($type, @items) {
+	qh-endless(@items, $type.^name);
+	@items ?? $type.new(@items) !! qh-empty($type.rank)
+}

@@ -16,14 +16,12 @@
 #?rakukit emit skip('stage 53: Channel', 1); for () -> $c { #
 @@ (start {sleep .5}).&has-nameds: %(:status(PromiseStatus::Planned));
 #?rakukit emit skip('stage 53: start block', 1); #
-# Date, DateTime and Duration are not declared yet; each call is replaced by a
-# skip, because an undeclared type name ends the whole file.
+# Date and DateTime are not declared yet; each call is replaced by a skip,
+# because an undeclared type name ends the whole file.
 @@ DateTime.new(|$_).&has-nameds: $_ with %(:2015year, :12month, :25day);
 #?rakukit emit skip('stage 52: DateTime', 1); #
 @@ Date.new(|$_).&has-nameds: $_ with %(:2015year, :12month, :25day);
 #?rakukit emit skip('stage 52: Date', 1); #
-@@ Duration.new(42).&has-nameds: %(:tai(42.0));
-#?rakukit emit skip('stage 23: Duration', 1); #
 @@ DateTime.new(:2015year).Instant.&has-nameds: %(:tai(1420070435.0));
 #?rakukit emit skip('stage 52: DateTime and Instant', 1); #
 # The handle block keeps its plan (the DOES line stays); IO::CatHandle and the

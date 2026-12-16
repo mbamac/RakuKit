@@ -20,12 +20,27 @@ import Testing
 struct ProgramVectorTests {
 	static let groups = ["subs", "multi", "lists", "values", "exceptions", "regex", "control", "hashes", "binding", "quoting", "signatures", "dispatch", "arrows", "variables", "elements", "catch", "loopcontrol", "phasers", "hash-building", "item-and-slip", "subsets-and-binding", "index-code", "hash-tree", "stash-and-whatever", "lexical-forms", "syntax-errors", "syntax-error-classes", "literals"]
 
-	/// Programs of a group whose vector expects an answer where the identity
-	/// infix on two bare values is a failure here on purpose (the vectors are
-	/// generated and stay as they are). Everything else in the group is still
-	/// compared with its vector.
-	static let deliberateDeviations: [String: Set<String>] = [
-		"binding": ["say 1 =:= 1", "say Int =:= Int", "say Int =:= Str", "say 1 =:= 1.0"],
+	/// What a program that differs from its vector on purpose does instead.
+	enum Deviation {
+		/// The identity infix on two bare values is a failure.
+		case identityFailure
+		/// The program runs without an error and prints this.
+		case prints(String)
+	}
+
+	/// Programs whose vector expects something else than what they do here on
+	/// purpose (the vectors are generated and stay as they are), each with its
+	/// own expectation. The identity infix on two bare values is a failure.
+	/// A native `num` variable takes `Nil` as `NaN`, because the tests of the
+	/// language require it. Everything else in a group is still compared with
+	/// its vector.
+	static let deliberateDeviations: [String: [String: Deviation]] = [
+		"binding": [
+			"say 1 =:= 1": .identityFailure, "say Int =:= Int": .identityFailure,
+			"say Int =:= Str": .identityFailure, "say 1 =:= 1.0": .identityFailure,
+		],
+		"catch": ["my num $x = try { die 'x' }; say 'no'": .prints("no\n")],
+		"variables": ["my num $x = Nil": .prints("")],
 	]
 
 	/// Whether the result is the failure of the identity infix: an error of
@@ -42,17 +57,27 @@ struct ProgramVectorTests {
 	func programs(_ group: String) throws {
 		let vectors = loadClassifiedVectors(group)
 		#expect(vectors.count >= 20, "\(group) has only \(vectors.count) programs")
-		let deviations = ProgramVectorTests.deliberateDeviations[group] ?? []
+		let deviations = ProgramVectorTests.deliberateDeviations[group] ?? [:]
 		var failures: [String] = []
 		var failed = 0
 		for vector in vectors {
 			let host = try CollectedInterpreter()
 			// The vectors are scripts, so the value of the last statement is sunk.
 			let result = host.runAsScript(vector.program)
-			if deviations.contains(vector.program) {
-				if !ProgramVectorTests.isIdentityFailure(result) {
+			if let deviation = deviations[vector.program] {
+				let held: Bool
+				let wanted: String
+				switch deviation {
+				case .identityFailure:
+					held = ProgramVectorTests.isIdentityFailure(result)
+					wanted = "the failure of the identity infix"
+				case .prints(let text):
+					held = result.error == nil && result.printed == text
+					wanted = "no error and the output \(text.debugDescription)"
+				}
+				if !held {
 					failed += 1
-					failures.append("line \(vector.line): \(vector.program.debugDescription): expected the failure of the identity infix, got printed \(abbreviatedText(result.printed)) / \(result.error.map { $0.typeName } ?? "no error")")
+					failures.append("line \(vector.line): \(vector.program.debugDescription): expected \(wanted), got printed \(abbreviatedText(result.printed)) / \(result.error.map { $0.typeName } ?? "no error")")
 				}
 				continue
 			}

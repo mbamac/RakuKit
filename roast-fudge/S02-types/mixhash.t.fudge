@@ -1,0 +1,25 @@
+# The aliases returned by .values, .pairs and .kv must write through to the
+# MixHash (Proxy, stage 32). The first block keeps its assertions up to the
+# aliases; the rest of it is hidden in an embedded comment that emit opens and
+# closes (emit joins its text with the next line), with a skip for the 6
+# assertions inside. The three blocks that only use aliases are skipped whole.
+@@ $_ = 666.1 for $m.values;
+#?rakukit emit skip('stage 32: Proxy', 6); #`{
+@@30 }
+#?rakukit emit }#`('stage 32: end of the skipped alias assertions')
+@@31 {
+#?rakukit skip 'stage 32: Proxy'
+@@32 {
+#?rakukit skip 'stage 32: Proxy'
+@@33 {
+#?rakukit skip 'stage 32: Proxy'
+# The weight loop holds one Complex value (stage 29). Its two assertions are
+# skipped and the loop runs over the other four pairs.
+@@ for a=>"a", a=>Inf, a=>-Inf, a=>NaN, a=>3i -> $pair {
+#?rakukit emit skip('stage 29: Complex', 2); for a=>"a", a=>Inf, a=>-Inf, a=>NaN -> $pair { #
+# The two subtests write through .values and .pairs; the subtest header becomes
+# a skip and an if that never runs, so the body is still parsed.
+@@ subtest 'elements with weight zero are removed' => {
+#?rakukit emit skip('stage 32: Proxy', 1); if False { #
+@@ subtest "elements with negative weights are allowed in MixHashes" => {
+#?rakukit emit skip('stage 32: Proxy', 1); if False { #

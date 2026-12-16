@@ -149,8 +149,13 @@ let coreLastTypeCases: [(name: String, parent: String)] = [
 /// follow it, the exception classes of roles, the type of attribute objects
 /// (`Attribute`), the type of grammars (`Grammar`), the exception classes of
 /// the host interface, the types of `coreLastTypeCases`, `Stash`, the types
-/// of `coreBindingTypeCases` and, last, the types of `coreIteratorTypeNames`.
-let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreMetaobjectTypeNames.count + coreRoleExceptionClassNames.count + 1 + 1 + coreHostExceptionClassNames.count + coreLastTypeCases.count + 1 + coreBindingTypeCases.count + coreIteratorTypeNames.count
+/// of `coreBindingTypeCases`, the types of `coreIteratorTypeNames` and, last,
+/// the native types.
+let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreMetaobjectTypeNames.count + coreRoleExceptionClassNames.count + 1 + 1 + coreHostExceptionClassNames.count + coreLastTypeCases.count + 1 + coreBindingTypeCases.count + coreIteratorTypeNames.count + coreNativeTypeCount
+
+/// The number of the native types (`int`, `int8` … `str`), defined behind
+/// every other type.
+let coreNativeTypeCount = Runtime.nativeTypeNames.count
 
 /// The types defined behind every other of a new runtime: the type of
 /// iterators and the type of the end marker, each directly under `Any`, and
@@ -235,7 +240,7 @@ struct CoreTypesTests {
 	@Test(arguments: HeapMode.allCases)
 	func hostExceptionClassesAreDefinedLastUnderException(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
-		let first = startingTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count - 1 - coreLastTypeCases.count - coreHostExceptionClassNames.count + 1
+		let first = startingTypeCount - coreNativeTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count - 1 - coreLastTypeCases.count - coreHostExceptionClassNames.count + 1
 		for (index, name) in coreHostExceptionClassNames.enumerated() {
 			let found = runtime.findType(named: name)
 			let id = try #require(found, "\(name)")
@@ -248,7 +253,7 @@ struct CoreTypesTests {
 	@Test(arguments: HeapMode.allCases)
 	func theLastTypesFollowTheHostExceptionClasses(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
-		let first = startingTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count - 1 - coreLastTypeCases.count + 1
+		let first = startingTypeCount - coreNativeTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count - 1 - coreLastTypeCases.count + 1
 		for (index, testCase) in coreLastTypeCases.enumerated() {
 			let found = runtime.findType(named: testCase.name)
 			let id = try #require(found, "\(testCase.name)")
@@ -263,7 +268,7 @@ struct CoreTypesTests {
 	@Test(arguments: HeapMode.allCases)
 	func theTypeOfSignaturesAndOfHyperWhateverComeLast(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
-		let first = startingTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count + 1
+		let first = startingTypeCount - coreNativeTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count + 1
 		for (index, testCase) in coreBindingTypeCases.enumerated() {
 			let found = runtime.findType(named: testCase.name)
 			let id = try #require(found, "\(testCase.name)")
@@ -276,7 +281,7 @@ struct CoreTypesTests {
 	@Test(arguments: HeapMode.allCases)
 	func theTypesOfIteratorsComeAfterEveryOtherTypeUnderAny(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
-		let first = startingTypeCount - coreIteratorTypeNames.count + 1
+		let first = startingTypeCount - coreNativeTypeCount - coreIteratorTypeNames.count + 1
 		for (index, name) in coreIteratorTypeNames.enumerated() {
 			let found = runtime.findType(named: name)
 			let id = try #require(found, "\(name)")

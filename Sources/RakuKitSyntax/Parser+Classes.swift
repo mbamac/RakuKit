@@ -74,6 +74,7 @@ extension Parser {
 		var parents: [TypeConstraint] = []
 		var roles: [TypeConstraint] = []
 		var export: ExportTrait? = nil
+		var deprecation: DeprecationTrait? = nil
 		while true {
 			try lexer.skipWhitespace()
 			guard let trait = lexer.peekIdentifier(), Parser.traitKeywords.contains(trait.text),
@@ -102,6 +103,13 @@ extension Parser {
 			{
 				lexer.position = parentEnd
 				export = try parseExportTrait(traitStart: traitStart, adding: export)
+				continue
+			}
+			if parentName.text == Parser.deprecationTraitWord && lexer.scalar(at: parentEnd) != ":"
+				&& environment.classify(parentName) != .type
+			{
+				lexer.position = parentEnd
+				deprecation = try parseDeprecationTrait(traitStart: traitStart)
 				continue
 			}
 			if CharacterClass.isOne(lexer.scalar(at: parentEnd), of: ":(") {
@@ -136,8 +144,18 @@ extension Parser {
 				throw makeError(
 					.adHoc(payload: "Package '\(name.text)' already has parent '\(parentName.text)'"), at: nameStart)
 			}
-			parents.append(TypeConstraint(name: parentName, range: SourceRange(parentStart, parentEnd)))
 			lexer.position = parentEnd
+			// Square brackets directly after the name select one type among
+			// those the name stands for, as in `is Array[Str]`: the parent
+			// is that type.
+			var parentArguments: TypeArguments? = nil
+			if lexer.peek() == "[" {
+				parentArguments = try parseTypeArguments()
+			}
+			parents.append(
+				TypeConstraint(
+					name: parentName, arguments: parentArguments, definedness: nil, coercionSource: nil,
+					range: SourceRange(parentStart, lexer.position)))
 		}
 
 		guard lexer.peek() == "{" else {
@@ -161,9 +179,12 @@ extension Parser {
 		closeScope()
 		try checkAttributeUses(of: context)
 
-		let declaration = ClassDeclaration(
+		var declaration = ClassDeclaration(
 			scope: scope, name: name, nameRange: nameRange, parents: parents, roles: roles, body: body,
 			isGrammar: isGrammar, export: export)
+		if let deprecation {
+			declaration.deprecation = deprecation
+		}
 		let kind: ExprKind = isAnonymous ? .anonymousClass(declaration) : .classDeclaration(declaration)
 		return TermResult(expression: Expr(kind: kind, range: SourceRange(start, lexer.position)))
 	}
@@ -518,8 +539,10 @@ extension Parser {
 		}
 		var traitDefault: AttributeDefault? = nil
 		var isRW = false
+		var deprecation: DeprecationTrait? = nil
 		let traits = try parseAttributeTraits(
-			sigil: variable.sigil, variableStart: variableStart, traitDefault: &traitDefault, isRW: &isRW)
+			sigil: variable.sigil, variableStart: variableStart, traitDefault: &traitDefault, isRW: &isRW,
+			deprecation: &deprecation)
 		if isRW && variable.twigil != .accessor {
 			// Without an accessor there is nothing the trait could make writable.
 			let shown = "\(variable.sigil.rawValue)!\(variable.name)"
@@ -563,9 +586,12 @@ extension Parser {
 			lexer.position = afterName
 		}
 
-		let declaration = AttributeDeclaration(
+		var declaration = AttributeDeclaration(
 			type: type, variable: variable, defaultValue: defaultValue, hasLexicalAlias: hasLexicalAlias,
 			traits: traits, traitDefault: traitDefault, isRW: isRW)
+		if let deprecation {
+			declaration.deprecation = deprecation
+		}
 		return TermResult(
 			expression: Expr(kind: .attributeDeclaration(declaration), range: SourceRange(start, lexer.position)),
 			acceptsPostfix: false)
@@ -591,21 +617,23 @@ extension Parser {
 	/// Parses the traits after the name of an attribute; the cursor is
 	/// just past the name and ends up past the last trait.
 	///
-	/// Four are handled: `is default(…)`, `is rw`, `is Type` on an array
-	/// or a hash, and a condition after `where`, which comes last. The
-	/// ones after `is` come in any order.
+	/// Five are handled: `is default(…)`, `is rw`, `is DEPRECATED`,
+	/// `is Type` on an array or a hash, and a condition after `where`,
+	/// which comes last. The ones after `is` come in any order.
 	/// - Parameters:
 	///   - sigil: The sigil of the attribute.
 	///   - variableStart: Where the variable starts; worries point there.
 	///   - traitDefault: Set to the expression of `is default(…)` and the
 	///     scope it was read in, when the trait is written.
 	///   - isRW: Set to true when `is rw` is written.
+	///   - deprecation: Set to `is DEPRECATED` when the trait is written.
 	@inline(never)
 	mutating func parseAttributeTraits(
 		sigil: Sigil,
 		variableStart: Int,
 		traitDefault: inout AttributeDefault?,
-		isRW: inout Bool
+		isRW: inout Bool,
+		deprecation: inout DeprecationTrait?
 	) throws -> VariableTraits {
 		var traits = VariableTraits()
 		while true {
@@ -630,7 +658,10 @@ extension Parser {
 			guard word.text == "is", let written = probe.peekIdentifier() else {
 				throw notYetImplemented("Traits on attributes", at: traitStart)
 			}
-			if written.text == "default" && lexer.scalar(at: written.end) == "(" {
+			if written.text == Parser.deprecationTraitWord {
+				lexer.position = written.end
+				deprecation = try parseDeprecationTrait(traitStart: traitStart)
+			} else if written.text == "default" && lexer.scalar(at: written.end) == "(" {
 				// The value is an expression read where the class is
 				// declared; it sees what is declared around the class. It
 				// has a scope of its own, so that it can be compiled apart
@@ -752,7 +783,8 @@ extension Parser {
 		}
 		let traitsStart = lexer.position
 		var returnType: TypeConstraint? = nil
-		let (traits, export) = try parseRoutineTraits(unsupported: "Traits on methods", returnType: &returnType)
+		let (traits, export, deprecation) = try parseRoutineTraits(
+			unsupported: "Traits on methods", returnType: &returnType)
 		if returnType != nil {
 			try setReturnType(returnType, ofMethod: &signature)
 		}
@@ -772,9 +804,12 @@ extension Parser {
 		selfDepth -= 1
 		closeScope()
 
-		let declaration = MethodDeclaration(
+		var declaration = MethodDeclaration(
 			keyword: keyword, scope: scope, multiplicity: multiplicity, name: name, nameRange: nameRange,
 			signature: signature, body: body, traits: traits, usesCallerContext: usesCallerContext)
+		if let deprecation {
+			declaration.deprecation = deprecation
+		}
 		return TermResult(expression: Expr(kind: .method(declaration), range: SourceRange(start, lexer.position)))
 	}
 }

@@ -198,6 +198,13 @@ enum CoreOperators {
 		if let moved = try runtime.rangeArithmetic(operation, lhs, rhs) {
 			return moved
 		}
+		// An object whose class computes with it itself. Numbers of every
+		// form are told apart here, so that they pay no call for it.
+		if mayComputeItself(runtime, lhs) || mayComputeItself(runtime, rhs),
+			let answer = try objectArithmetic(operation, &runtime, lhs, rhs)
+		{
+			return answer
+		}
 		switch try numericPair(&runtime, lhs, rhs) {
 		case .ints(let left, let right):
 			// A result that leaves 64 bits is computed again in 128, where
@@ -268,6 +275,101 @@ enum CoreOperators {
 		}
 	}
 
+	// Tells whether a value is an object whose class has the method
+	// `Runtime.objectArithmeticMethodName`: an instance that is neither a
+	// number nor a string. Nothing is asked before some class has been
+	// given a method of that name, and nothing is interned here.
+	//
+	// The runtime is taken `inout` although nothing is changed: a
+	// function that is not inlined and borrows it reads the heap through
+	// a copy of the whole heap record.
+	static func computesItself(_ runtime: inout Runtime, _ value: Value) -> Bool {
+		guard value.isObject, !runtime.heap.header(of: value.ref).isTypeObject,
+			!isNumberObject(runtime, value), !runtime.heap.isStr(value),
+			let method = runtime.symbols.lookup(Runtime.objectArithmeticMethodName)
+		else {
+			return false
+		}
+		let type = runtime.heap.typeID(of: value)
+		return type != .null && runtime.types.findMethod(method, in: type).isPresent
+	}
+
+	// The cheap test in front of `objectArithmetic`: an operand that is
+	// an object and no number. Inlined into its callers, like
+	// `isNumberObject`, so it reads the heap in place.
+	@inline(__always)
+	static func mayComputeItself(_ runtime: borrowing Runtime, _ operand: Value) -> Bool {
+		let value = runtime.heap.decont(operand)
+		guard value.isObject else {
+			return false
+		}
+		let kind = runtime.heap.header(of: value.ref).payloadKind.raw
+		return kind != PayloadKind.bigInt.raw && kind != PayloadKind.rational.raw
+	}
+
+	// `+`, `-`, `*` and `%` with an operand whose class computes them
+	// itself, because the result is not the number the operands numify
+	// to: a point in time and a length of time give a point in time. The
+	// left operand is asked first, then the right one; the method gets
+	// the symbol of the operator, the other operand and whether the
+	// object it is called on stood on the right. `Nil` from the method
+	// means that the operands are computed with as numbers, and so does
+	// nil from here. A junction is no operand for the method: it is left
+	// to the way that refuses it.
+	@inline(never)
+	static func objectArithmetic(_ operation: Arithmetic, _ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Value? {
+		let left = runtime.heap.decont(lhs)
+		let right = runtime.heap.decont(rhs)
+		guard left.isObject || right.isObject else {
+			return nil
+		}
+		let leftComputes = computesItself(&runtime, left)
+		guard leftComputes || computesItself(&runtime, right) else {
+			return nil
+		}
+		guard !runtime.heap.isJunction(left), !runtime.heap.isJunction(right) else {
+			return nil
+		}
+		let symbol: String
+		switch operation {
+		case .add: symbol = "+"
+		case .sub: symbol = "-"
+		case .mul: symbol = "*"
+		case .mod: symbol = "%"
+		}
+		if leftComputes {
+			return try askObject(symbol, &runtime, left, other: right, reversed: false)
+		}
+		return try askObject(symbol, &runtime, right, other: left, reversed: true)
+	}
+
+	// Unary minus on an object whose class computes it itself; see
+	// `objectArithmetic`. The method gets the name `neg` and `Nil` for
+	// the other operand.
+	@inline(never)
+	static func objectNegation(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Value? {
+		let value = runtime.heap.decont(operand)
+		guard computesItself(&runtime, value) else {
+			return nil
+		}
+		return try askObject("neg", &runtime, value, other: runtime.nilValue, reversed: false)
+	}
+
+	// Calls the method `Runtime.objectArithmeticMethodName` of `receiver`.
+	// The result is not rooted; nil when the method gave `Nil`.
+	static func askObject(_ operation: String, _ runtime: inout Runtime, _ receiver: Value, other: Value, reversed: Bool) throws(Raise) -> Value? {
+		guard let method = runtime.symbols.lookup(Runtime.objectArithmeticMethodName) else {
+			return nil
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(receiver)
+		runtime.heap.protect(other)
+		let name = runtime.heap.keep(runtime.heap.makeStr(operation))
+		let answer = runtime.heap.decont(try runtime.callMethod(method, on: receiver, [name, other, .bool(reversed)]))
+		return answer == runtime.nilValue ? nil : answer
+	}
+
 	// The failure of `%` with a zero divisor. The dividend is named the
 	// way its `.Str` shows it, and left out when it is zero.
 	static func remainderByZero(_ runtime: inout Runtime, dividend: Value) -> Raise {
@@ -331,6 +433,9 @@ enum CoreOperators {
 			// object counts as 0, with a warning.
 			throw runtime.raise(.multiNoMatch, CoreOperators.negateMuMessage)
 		}
+		if mayComputeItself(runtime, given), let answer = try objectNegation(&runtime, operand) {
+			return answer
+		}
 		let value = try numeric(&runtime, operand)
 		if value.isNum {
 			return .num(-value.numValue)
@@ -354,6 +459,15 @@ enum CoreOperators {
 	/// `==`, `<`, `<=`, `>` and `>=` on any two operands; `!=` is the
 	/// negation of `==`.
 	static func compare(_ relation: Relation, _ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Bool {
+		if let order = try objectOrder(&runtime, lhs, rhs) {
+			switch relation {
+			case .equal: return order == 0
+			case .less: return order < 0
+			case .lessOrEqual: return order <= 0
+			case .greater: return order > 0
+			case .greaterOrEqual: return order >= 0
+			}
+		}
 		switch try numericPair(&runtime, lhs, rhs) {
 		case .ints(let left, let right):
 			switch relation {
@@ -383,6 +497,30 @@ enum CoreOperators {
 			case .greaterOrEqual: return left >= right
 			}
 		}
+	}
+
+	// The order of two objects of one type that is no number and no
+	// string, when the type has one of its own that numbers do not
+	// express: two versions compare part by part. The library answers
+	// through the routine registered under
+	// `Runtime.objectOrderRoutineName`: -1, 0 or 1, or `Nil` for objects
+	// it has no order for, which are then compared as numbers.
+	@inline(never)
+	static func objectOrder(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Int? {
+		let left = runtime.heap.decont(lhs)
+		let right = runtime.heap.decont(rhs)
+		guard left.isObject, right.isObject, runtime.heap.typeID(of: left) == runtime.heap.typeID(of: right),
+			!runtime.heap.header(of: left.ref).isTypeObject, !runtime.heap.header(of: right.ref).isTypeObject,
+			!runtime.heap.isStr(left), !isNumberObject(runtime, left),
+			let routine = runtime.findRoutine(Runtime.objectOrderRoutineName)
+		else {
+			return nil
+		}
+		let answer = try runtime.callNative(routine, [left, right])
+		guard answer.isInt else {
+			return nil
+		}
+		return Int(answer.intValue)
 	}
 
 	/// `~` on any two operands.
@@ -484,6 +622,12 @@ enum CoreOperators {
 				runtime.heap.setField(target.ref, ScalarLayout.value, updated)
 				return returningOld ? old : updated
 			}
+		} else if native & DescriptorFlags.nativeSized.rawValue != 0, native & DescriptorFlags.rw.rawValue != 0,
+			native & DescriptorFlags.native.rawValue != 0, runtime.heap.typeID(of: target) == .scalar
+		{
+			// A native type with a size wraps around at its own ends.
+			let sized = runtime.nativeType(of: DescriptorFlags(rawValue: native))
+			return try runtime.stepSized(target.ref, by: delta, returningOld: returningOld, sized)
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -496,10 +640,17 @@ enum CoreOperators {
 				runtime.heap.protect(old)
 				throw runtime.raise(failure: old)
 			}
-			// The type object `Bool` steps like `False`.
+			// The type object `Bool` steps like `False`, and `Num` like
+			// `0e0`.
 			let isBool = old.isObject && runtime.heap.typeID(of: old) == .bool
-			old = isBool ? .bool(false) : .int(0)
-			updated = isBool ? .bool(delta > 0) : .int(delta)
+			let isNum = old.isObject && runtime.heap.typeID(of: old) == .num
+			if isNum {
+				old = .num(0)
+				updated = .num(Double(delta))
+			} else {
+				old = isBool ? .bool(false) : .int(0)
+				updated = isBool ? .bool(delta > 0) : .int(delta)
+			}
 		} else if runtime.heap.isInteger(old) {
 			// The old value has to outlive the assignment below, which
 			// drops it from the container; a big Int is an object.
@@ -528,6 +679,14 @@ enum CoreOperators {
 			runtime.heap.protect(updated)
 		}
 		try runtime.assign(updated, to: target)
+		if !returningOld, runtime.heap.field(target.ref, ScalarLayout.descriptor) == .object(runtime.core.vivifyDescriptor),
+			runtime.isSubscriptProxy(target.ref)
+		{
+			// The element of an object whose class stores through a
+			// method reads as what the class made of the new value: a
+			// bag has no weight below zero.
+			return runtime.heap.decont(target)
+		}
 		return returningOld ? old : updated
 	}
 
@@ -788,6 +947,23 @@ extension Runtime {
 }
 
 extension Runtime {
+	/// The name a library registers the routine under that orders two
+	/// objects of one type for the numeric comparisons (`==`, `<` …) when
+	/// the objects are no numbers and have an order of their own. It takes
+	/// the two objects and returns -1, 0 or 1, or `Nil` when it knows no
+	/// order for them: they are then compared as numbers.
+	public static let objectOrderRoutineName = "order of objects"
+
+	/// The name of the method a class written in the language computes
+	/// `+`, `-`, `*`, `%` and unary minus with when one of the operands
+	/// is an instance of it. The method takes the symbol of the operator
+	/// as a `Str` (`+`, `-`, `*`, `%`, or `neg` for unary minus), the
+	/// other operand outside of its container (`Nil` for unary minus),
+	/// and `True` when the instance stood on the right. It returns the
+	/// result, or `Nil` to have the operands computed with as numbers.
+	/// Of two such operands the left one is asked.
+	public static let objectArithmeticMethodName = "ARITHMETIC"
+
 	/// Registers the routines of the operators that have instructions.
 	/// Called once, when the runtime is created. See ``CoreOperators`` for
 	/// the pattern.

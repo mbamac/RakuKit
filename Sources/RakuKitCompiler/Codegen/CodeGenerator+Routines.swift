@@ -163,6 +163,7 @@ extension CodeGenerator {
 		takesClass: Bool = false,
 		marks: RoutineMarks = [],
 		returnsRaw: Bool = false,
+		deprecated: DeprecatedRoutine? = nil,
 		_ runtime: inout Runtime
 	) throws -> CompiledFunction {
 		let position = body.range.lowerBound
@@ -308,6 +309,9 @@ extension CodeGenerator {
 		try emitFunctionEntry(body.statements, scope: body.scope, at: position, &runtime)
 		if takesClass, let declaration = pendingRole, declaration.body.scope == body.scope {
 			try emitRoleMembers(declaration, &runtime)
+		}
+		if let deprecated {
+			try emitDeprecationNotice(deprecated, name: name, at: position, &runtime)
 		}
 		builder.emit(.loadNil, result)
 		try emitScopeBody(body.statements, into: result, &runtime)
@@ -490,8 +494,62 @@ extension CodeGenerator {
 			isDefault: declaration.isDefault,
 			marks: CodeGenerator.marks(of: declaration.traits, usesCallerContext: declaration.usesCallerContext),
 			returnsRaw: declaration.traits.contains(.raw),
+			deprecated: declaration.deprecation.map {
+				DeprecatedRoutine(trait: $0, kind: "Sub", package: packageName(around: declaration.body.scope))
+			},
 			&runtime
 		)
+	}
+
+	// MARK: Deprecated code
+
+	// A routine declared `is DEPRECATED`: what each of its calls reports.
+	struct DeprecatedRoutine {
+		var trait: DeprecationTrait
+		// The kind of code as the report names it: `Sub`, `Method`,
+		// `Submethod`.
+		var kind: String
+		// The package the routine belongs to.
+		var package: String
+	}
+
+	// The name of the package a scope belongs to; `GLOBAL` outside of
+	// every package.
+	func packageName(around scope: ScopeID) -> String {
+		var prefix = packagePrefix(of: scope)
+		guard !prefix.isEmpty else {
+			return "GLOBAL"
+		}
+		prefix.removeLast(2)
+		return prefix
+	}
+
+	// The start of a routine declared `is DEPRECATED`: the call is noted,
+	// with the place it was made from, by the routine the library has
+	// for it (`Runtime.deprecatedCallRoutineName`). Its arguments are the
+	// alternative the trait names (`Nil` when it names none), the kind
+	// of code, its name, its package and the source it is written in. A
+	// runtime without the library keeps no record.
+	@inline(never)
+	mutating func emitDeprecationNotice(_ deprecated: DeprecatedRoutine, name: String, at position: Int, _ runtime: inout Runtime) throws {
+		guard let notice = runtime.findRoutine(Runtime.deprecatedCallRoutineName) else {
+			return
+		}
+		let mark = nextRegister
+		let window = try allocate(5, at: position)
+		if let replacement = deprecated.trait.replacement {
+			try emitExpression(replacement, into: window, &runtime)
+		} else {
+			builder.emit(.loadNil, window)
+		}
+		let texts = [deprecated.kind, name, deprecated.package, source.name]
+		for (index, text) in texts.enumerated() {
+			let pooled = builder.constant(string: text)
+			builder.emit(.loadConst, window.advanced(by: index + 1), pooled)
+		}
+		setLine(position)
+		builder.emitCallNative(notice, window, argumentCount: 5)
+		release(to: mark)
 	}
 
 	// What the traits of a declaration, and what the parser found in its

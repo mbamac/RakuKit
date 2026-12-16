@@ -109,7 +109,10 @@ public struct BindingIntrinsics: Sendable {
 	/// `:=`. Two arguments: the value, as it is, and the raw value of the
 	/// ``ParameterInfo/Sigil`` as an `Int`. Returns the value, or fails
 	/// with `X::TypeCheck::Binding`: `@` asks for something positional,
-	/// `%` for something associative, `&` for something callable.
+	/// `%` for something associative, `&` for something callable. A third
+	/// argument, for `@` and `%`, is the type object of the elements the
+	/// variable was declared with: then only an array or a hash held to
+	/// that type or a narrower one does.
 	public var checkSigilBinding = NativeID(raw: 0)
 	/// Puts a value into a read-only container: what a variable bound by a
 	/// signature that is no parameter of a call holds, so that assigning
@@ -302,6 +305,10 @@ enum CoreSignatures {
 
 	// See `BindingIntrinsics.checkSigilBinding`.
 	static func checkSigilBinding(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 3 {
+			try checkTypedSigilBinding(&runtime, arguments)
+			return arguments[0]
+		}
 		try CoreOperators.expect(2, arguments, "check-sigil-binding", &runtime)
 		let value = runtime.heap.decont(arguments[0])
 		let raw = arguments[1].isInt ? arguments[1].intValue : 0
@@ -345,6 +352,68 @@ enum CoreSignatures {
 			throw runtime.raise(.typeCheckBinding, "Type check failed in binding; expected \(roleName) but got \(runtime.typeName(of: value))")
 		}
 		throw runtime.plainBindingTypeFailure(expected: role, value)
+	}
+
+	// The check of a binding to a variable with `@` or `%` that was
+	// declared with a type of its elements (`my Int %h := …`): what it is
+	// bound to has to be an array or a hash held to that type or a
+	// narrower one; one that takes anything does not do, whatever it
+	// holds.
+	static func checkTypedSigilBinding(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) {
+		let value = runtime.heap.decont(arguments[0])
+		let raw = arguments[1].isInt ? arguments[1].intValue : 0
+		let sigil = ParameterInfo.Sigil(rawValue: UInt8(truncatingIfNeeded: raw)) ?? .scalar
+		let wanted = runtime.heap.decont(arguments[2])
+		guard sigil == .array || sigil == .hash, wanted.isObject else {
+			throw runtime.fail(.invalidOperand, "check-sigil-binding needs an array or a hash sigil and a type")
+		}
+		let wantedType = runtime.heap.typeID(of: wanted)
+		var descriptor = Value.absent
+		if value.isObject, !runtime.heap.header(of: value.ref).isTypeObject {
+			if sigil == .array, runtime.heap.isList(value) {
+				descriptor = runtime.heap.field(value.ref, ListLayout.descriptor)
+			} else if sigil == .hash, runtime.heap.isHash(value) {
+				descriptor = runtime.heap.field(value.ref, HashLayout.descriptor)
+			}
+		}
+		// The type the container holds its elements to is the wanted one
+		// or a narrower one; a subset counts as narrower than its base.
+		func narrows(_ held: TypeID) -> Bool {
+			runtime.typeConforms(held, to: wantedType) || runtime.typeConforms(runtime.types.subsetBase(of: held), to: wantedType)
+		}
+		if descriptor.isObject {
+			let constraint = runtime.heap.field(descriptor.ref, DescriptorLayout.constraint)
+			if constraint.isObject && narrows(runtime.heap.typeID(of: constraint)) {
+				return
+			}
+		}
+		if sigil == .hash, value.isObject, runtime.heap.isHash(value) {
+			// A hash of a type `Hash[V,K]`, which keeps its keys as
+			// objects, is held to the type of its values by its type.
+			let type = runtime.heap.typeID(of: value)
+			if type != .hash, let values = runtime.containerElementType(of: type), narrows(values) {
+				return
+			}
+		}
+		let roleName = sigil == .array ? "Positional" : "Associative"
+		let wantedName = "\(roleName)[\(runtime.types.name(of: wantedType))]"
+		let message: String
+		if let typed = runtime.typedContainerObject(of: value) {
+			message = "Type check failed in binding; " + Runtime.wrapWords("expected \(wantedName) but got \(runtime.typeName(of: typed))")
+		} else if [TypeID.list, .array, .map, .hash, .range, .pair].contains(runtime.heap.typeID(of: value))
+			|| runtime.heap.typeID(of: value) == runtime.findType(named: Runtime.objectHashLiteralTypeName)
+		{
+			// What takes anything: what it holds does not matter.
+			let shown = runtime.describeAsWritten(value, expected: runtime.findType(named: roleName))
+			let explanation = sigil == .array
+				? "expected \(wantedName) but got \(shown). You have to pass an explicitly typed array, not one that just might happen to contain elements of the correct type."
+				: "expected \(wantedName) but got \(shown). You have to pass an explicitly typed hash, not one that just might happen to contain elements of the correct type."
+			message = "Type check failed in binding; " + Runtime.wrapWords(explanation)
+		} else {
+			let shown = runtime.describeAsWritten(value, expected: runtime.findType(named: roleName))
+			message = "Type check failed in binding; " + Runtime.wrapWords("expected \(wantedName) but got \(shown)")
+		}
+		throw runtime.raiseTypeCheck(.typeCheckBinding, message, expected: runtime.findType(named: roleName), got: value)
 	}
 
 	// See `BindingIntrinsics.makeSignature`.

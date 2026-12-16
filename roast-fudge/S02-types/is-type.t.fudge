@@ -2,14 +2,3 @@
 # block that declares two of them is skipped as a whole.
 @@2 {
 #?rakukit skip 'stage 44: typed state variable (state @a is Buf)'
-# The same declaration inside the helper routine is replaced by a plain hash;
-# the assertions that call the routine are skipped by their own markers.
-@@2 state %h is BagHash;
-#?rakukit emit my %h; # 'stage 23: typed state variable (state %h is BagHash)'
-~~ is test-state(), 2, 'state variable with `is BagHash` retains state...';
-#?rakukit skip 'stage 23: typed state variable (state %h is BagHash)'
-~~ is test-state(), 2, '...and it is per closure clone';
-#?rakukit skip 'stage 23: typed state variable (state %h is BagHash)'
-# Instant is not declared yet; the string eval fails at run time.
-@@ eval-lives-ok q/my @a is Foo[Int,Str,Instant]/,
-#?rakukit todo 'stage 23: Instant type'

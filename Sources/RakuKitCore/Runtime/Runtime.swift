@@ -442,6 +442,10 @@ public struct Runtime: ~Copyable {
 		installCoreAttributeTraits()
 		// No type and no native function: code and a mark.
 		installWarningSupport()
+		// The native types by name, behind every other type, and their
+		// native functions behind every other.
+		installCoreNativeTypes()
+		installCoreKeyedTypes()
 	}
 
 	deinit {
@@ -1020,6 +1024,11 @@ public struct Runtime: ~Copyable {
 		if !flags.isDisjoint(with: .native) {
 			// A natively typed variable takes a value of exactly its kind,
 			// and has no default to go back to.
+			if !flags.isDisjoint(with: .nativeSized) {
+				// One with a size takes what is left of the value.
+				try assignSized(value, to: container, nativeType(of: flags))
+				return
+			}
 			let unboxed = try unbox(heap.decont(value), as: nativeType(of: flags))
 			heap.setField(container, ScalarLayout.value, unboxed)
 			return
@@ -1063,7 +1072,11 @@ public struct Runtime: ~Copyable {
 			}
 		}
 		if isVivifying {
-			try attachVivifier(container, keeping: stored)
+			if try attachVivifier(container, keeping: stored) {
+				// The class of the owner stored the value, and the
+				// container already reads as what the class answered.
+				return
+			}
 		}
 		if !settled.isNull {
 			heap.setField(container, ScalarLayout.descriptor, .object(settled))

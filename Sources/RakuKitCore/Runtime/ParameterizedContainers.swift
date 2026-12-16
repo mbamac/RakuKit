@@ -81,7 +81,11 @@ extension Runtime {
 	///   - facade: Any type; the answer is false when it is no `Array[T]`
 	///     or `Hash[T]`.
 	public func isTypedContainer(_ value: Value, of facade: TypeID) -> Bool {
-		guard let element = containerElementTypes[facade.raw], value.isObject, heap.isDefined(value) else {
+		// `Hash[V,K]` keeps the type of its values in the same table, but
+		// its hashes are objects of its own type.
+		guard let element = containerElementTypes[facade.raw], objectHashKeyTypes[facade.raw] == nil, value.isObject,
+			heap.isDefined(value)
+		else {
 			return false
 		}
 		let type = heap.typeID(of: value)
@@ -174,7 +178,145 @@ extension Runtime {
 	}
 }
 
+// `Set[T]`, `Bag[T]`, `Mix[T]` and their mutable forms: a class of the
+// prelude that holds its elements under keys, with the type of the keys as
+// its argument.
+//
+// Unlike `Array[T]`, the type written with brackets is a class of its own
+// below the one it was made from, and its objects are of that class: the
+// constructor it inherits makes them. The class only knows the type of the
+// keys (`keyTypeRoutineName` tells it to the code of the prelude, which
+// checks every key it stores); everything else is inherited.
+
+extension Runtime {
+	/// The name of the role whose classes take the type of their keys as
+	/// an argument. The role is declared by the prelude and found by its
+	/// name; a runtime without it has no such classes.
+	public static let keyedRoleName = "QuantHash"
+
+	/// Tells whether a type is a class that takes the type of its keys as
+	/// an argument (`Bag[Str]`): a class that does the role named
+	/// ``keyedRoleName``.
+	public func takesKeyType(_ type: TypeID) -> Bool {
+		guard let role = findType(named: Runtime.keyedRoleName), type != role, types.isClass(type) else {
+			return false
+		}
+		return typeConforms(type, to: role)
+	}
+
+	/// The class `Bag[T]`, the same one every time.
+	///
+	/// - Parameters:
+	///   - base: A class ``takesKeyType(_:)`` accepts.
+	///   - key: The type of the keys.
+	/// - Returns: The class, named after the base with the name of the
+	///   type of the keys in brackets. It inherits from the base and is
+	///   instantiated like it.
+	/// - Throws: ``Raise`` when the type cannot be defined.
+	public mutating func parameterizedKeyedType(_ base: TypeID, key: TypeID) throws(Raise) -> TypeID {
+		// The same table as `Array[T]` and `Hash[T]`: the base tells
+		// the entries apart.
+		let entry = UInt64(base.raw) << 34 | UInt64(key.raw)
+		if let made = containerParameterizations[entry] {
+			return made
+		}
+		let name = "\(types.name(of: base))[\(types.name(of: key))]"
+		let made = try defineUnnamedType(name: name, parents: [base])
+		makeClass(of: made)
+		types.classesChanged()
+		containerElementTypes[made.raw] = key
+		containerParameterizations[entry] = made
+		return made
+	}
+
+	/// The type of the keys the class of a value was made with
+	/// (`Bag[Str]`, and every class below it); nil for a value of any
+	/// other type.
+	///
+	/// - Parameter value: Any value, an instance or a type object.
+	public func keyType(of value: Value) -> TypeID? {
+		let type = heap.typeID(of: heap.decont(value))
+		guard type != .null, type != .array, type != .hash else {
+			return nil
+		}
+		for member in types.mro(of: type) {
+			guard let key = containerElementTypes[member.raw], let base = types.parents(of: member).first else {
+				continue
+			}
+			// `Array[T]` and `Hash[T]` are in the same table.
+			if base != TypeID.array && base != TypeID.hash {
+				return key
+			}
+		}
+		return nil
+	}
+
+	/// The name of the routine that tells the code of the prelude the
+	/// type of the keys of a container: one argument, an object or a type
+	/// object; the type object of the type its class was made with
+	/// (`Bag[Str]`), `Mu` for a class made with none.
+	public static let keyTypeRoutineName = "KEY-TYPE-OF"
+
+	/// The name of the routine the code of the prelude checks a key
+	/// with before it stores it: two arguments, the container (an object
+	/// or a type object) and the key. It returns the key, and fails with
+	/// `X::TypeCheck::Binding` for a key that is not of the type the
+	/// class of the container was made with. A container of a class made
+	/// with no type takes every key.
+	public static let checkKeyRoutineName = "CHECK-KEY-TYPE"
+
+	/// Installs the routine of the keyed types and the method
+	/// `parameterize` of the metaobject. Called once, when the runtime is
+	/// created, behind everything else: the numbers of the native
+	/// functions before it stay as they are.
+	mutating func installCoreKeyedTypes() {
+		registerRoutine(Runtime.keyTypeRoutineName, CoreParameterizedContainers.keyTypeOf)
+		registerRoutine(Runtime.checkKeyRoutineName, CoreParameterizedContainers.checkKey)
+		addMethod("parameterize", to: classSupport.metaType, CoreParameterizedContainers.howParameterize)
+	}
+}
+
 enum CoreParameterizedContainers {
+	// See `Runtime.keyTypeRoutineName`.
+	static func keyTypeOf(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, Runtime.keyTypeRoutineName, &runtime)
+		let key = runtime.keyType(of: arguments[0]) ?? .mu
+		return .object(runtime.types.typeObject(of: key))
+	}
+
+	// See `Runtime.checkKeyRoutineName`.
+	static func checkKey(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, Runtime.checkKeyRoutineName, &runtime)
+		guard let wanted = runtime.keyType(of: arguments[0]), wanted != .mu else {
+			return arguments[1]
+		}
+		// The key lies in the register of the call while a condition of
+		// the type runs.
+		if try runtime.belongs(arguments[1], to: wanted) {
+			return arguments[1]
+		}
+		throw runtime.plainBindingTypeFailure(expected: wanted, runtime.heap.decont(arguments[1]))
+	}
+
+	// `T.^parameterize(Str)`: the type `T[Str]`, as the brackets make it.
+	// The metaobject, the type, then the arguments.
+	static func howParameterize(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count >= 2 else {
+			throw runtime.fail(.wrongArgumentCount, "parameterize takes a type and its arguments")
+		}
+		let type = CoreClasses.subject(&runtime, arguments)
+		var values: [Value] = []
+		var index = 2
+		while index < arguments.count {
+			values.append(runtime.heap.decont(arguments[index]))
+			index += 1
+		}
+		// The arguments lie in the registers of the call for as long as
+		// this runs.
+		let made = try runtime.parameterizeRole(type, values)
+		return .object(runtime.types.typeObject(of: made))
+	}
+
 	// `Array[T].new(…)`, `Hash[T].new(…)`: what the constructor of the
 	// base type makes of the arguments, stored into a container whose
 	// elements have to be of the type; a value that is not fails the way

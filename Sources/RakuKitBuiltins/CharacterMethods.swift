@@ -4,6 +4,25 @@
 import RakuKitCore
 
 enum CharacterMethods {
+	// Registered behind everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installCodes(into runtime: inout Runtime) {
+		runtime.addMethod("codes", to: .cool, coolCodes)
+	}
+
+	// `.codes`: the number of code points of the text in its canonical
+	// composition. A type object counts as the empty text, with a warning.
+	static func coolCodes(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "codes", &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			try Support.warnUndefinedString(&runtime, invocant)
+			return .int(0)
+		}
+		let text = StringOperators.normalizedComposition(try runtime.stringify(invocant))
+		return .int(Int64(text.unicodeScalars.count))
+	}
+
 	static func install(into runtime: inout Runtime) {
 		runtime.registerRoutine("chr", chr)
 		runtime.addMethod("chr", to: .any, chr)

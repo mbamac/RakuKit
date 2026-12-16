@@ -1,0 +1,12 @@
+# Setting a value outside the range throws (the check is made at compile time):
+# the inherited todo markers of these two assertions are lifted.
+~~2 throws-like { EVAL "my $type \$var = {$maxval+1}" },
+~~2 throws-like { EVAL "my $type \$var = {$minval-1}" },
+# The union representation comes from NativeCall, which is excluded; the block
+# that declares the class is skipped whole.
+@@ {
+#?rakukit skip 'excluded: NativeCall (is repr CUnion)'
+# The test only asks whether the backend is the JVM, so the answer is given
+# directly instead of reading $*RAKU.
+@@ my $on-jvm = $*RAKU.compiler.backend eq 'jvm';
+#?rakukit emit my $on-jvm = False; # 'stage 51: $*RAKU.compiler.backend'

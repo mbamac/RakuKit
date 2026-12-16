@@ -5,6 +5,3 @@
 #?rakukit emit skip('stage 29: Complex', 9); #`{{
 @@ }
 #?rakukit emit }}#`('end of the skipped body');
-# The native type num64 is stage 23.
-@@ ok num64 ~~ Num, 'can smartmatch num64 against Num';
-#?rakukit skip 'stage 23: native type num64'

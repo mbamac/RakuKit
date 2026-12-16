@@ -233,6 +233,15 @@ extension Runtime {
 
 	// MARK: Callers
 
+	/// The name a library registers the routine under that notes a call of
+	/// code declared `is DEPRECATED`. Compiled code calls it at the start
+	/// of such a routine or accessor, with five arguments: the alternative
+	/// the trait names (`Nil` when none), the kind of code (`Sub`,
+	/// `Method`, `Submethod`), its name, its package and the name of the
+	/// source it is written in. The place of the call it notes is
+	/// ``callerLocation(_:)`` at level 1.
+	public static let deprecatedCallRoutineName = "deprecated call"
+
 	/// Where the frame `level` calls above the running one waits: the name
 	/// of the source of its code and the line of the call it is in.
 	///

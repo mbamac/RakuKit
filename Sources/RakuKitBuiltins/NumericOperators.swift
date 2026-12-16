@@ -212,10 +212,21 @@ enum NumericOperators {
 			}
 			let x = runtime.double(ofNumber: base)
 			let y = runtime.double(ofNumber: exponent)
-			return .num(pow(x, y))
+			return try numPower(&runtime, x, y)
 		case .nums(let base, let exponent):
-			return .num(pow(base, exponent))
+			return try numPower(&runtime, base, exponent)
 		}
+	}
+
+	// A power of `Num`s. A result of zero that neither a zero base nor an
+	// infinite exponent explains is a number too close to zero: a
+	// `Failure` of numeric underflow (an overflow gives `Inf`).
+	static func numPower(_ runtime: inout Runtime, _ base: Double, _ exponent: Double) throws(Raise) -> Value {
+		let result = pow(base, exponent)
+		if result == 0 && base != 0 && !exponent.isInfinite {
+			throw runtime.asFailure(runtime.raise(.numericUnderflow, "Numeric underflow"))
+		}
+		return .num(result)
 	}
 
 	// `/`: two Ints make a Rat, also when the division leaves nothing over

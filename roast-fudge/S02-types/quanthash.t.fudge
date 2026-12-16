@@ -1,0 +1,23 @@
+# The coercion types Int() and Date() as parameters of a QuantHash type are
+# stage 31 (Int()) and stage 52 (Date); an undeclared name ends the whole file.
+# In each loop the assertions that need them are hidden in an embedded comment
+# that emit opens and closes (emit joins its text with the next line), with a
+# skip for the assertions inside. The comment starts at the Int() line and ends
+# before the closing brace of the loop. In the first loop the Date() assertions
+# have their own comment.
+@@ $type := T.^parameterize(Int());
+#?rakukit emit skip('stage 31: Int() coercion type', 3); #`[[
+@@ # Only accept anything that can be coerced to a Date
+#?rakukit emit ]]#`('stage 31: end of the skipped Int() assertions');
+@@ $type := T.^parameterize(Date());
+#?rakukit emit skip('stage 52: Date', 3); #`[[
+@@ }
+#?rakukit emit ]]#`('stage 52: end of the skipped Date assertions');
+@@2 $type := T.^parameterize(Int());
+#?rakukit emit skip('stage 31: Int() coercion type', 5); #`[[
+@@2 }
+#?rakukit emit ]]#`('stage 31: end of the skipped Int() assertions');
+@@3 $type := T.^parameterize(Int());
+#?rakukit emit skip('stage 31: Int() coercion type', 11); #`[[
+@@3 }
+#?rakukit emit ]]#`('stage 31: end of the skipped Int() assertions');

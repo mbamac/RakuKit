@@ -181,17 +181,8 @@ extension CodeGenerator {
 		case .scalar, .code:
 			var descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: name)
 			if let type {
-				if let native = type.native {
-					let kind: ParameterInfo.Native
-					switch native {
-					case .int:
-						kind = .int
-					case .num:
-						kind = .num
-					case .str:
-						kind = .str
-					}
-					descriptor = builder.constant(nativeDescriptor: kind, name: name)
+				if type.native != nil {
+					descriptor = builder.constant(nativeDescriptor: coreNative(type), name: name)
 				} else {
 					let types = try declaredVariableTypes(type, &runtime)
 					descriptor = builder.constant(
@@ -323,8 +314,14 @@ extension CodeGenerator {
 		}
 		if let container = traits.containerType {
 			// `is Map`: the variable stands for an object of that type.
-			guard !isState, traits.defaultValue == nil else {
-				throw notYetImplemented("A variable with a type of its own that is 'state' or has a default", at: position)
+			guard traits.defaultValue == nil, !isState || declaration.initializer == nil else {
+				throw notYetImplemented("A variable with a type of its own that has a default, or is 'state' with a value", at: position)
+			}
+			if isState {
+				// The object was made with the storage of the block's
+				// `state` variables (`emitStateHomes`).
+				try emitExpression(Expr(kind: .declaration(plain), range: range), into: target, &runtime)
+				return
 			}
 			try emitContainerTypeDeclaration(declaration, container, at: position, into: target, &runtime)
 			return
@@ -963,24 +960,44 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
+	// A type of values a hash with a key type can be held to: a name
+	// alone, without `:D`, a coercion, arguments or a native type.
+	static func isPlainValueType(_ type: TypeConstraint?) -> Bool {
+		guard let type else {
+			return false
+		}
+		return type.native == nil && type.arguments == nil && type.coercionSource == nil && type.definedness == nil
+	}
+
 	// The storage of a hash variable declared with a key type,
 	// `my %h{Any}`: a hash that keeps its keys as objects, each of which
 	// has to be of that type.
 	@inline(never)
-	mutating func emitKeyTypedHash(_ keyType: TypeConstraint, into register: Register, at position: Int, _ runtime: inout Runtime) throws {
+	mutating func emitKeyTypedHash(
+		_ keyType: TypeConstraint, values: TypeConstraint? = nil, into register: Register, at position: Int, _ runtime: inout Runtime
+	) throws {
 		guard let native = runtime.findRoutine(Runtime.objectHashVariableRoutineName) else {
 			throw notYetImplemented("Hash variables with a key type", at: position)
 		}
 		guard keyType.native == nil, keyType.arguments == nil, let found = typeID(named: keyType.name.text, runtime) else {
 			throw notYetImplemented("The key type '\(keyType.text)'", at: keyType.range.lowerBound)
 		}
-		// The types of the keys and of the values; a value is anything.
+		// The type of the values, `my Int %h{Str}`; without one a value
+		// is anything.
+		var valueType = TypeID.any
+		if let values {
+			guard let declared = typeID(named: values.name.text, runtime) else {
+				throw notYetImplemented("The value type '\(values.text)'", at: values.range.lowerBound)
+			}
+			valueType = declared
+		}
+		// The types of the keys and of the values.
 		let mark = nextRegister
 		let window = try allocate(2, at: position)
 		let pooled = builder.constant(typeObject: found)
 		builder.emit(.loadConst, window, pooled)
-		let anything = builder.constant(typeObject: .any)
-		builder.emit(.loadConst, window.advanced(by: 1), anything)
+		let valueObject = builder.constant(typeObject: valueType)
+		builder.emit(.loadConst, window.advanced(by: 1), valueObject)
 		setLine(position)
 		builder.emitCallNative(native, window, argumentCount: 2)
 		builder.emit(.move, register, window)

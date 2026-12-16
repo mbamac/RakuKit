@@ -91,6 +91,9 @@ extension Parser {
 			return try parseParenthesizedTerm()
 		}
 		if CharacterClass.isIdentifierStart(next) {
+			if declaresSymbolTerms, let declared = parseDeclaredSymbolTerm() {
+				return declared
+			}
 			if next == "m" || next == "o", let declaration = try parseDeclaratorTerm() {
 				return declaration
 			}
@@ -613,7 +616,12 @@ extension Parser {
 			if next == closer[0] && (closer.count == 1 || lexer.scalar(at: index + 1) == closer[1]) {
 				break
 			}
-			if CharacterClass.isVerticalWhitespace(next) || (interpolates && CharacterClass.isOne(next, of: "$@%&{\\")) {
+			if CharacterClass.isVerticalWhitespace(next) || (interpolates && CharacterClass.isOne(next, of: "$@%{\\")) {
+				return nil
+			}
+			if interpolates && next == "&" && CharacterClass.isIdentifierStart(lexer.scalar(at: index + 1)) {
+				// Only a name after it makes the ampersand a call to
+				// interpolate; alone it is part of the symbol, as in `(&)`.
 				return nil
 			}
 			index += 1
@@ -2306,21 +2314,20 @@ extension Parser {
 
 	/// Parses a positional subscript; the cursor is on the opening bracket.
 	/// - Parameter start: Where the subscript starts: at the bracket, or at the dot in front of it.
-	/// - Parameter readsDimensions: Indices cut by semicolons are taken, as
-	///   a read of the element they lead to; otherwise they are refused.
+	/// - Parameter readsDimensions: The subscript is applied to every
+	///   element of the term, where it only reads: indices cut by
+	///   semicolons then always go to the routine of the library.
 	mutating func parseSubscript(start: Int, readsDimensions: Bool = false) throws -> PostfixOperation {
 		let line = lexer.source.line(at: lexer.position)
 		lexer.advance()
 		try lexer.skipWhitespace()
 		var index: Expr? = nil
 		if lexer.peek() != "]" {
-			index = try parseExpression()
+			let first = try parseExpression()
+			index = first
 			try lexer.skipWhitespace()
 			if lexer.peek() == ";" {
-				guard readsDimensions, let index else {
-					throw notYetImplemented("Subscripts with several dimensions", at: lexer.position)
-				}
-				return try parseSubscriptDimensions(first: index, start: start, line: line)
+				return try parseSubscriptDimensions(first: first, start: start, line: line, readsOnly: readsDimensions)
 			}
 		}
 		guard lexer.peek() == "]" else {
@@ -2369,44 +2376,88 @@ extension Parser {
 			at: lexer.position)
 	}
 
-	/// The routine of the library that reads the element a subscript with
+	/// The routine of the library that gives the element a subscript with
 	/// several dimensions leads to: `ELEMENT-AT-DIMENSIONS(value, i, j)`
-	/// is what `value[i; j]` gives.
+	/// is what `value[i; j]` gives. A dimension that is a list, a range,
+	/// the star or code picks several elements, and the result is then
+	/// the list of every element picked. The elements come as the nested
+	/// lists hold them, so that the result can be assigned to.
 	static let dimensionedElementRoutineName = "ELEMENT-AT-DIMENSIONS"
 
 	/// Parses the rest of a positional subscript whose indices are cut by
 	/// semicolons, one index for every level of nesting; the cursor is on
 	/// the first semicolon.
 	///
-	/// The subscript only reads, so it needs no node of its own: it is the
-	/// routine of the library called with the term first and one argument
-	/// for every dimension, where indices listed with commas are one list.
+	/// The subscript needs no node of its own. When every dimension is one
+	/// index whatever the program does, it is a subscript on a subscript
+	/// (``PostfixOperation/nestedSubscripts(indices:range:)``). Otherwise
+	/// what the dimensions pick is known only when the program runs: the
+	/// subscript is the routine of the library called with the term first
+	/// and one argument for every dimension, where indices listed with
+	/// commas are one list. A semicolon with nothing after it adds no
+	/// dimension, so one index followed by it is a plain subscript.
 	/// - Parameters:
 	///   - first: The index in front of the first semicolon.
 	///   - start: Where the subscript starts.
 	///   - line: The line of the opening bracket.
+	///   - readsOnly: The subscript is applied to every element of the
+	///     term; it is then always the call of the routine.
 	@inline(never)
-	mutating func parseSubscriptDimensions(first: Expr, start: Int, line: Int) throws -> PostfixOperation {
-		var dimensions = [subscriptDimension(first)]
+	mutating func parseSubscriptDimensions(first: Expr, start: Int, line: Int, readsOnly: Bool) throws -> PostfixOperation {
+		var indices = [first]
 		while lexer.peek() == ";" {
 			lexer.advance()
 			try lexer.skipWhitespace()
 			if lexer.peek() == "]" {
 				break
 			}
-			dimensions.append(subscriptDimension(try parseExpression()))
+			indices.append(try parseExpression())
 			try lexer.skipWhitespace()
 		}
 		guard lexer.peek() == "]" else {
 			throw makeError(.failGoal(dba: "subscript", goal: "']'", lineReal: line), at: lexer.position)
 		}
+		if !readsOnly, indices.count == 1, let obsolete = obsoleteNegativeSubscript(first) {
+			throw obsolete
+		}
 		lexer.advance()
 		let range = SourceRange(start, lexer.position)
+		if !readsOnly {
+			if indices.count == 1 {
+				return .subscripted(kind: .positional, index: first, range: range)
+			}
+			if indices.allSatisfy({ Parser.isSingleIndex($0) }) {
+				return .nestedSubscripts(indices: indices, range: range)
+			}
+		}
+		let dimensions = indices.map { subscriptDimension($0) }
 		let arguments = ArgumentList(arguments: dimensions.map { Argument.positional($0) }, range: range)
 		return .routineCall(
 			MethodCallSuffix(
 				name: Parser.dimensionedElementRoutineName, nameRange: SourceRange(start, start), arguments: arguments,
 				range: range))
+	}
+
+	/// The infix operators that give one number when both operands are one.
+	static let singleIndexInfixes: Set<String> = ["+", "-", "*", "div", "%", "mod"]
+
+	/// Tells whether a dimension of a subscript is one index whatever the
+	/// program does: an integer literal, a variable with `$` (a list in a
+	/// container is one index), or arithmetic on such. The test is one of
+	/// form; everything else may turn out to be a list, a range, the star
+	/// or code, which pick several elements.
+	@inline(never)
+	static func isSingleIndex(_ index: Expr) -> Bool {
+		switch index.kind {
+		case .integer:
+			return true
+		case .variable(let variable):
+			return variable.sigil == .scalar
+		case .infix(let reference, let left, let right):
+			return singleIndexInfixes.contains(reference.symbol) && isSingleIndex(left) && isSingleIndex(right)
+		default:
+			return false
+		}
 	}
 
 	/// One dimension of a subscript as an argument: indices listed with
@@ -3723,13 +3774,19 @@ extension Parser {
 	/// whole list that follows.
 	mutating func parseTermDeclaration(scope: DeclarationScope, type: TypeConstraint?, start: Int) throws -> TermResult {
 		let nameStart = lexer.position + 1
-		guard let nameEnd = lexer.identifierEnd(from: nameStart) else {
+		guard var nameEnd = lexer.identifierEnd(from: nameStart) else {
 			throw makeError(.malformed(what: scope.rawValue), at: lexer.position)
 		}
 		if scope == .our {
 			throw notYetImplemented("Names without a sigil declared with 'our'", at: start)
 		}
-		let name = lexer.source.text(in: nameStart..<nameEnd)
+		var name = lexer.source.text(in: nameStart..<nameEnd)
+		if lexer.scalar(at: nameEnd) == ":", let declared = try declareSymbolTerm(word: name, colonAt: nameEnd, start: start) {
+			// `my \term:<x²> = …`: the symbol is a term from here on and
+			// stands for the value declared under the name of the term.
+			name = declared.name
+			nameEnd = declared.end
+		}
 		let nameRange = SourceRange(nameStart, nameEnd)
 		lexer.position = nameEnd
 		try declare(.term(TermSymbol(name: name, nameRange: nameRange, scope: .my, role: .lexical)))

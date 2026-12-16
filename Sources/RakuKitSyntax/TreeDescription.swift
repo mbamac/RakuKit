@@ -227,6 +227,7 @@ extension Expr {
 			}
 			parts += TreeText.traits(routine.traits)
 			parts += TreeText.exportTags(routine.export)
+			parts += TreeText.deprecation(routine.deprecation)
 			parts.append(routine.body.treeDescription)
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .statementPrefix(let prefix):
@@ -295,7 +296,8 @@ extension Expr {
 			for role in declaration.roles {
 				head.append("does \(role.text)")
 			}
-			let parts = TreeText.export(declaration.export) + [declaration.body.treeDescription]
+			let parts = TreeText.export(declaration.export) + TreeText.deprecation(declaration.deprecation)
+				+ [declaration.body.treeDescription]
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .attributeDeclaration(let attribute):
 			// An attribute declared without a twigil shows the way it is
@@ -307,6 +309,7 @@ extension Expr {
 			head.append(
 				attribute.hasLexicalAlias ? attribute.variable.sigil.rawValue + attribute.variable.name : attribute.variable.text)
 			var parts = TreeText.variableTraits(attribute.traits)
+			parts += TreeText.deprecation(attribute.deprecation)
 			if let defaultValue = attribute.defaultValue {
 				parts.append("(= \(defaultValue.expression.treeDescription))")
 			}
@@ -338,6 +341,7 @@ extension Expr {
 				parts.append(signature.treeDescription)
 			}
 			parts += TreeText.traits(method.traits)
+			parts += TreeText.deprecation(method.deprecation)
 			parts.append(method.body.treeDescription)
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .selfReference:
@@ -705,6 +709,18 @@ enum TreeText {
 			return []
 		}
 		return ["(is export)"] + exportTags(export)
+	}
+
+	/// `is DEPRECATED` on a declaration: `(is DEPRECATED)`, with what to
+	/// use instead after the word when it is written; nothing without the trait.
+	static func deprecation(_ deprecation: DeprecationTrait?) -> [String] {
+		guard let deprecation else {
+			return []
+		}
+		guard let replacement = deprecation.replacement else {
+			return ["(is DEPRECATED)"]
+		}
+		return ["(is DEPRECATED \(replacement.treeDescription))"]
 	}
 
 	/// The initializer of a declaration, when there is one: `(= value)` or `(:= value)`.

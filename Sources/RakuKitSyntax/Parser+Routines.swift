@@ -122,7 +122,8 @@ extension Parser {
 			try parseOperatorTraits(of: declaredOperator)
 		}
 		var returnType = returnType
-		let (traits, export) = try parseRoutineTraits(unsupported: "Traits on routines", returnType: &returnType)
+		let (traits, export, deprecation) = try parseRoutineTraits(
+			unsupported: "Traits on routines", returnType: &returnType)
 		if let declaredOperator {
 			try parseOperatorTraits(of: declaredOperator)
 		}
@@ -176,9 +177,12 @@ extension Parser {
 			}
 		}
 
-		let declaration = RoutineDeclaration(
+		var declaration = RoutineDeclaration(
 			scope: scope, multiplicity: multiplicity, name: name, nameRange: nameRange, signature: signature, body: body,
 			traits: traits, usesCallerContext: usesCallerContext, export: export)
+		if let deprecation {
+			declaration.deprecation = deprecation
+		}
 		if name != nil {
 			environment.routineCompleted(declaration)
 		}
@@ -191,19 +195,21 @@ extension Parser {
 	///
 	/// The traits of ``RoutineTraits`` are known, each written as `is` and
 	/// its word; only `export` takes an argument, the tags in parentheses.
+	/// `is DEPRECATED` is read as well, with or without what to use instead.
 	/// `returns Type` and `of Type` give the type of what is returned.
 	/// - Parameters:
 	///   - feature: How the traits that are not handled are named in the diagnostic.
 	///   - returnType: The return type written so far, outside the
 	///     signature; set to the one a trait gives. A routine takes one.
-	/// - Returns: The traits that were written, and `is export` with its
-	///   tags when it is among them.
+	/// - Returns: The traits that were written, `is export` with its tags
+	///   when it is among them, and `is DEPRECATED` when it is.
 	mutating func parseRoutineTraits(
 		unsupported feature: String,
 		returnType: inout TypeConstraint?
-	) throws -> (traits: RoutineTraits, export: ExportTrait?) {
+	) throws -> (traits: RoutineTraits, export: ExportTrait?, deprecation: DeprecationTrait?) {
 		var traits: RoutineTraits = []
 		var export: ExportTrait? = nil
+		var deprecation: DeprecationTrait? = nil
 		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
 			let traitStart = lexer.position
 			var probe = lexer
@@ -223,6 +229,12 @@ extension Parser {
 					throw notYetImplemented("Two return types of one routine", at: type.range.lowerBound)
 				}
 				returnType = type
+				continue
+			}
+			if word.text == "is", let written = probe.peekIdentifier(), written.text == Parser.deprecationTraitWord {
+				lexer.position = written.end
+				deprecation = try parseDeprecationTrait(traitStart: traitStart)
+				try lexer.skipWhitespace()
 				continue
 			}
 			guard word.text == "is", let written = probe.peekIdentifier(),
@@ -246,7 +258,39 @@ extension Parser {
 			}
 			try lexer.skipWhitespace()
 		}
-		return (traits, export)
+		return (traits, export, deprecation)
+	}
+
+	/// The word of the trait that marks a declaration as one not to be used any more.
+	static let deprecationTraitWord = "DEPRECATED"
+
+	/// Parses what follows the word `DEPRECATED` of a trait: nothing, or
+	/// in parentheses what to use instead; the cursor is just past the word.
+	///
+	/// A text written out is kept as it is. Any other argument is computed
+	/// here and now, like the code of a `BEGIN`, and the tree gets it as
+	/// one: whoever emits the node gets the value without having to know
+	/// which scope the argument was written in.
+	/// - Parameter traitStart: Where the `is` of the trait starts.
+	@inline(never)
+	mutating func parseDeprecationTrait(traitStart: Int) throws -> DeprecationTrait {
+		var replacement: Expr? = nil
+		if lexer.peek() == "(" {
+			let open = lexer.position
+			let argument = try parseParenthesizedTerm().expression
+			if case .parentheses(let statements) = argument.kind, !statements.isEmpty {
+				if statements.count == 1, case .expression(let written) = statements[0].kind, case .string = written.kind {
+					replacement = written
+				} else {
+					var prefix = StatementPrefix(
+						keyword: .begin, body: .statement(Statement(kind: .expression(argument), range: argument.range)),
+						keywordRange: SourceRange(traitStart, open))
+					try runAtCompileTime(&prefix, range: argument.range)
+					replacement = Expr(kind: .statementPrefix(prefix), range: argument.range)
+				}
+			}
+		}
+		return DeprecationTrait(replacement: replacement, range: SourceRange(traitStart, lexer.position))
 	}
 
 	/// Parses what follows the word `export` of a trait: nothing, or the
@@ -598,7 +642,7 @@ extension Parser {
 
 	/// True for a name that can stand in front of a variable as its type.
 	func isTypeName(_ name: Name) -> Bool {
-		if name.parts.count == 1 && NativeType(rawValue: name.parts[0]) != nil {
+		if name.parts.count == 1 && (NativeType(rawValue: name.parts[0]) != nil || SizedNativeType(rawValue: name.parts[0]) != nil) {
 			return true
 		}
 		return environment.classify(name) == .type

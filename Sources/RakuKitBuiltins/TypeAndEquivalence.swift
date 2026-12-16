@@ -441,6 +441,16 @@ enum TypeAndEquivalence {
 			let valueAnswer = try runtime.callMethod(accepts, on: value, [otherValue])
 			return .bool(try runtime.truth(of: valueAnswer))
 		}
+		if !Support.isTypeObject(runtime, topic), topic.isObject, let associative = runtime.findType(named: "Associative"),
+			runtime.typeConforms(runtime.heap.typeID(of: topic), to: associative)
+		{
+			// Any other associative object (a `Bag`, a `Set`): the value
+			// it has under the key.
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let found = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("AT-KEY"), on: topic, [key]))
+			return try runtime.callMethod(accepts, on: value, [found])
+		}
 		let method = try runtime.stringify(key)
 		let symbol = runtime.symbols.intern(method)
 		guard runtime.findMethod(symbol, on: topic).isPresent else {

@@ -29,22 +29,8 @@
 #?rakukit skip 'excluded: type absent from the language'
 @@3 {
 #?rakukit skip 'stage 29: Complex'
-@@8 {
-#?rakukit skip 'stage 23: Set'
 @@14 {
 #?rakukit skip 'stage 44: Buf'
-@@31 {
-#?rakukit skip 'stage 23: Bag'
-@@35 {
-#?rakukit skip 'stage 23: Instant'
-@@36 {
-#?rakukit skip 'stage 23: Duration'
-@@37 {
-#?rakukit skip 'stage 23: QuantHash'
-@@38 {
-#?rakukit skip 'stage 23: SetHash'
-@@39 {
-#?rakukit skip 'stage 23: BagHash'
 @@48 {
 #?rakukit skip 'stage 35: Submethod'
 # utf8 is not declared yet; the declaration and the type check go.

@@ -144,6 +144,32 @@ public struct ExportTrait: Equatable, Sendable {
 	}
 }
 
+/// `is DEPRECATED` on a routine, a method, a class or an attribute: a use
+/// of what is declared is noted, and the uses are reported when the
+/// program ends.
+public struct DeprecationTrait: Equatable, Sendable {
+	/// What the report tells the reader to use instead: the argument
+	/// written in parentheses after the trait. Nil when none is written or
+	/// the parentheses are empty.
+	///
+	/// The node is one of two kinds, and either gives the same value in
+	/// whatever scope its code is emitted: a ``ExprKind/string(_:)`` for a
+	/// text written out, or a ``ExprKind/statementPrefix(_:)`` with the
+	/// keyword ``StatementPrefixKeyword/begin`` around any other
+	/// expression, which has been handed to the compilation environment
+	/// like a `BEGIN` written in the program: the argument of a trait is
+	/// computed once, while the program is read.
+	public var replacement: Expr?
+	/// The source covered by the trait, from `is` to the end of its argument.
+	public var range: SourceRange
+
+	/// Creates a deprecation trait.
+	public init(replacement: Expr? = nil, range: SourceRange) {
+		self.replacement = replacement
+		self.range = range
+	}
+}
+
 /// A `given` statement: a block run once with a value as its topic.
 ///
 /// The value of the statement is the value of the block, which a `when` or
@@ -2152,7 +2178,10 @@ public struct ClassDeclaration: Equatable, Sendable {
 	public var nameRange: SourceRange
 	/// The parents written with `is`, in source order. Each names a type
 	/// known where the class is declared, never the class itself, and none
-	/// is listed twice. Empty for a class without `is`.
+	/// is listed twice. A parent written with arguments in square brackets
+	/// (`is Array[Str]`) carries them in ``TypeConstraint/arguments``: the
+	/// parent is then the type the arguments select, not the one the name
+	/// alone stands for. Empty for a class without `is`.
 	public var parents: [TypeConstraint]
 	/// The roles written with `does`, in source order, each with the
 	/// arguments written after it, if any (`does R[Int]`). Each names a
@@ -2167,6 +2196,16 @@ public struct ClassDeclaration: Equatable, Sendable {
 	public var isGrammar: Bool
 	/// `is export`, when written among the parents and roles.
 	public var export: ExportTrait?
+	/// `is DEPRECATED`, when written among the parents and roles: a use
+	/// of the class by its name is noted.
+	public var deprecation: DeprecationTrait? {
+		get { return deprecationStorage.first }
+		set { deprecationStorage = newValue.map { [$0] } ?? [] }
+	}
+
+	/// Holds ``deprecation``: empty or one element. The node is copied by
+	/// value and the trait is seldom written, so it is kept out of line.
+	private var deprecationStorage: [DeprecationTrait] = []
 
 	/// Creates a class declaration node.
 	public init(
@@ -2419,6 +2458,17 @@ public struct AttributeDeclaration: Equatable, Sendable {
 	/// Holds ``traits``, ``traitDefault`` and ``isRW``: empty or one element.
 	private var traitStorage: [TraitParts]
 
+	/// `is DEPRECATED`, when written among the traits: a call of the
+	/// accessor of the attribute is noted. On an attribute without an
+	/// accessor the trait has nothing to note.
+	public var deprecation: DeprecationTrait? {
+		get { return deprecationStorage.first }
+		set { deprecationStorage = newValue.map { [$0] } ?? [] }
+	}
+
+	/// Holds ``deprecation``: empty or one element.
+	private var deprecationStorage: [DeprecationTrait] = []
+
 	/// Stores the parts; nothing is stored when there are none, so that
 	/// two nodes without traits compare equal.
 	private mutating func setTraitParts(traits: VariableTraits, traitDefault: AttributeDefault?, isRW: Bool) {
@@ -2502,6 +2552,16 @@ public struct MethodDeclaration: Equatable, Sendable {
 	/// True when `CALLER::` stands in the method: see
 	/// ``RoutineDeclaration/usesCallerContext``.
 	public var usesCallerContext: Bool
+	/// `is DEPRECATED`, when written among the traits: a call of the
+	/// method is noted.
+	public var deprecation: DeprecationTrait? {
+		get { return deprecationStorage.first }
+		set { deprecationStorage = newValue.map { [$0] } ?? [] }
+	}
+
+	/// Holds ``deprecation``: empty or one element. The node is copied by
+	/// value and the trait is seldom written, so it is kept out of line.
+	private var deprecationStorage: [DeprecationTrait] = []
 
 	/// True when `is default` is written after the signature: among `multi`
 	/// candidates that fit a call equally well, this one is chosen.
@@ -2674,6 +2734,16 @@ public struct RoutineDeclaration: Equatable, Sendable {
 	/// `is export` with its tags; set exactly when ``traits`` contains
 	/// ``RoutineTraits/export``. Written more than once, the tags add up.
 	public var export: ExportTrait?
+	/// `is DEPRECATED`, when written among the traits: a call of the
+	/// routine is noted.
+	public var deprecation: DeprecationTrait? {
+		get { return deprecationStorage.first }
+		set { deprecationStorage = newValue.map { [$0] } ?? [] }
+	}
+
+	/// Holds ``deprecation``: empty or one element. The node is copied by
+	/// value and the trait is seldom written, so it is kept out of line.
+	private var deprecationStorage: [DeprecationTrait] = []
 
 	/// True when `is default` is written after the signature: among `multi`
 	/// candidates that fit a call equally well, this one is chosen.
@@ -2833,6 +2903,71 @@ public enum NativeType: String, Equatable, Sendable {
 	case str
 }
 
+/// The native types named with a size, and the other names of such types.
+public enum SizedNativeType: String, Equatable, Sendable, CaseIterable {
+	/// An integer of 8 bits with a sign.
+	case int8
+	/// An integer of 16 bits with a sign.
+	case int16
+	/// An integer of 32 bits with a sign.
+	case int32
+	/// An integer of 64 bits with a sign.
+	case int64
+	/// An integer of 8 bits without a sign.
+	case uint8
+	/// An integer of 16 bits without a sign.
+	case uint16
+	/// An integer of 32 bits without a sign.
+	case uint32
+	/// An integer of 64 bits without a sign.
+	case uint64
+	/// An integer of the machine's word without a sign.
+	case uint
+	/// An integer of 8 bits without a sign.
+	case byte
+	/// A floating-point number of single precision.
+	case num32
+	/// A floating-point number of double precision.
+	case num64
+
+	/// What the values of the type are.
+	public var kind: NativeType {
+		switch self {
+		case .num32, .num64:
+			return .num
+		case .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64, .uint, .byte:
+			return .int
+		}
+	}
+
+	/// The number of bits of an integer type; nil for a type of
+	/// floating-point numbers.
+	public var integerBits: Int? {
+		switch self {
+		case .int8, .uint8, .byte:
+			return 8
+		case .int16, .uint16:
+			return 16
+		case .int32, .uint32:
+			return 32
+		case .int64, .uint64, .uint:
+			return 64
+		case .num32, .num64:
+			return nil
+		}
+	}
+
+	/// True for an integer type without a sign.
+	public var isUnsigned: Bool {
+		switch self {
+		case .uint8, .uint16, .uint32, .uint64, .uint, .byte:
+			return true
+		case .int8, .int16, .int32, .int64, .num32, .num64:
+			return false
+		}
+	}
+}
+
 /// How a slurpy parameter treats the arguments it collects.
 public enum SlurpyKind: String, Equatable, Sendable {
 	/// `*`: lists among the arguments are flattened.
@@ -2978,8 +3113,19 @@ public struct TypeConstraint: Equatable, Sendable {
 	}
 
 	/// The native type the name stands for, or nil for a type of objects.
+	/// A type named with a size (`int8`, `num32`) answers with the kind of
+	/// its values; ``sizedNative`` tells which one it is.
 	public var native: NativeType? {
-		return name.parts.count == 1 ? NativeType(rawValue: name.parts[0]) : nil
+		guard name.parts.count == 1 else {
+			return nil
+		}
+		return NativeType(rawValue: name.parts[0]) ?? SizedNativeType(rawValue: name.parts[0])?.kind
+	}
+
+	/// The native type with a size the name stands for, or nil for every
+	/// other type, `int`, `num` and `str` included.
+	public var sizedNative: SizedNativeType? {
+		return name.parts.count == 1 ? SizedNativeType(rawValue: name.parts[0]) : nil
 	}
 }
 

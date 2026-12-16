@@ -112,6 +112,11 @@ say v1.2.3 ~~ v1.*
 say v1.2.3 ~~ v2.*
 say v1.2.3 ~~ v1.2+
 say v1.2.3 eq v1.2.3
+say v1.2.3 == v1.2.3
+say v1.2.3 == v1.2.4
+say v1.2.3 < v1.10
+say v1.10 > v1.9
+say Version.new('1.2.3') == v1.2.3
 say Version.new('1.2.3')
 say (v1.2.3).Str.WHAT
 say v1

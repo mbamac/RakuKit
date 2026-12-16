@@ -80,6 +80,13 @@ enum NumberConversions {
 		if runtime.isFailure(number) {
 			return number
 		}
+		if number.isNum && !number.numValue.isFinite {
+			// No integer to give: the answer is a `Failure`, which throws
+			// only when it is used.
+			let shown = NumText.format(number.numValue)
+			let fields = [FaultField("target", .type("Int")), FaultField("source", .number(shown))]
+			throw runtime.asFailure(runtime.raise(.numericCannotConvert, "Cannot convert \(shown) to Int", fields: fields))
+		}
 		return try truncatedInteger(&runtime, number)
 	}
 

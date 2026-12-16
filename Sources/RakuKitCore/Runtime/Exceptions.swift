@@ -559,9 +559,53 @@ extension Runtime {
 				if let type = findType(named: typeName) {
 					values.append((name: field.name, value: .object(types.typeObject(of: type))))
 				}
+			case .number(let text):
+				values.append((name: field.name, value: heap.keep(literalNumber(text))))
 			}
 		}
 		return makeException(name, message: message, fields: values)
+	}
+
+	/// The number the text of a literal gives: an `Int` for digits, a `Rat`
+	/// for digits with a point, a `Num` for a text with an exponent and for
+	/// `Inf`, `∞` and `NaN`, each with an optional sign. Underscores
+	/// between digits are left out. A text that is none of these stays a
+	/// `Str`. Nothing is run: an exception is being made.
+	///
+	/// - Returns: The value; not rooted.
+	public mutating func literalNumber(_ text: String) -> Value {
+		var body = Substring(text.filter { $0 != "_" })
+		var negative = false
+		if let sign = body.first, sign == "-" || sign == "+" || sign == "\u{2212}" {
+			negative = sign != "+"
+			body = body.dropFirst()
+		}
+		switch body {
+		case "Inf", "\u{221E}":
+			return .num(negative ? -Double.infinity : Double.infinity)
+		case "NaN":
+			return .num(Double.nan)
+		default:
+			break
+		}
+		let isDigit: (Character) -> Bool = { $0.isASCII && $0.isNumber }
+		if !body.isEmpty, body.allSatisfy(isDigit), let whole = Int64(body) {
+			return .int(negative ? -whole : whole)
+		}
+		let parts = body.split(separator: ".", omittingEmptySubsequences: false)
+		if parts.count == 2, !parts[1].isEmpty, parts[0].allSatisfy(isDigit), parts[1].allSatisfy(isDigit), parts[1].count <= 18,
+			let numerator = Int64(parts[0] + parts[1])
+		{
+			var denominator: Int64 = 1
+			for _ in 0..<parts[1].count {
+				denominator *= 10
+			}
+			return makeRational(numerator: .int(negative ? -numerator : numerator), denominator: .int(denominator), fat: false)
+		}
+		if let number = Double(body), body.contains(where: { $0 == "e" || $0 == "E" }) {
+			return .num(negative ? -number : number)
+		}
+		return heap.makeStr(text)
 	}
 
 	/// Makes the `X::AdHoc` that carries a value.

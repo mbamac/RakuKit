@@ -68,6 +68,9 @@ extension Parser {
 			operators.add(entry)
 		}
 		operators.markDeclaredInProgram(category, canonicalSymbol: written.symbol)
+		if category == .term {
+			declaresSymbolTerms = true
+		}
 		let name = OperatorEntry.routineName(category: category, symbol: written.symbol, closing: written.closing)
 		return DeclaredOperator(name: name, end: written.end, category: category, symbol: written.symbol, isNew: isNew)
 	}
@@ -205,11 +208,63 @@ extension Parser {
 		return match.entry.isDeclaredInProgram
 	}
 
-	/// The node for a term of the table: a call of the routine behind it
-	/// when the program declares the term, the term itself otherwise.
+	/// Reads the symbol of a term declared as a name without a sigil, as
+	/// in `my \term:<x²> = …`, and makes the term known from here to the
+	/// end of the block.
+	/// - Parameters:
+	///   - word: The word after the backslash.
+	///   - colonAt: The offset just past the word.
+	///   - start: Where the declaration starts.
+	/// - Returns: The name the value is declared under and the offset just
+	///   past the closing bracket, or nil when the word is no category of
+	///   operators or no symbol in brackets follows it.
+	@inline(never)
+	mutating func declareSymbolTerm(word: String, colonAt: Int, start: Int) throws -> (name: String, end: Int)? {
+		guard let category = OperatorCategory(rawValue: word),
+			let written = operatorSymbol(category: category, colonAt: colonAt)
+		else {
+			return nil
+		}
+		guard category == .term, written.closing == nil else {
+			// An operator needs code behind it; a value under its name is
+			// one only when it is called.
+			throw notYetImplemented("Operators declared as names without a sigil", at: start)
+		}
+		if operators.entry(.term, written.symbol) == nil {
+			operators.add(.term(written.symbol))
+		}
+		operators.markDeclaredInProgram(.term, canonicalSymbol: written.symbol)
+		declaresSymbolTerms = true
+		let name = OperatorEntry.routineName(category: .term, symbol: written.symbol, closing: nil)
+		return (name, written.end)
+	}
+
+	/// Parses a term the program declared by its symbol where the symbol
+	/// is more than the word it starts with, as in `x²`; the cursor is on
+	/// the first character of a word.
+	/// - Returns: The term, or nil (with the cursor unmoved) when no such symbol stands there.
+	@inline(never)
+	mutating func parseDeclaredSymbolTerm() -> TermResult? {
+		let start = lexer.position
+		guard let match = operators.longestMatch(.term, in: lexer.scalars, at: start), match.entry.isDeclaredInProgram,
+			let wordEnd = lexer.identifierEnd(from: start), start + match.length > wordEnd
+		else {
+			return nil
+		}
+		lexer.advance(match.length)
+		return TermResult(expression: termExpression(match.entry, range: SourceRange(start, lexer.position)))
+	}
+
+	/// The node for a term of the table: the term itself; for a term the
+	/// program declares, the name it was declared under without a sigil, or
+	/// else a call of the routine behind it.
 	func termExpression(_ entry: OperatorEntry, range: SourceRange) -> Expr {
 		guard entry.isDeclaredInProgram else {
 			return Expr(kind: .term(entry.symbol), range: range)
+		}
+		let name = Name(entry.routineName)
+		if environment.classify(name) == .term {
+			return Expr(kind: .termName(name), range: range)
 		}
 		let arguments = ArgumentList(arguments: [], range: SourceRange(range.upperBound, range.upperBound))
 		return Expr(kind: .call(Call(name: Name(entry.routineName), nameRange: range, arguments: arguments)), range: range)

@@ -222,7 +222,14 @@ enum CoreHashes {
 		}
 		if runtime.classSupport.subscriptMethodCount != 0 {
 			// An object whose class answers the subscript itself.
-			let receiver = runtime.heap.decont(target)
+			var receiver = runtime.heap.decont(target)
+			if target.isContainer, receiver.isObject, runtime.heap.header(of: receiver.ref).isTypeObject,
+				let made = try runtime.vivifiedKeyedObject(receiver, in: target)
+			{
+				// The variable held only the type of a set, a bag or a
+				// mix; it holds an empty one from here on.
+				receiver = made
+			}
 			if !runtime.heap.isHash(receiver), let found = try runtime.elementThroughMethod(receiver, key, positional: false) {
 				return found
 			}
@@ -906,11 +913,33 @@ extension Runtime {
 				pushHashElement(heap.listSlot(whole.ref, Int64(index)), item: holdsItems, into: elements)
 				index += 1
 			}
+		} else if isAssociativeObject(whole) {
+			// An associative object of its own kind (a `Bag`, a `Set`)
+			// gives its pairs.
+			let pairs = heap.keep(try reify(try callMethod(symbols.intern("pairs"), on: whole)))
+			let count = heap.isList(pairs) ? heap.listCount(pairs.ref) : 0
+			elements = heap.keep(makeEmptyList(type: .list, capacity: count))
+			var index = 0
+			while index < count {
+				pushHashElement(heap.listSlot(pairs.ref, Int64(index)), item: false, into: elements)
+				index += 1
+			}
 		} else {
 			elements = heap.keep(makeEmptyList(type: .list, capacity: 1))
 			listPush(elements, whole)
 		}
 		try hashFill(hash, from: elements)
+	}
+
+	// An object that does `Associative` and is neither a hash nor a pair:
+	// one whose class keeps its keys its own way.
+	func isAssociativeObject(_ value: Value) -> Bool {
+		guard value.isObject, !heap.header(of: value.ref).isTypeObject, !heap.isHash(value), !heap.isPair(value),
+			classSupport.associativeRole != .any
+		else {
+			return false
+		}
+		return typeConforms(heap.typeID(of: value), to: classSupport.associativeRole)
 	}
 
 	// Gives a hash the keys and values of a list made by

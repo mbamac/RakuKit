@@ -136,6 +136,33 @@ extension CodeGenerator {
 
 	// MARK: Parameters as data
 
+	// The native type of the runtime a written type stands for: the one
+	// with the size the name says. `.none` for a type of objects.
+	func coreNative(_ constraint: TypeConstraint) -> ParameterInfo.Native {
+		guard constraint.name.parts.count == 1 else {
+			return .none
+		}
+		return ParameterInfo.Native(named: constraint.name.parts[0]) ?? .none
+	}
+
+	// What a parameter of a native type with a size holds: the argument
+	// cut down to the type, made at the start of the routine by the
+	// native function the runtime has for it. The binding has checked
+	// only that the argument is of the kind the type takes.
+	@inline(never)
+	mutating func emitNarrowedParameter(_ native: ParameterInfo.Native, _ register: Register, at position: Int, _ runtime: inout Runtime) throws {
+		guard let narrow = runtime.findRoutine(Runtime.narrowNativeRoutineName) else {
+			throw internalError("The runtime has no routine that narrows a native argument", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		builder.emit(.decont, window, register)
+		builder.emitLoadInt(window.advanced(by: 1), Int64(native.rawValue))
+		builder.emitCallNative(narrow, window, argumentCount: 2)
+		builder.emit(.move, register, window)
+		release(to: mark)
+	}
+
 	// The type a parameter asks for, when it names one.
 	func parameterType(_ parameter: Parameter, _ runtime: borrowing Runtime) throws -> TypeID? {
 		guard let constraint = parameter.type else {
@@ -189,15 +216,8 @@ extension CodeGenerator {
 			info.type = type
 			info.absentType = type
 		}
-		if let native = parameter.type?.native {
-			switch native {
-			case .int:
-				info.native = .int
-			case .num:
-				info.native = .num
-			case .str:
-				info.native = .str
-			}
+		if let written = parameter.type, written.native != nil {
+			info.native = coreNative(written)
 		}
 		info.definedness = definedness(of: parameter.type)
 		if let written = parameter.type, isCoerced(written, runtime) {
@@ -419,6 +439,12 @@ extension CodeGenerator {
 			// The binding has made what the parameter holds.
 			break
 		case .positional, .named:
+			if let written = parameter.type, written.native != nil, coreNative(written).isSized,
+				!parameter.traits.contains(.rw), !parameter.traits.contains(.raw)
+			{
+				// Before anything copies or wraps the value.
+				try emitNarrowedParameter(coreNative(written), register, at: position, &runtime)
+			}
 			if parameter.sigilless == nil {
 				try emitParameterValue(parameter, from: register, into: register, scope: scope, refusingJunctions: refusingJunctions, &runtime)
 				if startsRoutine, parameter.traits.contains(.rw), !parameter.isOptional, parameter.defaultValue == nil,
@@ -453,7 +479,9 @@ extension CodeGenerator {
 		if let variable = parameter.variable {
 			variableRegisters[scope]?[variable.text] = register
 			try emitParameterCell(parameter, variable, register, scope: scope, &runtime)
-			if parameter.type?.native == .int {
+			if let written = parameter.type, coreNative(written) == .int {
+				// Only the full word: what a smaller type or one without
+				// a sign computes does not wrap around at 64 bits.
 				nativeIntVariables[scope, default: []].insert(variable.text)
 			}
 			if variable.twigil == .dynamic {
@@ -828,6 +856,21 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
+	// The storage of a `state` variable declared with a type of its own
+	// (`state %h is BagHash`): an object of the type, made where the
+	// storage of the block's `state` variables is made, and kept as long
+	// as that.
+	@inline(never)
+	mutating func emitStateContainerOfType(_ container: TypeConstraint, into home: Register, at position: Int, _ runtime: inout Runtime) throws {
+		let mark = nextRegister
+		let window = try allocate(at: position)
+		try emitContainerTypeObject(container, into: window, &runtime)
+		setLine(position)
+		builder.emitCallNative(runtime.bindingIntrinsics.containerOfType, window, argumentCount: 1)
+		builder.emit(.move, home, window)
+		release(to: mark)
+	}
+
 	// Turns what was passed for a parameter into what the parameter holds.
 	// `argument` and `register` may be one register.
 	//
@@ -864,11 +907,16 @@ extension CodeGenerator {
 			}
 			if isCopy {
 				let type = try parameterType(parameter, runtime)
-				let descriptor = builder.constant(
+				var descriptor = builder.constant(
 					descriptorWithConstraint: type ?? .mu,
 					defaultType: type ?? .any,
 					name: name
 				)
+				if let written = parameter.type, written.native != nil, coreNative(written).isSized {
+					// The copy is a variable of the native type: a step
+					// wraps around at the ends of its size.
+					descriptor = builder.constant(nativeDescriptor: coreNative(written), name: name)
+				}
 				let mark = nextRegister
 				let fresh = try allocate(at: position)
 				builder.emit(.newScalar, fresh, descriptor)

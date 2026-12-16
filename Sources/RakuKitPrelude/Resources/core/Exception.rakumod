@@ -102,6 +102,13 @@ class X::Numeric::CannotConvert is Exception {
 	has $.source;
 }
 
+# A weight of a mix that is not a real number.
+class X::Numeric::Real is X::Numeric::CannotConvert {
+	method message() {
+		"Can not convert {$.source.raku} to {$.target.^name}: {$.reason}"
+	}
+}
+
 class X::Numeric::Confused is Exception {
 	has $.num;
 	has $.base;

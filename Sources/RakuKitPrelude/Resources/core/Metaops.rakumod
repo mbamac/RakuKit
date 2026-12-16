@@ -270,15 +270,19 @@ sub METAOP_HYPER_APPLY(Mu \value, &code) {
 # `j`, and so on; a value that is no list is a list of itself. An index that
 # is a list, a range, `*` or code (`*-1`, given the number of elements)
 # picks several, and the result is then the list of every element picked,
-# in order; with single indices only it is the one element.
-sub ELEMENT-AT-DIMENSIONS(Mu \value, |dimensions) {
+# in order; with single indices only it is the one element. The elements
+# are given in their containers, so that the result can be assigned to
+# (`@a[0;*;1] = …`, `@a[f();0] = …`): a list of several is a `List` that
+# holds the containers themselves.
+sub ELEMENT-AT-DIMENSIONS(Mu \value, |dimensions) is raw {
 	my \indices = dimensions.list;
 	my $level = 0;
 	while $level < indices.elems {
 		if picks-several(indices[$level]) {
 			my @picked;
 			elements-at-dimensions(value, indices, 0, @picked);
-			return @picked.List;
+			# `.List` would copy the values out of the containers.
+			return List.new(|@picked);
 		}
 		$level++;
 	}
@@ -289,7 +293,7 @@ my sub picks-several(Mu \index) {
 	index.WHAT === Whatever || index ~~ Callable || index ~~ Positional || index ~~ Seq || index ~~ Range
 }
 
-my sub element-at-dimensions(Mu \value, \indices, $level) {
+my sub element-at-dimensions(Mu \value, \indices, $level) is raw {
 	if $level >= indices.elems {
 		return value;
 	}
@@ -298,7 +302,8 @@ my sub element-at-dimensions(Mu \value, \indices, $level) {
 
 my sub elements-at-dimensions(Mu \value, \indices, $level, @picked) {
 	if $level >= indices.elems {
-		@picked.push(value);
+		# Bound, not pushed: the list keeps the container of the element.
+		@picked[@picked.elems] := value;
 		return;
 	}
 	my \index = indices[$level];
@@ -843,13 +848,19 @@ my sub hyper-unary(&op, Mu \value) {
 
 # A set, a bag or a mix as the operand of a prefix or postfix operator or of
 # code: applied to the weight of every element, which gives a container of
-# the same kind.
+# the same kind. The code gets the weight in a variable of its own: what it
+# leaves there is the new weight of a container that can be changed
+# (`$baghash»--`); one that cannot keeps its weights.
 my sub hyper-unary-weights(&op, Mu \value) {
 	my @keys;
 	my @values;
 	for value.pairs -> $pair {
+		my $weight = $pair.value;
 		@keys.push($pair.key);
-		@values.push(op($pair.value));
+		@values.push(op($weight));
+		if value.mutable && !($weight eqv $pair.value) {
+			value{$pair.key} = $weight;
+		}
 	}
 	hash-result(value, @keys, @values)
 }

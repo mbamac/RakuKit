@@ -97,7 +97,7 @@ public struct RoleIntrinsics: BitwiseCopyable, Sendable {
 	public var roleArguments: NativeID
 	/// Declares an attribute a role brings to a class. Five arguments: the
 	/// class, the role, the name without sigil, an `Int` of flags (bits 0
-	/// and 1 the sigil, bit 2 public, bit 3 `is rw`, bits 4 and 5 the
+	/// and 1 the sigil, bit 2 public, bit 3 `is rw`, bits 4 to 7 the
 	/// native type), and the type object of the attribute's type or
 	/// nothing. Returns the key of the attribute.
 	public var declareRoleAttribute: NativeID
@@ -266,18 +266,18 @@ enum CoreRoles {
 		declaration.sigil = ParameterInfo.Sigil(rawValue: UInt8(bits & 3)) ?? .scalar
 		declaration.isPublic = bits & 4 != 0
 		declaration.isRW = bits & 8 != 0
-		declaration.native = ParameterInfo.Native(rawValue: UInt8((bits >> 4) & 3)) ?? .none
-		switch declaration.native {
-		case .none:
-			if !arguments[4].isAbsent {
-				declaration.type = try CoreClasses.typeArgument(&runtime, arguments[4], "declare-role-attribute")
-			}
+		declaration.native = ParameterInfo.Native(rawValue: UInt8((bits >> 4) & 15)) ?? .none
+		switch declaration.native.kind {
 		case .int:
 			declaration.type = .int
 		case .num:
 			declaration.type = .num
 		case .str:
 			declaration.type = .str
+		default:
+			if !arguments[4].isAbsent {
+				declaration.type = try CoreClasses.typeArgument(&runtime, arguments[4], "declare-role-attribute")
+			}
 		}
 		return .int(try runtime.declareRoleAttribute(declaration, from: role, in: type))
 	}
@@ -794,8 +794,15 @@ extension Runtime {
 				let made = objectHashType(named: "Hash[\(values.name),\(keys.name)]")
 				if made != .hash {
 					objectHashKeyTypes[made.raw] = keys.type
+					// The type of the values, which a binding to `my T %h`
+					// is checked against.
+					containerElementTypes[made.raw] = values.type
 				}
 				return made
+			}
+			if arguments.count == 1, arguments[0].isObject, heap.header(of: arguments[0].ref).isTypeObject, takesKeyType(role) {
+				// `Bag[Str]`: a class that takes the type of its keys.
+				return try parameterizedKeyedType(role, key: heap.typeID(of: arguments[0]))
 			}
 			throw raise(.notParametric, "\(types.name(of: role)) cannot be parameterized")
 		}

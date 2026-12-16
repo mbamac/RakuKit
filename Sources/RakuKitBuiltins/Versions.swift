@@ -39,6 +39,21 @@ enum Versions {
 		runtime.addMethod("ACCEPTS", to: type, versionAccepts)
 	}
 
+	// Registered behind everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installOrder(into runtime: inout Runtime) {
+		runtime.registerRoutine(Runtime.objectOrderRoutineName, versionOrder)
+	}
+
+	// The order the numeric comparisons (`==`, `<` …) use for two
+	// versions: the one `cmp` gives. `Nil` for anything else.
+	static func versionOrder(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 2, isVersion(runtime, arguments[0]), isVersion(runtime, arguments[1]) else {
+			return runtime.nilValue
+		}
+		return .int(Int64(compare(&runtime, arguments[0], arguments[1])))
+	}
+
 	// MARK: Reading the text
 
 	/// One part as read from the text.

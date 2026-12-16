@@ -1,0 +1,10 @@
+%% inherit none
+# Packed arrays of native integers are stage 28; the two blocks that build a
+# buffer with cat need the Buf types (stage 44). Each block is skipped whole; the
+# markers take the place of the inherited ones.
+@@ {
+#?rakukit skip 'stage 28: native array (my uint8 @buffer)'
+@@2 {
+#?rakukit skip 'stage 44: Buf (buf8, cat)'
+@@3 {
+#?rakukit skip 'stage 44: Buf (buf8, buf16, cat)'

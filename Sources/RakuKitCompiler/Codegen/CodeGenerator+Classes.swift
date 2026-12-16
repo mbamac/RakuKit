@@ -56,6 +56,12 @@ extension CodeGenerator {
 				guard let type = typeID(named: parent.name.text, from: outer, runtime) else {
 					throw notYetImplemented("The type '\(parent.name.text)'", at: parent.range.lowerBound)
 				}
+				if parent.arguments != nil, runtime.takesKeyType(type) {
+					// `is Bag[Int]`: the class of bags with keys of that
+					// type, made now if nobody has asked for it yet.
+					parents.append(try writtenContainerType(parent, &runtime))
+					continue
+				}
 				guard !runtime.types.isRole(type), !runtime.types.isSubset(type), parent.arguments == nil else {
 					throw notYetImplemented("A class that inherits from the role or subset '\(parent.text)'", at: parent.range.lowerBound)
 				}
@@ -141,15 +147,13 @@ extension CodeGenerator {
 				guard attribute.variable.sigil == .scalar else {
 					throw notYetImplemented("Attributes of this kind declared with the type '\(constraint.name.text)'", at: constraint.range.lowerBound)
 				}
+				declared.native = coreNative(constraint)
 				switch native {
 				case .int:
-					declared.native = .int
 					declared.type = .int
 				case .num:
-					declared.native = .num
 					declared.type = .num
 				case .str:
-					declared.native = .str
 					declared.type = .str
 				}
 			} else {
@@ -563,6 +567,11 @@ extension CodeGenerator {
 			isDefault: declaration.isDefault,
 			marks: CodeGenerator.marks(of: declaration.traits, usesCallerContext: declaration.usesCallerContext),
 			returnsRaw: declaration.traits.contains(.raw),
+			deprecated: declaration.deprecation.map {
+				DeprecatedRoutine(
+					trait: $0, kind: declaration.keyword == .submethod ? "Submethod" : "Method",
+					package: packageName(around: declaration.body.scope))
+			},
 			&runtime
 		)
 	}
@@ -636,6 +645,12 @@ extension CodeGenerator {
 		let givesValue = attribute.variable.sigil == .scalar && !attribute.isRW
 		let native = givesValue ? runtime.classIntrinsics.attributeValue : runtime.classIntrinsics.attribute
 		builder.emitCallNative(native, window, argumentCount: 2)
+		if let trait = attribute.deprecation {
+			// Declared `is DEPRECATED`, the attribute is reported where its
+			// accessor is called.
+			let deprecated = DeprecatedRoutine(trait: trait, kind: "Method", package: runtime.types.name(of: type))
+			try emitDeprecationNotice(deprecated, name: attribute.variable.name, at: position, &runtime)
+		}
 		builder.emit(.ret, window)
 		let code = try builder.finish(&runtime)
 		runtime.heap.protect(.object(code))

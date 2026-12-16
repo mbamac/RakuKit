@@ -1,0 +1,14 @@
+%% inherit none
+# Declarations with a shape are stage 28 and do not compile, so the blocks that
+# hold them are skipped whole (the marker takes the place of the inherited one).
+@@ {
+#?rakukit skip 'stage 28: shaped arrays'
+@@2 {
+#?rakukit skip 'stage 28: shaped arrays with a free dimension'
+# The last subtest declares an array whose shape is computed; it is hidden in an
+# embedded comment that emit opens and closes (emit joins its text with the next
+# line).
+@@ subtest 'Insertion and reading of shaped array elements' => {
+#?rakukit emit skip('stage 28: shaped arrays', 1); #`[[
+@@ # vim: expandtab shiftwidth=4
+#?rakukit emit ]]#`('stage 28: end of the skipped subtest');

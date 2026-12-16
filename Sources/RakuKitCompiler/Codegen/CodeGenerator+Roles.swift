@@ -422,18 +422,12 @@ extension CodeGenerator {
 			var typeObject = builder.constant(typeObject: .mu)
 			var typeLocation: Location?
 			if let constraint = attribute.type {
-				if let native = constraint.native {
+				if constraint.native != nil {
 					guard attribute.variable.sigil == .scalar else {
 						throw notYetImplemented("Attributes of this kind declared with the type '\(constraint.name.text)'", at: constraint.range.lowerBound)
 					}
-					switch native {
-					case .int:
-						flags |= Int64(ParameterInfo.Native.int.rawValue) << 4
-					case .num:
-						flags |= Int64(ParameterInfo.Native.num.rawValue) << 4
-					case .str:
-						flags |= Int64(ParameterInfo.Native.str.rawValue) << 4
-					}
+					// Four bits, see `RoleIntrinsics.declareRoleAttribute`.
+					flags |= Int64(coreNative(constraint).rawValue) << 4
 				} else if environment.isTypeCapture(named: constraint.name.text, from: scope) {
 					typeLocation = locate(CodeGenerator.typeCaptureName(constraint.name.text))
 				} else {
@@ -766,7 +760,10 @@ extension CodeGenerator {
 		}
 		// `Array[T]` and `Hash[T]` are no roles, and take an argument all
 		// the same: the type of their elements.
-		if let type = typeID(named: constraint.name.text, runtime), !runtime.types.isRole(type), type != .array, type != .hash {
+		// So does a class that takes the type of its keys (`Bag[Str]`).
+		if let type = typeID(named: constraint.name.text, runtime), !runtime.types.isRole(type), type != .array, type != .hash,
+			!runtime.takesKeyType(type)
+		{
 			throw compileTimeError("X::NotParametric", "\(constraint.name.text) cannot be parameterized", at: position)
 		}
 		let expressions = try positionalArguments(arguments.list)

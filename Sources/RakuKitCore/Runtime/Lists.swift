@@ -774,7 +774,9 @@ extension Runtime {
 	// or a hash to hold the element. Called by the first assignment to the
 	// container; `value`, what is about to be assigned, has to survive the
 	// allocations made here. A failure leaves everything as it was.
-	mutating func attachVivifier(_ container: ObjRef, keeping value: Value) throws(Raise) {
+	// Returns true when the container has its new content already and the
+	// caller must not store `value` into it.
+	mutating func attachVivifier(_ container: ObjRef, keeping value: Value) throws(Raise) -> Bool {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(.container(container))
@@ -782,9 +784,12 @@ extension Runtime {
 		if isSubscriptProxy(container) {
 			// The element of an object whose class stores through a
 			// method: the class is told, and the container stays what it
-			// is for the next assignment.
-			try storeThroughProxy(container, value)
-			return
+			// is for the next assignment. It reads as what the method
+			// answered, which need not be what was assigned: a set
+			// answers whether the element is in it now.
+			let answer = try storeThroughProxy(container, value)
+			heap.setField(container, ScalarLayout.value, heap.decont(answer))
+			return true
 		}
 		let place = heap.field(container, VivifierLayout.index)
 		var owner = heap.field(container, VivifierLayout.array)
@@ -815,7 +820,7 @@ extension Runtime {
 			if index >= heap.reifiedCount(array) {
 				heap.setField(array, ListLayout.count, .int(Int64(index + 1)))
 			}
-			return
+			return false
 		}
 		guard heap.isHash(owner) else {
 			throw noAssociativeIndexing(owner)
@@ -834,6 +839,7 @@ extension Runtime {
 		} else {
 			hashInsert(hash, keyValue: place, code: code, slot: .container(container))
 		}
+		return false
 	}
 
 	// MARK: Assignment

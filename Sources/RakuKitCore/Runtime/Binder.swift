@@ -647,7 +647,7 @@ extension Runtime {
 		let native = parameter.pointee.native
 		if native != ParameterInfo.Native.none.rawValue {
 			// A native parameter takes a value of exactly its kind.
-			_ = try unbox(value, as: ParameterInfo.Native(rawValue: native) ?? .none)
+			try checkUnboxes(value, as: ParameterInfo.Native(rawValue: native) ?? .none)
 			return
 		}
 		let sigil = parameter.pointee.sigil
@@ -995,14 +995,18 @@ extension Runtime {
 		if binding.flags & ParameterBinding.hasDefault != 0 {
 			return .absent
 		}
-		if binding.native == ParameterInfo.Native.int.rawValue {
-			return .int(0)
-		}
-		if binding.native == ParameterInfo.Native.num.rawValue {
-			return .num(0)
-		}
-		if binding.native == ParameterInfo.Native.str.rawValue {
-			return heap.makeStr("")
+		if binding.native != ParameterInfo.Native.none.rawValue {
+			// The zero of the native type, whatever its size.
+			switch (ParameterInfo.Native(rawValue: binding.native) ?? .none).kind {
+			case .int:
+				return .int(0)
+			case .num:
+				return .num(0)
+			case .str:
+				return heap.makeStr("")
+			default:
+				break
+			}
 		}
 		if binding.sigil == ParameterInfo.Sigil.array.rawValue {
 			return makeArray()

@@ -262,7 +262,9 @@ enum CoreCaptures {
 			} else {
 				value = runtime.heap.keep(runtime.makeList([value]))
 			}
-		} else if shape == .int(2), !(runtime.heap.isHash(value) || runtime.heap.isPair(value)) {
+		} else if shape == .int(2), !(runtime.heap.isHash(value) || runtime.heap.isPair(value) || runtime.isAssociativeObject(value)) {
+			// Neither a hash, nor a pair, nor an associative object of its
+			// own kind (a `Bag`), which stay what they are.
 			if runtime.findMethod(runtime.symbols.intern("Map"), on: value).kind == .code {
 				// An object whose class says what `Map` it is.
 				var made = try runtime.callMethod(runtime.symbols.intern("Map"), on: value)
