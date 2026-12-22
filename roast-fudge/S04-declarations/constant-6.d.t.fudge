@@ -70,17 +70,3 @@
 #?rakukit skip 'stage 38: ::(...) name lookup'
 @@ ok ::('%oihs9'), 'implied scope declarator behaves like `our`';
 #?rakukit skip 'stage 38: ::(...) name lookup'
-# The object hash literal :{...} is stage 27; each declaration is commented out
-# and the assertion about it is skipped.
-@@ constant  %iihs6 = :{:42foo, :70bar};
-#?rakukit emit # stage 27: object hash literal
-@@ is-deeply %iihs6, :{:42foo, :70bar}, 'Object Hash remains same';
-#?rakukit skip 'stage 27: object hash literal :{...}'
-@@ my constant %mihs6 = :{:42foo, :70bar};
-#?rakukit emit # stage 27: object hash literal
-@@ is-deeply   %mihs6, :{:42foo, :70bar}, 'Object Hash remains same';
-#?rakukit skip 'stage 27: object hash literal :{...}'
-@@ our constant %oihs6 = :{:42foo, :70bar};
-#?rakukit emit # stage 27: object hash literal
-@@ is-deeply    %oihs6, :{:42foo, :70bar}, 'Object Hash remains same';
-#?rakukit skip 'stage 27: object hash literal :{...}'

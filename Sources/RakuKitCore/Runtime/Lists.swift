@@ -1054,6 +1054,9 @@ extension Runtime {
 				}
 				try arrayStore(target.ref, from: rest)
 			} else if heap.isHash(target) && heap.isDefined(target) {
+				if isImmutableMap(target.ref) {
+					throw immutableMapAssignment(target)
+				}
 				// A hash takes all that are left too, by the rule of an
 				// assignment to a hash.
 				let rest = heap.keep(makeEmptyList(type: .list, capacity: max(available - cursor, 0)))

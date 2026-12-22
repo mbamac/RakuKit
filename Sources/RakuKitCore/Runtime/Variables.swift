@@ -277,7 +277,19 @@ enum CoreVariables {
 		guard runtime.heap.isHash(object) else {
 			throw runtime.raise(.bind, "Cannot use bind operator with this left-hand side")
 		}
-		let bound = runtime.heap.keep(runtime.boundElement(arguments[2]))
+		if runtime.isImmutableMap(object.ref) {
+			// A `Map` keeps what it was made with.
+			let name = runtime.typeName(of: object)
+			throw runtime.raise(.bind, "Cannot bind to \(name)", fields: [FaultField("target", .string(name))])
+		}
+		var value = arguments[2]
+		let own = runtime.heap.field(object.ref, HashLayout.descriptor)
+		if own.isObject {
+			// The values of the hash are held to a type: what is bound
+			// has to be of it, like an argument of a parameter `value`.
+			value = runtime.heap.keep(try runtime.valueBound(value, heldTo: own.ref))
+		}
+		let bound = runtime.heap.keep(runtime.boundElement(value))
 		runtime.hashBind(object.ref, key: key, bound)
 		return arguments[2]
 	}
@@ -863,6 +875,55 @@ extension Runtime {
 	/// one.
 	public func signature(ofRoutine native: NativeID) -> RoutineSignature? {
 		routineSignatures[native]
+	}
+
+	// What is bound to an element of a hash whose values are held to a
+	// type, by the descriptor of its value containers: the value as it
+	// came when its content is of the type and defined the way the
+	// descriptor asks, and what a coercion makes of the content when the
+	// type is one. Anything else fails as an argument of a parameter
+	// `value` of that type does. `value` and the descriptor lie in rooted
+	// memory; the result is not rooted.
+	@inline(never)
+	mutating func valueBound(_ value: Value, heldTo descriptor: ObjRef) throws(Raise) -> Value {
+		let flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
+		let held = heap.field(descriptor, DescriptorLayout.constraint)
+		guard held.isObject, !flags.contains(.unconstrained) else {
+			return value
+		}
+		let constraint = heap.typeID(of: held)
+		if constraint == .mu, flags.isDisjoint(with: [.definite, .undefinite]) {
+			return value
+		}
+		let content = heap.decont(value)
+		// The condition of a subset and a coercion run code of the
+		// program, which may give the variable another value.
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(content)
+		var expected = types.name(of: constraint)
+		var result = value
+		var fits: Bool
+		if coercionSource(of: constraint) != .null {
+			let made = heap.keep(try coerced(content, through: constraint))
+			fits = !made.isAbsent
+			if fits, made != content {
+				result = made
+			}
+		} else {
+			fits = try belongs(content, to: constraint)
+			if flags.contains(.definite) {
+				fits = fits && heap.isDefined(content)
+				expected += ":D"
+			} else if flags.contains(.undefinite) {
+				fits = fits && !heap.isDefined(content)
+				expected += ":U"
+			}
+		}
+		guard fits else {
+			throw bindingTypeFailure("value", expected: expected, type: constraint, content)
+		}
+		return result
 	}
 
 	// What the slot of an element holds once the element is bound to

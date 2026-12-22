@@ -9,33 +9,57 @@ import Testing
 /// does not validate type identifiers.
 let testNodeType = TypeID(raw: 77)
 
-/// The two heap configurations tests that do not depend on the mode run with.
+/// The heap configurations the tests run with. Tests that do not depend on the
+/// mode take `allCases`.
+///
+/// `plain` follows the environment variable `RAKUKIT_GC_STRESS`, so that a run
+/// under the variable also puts the tests written for one mode under stress.
+/// `exact` ignores the variable: it is for a test that states exact numbers of
+/// collections or needs a runtime that is not in the stress mode, which the
+/// variable would make wrong.
 enum HeapMode: CaseIterable, Sendable, CustomTestStringConvertible {
 	case plain
 	case stress
+	case exact
+
+	/// `exact` is left out: it is chosen by name.
+	static let allCases: [HeapMode] = [.plain, .stress]
 
 	var testDescription: String {
 		switch self {
 		case .plain: return "plain"
 		case .stress: return "stress"
+		case .exact: return "exact"
 		}
 	}
 
-	var isStress: Bool { self == .stress }
+	/// Whether the heap collects before every allocation; under the variable
+	/// this is true of `plain` too, and tests choose their sizes by it.
+	var isStress: Bool { configuration.collectOnEveryAllocation }
 
 	var configuration: HeapConfiguration {
 		switch self {
-		case .plain: return plainConfiguration()
+		case .plain: return ambientConfiguration()
 		case .stress: return stressConfiguration()
+		case .exact: return plainConfiguration()
 		}
 	}
 }
 
 /// The default parameters with a small address reservation, so that tests
-/// running in parallel do not reserve 64 GiB each, and an explicit stress
-/// setting, so that the environment variable cannot change a test.
+/// running in parallel do not reserve 64 GiB each. The environment is not
+/// asked, so that it cannot change a test.
 func plainConfiguration(reservedBytes: Int = 64 << 20) -> HeapConfiguration {
 	var configuration = HeapConfiguration()
+	configuration.reservedBytes = reservedBytes
+	configuration.scopedRootCapacity = 1 << 14
+	return configuration
+}
+
+/// The same small parameters, with the stress mode when the environment asks
+/// for it.
+func ambientConfiguration(reservedBytes: Int = 64 << 20) -> HeapConfiguration {
+	var configuration = HeapConfiguration.fromEnvironment()
 	configuration.reservedBytes = reservedBytes
 	configuration.scopedRootCapacity = 1 << 14
 	return configuration

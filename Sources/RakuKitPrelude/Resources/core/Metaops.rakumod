@@ -436,6 +436,12 @@ my sub keys-adverb(Mu \value, \keys, \adverbs) {
 		die X::Multi::NoMatch.new;
 	}
 	my $on = so adverbs<exists>;
+	# Lazy keys in the last dimension are answered as they are asked for,
+	# so keys without an end do no harm here.
+	my \final = keys[keys.elems - 1];
+	if picks-several-keys(final) && final.WHAT !=== Whatever && final.is-lazy {
+		return lazy gather take-existing(value, keys, 0, $on);
+	}
 	my @found;
 	keys-existing(value, keys, 0, @found);
 	my $level = 0;
@@ -460,6 +466,18 @@ my sub keys-existing(Mu \value, \keys, $level, @found) {
 		else {
 			keys-existing(value{$key}, keys, $level + 1, @found);
 		}
+	}
+}
+
+my sub take-existing(Mu \value, \keys, $level, $on) {
+	if $level + 1 >= keys.elems {
+		for keys[$level].list -> \key {
+			take (so value{key}:exists) == $on;
+		}
+		return;
+	}
+	for keys-of-dimension(value, keys[$level]) -> $key {
+		take-existing(value{$key}, keys, $level + 1, $on);
 	}
 }
 
@@ -503,6 +521,11 @@ my sub gather-keys(Mu \value, Mu \dimension, @keys) {
 			}
 		}
 		return;
+	}
+	# The keys are read whole, which keys without an end never are. Nothing
+	# tells those from other lazy ones, so every lazy list is refused.
+	if dimension.is-lazy {
+		die X::Cannot::Lazy.new(action => 'subscript');
 	}
 	for dimension.list -> \key {
 		if picks-several-keys(key) {

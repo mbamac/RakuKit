@@ -200,7 +200,7 @@ struct StringMethodTests {
 		#expect(callMethodNamed(&runtime, "gist", on: list).text == example.1)
 	}
 
-	@Test("kv of a pair is a list of its key and its value", arguments: HeapMode.allCases)
+	@Test("kv of a pair is a sequence of its key and its value", arguments: HeapMode.allCases)
 	func pairKV(_ mode: HeapMode) throws {
 		let sink = OutputSink()
 		var runtime = try makeBuiltinsRuntime(mode, sink: sink)
@@ -208,7 +208,9 @@ struct StringMethodTests {
 		let pair = runtime.makePair(key: key, value: .int(1))
 		_ = runtime.heap.addPermanentRoot(pair)
 		let reply = callMethodNamed(&runtime, "kv", on: pair)
-		let list = reply.value
+		let sequence = reply.value
+		_ = runtime.heap.addPermanentRoot(sequence)
+		let list = try runtime.cachedList(of: sequence)
 		_ = runtime.heap.addPermanentRoot(list)
 		#expect(callMethodNamed(&runtime, "elems", on: list).matches(.int(2)))
 		#expect(callMethodNamed(&runtime, "gist", on: list).text == "(a 1)")

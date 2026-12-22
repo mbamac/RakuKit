@@ -832,6 +832,11 @@ extension CodeGenerator {
 		guard isBoxed(name), let location = locate(name) else {
 			throw notYetImplemented("The trait 'is \(container.name.text)' on the variable '\(name)'", at: position)
 		}
+		if let type = declaration.type, container.name.text == "Map", container.arguments == nil {
+			// `my Int %h is Map`: a `Map` is held to no type of its values,
+			// and leaving the type out would hide that.
+			throw compileTimeError("X::NotParametric", "Map cannot be parameterized", at: type.range.lowerBound)
+		}
 		let mark = nextRegister
 		let window = try allocate(2, at: position)
 		// A type with arguments, a role, or a plain type.

@@ -198,8 +198,8 @@ enum Captures {
 		for element in ListOrdering.values(runtime, of: positional(runtime, value)) {
 			parts.append(try runtime.stringify(element))
 		}
-		let result = try HashMethods.sortedTexts(&runtime, named(runtime, value), limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
-			key + "\t" + (try runtime.stringify(slot))
+		let result = try HashMethods.sortedTexts(&runtime, named(runtime, value), limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
+			runtime.heap.string(of: key) + "\t" + (try runtime.stringify(slot))
 		}
 		parts.append(contentsOf: result.texts)
 		return runtime.heap.makeStr(parts.joined(separator: " "))
@@ -236,8 +236,8 @@ enum Captures {
 			list.append(try argumentText(&runtime, element, itemized: slot.isContainer))
 			index += 1
 		}
-		let pairs = try HashMethods.sortedTexts(&runtime, named(runtime, value), limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
-			try ObjectForms.entryText(&runtime, key, runtime.heap.decont(slot), itemized: false, shortBoolean: true)
+		let pairs = try HashMethods.sortedTexts(&runtime, named(runtime, value), limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
+			try ObjectForms.pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: false, shortBoolean: true)
 		}.texts
 		let type = runtime.heap.typeID(of: value)
 		if type == captureType(runtime) {

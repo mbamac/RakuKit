@@ -305,6 +305,16 @@ enum CoreSignatures {
 
 	// See `BindingIntrinsics.checkSigilBinding`.
 	static func checkSigilBinding(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 4 {
+			// A hash variable declared with a type of its keys: the type
+			// of the values, `Mu` for none, and that of the keys.
+			try checkKeyTypedBinding(&runtime, arguments)
+			let values = runtime.heap.decont(arguments[2])
+			if values.isObject, runtime.heap.typeID(of: values) != .mu {
+				try checkTypedSigilBinding(&runtime, arguments)
+			}
+			return arguments[0]
+		}
 		if arguments.count == 3 {
 			try checkTypedSigilBinding(&runtime, arguments)
 			return arguments[0]
@@ -352,6 +362,33 @@ enum CoreSignatures {
 			throw runtime.raise(.typeCheckBinding, "Type check failed in binding; expected \(roleName) but got \(runtime.typeName(of: value))")
 		}
 		throw runtime.plainBindingTypeFailure(expected: role, value)
+	}
+
+	// The check of a binding to a hash variable declared with a type of
+	// its keys (`my %h{Int} := …`): what it is bound to has to be a hash
+	// that keeps its keys as objects of exactly that type. A hash of
+	// strings does not do, whatever it holds, nor one of another type of
+	// keys; a hash that takes any key (`:{ }`) does for `Mu`.
+	static func checkKeyTypedBinding(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) {
+		let value = runtime.heap.decont(arguments[0])
+		let wanted = runtime.heap.decont(arguments[3])
+		guard wanted.isObject else {
+			throw runtime.fail(.invalidOperand, "check-sigil-binding needs the type of the keys")
+		}
+		let wantedType = runtime.heap.typeID(of: wanted)
+		if value.isObject, !runtime.heap.header(of: value.ref).isTypeObject, runtime.heap.isHash(value), runtime.isObjectHash(value.ref) {
+			let held = runtime.hashKeyType(value.ref)
+			if held.isAbsent ? wantedType == .mu : runtime.heap.typeID(of: held) == wantedType {
+				return
+			}
+		}
+		let values = runtime.heap.decont(arguments[2])
+		let valueName = values.isObject && runtime.heap.typeID(of: values) != .mu ? runtime.typeName(of: values) : "Any"
+		let wantedName = "Associative[\(valueName),\(runtime.types.name(of: wantedType))]"
+		let role = runtime.findType(named: "Associative")
+		let shown = runtime.describeAsWritten(value, expected: role)
+		let message = "Type check failed in binding; " + Runtime.wrapWords("expected \(wantedName) but got \(shown)")
+		throw runtime.raiseTypeCheck(.typeCheckBinding, message, expected: role, got: value)
 	}
 
 	// The check of a binding to a variable with `@` or `%` that was

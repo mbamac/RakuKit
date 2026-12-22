@@ -906,8 +906,10 @@ my sub qh-element($element, $container) {
 	}
 	if $container ~~ Associative {
 		# A hash finds only what is of the type of its keys: `Str` for an
-		# ordinary hash, whatever it was made with for an object hash.
+		# ordinary hash (which says that it converts its keys, but no element
+		# is converted here), whatever it was made with for an object hash.
 		my $key-type = $container.can('keyof') ?? $container.keyof !! Str;
+		$key-type = Str if $key-type === Str(Any);
 		return $element ~~ $key-type && ?$container{$element};
 	}
 	if $container ~~ Range {

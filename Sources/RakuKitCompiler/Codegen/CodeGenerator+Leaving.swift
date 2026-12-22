@@ -460,6 +460,10 @@ extension CodeGenerator {
 					registers[key] = home
 					if let container = site.containerType {
 						try emitStateContainerOfType(container, into: home, at: position, &runtime)
+					} else if let keyType = site.keyType {
+						// `state %h{Any}`: a hash that keeps its keys as
+						// objects.
+						try emitKeyTypedHash(keyType, values: site.type, name: site.name, into: home, at: position, &runtime)
 					} else {
 						try emitFreshContainer(sigil: site.sigil, type: site.type, name: site.name, into: home, at: position, &runtime)
 					}

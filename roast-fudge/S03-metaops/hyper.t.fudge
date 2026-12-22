@@ -7,10 +7,7 @@
 #?rakukit skip 'stage 29: Complex (hyper imaginary postfix)'
 @@ is (2,3)>>i, (Complex.new(0, 2), Complex.new(0, 3)),
 #?rakukit skip 'stage 29: Complex (hyper imaginary postfix)'
-# Hyper method calls on the nested array: the list and array methods that are
-# not in the library yet. Each statement is a single assertion.
-@@ is [[2, 3], [4, [5, 6]]]».antipairs.gist, "((2 => 0 3 => 1) (4 => 0 [5 6] => 1))", ".antipairs is nodal";
-#?rakukit skip 'stage 27: antipairs'
+# Hyper method call on the nested array: .Supply is not in the library yet.
 @@ is [[2, 3], [4, [5, 6]]]».Supply.elems, 2, ".Supply is nodal";
 #?rakukit skip 'stage 54: Supply'
 # The hyper postfix as a routine: the declaration is not a test, so emit turns it

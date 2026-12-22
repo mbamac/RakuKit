@@ -33,9 +33,16 @@ enum HashMethods {
 		runtime.addMethod("pairs", to: .pair, pairPairs)
 	}
 
+	// Installed after everything else, for the same reason.
+	static func installConversions(into runtime: inout Runtime) {
+		runtime.addMethod("Map", to: .map, mapMap)
+		runtime.addMethod("Hash", to: .map, mapHash)
+	}
+
 	// `.keys` of a pair: its one key, so that a pair bound where
 	// something associative is asked for (`sub f(%h)`) answers like a
-	// hash of one element. Nothing for the type object.
+	// hash of one element, with a sequence. The type object gives an
+	// empty list.
 	static func pairKeys(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		let scope = runtime.heap.openScope()
@@ -45,10 +52,11 @@ enum HashMethods {
 			return result
 		}
 		runtime.listPush(result, runtime.heap.pairKey(invocant.ref))
-		return result
+		return runtime.makeSeq(owning: result)
 	}
 
-	// `.pairs` of a pair: the pair itself, as the one element.
+	// `.pairs` of a pair: the pair itself, as the one value of a
+	// sequence.
 	static func pairPairs(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		let scope = runtime.heap.openScope()
@@ -58,17 +66,21 @@ enum HashMethods {
 			return result
 		}
 		runtime.listPush(result, invocant)
-		return result
+		return runtime.makeSeq(owning: result)
 	}
 
-	// `.of`: the type of the values. A hash declared with a type of keys
-	// holds `Any`; a hash of `:{…}` and every other hash say `Mu`, unless
-	// the hash was declared with a type of values (`my Int %h`), which is
-	// the answer then.
+	// `.of`: the type of the values. A hash declared with a type of values
+	// (`my Int %h`) answers that type, and so does a type that names one
+	// (`Hash[Int,Str]`, `Hash[Mu,Any]`); a hash declared with a type of
+	// keys only holds `Any`; a hash of `:{…}` and every other one say
+	// `Mu`.
 	static func mapOf(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		if let declared = runtime.hashValueType(invocant) {
 			return declared
+		}
+		if let named = runtime.containerElementType(of: runtime.heap.typeID(of: invocant)) {
+			return .object(runtime.types.typeObject(of: named))
 		}
 		if runtime.heap.isHash(invocant) && runtime.isObjectHash(invocant.ref) && !runtime.hashKeyType(invocant.ref).isAbsent {
 			return .object(runtime.types.typeObject(of: .any))
@@ -106,7 +118,7 @@ enum HashMethods {
 			}
 			entry += 1
 		}
-		return runtime.makeSeq(of: result)
+		return runtime.makeSeq(owning: result)
 	}
 
 	// `.values`: the containers of the values, in the order of the hash, so
@@ -126,7 +138,7 @@ enum HashMethods {
 			}
 			entry += 1
 		}
-		return runtime.makeSeq(of: result)
+		return runtime.makeSeq(owning: result)
 	}
 
 	// `.pairs`: one `Pair` per key, in the order of the hash.
@@ -135,8 +147,8 @@ enum HashMethods {
 		guard runtime.heap.isHash(invocant) else {
 			return runtime.makeEmptyList(type: .list)
 		}
-		// `makeSeq(of:)` holds the list before it allocates.
-		return runtime.makeSeq(of: runtime.hashPairs(invocant.ref))
+		// `makeSeq(owning:)` holds the list before it allocates.
+		return runtime.makeSeq(owning: runtime.hashPairs(invocant.ref))
 	}
 
 	// `.kv`: a key and its value after it, key after key.
@@ -157,7 +169,7 @@ enum HashMethods {
 			}
 			entry += 1
 		}
-		return runtime.makeSeq(of: result)
+		return runtime.makeSeq(owning: result)
 	}
 
 	// `.antipairs`: one `Pair` per key with the value as its key and the
@@ -180,19 +192,22 @@ enum HashMethods {
 			}
 			entry += 1
 		}
-		return runtime.makeSeq(of: result)
+		return runtime.makeSeq(owning: result)
 	}
 
-	// `.keyof`: the type of the keys; `Str` but for a hash that keeps its
-	// keys as objects, whose keys are of the type it was declared with, or
-	// of any type.
+	// `.keyof`: the type of the keys. A hash that keeps its keys as
+	// objects answers the type it was declared with, or `Mu`; every other
+	// hash, and the type object, turns whatever it is given into a string,
+	// which is the coercion type `Str(Any)`: the one object that
+	// expression gives as a value.
 	static func mapKeyof(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		if runtime.heap.isHash(invocant) && runtime.isObjectHash(invocant.ref) {
 			let type = runtime.hashKeyType(invocant.ref)
 			return type.isAbsent ? .object(runtime.types.typeObject(of: .mu)) : type
 		}
-		return .object(runtime.types.typeObject(of: .str))
+		let keys = runtime.coercionType(target: .str, definedness: .any, source: .any)
+		return .object(runtime.types.typeObject(of: keys))
 	}
 
 	// MARK: Construction
@@ -210,23 +225,33 @@ enum HashMethods {
 	// `Map.new(…)` and `Hash.new(…)`: a new object of the invocant's type.
 	// The positional arguments are taken as `hash(…)` takes them; only
 	// when there are none, the arguments passed by name are the pairs. A
-	// `Map` holds its values without containers.
+	// `Map` holds its values without containers. Called on a hash, it
+	// makes one with the same types of keys and values, and nothing else
+	// of the hash.
 	//
 	// A type derived from one of the two cannot be made this way yet; it
 	// gets the answer the constructor of every other type gives.
 	static func mapNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		let invocant = runtime.heap.decont(arguments[0])
+		let type = runtime.heap.typeID(of: invocant)
 		if type == runtime.findType(named: Runtime.stashTypeName) {
 			return try stashNew(&runtime, arguments, type: type)
 		}
 		guard type == .map || type == .hash else {
 			// The type of a hash that keeps its keys as objects makes
-			// another such hash.
+			// another such hash. The names are read before anything is
+			// called, which would hide them.
+			let named = arguments.count == 1 ? namedArguments(runtime, arguments) : []
 			if let made = try runtime.makeObjectHash(ofType: type, holding: arguments, from: 1) {
-				return made
+				return try store(&runtime, named, into: made)
 			}
 			_ = try runtime.makeInstance(of: type)
 			throw runtime.raise(.notYetImplemented, "The default constructor of \(runtime.types.name(of: type)) not yet implemented. Sorry.")
+		}
+		if type == .hash, let typed = runtime.typedContainerObject(of: invocant) {
+			// The type of the values is not part of the type the object
+			// has itself: the type that names it makes the new hash.
+			return try construct(&runtime, typed, arguments)
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -245,6 +270,115 @@ enum HashMethods {
 			entry += 1
 		}
 		return map
+	}
+
+	// `new` of a type object, with the arguments `new` was called with on
+	// one of its instances.
+	static func construct(_ runtime: inout Runtime, _ type: Value, _ arguments: Arguments) throws(Raise) -> Value {
+		var positional: [Value] = []
+		var index = 1
+		while index < arguments.count {
+			positional.append(arguments[index])
+			index += 1
+		}
+		let named = namedArguments(runtime, arguments)
+		return try runtime.callMethod(runtime.symbols.intern("new"), on: type, positional, named: named)
+	}
+
+	// The arguments passed by name, in their order. The values stay alive
+	// in the registers of the call.
+	static func namedArguments(_ runtime: borrowing Runtime, _ arguments: Arguments) -> [(name: String, value: Value)] {
+		var named: [(name: String, value: Value)] = []
+		var index = 0
+		while index < runtime.namedArgumentCount(of: arguments) {
+			let value = runtime.namedArgumentValue(at: index, of: arguments)
+			named.append((name: runtime.namedArgumentName(at: index, of: arguments), value: value))
+			index += 1
+		}
+		return named
+	}
+
+	// Stores arguments passed by name into a new hash, each name as a key,
+	// and gives the hash. The hash does not have to be rooted, and neither
+	// is the result.
+	static func store(
+		_ runtime: inout Runtime, _ named: [(name: String, value: Value)], into made: Value
+	) throws(Raise) -> Value {
+		if named.isEmpty {
+			return made
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let hash = runtime.heap.keep(made)
+		for argument in named {
+			let key = runtime.heap.keep(runtime.heap.makeStr(argument.name))
+			let text = try runtime.hashKey(key, in: hash)
+			try runtime.hashStore(hash.ref, key: text, argument.value)
+		}
+		return hash
+	}
+
+	// `.Map`: a `Map` is its own answer. A hash gives a new map with the
+	// values it has now, without their containers, so that neither sees
+	// what is assigned to the other; a key kept as an object is the text it
+	// has as a key of a map, and of two keys with the same text the later
+	// one stays. The type object of any hash gives the type `Map`.
+	static func mapMap(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard runtime.types.isSubtype(runtime.heap.typeID(of: invocant), of: .hash) else {
+			return invocant
+		}
+		guard runtime.heap.isHash(invocant) else {
+			return .object(runtime.types.typeObject(of: .map))
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(invocant)
+		let map = runtime.heap.keep(runtime.makeHash(type: .map))
+		let keepsObjects = runtime.isObjectHash(invocant.ref)
+		var entry = 0
+		// The text of a key can be the answer of a method that changes the
+		// hash: the entries are counted again on every turn, and what a
+		// turn needs is held.
+		while entry < runtime.heap.hashEntryCount(invocant.ref) {
+			let turn = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(turn) }
+			let key = runtime.heap.keep(runtime.hashKeyObject(invocant.ref, entry))
+			if !key.isAbsent {
+				let value = runtime.heap.keep(runtime.heap.decont(runtime.heap.hashEntrySlot(invocant.ref, entry)))
+				let text = keepsObjects ? try runtime.hashKey(key) : runtime.heap.string(of: key)
+				runtime.hashBind(map.ref, key: text, value)
+			}
+			entry += 1
+		}
+		return map
+	}
+
+	// `.Hash`: a hash is its own answer, whatever types it was declared
+	// with. A `Map` gives a new hash with containers of its own. The type
+	// object `Map` gives the type `Hash`.
+	static func mapHash(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if runtime.types.isSubtype(runtime.heap.typeID(of: invocant), of: .hash) {
+			return invocant
+		}
+		guard runtime.heap.isHash(invocant) else {
+			return .object(runtime.types.typeObject(of: .hash))
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(invocant)
+		let hash = runtime.heap.keep(runtime.makeHash())
+		var entry = 0
+		while entry < runtime.heap.hashEntryCount(invocant.ref) {
+			let key = runtime.heap.hashEntryKey(invocant.ref, entry)
+			if !key.isAbsent {
+				// The map holds the value while it is stored.
+				try runtime.hashStore(hash.ref, key: runtime.heap.string(of: key), runtime.heap.hashEntrySlot(invocant.ref, entry))
+			}
+			entry += 1
+		}
+		return hash
 	}
 
 	// `Stash.new(…)`: a hash of the type `Stash` that belongs to no
@@ -294,98 +428,159 @@ enum HashMethods {
 
 	// MARK: Text forms
 
-	// The keys of a hash as Swift text in the order of their code points,
-	// and the containers of their values in the same order, held by a list
-	// so that they stay alive while the texts of the values are made. The
-	// texts of a hash show its pairs sorted, whatever the order of the
-	// entries.
-	//
-	// The list is not rooted; the caller roots it before anything else
-	// allocates.
-	static func sortedEntries(_ runtime: inout Runtime, _ hash: Value) -> (keys: [String], slots: Value) {
-		var entries: [(key: String, entry: Int)] = []
+	/// The order the texts of a hash show its pairs in. The keys of a hash
+	/// of strings are ordered as strings either way.
+	enum KeyOrder {
+		/// By the text of each key, code point by code point: `10` is
+		/// before `9`.
+		case text
+		/// As `cmp` orders the keys: `9` is before `10`.
+		case value
+	}
+
+	// The keys of a hash and the containers of their values, one after the
+	// other, sorted by key: the texts of a hash show its pairs sorted,
+	// whatever the order of the entries. They are held by a list, so that
+	// they stay alive while the texts are made, whatever the code that
+	// makes them does to the hash. `hash` lies in rooted memory; the list is
+	// not rooted.
+	static func sortedEntries(_ runtime: inout Runtime, _ hash: Value, by order: KeyOrder) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let count = runtime.heap.hashCount(hash.ref)
+		let entries = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: 2 * count))
 		var entry = 0
-		let keepsObjects = runtime.isObjectHash(hash.ref)
 		while entry < runtime.heap.hashEntryCount(hash.ref) {
-			let key = runtime.heap.hashEntryKey(hash.ref, entry)
+			let key = runtime.hashKeyObject(hash.ref, entry)
 			if !key.isAbsent {
-				var text = runtime.heap.string(of: key)
-				if keepsObjects {
-					// The entry is stored under the identity of its key;
-					// what shows is the key.
-					let object = runtime.hashKeyObject(hash.ref, entry)
-					if runtime.heap.isStr(object) {
-						text = runtime.heap.string(of: object)
-					} else if object.isInt {
-						text = String(object.intValue)
-					} else if object.isBool {
-						text = object.boolValue ? "True" : "False"
-					}
-				}
-				entries.append((text, entry))
+				runtime.listPush(entries, key)
+				runtime.listPush(entries, runtime.heap.hashEntrySlot(hash.ref, entry))
 			}
 			entry += 1
 		}
-		// Keys of a hash differ, so the order is total and needs no
-		// stability.
-		entries.sort { ListOrdering.compareText($0.key, $1.key) < 0 }
+		var positions: [Int]
+		if order == .value && runtime.isObjectHash(hash.ref) {
+			positions = try positionsByValue(&runtime, entries, count: count)
+		} else {
+			var texts: [String] = []
+			texts.reserveCapacity(count)
+			var position = 0
+			while position < count {
+				texts.append(try sortText(&runtime, runtime.heap.listSlot(entries.ref, Int64(2 * position))))
+				position += 1
+			}
+			positions = Array(0..<count)
+			// Keys kept as objects can have the same text: those stay in
+			// the order of the hash.
+			positions.sort { left, right in
+				let order = ListOrdering.compareText(texts[left], texts[right])
+				return order == 0 ? left < right : order < 0
+			}
+		}
+		let sorted = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: 2 * count))
+		for position in positions {
+			runtime.listPush(sorted, runtime.heap.listSlot(entries.ref, Int64(2 * position)))
+			runtime.listPush(sorted, runtime.heap.listSlot(entries.ref, Int64(2 * position + 1)))
+		}
+		return sorted
+	}
+
+	// The positions of the keys in a list of keys and values, in the order
+	// `cmp` gives the keys. The list lies in rooted memory.
+	static func positionsByValue(_ runtime: inout Runtime, _ entries: Value, count: Int) throws(Raise) -> [Int] {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let slots = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: entries.count))
-		for sorted in entries {
-			runtime.listPush(slots, runtime.heap.hashEntrySlot(hash.ref, sorted.entry))
+		let subjects = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
+		var positions: [Value] = []
+		positions.reserveCapacity(count)
+		while positions.count < count {
+			let key = runtime.heap.listSlot(entries.ref, Int64(2 * positions.count))
+			if hasNoOrder(runtime, key) {
+				let text = try sortText(&runtime, key)
+				runtime.listPush(subjects, runtime.heap.makeStr(text))
+			} else {
+				runtime.listPush(subjects, key)
+			}
+			positions.append(.int(Int64(positions.count)))
 		}
-		return (entries.map { $0.key }, slots)
+		let sorted = try ListOrdering.mergeSort(&runtime, positions) { (runtime: inout Runtime, a: Value, b: Value) throws(Raise) -> Int in
+			try ListOrdering.compare(&runtime, runtime.listValue(subjects.ref, Int(a.intValue)), runtime.listValue(subjects.ref, Int(b.intValue)))
+		}
+		return sorted.map { Int($0.intValue) }
+	}
+
+	// Whether `cmp` cannot tell the place of a key: a type object, which it
+	// would warn about or refuse, and a junction, which it would compare
+	// through each of its values. Such a key is ordered by its gist.
+	static func hasNoOrder(_ runtime: borrowing Runtime, _ key: Value) -> Bool {
+		Support.isTypeObject(runtime, key) || runtime.heap.isJunction(key)
+	}
+
+	// The text a key is ordered by. The key lies in rooted memory.
+	static func sortText(_ runtime: inout Runtime, _ key: Value) throws(Raise) -> String {
+		if hasNoOrder(runtime, key) {
+			return try TextForms.gist(&runtime, key)
+		}
+		return try runtime.stringify(key)
 	}
 
 	// The text of every pair of a hash, sorted by key, built by `form`
-	// from the key and the container of the value. At most `limit` pairs
-	// are made; the second result tells whether there were more.
+	// from the key and the container of the value, which both lie in
+	// rooted memory. The key of a hash of strings is a `Str`. At most
+	// `limit` pairs are made; the second result tells whether there were
+	// more.
 	static func sortedTexts(
 		_ runtime: inout Runtime,
 		_ hash: Value,
+		by order: KeyOrder = .text,
 		limit: Int?,
-		_ form: (inout Runtime, String, Value) throws(Raise) -> String
+		_ form: (inout Runtime, Value, Value) throws(Raise) -> String
 	) throws(Raise) -> (texts: [String], truncated: Bool) {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let sorted = sortedEntries(&runtime, hash)
-		let slots = runtime.heap.keep(sorted.slots)
+		let sorted = runtime.heap.keep(try sortedEntries(&runtime, hash, by: order))
+		let count = runtime.heap.listCount(sorted.ref) / 2
 		var texts: [String] = []
 		var index = 0
-		while index < sorted.keys.count {
+		while index < count {
 			if let limit, index == limit {
 				return (texts, true)
 			}
-			let slot = runtime.heap.listSlot(slots.ref, Int64(index))
-			texts.append(try form(&runtime, sorted.keys[index], slot))
+			let key = runtime.heap.listSlot(sorted.ref, Int64(2 * index))
+			let slot = runtime.heap.listSlot(sorted.ref, Int64(2 * index + 1))
+			texts.append(try form(&runtime, key, slot))
 			index += 1
 		}
 		return (texts, false)
 	}
 
 	// `.Str` of a `Map` or `Hash`: the `.Str` of the pairs, sorted by key,
-	// one per line; a key and its value are separated by a tab.
+	// one per line; a key and its value are separated by a tab. A junction
+	// that is a key has no text of its own and shows as its gist.
 	static func mapStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isHash(invocant) else {
 			return try TextForms.undefinedStr(&runtime, invocant)
 		}
 		let text = try SelfReferenceForms.write(&runtime, invocant, .str) { (runtime: inout Runtime) throws(Raise) -> String in
-			let result = try sortedTexts(&runtime, invocant, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
-				key + "\t" + (try runtime.stringify(slot))
+			let result = try sortedTexts(&runtime, invocant, by: .value, limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
+				let keyText = try runtime.heap.isJunction(key) ? TextForms.gist(&runtime, key) : runtime.stringify(key)
+				let valueText = try runtime.stringify(slot)
+				return keyText + "\t" + valueText
 			}
 			return result.texts.joined(separator: "\n")
 		}
 		return runtime.heap.makeStr(text)
 	}
 
-	// The pairs of a hash as `.gist` shows them: sorted by key, at most
-	// `gistPairLimit`, separated by a comma and a space, and `...` for what
-	// was left out.
+	// The pairs of a hash as `.gist` shows them: sorted by the text of the
+	// key, at most `gistPairLimit`, separated by a comma and a space, and
+	// `...` for what was left out.
 	static func gistBody(_ runtime: inout Runtime, _ hash: Value) throws(Raise) -> String {
-		let result = try sortedTexts(&runtime, hash, limit: gistPairLimit) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
-			key + " => " + (try TextForms.gist(&runtime, slot))
+		let result = try sortedTexts(&runtime, hash, limit: gistPairLimit) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
+			let keyText = try keyGist(&runtime, key)
+			let valueText = try TextForms.gist(&runtime, slot)
+			return keyText + " => " + valueText
 		}
 		var body = result.texts.joined(separator: ", ")
 		if result.truncated {
@@ -418,8 +613,9 @@ enum HashMethods {
 		return runtime.heap.makeStr(text)
 	}
 
-	// `Pair.kv`: the key and the value, as a list of two. The value is
-	// kept as the pair holds it, so a container stays one.
+	// `Pair.kv`: the key and the value, as a sequence of two. The value is
+	// kept as the pair holds it, so a container stays one. The type object
+	// gives an empty list.
 	static func pairKV(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		let scope = runtime.heap.openScope()
@@ -430,7 +626,7 @@ enum HashMethods {
 		}
 		runtime.listPush(result, runtime.heap.pairKey(invocant.ref))
 		runtime.listPush(result, runtime.heap.pairValue(invocant.ref))
-		return result
+		return runtime.makeSeq(owning: result)
 	}
 
 	// `Pair.new(KEY, VALUE)` and `Pair.new(:key(…), :value(…))`; what is
@@ -473,11 +669,17 @@ enum HashMethods {
 			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
 		}
 		let key = runtime.heap.pairKey(invocant.ref)
-		let keyText = try TextForms.gist(&runtime, key)
-		let wrapped = runtime.heap.isPair(key) ? "(" + keyText + ")" : keyText
+		let keyText = try keyGist(&runtime, key)
 		let value = runtime.heap.pairValue(invocant.ref)
 		let valueText = try TextForms.gist(&runtime, value)
-		return runtime.heap.makeStr(wrapped + " => " + valueText)
+		return runtime.heap.makeStr(keyText + " => " + valueText)
+	}
+
+	// The gist of a key in front of its arrow. The key lies in rooted
+	// memory.
+	static func keyGist(_ runtime: inout Runtime, _ key: Value) throws(Raise) -> String {
+		let text = try TextForms.gist(&runtime, key)
+		return runtime.heap.isPair(key) ? "(" + text + ")" : text
 	}
 
 	// `Pair.Str`: the key, a tab and the value, each as a string.

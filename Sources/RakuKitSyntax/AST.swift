@@ -1240,7 +1240,7 @@ public struct VariableListDeclaration: Equatable, Sendable {
 	}
 }
 
-/// A variable declared without a name: `my $ = 5`, `my @`.
+/// A variable declared without a name: `my $ = 5`, `my @`, `my %{Any}`.
 ///
 /// Nothing is declared in any scope: the variable is a fresh container
 /// that only the value of the term gives access to.
@@ -1253,13 +1253,26 @@ public struct AnonymousVariableDeclaration: Equatable, Sendable {
 	public var sigil: Sigil
 	/// The initializer, if any.
 	public var initializer: Initializer?
+	/// The type in braces directly after the sigil of a hash, as in
+	/// `my %{Any}`: the keys of the hash are kept as the objects they
+	/// are, and each has to be of this type. Without it the keys are
+	/// strings. The type is whole as written: with its arguments, with
+	/// `:D` or `:U`, and with the type it coerces from.
+	public var keyType: TypeConstraint?
 
 	/// Creates an anonymous declaration node.
-	public init(scope: DeclarationScope, type: TypeConstraint?, sigil: Sigil, initializer: Initializer?) {
+	public init(
+		scope: DeclarationScope,
+		type: TypeConstraint?,
+		sigil: Sigil,
+		initializer: Initializer?,
+		keyType: TypeConstraint? = nil
+	) {
 		self.scope = scope
 		self.type = type
 		self.sigil = sigil
 		self.initializer = initializer
+		self.keyType = keyType
 	}
 }
 

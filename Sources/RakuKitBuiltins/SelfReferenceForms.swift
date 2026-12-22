@@ -27,7 +27,7 @@ enum SelfReferenceForms {
 		_ runtime: inout Runtime, _ object: Value, _ form: Form, _ text: (inout Runtime) throws(Raise) -> String
 	) throws(Raise) -> String {
 		guard runtime.beginWriting(object) else {
-			return inPlace(runtime, object, form)
+			return inPlace(&runtime, object, form)
 		}
 		let body: String
 		do throws(Raise) {
@@ -39,7 +39,7 @@ enum SelfReferenceForms {
 		guard runtime.endWriting(object) else {
 			return body
 		}
-		let name = runtime.selfReferenceName(of: object)
+		let name = shownName(&runtime, object, form)
 		switch form {
 		case .gist, .str:
 			return "(\\" + name + " = " + body + ")"
@@ -49,9 +49,29 @@ enum SelfReferenceForms {
 	}
 
 	// What stands where a structure is its own element.
-	static func inPlace(_ runtime: borrowing Runtime, _ object: Value, _ form: Form) -> String {
-		let name = runtime.selfReferenceName(of: object)
+	static func inPlace(_ runtime: inout Runtime, _ object: Value, _ form: Form) -> String {
+		let name = shownName(&runtime, object, form)
 		return form == .raku ? sigil(runtime, object) + name : name
+	}
+
+	// The name of a structure. That of a hash with types of its own for
+	// keys or values has them in `.gist` and `.Str`
+	// (`Hash[Any,Any]_4711`), and not in `.raku`, where it is the name of
+	// a variable.
+	static func shownName(_ runtime: inout Runtime, _ object: Value, _ form: Form) -> String {
+		let plain = runtime.selfReferenceName(of: object)
+		let content = runtime.heap.decont(object)
+		guard runtime.heap.isHash(content) else {
+			return plain
+		}
+		let number = String(plain.dropFirst(runtime.typeName(of: content).count))
+		if form == .raku {
+			return runtime.isObjectHash(content.ref) ? "Hash" + number : plain
+		}
+		guard let typed = runtime.typedContainerObject(of: content) else {
+			return plain
+		}
+		return runtime.typeName(of: typed) + number
 	}
 
 	// The sigil of the variable the `.raku` form declares for the structure.

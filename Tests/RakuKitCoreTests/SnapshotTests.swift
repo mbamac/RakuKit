@@ -343,7 +343,8 @@ struct SnapshotConfigurationTests {
 		var stressed = try makeVMRuntime(.stress)
 		let stressedBaseline = stressed.captureBaseline()
 		let snapshot = try stressed.captureSnapshot(baseline: stressedBaseline)
-		var plain = try makeVMRuntime(.plain)
+		// Never in the stress mode, whatever the environment asks for.
+		var plain = try makeVMRuntime(.exact)
 		let plainBaseline = plain.captureBaseline()
 		let before = plain.stateDigest()
 		let refusal = adoptRefusal(&plain, snapshot, plainBaseline)

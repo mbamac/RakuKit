@@ -451,6 +451,37 @@ extension Runtime {
 			listPush(produced, heap.listSlot(source.ref, Int64(index)))
 			index += 1
 		}
+		return finishedSeq(producing: produced)
+	}
+
+	/// Makes a `Seq` of values that exist already out of the list that
+	/// holds them: the list itself becomes what the sequence has
+	/// produced, without a copy. For a built-in that has just made the
+	/// list for this and gives it to nobody else.
+	///
+	/// - Parameter list: A `List` made by the caller, whole, in no
+	///   container, which the caller neither reads nor changes afterwards
+	///   and nothing else refers to: the sequence hands its elements out
+	///   and lets go of them as it is read. It does not have to be
+	///   rooted. Anything else (an `Array`, a list of another type, one
+	///   with a part still to come, a type object) is copied by
+	///   ``makeSeq(of:)``.
+	/// - Returns: The `Seq`; not rooted.
+	public mutating func makeSeq(owning list: Value) -> Value {
+		guard list.isObject, heap.isList(list), heap.typeID(of: list) == .list, !heap.header(of: list.ref).isTypeObject,
+			!heap.field(list.ref, ListLayout.pending).isObject
+		else {
+			return makeSeq(of: list)
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		return finishedSeq(producing: heap.keep(list))
+	}
+
+	// A `Seq` whose producer is over and has produced the elements of
+	// `produced`, a list in rooted memory that belongs to the sequence
+	// from here on. The result is not rooted.
+	mutating func finishedSeq(producing produced: Value) -> Value {
 		let producer = Producer()
 		producer.state = .done
 		let seq = heap.allocateWithPayload(

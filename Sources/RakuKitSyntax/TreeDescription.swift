@@ -474,7 +474,12 @@ extension Expr {
 				head.append(type.text)
 			}
 			head.append(declaration.sigil.rawValue)
-			return TreeText.list(head.joined(separator: " "), TreeText.initializer(declaration.initializer))
+			var parts: [String] = []
+			if let keyType = declaration.keyType {
+				parts.append("(keys \(keyType.text))")
+			}
+			parts += TreeText.initializer(declaration.initializer)
+			return TreeText.list(head.joined(separator: " "), parts)
 		case .capture(let arguments):
 			return TreeText.list("capture", TreeText.arguments(arguments))
 		case .definiteType(let type):

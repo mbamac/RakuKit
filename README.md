@@ -8,7 +8,7 @@ RakuKit is an interpreter of the Raku language written in Swift: a library for e
 ## Project status
 
 > [!IMPORTANT]
-> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–26 are done (as of 2026-12-22). The library version is 0.1.0, and the API may still change.
+> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–27 are done (as of 2026-12-23). The library version is 0.1.0, and the API may still change.
 
 Done so far:
 
@@ -19,13 +19,14 @@ Done so far:
 - **Built-in types**: sets, bags and mixes (`Set`, `SetHash`, `Bag`, `BagHash`, `Mix`, `MixHash`), sized native types with wrap-around, `FatRat`, `Inf`/`NaN`, `Instant`/`Duration`, `Version`, multi-dimensional subscripts and `is DEPRECATED`.
 - **Lists**: searching and mapping (`first`, `grep`, `map`, lazy where the source is), one-shot `Seq` with `cache`, the `Iterator` protocol for user classes, `IterationBuffer`; grouping (`classify`, `categorize`, `rotor`), uniqueness (`unique`, `repeated`, `squish`), combinatorics (`combinations`, `permutations`, cross, zip and `roundrobin`), `reduce`/`produce`, `min`/`max`/`minmax`, `pick` and `roll`.
 - **Arrays**: slices and subscript adverbs, `splice`, autovivification of nested containers.
+- **Hashes**: slices and subscript adverbs, `Map`, object hashes, iteration (`keys`, `values`, `kv`, `pairs`, `antipairs`, `invert`), `push` and `append`.
 
-Next: hashes, numbers, signatures and multi-dispatch in full, classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
+Next: typed, native and multi-dimensional arrays, numbers, signatures and multi-dispatch in full, classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
 
-Tests at the end of stage 26 (2026-12-22, debug build):
+Tests at the end of stage 27 (2026-12-23, debug build):
 
-- **Roast**: all 402 files of the passing list (`spectest.rakukit`, including 3 stress files) pass, 34691 assertions. Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
-- **Swift tests**: 4593 run, no failures (11 skipped under `xcodebuild`). The collector stress mode passes on the test suites of this stage and on the sanity programs.
+- **Roast**: all 418 files of the passing list (`spectest.rakukit`, including 3 stress files) pass, 36323 assertions. Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
+- **Swift tests**: 4639 run, no failures, 3 known gaps (under `xcodebuild`: 11 skipped, 1 expected failure). The collector stress mode passes on the test suites of this stage, on the core tests and on the sanity programs.
 
 ## The `rakuswift` tool
 

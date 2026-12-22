@@ -117,7 +117,8 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		let leaves = heap.keep(makeEmptyList(type: .list))
 		try appendLeaves(of: target, to: leaves, depth: 0)
-		return makeSeq(of: leaves)
+		// The list was made here for the sequence, which takes it over.
+		return makeSeq(owning: leaves)
 	}
 
 	// How deep the two stars look. A list that holds itself has no leaves

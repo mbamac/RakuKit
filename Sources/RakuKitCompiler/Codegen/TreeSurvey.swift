@@ -373,6 +373,9 @@ enum TreeSurvey {
 		/// The type the variable stands for an object of (`is BagHash`),
 		/// if it is declared with one.
 		var containerType: TypeConstraint? = nil
+		/// The type of the keys of a hash declared with one
+		/// (`state %h{Any}`), if it is.
+		var keyType: TypeConstraint? = nil
 	}
 
 	/// The blocks an expression holds itself, not those of the expressions
@@ -469,7 +472,7 @@ enum TreeSurvey {
 					found.append(StateSite(
 						scope: block.scope, name: declaration.variable.text, sigil: declaration.variable.sigil,
 						type: declaration.type, anonymousAt: nil, initializedAt: needsGuard ? position : nil,
-						containerType: declaration.traits.containerType))
+						containerType: declaration.traits.containerType, keyType: declaration.traits.keyType))
 				case .declarationList(let list):
 					guard list.scope == .state else {
 						break
@@ -498,7 +501,8 @@ enum TreeSurvey {
 					}
 					found.append(StateSite(
 						scope: block.scope, name: declaration.sigil.rawValue, sigil: declaration.sigil, type: declaration.type,
-						anonymousAt: position, initializedAt: declaration.initializer != nil ? position : nil))
+						anonymousAt: position, initializedAt: declaration.initializer != nil ? position : nil,
+						keyType: declaration.keyType))
 				case .infix(let reference, _, _):
 					// A flip-flop keeps whether it is on the way a variable
 					// without a name does, told apart by where the operator

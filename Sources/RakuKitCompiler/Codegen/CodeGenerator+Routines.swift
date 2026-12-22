@@ -1392,10 +1392,15 @@ extension CodeGenerator {
 	// names a type of its own instead of making a value.
 	@inline(never)
 	mutating func emitTypeCoercion(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
-		guard !call.arguments.arguments.isEmpty, call.name.parts.count == 1,
-			typeID(named: call.name.text, runtime) != nil,
-			let native = runtime.findRoutine(Runtime.coercionRoutineName)
-		else {
+		guard call.name.parts.count == 1, let wantedType = typeID(named: call.name.text, runtime) else {
+			return false
+		}
+		if call.arguments.arguments.isEmpty {
+			// `Int()`: the type that turns anything into an `Int`.
+			try emitCoercionTypeValue(wantedType, from: nil, at: position, into: target, &runtime)
+			return true
+		}
+		guard let native = runtime.findRoutine(Runtime.coercionRoutineName) else {
 			return false
 		}
 		if call.arguments.arguments.count == 1, case .positional(let only) = call.arguments.arguments[0] {
@@ -1403,7 +1408,8 @@ extension CodeGenerator {
 			case .typeName, .definiteType, .parameterizedType:
 				// A type between the parentheses names the type of the
 				// values that are turned: a type again, not a value.
-				throw notYetImplemented("Coercion types", at: position)
+				try emitCoercionTypeValue(wantedType, from: only, at: position, into: target, &runtime)
+				return true
 			default:
 				break
 			}

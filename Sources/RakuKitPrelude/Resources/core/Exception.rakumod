@@ -296,9 +296,35 @@ class X::Localizer::NoContainer is Exception {
 	has $.localizer;
 }
 
+# A hash initializer with a key and no value. `found` counts the places of
+# the keys stored so far and the one value too many; `last` is that value,
+# `Mu` when nobody said what it was.
 class X::Hash::Store::OddNumber is Exception {
 	has $.found;
-	has $.last;
+	has Mu $.last = Mu;
+	method message() {
+		# Without `found` there is nothing to build the text from: the one
+		# who threw it may have given a text of its own.
+		unless $!found.defined {
+			my $given = given-message(self);
+			return $given if $given.defined;
+		}
+		# A copy in a variable, so that a list shows as one item.
+		my Mu $last = $!last;
+		my $shown = $!last.WHAT =:= Mu && !$!last.DEFINITE
+			?? Str
+			!! $!last.DEFINITE || $!last === Nil
+				?? $last.raku
+				!! "type object '" ~ $!last.^name ~ "'";
+		my $text = "Odd number of elements found where hash initializer expected:";
+		if $!found == 1 {
+			$text ~ "\nOnly saw" ~ ($shown.defined ?? ": $shown" !! " 1 element")
+		}
+		else {
+			$text ~ "\nFound $!found (implicit) elements"
+				~ ($shown.defined ?? ":\nLast element seen: $shown" !! "")
+		}
+	}
 }
 
 class X::Pairup::OddNumber is Exception {

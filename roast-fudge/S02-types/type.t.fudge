@@ -1,9 +1,7 @@
-# The .elems assertion of the type-object loop: Hash and Map answer 0 instead of 1
-# (stage 27, a todo that still runs); Capture and Range die because the method
-# wants an object instance instead of falling back to the parent method (stage 35,
-# the skip leaves the loop for that type).
+# The .elems assertion of the type-object loop: Capture and Range die because the
+# method wants an object instance instead of falling back to the parent method
+# (stage 35, the skip leaves the loop for that type).
 @@ is $type.elems, 1, "$type.^name()\.elems is 1";
-#?rakukit emit todo('stage 27: Hash and Map type objects count one element', 1) if $type.^name eq any(<Hash Map>);
 #?rakukit emit if $type.^name eq any(<Capture Range>) { skip('stage 35: a :D method falls back to the parent method for a type object', 1); next };
 # The Complex literal and the imaginary suffix come with stage 29; the
 # assertions run and are expected to fail.

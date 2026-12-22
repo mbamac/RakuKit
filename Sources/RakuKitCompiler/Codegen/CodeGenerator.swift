@@ -452,6 +452,9 @@ struct CodeGenerator {
 	// with, by the scope that declares them: a binding checks what it
 	// binds against the type.
 	var boundVariableTypes: [ScopeID: [String: TypeConstraint]] = [:]
+	// The same for the type of the keys of a hash variable declared with
+	// one (`my %h{Int}`).
+	var boundVariableKeyTypes: [ScopeID: [String: TypeConstraint]] = [:]
 	// Number of classes without a name declared so far, for their names.
 	var anonymousClassCount = 0
 
@@ -869,6 +872,9 @@ struct CodeGenerator {
 					// What a binding of the variable is checked against.
 					boundVariableTypes[scope, default: [:]][variable.name] = type
 				}
+				if let keyType = keyTypedHashes[declared] {
+					boundVariableKeyTypes[scope, default: [:]][variable.name] = keyType
+				}
 				let cell = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: variable.name)
 				builder.emit(.newScalar, register, cell)
 				let mark = nextRegister
@@ -990,7 +996,10 @@ struct CodeGenerator {
 		}
 		// A variable with `&` is a container too.
 		let isScalar = variable.name.hasPrefix("$") || variable.name.hasPrefix("&")
-		if scope == environment.unitScope && type == nil {
+		// A hash declared with a key type is a hash of another kind than
+		// the storage made for such code: it starts with what was left
+		// there, like a typed variable.
+		if scope == environment.unitScope && type == nil && keyTypedHashes[variable.range.lowerBound] == nil {
 			let pooled = builder.constant(rooted: prepared)
 			builder.emit(.loadConst, register, pooled)
 			return
@@ -1033,6 +1042,9 @@ struct CodeGenerator {
 		guard isArray || isHash || variable.name.hasPrefix("$") || variable.name.hasPrefix("&") else {
 			throw notYetImplemented("Variables with the sigil of '\(variable.name)'", at: position)
 		}
+		if let type, isHash, type.native != nil {
+			throw notYetImplemented("native value types for hashes", at: type.range.lowerBound)
+		}
 		if let type, variable.scope == .our || ((isArray || isHash) && type.native != nil) {
 			throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
 		}
@@ -1042,12 +1054,11 @@ struct CodeGenerator {
 			// variable goes to before it could get here.
 			throw internalError("A state variable asked for storage of its own", at: position)
 		case .my:
-			if isHash, let keyType = keyTypedHashes[variable.range.lowerBound],
-				type == nil || CodeGenerator.isPlainValueType(type)
-			{
+			if isHash, let keyType = keyTypedHashes[variable.range.lowerBound] {
 				// Declared with a key type: a hash that keeps its keys
-				// as the objects they are, and its values to their type.
-				try emitKeyTypedHash(keyType, values: type, into: register, at: position, &runtime)
+				// as the objects they are, and its values to their type,
+				// however that is written (`my Int:D %h{Any}`).
+				try emitKeyTypedHash(keyType, values: type, name: variable.name, into: register, at: position, &runtime)
 				break
 			}
 			if let type {
@@ -1121,6 +1132,10 @@ struct CodeGenerator {
 			// and outlives the unit; the scope only gets a name for it.
 			// It is the same variable a qualified name reaches.
 			let key = String(variable.name.prefix(1)) + packagePrefix(of: scope) + String(variable.name.dropFirst())
+			if isHash, let keyType = keyTypedHashes[variable.range.lowerBound] {
+				try emitGlobalKeyTypedHash(key, keyType, into: register, at: position, &runtime)
+				break
+			}
 			let container = runtime.globalVariable(key)
 			let pooled = builder.constant(rooted: container)
 			builder.emit(.loadConst, register, pooled)

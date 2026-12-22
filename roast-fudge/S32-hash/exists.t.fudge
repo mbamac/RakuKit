@@ -1,0 +1,3 @@
+# The indirect call asks for a method exists, which hashes do not have.
+~~ is (exists %h1: 'a'), True, "Test existence for single key. (Indirect notation)";
+#?rakukit skip 'debt: hashes have no method exists'

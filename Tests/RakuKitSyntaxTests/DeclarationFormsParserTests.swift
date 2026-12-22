@@ -66,6 +66,76 @@ struct VariableListParserTests {
 		#expect(environment.declarationLog.isEmpty, "parsing \(testCase.code)")
 	}
 
+	@Test("a hash without a name takes the type of its keys in braces that touch the sigil", arguments: [
+		TreeCase("my %{Any}", "(my % (keys Any))"),
+		TreeCase("my %{ Any }", "(my % (keys Any))"),
+		TreeCase("my %{\n\tAny\n}", "(my % (keys Any))"),
+		TreeCase("my Int %{Any}", "(my Int % (keys Any))"),
+		TreeCase("my %{Int(Str)}", "(my % (keys Int(Str)))"),
+		TreeCase("my %{Int:D}", "(my % (keys Int:D))"),
+		TreeCase("my %{Any} = 1 => 2", "(my % (keys Any) (= (infix => (int 1) (int 2))))"),
+		TreeCase("my Int %{Any} = 1 => 2", "(my Int % (keys Any) (= (infix => (int 1) (int 2))))"),
+		TreeCase("state %{Any}", "(state % (keys Any))"),
+		TreeCase("my %{Any}.keyof", "(method keyof (my % (keys Any)))"),
+	])
+	func anonymousKeyType(_ testCase: TreeCase) throws {
+		try expectParsed(testCase, declared: [])
+		let environment = TestEnvironment()
+		_ = try Parser.parse(testCase.code, environment: environment)
+		#expect(environment.declarationLog.isEmpty, "parsing \(testCase.code)")
+	}
+
+	@Test("the node of a hash without a name carries the whole type of its keys")
+	func anonymousKeyTypeNode() throws {
+		let statement = try #require(try parsedStatements("my Int %{Int(Str)}", declared: []).first)
+		guard case .expression(let expression) = statement.kind, case .anonymousVariable(let declaration) = expression.kind else {
+			Issue.record("expected a variable without a name, got \(statement.treeDescription)")
+			return
+		}
+		#expect(declaration.sigil == .hash)
+		#expect(declaration.type?.text == "Int")
+		#expect(declaration.keyType?.name.text == "Int")
+		#expect(declaration.keyType?.coercionSource?.text == "Str")
+	}
+
+	@Test("braces after the sigil that hold no type are an invalid shape", arguments: ["my %{}", "my %{ }", "my %{1}", "my %g{}"])
+	func invalidKeyShape(code: String) {
+		let rejected = failure(of: code, declared: [])
+		#expect(rejected?.typeName == "X::Comp::AdHoc", "parsing \(code)")
+		#expect(rejected?.primary.message == "Invalid hash shape; type expected", "parsing \(code)")
+	}
+
+	@Test("a name in the braces that no type goes by is not declared", arguments: ["my %{Nope}", "my %g{Nope}"])
+	func undeclaredKeyType(code: String) {
+		let rejected = failure(of: code, declared: [])
+		#expect(rejected?.primary.kind == .undeclared(what: "Type", symbol: "Nope"), "parsing \(code)")
+	}
+
+	@Test("braces of a key type that are not closed are an error naming the brace", arguments: ["my %{", "my %{Any", "my %g{Any"])
+	func unclosedKeyShape(code: String) {
+		let rejected = failure(of: code, declared: [])
+		#expect(rejected?.typeName == "X::Comp::FailGoal", "parsing \(code)")
+		#expect(rejected?.primary.kind == .failGoal(dba: "shape definition", goal: "'}'", lineReal: 1), "parsing \(code)")
+	}
+
+	@Test("a key type on a hash without a name in a list of variables is an error", arguments: [
+		"my (%{Any}, $x)", "my ($x, %{Any}) = 1, 2", "my (Int %{Any})",
+	])
+	func keyTypeInList(code: String) {
+		let rejected = failure(of: code, declared: [])
+		#expect(rejected?.typeName == "X::Comp::AdHoc", "parsing \(code)")
+		#expect(rejected?.primary.message.hasPrefix("Shape declaration is not yet implemented") == true, "parsing \(code)")
+	}
+
+	@Test("a block after space behind a term stands where an operator has to", arguments: [
+		"my % {Any}", "my % {Any} = 1 => 2", "my %g {Any}", "1 {2}",
+	])
+	func blockInInfixPosition(code: String) {
+		let rejected = failure(of: code, declared: [])
+		#expect(rejected?.typeName == "X::Comp::AdHoc", "parsing \(code)")
+		#expect(rejected?.primary.message.hasPrefix("Unexpected block in infix position") == true, "parsing \(code)")
+	}
+
 	@Test("forms of lists outside the supported subset are not yet implemented", arguments: [
 		"my @y .= new",
 	])

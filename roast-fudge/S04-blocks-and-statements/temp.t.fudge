@@ -10,6 +10,3 @@
 # is stage 34 (class construction); the block has 4 assertions.
 @@21 {
 #?rakukit 4 skip 'stage 34: instance of a class inheriting from built-in Int'
-# Object hashes (my %h{Pair}) are stage 27; the whole block does not compile.
-@@27 {
-#?rakukit skip 'stage 27: object hash my %h{Pair}'

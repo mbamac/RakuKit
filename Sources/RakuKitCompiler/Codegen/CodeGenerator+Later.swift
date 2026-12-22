@@ -218,9 +218,14 @@ extension CodeGenerator {
 	// one container for all the times the block is entered, made now and
 	// held by the code as a constant. See `emitStateHomes` for every
 	// other `state` variable.
-	mutating func makeStateStorage(name: String, type: TypeConstraint?, at position: Int, _ runtime: inout Runtime) throws -> Value {
+	mutating func makeStateStorage(
+		name: String, type: TypeConstraint?, keyType: TypeConstraint? = nil, at position: Int, _ runtime: inout Runtime
+	) throws -> Value {
 		let storage: Value
-		if name.hasPrefix("@") || name.hasPrefix("%") {
+		if let keyType {
+			// `state %h{Any}`: a hash that keeps its keys as objects.
+			storage = try makeKeyTypedHash(keyType, values: type, name: name, &runtime)
+		} else if name.hasPrefix("@") || name.hasPrefix("%") {
 			if let type {
 				throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
 			}
@@ -252,7 +257,8 @@ extension CodeGenerator {
 			emitLoad(home, into: register)
 			return
 		}
-		let storage = try makeStateStorage(name: variable.name, type: type, at: position, &runtime)
+		let storage = try makeStateStorage(
+			name: variable.name, type: type, keyType: keyTypedHashes[variable.range.lowerBound], at: position, &runtime)
 		let pooled = builder.constant(rooted: storage)
 		builder.emit(.loadConst, register, pooled)
 	}
@@ -460,13 +466,17 @@ extension CodeGenerator {
 				// Made when the scope around this block was entered.
 				emitLoad(home, into: target)
 			} else {
-				let storage = try makeStateStorage(name: declaration.sigil.rawValue, type: declaration.type, at: position, &runtime)
+				let storage = try makeStateStorage(
+					name: declaration.sigil.rawValue, type: declaration.type, keyType: declaration.keyType, at: position, &runtime)
 				let pooled = builder.constant(rooted: storage)
 				builder.emit(.loadConst, target, pooled)
 			}
 			if declaration.initializer != nil {
 				skip = try emitStateOnceGuard(at: position, &runtime)
 			}
+		} else if let keyType = declaration.keyType {
+			// `my %{Any}`: a hash that keeps its keys as objects.
+			try emitKeyTypedHash(keyType, values: declaration.type, into: target, at: position, &runtime)
 		} else {
 			try emitFreshContainer(sigil: declaration.sigil, type: declaration.type, into: target, at: position, &runtime)
 		}
@@ -971,48 +981,108 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
-	// A type of values a hash with a key type can be held to: a name
-	// alone, without `:D`, a coercion, arguments or a native type.
-	static func isPlainValueType(_ type: TypeConstraint?) -> Bool {
-		guard let type else {
-			return false
+	// The types a hash variable declared with a key type names, as types
+	// of the runtime: that of the keys and that of the values, `Any`
+	// without one. Each is the type as it is written: with `:D` or `:U`
+	// (`%h{Int:D}`) and for a coercion (`%h{Int(Str)}`, `%h{Int()}`) the
+	// type of its own the runtime keeps for that, which is what the hash
+	// answers when asked for the type of its keys, and what it turns a
+	// key into (`Runtime.hashKey(_:in:)`).
+	@inline(never)
+	mutating func keyTypedHashTypes(
+		_ keyType: TypeConstraint, values: TypeConstraint?, _ runtime: inout Runtime
+	) throws -> (key: TypeID, value: TypeID) {
+		guard keyType.native == nil, keyType.arguments == nil else {
+			throw notYetImplemented("The key type '\(keyType.text)'", at: keyType.range.lowerBound)
 		}
-		return type.native == nil && type.arguments == nil && type.coercionSource == nil && type.definedness == nil
+		let key = try ensureWrittenType(keyType, from: lexicalScope, &runtime)
+		// The type of the values, `my Int %h{Str}`; without one a value
+		// is anything.
+		guard let values else {
+			return (key: key, value: .any)
+		}
+		guard values.native == nil else {
+			throw notYetImplemented("Variables of this kind declared with the type '\(values.text)'", at: values.range.lowerBound)
+		}
+		if values.arguments != nil {
+			// `my Array[Int] %h{Str}`.
+			return (key: key, value: try writtenContainerType(values, &runtime))
+		}
+		return (key: key, value: try ensureWrittenType(values, from: lexicalScope, &runtime))
 	}
 
 	// The storage of a hash variable declared with a key type,
 	// `my %h{Any}`: a hash that keeps its keys as objects, each of which
 	// has to be of that type.
+	//
+	// `name` is the name of the variable, with its sigil: what the hash
+	// answers when asked for its name and what a failed assignment to
+	// one of its values calls it. A variable without a name gives none,
+	// and only the sigil counts as none.
 	@inline(never)
 	mutating func emitKeyTypedHash(
-		_ keyType: TypeConstraint, values: TypeConstraint? = nil, into register: Register, at position: Int, _ runtime: inout Runtime
+		_ keyType: TypeConstraint, values: TypeConstraint? = nil, name: String = "", into register: Register, at position: Int,
+		_ runtime: inout Runtime
 	) throws {
 		guard let native = runtime.findRoutine(Runtime.objectHashVariableRoutineName) else {
 			throw notYetImplemented("Hash variables with a key type", at: position)
 		}
-		guard keyType.native == nil, keyType.arguments == nil, let found = typeID(named: keyType.name.text, runtime) else {
-			throw notYetImplemented("The key type '\(keyType.text)'", at: keyType.range.lowerBound)
-		}
-		// The type of the values, `my Int %h{Str}`; without one a value
-		// is anything.
-		var valueType = TypeID.any
-		if let values {
-			guard let declared = typeID(named: values.name.text, runtime) else {
-				throw notYetImplemented("The value type '\(values.text)'", at: values.range.lowerBound)
-			}
-			valueType = declared
-		}
+		let types = try keyTypedHashTypes(keyType, values: values, &runtime)
 		// The types of the keys and of the values.
 		let mark = nextRegister
-		let window = try allocate(2, at: position)
-		let pooled = builder.constant(typeObject: found)
+		let window = try allocate(3, at: position)
+		let pooled = builder.constant(typeObject: types.key)
 		builder.emit(.loadConst, window, pooled)
-		let valueObject = builder.constant(typeObject: valueType)
+		let valueObject = builder.constant(typeObject: types.value)
 		builder.emit(.loadConst, window.advanced(by: 1), valueObject)
 		setLine(position)
-		builder.emitCallNative(native, window, argumentCount: 2)
+		if name.count > 1, let named = runtime.findRoutine(Runtime.namedObjectHashRoutineName) {
+			let written = builder.constant(string: name)
+			builder.emit(.loadConst, window.advanced(by: 2), written)
+			builder.emitCallNative(named, window, argumentCount: 3)
+		} else {
+			builder.emitCallNative(native, window, argumentCount: 2)
+		}
 		builder.emit(.move, register, window)
 		release(to: mark)
+	}
+
+	// `our %h{Any}`: the variable of the package as a hash that keeps its
+	// keys as objects. The package variable is made while the code is
+	// generated, like every other; one that exists already as another
+	// kind of hash (a qualified name used it before the declaration was
+	// read, or an earlier unit declared it without the key type) cannot
+	// be given keys of another kind under those who hold it.
+	@inline(never)
+	mutating func emitGlobalKeyTypedHash(
+		_ name: String, _ keyType: TypeConstraint, into register: Register, at position: Int, _ runtime: inout Runtime
+	) throws {
+		let types = try keyTypedHashTypes(keyType, values: nil, &runtime)
+		guard
+			let hash = runtime.globalObjectHash(
+				name,
+				keyType: .object(runtime.types.typeObject(of: types.key)),
+				valueType: .object(runtime.types.typeObject(of: types.value)))
+		else {
+			throw notYetImplemented("A key type on a package variable that is in use already", at: keyType.range.lowerBound)
+		}
+		let pooled = builder.constant(rooted: hash)
+		builder.emit(.loadConst, register, pooled)
+	}
+
+	// The same hash made now, for a variable whose storage exists before
+	// the program runs: a `state` variable held by the code as a
+	// constant. The result is not rooted.
+	@inline(never)
+	mutating func makeKeyTypedHash(
+		_ keyType: TypeConstraint, values: TypeConstraint?, name: String, _ runtime: inout Runtime
+	) throws -> Value {
+		let types = try keyTypedHashTypes(keyType, values: values, &runtime)
+		return runtime.makeObjectHash(
+			keyType: .object(runtime.types.typeObject(of: types.key)),
+			valueType: .object(runtime.types.typeObject(of: types.value)),
+			// The sigil alone is a variable without a name.
+			name: name.count > 1 ? name : "")
 	}
 
 	// `Hash[Value, Key].new(…)`: a new hash that keeps its keys as objects

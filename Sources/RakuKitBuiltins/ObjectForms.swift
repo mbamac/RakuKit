@@ -19,6 +19,34 @@ enum ObjectForms {
 		RangeForms.install(into: &runtime)
 	}
 
+	// Installed last; it registers no native function, so that those
+	// registered before keep their numbers.
+	//
+	// `.raku` of a value in a container marks the text as one item, and
+	// what the core knows is the text alone: it puts `$` in front of a
+	// bracket. A map shows as a call (`$(Map.new((:a(1))))`), and the mark
+	// of a hash that holds itself stands inside of the declaration
+	// (`((my %Hash_4711) = ${…})`), so a hash is written here, where the
+	// form is made. A class with a method `raku` of its own is left to it.
+	static func installItemForm(into runtime: inout Runtime) {
+		guard let id = runtime.findRoutine(Runtime.itemFormRoutineName) else {
+			return
+		}
+		let original = runtime.natives.function(id)
+		let raku = runtime.symbols.intern("raku")
+		runtime.natives.replace(id) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			if arguments.count == 1, arguments[0].isContainer {
+				let content = runtime.heap.decont(arguments[0])
+				if runtime.heap.isHash(content), runtime.findMethod(raku, on: content).kind == .native,
+					let text = try coreRakuText(&runtime, content, itemized: true)
+				{
+					return runtime.heap.makeStr(text)
+				}
+			}
+			return try original(&runtime, arguments)
+		}
+	}
+
 	// MARK: Raku
 
 	// `.raku` of the values the core types make themselves: the text that
@@ -133,23 +161,34 @@ enum ObjectForms {
 		// value container are rooted; the new container is protected by
 		// `makePair` before it allocates.
 		let key = runtime.heap.pairKey(source.ref)
-		var value = runtime.heap.pairValue(source.ref)
-		if value.isContainer && runtime.heap.typeID(of: value) == .scalar {
-			let descriptor = runtime.heap.field(value.ref, ScalarLayout.descriptor)
-			if descriptor.isObject {
-				let copy = runtime.makeScalar(descriptor: descriptor.ref)
-				runtime.heap.setField(copy.ref, ScalarLayout.value, runtime.heap.decont(value))
-				value = copy
-			}
-		}
+		let value = containerCopy(&runtime, runtime.heap.pairValue(source.ref))
 		return runtime.makePair(key: key, value: value)
 	}
 
-	// `.clone` of a `Map` or a `Hash`: a new object of the same type with
-	// the same keys and new containers for the same values.
+	// A container of its own for the value of another one, with the same
+	// descriptor; a value outside of a container as it is. The value lies
+	// in rooted memory; the result is not rooted.
+	static func containerCopy(_ runtime: inout Runtime, _ value: Value) -> Value {
+		guard value.isContainer, runtime.heap.typeID(of: value) == .scalar else {
+			return value
+		}
+		let descriptor = runtime.heap.field(value.ref, ScalarLayout.descriptor)
+		guard descriptor.isObject else {
+			return value
+		}
+		let copy = runtime.makeScalar(descriptor: descriptor.ref)
+		runtime.heap.setField(copy.ref, ScalarLayout.value, runtime.heap.decont(value))
+		return copy
+	}
+
+	// `.clone` of a `Hash`: a new object of the same type with the same
+	// keys and new containers for the same values. What the declaration
+	// said (the types of keys and values, the default, the name) goes with
+	// it; a value that was bound to its key without a container stays
+	// without one. A `Map` cannot change, and is its own clone.
 	static func hashClone(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let source = runtime.heap.decont(arguments[0])
-		guard runtime.heap.isHash(source) else {
+		guard runtime.heap.isHash(source), !runtime.isImmutableMap(source.ref) else {
 			return source
 		}
 		let scope = runtime.heap.openScope()
@@ -157,23 +196,21 @@ enum ObjectForms {
 		runtime.heap.protect(source)
 		let type = runtime.heap.typeID(of: source)
 		let keepsObjects = runtime.isObjectHash(source.ref)
-		// A hash that keeps its keys as objects is cloned into one too,
-		// with the same type of keys.
+		// `makeHash(like:)` gives a plain `Hash` for a type of its own that
+		// is no hash of objects (`Stash`).
 		let result = runtime.heap.keep(
-			keepsObjects
-				? runtime.makeObjectHash(keyType: runtime.hashKeyType(source.ref), type: type)
-				: runtime.makeHash(type: type)
-		)
+			keepsObjects || type == .hash ? runtime.makeHash(like: source) : runtime.makeHash(type: type))
 		var entry = 0
+		// The identity of a key can be the answer of a method that changes
+		// the source: what a turn needs is held.
 		while entry < runtime.heap.hashEntryCount(source.ref) {
-			let key = runtime.heap.hashEntryKey(source.ref, entry)
+			let turn = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(turn) }
+			let key = runtime.heap.keep(runtime.hashKeyObject(source.ref, entry))
 			if !key.isAbsent {
-				let value = runtime.heap.keep(runtime.heap.decont(runtime.heap.hashEntrySlot(source.ref, entry)))
-				var text = runtime.heap.string(of: key)
-				if keepsObjects {
-					text = try runtime.hashKey(runtime.hashKeyObject(source.ref, entry), in: result)
-				}
-				try runtime.hashStore(result.ref, key: text, value)
+				let slot = runtime.heap.keep(runtime.heap.hashEntrySlot(source.ref, entry))
+				let text = keepsObjects ? try runtime.hashKey(key, in: result) : runtime.heap.string(of: key)
+				runtime.hashBind(result.ref, key: text, containerCopy(&runtime, slot))
 			}
 			entry += 1
 		}
@@ -350,10 +387,10 @@ enum ObjectForms {
 		if runtime.heap.isHash(value) {
 			// An assigned value lies in a container and shows as one item; a
 			// list or a hash that was bound to its key has none.
-			let result = try HashMethods.sortedTexts(&runtime, value, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
-				try entryText(&runtime, key, runtime.heap.decont(slot), itemized: slot.isContainer, shortBoolean: false)
+			let result = try HashMethods.sortedTexts(&runtime, value, limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
+				try pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: slot.isContainer, shortBoolean: false)
 			}
-			if let valueName = valueConstraintName(&runtime, value) {
+			if let valueName = try valueConstraintName(&runtime, value) {
 				// A hash that holds its values to a type shows as the
 				// declaration that makes such a hash.
 				return declarationText("my \(valueName) %", result.texts, itemized: itemized)
@@ -426,11 +463,12 @@ enum ObjectForms {
 
 	// A `Map` shows as the call that makes it from its pairs, sorted by
 	// key and written as pairs on their own are: `Map.new((:a(1),:b(2)))`.
-	// Its values are no containers, so a list among them has no `$`.
+	// A list among its values has a `$` only when the map holds it in a
+	// container, which it does for a variable it was made with.
 	static func mapText(_ runtime: inout Runtime, _ map: Value, itemized: Bool) throws(Raise) -> String {
 		let name = runtime.typeName(of: map)
-		let result = try HashMethods.sortedTexts(&runtime, map, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
-			try entryText(&runtime, key, runtime.heap.decont(slot), itemized: false, shortBoolean: true)
+		let result = try HashMethods.sortedTexts(&runtime, map, limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
+			try pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: slot.isContainer, shortBoolean: true)
 		}
 		let form = result.texts.isEmpty ? name + ".new" : name + ".new((" + result.texts.joined(separator: ",") + "))"
 		return itemized ? "$(" + form + ")" : form
@@ -439,24 +477,25 @@ enum ObjectForms {
 	// A hash that keeps its keys as objects shows as the declaration that
 	// makes it: `(my Any %{Any} = 1 => 2)`. The type in front is that of
 	// the values, the one in braces that of the keys; `Mu` for a hash that
-	// says nothing about them. The entries are written as pairs are, the
-	// values as items.
+	// says nothing about them. The entries are written as pairs are, in
+	// the order `cmp` gives their keys. Only `Hash[Mu,Any]` shows as the
+	// literal `:{…}`.
 	static func objectHashText(_ runtime: inout Runtime, _ hash: Value, itemized: Bool) throws(Raise) -> String {
-		let keyType = runtime.hashKeyType(hash.ref)
-		let keyName = keyType.isAbsent ? "Mu" : runtime.typeName(of: keyType)
-		let valueName = valueConstraintName(&runtime, hash) ?? (keyType.isAbsent ? "Mu" : "Any")
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(hash)
-		var parts: [String] = []
-		var entry = 0
-		while entry < runtime.heap.hashEntryCount(hash.ref) {
-			let key = runtime.hashKeyObject(hash.ref, entry)
-			if !key.isAbsent {
-				let slot = runtime.heap.decont(runtime.heap.hashEntrySlot(hash.ref, entry))
-				parts.append(try pairText(&runtime, key: runtime.heap.decont(key), slot, itemized: true, shortBoolean: false))
-			}
-			entry += 1
+		let keyType = runtime.hashKeyType(hash.ref)
+		let keyName = keyType.isAbsent ? "Mu" : runtime.typeName(of: keyType)
+		// Values of the type `Mu` are held to nothing: only the type of the
+		// hash tells that they were declared so.
+		let holdsAnything = keyType.isAbsent || runtime.containerElementType(of: runtime.heap.typeID(of: hash)) == .mu
+		let valueName = try valueConstraintName(&runtime, hash) ?? (holdsAnything ? "Mu" : "Any")
+		let parts = try HashMethods.sortedTexts(&runtime, hash, by: .value, limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
+			try pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: slot.isContainer, shortBoolean: false)
+		}.texts
+		if holdsAnything && !keyType.isAbsent && runtime.heap.typeID(of: keyType) == .any {
+			let literal = ":{" + parts.joined(separator: ", ") + "}"
+			return itemized ? "$(" + literal + ")" : literal
 		}
 		return declarationText("my \(valueName) %{\(keyName)}", parts, itemized: itemized)
 	}
@@ -467,13 +506,19 @@ enum ObjectForms {
 		return (itemized ? "$(" : "(") + content + ")"
 	}
 
-	// The name of the type a hash holds its values to; nil for a hash that
-	// holds any value. The hash is reachable from a root.
-	static func valueConstraintName(_ runtime: inout Runtime, _ hash: Value) -> String? {
-		guard let type = runtime.hashValueType(hash), runtime.heap.typeID(of: type) != .any else {
+	// The name of the type a hash was declared to hold values of, as the
+	// declaration writes it (`Int`, `Any`, `Int:D`); nil for a hash declared
+	// without one. The hash is reachable from a root.
+	static func valueConstraintName(_ runtime: inout Runtime, _ hash: Value) throws(Raise) -> String? {
+		guard let declared = runtime.hashValueType(hash) else {
 			return nil
 		}
-		return runtime.typeName(of: type)
+		// A narrowed type is an object made for the question; its form is
+		// its name.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let type = runtime.heap.keep(declared)
+		return try rakuText(&runtime, type, itemized: false)
 	}
 
 	// Whether a value, or a type object, is of a type whose values hold
@@ -516,7 +561,11 @@ enum ObjectForms {
 	) throws(Raise) -> String {
 		if runtime.heap.isStr(key) && !Support.isTypeObject(runtime, key) {
 			let keyName = runtime.heap.string(of: key)
-			return try entryText(&runtime, keyName, content, itemized: held, shortBoolean: shortBoolean)
+			// A string that is a number too is no string in quotes, and
+			// shows as itself below.
+			if isName(keyName) || !Allomorphs.isAllomorph(runtime, key) {
+				return try entryText(&runtime, keyName, content, itemized: held, shortBoolean: shortBoolean)
+			}
 		}
 		let valueText = try rakuText(&runtime, content, itemized: held)
 		// A type object as the key shows as its name in parentheses, a pair
@@ -545,14 +594,37 @@ enum ObjectForms {
 		return StringMethods.quoted(key) + " => " + valueText
 	}
 
-	// Whether a key can follow the colon of a pair literal.
+	// Whether a key can follow the colon of a pair literal: words of
+	// letters, digits and underscores, none of which begins with a digit,
+	// joined by single hyphens or apostrophes (`a-b`, `isn't`).
 	static func isName(_ key: String) -> Bool {
-		guard let first = key.unicodeScalars.first, first == "_" || first.properties.isAlphabetic else {
+		var beginsWord = true
+		// A letter with its combining marks is one character, told by the
+		// letter.
+		for character in key {
+			guard let scalar = character.unicodeScalars.first else {
+				return false
+			}
+			if scalar == "_" || isLetter(scalar) {
+				beginsWord = false
+			} else if beginsWord {
+				return false
+			} else if scalar == "-" || scalar == "'" {
+				beginsWord = true
+			} else if scalar.properties.generalCategory != .decimalNumber {
+				return false
+			}
+		}
+		// Nothing at all, or a joining character at the end.
+		return !beginsWord
+	}
+
+	static func isLetter(_ scalar: Unicode.Scalar) -> Bool {
+		switch scalar.properties.generalCategory {
+		case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter:
+			return true
+		default:
 			return false
 		}
-		for scalar in key.unicodeScalars where !(scalar == "_" || scalar == "-" || scalar.properties.isAlphabetic || scalar.properties.numericType != nil) {
-			return false
-		}
-		return true
 	}
 }

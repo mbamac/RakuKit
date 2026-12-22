@@ -258,7 +258,8 @@ struct HashTests {
 		#expect(fullNumeric == .int(3))
 		#expect(emptyBool == .bool(false))
 		#expect(fullBool == .bool(true))
-		#expect(typeElems == .int(0))
+		// A type object is one thing, not an empty hash.
+		#expect(typeElems == .int(1))
 		#expect(typeBool == .bool(false))
 	}
 

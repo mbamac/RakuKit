@@ -2934,7 +2934,11 @@ extension Parser {
 			throw makeError(.malformed(what: scope.rawValue), at: keywordEnd)
 		}
 		guard let variable = lexer.scanVariable() else {
-			if let sigil = Sigil(scalar: next), sigil != .code, endsAnonymousVariable(at: lexer.position + 1) {
+			// A brace directly after the sigil of a hash gives the type of
+			// the keys of a hash without a name.
+			if let sigil = Sigil(scalar: next), sigil != .code,
+				endsAnonymousVariable(at: lexer.position + 1) || (sigil == .hash && lexer.peek(1) == "{")
+			{
 				return try parseAnonymousDeclaration(scope: scope, type: type, sigil: sigil, start: start)
 			}
 			if let error = numericVariableError(what: "variable") {
@@ -3012,19 +3016,50 @@ extension Parser {
 	/// bracket after the name. Every other shape is not handled.
 	@inline(never)
 	mutating func parseKeyType(of variable: Variable) throws -> TypeConstraint {
-		let open = lexer.position
-		let unsupported = "Shapes and signatures in variable declarations"
 		guard variable.sigil == .hash, lexer.peek() == "{" else {
-			throw notYetImplemented(unsupported, at: open)
+			throw notYetImplemented("Shapes and signatures in variable declarations", at: lexer.position)
 		}
+		return try parseHashKeyShape()
+	}
+
+	/// Parses the braces that give a declared hash the type of its keys,
+	/// as in `my %h{Any}` and `my %{Any}`; the cursor is on the opening
+	/// brace, which stands directly after the name or the sigil.
+	///
+	/// The braces hold one type, whole: with its arguments, with `:D` or
+	/// `:U`, and with the type it coerces from. Space, comments and line
+	/// ends may stand around it. Anything else in the braces is an error:
+	/// they are no block and no subscript here.
+	@inline(never)
+	mutating func parseHashKeyShape() throws -> TypeConstraint {
+		let open = lexer.position
+		let line = lexer.source.line(at: open)
 		lexer.advance()
 		try lexer.skipWhitespace()
+		if lexer.isAtEnd {
+			throw makeError(.failGoal(dba: "shape definition", goal: "'}'", lineReal: line), at: lexer.position)
+		}
+		if lexer.peek() == "}" {
+			throw makeError(.adHoc(payload: "Invalid hash shape; type expected"), at: lexer.position + 1)
+		}
+		let contentStart = lexer.position
+		guard let (name, nameEnd) = peekQualifiedName() else {
+			// A literal, a variable, any other expression: no type.
+			throw makeError(.adHoc(payload: "Invalid hash shape; type expected"), at: contentStart)
+		}
+		guard isTypeName(name) else {
+			throw makeError(.undeclared(what: "Type", symbol: name.text), at: nameEnd)
+		}
 		guard let type = try parseTypeConstraint() else {
-			throw notYetImplemented(unsupported, at: open)
+			throw makeError(.adHoc(payload: "Invalid hash shape; type expected"), at: contentStart)
 		}
 		try lexer.skipWhitespace()
+		if lexer.isAtEnd {
+			throw makeError(.failGoal(dba: "shape definition", goal: "'}'", lineReal: line), at: lexer.position)
+		}
 		guard lexer.peek() == "}" else {
-			throw notYetImplemented(unsupported, at: open)
+			// More than one type: a list, a junction of types, a condition.
+			throw notYetImplemented("Shapes and signatures in variable declarations", at: open)
 		}
 		lexer.advance()
 		return type
@@ -3453,6 +3488,12 @@ extension Parser {
 	) throws -> TermResult {
 		let sigilStart = lexer.position
 		lexer.advance()
+		var keyType: TypeConstraint? = nil
+		if sigil == .hash && lexer.peek() == "{" {
+			// Only a brace that touches the sigil is the type of the keys;
+			// after space it is a block that nothing asked for.
+			keyType = try parseHashKeyShape()
+		}
 		var probe = lexer
 		try probe.skipWhitespace()
 		if let word = probe.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
@@ -3464,7 +3505,8 @@ extension Parser {
 		if initializer == nil {
 			try requireInitializer(for: type, sigil: sigil, isImplicit: isImplicit, at: sigilStart)
 		}
-		let declaration = AnonymousVariableDeclaration(scope: scope, type: type, sigil: sigil, initializer: initializer)
+		let declaration = AnonymousVariableDeclaration(
+			scope: scope, type: type, sigil: sigil, initializer: initializer, keyType: keyType)
 		return TermResult(
 			expression: Expr(kind: .anonymousVariable(declaration), range: SourceRange(start, lexer.position)),
 			isItemTarget: sigil == .scalar,
@@ -3543,6 +3585,14 @@ extension Parser {
 				variable = scanned
 			} else if sigil != .code && endsAnonymousVariable(at: lexer.position + 1) {
 				lexer.advance()
+			} else if sigil == .hash && lexer.peek(1) == "{" {
+				// The type of the keys of a hash: an element of a list
+				// takes none.
+				throw makeError(
+					.adHoc(
+						payload: "Shape declaration is not yet implemented; please use whitespace if you meant "
+							+ "something else"),
+					at: lexer.position + 1)
 			} else if let error = numericVariableError(what: "variable") {
 				throw error
 			} else {

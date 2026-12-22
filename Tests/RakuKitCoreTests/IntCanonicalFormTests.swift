@@ -316,8 +316,15 @@ struct IntCanonicalFormTests {
 		#expect(numOfTie == 9007199254740992)
 		#expect(numOfMinimum == -0x1.0p63)
 
+		// Big results are cells: rooted before the next one is made.
 		let fromThirty = runtime.intFromNum(1e30)
+		if let fromThirty {
+			_ = runtime.heap.addPermanentRoot(fromThirty)
+		}
 		let fromTwoTo63 = runtime.intFromNum(0x1.0p63)
+		if let fromTwoTo63 {
+			_ = runtime.heap.addPermanentRoot(fromTwoTo63)
+		}
 		let fromMinimum = runtime.intFromNum(-0x1.0p63)
 		let fromNaN = runtime.intFromNum(Double.nan)
 		let fromInfinity = runtime.intFromNum(Double.infinity)

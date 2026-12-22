@@ -485,11 +485,14 @@ extension CodeGenerator {
 			if case .item = assignment.kind {
 				try checkLiteralAssignment(to: assignment.target, assignment.value)
 			}
-			// The target register holds the target while the value is
-			// computed, and afterwards is the result: an assignment yields
-			// what it assigned to.
+			// The target register holds the target, and afterwards is the
+			// result: an assignment yields what it assigned to. A
+			// variable is there while the value is computed; of a
+			// subscript only what is subscripted and the index are
+			// computed before the value, and the element is asked for
+			// after it.
 			let outer = nextRegister
-			let owner = try emitElementTarget(assignment.target, into: target, &runtime)
+			let pending = try emitElementOperands(assignment.target, into: target, &runtime)
 			let mark = nextRegister
 			let value = try allocate(at: position)
 			switch assignment.kind {
@@ -501,6 +504,7 @@ extension CodeGenerator {
 				// gives its own, and that is for the assignment to see.
 				try emitExpression(assignment.value, into: value, &runtime)
 			}
+			let owner = emitPendingElement(pending, into: target)
 			setLine(assignment.operatorRange.lowerBound)
 			if isReadonlyTarget(assignment.target) {
 				// The right side has run, as it would have; the store is
@@ -532,64 +536,99 @@ extension CodeGenerator {
 		return false
 	}
 
-	// Compiles the target of an assignment as it is, like `emitExpression`.
-	// A target that is one element under a number (`base[index]`) keeps
-	// what it was read out of in a register of its own, which is the
-	// result and stays allocated: the store names it
-	// (`CodeBuilder.emitAssign`), so that an assignment to an element of a
-	// list or a range, which is no container, fails as one to the list or
-	// the range. Nil for every other target.
+	// What is left of the target of an assignment when its right side has
+	// been computed: see `emitElementOperands`.
+	enum PendingElement {
+		// Nothing: the target is in its register.
+		case none
+		// The element a routine gives: what is subscripted and the index
+		// lie in the two registers from `window` on.
+		case routine(NativeID, window: Register, line: Int)
+		// The element under a number: what is subscripted and the index.
+		case position(owner: Register, place: Register, line: Int)
+	}
+
+	// Compiles the target of an assignment as it is, like `emitExpression`,
+	// as far as that comes before the right side.
 	//
-	// A subscript that is assigned to straight away is read with a mark
-	// that says so: the same instruction with one bit set, or, where the
-	// subscript is a call of a routine, the variant of that routine. An
-	// array, a hash and everything else built in never looks at the mark
-	// and does what the plain subscript does, with as many instructions;
-	// an object whose class has `ASSIGN-POS` or `ASSIGN-KEY` is then given
-	// the value by the assignment instead of being asked for the element.
-	// The right side is computed between the two, as the language has it.
+	// A variable, and everything else that is no subscript, is the whole
+	// target. Of a subscript that is assigned to straight away, only
+	// what is subscripted and the index are computed here; the element is
+	// asked for by `emitPendingElement`, behind the right side, so that
+	// the value goes to the element that is there once the right side
+	// has run: `%h<a> = %h<a>:delete` stores into the hash again, and
+	// `@a[1] = @a.pop` into the array, not into an element that has left
+	// it. The registers of the operands stay allocated for the caller to
+	// release. The instructions are those of an element read first, in
+	// another order.
+	//
+	// The element is read with a mark that says it is assigned to: the
+	// same instruction with one bit set, or, where the subscript is a
+	// call of a routine, the variant of that routine. An array, a hash
+	// and everything else built in never looks at the mark and does what
+	// the plain subscript does, with as many instructions; an object
+	// whose class has `ASSIGN-POS` or `ASSIGN-KEY` is then given the
+	// value by the assignment instead of being asked for the element.
 	@inline(never)
-	mutating func emitElementTarget(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws -> Register? {
+	mutating func emitElementOperands(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws -> PendingElement {
 		guard case .subscripted(let subscripted) = expression.kind, subscripted.adverbs.isEmpty, let index = subscripted.index,
 			!CodeGenerator.isEmptyWordList(index)
 		else {
 			try emitExpression(expression, into: target, &runtime)
-			return nil
+			return .none
 		}
 		let position = expression.range.lowerBound
+		let line = subscripted.bracketRange.lowerBound
 		if subscripted.kind == .associative {
 			// As in `emitSubscriptExpression`: both as they are.
-			let mark = nextRegister
 			let window = try allocate(2, at: position)
 			try emitExpression(subscripted.base, into: window, &runtime)
 			try emitExpression(index, into: window.advanced(by: 1), &runtime)
-			setLine(subscripted.bracketRange.lowerBound)
 			let native = runtime.findRoutine(Runtime.keyElementForStoreRoutineName) ?? runtime.intrinsics.atKey
-			builder.emitCallNative(native, window, argumentCount: 2)
-			builder.emit(.move, target, window)
-			release(to: mark)
-			return nil
+			return .routine(native, window: window, line: line)
 		}
 		if CodeGenerator.mayBeSlice(index), runtime.findRoutine(Runtime.positionalSubscriptRoutineName) != nil {
 			// What may turn out to be a list of indices goes to the
 			// routine of the brackets.
 			guard let native = runtime.findRoutine(Runtime.positionElementForStoreRoutineName) else {
 				try emitExpression(expression, into: target, &runtime)
-				return nil
+				return .none
 			}
-			try emitSliceSubscript(subscripted, index, native, at: position, into: target, &runtime)
-			return nil
+			// As in `emitSliceSubscript`.
+			let window = try allocate(2, at: position)
+			try emitExpression(subscripted.base, into: window, &runtime)
+			try emitExpression(index, into: window.advanced(by: 1), &runtime)
+			return .routine(native, window: window, line: line)
 		}
 		setLine(position)
 		let owner = try allocate(at: position)
 		try emitExpression(subscripted.base, into: owner, &runtime)
-		let mark = nextRegister
 		let place = try allocate(at: position)
 		try emitValue(index, into: place, &runtime)
-		setLine(subscripted.bracketRange.lowerBound)
-		builder.emitElementForStore(target, owner, place)
-		release(to: mark)
-		return owner
+		return .position(owner: owner, place: place, line: line)
+	}
+
+	// Emits what `emitElementOperands` left for behind the right side:
+	// the element, into `target`. A target that is one element under a
+	// number (`base[index]`) names what it was read out of in a register
+	// of its own, which is the result: the store names it
+	// (`CodeBuilder.emitAssign`), so that an assignment to an element of a
+	// list or a range, which is no container, fails as one to the list or
+	// the range. Nil for every other target.
+	mutating func emitPendingElement(_ pending: PendingElement, into target: Register) -> Register? {
+		switch pending {
+		case .none:
+			return nil
+		case .routine(let native, let window, let line):
+			setLine(line)
+			builder.emitCallNative(native, window, argumentCount: 2)
+			builder.emit(.move, target, window)
+			return nil
+		case .position(let owner, let place, let line):
+			setLine(line)
+			builder.emitElementForStore(target, owner, place)
+			return owner
+		}
 	}
 
 	// MARK: Method calls
@@ -1489,14 +1528,16 @@ extension CodeGenerator {
 	// The type a variable that is bound somewhere was declared with, when
 	// it was: looked for in the scope that declares the variable, in this
 	// function or in one around it, the way `isBoxed` finds the scope.
-	func declaredBindingType(of name: String) -> TypeConstraint? {
+	func declaredBindingType(of name: String, keys: Bool = false) -> TypeConstraint? {
+		// With `keys`, the type of the keys of a hash variable.
+		let table = keys ? boundVariableKeyTypes : boundVariableTypes
 		if let scope = CodeGenerator.declaringScope(name, scopeChain, variableRegisters) {
-			return boundVariableTypes[scope]?[name]
+			return table[scope]?[name]
 		}
 		var level = enclosing.count - 1
 		while level >= 0 {
 			if let scope = CodeGenerator.declaringScope(name, enclosing[level].scopeChain, enclosing[level].variableRegisters) {
-				return boundVariableTypes[scope]?[name]
+				return table[scope]?[name]
 			}
 			level -= 1
 		}
@@ -1573,15 +1614,33 @@ extension CodeGenerator {
 		{
 			elements = found
 		}
+		// A hash declared with a type of its keys takes only one that
+		// keeps its keys as objects of that type.
+		var keys: TypeID?
+		if asked == .hash, let written = declaredBindingType(of: variable.text, keys: true), written.native == nil, written.arguments == nil {
+			keys = try ensureWrittenType(written, from: lexicalScope, &runtime)
+		}
 		let mark = nextRegister
-		let window = try allocate(3, at: position)
+		let window = try allocate(4, at: position)
 		builder.emit(.move, window, value)
 		builder.emitLoadInt(window.advanced(by: 1), Int64(asked.rawValue))
+		var count = 2
 		if let elements {
 			let wanted = builder.constant(typeObject: elements)
 			builder.emit(.loadConst, window.advanced(by: 2), wanted)
+			count = 3
 		}
-		builder.emitCallNative(runtime.bindingIntrinsics.checkSigilBinding, window, argumentCount: elements == nil ? 2 : 3)
+		if let keys {
+			if elements == nil {
+				// No type of values: `Mu` stands for that.
+				let anything = builder.constant(typeObject: .mu)
+				builder.emit(.loadConst, window.advanced(by: 2), anything)
+			}
+			let wanted = builder.constant(typeObject: keys)
+			builder.emit(.loadConst, window.advanced(by: 3), wanted)
+			count = 4
+		}
+		builder.emitCallNative(runtime.bindingIntrinsics.checkSigilBinding, window, argumentCount: count)
 		release(to: mark)
 		if asked != .code {
 			// An array or a hash variable stands for the object, not for

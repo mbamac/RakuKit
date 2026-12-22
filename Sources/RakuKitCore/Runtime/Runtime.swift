@@ -969,6 +969,9 @@ public struct Runtime: ~Copyable {
 				return
 			}
 			if heap.isHash(target) {
+				if isImmutableMap(target.ref) {
+					throw immutableMapAssignment(target)
+				}
 				try hashAssign(target.ref, from: value)
 				return
 			}

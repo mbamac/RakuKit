@@ -66,6 +66,14 @@ extension Runtime {
 	/// what the hash is to hold. No program can write the name.
 	public static let objectHashVariableRoutineName = "object hash variable"
 
+	/// The name of the routine that makes the hash of a variable declared
+	/// with a key type under the name of the variable: the type object of
+	/// the keys, the type object of the values, the name with its sigil.
+	/// The name is what the hash answers when asked for it, and what a
+	/// failed assignment to one of its values calls it. No program can
+	/// write the name of the routine.
+	public static let namedObjectHashRoutineName = "named object hash variable"
+
 	/// The name of the routine that carries out one of the methods behind
 	/// a subscript (`AT-KEY`, `ASSIGN-POS` …) called on a variable that
 	/// may hold nothing yet. A method gets its invocant without the
@@ -378,6 +386,10 @@ extension Runtime {
 				throw asFailure(raise(.adHoc, "Can not remove values from a \(typeName(of: object))"))
 			}
 			throw raise(.adHoc, "Cannot delete a key of \(typeName(of: object))")
+		}
+		if isImmutableMap(object.ref) {
+			// A `Map` keeps its keys, and says so for one it lacks too.
+			throw asFailure(raise(.adHoc, "Can not remove values from a \(typeName(of: object))"))
 		}
 		return hashDelete(object.ref, text)
 	}
@@ -972,6 +984,16 @@ extension Runtime {
 			// Told by what it holds: the text of the value says it all.
 			return name + "|" + (try CoreOperators.string(&self, content))
 		}
+		if heap.isPair(content) {
+			let held = heap.pairValue(content.ref)
+			if !held.isContainer {
+				// A pair of a key and a plain value is a value: two
+				// written alike are one key. With its value in a
+				// container it is the variable it holds, told by itself.
+				let key = try identityText(of: heap.pairKey(content.ref))
+				return name + "|" + key + "|" + (try identityText(of: held))
+			}
+		}
 		// Objects do not move, and one that is a key stays alive.
 		return name + "|#\(content.ref.index)"
 	}
@@ -1177,14 +1199,118 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		let keyType: Value = keys == .null ? .absent : .object(types.typeObject(of: keys))
 		var descriptor = ObjRef.null
-		if let values = containerElementTypes[type.raw], values != .any {
+		if let values = containerElementTypes[type.raw] {
 			// The values are held to the type the hash type names.
-			descriptor = makeDescriptor(constraint: values, defaultValue: .object(types.typeObject(of: values)), name: "")
-			heap.protect(.object(descriptor))
+			descriptor = objectHashValueDescriptor(values)
+			if !descriptor.isNull {
+				heap.protect(.object(descriptor))
+			}
 		}
 		let hash = heap.keep(makeObjectHash(keyType: keyType, descriptor: descriptor, type: type))
 		try CoreSubscripts.fill(&self, hash, arguments, from: first)
 		return hash
+	}
+
+	// The descriptor of the value containers of a hash that keeps its
+	// keys as objects and its values to a type; null for `Any`, which
+	// needs none. A type that narrows or coerces (`Int:D`, `Int(Str)`)
+	// constrains the containers the way it constrains those of a variable
+	// declared with it: one that only narrows by the type it narrows and
+	// the mark of the descriptor, a coercion as a type of its own; both
+	// start with the type object of the target. The result is not rooted.
+	//
+	// `name` is the name of the variable the hash belongs to; with one,
+	// a hash of `Any` gets a descriptor too, which takes every value and
+	// only carries the name.
+	mutating func objectHashValueDescriptor(_ values: TypeID, name: String = "") -> ObjRef {
+		if values == .any {
+			if name.isEmpty {
+				return .null
+			}
+			return makeDescriptor(constraint: .mu, defaultValue: .object(core.anyObject), name: name)
+		}
+		var constraint = values
+		var initial = values
+		var definedness = ParameterInfo.Definedness.any
+		if let record = coercionRecords[values.raw] {
+			initial = record.target
+			definedness = record.definedness
+			if record.source == .null {
+				constraint = record.target
+			}
+		}
+		return makeDescriptor(
+			constraint: constraint, defaultValue: .object(types.typeObject(of: initial)), name: name, definedness: definedness)
+	}
+
+	/// Makes an empty hash that keeps its keys as objects of one type and
+	/// its values to another: the hash of a variable declared with a type
+	/// of keys (`my Int %h{Str}`). The hash is of the type named after
+	/// both (`Hash[Int,Str]`), which is defined on the way.
+	///
+	/// - Parameters:
+	///   - keyType: The type object of the keys, as the declaration wrote
+	///     it: for `%h{Int:D}` and `%h{Int(Str)}` the type object of the
+	///     type ``coercionType(target:definedness:source:)`` gives. It is
+	///     what `.keyof` answers, and what a key is turned into.
+	///   - valueType: The type object of the values, written the same
+	///     way; anything that is no object leaves the values untyped.
+	///   - variable: The name of the variable the hash is made for, with
+	///     its sigil; empty for a hash that belongs to none.
+	/// - Returns: The hash; not rooted. The arguments do not have to be
+	///   rooted either.
+	public mutating func makeObjectHash(keyType: Value, valueType: Value, name variable: String = "") -> Value {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(keyType)
+		heap.protect(valueType)
+		let name = "Hash[\(typeName(of: valueType)),\(typeName(of: keyType))]"
+		let type = objectHashType(named: name)
+		objectHashKeyTypes[type.raw] = heap.typeID(of: keyType)
+		var descriptor = ObjRef.null
+		if valueType.isObject {
+			// The type of the values, which a binding to `my T %h` is
+			// checked against.
+			let values = heap.typeID(of: valueType)
+			containerElementTypes[type.raw] = values
+			// The values are held to their type (`my Bool %h{Mu}`); one
+			// that takes anything needs no descriptor.
+			descriptor = objectHashValueDescriptor(values, name: variable)
+			if !descriptor.isNull {
+				heap.protect(.object(descriptor))
+			}
+		}
+		return makeObjectHash(keyType: keyType, descriptor: descriptor, type: type)
+	}
+
+	/// The hash of a package variable declared with a type of keys
+	/// (`our %h{Any}`): the variable of the global package under `name`
+	/// as a hash that keeps its keys as objects, made on first use like
+	/// ``globalVariable(_:)`` makes every other.
+	///
+	/// - Parameters:
+	///   - name: The name with its sigil and package, for example `%A::h`.
+	///   - keyType: The type object of the keys.
+	///   - valueType: The type object of the values.
+	/// - Returns: The hash, which is rooted; nil when the variable exists
+	///   already as something else, a hash of strings or one of other
+	///   types: what holds it cannot be replaced under those who use it.
+	public mutating func globalObjectHash(_ name: String, keyType: Value, valueType: Value) -> Value? {
+		let symbol = symbols.intern(name)
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let made = heap.keep(makeObjectHash(keyType: keyType, valueType: valueType, name: name))
+		guard let slot = globals[symbol] else {
+			globals[symbol] = heap.addPermanentRoot(made)
+			return made
+		}
+		let existing = heap.permanentRoot(slot)
+		guard existing.isObject, heap.isHash(existing), isObjectHash(existing.ref),
+			heap.typeID(of: existing) == heap.typeID(of: made)
+		else {
+			return nil
+		}
+		return existing
 	}
 
 	/// The type a hash was declared to hold values of (`my Int %h`): the
@@ -1230,18 +1356,51 @@ extension Runtime {
 	/// The text a value is stored under as a key of `target`: for a hash
 	/// that keeps its keys as objects the identity of the value, which is
 	/// remembered with the hash so that the key can be given back; for
-	/// anything else what ``hashKey(_:)`` gives.
+	/// anything else the text that ``hashKey(_:)`` gives.
+	///
+	/// A hash declared with a type of keys is asked about that type here
+	/// and nowhere else (``keyOfDeclaredType(_:_:)``): every way to an
+	/// element, to read, store, bind, ask or remove, comes through this
+	/// function, and only after the hash has turned out to keep its keys
+	/// as objects, so that a hash of strings pays nothing for it.
 	///
 	/// - Parameters:
 	///   - value: The key; in rooted memory.
 	///   - target: What is subscripted, as it is; in rooted memory.
-	/// - Throws: ``Raise`` when the value has no usable text.
+	/// - Throws: ``Raise`` when the value has no usable text, and what the
+	///   coercion of the key throws.
 	public mutating func hashKey(_ value: Value, in target: Value) throws(Raise) -> String {
 		let before = heap.decont(target)
 		guard before.isObject, heap.isHash(before), isObjectHash(before.ref) else {
 			return try hashKey(value)
 		}
-		let key = heap.decont(value)
+		var key = heap.decont(value)
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		// The coercion and the identity can run code of the program,
+		// which may give the variable the key came in another value.
+		heap.protect(key)
+		let wanted = heap.field(before.ref, HashLayout.keyType)
+		if wanted.isObject {
+			// The two common cases are told here, without the table of
+			// the types that narrow or coerce. A value whose own type is
+			// the type of the keys is a key: no value has a type that
+			// narrows or coerces, or a subset, as its own, so for such a
+			// type of keys this never holds; a type object is left to the
+			// full check, which knows whether the type asks for an
+			// instance. And everything below `Any` is a key of `Any`;
+			// `Mu` and a junction are not below it, and are decided
+			// there too.
+			let wantedType = heap.typeID(of: wanted)
+			let actual = heap.typeID(of: key)
+			let isInstance = !key.isObject || !heap.header(of: key.ref).isTypeObject
+			let fits = (isInstance && actual == wantedType)
+				|| (wantedType == .any && actual != .null && types.isSubtype(actual, of: .any))
+			if !fits {
+				// Nothing else holds the key that a coercion made yet.
+				key = heap.keep(try keyOfDeclaredType(key, wanted))
+			}
+		}
 		let text = try identityText(of: key)
 		// The identity can be the answer of a method: the hash is read
 		// again after it.
@@ -1253,6 +1412,50 @@ extension Runtime {
 			}
 		}
 		return text
+	}
+
+	// The key a hash declared with a type of keys stores a value under.
+	// The type is the one the declaration wrote, kept by the hash as a
+	// type object (`HashLayout.keyType`): a plain type, one narrowed with
+	// `:D` or `:U`, or a coercion (`Int(Str)`), for which the type table
+	// knows the target, the source and what is asked about the value
+	// being defined (`coercionRecords`).
+	//
+	// A key of the type, defined the way the type asks, comes back as it
+	// is. A coercion turns a key its source takes into one of its
+	// target; a `Failure` the conversion gave is thrown, whatever the key
+	// was wanted for, since nothing can be stored under it. Every other
+	// key fails as an argument of a parameter `key` of that type does. A
+	// junction the type does not take is refused the way a routine
+	// refuses one, so that the subscript is carried out for each of its
+	// values.
+	//
+	// `key` is outside of a container and in rooted memory, `wanted` the
+	// type object. The result is not rooted.
+	@inline(never)
+	mutating func keyOfDeclaredType(_ key: Value, _ wanted: Value) throws(Raise) -> Value {
+		let type = heap.typeID(of: wanted)
+		let actual = heap.typeID(of: key)
+		if type == .mu {
+			return key
+		}
+		if actual != .null, coercionRecords[type.raw] == nil, !types.isSubset(type), types.isSubtype(actual, of: type) {
+			// The plain case, told without a call that could run code.
+			return key
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let made = heap.keep(try coerced(key, through: type))
+		if made.isAbsent {
+			if key.isObject, !heap.header(of: key.ref).isTypeObject, heap.isJunction(key) {
+				throw junctionRefused(key)
+			}
+			throw bindingTypeFailure("key", expected: types.name(of: type), type: type, key)
+		}
+		if isFailure(made), !isHandled(made) {
+			throw raise(failure: made)
+		}
+		return made
 	}
 
 	/// The key of an entry as the program gave it: for a hash that keeps
@@ -1294,10 +1497,22 @@ extension Runtime {
 		registerRoutine(Runtime.objectHashRoutineName, CoreSubscripts.objectHashLiteral)
 		registerRoutine(Runtime.objectHashVariableRoutineName, CoreSubscripts.objectHashVariable)
 		registerRoutine(Runtime.codeWithReturnTypeRoutineName, CoreSubscripts.codeWithReturnType)
+		registerRoutine(Runtime.namedObjectHashRoutineName, CoreSubscripts.namedObjectHashVariable)
 	}
 }
 
 enum CoreSubscripts {
+	// See `Runtime.namedObjectHashRoutineName`. The arguments lie in the
+	// registers of the caller.
+	static func namedObjectHashVariable(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(3, arguments, Runtime.namedObjectHashRoutineName, &runtime)
+		let name = runtime.heap.decont(arguments[2])
+		return runtime.makeObjectHash(
+			keyType: runtime.heap.decont(arguments[0]),
+			valueType: runtime.heap.decont(arguments[1]),
+			name: runtime.heap.isStr(name) ? runtime.heap.string(of: name) : "")
+	}
+
 	// A closure with another return type; see
 	// `Runtime.codeWithReturnTypeRoutineName`.
 	static func codeWithReturnType(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -1353,23 +1568,7 @@ enum CoreSubscripts {
 		defer { runtime.heap.closeScope(scope) }
 		let keyType = runtime.heap.decont(arguments[0])
 		let valueType = runtime.heap.decont(arguments[1])
-		let name = "Hash[\(runtime.typeName(of: valueType)),\(runtime.typeName(of: keyType))]"
-		let type = runtime.objectHashType(named: name)
-		runtime.objectHashKeyTypes[type.raw] = runtime.heap.typeID(of: keyType)
-		var descriptor = ObjRef.null
-		if valueType.isObject {
-			// The type of the values, which a binding to `my T %h` is
-			// checked against.
-			let values = runtime.heap.typeID(of: valueType)
-			runtime.containerElementTypes[type.raw] = values
-			if values != .any {
-				// The values are held to their type (`my Bool %h{Mu}`);
-				// one that takes anything needs no descriptor.
-				descriptor = runtime.makeDescriptor(constraint: values, defaultValue: valueType, name: "")
-				runtime.heap.protect(.object(descriptor))
-			}
-		}
-		let hash = runtime.heap.keep(runtime.makeObjectHash(keyType: keyType, descriptor: descriptor, type: type))
+		let hash = runtime.heap.keep(runtime.makeObjectHash(keyType: keyType, valueType: valueType))
 		try fill(&runtime, hash, arguments, from: 2)
 		return hash
 	}

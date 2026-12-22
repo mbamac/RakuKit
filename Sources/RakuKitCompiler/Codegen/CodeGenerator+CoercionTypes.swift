@@ -99,6 +99,36 @@ extension CodeGenerator {
 		return runtime.types.subsetBase(of: found)
 	}
 
+	// MARK: A coercion type as a value
+
+	// `Str(Any)`, `Int()` where a value is expected: the type object of
+	// the type the runtime keeps for that coercion. There is one such
+	// type for each target and source, so the type written twice is the
+	// same object, and the same a hash answers when asked for the type of
+	// its keys. `source` is the expression between the parentheses, the
+	// name of a type, alone or with `:D` or `:U`; nil for empty
+	// parentheses, which take anything.
+	@inline(never)
+	mutating func emitCoercionTypeValue(_ wanted: TypeID, from source: Expr?, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		var sourceType = TypeID.any
+		switch source?.kind {
+		case nil:
+			break
+		case .typeName(let name):
+			guard let found = typeID(named: name.text, runtime) else {
+				throw notYetImplemented("The type '\(name.text)'", at: position)
+			}
+			sourceType = found
+		case .definiteType(let constraint) where constraint.arguments == nil:
+			sourceType = try ensureWrittenType(constraint, from: lexicalScope, &runtime)
+		default:
+			throw notYetImplemented("Coercion types from a type with arguments", at: position)
+		}
+		let made = runtime.coercionType(target: wanted, definedness: .any, source: sourceType)
+		let pooled = builder.constant(typeObject: made)
+		builder.emit(.loadConst, target, pooled)
+	}
+
 	// MARK: Parameters
 
 	// What a parameter typed with a coercion does with its argument before
@@ -206,6 +236,27 @@ extension CodeGenerator {
 				}
 			case .subscripted, .methodCall, .call, .contextualizer, .termName, .invocation, .indirectMethodCall:
 				break
+			case .assignment(let assignment):
+				// An assignment of one item gives the container it
+				// assigned to. So does one to an element, which takes the
+				// whole list to its right; to a slice it gives a list,
+				// which is in no container. One to a list of targets, an
+				// array or a hash gives that.
+				if case .list = assignment.kind {
+					guard case .subscripted = assignment.target.kind else {
+						return false
+					}
+				}
+			case .declaration(let declaration):
+				// `(my $x = …)`: the variable. Bound, it is whatever it
+				// was bound to.
+				guard declaration.variable.sigil == .scalar, case .assign(_)? = declaration.initializer else {
+					return false
+				}
+			case .anonymousVariable(let declaration):
+				guard declaration.sigil == .scalar, case .assign(_)? = declaration.initializer else {
+					return false
+				}
 			default:
 				return false
 			}

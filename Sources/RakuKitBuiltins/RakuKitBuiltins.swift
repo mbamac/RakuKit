@@ -107,4 +107,6 @@ public func installBuiltins(into runtime: inout Runtime) {
 	ArrayMutation.installComposers(into: &runtime)
 	CodeIntrospection.installRaku(into: &runtime)
 	SubscriptAdverbs.installDeclaredForms(into: &runtime)
+	HashMethods.installConversions(into: &runtime)
+	ObjectForms.installItemForm(into: &runtime)
 }

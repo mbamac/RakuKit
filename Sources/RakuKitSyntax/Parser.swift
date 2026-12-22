@@ -589,6 +589,15 @@ public struct Parser {
 		}
 		let startsTerm = CharacterClass.isOne(next, of: "$@'\"") || CharacterClass.isWord(next)
 		let startsBracketedTerm = skipped && CharacterClass.isOne(next, of: "([{«.")
+		if skipped && next == "{" {
+			// A block where an operator has to stand: most often the
+			// word of a statement is missing in front of the expression.
+			return makeError(
+				.adHoc(
+					payload: "Unexpected block in infix position (missing statement control word before the "
+						+ "expression? Or did you forget a semi-colon?)"),
+				at: end, detectedAt: found)
+		}
 		if startsTerm || startsBracketedTerm {
 			return makeError(.confused(reason: "Two terms in a row"), at: end, detectedAt: found)
 		}

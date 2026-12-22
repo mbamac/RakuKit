@@ -246,7 +246,21 @@ enum CoreHashes {
 		if runtime.heap.isHash(object) {
 			let slot = runtime.hashFind(object.ref, text)
 			if !slot.isAbsent {
+				if forStore, !slot.isContainer, runtime.isImmutableMap(object.ref) {
+					// A value a `Map` holds without a container cannot
+					// be replaced; one in a container is a variable of
+					// its own, and takes the value.
+					throw runtime.raise(.adHoc, "Cannot change key '\(text)' in an immutable \(runtime.typeName(of: object))")
+				}
 				return slot
+			}
+			if runtime.isImmutableMap(object.ref) {
+				// A `Map` gets no new key: nothing is there to assign
+				// to, and a key it lacks reads as `Nil`.
+				if forStore {
+					throw runtime.raise(.adHoc, "Cannot add key '\(text)' to an immutable \(runtime.typeName(of: object))")
+				}
+				return runtime.nilValue
 			}
 			return runtime.makeVivifier(owner: object, key: text, from: key)
 		}
@@ -433,11 +447,23 @@ enum CoreHashes {
 
 	// MARK: Methods
 
-	// `Map.elems`, `.Numeric` and `.Int`: the number of keys; 0 for the
-	// type object.
+	// `Map.elems`: the number of keys. The type object is one thing, like
+	// every value that is no collection.
 	static func mapElems(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isHash(invocant) else {
+			return .int(1)
+		}
+		return .int(Int64(runtime.heap.hashCount(invocant.ref)))
+	}
+
+	// `Map.Numeric` and `.Int`: the number of keys. The type object is no
+	// number: 0, with the warning every type object gives when it is
+	// used as one.
+	static func mapNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = arguments[0]
+		guard runtime.heap.isHash(invocant) else {
+			try runtime.warn("Use of uninitialized value of type \(runtime.typeName(of: invocant)) in numeric context")
 			return .int(0)
 		}
 		return .int(Int64(runtime.heap.hashCount(invocant.ref)))
@@ -844,20 +870,56 @@ extension Runtime {
 		return pair
 	}
 
+	// MARK: Maps
+
+	/// Tells whether an associative object is a `Map` that is no `Hash`:
+	/// one that keeps the keys and values it was made with. A `Hash` is
+	/// told by the first comparison, so a store into one pays no more
+	/// than that.
+	///
+	/// - Parameter hash: An associative object.
+	@inline(__always)
+	public func isImmutableMap(_ hash: ObjRef) -> Bool {
+		let type = heap.header(of: hash).typeID
+		return type != .hash && !types.isSubtype(type, of: .hash)
+	}
+
+	// The failure of `map = …`: a `Map` is shown as it would be written.
+	// `map` lies in rooted memory.
+	@inline(never)
+	mutating func immutableMapAssignment(_ map: Value) -> Raise {
+		let shown = describeForMessage(map)
+		return fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")
+	}
+
 	// MARK: Assignment
 
-	// An element as the message of a failed hash assignment shows it.
-	mutating func shownInMessage(_ value: Value) -> String {
-		let content = heap.decont(value)
-		if heap.isStr(content) {
-			return "\"\(heap.string(of: content))\""
+	// The failure of a hash given a last element that is a key without a
+	// value. `found` counts what the hash was given as keys and values:
+	// two for each key stored so far and one for the element left over,
+	// `last`, which lies in rooted memory. Both go to the attributes of
+	// the exception; the message shows the element as it would be
+	// written.
+	@inline(never)
+	mutating func oddNumberOfElements(found: Int, last: Value) -> Raise {
+		let content = heap.decont(last)
+		var shown: String
+		if content.isObject, heap.header(of: content.ref).isTypeObject, content != nilValue {
+			shown = "type object '\(typeName(of: content))'"
+		} else {
+			shown = writtenForm(of: content)
 		}
-		if let text = try? stringify(content) {
-			return text
+		if heap.isList(content), !heap.header(of: content.ref).isTypeObject {
+			// A list that is one element is an item.
+			shown = "$" + shown
 		}
-		// A failed `.Str` must not replace the failure being reported.
-		clearPendingFailure()
-		return typeName(of: content)
+		var message = "Odd number of elements found where hash initializer expected:\n"
+		message += found == 1 ? "Only saw: \(shown)" : "Found \(found) (implicit) elements:\nLast element seen: \(shown)"
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let made = heap.keep(
+			makeException(.hashStoreOddNumber, message: message, fields: [(name: "found", value: .int(Int64(found))), (name: "last", value: content)]))
+		return raise(exception: made)
 	}
 
 	// Adds one element to the list a hash is filled from. The list holds
@@ -987,6 +1049,19 @@ extension Runtime {
 		return typeConforms(heap.typeID(of: value), to: classSupport.associativeRole)
 	}
 
+	// One value on its way into a hash that is being filled. A `Hash`
+	// gets a container of its own with a copy; a `Map` (`asGiven`) holds
+	// what it was given: a value without a container lies in it as it
+	// is, and nothing can be assigned to it, a value in a container
+	// stays that variable. `slot` lies in rooted memory.
+	mutating func hashFillStore(_ hash: ObjRef, key: String, _ slot: Value, asGiven: Bool) throws(Raise) {
+		if asGiven {
+			hashBind(hash, key: key, slot.isAbsent ? nilValue : slot)
+		} else {
+			try hashStore(hash, key: key, slot)
+		}
+	}
+
 	// Gives a hash the keys and values of a list made by
 	// `pushHashElement`, which nothing else refers to. `hash` and `values`
 	// lie in rooted memory.
@@ -994,6 +1069,8 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let count = heap.listCount(values.ref)
+		// A `Map` that is no `Hash` keeps its values as they come.
+		let asGiven = isImmutableMap(hash)
 		let own = heap.field(hash, HashLayout.descriptor)
 		// A hash that keeps its keys as objects is filled as one: the keys
 		// are stored under their identity and remembered beside it.
@@ -1011,7 +1088,7 @@ extension Runtime {
 			let element = heap.decont(slot)
 			if heap.isPair(element) {
 				let key = try hashKey(heap.pairKey(element.ref), in: fresh)
-				try hashStore(fresh.ref, key: key, heap.pairValue(element.ref))
+				try hashFillStore(fresh.ref, key: key, heap.pairValue(element.ref), asGiven: asGiven)
 				index += 1
 				continue
 			}
@@ -1029,7 +1106,7 @@ extension Runtime {
 							let given = heap.keep(hashKeyObject(element.ref, entry))
 							text = try hashKey(given, in: fresh)
 						}
-						try hashStore(fresh.ref, key: text, heap.hashEntrySlot(element.ref, entry))
+						try hashFillStore(fresh.ref, key: text, heap.hashEntrySlot(element.ref, entry), asGiven: asGiven)
 					}
 					entry += 1
 				}
@@ -1037,12 +1114,17 @@ extension Runtime {
 				continue
 			}
 			guard index + 1 < count else {
-				let shown = shownInMessage(element)
-				let found = count == 1 ? "Only saw: \(shown)" : "Found \(count) (implicit) elements:\nLast element seen: \(shown)"
-				throw raise(.hashStoreOddNumber, "Odd number of elements found where hash initializer expected:\n\(found)")
+				if isFailure(element), !isHandled(element) {
+					// Nothing can be stored under a failure: its reason
+					// is what went wrong.
+					throw raise(failure: element)
+				}
+				// Counted from the keys that are in already: a key given
+				// twice is one.
+				throw oddNumberOfElements(found: 2 * heap.hashCount(fresh.ref) + 1, last: element)
 			}
 			let key = try hashKey(element, in: fresh)
-			try hashStore(fresh.ref, key: key, heap.listSlot(values.ref, Int64(index + 1)))
+			try hashFillStore(fresh.ref, key: key, heap.listSlot(values.ref, Int64(index + 1)), asGiven: asGiven)
 			index += 2
 		}
 		if keepsObjects {
@@ -1062,8 +1144,8 @@ extension Runtime {
 	mutating func installCoreHashes() {
 		defineExceptionType(.hashStoreOddNumber)
 		addMethod("elems", to: .map, CoreHashes.mapElems)
-		addMethod("Numeric", to: .map, CoreHashes.mapElems)
-		addMethod("Int", to: .map, CoreHashes.mapElems)
+		addMethod("Numeric", to: .map, CoreHashes.mapNumeric)
+		addMethod("Int", to: .map, CoreHashes.mapNumeric)
 		addMethod("Bool", to: .map, CoreHashes.mapBool)
 		addMethod("key", to: .pair, CoreHashes.pairKey)
 		addMethod("value", to: .pair, CoreHashes.pairValue)

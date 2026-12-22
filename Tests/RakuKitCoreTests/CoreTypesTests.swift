@@ -1083,8 +1083,9 @@ struct CoreTypesTests {
 	// MARK: Independence
 
 	@Test func twoRuntimesShareNothing() throws {
-		var first = try makeRuntime(.plain)
-		var second = try makeRuntime(.plain)
+		// Exact numbers of collections are stated below.
+		var first = try makeRuntime(.exact)
+		var second = try makeRuntime(.exact)
 
 		let localType = try first.defineType(name: "OnlyInFirst", parents: [.cool])
 		let name = first.symbols.intern("onlyInFirst")

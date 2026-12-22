@@ -287,3 +287,36 @@ sub now() {
 	my $nanos = POSIX-NANOS();
 	Instant.from-posix-nanos(tai-from-posix($nanos div 1000000000, False) * 1000000000 + $nanos mod 1000000000)
 }
+
+# A hash and an array in one object, a helper of the documentation tree: what
+# is asked by key goes to the hash, what is asked by position or walked goes
+# to the array. It is neither `Associative` nor `Positional`.
+class Hashray does Iterable {
+	has %.Hash;
+	has @.Array;
+
+	method AT-KEY(|c) is raw { %!Hash.AT-KEY(|c) }
+	method ASSIGN-KEY(|c) is raw { %!Hash.ASSIGN-KEY(|c) }
+	method BIND-KEY(|c) is raw { %!Hash.BIND-KEY(|c) }
+	method EXISTS-KEY(|c) { %!Hash.EXISTS-KEY(|c) }
+	method DELETE-KEY(|c) { %!Hash.DELETE-KEY(|c) }
+	method Map(|c) { %!Hash.Map(|c) }
+	method keys(|c) { %!Hash.keys(|c) }
+	method kv(|c) { %!Hash.kv(|c) }
+	method pairs(|c) { %!Hash.pairs(|c) }
+
+	method AT-POS(|c) is raw { @!Array.AT-POS(|c) }
+	method ASSIGN-POS(|c) is raw { @!Array.ASSIGN-POS(|c) }
+	method BIND-POS(|c) is raw { @!Array.BIND-POS(|c) }
+	method EXISTS-POS(|c) { @!Array.EXISTS-POS(|c) }
+	method DELETE-POS(|c) { @!Array.DELETE-POS(|c) }
+	method List(|c) { @!Array.List(|c) }
+	method values(|c) { @!Array.values(|c) }
+	method push(|c) { @!Array.push(|c) }
+	method pop(|c) { @!Array.pop(|c) }
+	method shift(|c) { @!Array.shift(|c) }
+	method unshift(|c) { @!Array.unshift(|c) }
+	method splice(|c) { @!Array.splice(|c) }
+	method slice(|c) { @!Array.slice(|c) }
+	method iterator(|c) { @!Array.iterator(|c) }
+}

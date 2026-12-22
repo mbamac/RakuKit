@@ -534,25 +534,56 @@ enum ArrayMutation {
 
 	// `Hash.push` and `Hash.append`: the arguments are pairs, or keys and
 	// values one after the other (a single list argument gives them as its
-	// elements). A key that is there already turns its value into an array
-	// that the new one joins; `append` spreads the values it adds. A key
-	// without a value at the end is warned about and left out.
+	// elements, unless it sits in a container, which makes it one key). A
+	// key that is there already turns its value into an array that the new
+	// one joins; `append` spreads the values it adds. A key without a value
+	// at the end is warned about and left out. A lazy list as
+	// the only argument gives a `Failure`, and nothing is added.
 	static func hashAdd(_ runtime: inout Runtime, _ hash: Value, _ arguments: Arguments, append: Bool) throws(Raise) {
-		// The pairs of a hash argument are held until they are in place.
+		// What is taken out of an argument is held until it is in place.
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		var items: [Value] = []
-		if arguments.count == 2 {
-			items = try values(&runtime, of: arguments[1], spread: true)
-		} else {
-			var position = 1
-			while position < arguments.count {
-				items.append(contentsOf: try values(&runtime, of: arguments[position], spread: false))
-				position += 1
+		let isSingle = arguments.count == 2
+		if isSingle {
+			// One pair is the usual call, and needs none of the rest.
+			let content = runtime.heap.decont(arguments[1])
+			if runtime.heap.isPair(content), !runtime.heap.header(of: content.ref).isTypeObject {
+				try hashJoin(
+					&runtime, hash, runtime.heap.pairKey(content.ref), runtime.heap.pairValue(content.ref), append: append)
+				return
+			}
+		}
+		let method = append ? "append" : "push"
+		var given: [Value] = []
+		// Whether every value is an argument itself, held by the call.
+		var areArguments = true
+		var position = 1
+		while position < arguments.count {
+			let argument = arguments[position]
+			position += 1
+			let content = runtime.heap.decont(argument)
+			let spreads = isSingle && !argument.isContainer && runtime.heap.isIterable(content)
+			guard spreads || runtime.heap.isSlip(content) else {
+				given.append(argument)
+				continue
+			}
+			if spreads && runtime.reach(of: content) >= .lazy {
+				throw runtime.asFailure(runtime.lazyListRefused("." + method, onto: hashTypeName(&runtime, hash)))
+			}
+			given.append(contentsOf: try values(&runtime, of: argument, spread: spreads))
+			areArguments = false
+		}
+		if !areArguments {
+			// Storing can run code of the program (the `.Str` or `.WHICH`
+			// of a key), which can change the argument the values came
+			// from: a list of their own keeps them.
+			let items = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: given.count))
+			for value in given {
+				runtime.listPush(items, value)
 			}
 		}
 		var previous: Value? = nil
-		for item in items {
+		for item in given {
 			let content = runtime.heap.decont(item)
 			if let key = previous {
 				try hashJoin(&runtime, hash, key, item, append: append)
@@ -565,46 +596,84 @@ enum ArrayMutation {
 			}
 		}
 		if previous != nil {
-			let text = "Trailing item in \(runtime.typeName(of: hash)).\(append ? "append" : "push")"
+			let text = "Trailing item in \(hashTypeName(&runtime, hash)).\(method)"
 			try Support.warn(&runtime, text)
 		}
 	}
 
+	// The name of the type of a hash, with the type its values are held to
+	// (`Hash[Int]`).
+	static func hashTypeName(_ runtime: inout Runtime, _ hash: Value) -> String {
+		let typed = runtime.typedContainerObject(of: hash)
+		return runtime.typeName(of: typed ?? hash)
+	}
+
 	// Puts a value under a key of a hash, as a second value of the key
-	// when it has one.
+	// when it has one. What the key reads as decides, so the value for a
+	// missing key goes to the default of the hash when that is an array
+	// (`is default([])`), and the hash stays without the key; in a hash of
+	// arrays (`my Array %h`) it begins a new one. Both are held here: the
+	// pair they came from can sit in a variable, which the code a key runs
+	// may give another value.
 	static func hashJoin(_ runtime: inout Runtime, _ hash: Value, _ key: Value, _ value: Value, append: Bool) throws(Raise) {
-		let name = try runtime.hashKey(key)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(key)
+		runtime.heap.protect(value)
+		// The key is checked and turned into one of the declared type
+		// here, which can run code: the hash is read after it.
+		let name = try runtime.hashKey(key, in: hash)
 		let slot = runtime.hashFind(hash.ref, name)
+		// The default is read here field by field: asking the runtime for
+		// it costs every new key a call. A hash without a descriptor of its
+		// own has `Any`, which is no array.
+		var found = Value.absent
+		if !slot.isAbsent {
+			found = runtime.heap.decont(slot)
+		} else {
+			let descriptor = runtime.heap.field(hash.ref, HashLayout.descriptor)
+			if descriptor.isObject {
+				found = runtime.heap.field(descriptor.ref, DescriptorLayout.defaultValue)
+			}
+		}
+		let current = runtime.heap.keep(found)
+		if runtime.heap.isArray(current) {
+			try arrayAdd(&runtime, current, value, spread: append)
+			return
+		}
+		if current.isObject, runtime.heap.header(of: current.ref).isTypeObject, runtime.heap.typeID(of: current) != .any,
+			runtime.types.isSubtype(runtime.heap.typeID(of: current), of: .array)
+		{
+			let array = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("new"), on: current))
+			try arrayAdd(&runtime, array, value, spread: append)
+			try runtime.hashStore(hash.ref, key: name, array)
+			return
+		}
 		if slot.isAbsent {
 			try runtime.hashStore(hash.ref, key: name, value)
 			return
 		}
-		let current = runtime.heap.decont(slot)
-		if runtime.heap.isArray(current) {
-			if append {
-				for each in try values(&runtime, of: value, spread: true) {
-					try runtime.arrayPush(current, each)
-				}
-			} else {
-				try runtime.arrayPush(current, value)
-			}
+		let array = runtime.heap.keep(runtime.makeArray())
+		try arrayAdd(&runtime, array, current, spread: append)
+		try arrayAdd(&runtime, array, value, spread: append)
+		// The array is a value like any other to the type the hash holds
+		// its values to; refused, it leaves the one there was.
+		try runtime.hashStore(hash.ref, key: name, array)
+	}
+
+	// Adds a value to an array as one element, or with `spread` the values
+	// it holds; a slip gives its elements either way. Both values lie in
+	// rooted memory.
+	static func arrayAdd(_ runtime: inout Runtime, _ array: Value, _ value: Value, spread: Bool) throws(Raise) {
+		let content = runtime.heap.decont(value)
+		guard runtime.heap.isSlip(content) || (spread && runtime.heap.isIterable(content)) else {
+			// One value: no list of them has to be made.
+			try runtime.arrayPush(array, value)
 			return
 		}
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		let array = runtime.heap.keep(runtime.makeArray())
-		if append {
-			for each in try values(&runtime, of: current, spread: true) {
-				try runtime.arrayPush(array, each)
-			}
-			for each in try values(&runtime, of: value, spread: true) {
-				try runtime.arrayPush(array, each)
-			}
-		} else {
-			try runtime.arrayPush(array, current)
-			try runtime.arrayPush(array, value)
+		for each in try values(&runtime, of: value, spread: spread) {
+			try runtime.arrayPush(array, each)
 		}
-		try runtime.hashStore(hash.ref, key: name, array)
 	}
 
 	// MARK: Helpers
@@ -687,8 +756,7 @@ enum ArrayMutation {
 	// value. A `Seq` or a `Range` spread gives all it holds. Values still
 	// to come are computed; with `refusing`, the action a refusal names,
 	// lazy ones are refused instead. Everything returned is held by the
-	// argument (a `Seq` keeps what it produced), or is a number of a range,
-	// so it stays alive.
+	// argument, or by the scope of the caller, so it stays alive.
 	static func values(
 		_ runtime: inout Runtime, of argument: Value, spread: Bool, refusing action: String? = nil, onto: String = "Array"
 	) throws(Raise) -> [Value] {
@@ -698,7 +766,8 @@ enum ArrayMutation {
 			try runtime.refuseLazy(content, action, onto: onto)
 		}
 		if spread && (runtime.isSeq(content) || runtime.isRange(content)) {
-			content = try runtime.reify(content)
+			// The list of a range (`'a'..'c'`) is held by nothing else.
+			content = runtime.heap.keep(try runtime.reify(content))
 		} else if spread && runtime.heap.isHash(content) && !Support.isTypeObject(runtime, content) {
 			// A hash gives its pairs; the list of them is held by the
 			// scope of the caller.

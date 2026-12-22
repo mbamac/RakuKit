@@ -465,8 +465,9 @@ class RakuKit::Core::Any {
 
 	# Every pair of the list turned round, as `Pair.invert` turns it: a
 	# value that is a list gives one pair per element. Anything but a pair
-	# among the values is an error.
+	# among the values is an error. Nothing for a type object.
 	method invert() {
+		return () unless self.defined;
 		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			for self -> Mu \pair {
 				unless pair ~~ Pair {
@@ -687,9 +688,11 @@ class RakuKit::Core::Any {
 		Seq.new(self.iterator)
 	}
 
-	# The pairs of the list (or of the single pair) as a map or a hash.
+	# The values of the list (or the single pair) as a map or a hash, by
+	# the rule of initialization. A type object gives an empty hash, but as
+	# a map it is one value too few, which the constructor refuses.
 	method Map() { Map.new(self.list) }
-	method Hash() { Hash.new(self.list) }
+	method Hash() { self.DEFINITE ?? Hash.new(self.list) !! Hash.new }
 }
 
 # What a turn of a loop under a label (`from-loop`, `labelled-turn`) gives

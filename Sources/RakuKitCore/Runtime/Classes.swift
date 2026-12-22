@@ -367,7 +367,8 @@ enum CoreClasses {
 	// `Mu.hash`, which is what `%( … )` calls: a hash is the answer
 	// itself; anything else gives a new hash, filled by the rule of
 	// assignment to a hash. Braces flatten what they hold and this does
-	// not: `%( a => 1, <b c> )` has a list for a key.
+	// not: `%( a => 1, <b c> )` has a list for a key. A type object and
+	// `Nil` hold nothing, and give an empty hash.
 	static func muHash(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(1, arguments, "hash", &runtime)
 		let value = runtime.heap.decont(arguments[0])
@@ -377,6 +378,9 @@ enum CoreClasses {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let hash = runtime.heap.keep(runtime.makeHash())
+		if value.isObject, runtime.heap.header(of: value.ref).isTypeObject {
+			return hash
+		}
 		try runtime.hashAssign(hash.ref, from: arguments[0])
 		return hash
 	}

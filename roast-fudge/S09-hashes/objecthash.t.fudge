@@ -1,0 +1,5 @@
+# The inherited skip of the Mu slice is lifted: it passes.
+~~ is %h{ Mu, Any }.join(","), "2,3", 'check slice access on Mu';
+# The Date class comes with stage 52; the statement does not compile without it.
+@@ lives-ok { my %h = my %x{Date}; },
+#?rakukit skip 'stage 52: Date'

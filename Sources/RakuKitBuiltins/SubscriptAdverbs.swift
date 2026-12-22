@@ -445,7 +445,12 @@ enum SubscriptAdverbs {
 			if refused == nil {
 				// The container the element had, which nothing holds any
 				// more.
-				value = try runtime.elementDelete(target, at: key, positional: positional)
+				do throws(Raise) {
+					value = try runtime.elementDelete(target, at: key, positional: positional)
+				} catch {
+					value = try refusedByMap(
+						&runtime, error, target, given, positional: positional, flattened: flattened, isAnswered: isAnswered)
+				}
 			}
 		} else if needsValue && isThere {
 			value = try element(&runtime, target, key, positional: positional)
@@ -485,6 +490,34 @@ enum SubscriptAdverbs {
 			value = runtime.heap.decont(value)
 		}
 		try push(&runtime, view, key, value, into: results, flattened: flattened)
+	}
+
+	// What stands for an element that could not be removed because its
+	// owner is a `Map`: the failure, wherever the answer has a place for
+	// the value of the element, so that every element of a slice gets one
+	// of its own. For a single element without such a place the failure is
+	// the answer itself, and it is thrown where the answer is a key or a
+	// `Bool`. Nothing for an element that gives no answer. Any other error
+	// goes on. `error` is what `elementDelete` threw; the result is not
+	// rooted.
+	static func refusedByMap(
+		_ runtime: inout Runtime, _ error: Raise, _ target: Value, _ given: Adverbs, positional: Bool, flattened: Bool, isAnswered: Bool
+	) throws(Raise) -> Value {
+		let object = runtime.heap.decont(target)
+		guard !positional, runtime.heap.isHash(object), runtime.isImmutableMap(object.ref) else {
+			throw error
+		}
+		if given.exists != nil || (given.view == .k && !flattened && isAnswered) {
+			throw runtime.asThrown(error)
+		}
+		if isAnswered && !flattened && (given.view == nil || given.view == .v) {
+			throw error
+		}
+		guard let failure = runtime.takeFailure() else {
+			// The key itself failed, not the removal.
+			throw error
+		}
+		return isAnswered ? failure : .absent
 	}
 
 	// What an element that is not there reads as: the default of an array
