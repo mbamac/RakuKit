@@ -5,9 +5,6 @@
 # (numbers).
 @@5 {
 #?rakukit skip 'stage 29: Int.sign'
-# rw loops over Array.values and Array.kv; both methods are stage 26.
-@@22 {
-#?rakukit 2 skip 'stage 26: Array.values and Array.kv'
 # is raw on a slurpy parameter does not alias the arguments (stage 31).
 @@ is [$a, $b], [1, 1], 'is rw on slurpy parameters works (1)';
 #?rakukit 3 todo 'stage 31: is raw on a slurpy parameter'

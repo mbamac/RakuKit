@@ -595,7 +595,7 @@ extension CodeGenerator {
 	// MARK: Method calls
 
 	// The method names the generator compiles in a way of their own.
-	static let specialMethodNames: Set<String> = ["WHAT", "HOW", "EVAL", "lazy", "VAR", "raku", "perl", "new", "return", "return-rw", "name"]
+	static let specialMethodNames: Set<String> = ["WHAT", "HOW", "EVAL", "lazy", "VAR", "raku", "perl", "new", "return", "return-rw"]
 
 	// A method call the generator has its own code for: the words no
 	// class can give another meaning, and the calls that are a construct
@@ -622,9 +622,6 @@ extension CodeGenerator {
 		if (call.name == "VAR" || call.name == "raku" || call.name == "perl") && call.arguments.arguments.isEmpty,
 			try emitContainerMethod(call, into: target, &runtime)
 		{
-			return true
-		}
-		if call.name == "name", try emitVariableNameMethod(call, into: target, &runtime) {
 			return true
 		}
 		if call.name == "new", try emitKeyTypedHashConstruction(call, at: position, into: target, &runtime) {
@@ -1180,9 +1177,8 @@ extension CodeGenerator {
 	// subscripted as it is, then what stands between the brackets as it
 	// is, which is left out for empty brackets. The routine decides what
 	// a combination means and refuses the ones that mean nothing, so the
-	// generator knows no adverb by name. When a variable is subscripted,
-	// its name goes along under `Runtime.subscriptSourceArgumentName`,
-	// which no program can write, for the routine to name it in a failure.
+	// generator knows no adverb by name. What a failure calls the thing
+	// that is subscripted, the routine finds out from the object.
 	//
 	// A lone `:exists` or `:!exists` on one index keeps its shorter code.
 	@inline(never)
@@ -1215,10 +1211,6 @@ extension CodeGenerator {
 		}
 		for adverb in subscripted.adverbs {
 			arguments.append(.named(NamedArgument(name: adverb.key, nameRange: adverb.keyRange, value: adverb.value)))
-		}
-		if case .variable(let variable) = subscripted.base.kind {
-			let written = Expr(kind: .string(variable.text), range: variable.range)
-			arguments.append(.named(NamedArgument(name: Runtime.subscriptSourceArgumentName, nameRange: variable.range, value: written)))
 		}
 		let list = ArgumentList(arguments: arguments, range: subscripted.bracketRange)
 		try emitCall(.native(native), list, at: first.keyRange.lowerBound, into: target, &runtime)

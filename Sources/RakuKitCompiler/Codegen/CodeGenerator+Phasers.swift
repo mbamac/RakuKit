@@ -409,6 +409,13 @@ extension CodeGenerator {
 		switch expression.kind {
 		case .call, .methodCall, .invocation:
 			break
+		case .subscripted:
+			// A subscript answers an index that points at no element with
+			// a `Failure`, and with adverbs it is a call of the routine of
+			// the brackets, which answers adverbs that do not go together
+			// the same way. The target of an assignment does not come
+			// past here: it is read by code of its own.
+			break
 		case .infix(let reference, _, _):
 			// The operators that answer a division by zero with a
 			// `Failure`.

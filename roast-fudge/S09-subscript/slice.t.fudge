@@ -1,0 +1,4 @@
+# The assertions below are expected to pass, so they carry no markers.
+~~2 {
+~~5 {
+~~ is-deeply <a b>[@idx3], <a b>,

@@ -241,6 +241,19 @@ extension Runtime {
 		return raise
 	}
 
+	/// Makes an error that was thrown to become a `Failure`
+	/// (``asFailure(_:)``) an ordinary throw again. For native code that
+	/// asked for one element among several (an index of a slice) and has
+	/// no place for the `Failure` of that one: it catches the error and
+	/// throws what this returns. Any other error passes unchanged.
+	///
+	/// - Parameter raise: The error that was caught.
+	/// - Returns: The error to throw.
+	public mutating func asThrown(_ raise: Raise) -> Raise {
+		failureIsPending = false
+		return raise
+	}
+
 	/// What whoever called native code from Swift, outside of any loop,
 	/// does with a throw made by ``asFailure(_:)``: takes the pending
 	/// failure as the `Failure` the program would have got.

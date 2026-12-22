@@ -220,7 +220,7 @@ enum ListMethods {
 			return try runtime.makeSeq(over: invocant)
 		}
 		if runtime.heap.isList(invocant) {
-			return runtime.makeSeq(of: invocant)
+			return runtime.makeSeq(of: try withoutHoles(&runtime, invocant))
 		}
 		if runtime.heap.isPair(invocant) {
 			// The pair lies in the register of the argument.
@@ -231,6 +231,37 @@ enum ListMethods {
 			return runtime.makeSeq(of: list)
 		}
 		return try listOf(&runtime, invocant)
+	}
+
+	// A positional object whose elements are all there, for a sequence to
+	// be made of: the object itself, or for an array with elements never
+	// assigned a list with the container the subscript gives in the place
+	// of each, which reads as the default and makes the element when it is
+	// assigned to. An empty slot in a sequence would be taken for its end.
+	// The object lies in rooted memory; the result is not rooted.
+	static func withoutHoles(_ runtime: inout Runtime, _ list: Value) throws(Raise) -> Value {
+		guard runtime.heap.isArray(list) else {
+			return list
+		}
+		let count = runtime.heap.listCount(list.ref)
+		var index = 0
+		while index < count && !runtime.heap.listSlot(list.ref, Int64(index)).isAbsent {
+			index += 1
+		}
+		if index == count {
+			return list
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
+		index = 0
+		while index < count {
+			let slot = runtime.heap.listSlot(list.ref, Int64(index))
+			runtime.listPush(
+				result, slot.isAbsent ? try runtime.elements(of: list, at: .int(Int64(index)), positional: true) : slot)
+			index += 1
+		}
+		return result
 	}
 
 	// MARK: Laziness
@@ -295,7 +326,7 @@ enum ListMethods {
 			return try runtime.makeSeq(over: invocant)
 		}
 		// All the elements are there: the iterator can tell how many.
-		let seq = runtime.makeSeq(of: invocant)
+		let seq = runtime.makeSeq(of: try withoutHoles(&runtime, invocant))
 		runtime.foretellCount(of: seq)
 		return seq
 	}

@@ -360,7 +360,7 @@ extension Parser {
 		if lexer.peek(1) == "(", let sigil = Sigil(scalar: lexer.peek()), sigil != .code {
 			// A sigil directly in front of parentheses says how to take what they give.
 			lexer.advance()
-			let content = try parseParenthesizedTerm().expression
+			let content = try parseParenthesizedTerm(runsStatements: true).expression
 			let node = Contextualizer(sigil: sigil, content: content)
 			// `$( … ) = …` assigns one item, as to a scalar variable.
 			return TermResult(
@@ -906,7 +906,14 @@ extension Parser {
 		}
 	}
 
-	mutating func parseParenthesizedTerm() throws -> TermResult {
+	/// Parses parentheses and what they hold; the cursor is on the opening
+	/// parenthesis.
+	/// - Parameter runsStatements: The parentheses belong to a form that
+	///   runs the statements one after the other for the value of the last
+	///   one: a sigil in front of them, also in a string, and the code
+	///   after `.&`. Everywhere else statements cut by semicolons are the
+	///   elements of a list (``semicolonList(_:)``).
+	mutating func parseParenthesizedTerm(runsStatements: Bool = false) throws -> TermResult {
 		let start = lexer.position
 		let line = lexer.source.line(at: start)
 		lexer.advance()
@@ -914,7 +921,10 @@ extension Parser {
 		expressionStopper = nil
 		let outerBraces = bracesAreValues
 		bracesAreValues = true
-		let statements = try parseStatementList()
+		var statements = try parseStatementList()
+		if !runsStatements {
+			statements = semicolonList(statements)
+		}
 		bracesAreValues = outerBraces
 		expressionStopper = outerStopper
 		guard lexer.peek() == ")" else {
@@ -2506,8 +2516,8 @@ extension Parser {
 		} else if lexer.peek() != "}" {
 			index = try parseExpression()
 			try lexer.skipWhitespace()
-			if lexer.peek() == ";" {
-				throw notYetImplemented("Subscripts with several dimensions", at: lexer.position)
+			if lexer.peek() == ";", let first = index {
+				return try parseBraceSubscriptDimensions(first: first, start: start, line: line)
 			}
 		}
 		guard lexer.peek() == "}" else {
@@ -2515,6 +2525,54 @@ extension Parser {
 		}
 		lexer.advance()
 		return .subscripted(kind: .associative, index: index, range: SourceRange(start, lexer.position))
+	}
+
+	/// The routine of the library that gives what a subscript in braces
+	/// with several dimensions leads to: `ELEMENT-AT-KEYS(value, a, b)` is
+	/// what `value{a; b}` gives. Unlike the positional one, the result is
+	/// a list whatever the keys are, of the elements as the nested hashes
+	/// hold them, so that the result can be assigned to.
+	static let dimensionedKeyRoutineName = "ELEMENT-AT-KEYS"
+
+	/// Parses the rest of a subscript in braces whose keys are cut by
+	/// semicolons, one key or list of keys for every level of nesting; the
+	/// cursor is on the first semicolon.
+	///
+	/// The subscript is always the routine of the library called with the
+	/// term first and one argument for every dimension: even keys that are
+	/// each one value give a list, which no subscript on a subscript does.
+	/// A semicolon with nothing after it adds no dimension, so one key
+	/// followed by it is a plain subscript.
+	/// - Parameters:
+	///   - first: The key in front of the first semicolon.
+	///   - start: Where the subscript starts.
+	///   - line: The line of the opening brace.
+	@inline(never)
+	mutating func parseBraceSubscriptDimensions(first: Expr, start: Int, line: Int) throws -> PostfixOperation {
+		var keys = [first]
+		while lexer.peek() == ";" {
+			lexer.advance()
+			try lexer.skipWhitespace()
+			if lexer.peek() == "}" {
+				break
+			}
+			keys.append(try parseExpression())
+			try lexer.skipWhitespace()
+		}
+		guard lexer.peek() == "}" else {
+			throw makeError(.failGoal(dba: "subscript", goal: "'}'", lineReal: line), at: lexer.position)
+		}
+		lexer.advance()
+		let range = SourceRange(start, lexer.position)
+		if keys.count == 1 {
+			return .subscripted(kind: .associative, index: first, range: range)
+		}
+		let dimensions = keys.map { subscriptDimension($0) }
+		let arguments = ArgumentList(arguments: dimensions.map { Argument.positional($0) }, range: range)
+		return .routineCall(
+			MethodCallSuffix(
+				name: Parser.dimensionedKeyRoutineName, nameRange: SourceRange(start, start), arguments: arguments,
+				range: range))
 	}
 
 	/// Parses an associative subscript in angle brackets, whose keys are
@@ -2631,7 +2689,7 @@ extension Parser {
 		lexer.advance()
 		let outerBraces = bracesAreValues
 		bracesAreValues = true
-		let statements = try parseStatementList()
+		let statements = semicolonList(try parseStatementList())
 		bracesAreValues = outerBraces
 		guard lexer.peek() == "]" else {
 			throw makeError(.failGoal(dba: "array composer", goal: "']'", lineReal: line), at: lexer.position)
@@ -2639,6 +2697,33 @@ extension Parser {
 		lexer.advance()
 		let range = SourceRange(start, lexer.position)
 		return TermResult(expression: Expr(kind: .arrayComposer(statements), range: range))
+	}
+
+	/// What brackets or parentheses that are used as a term hold, when
+	/// semicolons cut it into several statements: one statement that lists
+	/// the statements, each in parentheses of its own.
+	///
+	/// Statements in such brackets are not run one after the other for the
+	/// value of the last: every one of them is an element, so `[1, 2; 3, 4]`
+	/// holds two lists and `(1; { … })` a number and a block. Written as a
+	/// list of parenthesized statements that needs no node of its own. A
+	/// statement that is not an expression (a condition, a loop) stays the
+	/// statement it is inside its parentheses. An empty statement has no
+	/// node and adds no element.
+	/// - Parameter statements: The statements read between the brackets.
+	/// - Returns: The statements unchanged when there are fewer than two.
+	@inline(never)
+	func semicolonList(_ statements: [Statement]) -> [Statement] {
+		guard statements.count > 1, let first = statements.first, let last = statements.last,
+			let comma = operators.entry(.infix, ",")
+		else {
+			return statements
+		}
+		let members = statements.map { Expr(kind: .parentheses([$0]), range: $0.range) }
+		let range = SourceRange(first.range.lowerBound, last.range.upperBound)
+		let reference = OperatorReference(entry: comma, range: SourceRange(first.range.upperBound, first.range.upperBound))
+		let list = Expr(kind: .listInfix(reference, members), range: range)
+		return [Statement(kind: .expression(list), range: range)]
 	}
 
 	/// Parses braces where a term is expected; the cursor is on the opening brace.

@@ -329,10 +329,17 @@ extension Parser {
 					continue parsing
 				case .binding:
 					if let target = operands.last?.expression {
-						try requireBindable(target)
+						if let slice = Parser.dimensionsAsSlice(target) {
+							operands[operands.count - 1].expression = slice
+						} else {
+							try requireBindable(target)
+						}
 					}
+					// A binding takes a list on its right whatever stands on
+					// its left, like a list assignment: `$x := 1, 2` binds
+					// both values.
 					var infix = PendingInfix(
-						entry: entry, range: range, comparisonPrecedence: entry.precedence,
+						entry: entry, range: range, comparisonPrecedence: .listPrefix,
 						conditionalMiddle: nil, assignmentKind: nil)
 					infix.isBinding = true
 					pending.append(.infix(infix))
@@ -453,6 +460,10 @@ extension Parser {
 				operatorStart: operatorStart, operatorRange: operatorRange, into: &operands)
 			return
 		}
+		if CharacterClass.isOne(lexer.peek(), of: "[{<«") {
+			try parseSubscriptAssignment(operatorStart: operatorStart, operatorRange: operatorRange, into: &operands)
+			return
+		}
 		if lexer.peekIdentifier() == nil {
 			throw notYetImplemented("The .= operator in front of anything but a method name", at: operatorStart)
 		}
@@ -469,6 +480,47 @@ extension Parser {
 				kind: .methodCallAssignment(call), range: target.expression.range.union(suffix.range))
 			operands.append(Operand(expression: expression, isItemTarget: target.isItemTarget, openChain: nil))
 		}
+	}
+
+	/// Parses a `.=` in front of a subscript, as in `@a .= [1, 2]`; the
+	/// cursor is on the opening bracket.
+	///
+	/// A subscript is applied like a method, so the operator assigns what
+	/// the subscript gives to what it was applied to. The node is that
+	/// assignment written out, with the left side standing twice in the
+	/// tree: as the target and under the subscript. A left side that does
+	/// something when it is evaluated therefore does it twice.
+	@inline(never)
+	mutating func parseSubscriptAssignment(
+		operatorStart: Int,
+		operatorRange: SourceRange,
+		into operands: inout [Operand]
+	) throws {
+		guard let target = operands.last else {
+			throw makeError(.malformed(what: ".="), at: operatorStart)
+		}
+		let start = lexer.position
+		let operation: PostfixOperation
+		switch lexer.peek() {
+		case "[":
+			operation = try parseSubscript(start: start)
+		case "{":
+			operation = try parseBraceSubscript(start: start)
+		case "«":
+			operation = try parseGuillemetSubscript(start: start)
+		default:
+			operation = try parseAngleSubscript(start: start)
+		}
+		let value = Parser.apply(operation, to: target.expression)
+		let whole = target.expression.range.union(SourceRange(operatorStart, lexer.position))
+		let assignment = Assignment(
+			kind: target.isItemTarget ? .item : .list, target: target.expression, value: value,
+			operatorRange: operatorRange)
+		operands.removeLast()
+		operands.append(
+			Operand(
+				expression: Expr(kind: .assignment(assignment), range: whole),
+				isItemTarget: target.isItemTarget, openChain: nil))
 	}
 
 	/// Parses a `.=` whose method is named by a quoted string; the cursor
@@ -604,8 +656,13 @@ extension Parser {
 				// front of it, changes what the subscript does.
 				var probe = lexer
 				try probe.skipWhitespace()
-				if !adverbsAreTooLoose, Parser.endsWithSeveralDimensions(postfixes), adverbFollows(at: probe.position) {
-					throw notYetImplemented("Adverbs on a subscript with several dimensions", at: probe.position)
+				if !adverbsAreTooLoose, adverbFollows(at: probe.position),
+					!(adverbsReachPrefixes && Parser.adverbGoesToPrefix(prefixes)),
+					Parser.endsWithSeveralDimensions(postfixes)
+				{
+					lexer.position = probe.position
+					try parseDimensionAdverb(onto: &postfixes)
+					continue
 				}
 				if !adverbsAreTooLoose, adverbFollows(at: probe.position),
 					!(adverbsReachPrefixes && Parser.adverbGoesToPrefix(prefixes)),
@@ -670,9 +727,9 @@ extension Parser {
 		}
 	}
 
-	/// True when the last of the postfixes read so far is a positional
-	/// subscript whose indices are cut by semicolons, in either of the two
-	/// forms the parser gives it.
+	/// True when the last of the postfixes read so far is a subscript
+	/// whose indices or keys are cut by semicolons, in any of the forms
+	/// the parser gives it.
 	///
 	/// A function of its own for the reason ``endsWithMethodCall(_:)`` is.
 	@inline(never)
@@ -681,12 +738,84 @@ extension Parser {
 		case .nestedSubscripts?:
 			return true
 		case .routineCall(let suffix)?:
-			// No program can write the call: the name range is empty only
-			// when the brackets stood for it.
-			return suffix.qualifier == nil && suffix.name == dimensionedElementRoutineName && suffix.nameRange.count == 0
+			return isDimensionCall(suffix)
 		default:
 			return false
 		}
+	}
+
+	/// True for the call a subscript with several dimensions was turned
+	/// into. No program can write that call: the name range is empty only
+	/// when the brackets stood for it.
+	static func isDimensionCall(_ suffix: MethodCallSuffix) -> Bool {
+		guard suffix.qualifier == nil, suffix.nameRange.count == 0 else {
+			return false
+		}
+		return suffix.name == dimensionedElementRoutineName || suffix.name == dimensionedKeyRoutineName
+	}
+
+	/// Reads one adverb after a subscript with several dimensions, the
+	/// last of the postfixes; the cursor is on the colon.
+	///
+	/// With an adverb what the dimensions give is known only when the
+	/// program runs, also when every dimension is one index: the subscript
+	/// becomes the call of the routine of the library, and each adverb an
+	/// argument passed to it by name.
+	///
+	/// A function of its own for the reason ``endsWithMethodCall(_:)`` is.
+	@inline(never)
+	mutating func parseDimensionAdverb(onto postfixes: inout [PostfixOperation]) throws {
+		var suffix: MethodCallSuffix
+		switch postfixes.last {
+		case .nestedSubscripts(let indices, let range)?:
+			let arguments = ArgumentList(arguments: indices.map { Argument.positional($0) }, range: range)
+			suffix = MethodCallSuffix(
+				name: Parser.dimensionedElementRoutineName, nameRange: SourceRange(range.lowerBound, range.lowerBound),
+				arguments: arguments, range: range)
+		case .routineCall(let call)?:
+			suffix = call
+		default:
+			return
+		}
+		let adverb = try parseColonPair()
+		suffix.arguments.arguments.append(
+			.named(NamedArgument(name: adverb.key, nameRange: adverb.keyRange, value: adverb.value)))
+		suffix.range = SourceRange(suffix.range.lowerBound, lexer.position)
+		suffix.arguments.range = suffix.range
+		postfixes[postfixes.count - 1] = .routineCall(suffix)
+	}
+
+	/// The plain subscript that stands for a subscript with several
+	/// dimensions on the left of `:=`, or nil when the expression is no
+	/// such subscript.
+	///
+	/// What several dimensions pick is a list of elements, and a list of
+	/// elements takes no binding. The refusal belongs to the running
+	/// program and names the type of what is subscripted, like the one for
+	/// a subscript that holds the star: so the star is what the dimensions
+	/// are replaced with, and the code generator needs no case of its own.
+	/// Dimensions that are each one index never get here; they are
+	/// subscripts one on the other.
+	@inline(never)
+	static func dimensionsAsSlice(_ target: Expr) -> Expr? {
+		guard case .call(let call) = target.kind, call.hasInvocantArgument, call.nameRange.count == 0,
+			call.name.parts.count == 1, case .positional(let base)? = call.arguments.arguments.first
+		else {
+			return nil
+		}
+		let kind: SubscriptKind
+		switch call.name.text {
+		case dimensionedElementRoutineName:
+			kind = .positional
+		case dimensionedKeyRoutineName:
+			kind = .associative
+		default:
+			return nil
+		}
+		let brackets = SourceRange(base.range.upperBound, target.range.upperBound)
+		let star = Expr(kind: .term("*"), range: brackets)
+		let node = Subscript(base: base, kind: kind, index: star, bracketRange: brackets)
+		return Expr(kind: .subscripted(node), range: target.range)
 	}
 
 	/// The node for a subscript of several dimensions that are each one

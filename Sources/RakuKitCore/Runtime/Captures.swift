@@ -107,7 +107,7 @@ enum CoreCaptures {
 		var index = 0
 		while index < count {
 			let element = runtime.heap.listSlot(content.ref, Int64(index))
-			runtime.listPush(slip, element.isAbsent ? .object(runtime.core.anyObject) : element)
+			runtime.listPush(slip, element.isAbsent ? runtime.holeValue(of: content.ref, otherwise: .object(runtime.core.anyObject)) : element)
 			index += 1
 		}
 		return slip

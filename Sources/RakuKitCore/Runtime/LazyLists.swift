@@ -1057,7 +1057,10 @@ extension Runtime {
 		if descriptor.isObject {
 			heap.setField(array.ref, ListLayout.descriptor, descriptor)
 		}
-		if nativeArrayKind(model) != nil {
+		// Whether the model is an array of a native type, asked of the
+		// flags of its descriptor in line: an ordinary array, which is
+		// what nearly every model is, pays for no call.
+		if descriptor.isObject && !DescriptorFlags(rawValue: heap.aux(of: descriptor.ref)).isDisjoint(with: .native) {
 			// Its type is not below `Array`, so the flag is not there yet,
 			// and its descriptor names the array it belongs to.
 			heap.setAux(of: array.ref, to: heap.aux(of: array.ref) | ListFlags.array.rawValue)

@@ -220,29 +220,6 @@ extension CodeGenerator {
 		return true
 	}
 
-	// `@a.VAR.name` and `%h.VAR.name`: an array or a hash is its own
-	// container and keeps no name, so the name is taken from the variable
-	// the call is written on. Returns false, with nothing emitted, for
-	// every other call of `name`.
-	//
-	// The array reached another way (a parameter it was passed to, `.VAR`
-	// kept in a variable) has no name to give: that needs a field of the
-	// object.
-	@inline(never)
-	mutating func emitVariableNameMethod(_ call: MethodCall, into target: Register, _ runtime: inout Runtime) throws -> Bool {
-		guard call.arguments.arguments.isEmpty, case .methodCall(let inner) = call.invocant.kind, inner.name == "VAR",
-			inner.arguments.arguments.isEmpty, case .variable(let variable) = inner.invocant.kind,
-			variable.sigil == .array || variable.sigil == .hash, !variable.isQualified
-		else {
-			return false
-		}
-		// Emitted for the failure of a variable that is not declared.
-		try emitExpression(inner.invocant, into: target, &runtime)
-		let name = builder.constant(string: variable.text)
-		builder.emit(.loadConst, target, name)
-		return true
-	}
-
 	// MARK: Variables
 
 	// The constraint of the containers of a variable declared with a type,

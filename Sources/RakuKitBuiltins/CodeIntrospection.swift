@@ -25,7 +25,61 @@ enum CodeIntrospection {
 		runtime.addMethod("gist", to: .method, methodGist)
 	}
 
+	// Installed after the other built-ins, so that the native functions
+	// registered before keep their numbers.
+	static func installRaku(into runtime: inout Runtime) {
+		runtime.addMethod("raku", to: .block, codeRaku)
+		runtime.addMethod("raku", to: .routine, codeRaku)
+	}
+
 	// MARK: Text
+
+	// `.raku` of a block or a routine: how it is declared, with its
+	// identity in place of the body. Types derived from these that have a
+	// form of their own (`WhateverCode`, a regex) keep it.
+	static func codeRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		let kind = runtime.typeName(of: invocant)
+		guard !Support.isTypeObject(runtime, invocant), ["Block", "Sub", "Method", "Submethod"].contains(kind),
+			runtime.heap.isInvocable(invocant) || runtime.heap.isDispatcher(invocant)
+		else {
+			return try StringMethods.muRaku(&runtime, arguments)
+		}
+		let name = nameOfCode(&runtime, invocant)
+		let word = kind.lowercased()
+		if runtime.heap.isDispatcher(invocant) {
+			return runtime.heap.makeStr("proto \(word) \(name) (|) {*}")
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		// The signature as `.signature.raku` writes it, `:(…)`.
+		let signature = runtime.heap.keep(
+			try runtime.callMethod(runtime.symbols.intern("signature"), on: invocant))
+		let form = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("raku"), on: signature))
+		var parameters = try runtime.stringify(form)
+		if parameters.hasPrefix(":(") && parameters.hasSuffix(")") {
+			parameters = String(parameters.dropFirst(2).dropLast())
+		}
+		let identity = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("WHICH"), on: invocant))
+		let text = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("Str"), on: identity))
+		let body = "{ #`(\(try runtime.stringify(text))) ... }"
+		if kind == "Block" {
+			// A block without a signature takes the topic around it when
+			// it is given none.
+			if parameters == "$_" && positionalCounts(runtime, invocant)?.arity == 0 {
+				return runtime.heap.makeStr("-> ;; $_? is raw = OUTER::<$_> \(body)")
+			}
+			return runtime.heap.makeStr("-> \(parameters) \(body)")
+		}
+		var declared = word
+		if !name.isEmpty {
+			declared += " " + name
+		}
+		if !parameters.isEmpty {
+			declared += " (\(parameters))"
+		}
+		return runtime.heap.makeStr("\(declared) \(body)")
+	}
 
 	// The name of a routine given as a value; empty for code without one.
 	static func nameOfCode(_ runtime: inout Runtime, _ callable: Value) -> String {

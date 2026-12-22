@@ -1,3 +1,1 @@
-# Array.pop on an empty array must return a Failure (stage 26); blocks 7 and 8.
-@@7 {
-#?rakukit 2 skip 'stage 26: Array.pop on an empty array returns a Failure'
+# This file needs no markers.

@@ -1276,7 +1276,7 @@ extension Runtime {
 			}
 			heap.setField(iterator.ref, ForIteratorLayout.next, .int(position + 1))
 			let slot = heap.listSlot(source.ref, position)
-			return slot.isAbsent ? nilValue : slot
+			return slot.isAbsent ? holeValue(of: source.ref, otherwise: nilValue) : slot
 		}
 		if !next.isInt {
 			if heap.aux(of: iterator.ref) & ForIteratorFlags.foreign != 0 {

@@ -819,7 +819,7 @@ extension Parser {
 		lexer.advance()
 		// The closing parenthesis ends no statement, even at the end of a line.
 		let outerMark = statementEndMark
-		let content = try parseParenthesizedTerm().expression
+		let content = try parseParenthesizedTerm(runsStatements: true).expression
 		statementEndMark = outerMark
 		let node = Contextualizer(sigil: sigil, content: content)
 		let expression = Expr(kind: .contextualizer(node), range: SourceRange(start, lexer.position))

@@ -1126,7 +1126,8 @@ extension Runtime {
 			// gives the ones computed so far.
 			while index < heap.reifiedCount(slip.ref) {
 				let element = heap.listSlot(slip.ref, Int64(index))
-				let holder = heap.keep(makeItemHolder(element.isAbsent ? .object(core.anyObject) : element))
+				let holder = heap.keep(
+					makeItemHolder(element.isAbsent ? holeValue(of: slip.ref, otherwise: .object(core.anyObject)) : element))
 				listPush(array, holder)
 				index += 1
 			}
@@ -1195,7 +1196,8 @@ extension Runtime {
 		var index = 0
 		while index < heap.listCount(elements.ref) {
 			let element = heap.listSlot(elements.ref, Int64(index))
-			let holder = heap.keep(makeItemHolder(element.isAbsent ? .object(core.anyObject) : element))
+			let holder = heap.keep(
+				makeItemHolder(element.isAbsent ? holeValue(of: elements.ref, otherwise: .object(core.anyObject)) : element))
 			listPush(array, holder)
 			index += 1
 		}
@@ -1250,7 +1252,7 @@ extension Runtime {
 				// read: reading may run code that changes the list.
 				let inner = heap.openScope()
 				defer { heap.closeScope(inner) }
-				let held = heap.keep(element.isAbsent ? .object(core.anyObject) : element)
+				let held = heap.keep(element.isAbsent ? holeValue(of: elements.ref, otherwise: .object(core.anyObject)) : element)
 				try slurp(held, into: array)
 				index += 1
 			}
@@ -1700,7 +1702,7 @@ extension Runtime {
 			var index = 0
 			while index < heap.listCount(value.ref) {
 				let element = heap.listSlot(value.ref, Int64(index))
-				listPush(positional, element.isAbsent ? .object(core.anyObject) : element)
+				listPush(positional, element.isAbsent ? holeValue(of: value.ref, otherwise: .object(core.anyObject)) : element)
 				index += 1
 			}
 			return

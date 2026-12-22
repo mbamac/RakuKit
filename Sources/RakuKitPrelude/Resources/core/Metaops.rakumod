@@ -323,9 +323,14 @@ sub METAOP_HYPER_APPLY(Mu \value, &code) {
 # in order; with single indices only it is the one element. The elements
 # are given in their containers, so that the result can be assigned to
 # (`@a[0;*;1] = …`, `@a[f();0] = …`): a list of several is a `List` that
-# holds the containers themselves.
+# holds the containers themselves. An adverb written after the brackets
+# comes as a named argument.
 sub ELEMENT-AT-DIMENSIONS(Mu \value, |dimensions) is raw {
 	my \indices = dimensions.list;
+	my \adverbs = dimensions.hash;
+	if adverbs.elems {
+		return dimensions-adverb(value, indices, adverbs);
+	}
 	my $level = 0;
 	while $level < indices.elems {
 		if picks-several(indices[$level]) {
@@ -337,6 +342,182 @@ sub ELEMENT-AT-DIMENSIONS(Mu \value, |dimensions) is raw {
 		$level++;
 	}
 	element-at-dimensions(value, indices, 0)
+}
+
+# `@a[i;j]:exists` and the other adverbs, for single indices only. `:k`
+# answers the indices, `:kv` and `:p` them with the element, and an element
+# that is not there gives nothing. An adverb turned off reads the element,
+# but `:!exists`, which answers that it is not there.
+my sub dimensions-adverb(Mu \value, \indices, \adverbs) {
+	my $name = adverbs.keys[0];
+	unless adverbs.elems == 1 && ($name eq 'exists' || $name eq 'delete' || $name eq 'k'
+			|| $name eq 'v' || $name eq 'kv' || $name eq 'p') {
+		die X::Multi::NoMatch.new;
+	}
+	for indices -> \index {
+		unless index ~~ Int {
+			fail X::NYI.new(feature => ":$name on multi-dimensional slices");
+		}
+	}
+	my $on = so adverbs{$name};
+	if $name eq 'exists' {
+		return dimensions-exist(value, indices, 0, indices.elems) == $on;
+	}
+	if !$on {
+		return element-at-dimensions(value, indices, 0);
+	}
+	if $name eq 'delete' {
+		# `Nil` where there is not even the row of the element.
+		if !dimensions-exist(value, indices, 0, indices.elems - 1) {
+			return Nil;
+		}
+		return delete-at-dimensions(value, indices, 0);
+	}
+	if !dimensions-exist(value, indices, 0, indices.elems) {
+		return ();
+	}
+	my @key;
+	for indices -> $index {
+		@key.push($index);
+	}
+	if $name eq 'k' {
+		return @key.List;
+	}
+	my $element = element-at-dimensions(value, indices, 0);
+	if $name eq 'v' {
+		return $element;
+	}
+	if $name eq 'kv' {
+		return (@key.List, $element);
+	}
+	Pair.new(@key.List, $element)
+}
+
+# True when the first `count` indices lead to an element.
+my sub dimensions-exist(Mu \value, \indices, $level, $count) {
+	if $level >= $count {
+		return True;
+	}
+	if !(value[indices[$level]]:exists) {
+		return False;
+	}
+	dimensions-exist(value[indices[$level]], indices, $level + 1, $count)
+}
+
+my sub delete-at-dimensions(Mu \value, \indices, $level) {
+	if $level + 1 >= indices.elems {
+		return value[indices[$level]]:delete;
+	}
+	delete-at-dimensions(value[indices[$level]], indices, $level + 1)
+}
+
+# `%h{a;b;…}`: one argument for each dimension. A list, a range or a
+# sequence that is in no container gives each of its keys, `*` every key
+# there is; anything else is one key, a list in a container and code too.
+# The result is always a list of the elements in their containers, so that
+# it can be assigned to; reading makes no hashes on the way. Of the adverbs
+# only `:exists` is taken.
+sub ELEMENT-AT-KEYS(Mu \value, |dimensions) is raw {
+	my \keys = dimensions.list;
+	my \adverbs = dimensions.hash;
+	if adverbs.elems {
+		return keys-adverb(value, keys, adverbs);
+	}
+	my @picked;
+	elements-at-keys(value, keys, 0, @picked);
+	# `.List` would copy the values out of the containers.
+	List.new(|@picked)
+}
+
+# One key in every dimension asks about one place and is answered by a
+# `Bool`; otherwise the answer is a flat list of them.
+my sub keys-adverb(Mu \value, \keys, \adverbs) {
+	unless adverbs.elems == 1 && (adverbs<exists>:exists) {
+		die X::Multi::NoMatch.new;
+	}
+	my $on = so adverbs<exists>;
+	my @found;
+	keys-existing(value, keys, 0, @found);
+	my $level = 0;
+	while $level < keys.elems {
+		if picks-several-keys(keys[$level]) {
+			my @answers;
+			for @found -> $present {
+				@answers.push($present == $on);
+			}
+			return @answers.List;
+		}
+		$level++;
+	}
+	@found[0] == $on
+}
+
+my sub keys-existing(Mu \value, \keys, $level, @found) {
+	for keys-of-dimension(value, keys[$level]) -> $key {
+		if $level + 1 >= keys.elems {
+			@found.push(so value{$key}:exists);
+		}
+		else {
+			keys-existing(value{$key}, keys, $level + 1, @found);
+		}
+	}
+}
+
+my sub elements-at-keys(Mu \value, \keys, $level, @picked) {
+	if $level >= keys.elems {
+		# Bound, not pushed: the list keeps the container of the element.
+		@picked[@picked.elems] := value;
+		return;
+	}
+	my \dimension = keys[$level];
+	if !picks-several-keys(dimension) && !(dimension ~~ Callable) {
+		elements-at-keys(value{dimension}, keys, $level + 1, @picked);
+		return;
+	}
+	for keys-of-dimension(value, dimension) -> $key {
+		elements-at-keys(value{$key}, keys, $level + 1, @picked);
+	}
+}
+
+# The keys one dimension stands for in `value`.
+my sub keys-of-dimension(Mu \value, Mu \dimension) {
+	my @keys;
+	if picks-several-keys(dimension) {
+		gather-keys(value, dimension, @keys);
+	}
+	elsif dimension ~~ Callable {
+		# Code is a key like any other here: it is not called.
+		@keys.push(~dimension);
+	}
+	else {
+		@keys.push(dimension);
+	}
+	@keys
+}
+
+my sub gather-keys(Mu \value, Mu \dimension, @keys) {
+	if dimension.WHAT === Whatever {
+		if value.defined && value ~~ Associative {
+			for value.keys -> $key {
+				@keys.push($key);
+			}
+		}
+		return;
+	}
+	for dimension.list -> \key {
+		if picks-several-keys(key) {
+			gather-keys(value, key, @keys);
+		}
+		else {
+			@keys.push(key);
+		}
+	}
+}
+
+# `*` picks several wherever it is kept; a list in a container is one key.
+my sub picks-several-keys(Mu \dimension) {
+	dimension.WHAT === Whatever || (dimension.VAR.^name ne 'Scalar'
+		&& (dimension ~~ Positional || dimension ~~ Seq || dimension ~~ Range))
 }
 
 my sub picks-several(Mu \index) {
@@ -366,19 +547,56 @@ my sub elements-at-dimensions(Mu \value, \indices, $level, @picked) {
 	}
 }
 
-# The positions an index that picks several stands for in `value`.
+# The positions an index that picks several stands for in `value`. Code is
+# called with the number of elements, and a list it answers is taken as a
+# list written there.
 my sub dimension-positions(Mu \value, Mu \index) {
 	if index.WHAT === Whatever {
 		return ^value.elems;
 	}
-	if index ~~ Callable {
-		return (index.(value.elems),);
-	}
 	my @positions;
-	for index.list -> $position {
-		@positions.push($position ~~ Callable ?? $position(value.elems) !! $position);
+	if index ~~ Callable {
+		my \answer = index.(value.elems);
+		if !(answer ~~ Positional || answer ~~ Seq || answer ~~ Range) {
+			return (answer,);
+		}
+		add-positions(value, answer, @positions);
+	}
+	else {
+		add-positions(value, index, @positions);
 	}
 	@positions
+}
+
+# The positions of a list. One without an end is cut where `value` ends,
+# decided before it is walked: a range that goes to infinity is closed at the
+# last element, any other lazy list stops at the first element that is not
+# there.
+my sub add-positions(Mu \value, Mu \index, @positions) {
+	if index ~~ Range && index.max === Inf {
+		my $from = index.excludes-min ?? index.min + 1 !! index.min;
+		if $from === -Inf {
+			$from = 0;
+		}
+		for $from ..^ value.elems -> $position {
+			@positions.push($position);
+		}
+		return;
+	}
+	my $lazy = index.is-lazy;
+	# A sequence is walked once for every element of the dimension before.
+	my \items = index ~~ Seq ?? index.cache !! index.list;
+	for items -> \item {
+		my $position = item ~~ Callable ?? item.(value.elems) !! item;
+		if item.VAR.^name ne 'Scalar' && ($position ~~ Positional || $position ~~ Seq || $position ~~ Range) {
+			add-positions(value, $position, @positions);
+			next;
+		}
+		if $lazy && !(value[$position]:exists) {
+			last;
+		}
+		@positions.push($position);
+	}
 }
 
 # True for an operand a metaoperator was not given.

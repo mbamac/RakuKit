@@ -1,6 +1,7 @@
 # The loop assertions expect UNDO before NEXT at the end of an iteration, which
 # contradicts the NEXT-before-LEAVE order the other phaser tests require: todo for good.
+# The first iteration is checked before any of them has run, so it is not marked.
 @@ is( $for, @is[$_], "for iteration #{$_+1}" );
-#?rakukit todo 'excluded: UNDO before NEXT contradicts the NEXT-before-LEAVE order the other phaser tests require'
+#?rakukit emit todo('excluded: UNDO before NEXT contradicts the NEXT-before-LEAVE order the other phaser tests require') if $_;
 @@ is $for, "aebebebc", 'all for blocks set variable';
 #?rakukit todo 'excluded: UNDO before NEXT contradicts the NEXT-before-LEAVE order the other phaser tests require'

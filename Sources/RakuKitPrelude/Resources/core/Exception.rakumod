@@ -172,6 +172,15 @@ class X::TypeCheck::Binding::Parameter is X::TypeCheck::Binding {
 	has $.omitted;
 }
 
+# A value `splice` puts in that is not of the type of the elements.
+class X::TypeCheck::Splice is X::TypeCheck does X::Comp {
+	has $.action;
+	method message() {
+		given-message(self)
+			// "Type check failed in $.action; expected {$.expected.^name} but got {$.got.^name} ({$.got.^name})"
+	}
+}
+
 class X::TypeCheck::Return is X::TypeCheck {
 	method message() {
 		"Type check failed for return value; expected " ~ $.expected.^name
@@ -510,6 +519,9 @@ class X::NYI is Exception {
 	has $.feature;
 	has $.did-you-mean;
 	has $.workaround;
+	method message() {
+		given-message(self) // "$.feature not yet implemented. Sorry."
+	}
 }
 
 class X::Comp::NYI is X::NYI does X::Comp {

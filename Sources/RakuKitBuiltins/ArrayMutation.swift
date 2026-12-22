@@ -1,5 +1,6 @@
 // The methods and routines that change an array: `push`, `append`,
-// `unshift`, `prepend`, `pop`, `shift` and `splice`.
+// `unshift`, `prepend`, `pop`, `shift` and `splice`; and the routines of
+// the brackets and the braces that make an array or a hash.
 
 import RakuKitCore
 
@@ -8,6 +9,9 @@ extension ExceptionName {
 	static let cannotEmpty = ExceptionName("X::Cannot::Empty")
 	/// `X::Immutable`: a mutating method called on a value that cannot change.
 	static let immutable = ExceptionName("X::Immutable")
+	/// `X::TypeCheck::Splice`: a value `splice` puts in is not of the type
+	/// of the elements.
+	static let typeCheckSplice = ExceptionName("X::TypeCheck::Splice")
 }
 
 enum ArrayMutation {
@@ -20,14 +24,92 @@ enum ArrayMutation {
 		runtime.addMethod("prepend", to: .any, prepend)
 		runtime.addMethod("pop", to: .any, pop)
 		runtime.addMethod("shift", to: .any, shift)
-		runtime.registerRoutine("push", push)
-		runtime.registerRoutine("append", append)
-		runtime.registerRoutine("unshift", unshift)
-		runtime.registerRoutine("prepend", prepend)
-		runtime.registerRoutine("pop", pop)
-		runtime.registerRoutine("shift", shift)
+		// The routine forms take no argument by name, where the methods
+		// pass over one.
+		let routines: [(String, NativeFunction)] = [
+			("push", push), ("append", append), ("unshift", unshift), ("prepend", prepend), ("pop", pop),
+			("shift", shift),
+		]
+		for (name, method) in routines {
+			runtime.registerRoutine(name) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+				try refuseNamed(&runtime, arguments, name)
+				return try method(&runtime, arguments)
+			}
+		}
+		runtime.defineExceptionType(.typeCheckSplice, parent: .typeCheck)
 		runtime.addMethod("splice", to: .any, splice)
 		runtime.registerRoutine("splice", splice)
+	}
+
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installComposers(into runtime: inout Runtime) {
+		runtime.registerRoutine("circumfix:<[ ]>", arrayComposer)
+		runtime.declareSignature(of: "circumfix:<[ ]>", RoutineSignature("(Mu $?, *%)", required: 0, most: 1))
+		runtime.registerRoutine("circumfix:<{ }>", hashComposer)
+	}
+
+	// MARK: Composers
+
+	// `circumfix:<[ ]>(x)`: what `[x]` makes, an array assigned the one
+	// value, or an empty one.
+	static func arrayComposer(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count > 1 {
+			throw runtime.fail(.wrongArgumentCount, "Too many positionals passed; expected 0 or 1 arguments but got \(arguments.count)")
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let array = runtime.heap.keep(runtime.makeArray())
+		if arguments.count == 1 {
+			try runtime.assign(arguments[0], to: array)
+		}
+		return array
+	}
+
+	// `circumfix:<{ }>(…)`: a hash of the pairs, or keys and values, that
+	// the arguments give. A pair passed by name matches no candidate.
+	static func hashComposer(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try refuseNamed(&runtime, arguments, "circumfix:<{ }>")
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let hash = runtime.heap.keep(runtime.makeHash(type: .hash))
+		if arguments.count == 1 {
+			try runtime.assign(arguments[0], to: hash)
+		} else if arguments.count > 1 {
+			var elements: [Value] = []
+			var index = 0
+			while index < arguments.count {
+				elements.append(arguments[index])
+				index += 1
+			}
+			let list = runtime.heap.keep(runtime.makeList(elements))
+			try runtime.assign(list, to: hash)
+		}
+		return hash
+	}
+
+	// A routine written in Swift that takes nothing by name: an argument
+	// passed so matches no candidate.
+	static func refuseNamed(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String) throws(Raise) {
+		let count = runtime.namedArgumentCount(of: arguments)
+		if count == 0 {
+			return
+		}
+		var shown: [String] = []
+		var index = 0
+		while index < arguments.count {
+			let content = runtime.heap.decont(arguments[index])
+			shown.append("\(runtime.typeName(of: content)):\(runtime.heap.isDefined(content) ? "D" : "U")")
+			index += 1
+		}
+		index = 0
+		while index < count {
+			shown.append(":\(runtime.namedArgumentName(at: index, of: arguments))")
+			index += 1
+		}
+		throw runtime.raise(
+			.multiNoMatch,
+			"Cannot resolve caller \(name)(\(shown.joined(separator: ", "))); none of these signatures matches")
 	}
 
 	// MARK: Methods
@@ -144,19 +226,22 @@ enum ArrayMutation {
 
 	// `.splice(offset, size, *new)`: removes `size` elements from `offset`
 	// on and puts the new ones in their place, giving the removed ones as
-	// an array. Without a size everything from the offset on goes, without
-	// an offset everything. `*` stands for the number of elements, code is
-	// called with it (`size` code with what is left after the offset). A
-	// single new argument that is positional gives its elements; with
-	// several, each is one element. The slots of the elements that stay
-	// are only moved, so an element bound to a variable stays bound.
+	// an array of the type of this one, with its default. Without a size
+	// everything from the offset on goes, without an offset everything. `*`
+	// stands for the number of elements, code is called with it (`size`
+	// code with what is left after the offset). A single new argument that
+	// is positional gives its elements, in a container too; with several,
+	// each is one element. A value that is not of the type of the elements
+	// is refused before the array changes. The slots of the elements that
+	// stay are only moved, so an element bound to a variable stays bound.
 	//
 	// Of an array with elements still to come only as many are computed as
 	// the splice reaches; an offset that counts from the end, or code that
 	// is given the number of elements, needs them all. Without a size the
 	// part still to come goes to the result as it is, uncomputed.
 	static func splice(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let array = try target(&runtime, arguments[0], "splice")
+		try checkSpliceCall(&runtime, arguments)
+		let array = runtime.heap.decont(arguments[0])
 		if runtime.isLazyList(array) && spliceNeedsCount(&runtime, arguments) {
 			try runtime.refuseLazy(array, ".elems")
 		}
@@ -194,7 +279,7 @@ enum ArrayMutation {
 		defer { runtime.heap.closeScope(scope) }
 		let fresh = try spliceFresh(&runtime, array, arguments)
 		// The removed slots go to the result as they are.
-		let result = runtime.heap.keep(runtime.makeArray())
+		let result = runtime.heap.keep(runtime.makeArray(like: array))
 		var index = 0
 		while index < removed {
 			let storage = runtime.heap.field(array.ref, ListLayout.storage).ref
@@ -237,9 +322,46 @@ enum ArrayMutation {
 		return result
 	}
 
+	// Only an array that is there can be spliced, at an offset and by a
+	// size that are integers, `*` or code. Any other call matches no
+	// candidate; an undefined variable does not become an array.
+	static func checkSpliceCall(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) {
+		var fits = false
+		if arguments.count > 0 {
+			let content = runtime.heap.decont(arguments[0])
+			fits = runtime.heap.isDefined(content) && runtime.heap.isArray(content)
+		}
+		var position = 1
+		while fits && position < min(arguments.count, 3) {
+			let given = runtime.heap.decont(arguments[position])
+			position += 1
+			// A plain integer is the usual case; the questions below copy
+			// the runtime to be asked.
+			if given.isInt || given.isNativeInt || given.isBool {
+				continue
+			}
+			if !isWhatever(&runtime, given) && !runtime.heap.isInvocable(given) {
+				fits = runtime.heap.isDefined(given) && runtime.typeConforms(runtime.heap.typeID(of: given), to: .int)
+			}
+		}
+		if fits {
+			return
+		}
+		var shown: [String] = []
+		var index = 0
+		while index < arguments.count {
+			let content = runtime.heap.decont(arguments[index])
+			shown.append("\(runtime.typeName(of: content)):\(runtime.heap.isDefined(content) ? "D" : "U")")
+			index += 1
+		}
+		throw runtime.raise(
+			.multiNoMatch,
+			"Cannot resolve caller splice(\(shown.joined(separator: ", "))); none of these signatures matches")
+	}
+
 	// The offset or the size of a splice, the argument at `position`:
 	// `defaultValue` when it is missing or `*`, what code answers when it
-	// is given `elements`, an integer as it is.
+	// is given `elements`, cut to an integer, an integer as it is.
 	static func spliceNumber(
 		_ runtime: inout Runtime, _ arguments: Arguments, _ position: Int, defaultValue: Int, elements: Int
 	) throws(Raise) -> Int {
@@ -254,7 +376,12 @@ enum ArrayMutation {
 		if runtime.heap.isInvocable(given) {
 			given = runtime.heap.keep(try runtime.call(given, [.int(Int64(elements))]))
 		}
-		let number = runtime.heap.plainInt(try runtime.numify(runtime.heap.decont(given)))
+		var number = runtime.heap.plainInt(try runtime.numify(runtime.heap.decont(given)))
+		if !number.isInt && !runtime.heap.isBigInt(number) {
+			// Code may answer a fraction.
+			let whole = runtime.heap.keep(number)
+			number = runtime.heap.plainInt(try runtime.callMethod(runtime.symbols.intern("Int"), on: whole))
+		}
 		return number.isInt ? Int(number.intValue) : Int.max
 	}
 
@@ -283,7 +410,14 @@ enum ArrayMutation {
 	static func spliceFresh(_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments) throws(Raise) -> [Value] {
 		var fresh: [Value] = []
 		if arguments.count == 4 {
-			for value in try values(&runtime, of: arguments[3], spread: true, refusing: "splice in") {
+			// A hash is one element, not its pairs.
+			let spread = !runtime.heap.isHash(runtime.heap.decont(arguments[3]))
+			// A refusal of a lazy source names the type of the array.
+			var onto = "Array"
+			if let typed = runtime.typedContainerObject(of: array) {
+				onto = runtime.typeName(of: typed)
+			}
+			for value in try values(&runtime, of: arguments[3], spread: spread, refusing: "splice in", onto: onto) {
 				fresh.append(try spliceContainer(&runtime, array, value))
 			}
 		} else if arguments.count > 4 {
@@ -309,7 +443,7 @@ enum ArrayMutation {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let fresh = try spliceFresh(&runtime, array, arguments)
-		let result = runtime.heap.keep(runtime.makeArray())
+		let result = runtime.heap.keep(runtime.makeArray(like: array))
 		// prefix: the part still to come moves to the result below.
 		let elements = runtime.heap.reifiedCount(array.ref)
 		var index = offset
@@ -346,11 +480,43 @@ enum ArrayMutation {
 
 	// A new container holding a value, as an element of the array.
 	static func spliceContainer(_ runtime: inout Runtime, _ array: Value, _ value: Value) throws(Raise) -> Value {
+		// `Nil` goes in as `Any`: it does not stand for the default here.
+		var given = value
+		if runtime.heap.decont(value) == runtime.nilValue {
+			given = .object(runtime.types.typeObject(of: .any))
+		}
 		let own = runtime.heap.field(array.ref, ListLayout.descriptor)
 		let descriptor = own.isObject ? own.ref : runtime.core.defaultDescriptor
 		let container = runtime.heap.keep(runtime.makeScalar(descriptor: descriptor))
-		try runtime.assign(value, to: container)
+		do {
+			try runtime.assign(given, to: container)
+		} catch {
+			throw spliceRefused(&runtime, array, given, error)
+		}
 		return container
+	}
+
+	// The refusal of a value by the type of the elements, as `splice` says
+	// it. A new container refuses a value for its type only, so an array
+	// without one passes the error on.
+	static func spliceRefused(_ runtime: inout Runtime, _ array: Value, _ value: Value, _ error: Raise) -> Raise {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		guard let declared = runtime.listElementType(array) else {
+			return error
+		}
+		let expected = runtime.heap.keep(declared)
+		let got = runtime.heap.keep(runtime.typeObject(of: runtime.heap.decont(value)))
+		let action = runtime.heap.keep(runtime.heap.makeStr("splice"))
+		let gotName = runtime.typeName(of: got)
+		let exception = runtime.heap.keep(
+			runtime.makeException(
+				.typeCheckSplice,
+				message: "Type check failed in splice; expected \(runtime.typeName(of: expected)) but got \(gotName) (\(gotName))",
+				fields: [(name: "action", value: action), (name: "got", value: got), (name: "expected", value: expected)]
+			)
+		)
+		return runtime.raise(exception: exception)
 	}
 
 	// MARK: Hashes
@@ -524,12 +690,12 @@ enum ArrayMutation {
 	// argument (a `Seq` keeps what it produced), or is a number of a range,
 	// so it stays alive.
 	static func values(
-		_ runtime: inout Runtime, of argument: Value, spread: Bool, refusing action: String? = nil
+		_ runtime: inout Runtime, of argument: Value, spread: Bool, refusing action: String? = nil, onto: String = "Array"
 	) throws(Raise) -> [Value] {
 		var content = runtime.heap.decont(argument)
 		let walked = spread || runtime.heap.isSlip(content)
 		if walked, let action, runtime.heap.isList(content) || runtime.isSeq(content) || runtime.isRange(content) {
-			try runtime.refuseLazy(content, action, onto: "Array")
+			try runtime.refuseLazy(content, action, onto: onto)
 		}
 		if spread && (runtime.isSeq(content) || runtime.isRange(content)) {
 			content = try runtime.reify(content)

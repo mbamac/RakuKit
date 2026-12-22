@@ -678,9 +678,11 @@ extension Runtime {
 		let holdsOneValue = declaration.sigil == .scalar || declaration.sigil == .code
 		if holdsOneValue && declaration.native != .none {
 			record.descriptor = makeNativeDescriptor(declaration.native, name: name)
-		} else if holdsOneValue || declaration.type != .mu {
+		} else {
 			// An untyped attribute holds `Any` until it is given a value, a
-			// typed one the type object of its type.
+			// typed one the type object of its type. An untyped array or
+			// hash gets a descriptor too, like the one of a variable: it
+			// carries the name the attribute was declared with.
 			let initial = types.typeObject(of: declaration.type == .mu ? .any : declaration.type)
 			record.descriptor = makeDescriptor(constraint: declaration.type, defaultValue: .object(initial), name: name)
 		}

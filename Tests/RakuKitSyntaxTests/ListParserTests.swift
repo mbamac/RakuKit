@@ -146,14 +146,14 @@ struct ArrayComposerParserTests {
 		#expect(actual == testCase.tree, "parsing \(testCase.code.debugDescription)")
 	}
 
-	@Test("the node holds the statements between the brackets")
+	@Test("statements cut by semicolons are the elements of one list between the brackets")
 	func composerNode() throws {
 		let expression = try firstExpression("[1; 2]")
 		guard case .arrayComposer(let statements) = expression.kind else {
 			Issue.record("not an array composer: \(expression)")
 			return
 		}
-		#expect(statements.count == 2)
+		#expect(statements.map { $0.treeDescription } == ["(list , (group (int 1)) (group (int 2)))"])
 	}
 
 	@Test("a list in parentheses is a group, not an array", arguments: [

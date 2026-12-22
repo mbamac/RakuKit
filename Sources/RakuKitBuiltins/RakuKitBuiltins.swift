@@ -104,4 +104,7 @@ public func installBuiltins(into runtime: inout Runtime) {
 	BufferMethods.install(into: &runtime)
 	NativeArrays.install(into: &runtime)
 	Ordering.installPairs(into: &runtime)
+	ArrayMutation.installComposers(into: &runtime)
+	CodeIntrospection.installRaku(into: &runtime)
+	SubscriptAdverbs.installDeclaredForms(into: &runtime)
 }

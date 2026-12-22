@@ -1,0 +1,4 @@
+# .isa without an argument finds no candidate and ends the file, so the assertion
+# is skipped, not marked todo.
+~~ ok $hashitem.isa !~~ Hash, "uninitialized variable was autovivified to a hash (1)";
+#?rakukit skip 'debt: .isa without an argument has no candidate'

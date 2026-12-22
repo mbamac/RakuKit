@@ -211,9 +211,28 @@ struct ElementBindingProgramTests {
 		PrintedCase(#"my @a = 1, 2, 3; @a[0, 1] := (5, 6); say @a"#, "[5 6 3]\n"), // spec
 		PrintedCase(#"my @a = 1, 2, 3; @a[2, 0] := (5, 6); say @a"#, "[6 2 5]\n"), // spec
 		PrintedCase(#"my %h = a => 1, b => 2; %h<a b> := (5, 6); say %h<a>; say %h<b>"#, "5\n6\n"),
-		// `**` binds nothing and is no error.
-		PrintedCase(#"my @a = 1, 2; try { @a[**] := 1 }; say $!.defined; say @a"#, "False\n[1 2]\n"),
+		// `**` takes no binding.
+		PrintedCase(#"my @a = 1, 2; try { @a[**] := 1 }; say $!.^name; say @a"#, "X::Bind::Slice\n[1 2]\n"),
 	]
+
+	static let listValueCases: [PrintedCase] = [
+		PrintedCase("my $y; $y := 3, 4; say $y.raku", "(3, 4)\n"),
+		PrintedCase("my @b = 0,1,2; @b[1] := 7, 8; say @b.raku", "[0, (7, 8), 2]\n"),
+		PrintedCase("my %h; %h<a> := 1, 2; say %h.raku", "{:a((1, 2))}\n"),
+		PrintedCase("my ($x, $y); $y := $x = 3, 4; say $x; say $y.raku", "3\n(3, 4)\n"),
+		PrintedCase("my ($a, $b); $a := $b := 3; say $a, $b", "33\n"),
+		PrintedCase("my $a; sub f($x) { say $x.elems }; f($a := 1, 2)", "2\n"),
+		PrintedCase("my $a; say (0, $a := 1, 2).raku", "(0, (1, 2))\n"),
+		PrintedCase("my $a; $a := 1, 2 if 1; say $a.raku", "(1, 2)\n"),
+		PrintedCase("my $a; $a := 1, 2 or die; say $a.raku", "(1, 2)\n"),
+		PrintedCase("my $a; my $z = $a := 2, 3; say $z; say $a", "2\n2\n"),
+		PrintedCase(#"my @a = 11..15; @a[1..*] := "a"...*; say @a.raku"#, "[11, \"a\", \"b\", \"c\", \"d\"]\n"),
+	]
+
+	@Test("the value of a binding is the whole list behind it", arguments: ElementBindingProgramTests.listValueCases)
+	func listValues(_ testCase: PrintedCase) throws {
+		try expectPrinted(testCase)
+	}
 
 	@Test("a slice with an iterable index binds one element after the other", arguments: ElementBindingProgramTests.sliceCases)
 	func slices(_ testCase: PrintedCase) throws {

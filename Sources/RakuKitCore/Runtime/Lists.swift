@@ -199,6 +199,10 @@ enum CoreLists {
 				return found
 			}
 		}
+		if runtime.isTwoStars(runtime.heap.decont(index)) {
+			// The two stars, also out of a variable: every leaf.
+			return try runtime.leafElements(of: target)
+		}
 		// Code as the index is run first: it may store into the target.
 		let place = try runtime.elementPlace(index, in: target)
 		let object = runtime.heap.decont(target)
@@ -212,9 +216,11 @@ enum CoreLists {
 		}
 		let holdsNothing = target.isContainer && !runtime.heap.isDefined(object) && object != runtime.nilValue
 		if place.position < 0 {
-			if holdsNothing && place.isComputed {
-				// Counted from the end of a variable that holds nothing:
-				// no element, and nothing that could become one.
+			if holdsNothing && (place.isComputed || instruction & Instruction.storeMark == 0) {
+				// A variable that holds nothing has no element at any
+				// index: reading one gives nothing, whatever the index.
+				// Only an assignment written to the element is told that
+				// no array could ever have it.
 				return .object(runtime.core.anyObject)
 			}
 			// There is no such element anywhere. The failure is the
@@ -292,6 +298,11 @@ enum CoreLists {
 	}
 
 	static func postcircumfixIndex(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 2 && runtime.isTwoStars(runtime.heap.decont(arguments[1])) {
+			// The two stars give every leaf, whatever adverbs stand
+			// behind the brackets: none of them has a say.
+			return try runtime.leafElements(of: arguments[0])
+		}
 		// With adverbs, or without an index, the library answers; it is
 		// handed the arguments as they are, so that it sees those passed by
 		// name.
@@ -568,6 +579,14 @@ extension Runtime {
 		return heap.decont(slot)
 	}
 
+	// What a place of a positional object that nothing was stored in gives
+	// a reader that takes the values out of it (an assignment, a `Slip`,
+	// a collecting parameter, an iterator): for an array the default of
+	// its elements, for anything else `other`.
+	func holeValue(of list: ObjRef, otherwise other: Value) -> Value {
+		heap.isArray(.object(list)) ? heap.field(elementDescriptor(list), DescriptorLayout.defaultValue) : other
+	}
+
 	// Where the index of a subscript points.
 	struct ElementPlace {
 		// The position; below zero when there can be no such element.
@@ -824,6 +843,13 @@ extension Runtime {
 		}
 		if place.isInt {
 			guard heap.isArray(owner) else {
+				if isWritableBuffer(owner) {
+					// The element of a buffer in a slice that is assigned
+					// to: the byte goes into the buffer, and the container
+					// stays what it is.
+					try storeBufferElement(value, into: owner.ref, at: Int(place.intValue), through: container)
+					return true
+				}
 				throw raise(.adHoc, "Cannot create an element of \(typeName(of: owner)) by assigning to it")
 			}
 			let array = owner.ref
@@ -880,10 +906,11 @@ extension Runtime {
 		let values = heap.keep(makeEmptyList(type: .list, capacity: count))
 		var index = 0
 		while index < count {
-			// A missing element of an array is `Nil` here, which the
+			// A missing element of an array is the default of that
+			// array's elements; of a list it is `Nil`, which the
 			// assignment turns into the default of its target.
 			let slot = heap.listSlot(source.ref, Int64(index))
-			listPush(values, slot.isAbsent ? nilValue : heap.decont(slot))
+			listPush(values, slot.isAbsent ? holeValue(of: source.ref, otherwise: nilValue) : heap.decont(slot))
 			index += 1
 		}
 		return values
@@ -941,11 +968,20 @@ extension Runtime {
 
 	// `(…) = …`: the targets take the elements of the right side in order.
 	// A container takes one, or `Nil` when none is left; an array or a hash
-	// takes all that are left.
+	// takes all that are left. A list among the targets (the elements of a
+	// slice nested in a slice, `($a, ($b, $c))`) hands its own targets on:
+	// they take the next values like any other, and the shape is that of
+	// the targets only.
 	mutating func listAssign(_ targets: ObjRef, from source: Value) throws(Raise) {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(.object(targets))
+		var targets = targets
+		if holdsListOfTargets(targets) {
+			let flat = heap.keep(makeEmptyList(type: .list, capacity: heap.listCount(targets)))
+			appendTargets(of: targets, to: flat, depth: 0)
+			targets = flat.ref
+		}
 		var source = source
 		if source.isContainer {
 			// The right side is one thing, and when that is a variable
@@ -1034,6 +1070,50 @@ extension Runtime {
 				throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")
 			}
 			index += 1
+		}
+	}
+
+	// Whether a target of a list assignment is a list of targets itself: a
+	// whole `List` outside of a container. An array takes values, and so
+	// does everything else. In line, like the walk below: every list
+	// assignment comes past both, and a container, which nearly every
+	// target is, is settled by its tag.
+	@inline(__always)
+	func isListOfTargets(_ target: Value) -> Bool {
+		!target.isContainer && heap.isList(target) && !heap.isArray(target) && heap.isDefined(target) && !isLazyList(target)
+			&& heap.typeID(of: target) == .list
+	}
+
+	// Whether any target of a list assignment is a list of targets.
+	@inline(__always)
+	func holdsListOfTargets(_ targets: ObjRef) -> Bool {
+		let count = heap.reifiedCount(targets)
+		var index = 0
+		while index < count {
+			if isListOfTargets(heap.listSlot(targets, Int64(index))) {
+				return true
+			}
+			index += 1
+		}
+		return false
+	}
+
+	// Appends the targets of a list assignment to `flat`, those of a list
+	// among them in its place. Both lists lie in rooted memory. The bound
+	// on the depth keeps a list that holds itself from going on for ever:
+	// what lies deeper stays one target, which the assignment refuses.
+	mutating func appendTargets(of targets: ObjRef, to flat: Value, depth: Int) {
+		var index = 0
+		while index < heap.reifiedCount(targets) {
+			let target = heap.listSlot(targets, Int64(index))
+			index += 1
+			if depth < 64 && isListOfTargets(target) {
+				appendTargets(of: target.ref, to: flat, depth: depth + 1)
+			} else {
+				// A place nothing was ever stored in cannot be a target;
+				// `Nil` stands for it and is refused as one.
+				listPush(flat, target.isAbsent ? nilValue : target)
+			}
 		}
 	}
 

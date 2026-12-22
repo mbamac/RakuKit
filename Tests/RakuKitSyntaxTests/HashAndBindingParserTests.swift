@@ -330,10 +330,10 @@ struct HashSubscriptParserTests {
 		#expect(keyed?.primary.kind == .undeclared(what: "Variable", symbol: "%g"))
 	}
 
-	@Test("subscripts that are not handled yet", arguments: ["%h{1; 2}"])
-	func notYetImplemented(code: String) {
-		let rejected = failure(of: code, declared: syntaxVariables)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	@Test("keys cut by semicolons are the dimensions of a call")
+	func dimensions() throws {
+		let shown = try tree("%h{1; 2}", declared: syntaxVariables)
+		#expect(shown == "(call ELEMENT-AT-KEYS (var %h) (int 1) (int 2))", "\(shown)")
 	}
 
 	@Test("keys in doubled angle brackets or guillemets are words that interpolate", arguments: [

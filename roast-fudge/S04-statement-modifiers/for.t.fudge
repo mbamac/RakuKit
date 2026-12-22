@@ -1,9 +1,3 @@
-# Array.pairs is stage 26 (a missing method ends the file); the statement is
-# commented out and the assertion about its result is todo.
-@@ %h{.value} //= .key for @a.pairs;
-#?rakukit emit #
-@@ is %h, {:a(0), :b(1), :c(2)}, "default-assignment (//-) doesn't mix with implicit-variable method call";
-#?rakukit todo 'stage 26: Array.pairs'
 # s/// is stage 40 (substitution); the statement is commented out and the
 # assertion about its result is skipped.
 @@ s:g/\&/\\\&/ for @y;

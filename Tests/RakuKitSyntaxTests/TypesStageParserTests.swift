@@ -258,16 +258,17 @@ struct MultiDimensionSubscriptParserTests {
 		#expect(rejected != nil)
 	}
 
-	@Test("adverbs after a subscript of several dimensions are not done yet", arguments: ["@a[0;1]:exists", "@a[*;1]:exists"])
-	func adverb(code: String) {
-		let rejected = failure(of: code, declared: dimensionVariables)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	@Test("adverbs after a subscript of several dimensions go to the call", arguments: ["@a[0;1]:exists", "@a[*;1]:exists"])
+	func adverb(code: String) throws {
+		let shown = try tree(code, declared: dimensionVariables)
+		#expect(shown.hasPrefix("(call ELEMENT-AT-DIMENSIONS (var @a) "), "parsing \(code): \(shown)")
+		#expect(shown.contains("(named exists "), "parsing \(code): \(shown)")
 	}
 
-	@Test("dimensions of a hash subscript are not done yet")
-	func hashDimensions() {
-		let rejected = failure(of: "%h{1;2}", declared: dimensionVariables)
-		#expect(rejected?.typeName == "X::NYI")
+	@Test("dimensions of a hash subscript are a call of their own")
+	func hashDimensions() throws {
+		let shown = try tree("%h{1;2}", declared: dimensionVariables)
+		#expect(shown == "(call ELEMENT-AT-KEYS (var %h) (int 1) (int 2))", "\(shown)")
 	}
 
 	@Test("after the hyper marks the dimensions stay a call, also with an empty last one")

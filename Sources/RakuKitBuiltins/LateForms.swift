@@ -51,8 +51,9 @@ enum LateForms {
 		if let hyper = runtime.findType(named: "HyperWhatever") {
 			runtime.addMethod("new", to: hyper, cannotNew)
 		}
-		// The routines that change an array need the array.
-		for name in ["pop", "shift"] {
+		// The routines that change an array need the array; `elems` takes
+		// the one value.
+		for name in ["pop", "shift", "elems"] {
 			runtime.declareSignature(of: name, RoutineSignature("($, *%)", required: 1, most: 1))
 		}
 		for name in ["push", "append", "unshift", "prepend", "splice"] {

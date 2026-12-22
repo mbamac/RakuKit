@@ -570,6 +570,15 @@ extension Runtime {
 		return .object(instance)
 	}
 
+	// `isHyperWhatever` for the places every subscript comes past: always
+	// in line, two reads and two compares, so that asking costs no call. A
+	// call of a method of the runtime that is not in line there has been
+	// measured to copy state, once per call.
+	@inline(__always)
+	func isTwoStars(_ value: Value) -> Bool {
+		value.isObject && value.ref == core.hyperWhateverInstance && core.hyperWhateverInstance != .null
+	}
+
 	/// Tells whether a value is the instance of `HyperWhatever`. A
 	/// container is not; read its content first.
 	public func isHyperWhatever(_ value: Value) -> Bool {

@@ -22,12 +22,18 @@ enum LateRoutines {
 		runtime.addMethod("new", to: .array, listNew)
 		// Routines that are the method of the same name of their first
 		// argument, with the others as its arguments: `chars($s)` is
-		// `$s.chars`. As routines they can also be values (`&chars`).
+		// `$s.chars`. As routines they can also be values (`&chars`). The
+		// routine `elems` takes the one value and nothing by name.
 		for name in ["chars", "words", "elems", "keys", "values"] {
 			let method = runtime.symbols.intern(name)
+			let alone = name == "elems"
 			runtime.registerRoutine(name) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 				guard arguments.count > 0 else {
 					throw runtime.fail(.wrongArgumentCount, "\(name) takes at least 1 argument, but got 0")
+				}
+				if alone {
+					try ArrayMutation.refuseNamed(&runtime, arguments, name)
+					try Support.expect(1, arguments, name, &runtime)
 				}
 				var rest: [Value] = []
 				var index = 1

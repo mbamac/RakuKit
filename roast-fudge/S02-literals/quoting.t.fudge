@@ -14,12 +14,3 @@
 #?rakukit todo 'stage 40: regex literal in void context matches $_'
 @@ is $/, 'bc', 'rx/.../ literals match in void context';
 #?rakukit todo 'stage 40: regex literal in void context matches $_'
-# List.kv is stage 26; the for loop is hidden in an embedded comment with curly
-# brackets (3 assertions). Emit joins its text with the next line.
-@@41 {
-#?rakukit emit skip('stage 26: List.kv', 3); #`{block:
-@@42 {
-#?rakukit emit }#`('stage 26: end of the skipped block')
-# The method form .note is stage 48 (IO handles).
-@@ is_run 'qx=' ~ $*EXECUTABLE ~  ' -e 42.note=',
-#?rakukit todo 'stage 48: .note method'

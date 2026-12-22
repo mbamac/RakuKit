@@ -348,8 +348,10 @@ enum ObjectForms {
 			return try mapText(&runtime, value, itemized: itemized)
 		}
 		if runtime.heap.isHash(value) {
+			// An assigned value lies in a container and shows as one item; a
+			// list or a hash that was bound to its key has none.
 			let result = try HashMethods.sortedTexts(&runtime, value, limit: nil) { (runtime: inout Runtime, key: String, slot: Value) throws(Raise) -> String in
-				try entryText(&runtime, key, runtime.heap.decont(slot), itemized: true, shortBoolean: false)
+				try entryText(&runtime, key, runtime.heap.decont(slot), itemized: slot.isContainer, shortBoolean: false)
 			}
 			if let valueName = valueConstraintName(&runtime, value) {
 				// A hash that holds its values to a type shows as the

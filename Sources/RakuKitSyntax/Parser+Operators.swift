@@ -498,7 +498,7 @@ extension Parser {
 			let block = try parseBlock()
 			callee = Expr(kind: .block(block), range: block.range)
 		} else {
-			callee = try parseParenthesizedTerm().expression
+			callee = try parseParenthesizedTerm(runsStatements: true).expression
 		}
 		var arguments = ArgumentList(arguments: [], range: SourceRange(lexer.position, lexer.position))
 		if lexer.peek() == "(" {

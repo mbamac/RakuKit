@@ -355,9 +355,36 @@ extension CodeGenerator {
 			return true
 		case .statementPrefix(let prefix):
 			return prefix.keyword == .gather
+		case .binding:
+			// A binding to an element gives a failure for an index that
+			// points at no element.
+			return CodeGenerator.bindsElement(statement)
+		case .subscripted(let subscripted):
+			// A subscript with adverbs is a call of the routine of the
+			// brackets, which answers an index that points at no element,
+			// or adverbs that do not go together, with a failure. A plain
+			// subscript as a statement does nothing and is not looked at.
+			return !subscripted.adverbs.isEmpty
 		default:
 			return false
 		}
+	}
+
+	// Tells whether a statement is a binding to a subscript
+	// (`@a[$i] := 9`), with or without a condition behind it. What such a
+	// statement leaves unread is what was bound, which is looked at only
+	// for a failure: a sequence that was bound is not run, it belongs to
+	// the element now.
+	static func bindsElement(_ statement: Statement) -> Bool {
+		if case .modified(let modified) = statement.kind, modified.loop == nil {
+			return bindsElement(modified.body)
+		}
+		guard case .expression(let expression) = statement.kind, case .binding(let binding) = expression.kind,
+			case .subscripted = binding.target.kind
+		else {
+			return false
+		}
+		return true
 	}
 
 	// Looks at the value of a statement nobody reads: a failure that has
@@ -382,6 +409,20 @@ extension CodeGenerator {
 		if resultSpeaksWhenUnread(statement), let sink = runtime.findRoutine(Runtime.sinkResultRoutineName) {
 			setLine(position)
 			builder.emitCallNative(sink, value, argumentCount: 1)
+			return
+		}
+		if CodeGenerator.bindsElement(statement) {
+			// Only a failure has something to say here, and only an
+			// undefined value can be one.
+			let defined = builder.newLabel()
+			builder.emitJump(.jumpIfDefined, value, to: defined)
+			setLine(position)
+			let mark = nextRegister
+			let window = try allocate(at: position)
+			builder.emit(.move, window, value)
+			builder.emitCallNative(runtime.intrinsics.undefinedOperand, window, argumentCount: 1)
+			release(to: mark)
+			builder.bind(defined)
 			return
 		}
 		guard let sink = runtime.findRoutine(Runtime.sinkRoutineName) else {

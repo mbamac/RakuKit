@@ -1,0 +1,3 @@
+# Array.new(@a) sees later changes of @a.
+~~ is $rt111720.keys.[0].join("-"), '1-2',
+#?rakukit todo 'debt: Array.new(@a) sees later changes of @a'

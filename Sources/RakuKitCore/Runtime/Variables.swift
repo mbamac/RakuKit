@@ -212,6 +212,10 @@ enum CoreVariables {
 		if runtime.classSupport.subscriptMethodCount != 0, try runtime.bindThroughMethod(arguments, positional: true) {
 			return arguments[2]
 		}
+		if runtime.isTwoStars(runtime.heap.decont(arguments[1])) {
+			// `**` out of a variable: no one element to bind.
+			throw runtime.bindSliceFailure(arguments[0], zen: false)
+		}
 		let place = try runtime.elementPlace(arguments[1], in: arguments[0])
 		guard place.position >= 0 else {
 			throw runtime.indexOutOfRange(place, ofItem: false)
@@ -290,6 +294,12 @@ enum CoreVariables {
 				return .bool(answer)
 			}
 		}
+		let asked = runtime.heap.decont(arguments[0])
+		if runtime.isFailure(asked) && !runtime.isHandled(asked) {
+			// What was to be asked could not be found (`@a[$i][0]:exists`
+			// with an index below zero): the reason is the answer.
+			throw runtime.raise(failure: asked)
+		}
 		let place = try runtime.elementPlace(arguments[1], in: arguments[0])
 		guard place.position >= 0 else {
 			// No element lies there, which is an answer, not a failure.
@@ -297,6 +307,11 @@ enum CoreVariables {
 		}
 		let position = Int(place.position)
 		let object = runtime.heap.decont(arguments[0])
+		if runtime.isSeq(object) || runtime.isRange(object) {
+			// Asked of the values where they are: a sequence keeps them,
+			// a range is counted.
+			return .bool(try runtime.positionExists(place.position, in: arguments[0]))
+		}
 		if runtime.heap.isList(object) {
 			if position >= runtime.heap.reifiedCount(object.ref) && runtime.isLazyList(object) {
 				// An element still to come is computed to find out, and
@@ -320,6 +335,11 @@ enum CoreVariables {
 			if !runtime.heap.isHash(receiver), let answer = try runtime.existsThroughMethod(receiver, arguments[1], positional: false) {
 				return .bool(answer)
 			}
+		}
+		let asked = runtime.heap.decont(arguments[0])
+		if runtime.isFailure(asked) && !runtime.isHandled(asked) {
+			// As for an index: the reason the target is missing.
+			throw runtime.raise(failure: asked)
 		}
 		let key = try runtime.hashKey(arguments[1], in: arguments[0])
 		let object = runtime.heap.decont(arguments[0])

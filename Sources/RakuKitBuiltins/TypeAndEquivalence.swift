@@ -132,8 +132,10 @@ enum TypeAndEquivalence {
 					if !inLeft {
 						return true
 					}
-					let left = runtime.heap.listSlot(a.ref, Int64(index))
-					let right = runtime.heap.listSlot(b.ref, Int64(index))
+					// An element of an array that was never assigned counts
+					// as the default of the array's elements.
+					let left = runtime.listValue(a.ref, index)
+					let right = runtime.listValue(b.ref, index)
 					if !(try equivalent(&runtime, left, right)) {
 						return false
 					}

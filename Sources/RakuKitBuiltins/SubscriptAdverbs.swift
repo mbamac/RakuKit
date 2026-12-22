@@ -1,12 +1,11 @@
 // Subscripts with adverbs: `@a[1]:exists`, `%h<a b>:delete:p`,
-// `@a[*]:kv`.
+// `@a[*]:kv`; and what an array or a hash says of its declaration
+// (`.name`, `.default`), which the failures of such subscripts name.
 //
 // The compiler calls `postcircumfix:<[ ]>` or `postcircumfix:<{ }>` with
 // what is subscripted, the index as it was written (left out for empty
-// brackets) and the adverbs passed by name in the order they were written,
-// together with the name of the subscripted variable under
-// `Runtime.subscriptSourceArgumentName`. The routine of `[ ]` belongs to
-// the core, which hands such a call on to
+// brackets) and the adverbs passed by name in the order they were written.
+// The routine of `[ ]` belongs to the core, which hands such a call on to
 // `Runtime.positionalAdverbsRoutineName`.
 //
 // The adverbs: `:exists` tells whether each element is there, `:delete`
@@ -14,7 +13,8 @@
 // and `:p` says what each element gives (its key, its value, both, or a
 // pair of them). With one of these four the elements that are not there
 // give nothing, unless the adverb is negated (`:!k`). A negated `:exists`
-// gives the opposite answer; a negated `:delete` removes nothing.
+// gives the opposite answer; a negated `:delete` removes nothing, and a
+// negated `:v` asks for what the subscript gives anyway.
 
 import RakuKitCore
 
@@ -30,6 +30,15 @@ enum SubscriptAdverbs {
 		}
 	}
 
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installDeclaredForms(into runtime: inout Runtime) {
+		for type in [TypeID.array, TypeID.hash] {
+			runtime.addMethod("name", to: type, containerName)
+			runtime.addMethod("default", to: type, containerDefault)
+		}
+	}
+
 	// What each element gives.
 	enum View: String {
 		case k, v, kv, p
@@ -42,7 +51,10 @@ enum SubscriptAdverbs {
 		var view: View?
 		// Whether elements that are not there give something too.
 		var includesMissing = false
-		var source = ""
+		// Whether any adverb was written, one that changes nothing too.
+		var isAsked = false
+		// Whether the index is code that worked out the one position.
+		var isComputed = false
 		// Whether the class of what is subscripted removes elements by a
 		// method of its own, which sees every question it is asked.
 		var removesThroughClass = false
@@ -50,52 +62,149 @@ enum SubscriptAdverbs {
 
 	// MARK: Reading the adverbs
 
-	static func adverbs(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Adverbs {
+	static func adverbs(_ runtime: inout Runtime, _ arguments: Arguments, positional: Bool) throws(Raise) -> Adverbs {
 		var result = Adverbs()
+		// The names a failure lists. `[ ]` tells a negated adverb by a
+		// `!`, and leaves out one that changes nothing; `{ }` lists the
+		// names alone.
 		var given: [String] = []
 		var unexpected: [String] = []
-		var clash = false
+		var seen: Set<String> = []
+		var viewCount = 0
+		var hasNegatedValue = false
 		let count = runtime.namedArgumentCount(of: arguments)
 		var index = 0
 		while index < count {
 			let name = runtime.namedArgumentName(at: index, of: arguments)
 			let value = runtime.namedArgumentValue(at: index, of: arguments)
 			index += 1
-			if name == Runtime.subscriptSourceArgumentName {
-				result.source = try runtime.stringify(value)
+			guard name == "exists" || name == "delete" || View(rawValue: name) != nil else {
+				unexpected.append(name)
 				continue
+			}
+			guard seen.insert(name).inserted else {
+				throw runtime.raise(.adHoc, "Unexpected named argument '\(name)' passed")
+			}
+			let isOn = try runtime.truth(of: value)
+			result.isAsked = true
+			if !positional || isOn {
+				given.append(name)
+			} else if name != "delete" && name != "v" {
+				given.append("!" + name)
 			}
 			switch name {
 			case "exists":
-				result.exists = try runtime.truth(of: value)
-				given.append(name)
+				result.exists = isOn
 			case "delete":
-				result.delete = try runtime.truth(of: value)
-				given.append(name)
-			case "k", "v", "kv", "p":
-				if result.view != nil {
-					clash = true
-				}
-				result.view = View(rawValue: name)
-				result.includesMissing = !(try runtime.truth(of: value))
-				given.append(name)
+				result.delete = isOn
+			case "v" where !isOn:
+				hasNegatedValue = true
 			default:
-				unexpected.append(name)
+				viewCount += 1
+				result.view = View(rawValue: name)
+				result.includesMissing = !isOn
 			}
 		}
-		// `:exists` goes with `:kv` and `:p` only.
-		if let view = result.view, result.exists != nil, view == .k || view == .v {
+		// `:exists` goes with `:kv` and `:p` only; in `{ }` a negated
+		// `:v` counts as an answer of its own.
+		var clash = viewCount > 1
+		if result.exists != nil, result.view == .k || result.view == .v {
+			clash = true
+		}
+		if !positional && hasNegatedValue && (result.exists != nil || result.view != nil) {
 			clash = true
 		}
 		if !unexpected.isEmpty || clash {
-			throw adverbFailure(&runtime, source: result.source, unexpected: unexpected, nogo: given)
+			throw try refusal(&runtime, arguments, positional: positional, isAsked: result.isAsked, unexpected: unexpected, nogo: given)
 		}
 		return result
 	}
 
+	// The failure of adverbs a subscript does not take.
+	static func refusal(
+		_ runtime: inout Runtime, _ arguments: Arguments, positional: Bool, isAsked: Bool, unexpected: [String], nogo: [String]
+	) throws(Raise) -> Raise {
+		let index: Value = arguments.count == 2 ? arguments[1] : .absent
+		let what: String
+		if positional {
+			let isCode = runtime.heap.isInvocable(index) || runtime.heap.isDispatcher(index)
+			if !isAsked && !index.isAbsent && (isCode || !isListOfIndices(runtime, index)) {
+				// Only names nobody knows, on one index: no form of the
+				// routine takes the call.
+				return try noCandidate(&runtime, arguments, unexpected)
+			}
+			// Code is asked: what it gives can be a list of indices.
+			let isSlice = isCode
+				? try runtime.subscriptKeys(of: index, in: arguments[0], positional: true).isSlice
+				: isListOfIndices(runtime, index)
+			switch runtime.subscriptForm(of: index, isSlice: isSlice) {
+			case .element:
+				what = "element access"
+			case .whatever:
+				what = "whatever slice"
+			case .zen:
+				what = "zen slice"
+			case .slice, .hyper:
+				what = "slice"
+			}
+		} else {
+			what = index.isAbsent && !isAsked ? "{} slice" : "slice"
+		}
+		return adverbFailure(
+			&runtime, what: what, source: sourceName(runtime, arguments[0]), unexpected: unexpected.sorted(), nogo: nogo.sorted())
+	}
+
+	// Whether an index that is no code stands for several: a list, a
+	// sequence, a range or the star outside of a container.
+	static func isListOfIndices(_ runtime: borrowing Runtime, _ index: Value) -> Bool {
+		runtime.heap.isList(index) || runtime.isSeq(index) || runtime.isRange(index) || isStar(runtime, index)
+	}
+
+	// Whether a value is the star, outside of a container.
+	static func isStar(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		!value.isContainer && value.isObject && runtime.heap.isDefined(value) && runtime.heap.typeID(of: value) == .whatever
+	}
+
+	// What a failure calls the thing that is subscripted: the name of the
+	// scalar variable that holds it, or the name an array or a hash was
+	// declared with, or else its type.
+	static func sourceName(_ runtime: borrowing Runtime, _ target: Value) -> String {
+		if target.isContainer, let name = runtime.declaredName(of: target), !name.isEmpty {
+			return name
+		}
+		let object = runtime.heap.decont(target)
+		if !target.isContainer, runtime.heap.isArray(object) || SubscriptMethods.isMutableHash(runtime, object) {
+			return runtime.declaredName(of: object) ?? unnamedContainerName
+		}
+		return runtime.typeName(of: object)
+	}
+
+	/// The name of an array or a hash that was not made for a variable.
+	static let unnamedContainerName = "element"
+
+	// The failure of an adverb nobody knows on one index, which shows the
+	// call: what is subscripted, the index and the names.
+	static func noCandidate(_ runtime: inout Runtime, _ arguments: Arguments, _ unexpected: [String]) throws(Raise) -> Raise {
+		var shown: [String] = []
+		var position = 0
+		while position < arguments.count {
+			let text = try TextForms.gist(&runtime, arguments[position])
+			shown.append(text.count > 23 ? String(text.prefix(20)) + "..." : text)
+			position += 1
+		}
+		shown.append(contentsOf: unexpected.map { ":\($0)" })
+		return runtime.raise(
+			.multiNoMatch,
+			"Cannot resolve caller \(Runtime.positionalSubscriptRoutineName)(\(shown.joined(separator: ", "))); "
+				+ "none of these signatures matches:\n    (\\SELF, Any:U $type, |c)\n    (Failure:D \\SELF, Any:D \\pos, *%_)")
+	}
+
 	// The failure of adverbs a subscript does not take, of class
-	// `X::Adverb`.
-	static func adverbFailure(_ runtime: inout Runtime, source: String, unexpected: [String], nogo: [String]) -> Raise {
+	// `X::Adverb`: the program gets it as a `Failure`, the result of the
+	// subscript.
+	static func adverbFailure(
+		_ runtime: inout Runtime, what: String, source: String, unexpected: [String], nogo: [String]
+	) -> Raise {
 		// The prelude's class words its message from the attributes; this
 		// text is what a runtime without the prelude shows. Each case is
 		// one whole sentence.
@@ -104,19 +213,19 @@ enum SubscriptAdverbs {
 		let text: String
 		switch (unexpected.count, nogo.isEmpty) {
 		case (0, _):
-			text = "Unsupported combination of adverbs (\(combination)) passed to slice on '\(source)'."
+			text = "Unsupported combination of adverbs (\(combination)) passed to \(what) on '\(source)'."
 		case (1, true):
-			text = "Unexpected adverb \(quotedNames) passed to slice on '\(source)'."
+			text = "Unexpected adverb \(quotedNames) passed to \(what) on '\(source)'."
 		case (1, false):
-			text = "Unexpected adverb \(quotedNames) and unsupported combination of adverbs (\(combination)) passed to slice on '\(source)'."
+			text = "Unexpected adverb \(quotedNames) and unsupported combination of adverbs (\(combination)) passed to \(what) on '\(source)'."
 		case (_, true):
-			text = "\(unexpected.count) unexpected adverbs (\(quotedNames)) passed to slice on '\(source)'."
+			text = "\(unexpected.count) unexpected adverbs (\(quotedNames)) passed to \(what) on '\(source)'."
 		default:
-			text = "\(unexpected.count) unexpected adverbs (\(quotedNames)) and unsupported combination of adverbs (\(combination)) passed to slice on '\(source)'."
+			text = "\(unexpected.count) unexpected adverbs (\(quotedNames)) and unsupported combination of adverbs (\(combination)) passed to \(what) on '\(source)'."
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let what = runtime.heap.keep(runtime.heap.makeStr("slice"))
+		let form = runtime.heap.keep(runtime.heap.makeStr(what))
 		let shown = runtime.heap.keep(runtime.heap.makeStr(source))
 		let unexpectedList = runtime.heap.keep(names(&runtime, unexpected))
 		let nogoList = runtime.heap.keep(names(&runtime, nogo))
@@ -125,12 +234,12 @@ enum SubscriptAdverbs {
 				ExceptionName("X::Adverb"),
 				message: Support.wrapWords(text),
 				fields: [
-					(name: "what", value: what), (name: "source", value: shown),
+					(name: "what", value: form), (name: "source", value: shown),
 					(name: "unexpected", value: unexpectedList), (name: "nogo", value: nogoList),
 				]
 			)
 		)
-		return runtime.raise(exception: exception)
+		return runtime.asFailure(runtime.raise(exception: exception))
 	}
 
 	// A list of strings; not rooted.
@@ -151,13 +260,15 @@ enum SubscriptAdverbs {
 			let name = positional ? Runtime.positionalSubscriptRoutineName : Runtime.associativeSubscriptRoutineName
 			throw runtime.fail(.wrongArgumentCount, "\(name) takes 1 or 2 arguments, but got \(arguments.count)")
 		}
-		var given = try adverbs(&runtime, arguments)
+		var given = try adverbs(&runtime, arguments, positional: positional)
 		let target = arguments[0]
 		let index: Value = arguments.count == 2 ? arguments[1] : .absent
 		let isPlain = given.exists == nil && !given.delete && given.view == nil
 		if isPlain {
-			// No adverb that changes anything: the subscript itself.
-			if index.isAbsent {
+			// No adverb that changes anything: the subscript itself. With
+			// empty brackets that is the target, or, once there is an
+			// adverb, the list of its elements.
+			if index.isAbsent && !given.isAsked {
 				return target
 			}
 			return try element(&runtime, target, index, positional: positional)
@@ -166,6 +277,7 @@ enum SubscriptAdverbs {
 		defer { runtime.heap.closeScope(scope) }
 		let (keys, isSlice) = try runtime.subscriptKeys(of: index, in: target, positional: positional)
 		runtime.heap.protect(keys)
+		given.isComputed = !isSlice && (runtime.heap.isInvocable(index) || runtime.heap.isDispatcher(index))
 		given.removesThroughClass = given.delete && hasOwnMethod(&runtime, target, positional ? "DELETE-POS" : "DELETE-KEY")
 		// The class is asked once how many elements it has, before the
 		// first element of a slice is removed. Code among the indices has
@@ -214,9 +326,10 @@ enum SubscriptAdverbs {
 
 	// What the adverbs make of every key of a list of them, as a new list;
 	// a key that is itself a list outside of a container is a slice nested
-	// in this one, whose answers are a list of their own. The list of keys
-	// lies in rooted memory; the result is not rooted. `asksCount` says
-	// that the class is still to be asked for its number of elements.
+	// in this one, whose answers are a list of their own. A nested slice
+	// without any answer leaves no trace. The list of keys lies in rooted
+	// memory; the result is not rooted. `asksCount` says that the class is
+	// still to be asked for its number of elements.
 	static func answers(
 		_ runtime: inout Runtime,
 		_ target: Value,
@@ -236,13 +349,48 @@ enum SubscriptAdverbs {
 			if !slot.isContainer && runtime.heap.isList(slot) {
 				let nested = runtime.heap.keep(
 					try answers(&runtime, target, slot, given, positional: positional, flattened: true, asksCount: &asksCount))
-				runtime.listPush(results, nested)
+				if runtime.heap.listCount(nested.ref) > 0 {
+					runtime.listPush(results, nested)
+				}
 				continue
 			}
-			let key = runtime.heap.keep(runtime.heap.decont(slot))
-			try answer(&runtime, target, key, given, positional: positional, into: results, flattened: flattened, asksCount: &asksCount)
+			var key = runtime.heap.decont(slot)
+			if positional && (flattened || runtime.heap.isList(key) || runtime.isRange(key)) {
+				// An index of a slice is the whole number it stands for,
+				// also in the answers. A single index is answered as it
+				// was written, but a list in a container is its number of
+				// elements.
+				key = try wholeIndex(&runtime, key)
+			}
+			runtime.heap.protect(key)
+			do {
+				try answer(&runtime, target, key, given, positional: positional, into: results, flattened: flattened, asksCount: &asksCount)
+			} catch {
+				// The failure of an element is the answer only where the
+				// answer is what the element held: not among the elements
+				// of a slice, nor in place of a key or of a `Bool`.
+				if positional && (flattened || given.exists != nil || given.view == .k) {
+					throw runtime.asThrown(error)
+				}
+				throw error
+			}
 		}
 		return results
+	}
+
+	// The whole number an index stands for. An index that is a type object
+	// or stands for no small number is given back: the subscript itself
+	// says what is wrong with it. The result is not rooted.
+	static func wholeIndex(_ runtime: inout Runtime, _ index: Value) throws(Raise) -> Value {
+		if index.isInt || Support.isTypeObject(runtime, index) {
+			return index
+		}
+		let number = try runtime.numify(index)
+		if number.isNum && !number.numValue.isFinite {
+			return index
+		}
+		let whole = runtime.heap.plainInt(try NumberConversions.truncatedInteger(&runtime, number))
+		return whole.isInt ? whole : index
 	}
 
 	// The element at an index or key, as a subscript without adverbs gives
@@ -266,54 +414,109 @@ enum SubscriptAdverbs {
 	) throws(Raise) {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
+		// An index in front of the first element: nothing is there, and a
+		// slice asks for it only to tell so.
+		var refused: Int64? = nil
+		if positional {
+			let object = runtime.heap.decont(target)
+			if runtime.heap.isList(object) || runtime.isRange(object) {
+				let place = try wholeIndex(&runtime, key)
+				if place.isInt && place.intValue < 0 {
+					refused = place.intValue
+				}
+			}
+		}
+		if let refused, flattened, given.exists == nil || given.delete {
+			throw outOfRange(&runtime, refused, isComputed: false)
+		}
 		// A class that removes by itself is asked only when the answer is
 		// used. For everything else asking also computes an element of a
 		// lazy array, which has to be there to be removed.
 		let needsExistence = given.exists != nil || given.view != nil || !given.removesThroughClass
 		let isThere = needsExistence ? try runtime.elementExists(target, at: key, positional: positional) : false
+		let isAnswered = given.view == nil || isThere || given.includesMissing
+		let needsValue = given.exists == nil && given.view != .k && isAnswered
 		var value = Value.absent
 		if given.delete {
 			if asksCount {
 				asksCount = false
 				_ = try runtime.callMethod(runtime.symbols.intern("elems"), on: target)
 			}
-			let slot = runtime.heap.keep(try runtime.elementDelete(target, at: key, positional: positional))
-			value = slot.isAbsent ? .object(runtime.core.anyObject) : runtime.heap.decont(slot)
-		} else if given.view != nil && given.exists == nil && given.view != .k {
-			if isThere || given.includesMissing {
-				let found = runtime.heap.keep(try element(&runtime, target, key, positional: positional))
-				// A missing element gives the default of the elements.
-				value = isThere ? found : (runtime.heap.decont(found) == runtime.nilValue ? .object(runtime.core.anyObject) : runtime.heap.decont(found))
-				if given.view == .v {
-					value = runtime.heap.decont(value)
-				}
+			if refused == nil {
+				// The container the element had, which nothing holds any
+				// more.
+				value = try runtime.elementDelete(target, at: key, positional: positional)
 			}
+		} else if needsValue && isThere {
+			value = try element(&runtime, target, key, positional: positional)
 		}
 		runtime.heap.protect(value)
+		guard isAnswered else {
+			return
+		}
 		if let exists = given.exists {
 			let answer = Value.bool(exists ? isThere : !isThere)
-			guard let view = given.view else {
+			if let view = given.view {
+				try push(&runtime, view, key, answer, into: results, flattened: flattened)
+			} else {
 				runtime.listPush(results, answer)
-				return
 			}
-			guard isThere || given.includesMissing else {
-				return
-			}
-			try push(&runtime, view, key, answer, into: results, flattened: flattened)
 			return
+		}
+		if needsValue && value.isAbsent {
+			if let refused {
+				let failure = outOfRange(&runtime, refused, isComputed: given.isComputed)
+				if given.view == nil {
+					throw runtime.asFailure(failure)
+				}
+				value = runtime.failure(failure)
+			} else {
+				value = try missingValue(&runtime, target, key, given, positional: positional)
+			}
+			runtime.heap.protect(value)
 		}
 		guard let view = given.view else {
-			// `:delete` alone: what the element held.
-			runtime.listPush(results, value)
+			// `:delete` alone: what the element held. A hash gives the
+			// value of a single key without its container.
+			runtime.listPush(results, flattened || positional ? value : runtime.heap.decont(value))
 			return
 		}
-		guard isThere || given.includesMissing else {
-			return
-		}
-		if value.isAbsent {
-			value = .object(runtime.core.anyObject)
+		if view == .v && !flattened {
+			value = runtime.heap.decont(value)
 		}
 		try push(&runtime, view, key, value, into: results, flattened: flattened)
+	}
+
+	// What an element that is not there reads as: the default of an array
+	// or a hash; `Nil` when nothing was removed from something else; and
+	// for any other value what its subscript gives. Not rooted.
+	static func missingValue(
+		_ runtime: inout Runtime, _ target: Value, _ key: Value, _ given: Adverbs, positional: Bool
+	) throws(Raise) -> Value {
+		let object = runtime.heap.decont(target)
+		if runtime.heap.isArray(object) || SubscriptMethods.isMutableHash(runtime, object),
+			let preset = runtime.elementDefault(of: object)
+		{
+			return preset
+		}
+		if given.delete {
+			return runtime.nilValue
+		}
+		return runtime.heap.decont(try element(&runtime, target, key, positional: positional))
+	}
+
+	// The failure of an index in front of the first element. A position
+	// that code worked out for a single element is reported as such.
+	static func outOfRange(_ runtime: inout Runtime, _ position: Int64, isComputed: Bool) -> Raise {
+		let what = isComputed ? "Effective index" : "Index"
+		let range = "0..^Inf"
+		return runtime.raise(
+			.outOfRange,
+			"\(what) out of range. Is: \(position), should be in \(range)",
+			fields: [
+				FaultField("what", .string(what)), FaultField("got", .integer(Int(position))),
+				FaultField("range", .string(range)),
+			])
 	}
 
 	// Appends what a view makes of a key and a value.
@@ -335,5 +538,41 @@ enum SubscriptAdverbs {
 				runtime.listPush(results, both)
 			}
 		}
+	}
+
+	// MARK: What the declaration said
+
+	// `.name` of an array or a hash: the name of the variable it was
+	// declared as, also through a parameter or another variable bound to
+	// it.
+	static func containerName(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "name", &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		try refuseTypeObject(&runtime, invocant, "name")
+		return runtime.heap.makeStr(runtime.declaredName(of: invocant) ?? unnamedContainerName)
+	}
+
+	// `.default` of an array or a hash: what an element reads as that was
+	// never assigned.
+	static func containerDefault(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "default", &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		try refuseTypeObject(&runtime, invocant, "default")
+		return runtime.elementDefault(of: invocant) ?? .object(runtime.core.anyObject)
+	}
+
+	// A type object was declared as no variable and has neither a name nor
+	// a default. That of an array and that of a hash refuse with failures
+	// of different classes.
+	static func refuseTypeObject(_ runtime: inout Runtime, _ invocant: Value, _ method: String) throws(Raise) {
+		guard Support.isTypeObject(runtime, invocant) else {
+			return
+		}
+		if runtime.types.isSubtype(runtime.heap.typeID(of: invocant), of: .hash) {
+			throw Support.typeObjectInvocant(&runtime, method, "Hash", invocant)
+		}
+		throw runtime.raise(
+			.adHoc,
+			"Cannot look up attributes in a \(runtime.typeName(of: invocant)) type object. Did you forget a '.new'?")
 	}
 }

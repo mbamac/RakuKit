@@ -264,10 +264,27 @@ private func elements(of code: String) throws -> [Statement] {
 	}
 }
 
+/// The statements that brackets or parentheses with several statements hold: they are read as one
+/// list whose members are the statements, each in parentheses of its own.
+private func listedElements(of code: String) throws -> [Statement] {
+	let inner = try elements(of: code)
+	guard inner.count == 1, case .expression(let expression) = inner[0].kind,
+		case .listInfix(_, let members) = expression.kind
+	else {
+		throw UnexpectedShape(description: "not a list of statements: \(code.debugDescription)")
+	}
+	return try members.map { member in
+		guard case .parentheses(let statements) = member.kind, statements.count == 1 else {
+			throw UnexpectedShape(description: "not a statement in parentheses: \(member.treeDescription)")
+		}
+		return statements[0]
+	}
+}
+
 @Suite("Parser: braces first in an element of brackets or parentheses")
 struct BracesAsValuesParserTests {
 	@Test("braces that stand alone between brackets or parentheses are a block that is a value", arguments: [
-		"[{ 42; }]", "[{ 42 }]", "({ 42 })", "({ 42; })", "[{ $^a + 1 }]", "[1; { 42 }]",
+		"[{ 42; }]", "[{ 42 }]", "({ 42 })", "({ 42; })", "[{ $^a + 1 }]",
 	])
 	func blockIsAValue(code: String) throws {
 		let inner = try elements(of: code)
@@ -276,6 +293,12 @@ struct BracesAsValuesParserTests {
 		for statement in inner {
 			#expect(shape(of: statement) != .blockStatement, "parsing \(code.debugDescription)")
 		}
+	}
+
+	@Test("braces after a semicolon are a block that is the second element", arguments: ["[1; { 42 }]", "(1; { 42 })"])
+	func blockAfterSemicolon(code: String) throws {
+		let listed = try listedElements(of: code)
+		#expect(listed.map { shape(of: $0) } == [.other, .blockValue], "parsing \(code.debugDescription)")
 	}
 
 	@Test("the placeholders of such a block are its parameters")
@@ -327,7 +350,7 @@ struct BracesAsValuesParserTests {
 		"[{ 42 }\n{ 43 }]", "({ 42 }\n{ 43 })",
 	])
 	func lineEndEndsTheElement(code: String) throws {
-		let inner = try elements(of: code)
+		let inner = try listedElements(of: code)
 		#expect(inner.count == 2, "parsing \(code.debugDescription)")
 		#expect(inner.map { shape(of: $0) } == [.blockValue, .blockValue], "parsing \(code.debugDescription)")
 	}

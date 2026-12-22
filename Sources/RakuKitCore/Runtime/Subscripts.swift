@@ -55,13 +55,6 @@ extension Runtime {
 	/// ``positionalSubscriptRoutineName``.
 	public static let associativeSubscriptRoutineName = "postcircumfix:<{ }>"
 
-	/// The name under which a subscript with adverbs passes the name of
-	/// the variable that is subscripted, a `Str` such as `%h`, for the
-	/// routine to say in a failure. No program can write the name; the
-	/// argument is missing when something other than a variable is
-	/// subscripted.
-	public static let subscriptSourceArgumentName = "subscript source"
-
 	/// The name of the routine that makes the hash of `:{ … }`, whose
 	/// keys are kept as the objects they are: the arguments of
 	/// `hash-literal`. No program can write the name.
@@ -354,15 +347,21 @@ extension Runtime {
 				return .absent
 			}
 			guard heap.isArray(object) else {
-				if isListOfItself(object) {
-					// A value that is no list has the one element it is,
-					// and that cannot go; the subscript gives the failure.
-					throw asFailure(raise(.adHoc, "Can not remove elements from a \(typeName(of: object))"))
-				}
-				throw raise(.adHoc, "Cannot delete an element of \(typeName(of: object))")
+				// Only an array lets go of an element: a list, a range and
+				// a sequence keep theirs, and a value that is no list has
+				// the one element it is. The subscript gives the failure.
+				throw asFailure(raise(.adHoc, "Can not remove elements from a \(typeName(of: object))"))
 			}
 			if let kind = nativeArrayKind(object) {
 				throw nativeDeletionRefused(kind)
+			}
+			if isLazyList(object) && Int(place.position) >= heap.reifiedCount(object.ref) {
+				// An element still to come has to be there to be removed:
+				// it is computed, and those in front of it with it.
+				// Nothing allocates between this and the removal below, so
+				// the array is still there even when the code that produced
+				// the element gave the target another value.
+				_ = try reifyList(object, toCount: Int(place.position) + 1)
 			}
 			return arrayDelete(object.ref, at: Int(place.position))
 		}
@@ -402,7 +401,11 @@ extension Runtime {
 		let storage = heap.field(array, ListLayout.storage).ref
 		let slot = heap.field(storage, index)
 		heap.setField(storage, index, .absent)
-		if index == count - 1 {
+		// An array with a part still to come does not end here: its last
+		// computed element is followed by those that are not computed yet,
+		// and taking the place away would hand its index to the next of
+		// them.
+		if index == count - 1 && !heap.field(array, ListLayout.pending).isObject {
 			while count > 0 && heap.field(storage, count - 1).isAbsent {
 				count -= 1
 			}
@@ -479,6 +482,12 @@ extension Runtime {
 				}
 			}
 		}
+		if !given.isObject && !given.isAbsent {
+			// What code as an index gives nearly always: one number. None
+			// of the questions below is for it.
+			listPush(keys, given)
+			return false
+		}
 		let isEverything = given.isAbsent || (given.isObject && heap.isDefined(given) && heap.typeID(of: given) == .whatever)
 		if isEverything {
 			if positional {
@@ -507,7 +516,28 @@ extension Runtime {
 			}
 			return true
 		}
-		if isRange(given) && isIntegerRange(given.ref) {
+		// A list that is all there, which is what a list of indices nearly
+		// always is, is asked nothing more: the questions about ranges,
+		// sequences and lazy sources are calls, and each has its price.
+		// Both tests here are reads in line; the second is `isRange`,
+		// written out for the same reason.
+		let isPlainList = heap.isList(given) && !heap.field(given.ref, ListLayout.pending).isObject
+		let ranged = !isPlainList && given.isObject && heap.typeID(of: given) == .range
+			&& !heap.header(of: given.ref).isTypeObject
+		if positional, ranged, let last = try lastIndexOfRangeFromStar(given.ref, in: target) {
+			// A range of indices that starts at the star starts at the
+			// first element: `[* .. *]` is every element there is.
+			guard last < 1 << 28 else {
+				throw raise(.internalError, "A slice of more than \(1 << 28) elements cannot be made")
+			}
+			var next: Int64 = 0
+			while next <= last {
+				listPush(keys, .int(next))
+				next += 1
+			}
+			return true
+		}
+		if ranged && isIntegerRange(given.ref) {
 			var next = rangeFirst(given.ref)
 			let last: Int64
 			if let end = rangeLast(given.ref) {
@@ -540,12 +570,12 @@ extension Runtime {
 			}
 			return true
 		}
-		if positional && !isRange(given) && isLazySource(given) {
+		if !isPlainList && positional && !ranged && isLazySource(given) {
 			try appendLazyKeys(given, in: target, to: keys)
 			return true
 		}
 		var list = given
-		if isRange(given) || isSeq(given) || isLazyList(given) {
+		if !isPlainList && (ranged || isSeq(given) || isLazyList(given)) {
 			// Every key: values still to come are computed here. A
 			// sequence of keys is read where it is: the keys of one
 			// subscript can be asked for more than once.
@@ -564,21 +594,55 @@ extension Runtime {
 				listPush(keys, nilValue)
 				continue
 			}
-			let isCode = positional && slot.isObject && (heap.isInvocable(slot) || heap.isDispatcher(slot))
-			if slot.isContainer || !(heap.isList(slot) || isRange(slot) || isSeq(slot) || isCode) {
+			if slot.isContainer || !slot.isObject {
+				// One index or key, as nearly every element of the list
+				// is: a number, or a variable.
 				listPush(keys, slot)
 				continue
 			}
-			// A list in the list is a slice in the slice; code is asked
-			// and gives one index, or such a list.
+			// A range or a sequence, told in line by its type; a type
+			// object is neither.
+			let type = heap.typeID(of: slot)
+			let isWalked = (type == .range || type == .seq) && !heap.header(of: slot.ref).isTypeObject
+			let isCode = positional && (heap.isInvocable(slot) || heap.isDispatcher(slot))
+			let isStar = positional && heap.isDefined(slot) && type == .whatever
+			if !(heap.isList(slot) || isWalked || isCode || isStar) {
+				listPush(keys, slot)
+				continue
+			}
+			// A list in the list is a slice in the slice, and so is the
+			// star, which stands for every element; code is asked and
+			// gives one index, or such a list. A slice in the slice that
+			// stands for no element at all leaves nothing behind.
 			let inner = heap.keep(makeEmptyList(type: .list))
 			if try appendSubscriptKeys(slot, in: target, positional: positional, to: inner) {
-				listPush(keys, inner)
+				if heap.listCount(inner.ref) > 0 {
+					listPush(keys, inner)
+				}
 			} else if heap.listCount(inner.ref) > 0 {
 				listPush(keys, heap.listSlot(inner.ref, 0))
 			}
 		}
 		return true
+	}
+
+	// The last index a range of indices stands for when its lower end is
+	// the star, which a range keeps as `-Inf`: the upper end when it is a
+	// whole number, the last element of the target when there is none.
+	// Nil for every other range. The target lies in rooted memory.
+	mutating func lastIndexOfRangeFromStar(_ range: ObjRef, in target: Value) throws(Raise) -> Int64? {
+		let min = heap.field(range, RangeLayout.min)
+		guard min.isNum, min.numValue == -.infinity else {
+			return nil
+		}
+		let max = heap.field(range, RangeLayout.max)
+		if isPositiveInfinity(max) {
+			return try positionCount(of: target) - 1
+		}
+		guard max.isInt else {
+			return nil
+		}
+		return rangeFlags(range).contains(.excludesMax) ? max.intValue - 1 : max.intValue
 	}
 
 	// Appends the keys a lazy list of indices stands for in `[ ]`: the
@@ -620,7 +684,9 @@ extension Runtime {
 			if !key.isContainer && (heap.isList(key) || isRange(key) || isSeq(key) || isCode) {
 				let inner = heap.keep(makeEmptyList(type: .list))
 				if try appendSubscriptKeys(key, in: target, positional: true, to: inner) {
-					listPush(keys, inner)
+					if heap.listCount(inner.ref) > 0 {
+						listPush(keys, inner)
+					}
 				} else if heap.listCount(inner.ref) > 0 {
 					listPush(keys, heap.listSlot(inner.ref, 0))
 				}
@@ -748,6 +814,9 @@ extension Runtime {
 		if index.isContainer || index.isInt {
 			return try singleElement(of: target, at: index, positional: positional, forStore: forStore)
 		}
+		if positional && isTwoStars(index) {
+			return try leafElements(of: target)
+		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		if positional, index.isAbsent || (index.isObject && heap.isDefined(index) && heap.typeID(of: index) == .whatever) {
@@ -784,6 +853,17 @@ extension Runtime {
 			}
 			return try singleElement(of: target, at: key, positional: positional, forStore: forStore)
 		}
+		if positional && forStore {
+			// Asked in line first: an array, which is what a slice is
+			// assigned to nearly always, never gets as far as the call.
+			let held = heap.decont(target)
+			if heap.isList(held) && !heap.isArray(held) && isWritableBuffer(held) {
+				// The bytes of a buffer are no containers: the slice that
+				// is assigned to is one of containers that store into the
+				// buffer.
+				return try bufferSliceElements(of: held, keys: keys)
+			}
+		}
 		let slice = heap.keep(try sliceElements(of: target, keys: keys, positional: positional, forStore: forStore && !positional))
 		if positional, !heap.isList(index), !isSeq(index), nativeArrayKind(heap.decont(target)) != nil {
 			return nativeSlice(slice, of: heap.decont(target))
@@ -812,6 +892,16 @@ extension Runtime {
 			position += 1
 			if !key.isContainer && heap.isList(key) {
 				listPush(result, try sliceElements(of: target, keys: key, positional: positional, forStore: forStore))
+			} else if positional {
+				do {
+					listPush(result, try singleElement(of: target, at: key, positional: true, forStore: forStore))
+				} catch {
+					// An index that points at no element anywhere is the
+					// failure of the one element it was written for; among
+					// the indices of a slice there is no place for it, and
+					// it is thrown.
+					throw asThrown(error)
+				}
 			} else {
 				listPush(result, try singleElement(of: target, at: key, positional: positional, forStore: forStore))
 			}
