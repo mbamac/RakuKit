@@ -1955,7 +1955,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				// These hold `Nil` until something is stored.
 				let descriptor = runtime.makeDescriptor(constraint: .mu, defaultValue: runtime.nilValue, name: name)
 				storage = runtime.makeScalar(descriptor: descriptor)
-			} else if name.hasPrefix("$") {
+			} else if name.hasPrefix("$") || name.hasPrefix("&") {
+				// A variable with `&` holds code the way one with `$` holds
+				// any value: in a container. A routine went another way
+				// above.
 				storage = runtime.makeScalar(descriptor: runtime.core.defaultDescriptor)
 			} else {
 				return

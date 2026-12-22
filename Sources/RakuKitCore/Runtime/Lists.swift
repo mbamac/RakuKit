@@ -219,7 +219,9 @@ enum CoreLists {
 		let position = Int(place.position)
 		if runtime.isSeq(object) {
 			// Produced now, if it has not been yet. The `Seq` lies in the
-			// register of the operand, or in the container that does.
+			// register of the operand, or in the container that does. An
+			// index reads the values where they are, so they are kept.
+			try runtime.keepSeq(object)
 			let value = try runtime.seqValue(object, at: position)
 			return value.isAbsent ? runtime.nilValue : value
 		}
@@ -628,6 +630,8 @@ extension Runtime {
 	mutating func positionCount(of target: Value) throws(Raise) -> Int64 {
 		let object = heap.decont(target)
 		if isSeq(object) {
+			// Counted for an index, which leaves the values where they are.
+			try keepSeq(object)
 			let list = try reify(object)
 			return Int64(heap.listCount(list.ref))
 		}
@@ -891,6 +895,8 @@ extension Runtime {
 				// written with parts is computed by the assignment.
 				try reifyUntilLazyPart(source)
 			}
+			// The array is the reader of a sequence.
+			try claimSeq(source)
 			try setPending(array, from: source)
 			heap.setAux(of: array, to: heap.aux(of: array) & ~AttributeMark.unassigned)
 			return
@@ -948,6 +954,8 @@ extension Runtime {
 			// Values without a known end cannot be read to their end, and
 			// do not have to be: every target in front takes one value,
 			// and an array behind them takes the rest when it is asked.
+			// The targets are the reader of a sequence.
+			try claimSeq(source)
 			let iterator = heap.keep(try makeValueIterator(over: source))
 			if iterator.isObject && heap.typeID(of: iterator) == .forIterator {
 				whole = heap.keep(makeEmptyList(type: .list, capacity: needed))

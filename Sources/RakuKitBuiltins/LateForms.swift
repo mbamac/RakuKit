@@ -81,11 +81,13 @@ enum LateForms {
 
 	// MARK: Routine forms
 
-	// `rotate(@list, n = 1)`: what `.rotate` of the list gives.
+	// `rotate(@list, n = 1)`: what `.rotate` of the list gives. A `Seq`
+	// bound to the list stays readable, as for any parameter `@`.
 	static func rotateRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		guard arguments.count == 1 || arguments.count == 2 else {
 			throw runtime.fail(.wrongArgumentCount, "rotate takes 1 or 2 arguments, but got \(arguments.count)")
 		}
+		try runtime.keepSeq(runtime.heap.decont(arguments[0]))
 		var rest: [Value] = []
 		if arguments.count == 2 {
 			rest.append(arguments[1])

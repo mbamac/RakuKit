@@ -58,12 +58,17 @@ enum TypeAndEquivalence {
 		// types, are told apart without reading (`equivalent`).
 		let left = runtime.heap.decont(arguments[0])
 		let right = runtime.heap.decont(arguments[1])
+		// A sequence another reader has taken cannot be compared: the
+		// comparison below would drop that failure and answer false.
+		if left != right, runtime.isConsumedSeq(left) || runtime.isConsumedSeq(right) {
+			throw runtime.seqConsumed()
+		}
 		if left != right, isLazyOperand(runtime, left), isLazyOperand(runtime, right),
 			runtime.heap.typeID(of: left) == runtime.heap.typeID(of: right)
 		{
 			throw runtime.lazyListRefused("eqv")
 		}
-		return .bool(equivalent(&runtime, arguments[0], arguments[1]))
+		return .bool(try equivalent(&runtime, arguments[0], arguments[1]))
 	}
 
 	// Whether an operand of `eqv` is a `Seq` or a positional object that
@@ -77,9 +82,13 @@ enum TypeAndEquivalence {
 	/// container counts as what it holds, and type objects are equal only
 	/// to themselves. Paths and captures compare by what they hold
 	/// (`Paths.equivalent`, `Captures.equivalent`), versions by their order
-	/// (`Versions.equivalent`). Anything else
-	/// compares as `===` does.
-	static func equivalent(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) -> Bool {
+	/// (`Versions.equivalent`). A junction compares through its values
+	/// (`junctionEquivalent`). Anything else compares as `===` does.
+	///
+	/// A value that cannot be computed makes the answer false; the one
+	/// failure thrown on is a `take` of the code that computes it, on its
+	/// way to its `gather` (`Runtime.isTakePending`).
+	static func equivalent(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Bool {
 		let a = runtime.heap.decont(lhs)
 		let b = runtime.heap.decont(rhs)
 		if a.isAbsent || b.isAbsent {
@@ -94,6 +103,9 @@ enum TypeAndEquivalence {
 		let rightIsType = Support.isTypeObject(runtime, b)
 		if leftIsType || rightIsType {
 			return leftIsType && rightIsType && runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b)
+		}
+		if runtime.isJunction(a) || runtime.isJunction(b) {
+			return try junctionEquivalent(&runtime, a, b)
 		}
 		if runtime.heap.isList(a) && runtime.heap.isList(b) {
 			if a == b {
@@ -122,12 +134,15 @@ enum TypeAndEquivalence {
 					}
 					let left = runtime.heap.listSlot(a.ref, Int64(index))
 					let right = runtime.heap.listSlot(b.ref, Int64(index))
-					if !equivalent(&runtime, left, right) {
+					if !(try equivalent(&runtime, left, right)) {
 						return false
 					}
 					index += 1
 				}
 			} catch {
+				if runtime.isTakePending {
+					throw error
+				}
 				// A list whose values cannot be computed is equivalent to
 				// nothing; its failure is dropped.
 				if runtime.takeFailure() == nil {
@@ -136,8 +151,9 @@ enum TypeAndEquivalence {
 				return false
 			}
 		}
-		// Sequences: the values of both, in order. One that is lazy is
-		// not read, and is equivalent to itself only.
+		// Sequences: the values of both, side by side, up to the first
+		// pair that differs. One that is lazy is not read, and is
+		// equivalent to itself only.
 		if runtime.isSeq(a) && runtime.isSeq(b) {
 			if a == b {
 				return true
@@ -146,12 +162,32 @@ enum TypeAndEquivalence {
 				return false
 			}
 			do {
+				try runtime.claimSeq(a)
+				try runtime.claimSeq(b)
 				// The values a sequence has produced stay with it, so
-				// both lists live as long as the operands.
-				let left = try runtime.reify(a)
-				let right = try runtime.reify(b)
-				return equivalent(&runtime, left, right)
+				// each lives as long as its operand.
+				var index = 0
+				var same = true
+				while true {
+					let left = try runtime.seqValue(a, at: index)
+					let right = try runtime.seqValue(b, at: index)
+					if left.isAbsent || right.isAbsent {
+						same = left.isAbsent && right.isAbsent
+						break
+					}
+					if !(try equivalent(&runtime, left, right)) {
+						same = false
+						break
+					}
+					index += 1
+				}
+				Support.endReading(&runtime, a, b)
+				return same
 			} catch {
+				if runtime.isTakePending {
+					Support.readAgain(&runtime, a, b)
+					throw error
+				}
 				// A sequence that cannot be read is equivalent to
 				// nothing; its failure is dropped.
 				if runtime.takeFailure() == nil {
@@ -168,8 +204,10 @@ enum TypeAndEquivalence {
 			guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) else {
 				return false
 			}
-			return equivalent(&runtime, runtime.heap.pairKey(a.ref), runtime.heap.pairKey(b.ref))
-				&& equivalent(&runtime, runtime.heap.pairValue(a.ref), runtime.heap.pairValue(b.ref))
+			guard try equivalent(&runtime, runtime.heap.pairKey(a.ref), runtime.heap.pairKey(b.ref)) else {
+				return false
+			}
+			return try equivalent(&runtime, runtime.heap.pairValue(a.ref), runtime.heap.pairValue(b.ref))
 		}
 		// Hashes: the same type, the same keys, equivalent values under
 		// each key; the order of the keys does not matter.
@@ -187,9 +225,10 @@ enum TypeAndEquivalence {
 				let key = runtime.heap.hashEntryKey(a.ref, entry)
 				if !key.isAbsent {
 					let other = runtime.hashFind(b.ref, runtime.heap.string(of: key))
-					if other.isAbsent
-						|| !equivalent(&runtime, runtime.heap.hashEntrySlot(a.ref, entry), other)
-					{
+					if other.isAbsent {
+						return false
+					}
+					if !(try equivalent(&runtime, runtime.heap.hashEntrySlot(a.ref, entry), other)) {
 						return false
 					}
 				}
@@ -201,13 +240,13 @@ enum TypeAndEquivalence {
 			return Paths.equivalent(runtime, a, b)
 		}
 		if Captures.isCapture(runtime, a) && Captures.isCapture(runtime, b) {
-			return Captures.equivalent(&runtime, a, b)
+			return try Captures.equivalent(&runtime, a, b)
 		}
 		if Versions.isVersion(runtime, a) && Versions.isVersion(runtime, b) {
 			return Versions.equivalent(&runtime, a, b)
 		}
 		if runtime.isRange(a) && runtime.isRange(b) {
-			return RangeMethods.equivalent(&runtime, a, b)
+			return try RangeMethods.equivalent(&runtime, a, b)
 		}
 		if ValueIdentity.identical(&runtime, a, b) {
 			return true
@@ -217,20 +256,63 @@ enum TypeAndEquivalence {
 		if a.isObject && b.isObject && runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b)
 			&& runtime.types.isClass(runtime.heap.typeID(of: a))
 		{
-			return sameRakuForm(&runtime, a, b)
+			return try sameRakuForm(&runtime, a, b)
 		}
 		return false
 	}
 
+	// Elements of two structures where one of them is a junction: the
+	// comparison is made for each value of the junction, as a call would
+	// be, and the junction of the answers is taken for its truth. With
+	// two junctions the one whose values are taken first is the left
+	// `all` or `none`, then the right one, then the left one.
+	static func junctionEquivalent(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool {
+		let leftParts = runtime.junctionParts(a)
+		let rightParts = runtime.junctionParts(b)
+		var threadsLeft = leftParts != nil
+		if let left = leftParts, let right = rightParts {
+			let leftFirst = left.kind == .all || left.kind == .none
+			let rightFirst = right.kind == .all || right.kind == .none
+			threadsLeft = leftFirst || !rightFirst
+		}
+		guard let parts = threadsLeft ? leftParts : rightParts else {
+			return false
+		}
+		let total = runtime.heap.listCount(parts.values.ref)
+		var holding = 0
+		var index = 0
+		while index < total {
+			let value = runtime.listValue(parts.values.ref, index)
+			if try threadsLeft ? equivalent(&runtime, value, b) : equivalent(&runtime, a, value) {
+				holding += 1
+			}
+			index += 1
+		}
+		switch parts.kind {
+		case .any:
+			return holding > 0
+		case .all:
+			return holding == total
+		case .one:
+			return holding == 1
+		case .none:
+			return holding == 0
+		}
+	}
+
 	// Whether two values have the same `.raku` text. A `.raku` that fails
-	// makes them different; its failure is dropped.
-	static func sameRakuForm(_ runtime: inout Runtime, _ a: Value, _ b: Value) -> Bool {
+	// makes them different; its failure is dropped, all but a `take` on
+	// its way to its `gather`.
+	static func sameRakuForm(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool {
 		let raku = runtime.symbols.intern("raku")
 		do {
 			let left = try runtime.stringify(runtime.callMethod(raku, on: a))
 			let right = try runtime.stringify(runtime.callMethod(raku, on: b))
 			return left == right
 		} catch {
+			if runtime.isTakePending {
+				throw error
+			}
 			if runtime.takeFailure() == nil {
 				_ = runtime.takeFault()
 			}
@@ -537,6 +619,9 @@ enum TypeAndEquivalence {
 			}
 			elements = runtime.heap.keep(try runtime.reify(topic))
 		} else if runtime.isSeq(topic) {
+			// A sequence matched against a list is read where it is: its
+			// values are kept.
+			try runtime.keepSeq(topic)
 			elements = try runtime.reify(topic)
 		} else if runtime.heap.isHash(topic) {
 			elements = runtime.heap.keep(runtime.hashPairs(topic.ref))
@@ -604,11 +689,22 @@ enum TypeAndEquivalence {
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let list = runtime.heap.keep(try runtime.reify(invocant))
-		guard runtime.heap.isList(list) else {
-			return .bool(false)
+		do {
+			let list = runtime.heap.keep(try runtime.reify(invocant))
+			guard runtime.heap.isList(list) else {
+				return .bool(false)
+			}
+			let answer = try runtime.callMethod(runtime.symbols.intern("ACCEPTS"), on: list, [runtime.heap.decont(arguments[1])])
+			Support.endReading(&runtime, invocant)
+			return answer
+		} catch {
+			// A `take` passing on out of the topic stops the match after
+			// the sequence has been read; it is carried out again.
+			if runtime.isTakePending {
+				Support.readAgain(&runtime, invocant)
+			}
+			throw error
 		}
-		return try runtime.callMethod(runtime.symbols.intern("ACCEPTS"), on: list, [runtime.heap.decont(arguments[1])])
 	}
 
 	// Whether a value says it is lazy (`.is-lazy`); a type object or a
@@ -709,6 +805,9 @@ enum TypeAndEquivalence {
 		do {
 			number = try runtime.numify(topic)
 		} catch {
+			if runtime.isTakePending {
+				throw error
+			}
 			_ = runtime.takeFault()
 			if runtime.heap.isJunction(topic) {
 				// Matched with each value of the junction instead.

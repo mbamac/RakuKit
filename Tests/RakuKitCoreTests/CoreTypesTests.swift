@@ -96,6 +96,7 @@ let coreExceptionClassCases: [ExceptionClassCase] = [
 	ExceptionClassCase(name: "CX::Done", parent: "Exception"),
 	ExceptionClassCase(name: "X::Phaser::PrePost", parent: "Exception"),
 	ExceptionClassCase(name: "X::Hash::Store::OddNumber", parent: "Exception"),
+	ExceptionClassCase(name: "X::Seq::Consumed", parent: "Exception"),
 ]
 
 /// The names that stand for roles until roles exist: types of their own,
@@ -162,7 +163,7 @@ let coreNativeTypeCount = Runtime.nativeTypeNames.count
 /// the type of iterators that can tell their length, under `Iterator`. The
 /// name of the last one comes from the core, so that a renamed type does not
 /// need a second edit here.
-let coreIteratorTypeNames: [String] = ["Iterator", "IterationEnd", Runtime.predictiveIteratorTypeName]
+let coreIteratorTypeNames: [String] = [Runtime.iteratorTypeName, "IterationEnd", Runtime.predictiveIteratorTypeName]
 
 /// The two types that follow `Stash`: the type of signatures and the type of
 /// the value `**` stands for.
@@ -673,7 +674,7 @@ struct CoreTypesTests {
 		// The methods every object has, in the order the runtime installs
 		// them: first the two of the core methods, then those of classes.
 		var builtIn: [Symbol] = []
-		for name in ["defined", "WHAT", "CREATE", "new", "bless", "clone", "list", "hash", "HOW", "WHERE", "WHICH", "REPR", "!mixin-init", "does", "WHO"] {
+		for name in ["defined", "WHAT", "CREATE", "new", "bless", "clone", "list", "hash", "HOW", "WHERE", "WHICH", "REPR", "!mixin-init", "does", "WHO", "iterator"] {
 			builtIn.append(runtime.symbols.intern(name))
 		}
 		let one = runtime.symbols.intern("one")

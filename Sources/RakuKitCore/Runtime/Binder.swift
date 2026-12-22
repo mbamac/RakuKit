@@ -200,7 +200,11 @@ enum CoreControl {
 		let value = runtime.heap.decont(arguments[0])
 		let expected = runtime.heap.typeID(of: arguments[1])
 		let actual = runtime.heap.typeID(of: value)
-		if actual == .null || !runtime.typeConforms(actual, to: expected) {
+		// The type tables are asked first, as `typeConforms` asks them: they
+		// are reached through one pointer, while a call of a method that
+		// borrows the whole runtime may be handed a copy of it, and this
+		// runs for every turn of a loop.
+		if actual == .null || !(runtime.types.isSubtype(actual, of: expected) || runtime.typeConforms(actual, to: expected)) {
 			if arguments.count == 4 && arguments[3].isBool && arguments[3].boolValue {
 				throw runtime.plainBindingTypeFailure(expected: expected, value)
 			}
@@ -683,8 +687,13 @@ extension Runtime {
 				}
 			}
 		} else if sigil == ParameterInfo.Sigil.array.rawValue {
-			if !heap.isList(value) && !passesForSigil(value, classSupport.positionalRole) {
-				throw argumentTypeFailure(code, slot, expected: "Positional", type: nil, value)
+			if !heap.isList(value) {
+				guard passesForSigil(value, classSupport.positionalRole) else {
+					throw argumentTypeFailure(code, slot, expected: "Positional", type: nil, value)
+				}
+				// A `Seq` bound to `@` is read through the values it
+				// keeps, any number of times.
+				try keepSeq(value)
 			}
 		} else if sigil == ParameterInfo.Sigil.hash.rawValue {
 			if !heap.isHash(value) && !passesForSigil(value, classSupport.associativeRole) {
@@ -1056,6 +1065,9 @@ extension Runtime {
 		guard !argument.isContainer, isLazySource(argument) else {
 			return false
 		}
+		// A collecting parameter reads a sequence where it is: the values
+		// are kept, and the same sequence can be passed again.
+		try keepSeq(argument)
 		let iterator = try makeValueIterator(over: argument)
 		guard iterator.isObject, heap.typeID(of: iterator) == .forIterator else {
 			return false
@@ -1169,6 +1181,8 @@ extension Runtime {
 			// its pending part.
 			return true
 		} else if isSeq(single) || isRange(single) {
+			// The values of a sequence are kept: see `slurpLazily`.
+			try keepSeq(single)
 			elements = heap.keep(try reify(single))
 		} else if heap.isHash(single) {
 			elements = heap.keep(hashPairs(single.ref))
@@ -1225,6 +1239,8 @@ extension Runtime {
 		if !argument.isContainer && (heap.isList(argument) || isSeq(argument) || isRange(argument)) {
 			let scope = heap.openScope()
 			defer { heap.closeScope(scope) }
+			// The values of a sequence are kept: see `slurpLazily`.
+			try keepSeq(argument)
 			// Every element, or a refusal: nothing is left out silently.
 			let elements = heap.keep(try wholeList(of: argument))
 			var index = 0

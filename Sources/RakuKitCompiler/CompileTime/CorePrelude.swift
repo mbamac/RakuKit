@@ -46,6 +46,10 @@ extension Compiler {
 		"core::Types",
 		// The reductions before the methods of lists, which fold with them.
 		"core::Metaops",
+		// The buffer of iterators, and which types do the roles of
+		// iterators (the roles themselves come with `core::Types`), before
+		// the methods that walk with them.
+		"core::Iterators",
 		"core::Lists",
 		"core::Sets",
 	]

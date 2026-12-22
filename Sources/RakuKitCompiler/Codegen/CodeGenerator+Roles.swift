@@ -179,6 +179,11 @@ extension CodeGenerator {
 			guard let found = typeID(named: written.name.text, from: outer, runtime) else {
 				throw notYetImplemented("The type '\(written.name.text)'", at: written.range.lowerBound)
 			}
+			// A built-in role that stands in as a type gives the class
+			// no method: the class passes for it, and that is all.
+			if written.arguments == nil, runtime.declareBuiltinRole(found, doneBy: type) {
+				continue
+			}
 			guard runtime.types.isRole(found) else {
 				throw compileTimeError(
 					"X::Composition::NotComposable",
@@ -281,7 +286,7 @@ extension CodeGenerator {
 			guard let other = typeID(named: done.name.text, from: scope, runtime) else {
 				continue
 			}
-			guard runtime.types.isRole(other) else {
+			guard runtime.types.isRole(other) || runtime.isBuiltinRole(other) else {
 				throw compileTimeError(
 					"X::Composition::NotComposable",
 					"\(done.name.text) is not composable, so \(declaration.name.text) cannot compose it",

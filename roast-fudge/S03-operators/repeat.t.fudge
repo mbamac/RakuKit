@@ -5,10 +5,3 @@
 # predicate then dies inside the test routine and ends the file: skip, not todo.
 @@ warns-like { 'x' x Int }, *.contains('uninitialized' & 'numeric'),
 #?rakukit skip 'stage 52: library warnings as text (warns-like)'
-# The subtest needs the Iterator protocol (Seq.iterator, stage 24); calling the
-# missing method ends the file, so the body is hidden by an embedded comment
-# opened and closed by emit and the skip stands for the 6 assertions of its plan.
-@@ plan +my @tests
-#?rakukit emit skip('stage 24: Iterator protocol (Seq.iterator)', 6); #`{
-@@ # https://github.com/rakudo/rakudo/issues/3660
-#?rakukit emit };#`('stage 24: end of the skipped subtest body')

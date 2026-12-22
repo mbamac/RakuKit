@@ -212,8 +212,9 @@ enum ListMethods {
 			return runtime.makeEmptyList(type: .list)
 		}
 		if runtime.isSeq(invocant) {
-			// The list `.list` gives, none of whose values is produced here.
-			return try runtime.cachedList(of: invocant)
+			// The list `.list` gives, none of whose values is produced
+			// here: the reader of the sequence.
+			return try runtime.consumingList(of: invocant)
 		}
 		if runtime.isLazyList(invocant) {
 			return try runtime.makeSeq(over: invocant)
@@ -254,7 +255,8 @@ enum ListMethods {
 		if Support.isTypeObject(runtime, invocant) {
 			throw Support.typeObjectInvocant(&runtime, "lazy", runtime.typeName(of: invocant), invocant)
 		}
-		return try runtime.makeSeq(over: invocant, lazy: true)
+		// A `Seq` stays free for other readers until the new one is read.
+		return try runtime.makeSeq(over: invocant, lazy: true, claimingLate: true)
 	}
 
 	// `.is-lazy` of a value that is not a sequence: false.
@@ -268,6 +270,10 @@ enum ListMethods {
 		let invocant = runtime.heap.decont(arguments[0])
 		guard runtime.isSeq(invocant) else {
 			return .bool(false)
+		}
+		// A sequence another reader has taken has no answer.
+		if runtime.isConsumedSeq(invocant) {
+			throw runtime.seqConsumed()
 		}
 		return .bool(runtime.reach(of: invocant) >= .lazy)
 	}
@@ -476,14 +482,24 @@ enum ListMethods {
 	// container; any other value is its only value. The result is a `Seq`;
 	// a source whose values cannot all be asked for gives one that takes
 	// them on demand.
+	//
+	// A number of levels (`.flat(2)`) takes lists apart only that deep;
+	// `:hammer` takes apart lists held in containers too.
 	static func anyFlat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
+		// Asked before anything else is called, which would not see them.
+		let hammer = try runtime.namedFlag("hammer", of: arguments)
+		let levels = arguments.count > 1 ? try flatLevels(&runtime, arguments[1]) : Int.max
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		if isOpenEnded(runtime, invocant) {
 			return try lazyFlat(&runtime, invocant)
 		}
 		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		if (hammer || levels != Int.max) && isFlattenable(runtime, runtime.heap.decont(invocant)) {
+			try flattenLevels(&runtime, runtime.heap.decont(invocant), into: result, levels: levels, hammer: hammer)
+			return try flatResult(&runtime, result, tail: .absent, of: invocant)
+		}
 		var tail = Value.absent
 		if runtime.heap.isList(invocant) {
 			try flattenElements(&runtime, of: invocant, into: result, tail: &tail)
@@ -496,6 +512,74 @@ enum ListMethods {
 			runtime.listPush(result, invocant)
 		}
 		return try flatResult(&runtime, result, tail: tail, of: invocant)
+	}
+
+	// The number of levels `.flat` takes lists apart to: `*`, an infinity
+	// and a negative number are no limit; any other number counts as its
+	// integer part.
+	static func flatLevels(_ runtime: inout Runtime, _ argument: Value) throws(Raise) -> Int {
+		let given = runtime.heap.decont(argument)
+		if given.isObject && runtime.heap.typeID(of: given) == .whatever {
+			return Int.max
+		}
+		let number = try runtime.numify(given)
+		if number.isInt {
+			return number.intValue < 0 ? Int.max : Int(number.intValue)
+		}
+		let real = Ordering.double(&runtime, number)
+		if real.isNaN || real < 0 || real >= Double(Int.max) {
+			return Int.max
+		}
+		return Int(real)
+	}
+
+	// Whether `.flat` takes a value apart: a defined list, `Seq`, range or
+	// hash.
+	static func isFlattenable(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		guard value.isObject, runtime.heap.isDefined(value) else {
+			return false
+		}
+		return runtime.heap.isList(value) || runtime.isSeq(value) || runtime.isRange(value) || runtime.heap.isHash(value)
+	}
+
+	// Appends the values of a list, `Seq`, range or hash (outside of a
+	// container), each taken apart as far as `levels` more levels allow; a
+	// value held in a container only with `hammer`. A value that is not
+	// taken apart is appended as it lies, its container included. A value
+	// with no known end that would be taken apart is refused.
+	static func flattenLevels(_ runtime: inout Runtime, _ source: Value, into result: Value, levels: Int, hammer: Bool) throws(Raise) {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let list: Value
+		var pairs = false
+		if runtime.heap.isList(source) {
+			try runtime.refuseLazy(source, "flat")
+			list = source
+		} else if runtime.isSeq(source) || runtime.isRange(source) {
+			if isOpenEnded(runtime, source) {
+				throw runtime.lazyListRefused("flat", onto: "List")
+			}
+			list = try runtime.heap.keep(runtime.reify(source))
+		} else {
+			list = runtime.heap.keep(runtime.hashPairs(source.ref))
+			pairs = true
+		}
+		var index = 0
+		while index < runtime.heap.reifiedCount(list.ref) {
+			let slot = runtime.heap.listSlot(list.ref, Int64(index))
+			if slot.isAbsent || pairs {
+				// An element never assigned is the default of the elements.
+				runtime.listPush(result, runtime.listValue(list.ref, index))
+			} else {
+				let content = runtime.heap.decont(slot)
+				if levels > 0 && (hammer || !slot.isContainer) && isFlattenable(runtime, content) {
+					try flattenLevels(&runtime, content, into: result, levels: levels - 1, hammer: hammer)
+				} else {
+					runtime.listPush(result, slot)
+				}
+			}
+			index += 1
+		}
 	}
 
 	// MARK: Routines
@@ -527,10 +611,20 @@ enum ListMethods {
 			return try flatResult(&runtime, result, tail: tail, of: only)
 		}
 		var index = 0
-		while index < arguments.count {
-			try flatten(&runtime, arguments[index], into: result, tail: &tail)
-			index += 1
+		do {
+			while index < arguments.count {
+				try flatten(&runtime, arguments[index], into: result, tail: &tail)
+				index += 1
+			}
+		} catch {
+			// A `take` passing on out of the values of one argument stops
+			// the routine, which is carried out again from the start.
+			if runtime.isTakePending {
+				Support.readAgain(&runtime, (0..<arguments.count).map { arguments[$0] })
+			}
+			throw error
 		}
+		Support.endReading(&runtime, (0..<arguments.count).map { arguments[$0] })
 		return try flatResult(&runtime, result, tail: tail, of: .absent)
 	}
 
@@ -743,7 +837,11 @@ enum ListMethods {
 		if runtime.isSeq(invocant) && runtime.isLazySource(invocant) {
 			throw runtime.lazyListRefused(".end")
 		}
-		try runtime.refuseLazy(invocant, ".elems")
+		if !runtime.isSeq(invocant) {
+			// A sequence is left to its `.elems`, which may know the
+			// number without producing a value.
+			try runtime.refuseLazy(invocant, ".elems")
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let count = runtime.heap.keep(runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("elems"), on: invocant)))

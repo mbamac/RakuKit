@@ -84,13 +84,21 @@ struct GatherProgramTests {
 		#expect(result.printed == "before\n")
 	}
 
-	// A sequence of this program remembers what it produced, so it can be
-	// walked again; the language says it was consumed.
-	@Test("a sequence can be walked a second time")
+	// The first walk consumes the sequence
+	@Test("a sequence walked a second time throws")
 	func walkedTwice() throws {
 		try expectOutput(
 			PrintedCase(
-				"my $s = gather { take 1; take 2 }; my $n = 0; for $s.list { $n++ }; for $s.list { $n++ }; say $n", "4\n"))
+				"my $s = gather { take 1; take 2 }; my $n = 0; for $s.list { $n++ }; try { for $s.list { $n++ } }; say $!.^name; say $n",
+				"X::Seq::Consumed\n2\n"))
+	}
+
+	@Test("a cached sequence can be walked a second time")
+	func cachedWalkedTwice() throws {
+		try expectOutput(
+			PrintedCase(
+				"my $s = (gather { take 1; take 2 }).cache; my $n = 0; for $s.list { $n++ }; for $s.list { $n++ }; say $n",
+				"4\n"))
 	}
 
 	@Test("many sequences one after another")

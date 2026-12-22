@@ -90,10 +90,12 @@ extension CodeGenerator {
 		if asValue {
 			builder.emit(.decont, values.advanced(by: 1), values.advanced(by: 1))
 		}
-		if turnsAreTaken(of: values), let take = runtime.findRoutine("take-rw") {
+		if turnsAreTaken(of: values), let take = runtime.findRoutine(Runtime.produceRWRoutineName) {
 			// The loop of a lazy sequence stops here until the next value
 			// is asked for; a `Slip` gives its elements where the
-			// sequence takes the value in.
+			// sequence takes the value in. The turn is handed to the
+			// sequence of the loop itself: a `take` the body wrote is
+			// for the `gather` around the loop, and passes through.
 			builder.emitCallNative(take, values.advanced(by: 1), argumentCount: 1)
 			return
 		}

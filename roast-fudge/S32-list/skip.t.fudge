@@ -1,0 +1,10 @@
+# The private method !SET-SELF in the local class is stage 35. The subtest
+# (1 assertion) is hidden in an embedded comment that emit opens and closes
+# (emit joins its text with the next line); the comment closes before the next
+# line that stays. This file imports only a few routines of the test module (skip
+# is the list routine under test), so the skipped assertion is reported with a
+# passing is and the usual SKIP text.
+@@ subtest '.skip-all and .push-all on slipping slippy iterators' => {
+#?rakukit emit is(1, 1, '# SKIP stage 35: private methods');#`{{
+@@ # https://github.com/Raku/old-issue-tracker/issues/6558
+#?rakukit emit }}#`('stage 35: end of the skipped subtest');

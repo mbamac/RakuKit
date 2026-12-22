@@ -206,7 +206,8 @@ enum Ordering {
 	/// The order of two values as `cmp` gives it.
 	///
 	/// Two real numbers compare by value; a NaN sorts as its text does, so
-	/// it is after every number. A real number and anything else compare
+	/// it is after every number. Two allomorphs of equal numbers compare
+	/// by their texts. A real number and anything else compare
 	/// by their texts, except that an infinity is before or after
 	/// everything. Two pairs compare by key and then by value; two ranges
 	/// by their ends; two lists element by element and then by length,
@@ -229,7 +230,13 @@ enum Ordering {
 		let leftReal = isReal(runtime, a)
 		let rightReal = isReal(runtime, b)
 		if leftReal && rightReal {
-			return try compareReals(&runtime, a, b)
+			let order = try compareReals(&runtime, a, b)
+			// Two allomorphs of the same number are told apart by their
+			// texts, so that `<42>` and `<0042>` have an order.
+			if order == 0 && Allomorphs.isAllomorph(runtime, a) && Allomorphs.isAllomorph(runtime, b) {
+				return try compareTexts(&runtime, a, b)
+			}
+			return order
 		}
 		if runtime.isRange(a) || runtime.isRange(b) {
 			if let order = try compareWithRange(&runtime, a, b, leftReal: leftReal, rightReal: rightReal) {
@@ -414,9 +421,14 @@ enum Ordering {
 	}
 
 	// The elements of a value as a list; the pairs of a hash sorted. A
-	// lazy `Seq` or a range without an end gives a list whose elements
-	// are computed when they are asked for.
+	// `Seq` gives the list of its values it keeps (`.cache`), and a
+	// range without an end a list; both compute their elements when they
+	// are asked for, so that two sequences are read side by side.
 	static func orderedElements(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Value {
+		let content = runtime.heap.decont(value)
+		if runtime.isSeq(content) {
+			return try runtime.cachedList(of: content)
+		}
 		if !runtime.heap.isList(value) && runtime.isLazySource(value) {
 			return try runtime.makeLazyList(from: value)
 		}

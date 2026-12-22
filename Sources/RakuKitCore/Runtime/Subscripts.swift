@@ -430,7 +430,10 @@ extension Runtime {
 		}
 		var list = given
 		if isRange(given) || isSeq(given) || isLazyList(given) {
-			// Every key: values still to come are computed here.
+			// Every key: values still to come are computed here. A
+			// sequence of keys is read where it is: the keys of one
+			// subscript can be asked for more than once.
+			try keepSeq(given)
 			list = heap.keep(try reify(given))
 		}
 		guard heap.isList(list) else {
@@ -480,6 +483,9 @@ extension Runtime {
 				fields: [FaultField("action", .string("slice"))]
 			)
 		}
+		// A sequence of indices is read where it is: the keys of one
+		// subscript can be asked for more than once.
+		try keepSeq(index)
 		let iterator = heap.keep(try makeValueIterator(over: index))
 		guard iterator.isObject, heap.typeID(of: iterator) == .forIterator else {
 			return
@@ -574,6 +580,8 @@ extension Runtime {
 		}
 		let object = heap.decont(target)
 		if isSeq(object) {
+			// Asked of the values where they are, so they are kept.
+			try keepSeq(object)
 			return !(try seqValue(object, at: Int(position))).isAbsent
 		}
 		if isRange(object) {

@@ -1,0 +1,5 @@
+# hyper and race are stage 56. The block holds one subtest (1 assertion in the
+# file plan); the marker goes before the opening brace, after the line that
+# declares the assertion count.
+@@17 {
+#?rakukit skip 'stage 56: hyper and race'

@@ -177,6 +177,8 @@ Errors of both: `RakuError` — an exception nothing in the program caught (a va
 
 `ElementIterator` (`final`, `Sendable`; it can be shared between threads, each `next` gives a different element) has `next() throws -> RakuValue?`: the next element (produced now, when the value produces them on demand), `nil` after the last one. Errors: what producing the element throws in the program, and the cases of `count()`.
 
+A `Seq` can be read only once in Raku, but not from the host: `elements`, `pairs` and `makeElementIterator` keep its values, so the same handle can be read again, without `X::Seq::Consumed`. A `Seq` that the program has already read gives the host only what that reading left in it.
+
 Errors of elements: `RakuError` in the cases of `call`; `count`, `elements`, `pairs` and `makeElementIterator` also throw what `.elems` throws in the program (e.g. an endless list).
 
 ### Attributes

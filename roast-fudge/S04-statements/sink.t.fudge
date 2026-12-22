@@ -1,6 +1,3 @@
-# take inside the block of map, caught by a gather around the map (stage 24).
-@@4 {
-#?rakukit skip 'stage 24: take from the block of map inside gather'
 # The is rw trait on a routine is stage 32.
 @@5 {
 #?rakukit skip 'stage 32: is rw trait on a routine'

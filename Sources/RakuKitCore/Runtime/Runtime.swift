@@ -91,7 +91,8 @@ public struct Runtime: ~Copyable {
 	// Set by `take` when it throws: what is pending is a value on its way
 	// to the consumer of the producer that runs, kept in the slot of the
 	// pending label. The loop that catches the throw suspends its task.
-	var taking: Bool
+	// Which kind of handing over it is says whose value it is (`Taking`).
+	var taking: Taking
 	// Set when an iterator object gave no value because the list it reads
 	// is being given one right now by code further down the native stack
 	// (`reifyList`), not because the values have ended. Whoever takes the
@@ -360,7 +361,7 @@ public struct Runtime: ~Copyable {
 		abandonedPC = nil
 		searchIsOver = false
 		resumeRecord = -1
-		taking = false
+		taking = .nothing
 		producers = ProducerRegistry()
 		controlSupport = ControlSupport()
 		intrinsics = CoreIntrinsics()
@@ -446,6 +447,8 @@ public struct Runtime: ~Copyable {
 		// native functions behind every other.
 		installCoreNativeTypes()
 		installCoreKeyedTypes()
+		// Three routines and one method behind those, and no type.
+		installCoreIteratorProtocol()
 	}
 
 	deinit {

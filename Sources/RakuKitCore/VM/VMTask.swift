@@ -252,6 +252,14 @@ struct VMTask: ~Copyable {
 	// True for the task of a producer (`gather`): the only kind of task
 	// a `take` can suspend.
 	var isProducer = false
+	// For the task of a producer, while it runs: the sequence is one the
+	// library made around code of the program (`SeqFlags.passesTake`),
+	// so a `take` of that code is not for it.
+	var passesTake = false
+	// Set together with `hasYielded` when the value the task stopped
+	// with is not for the sequence of its producer: whoever asked that
+	// sequence for a value throws the `take` again where it stands.
+	var yieldPasses = false
 
 	deinit {
 		munmap(UnsafeMutableRawPointer(registers), registerByteCount)

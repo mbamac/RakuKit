@@ -117,12 +117,36 @@ enum CoreJunctions {
 	// Makes a junction of the arguments from `start` on. A single
 	// argument that is a positional object outside of a container gives
 	// its elements, as a single argument does everywhere.
-	static func make(_ runtime: inout Runtime, _ kind: JunctionKind, _ arguments: Arguments, from start: Int = 0) throws(Raise) -> Value {
+	//
+	// A routine takes its values as a flattened list (`keeping`): a `Seq`
+	// given as the single argument is read and stays readable, where the
+	// method of the same name takes it for good. A single positional
+	// argument gives its elements to the routine even from a container.
+	static func make(
+		_ runtime: inout Runtime,
+		_ kind: JunctionKind,
+		_ arguments: Arguments,
+		from start: Int = 0,
+		keeping: Bool = false
+	) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let values = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: max(arguments.count - start, 0)))
 		if arguments.count - start == 1 {
 			var only = arguments[start]
+			if keeping && only.isContainer {
+				// The routine binds a single positional argument as a
+				// whole, container or not: `any($(1, 2))` has two values.
+				// Any other value in a container stays one value.
+				let content = runtime.heap.decont(only)
+				if runtime.isSeq(content) || runtime.isRange(content) || runtime.isLazyList(content) || runtime.heap.isList(content) {
+					only = content
+				}
+			}
+			if keeping && !only.isContainer {
+				// Refused here when another reader has the sequence.
+				try runtime.keepSeq(only)
+			}
 			if !only.isContainer && (runtime.isSeq(only) || runtime.isRange(only) || runtime.isLazyList(only)) {
 				only = runtime.heap.keep(try runtime.reify(only))
 			}
@@ -147,19 +171,19 @@ enum CoreJunctions {
 	}
 
 	static func any(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try make(&runtime, .any, arguments)
+		try make(&runtime, .any, arguments, keeping: true)
 	}
 
 	static func all(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try make(&runtime, .all, arguments)
+		try make(&runtime, .all, arguments, keeping: true)
 	}
 
 	static func one(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try make(&runtime, .one, arguments)
+		try make(&runtime, .one, arguments, keeping: true)
 	}
 
 	static func none(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try make(&runtime, .none, arguments)
+		try make(&runtime, .none, arguments, keeping: true)
 	}
 
 	// The operators take their operands as they are: `1|(2, 3)` has two

@@ -768,6 +768,39 @@ extension Runtime {
 		return false
 	}
 
+	/// Tells whether a type is one of the built-in roles that stand in as
+	/// types (`Numeric`, `Real`, `Stringy`, `Positional`, `Associative`,
+	/// `Callable`, `Iterable`). Such a type is no role to the type
+	/// tables, and a class or a role can do it all the same: see
+	/// ``declareBuiltinRole(_:doneBy:)``.
+	public func isBuiltinRole(_ type: TypeID) -> Bool {
+		builtinRoles[type.raw] != nil
+	}
+
+	/// Says of a class or a role that it does one of the built-in roles
+	/// that stand in as types: every type that is or does `type` passes
+	/// for the role from then on, see ``typeConforms(_:to:)``. The role
+	/// brings nothing with it: no method and no attribute.
+	///
+	/// - Parameters:
+	///   - role: One of the built-in roles.
+	///   - type: A class or a role.
+	/// - Returns: False when `role` is not one of the built-in roles;
+	///   nothing is recorded then.
+	@discardableResult
+	public mutating func declareBuiltinRole(_ role: TypeID, doneBy type: TypeID) -> Bool {
+		guard let builtin = builtinRoles[role.raw] else {
+			return false
+		}
+		// Said both when a declaration is compiled and when it runs: one
+		// entry for the pair is enough.
+		for doer in builtinRoleDoers where doer.type == type && doer.role == builtin {
+			return true
+		}
+		builtinRoleDoers.append((type: type, role: builtin))
+		return true
+	}
+
 	mutating func defineBuiltinRoles() {
 		let roles: [(String, BuiltinRole)] = [
 			("Numeric", .numeric), ("Real", .real), ("Stringy", .stringy),

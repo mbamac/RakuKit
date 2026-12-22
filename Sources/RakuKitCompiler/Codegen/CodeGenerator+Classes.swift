@@ -880,6 +880,13 @@ extension CodeGenerator {
 			try emitValue(contextualizer.content, into: window, &runtime)
 			builder.emit(.decont, window, window)
 			setLine(position)
+			if contextualizer.sigil == .array, let keep = runtime.findRoutine(Runtime.keepSequenceRoutineName) {
+				// `@( )` reads a sequence through the values it keeps, so
+				// the same sequence can stand there again; `list` alone
+				// would be its one reader. Any other value comes back as
+				// it is.
+				builder.emitCallNative(keep, window, argumentCount: 1)
+			}
 			let method = contextualizer.sigil == .array ? "list" : "hash"
 			let name = builder.constant(symbol: runtime.symbols.intern(method))
 			builder.emitCallMethod(name, window, argumentCount: 1)

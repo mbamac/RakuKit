@@ -294,7 +294,8 @@ extension CodeGenerator {
 	// built-in routines that write. See `mayLeaveFailure`: a routine of
 	// the program under one of these names is not one of them.
 	static let neverFailing: Set<String> = [
-		"return", "next", "last", "redo", "die", "fail", "exit", "take", "say", "print", "put", "note", "succeed", "proceed",
+		"return", "next", "last", "redo", "die", "fail", "exit", "take", "take-rw", "say", "print", "put", "note", "succeed", "proceed",
+		Runtime.produceRoutineName, Runtime.produceRWRoutineName,
 	]
 
 	// The names of the routines whose result, left unread, is asked what
@@ -411,6 +412,12 @@ extension CodeGenerator {
 	//
 	// A block is a block used as a value; a statement is a function made
 	// of that statement, whose names all belong to the code around it.
+	//
+	// The sequence has the values handed over and nothing else: what the
+	// code gives at its end is a value nobody reads. A sequence left
+	// there is run for what its producer does, so a `take` in the block
+	// of a `map` or in the body of a `lazy for` that ends the code still
+	// hands its values over; a failure left there is thrown.
 	@inline(never)
 	mutating func emitGather(_ prefix: StatementPrefix, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		guard let maker = runtime.findRoutine(Runtime.gatherRoutineName) else {
@@ -419,9 +426,10 @@ extension CodeGenerator {
 		let function: CompiledFunction
 		switch prefix.body {
 		case .block(let block):
-			function = try compileFunction(kind: .block, name: "", body: block, signature: nil, closureType: .block, &runtime)
+			function = try compileFunction(
+				kind: .block, name: "", body: block, signature: nil, closureType: .block, bodyIsUnread: true, &runtime)
 		case .statement(let statement):
-			function = try compileDetachedStatement(statement, name: "", at: position, &runtime)
+			function = try compileDetachedStatement(statement, name: "", valueIsUnread: true, at: position, &runtime)
 		}
 		let mark = nextRegister
 		let window = try allocate(at: position)

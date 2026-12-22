@@ -41,6 +41,9 @@ enum TextForms {
 		if runtime.heap.isRational(value) && runtime.heap.typeID(of: value) == .rat {
 			return try RationalText.string(&runtime, value)
 		}
+		// Values a `take` in the code of the program passes on from are
+		// read here, where it can reach its `gather`.
+		try runtime.produceAhead(of: value, Int.max)
 		let answer = try runtime.callMethod(runtime.names.gist, on: value)
 		// A `gist` that answers something else than a `Str` is taken
 		// through its `.Str`, as the list forms do.

@@ -1,5 +1,6 @@
 // `sort`, `reverse` and `join`: the methods that take the elements of any
-// value apart and put them in a new order or a new text.
+// value apart and put them in a new order or a new text; the routines
+// `join`, `reverse`, `head` and `tail`.
 
 import RakuKitCore
 
@@ -11,7 +12,70 @@ enum ListOrdering {
 		runtime.addMethod("reverse", to: .any, anyReverse)
 		runtime.addMethod("join", to: .any, anyJoin)
 		runtime.registerRoutine("join", joinRoutine)
-		runtime.declareSignature(of: "join", RoutineSignature("($, *@)", required: 1, most: nil))
+		runtime.declareSignature(of: "join", RoutineSignature("($?, |)", required: 0, most: nil))
+	}
+
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installRoutineForms(into runtime: inout Runtime) {
+		runtime.registerRoutine("head", headRoutine)
+		runtime.declareSignature(of: "head", RoutineSignature("(Mu, |)", required: 1, most: nil))
+		runtime.registerRoutine("reverse", reverseRoutine)
+		runtime.registerRoutine("tail", tailRoutine)
+		runtime.declareSignature(of: "tail", RoutineSignature("(Mu, |)", required: 1, most: nil))
+	}
+
+	// MARK: Routines
+
+	// `head(n, …)`: what `.head(n)` of the values gives. The values follow
+	// the single-argument rule: one that holds values, outside of a
+	// container, gives them; several, or one in a container, are a list of
+	// them.
+	static func headRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try LateForms.delegated(&runtime, arguments, "head")
+	}
+
+	// `tail(n, …)`: what `.tail(n)` of the values gives, by the same rule
+	// as `head`.
+	static func tailRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try LateForms.delegated(&runtime, arguments, "tail")
+	}
+
+	// `reverse(…)`: what `.reverse` of the values gives. A single positional
+	// value (a list, an array or a range) gives its elements even in a
+	// container; otherwise the single-argument rule holds. Without
+	// arguments there is nothing to reverse, which is a `Failure`. A `Seq`
+	// given stays readable.
+	static func reverseRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 0 {
+			let name = "reverse()"
+			throw runtime.asFailure(runtime.raise(
+				.noZeroArgMeaning,
+				"No zero-argument meaning for: \(name)",
+				fields: [FaultField("name", .string(name))]
+			))
+		}
+		try Support.keepSequences(&runtime, arguments)
+		let reverse = runtime.symbols.intern("reverse")
+		if arguments.count == 1 {
+			let only = runtime.heap.decont(arguments[0])
+			if runtime.heap.isDefined(only) && (runtime.heap.isList(only) || runtime.isRange(only)) {
+				return try runtime.callMethod(reverse, on: only)
+			}
+			if !arguments[0].isContainer && runtime.heap.isIterable(only) {
+				return try runtime.callMethod(reverse, on: only)
+			}
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var elements: [Value] = []
+		var index = 0
+		while index < arguments.count {
+			elements.append(arguments[index])
+			index += 1
+		}
+		let values = runtime.heap.keep(runtime.makeList(elements))
+		return try runtime.callMethod(reverse, on: values)
 	}
 
 	// MARK: Elements
@@ -59,8 +123,11 @@ enum ListOrdering {
 	// `.sort`: the elements in the order of `cmp`, equal elements in their
 	// original order. A block of one parameter gives the key each element
 	// is compared by; a block of two compares two elements and returns an
-	// `Order`. The result is a `Seq`.
+	// `Order`. The result is a `Seq`; with `:k` it is the `List` of the
+	// positions the elements had, in their sorted order.
 	static func anySort(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		// Asked before anything else is called, which would not see it.
+		let positionsOnly = try runtime.namedFlag("k", of: arguments)
 		if arguments.count > 2 {
 			throw runtime.fail(.wrongArgumentCount, "sort takes at most 1 argument, but got \(arguments.count - 1)")
 		}
@@ -73,15 +140,25 @@ enum ListOrdering {
 		defer { runtime.heap.closeScope(scope) }
 		let source = try runtime.heap.keep(elements(&runtime, arguments[0]))
 		let items = values(runtime, of: source)
-		let sorted: [Value]
+		let order: [Value]
 		if arguments.count == 2 {
-			sorted = try sortWithBlock(&runtime, items, runtime.heap.decont(arguments[1]))
+			order = try sortWithBlock(&runtime, items, runtime.heap.decont(arguments[1]))
 		} else {
-			sorted = try mergeSort(&runtime, items)
+			var positions: [Value] = []
+			positions.reserveCapacity(items.count)
+			for index in items.indices {
+				positions.append(.int(Int64(index)))
+			}
+			order = try mergeSort(&runtime, positions) { (runtime: inout Runtime, a: Value, b: Value) throws(Raise) -> Int in
+				try compare(&runtime, items[Int(a.intValue)], items[Int(b.intValue)])
+			}
 		}
-		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: sorted.count))
-		for element in sorted {
-			runtime.listPush(result, element)
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: order.count))
+		for position in order {
+			runtime.listPush(result, positionsOnly ? position : items[Int(position.intValue)])
+		}
+		if positionsOnly {
+			return result
 		}
 		return Support.countedSeq(&runtime, of: result)
 	}
@@ -102,9 +179,21 @@ enum ListOrdering {
 		let source = try runtime.heap.keep(elements(&runtime, arguments[0]))
 		let count = runtime.heap.listCount(source.ref)
 		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
+		// The elements in their containers, so that they can be assigned
+		// to; an element of an array never assigned is the container the
+		// subscript gives for it, which makes the element when assigned to.
+		let elementAt = runtime.heap.isArray(source) ? runtime.findRoutine("postcircumfix:<[ ]>") : nil
 		var index = count - 1
 		while index >= 0 {
-			runtime.listPush(result, runtime.listValue(source.ref, index))
+			var slot = runtime.heap.listSlot(source.ref, Int64(index))
+			if slot.isAbsent {
+				if let elementAt {
+					slot = runtime.heap.keep(try runtime.callNative(elementAt, [source, .int(Int64(index))]))
+				} else {
+					slot = runtime.listValue(source.ref, index)
+				}
+			}
+			runtime.listPush(result, slot)
 			index -= 1
 		}
 		return Support.countedSeq(&runtime, of: result)
@@ -132,11 +221,17 @@ enum ListOrdering {
 	}
 
 	// `join(separator, *@list)`: the arguments after the separator, a
-	// positional one giving its elements, joined as `.join` does.
+	// positional one giving its elements, joined as `.join` does. Without
+	// arguments the separator is empty and so is the text. A `Seq` among
+	// them stays readable, unlike one `.join` is called on.
 	static func joinRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 0 {
+			return runtime.heap.makeStr("")
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let separator = try runtime.stringify(arguments[0])
+		try Support.keepSequences(&runtime, arguments, from: 1)
 		let source = runtime.heap.keep(runtime.makeEmptyList(type: .list))
 		var endless = false
 		var index = 1
@@ -242,29 +337,56 @@ enum ListOrdering {
 
 	// Sorting with a block: by the keys a block of one parameter gives,
 	// computed once for each element, or by the `Order` a block of two
-	// parameters gives for a pair of elements.
+	// parameters gives for a pair of elements. The result is the positions
+	// of the elements, as `Int` values, in their sorted order.
 	static func sortWithBlock(_ runtime: inout Runtime, _ items: [Value], _ block: Value) throws(Raise) -> [Value] {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
+		var positions: [Value] = []
+		positions.reserveCapacity(items.count)
+		for index in items.indices {
+			positions.append(.int(Int64(index)))
+		}
 		let arity = runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("count"), on: block))
 		if arity.isInt && arity.intValue >= 2 {
-			return try mergeSort(&runtime, items) { (runtime: inout Runtime, a: Value, b: Value) throws(Raise) -> Int in
-				let answer = runtime.heap.decont(try runtime.call(block, [a, b]))
-				return Int(Ordering.number(runtime, answer))
+			return try mergeSort(&runtime, positions) { (runtime: inout Runtime, a: Value, b: Value) throws(Raise) -> Int in
+				let answer = try runtime.call(block, [items[Int(a.intValue)], items[Int(b.intValue)]])
+				return try comparatorAnswer(&runtime, answer)
 			}
 		}
 		// The keys are kept in a list, which roots them, beside their
 		// positions; the positions are sorted by the keys.
 		let keys = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: items.count))
-		var positions: [Value] = []
-		for (index, item) in items.enumerated() {
+		for item in items {
 			runtime.listPush(keys, runtime.heap.decont(try runtime.call(block, [item])))
-			positions.append(.int(Int64(index)))
 		}
-		let order = try mergeSort(&runtime, positions) { (runtime: inout Runtime, a: Value, b: Value) throws(Raise) -> Int in
+		return try mergeSort(&runtime, positions) { (runtime: inout Runtime, a: Value, b: Value) throws(Raise) -> Int in
 			try compare(&runtime, runtime.listValue(keys.ref, Int(a.intValue)), runtime.listValue(keys.ref, Int(b.intValue)))
 		}
-		return order.map { items[Int($0.intValue)] }
+	}
+
+	// What a comparator gave, as a number: an `Order` or an `Int` as it is,
+	// `True` as 1 and `False` as 0 (so that `{ $^a < $^b }` puts the two
+	// in the other order when it holds), anything else as its number. Only
+	// the sign counts.
+	static func comparatorAnswer(_ runtime: inout Runtime, _ answer: Value) throws(Raise) -> Int {
+		let value = runtime.heap.decont(answer)
+		if value.isBool {
+			return value.boolValue ? 1 : 0
+		}
+		let plain = runtime.heap.plainInt(value)
+		if plain.isInt {
+			return plain.intValue < 0 ? -1 : (plain.intValue > 0 ? 1 : 0)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(value)
+		let number = try runtime.numify(value)
+		if runtime.heap.isInteger(number) {
+			return runtime.intSign(number)
+		}
+		let real = Ordering.double(&runtime, number)
+		return real < 0 ? -1 : (real > 0 ? 1 : 0)
 	}
 
 	// A stable merge sort, bottom up, by `compare` unless another order is
@@ -288,9 +410,11 @@ enum ListOrdering {
 				var right = middle
 				var out = start
 				while left < middle && right < end {
-					// The right element goes first only when it is
-					// strictly less: equal elements keep their order.
-					if try compare(&runtime, source[right], source[left]) < 0 {
+					// The right element goes first only when the left one
+					// is strictly greater: equal elements keep their order.
+					// The left one is asked about first, so that a
+					// comparator answering only true or false still decides.
+					if try compare(&runtime, source[left], source[right]) > 0 {
 						target[out] = source[right]
 						right += 1
 					} else {

@@ -8,7 +8,7 @@ RakuKit is an interpreter of the Raku language written in Swift: a library for e
 ## Project status
 
 > [!IMPORTANT]
-> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–23 are done (as of 2026-12-16). The library version is 0.1.0, and the API may still change.
+> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–24 are done (as of 2026-12-22). The library version is 0.1.0, and the API may still change.
 
 Done so far:
 
@@ -17,13 +17,14 @@ Done so far:
 - **Tooling**: the `Test` module, `EVAL`, typed exceptions, modules, the `rakuswift` tool, an embedding API with host procedures and `async` variants.
 - **Roast chapters**: lexical conventions, literals and quoting, statements, blocks and declarations, phasers and exceptions, operators (arithmetic, comparison, set, range, flip-flop, repetition, reduction, user-defined), smartmatch, binding and feeds, junctions with autothreading, metaoperators and hyperoperators, the sequence operator (`...`) and lazy lists.
 - **Built-in types**: sets, bags and mixes (`Set`, `SetHash`, `Bag`, `BagHash`, `Mix`, `MixHash`), sized native types with wrap-around, `FatRat`, `Inf`/`NaN`, `Instant`/`Duration`, `Version`, multi-dimensional subscripts and `is DEPRECATED`.
+- **Lists**: searching and mapping (`first`, `grep`, `map`, lazy where the source is), one-shot `Seq` with `cache`, the `Iterator` protocol for user classes, `IterationBuffer`.
 
 Next: lists, arrays and hashes, numbers, signatures and multi-dispatch in full, classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
 
-Tests at the end of stage 23 (2026-12-16):
+Tests at the end of stage 24 (2026-12-22, debug build):
 
-- **Roast**: the 315 files on the passing list (`spectest.rakukit`) all pass, 30478 assertions (172 of them marked TODO, 1100 skipped). Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
-- **Swift tests**: 4382 run; two vectors for `my num = Nil` failed in the full run and were fixed afterwards in the test layer (that file passes; the full run was not repeated). The collector stress mode passes on the core tests.
+- **Roast**: the 343 files run from the passing list (`spectest.rakukit`; stress files left out) all pass, 29503 assertions (173 of them failing and marked TODO, 1154 skipped). Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
+- **Swift tests**: 4446 run, no failures. The collector stress mode passes on the core tests and on the test suites of this stage.
 
 ## The `rakuswift` tool
 

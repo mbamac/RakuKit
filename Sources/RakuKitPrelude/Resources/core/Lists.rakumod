@@ -7,8 +7,12 @@
 #
 # The code a list is walked with runs as code of the language, not under a
 # routine written in Swift: a `next` or a `last` in it reaches the loop
-# here. The sequences `map` and `grep` give are made by `gather`, so a
-# `take` in that code hands its value to them.
+# here. The sequences `map` and `grep` give are made by `gather`, marked
+# with `SEQUENCE-PASSES-TAKE`: they hand their own values over with
+# `PRODUCE` (`PRODUCE-RW` for a container), so a `take` in the code of the
+# program passes them by and reaches the `gather` around the place where
+# the sequence is read. Every sequence made here is marked so, also one
+# that calls no code: it may read a sequence whose code does.
 
 # `map { … }, 1, 2, 3` and the other routine forms: the method of the list
 # of the values.
@@ -19,18 +23,85 @@ sub map($code, +@values) {
 	@values.map($code)
 }
 
-sub grep(Mu $matcher, +@values, :$k, :$v, :$kv, :$p) {
+# `nodemap`: the method of the value, which is not taken apart.
+sub nodemap($code, \values) {
+	values.nodemap($code)
+}
+
+sub grep(Mu $matcher, +@values, *%adverbs) {
 	if $matcher.defined && $matcher ~~ Bool {
 		die X::Match::Bool.new(type => 'grep');
 	}
-	@values.grep($matcher, k => $k, v => $v, kv => $kv, p => $p)
+	@values.grep($matcher, |%adverbs)
 }
 
-sub first(Mu $matcher, +@values, :$end, :$k, :$v, :$kv, :$p) {
+# `skip 2, @a`: the values follow the single-argument rule, as for `map`.
+sub skip($count, +@values) {
+	@values.skip($count)
+}
+
+# The routine form gives the value without its container, as every routine
+# does: the values it was given are a list of its own.
+sub first(Mu $matcher, +@values, *%adverbs) {
 	if $matcher.defined && $matcher ~~ Bool {
 		die X::Match::Bool.new(type => 'first');
 	}
-	@values.first($matcher, end => $end, k => $k, v => $v, kv => $kv, p => $p)
+	@values.first($matcher, |%adverbs)
+}
+
+# The form of the answer the adverbs of `grep` and `first` ask for: 'k',
+# 'kv', 'p', or 'v' (also for no adverb, and for a negated `:k`, `:kv` or
+# `:p`); 'negated' for a negated `:v`. An adverb they do not know, or more
+# than one adverb, is a mistake: the answer is then the `X::Adverb` that
+# says so, for `$what` called on a value of `type`.
+my sub answer-form(%adverbs, $what, Mu \type) {
+	my @names = %adverbs.keys.sort;
+	return 'v' unless @names.elems;
+	if @names.elems > 1 {
+		return X::Adverb.new(
+			what => $what,
+			source => type.raku,
+			nogo => @names.grep({ answer-adverb($_) }).List,
+			unexpected => @names.grep({ !answer-adverb($_) }).List);
+	}
+	my $name = @names[0];
+	my $known = $name eq 'k' || $name eq 'kv' || $name eq 'p';
+	if %adverbs{$name} {
+		return $name if $known || $name eq 'v';
+	}
+	else {
+		return 'v' if $known;
+		return 'negated' if $name eq 'v';
+	}
+	X::Adverb.new(what => $what, source => type.raku, unexpected => ($name,))
+}
+
+# The values a method walks. A `Seq` is taken when the method is called,
+# not when its result is read: it cannot be read again afterwards unless
+# its values are kept (`.cache`).
+my sub walked-values(Mu \source) is raw {
+	return source unless source.defined && source ~~ Seq;
+	source.list
+}
+
+# Whether a name among several adverbs is one of those that choose the form
+# of the answer; any name with one of their letters is taken for one.
+my sub answer-adverb($name) {
+	$name.contains('k') || $name.contains('v') || $name.contains('p')
+}
+
+# What `first` gives for the value it found at `$index`, in the form the
+# adverbs ask for: the value itself is given in its container, so that an
+# element of an array can be assigned through it.
+my sub first-answer(Mu $form, $index, Mu \value) is raw {
+	if $form ~~ Exception {
+		fail $form;
+	}
+	return $index if $form eq 'k';
+	return Pair.new($index, value) if $form eq 'p';
+	return ($index, value) if $form eq 'kv';
+	fail 'Specified a negated :v adverb' if $form eq 'negated';
+	value
 }
 
 # What a feed puts into a variable (`@source ==> @target`): the values of
@@ -55,7 +126,11 @@ class RakuKit::Core::Any {
 	# asked for. Code that takes several arguments is given as many values
 	# at a time, the last time what is left. What the code gives as a `Slip`
 	# is so many values (a sequence takes a `Slip` as its elements); `next`
-	# gives none, `last` ends the sequence.
+	# gives none, `last` ends the sequence. Code of one argument is given an
+	# element of an array in its container: `$_` in it is the element, and
+	# when the code gives that container back (`{ $_ }`, `-> $v is rw { $v }`)
+	# the sequence has it too, so that assigning to the value of the
+	# sequence assigns to the element.
 	method map($code) {
 		# Code that cannot say how many arguments it takes is given one.
 		my $count = 1;
@@ -65,11 +140,34 @@ class RakuKit::Core::Any {
 				$count = $declared;
 			}
 		}
+		my \source = walked-values(self);
+		# Called code can end the values with `last`, so `.eager` reads such
+		# a sequence to its end even over a list without one; `* + 1` cannot,
+		# and such a sequence refuses to be read whole.
+		my $ends-by-code = $code ~~ Callable && !($code ~~ WhateverCode);
 		# The sequence is lazy, and refuses to be counted, when the list is.
-		SEQUENCE-LAZY-LIKE(gather {
-			if $count == 1 {
-				for self -> $value {
-					take $code($value);
+		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
+			if $count == 1 && source ~~ Range {
+				# The elements of a range are no containers, so what the code
+				# gives is never one of them: it is handed over as a value.
+				for source -> $value is raw {
+					PRODUCE($code($value));
+				}
+			}
+			elsif $count == 1 {
+				# A parameter that is raw and a variable that is bound, not
+				# assigned, hold what they are given as it is, container
+				# included, and cost no cell of their own in every turn: the
+				# variable is declared once, for all the turns.
+				my $result;
+				for source -> $value is raw {
+					$result := $code($value);
+					if $result =:= $value {
+						PRODUCE-RW($result);
+					}
+					else {
+						PRODUCE($result);
+					}
 				}
 			}
 			else {
@@ -78,76 +176,129 @@ class RakuKit::Core::Any {
 				# aside before the code runs: a `next` in it goes on with the
 				# next one.
 				my $arguments = [];
-				for self -> Mu \value {
-					$arguments.push(value);
+				for source -> $value is raw {
+					$arguments.push($value);
 					if $arguments.elems == $count {
 						my $group = $arguments;
 						$arguments = [];
-						take $code(|$group);
+						PRODUCE($code(|$group));
 					}
 				}
-				take $code(|$arguments) if $arguments.elems;
+				PRODUCE($code(|$arguments)) if $arguments.elems;
 			}
-		}, self)
+		}), source, $ends-by-code)
+	}
+
+	# The values `map` gives, flattened.
+	method flatmap($code) {
+		self.map($code).flat
+	}
+
+	# The values the code gives for the values of the list, each one value:
+	# the code is given every value as it is, without going into the lists
+	# among them, and what it gives is not flattened either. All of them are
+	# made at once, into a `List`; a list without an end is refused. `next`
+	# gives no value, `last` ends the list. A hash or a map gives one of its
+	# own type, with the same keys for the values the code gives.
+	method nodemap($code) {
+		if self.DEFINITE && self ~~ Associative {
+			my @keys = self.keys;
+			my @values = self.values.nodemap($code);
+			return self.new(@keys Z=> @values);
+		}
+		# An empty `Slip` is not defined, but is a value all the same.
+		return Empty if self.DEFINITE && self ~~ Slip && self.elems == 0;
+		my \source = walked-values(self);
+		if source.is-lazy {
+			fail X::Cannot::Lazy.new(action => 'nodemap');
+		}
+		my $count = $code.count;
+		unless $count == 1 || $count == Inf {
+			die ".nodemap only supports Callables with a single parameter, got $count";
+		}
+		my @results;
+		for source -> Mu \value {
+			my \result = $code(value);
+			@results[@results.elems] := result;
+		}
+		@results.List
 	}
 
 	# The values of the list the matcher accepts, as they are asked for:
 	# code is called with the value and its answer taken for true or false,
 	# anything else is smartmatched against. With `:k` the indices are
 	# given, with `:kv` index and value one after the other, with `:p`
-	# pairs of them.
-	method grep(Mu $matcher, :$k, :$v, :$kv, :$p) {
+	# pairs of them. An element of an array is given in its container, to
+	# the matcher and in the answer, so that both can assign to it. An
+	# adverb `grep` does not know, a negated `:v` or two adverbs at once are
+	# an error before anything is read.
+	method grep(Mu $matcher, *%adverbs) {
 		if $matcher.defined && $matcher ~~ Bool {
 			die X::Match::Bool.new(type => '.grep');
 		}
+		my $form = answer-form(%adverbs, 'grep', self.WHAT);
+		if $form ~~ Exception {
+			$form.throw;
+		}
+		if $form eq 'negated' {
+			die X::Adverb.new(what => 'grep', source => self.WHAT.raku, unexpected => ('v',));
+		}
+		my $k = $form eq 'k';
+		my $kv = $form eq 'kv';
+		my $p = $form eq 'p';
 		my $calls = $matcher.defined && $matcher ~~ Callable && !($matcher ~~ Regex);
+		# Only called code can end the values with `last`, as for `map`.
+		my $ends-by-code = $calls && !($matcher ~~ WhateverCode);
 		# Code that takes several arguments is given that many values at a
 		# time, and what it accepts is the group of them.
 		my $group = $calls ?? $matcher.count !! 1;
+		my \source = walked-values(self);
 		if $group ~~ Int && $group > 1 {
 			# The values are taken as they come, as for `map`; `:k` gives
 			# the index of the first value of a group.
-			return SEQUENCE-LAZY-LIKE(gather {
+			return SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 				my $taken = [];
 				my $at = 0;
 				my $next = 0;
-				for self -> Mu \value {
-					$taken.push(value);
+				for source -> $value is raw {
+					$taken.push($value);
 					$next++;
 					if $taken.elems == $group {
 						my $values = $taken;
 						my $first = $at;
 						$taken = [];
 						$at = $next;
-						take $k ?? $first !! $values.List if $matcher(|$values);
+						PRODUCE($k ?? $first !! $values.List) if $matcher(|$values);
 					}
 				}
 				if $taken.elems {
-					take $k ?? $at !! $taken.List if $matcher(|$taken);
+					PRODUCE($k ?? $at !! $taken.List) if $matcher(|$taken);
 				}
-			}, self);
+			}), source, $ends-by-code);
 		}
-		SEQUENCE-LAZY-LIKE(gather {
+		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			my $index = -1;
-			for self -> $value {
+			# Raw, as in `map`: the element in its container, without a cell
+			# of its own in every turn.
+			for source -> $value is raw {
 				$index++;
 				if ($calls ?? $matcher($value) !! ($value ~~ $matcher)) {
 					if $k {
-						take $index;
+						PRODUCE($index);
 					}
 					elsif $kv {
-						take $index;
-						take $value;
+						PRODUCE($index);
+						PRODUCE-RW($value);
 					}
 					elsif $p {
-						take ($index => $value);
+						PRODUCE(Pair.new($index<>, $value));
 					}
 					else {
-						take $value;
+						PRODUCE-RW($value);
 					}
 				}
 			}
-		}, self)
+		}), source, $ends-by-code)
 	}
 
 	# The indices of the values, from 0; `kv` gives index and value one
@@ -159,73 +310,78 @@ class RakuKit::Core::Any {
 	# empty list.
 	method keys() {
 		return () unless self.defined;
-		SEQUENCE-LAZY-LIKE(gather {
+		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			my $index = 0;
 			for self -> Mu \value {
-				take $index;
+				PRODUCE($index);
 				$index++;
 			}
-		}, self)
+		}), self)
 	}
 
 	method kv() {
 		return () unless self.defined;
-		SEQUENCE-LAZY-LIKE(gather {
+		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			my $index = 0;
 			for self -> Mu \value {
-				take $index;
-				take-rw value;
+				PRODUCE($index);
+				PRODUCE-RW(value);
 				$index++;
 			}
-		}, self)
+		}), self)
 	}
 
 	method pairs() {
 		return () unless self.defined;
-		SEQUENCE-LAZY-LIKE(gather {
+		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			my $index = 0;
 			for self -> Mu \value {
-				take Pair.new($index, value);
+				PRODUCE(Pair.new($index, value));
 				$index++;
 			}
-		}, self)
+		}), self)
 	}
 
 	method antipairs() {
 		return () unless self.defined;
-		SEQUENCE-LAZY-LIKE(gather {
+		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			my $index = 0;
 			for self -> Mu \value {
 				# The index out of its variable, which goes on counting.
-				take Pair.new(value, $index<>);
+				PRODUCE(Pair.new(value, $index<>));
 				$index++;
 			}
-		}, self)
+		}), self)
 	}
 
 	# Every pair of the list turned round, as `Pair.invert` turns it: a
 	# value that is a list gives one pair per element. Anything but a pair
 	# among the values is an error.
 	method invert() {
-		SEQUENCE-LAZY-LIKE(gather {
+		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			for self -> Mu \pair {
 				unless pair ~~ Pair {
 					die X::TypeCheck.new(operation => 'invert', got => pair.WHAT, expected => Pair);
 				}
 				for pair.invert -> Mu \inverted {
-					take inverted;
+					PRODUCE(inverted);
 				}
 			}
-		}, self)
+		}), self)
 	}
 
 	# The first value of the list the matcher accepts, as `grep` decides,
 	# or `Nil`; with `:end` the last one. Without a matcher the first value
 	# is the answer. `:k`, `:kv` and `:p` give what they give for `grep`.
-	method first(Mu $matcher = Mu, :$end, :$k, :$v, :$kv, :$p) {
+	# An element of an array is given in its container, so that it can be
+	# assigned to (`@a.first(* > 2) = 0`). An adverb `first` does not know,
+	# a negated `:v` or two adverbs at once make the answer a failure when
+	# a value is found.
+	method first(Mu $matcher = Mu, :$end, *%adverbs) is raw {
 		if $matcher.defined && $matcher ~~ Bool {
 			die X::Match::Bool.new(type => '.first');
 		}
+		my $form = answer-form(%adverbs, $end ?? 'first :end' !! 'first', self.WHAT);
 		my $calls = $matcher.defined && $matcher ~~ Callable && !($matcher ~~ Regex);
 		# Code that takes several arguments is given that many values at a
 		# time; the answer is the first group it accepts.
@@ -242,51 +398,46 @@ class RakuKit::Core::Any {
 					my $first = $at;
 					$taken = [];
 					$at = $next;
-					return $k ?? $first !! $values.List if $matcher(|$values);
+					return first-answer($form, $first, $values.List) if $matcher(|$values);
 				}
 			}
 			if $taken.elems && $matcher(|$taken) {
-				return $k ?? $at !! $taken.List;
+				return first-answer($form, $at, $taken.List);
 			}
 			return Nil;
 		}
-		my $found = False;
-		my $index = 0;
-		my $hit;
 		if $end {
 			my $values = self.list;
-			$index = $values.elems;
+			my $index = $values.elems;
 			while $index > 0 {
 				$index--;
-				my $value = $values[$index];
-				if ($calls ?? $matcher($value) !! ($value ~~ $matcher)) {
-					$found = True;
-					$hit = $value;
-					last;
+				if ($calls ?? $matcher($values[$index]) !! ($values[$index] ~~ $matcher)) {
+					return first-answer($form, $index, $values[$index]);
 				}
 			}
+			return Nil;
 		}
-		else {
-			for self -> $value {
-				if ($calls ?? $matcher($value) !! ($value ~~ $matcher)) {
-					$found = True;
-					$hit = $value;
-					last;
-				}
-				$index++;
+		my $index = 0;
+		for self -> Mu \value {
+			if ($calls ?? $matcher(value) !! (value ~~ $matcher)) {
+				return first-answer($form, $index, value);
 			}
+			$index++;
 		}
-		return Nil unless $found;
-		return $index if $k;
-		return ($index => $hit) if $p;
-		return ($index, $hit) if $kv;
-		$hit
+		Nil
 	}
 
 	# The last value, or with a count the Seq of that many last values
 	# (all of them when there are fewer). A list without a known end has no
-	# last values to give.
+	# last values to give. Code (`*-2`) is given 0 and says how many values
+	# to pass over at the start: the rest are given as they are read.
 	method tail($count?) {
+		if $count ~~ Callable {
+			my $passed = -($count(0).Int);
+			my \iterator = self.iterator;
+			return ().Seq if $passed > 0 && !iterator.skip-at-least($passed);
+			return Seq.new(iterator);
+		}
 		my $values = self.list;
 		die X::Cannot::Lazy.new(action => 'tail') if $values.is-lazy;
 		my $total = $values.elems;
@@ -301,6 +452,41 @@ class RakuKit::Core::Any {
 			$from++;
 		}
 		@last.List.Seq
+	}
+
+	# The values after the first one, or after the first `$count` (none
+	# for a count of 0 or less); `*` passes over all of them. Code (`*-3`)
+	# is given 0 and says how many values to keep at the end, as `tail`
+	# does. The values that are left are given as they are read, and a
+	# `Seq` is taken when `skip` is called.
+	method skip($count = 1) {
+		return ().Seq if $count ~~ Whatever;
+		if $count ~~ Callable {
+			my $kept = -($count(0).Int);
+			return $kept > 0 ?? self.tail($kept) !! ().Seq;
+		}
+		my \iterator = self.iterator;
+		iterator.skip-at-least($count.Int) ?? Seq.new(iterator) !! ().Seq
+	}
+
+	# The values at the indices, which go up: an index lower than one after
+	# an index before it is an error, and the values end at the first index
+	# past the last value. The values are read as they are asked for, and a
+	# `Seq` is taken when `slice` is called.
+	method slice(*@indices) {
+		my \iterator = self.iterator;
+		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
+			my $next = 0;
+			for @indices -> $index {
+				if $index < $next {
+					die "Provided index $index, which is lower than $next";
+				}
+				my \value = iterator.skip-at-least-pull-one($index - $next);
+				last if value =:= IterationEnd;
+				PRODUCE-RW(value);
+				$next = $index + 1;
+			}
+		}), @indices)
 	}
 
 	# The values folded from the left with the operator; no values give
@@ -342,11 +528,11 @@ class RakuKit::Core::Any {
 			return @values.elems > 0 ?? @values[(rand * @values.elems).Int] !! Nil;
 		}
 		if $count ~~ Whatever || $count == Inf {
-			return SEQUENCE-LAZY(gather {
+			return SEQUENCE-LAZY(SEQUENCE-PASSES-TAKE(gather {
 				loop {
-					take @values[(rand * @values.elems).Int];
+					PRODUCE(@values[(rand * @values.elems).Int]);
 				}
-			});
+			}));
 		}
 		my @chosen;
 		my $made = 0;
@@ -357,29 +543,50 @@ class RakuKit::Core::Any {
 		@chosen.List.Seq
 	}
 
+	# The values as a sequence; a value that is no list is a sequence of
+	# itself.
+	method Seq() {
+		Seq.new(self.iterator)
+	}
+
 	# The pairs of the list (or of the single pair) as a map or a hash.
 	method Map() { Map.new(self.list) }
 	method Hash() { Hash.new(self.list) }
 }
 
+# What a turn of a loop under a label (`from-loop`, `labelled-turn`) gives
+# in place of a value when the body ends it with `next` or `last` and that
+# label.
+my class LoopTurnSkipped {
+}
+
+my class LoopTurnEnded {
+}
+
 # A `Seq` as one value: what its values are together. The values are
-# produced as far as the answer needs them.
+# produced as far as the answer needs them, and kept (`.cache`), so that
+# the sequence can still be read afterwards. A sequence over an iterator
+# that knows how many values it has left (`PredictiveIterator`) is asked
+# for its count instead, and nothing is read.
 class RakuKit::Core::Seq {
 	method Bool() {
 		return False unless self.defined;
-		for self {
-			return True;
-		}
-		False
+		my \predictor = SEQUENCE-PREDICTOR(self);
+		return predictor.bool-only if predictor ~~ PredictiveIterator;
+		self.cache.Bool
 	}
 
 	method Numeric() {
 		return 0 unless self.defined;
+		my \predictor = SEQUENCE-PREDICTOR(self);
+		return predictor.count-only if predictor ~~ PredictiveIterator;
 		self.elems
 	}
 
 	method Int() {
 		return 0 unless self.defined;
+		my \predictor = SEQUENCE-PREDICTOR(self);
+		return predictor.count-only if predictor ~~ PredictiveIterator;
 		self.elems
 	}
 
@@ -387,24 +594,120 @@ class RakuKit::Core::Seq {
 	method Str() {
 		return '' unless self.defined;
 		return '...' if self.is-lazy;
-		self.list.Str
+		self.cache.Str
 	}
 
 	method gist() {
 		return '(Seq)' unless self.defined;
-		self.list.gist
+		self.cache.gist
 	}
 
+	# A sequence whose values were taken by another reader is written as
+	# one made without them.
 	method raku() {
 		return 'Seq' unless self.defined;
-		self.list.raku ~ '.Seq'
+		my $values;
+		try {
+			$values = self.cache;
+		}
+		unless $values.defined {
+			my $error = $!;
+			return 'Seq.new()' if $error.^name eq 'X::Seq::Consumed';
+			$error.throw;
+		}
+		# The list, not the variable that holds it.
+		$values<>.raku ~ '.Seq'
 	}
 
+	# Reads the values: the sequence cannot be read again.
 	method join($separator = '') {
 		return '' unless self.defined;
 		return '...' if self.is-lazy;
 		self.list.join($separator)
 	}
+
+	# The values of a loop, made as they are asked for: what `&body` gives
+	# each time it is called. Without a condition the loop has no end but a
+	# `last` in the body. With one, the body is called while `&condition`
+	# is true; with `:repeat` the condition is asked first after the first
+	# call. `&afterwards` is called after each turn, also one the body ends
+	# with `next`. With `:label` the loop is the one that label names:
+	# `next`, `last` and `redo` with it in the body are meant for it.
+	method from-loop(&body, &condition?, &afterwards?, :$repeat, :$label) {
+		my &turn = $label.defined ?? -> { labelled-turn(&body, $label) } !! &body;
+		unless &condition.defined {
+			return SEQUENCE-LAZY(SEQUENCE-PASSES-TAKE(gather {
+				loop {
+					my \value = turn();
+					next if value =:= LoopTurnSkipped;
+					last if value =:= LoopTurnEnded;
+					PRODUCE(value);
+				}
+			}));
+		}
+		if &afterwards.defined {
+			return SEQUENCE-PASSES-TAKE(gather {
+				loop (; condition(); afterwards()) {
+					my \value = turn();
+					next if value =:= LoopTurnSkipped;
+					last if value =:= LoopTurnEnded;
+					PRODUCE(value);
+				}
+			});
+		}
+		if $repeat {
+			return SEQUENCE-PASSES-TAKE(gather {
+				repeat {
+					my \value = turn();
+					next if value =:= LoopTurnSkipped;
+					last if value =:= LoopTurnEnded;
+					PRODUCE(value);
+				} while condition();
+			});
+		}
+		SEQUENCE-PASSES-TAKE(gather {
+			while condition() {
+				my \value = turn();
+				next if value =:= LoopTurnSkipped;
+				last if value =:= LoopTurnEnded;
+				PRODUCE(value);
+			}
+		})
+	}
+}
+
+# One turn of a loop whose label is given as a value (`Seq.from-loop`): the
+# value the body gives. The loops here name no label, so a `next`, `last`
+# or `redo` with this one is caught on its way out of the body and turned
+# into `LoopTurnSkipped`, `LoopTurnEnded`, or another call of the body. Any
+# other passes on: a handler block that takes none of its `when` lets what
+# it caught go. No loop stands here, so that one without a label reaches
+# the loop of the caller.
+my sub labelled-turn(&body, Mu $label) {
+	my $ending = '';
+	my \value = do {
+		CONTROL {
+			$ending = loop-ending($_, $label);
+			when so $ending {
+				Nil
+			}
+		}
+		body()
+	};
+	return LoopTurnSkipped if $ending eq 'next';
+	return LoopTurnEnded if $ending eq 'last';
+	return labelled-turn(&body, $label) if $ending eq 'redo';
+	value
+}
+
+# 'next', 'last' or 'redo' for such an exception thrown with the label,
+# and an empty string for anything else.
+my sub loop-ending(Mu \exception, Mu $label) {
+	return '' unless CONTROL-LABEL(exception) =:= $label;
+	return 'next' if exception ~~ CX::Next;
+	return 'last' if exception ~~ CX::Last;
+	return 'redo' if exception ~~ CX::Redo;
+	''
 }
 
 # The values as a `Slip`: they join the list that holds the call.
@@ -424,15 +727,15 @@ sub HYPERWHATEVER-CODE(&code) {
 # so that its values are taken apart only as they are asked for.
 # `FLAT-PIECE` takes one value apart as `flat` does (a value held in a
 # container stays one value, which is why it is given as it lies), and
-# `take-rw` keeps such a container in the result.
+# `PRODUCE-RW` keeps such a container in the result.
 sub FLAT-LAZY(\source) {
-	SEQUENCE-LAZY-LIKE(gather {
+	SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 		for source -> Mu \value {
 			for FLAT-PIECE(value) -> Mu \piece {
-				take-rw piece;
+				PRODUCE-RW(piece);
 			}
 		}
-	}, source)
+	}), source)
 }
 
 # What a value is taken apart as in a signature written behind a parameter
@@ -636,7 +939,7 @@ my sub sequence-pair(Mu \left, Mu \right, $exclude, $skip-first) {
 	my $endpoint = @ends[0];
 	my $endless = sequence-endless($endpoint);
 	my &give = sequence-output($skip-first);
-	my \made = gather {
+	my \made = SEQUENCE-PASSES-TAKE(gather {
 		sequence-piece(left, $endpoint, $exclude, &give);
 		unless $endless {
 			my $index = 1;
@@ -645,7 +948,7 @@ my sub sequence-pair(Mu \left, Mu \right, $exclude, $skip-first) {
 				$index++;
 			}
 		}
-	};
+	});
 	$endless ?? SEQUENCE-LAZY(made) !! made
 }
 
@@ -680,7 +983,7 @@ my sub sequence-chain(Mu \left, Mu \right, \rest, $skip-first) {
 		$index++;
 	}
 	my &give = sequence-output($skip-first);
-	gather {
+	SEQUENCE-PASSES-TAKE(gather {
 		my $piece = 0;
 		while $piece < $last {
 			sequence-piece(@starts[$piece], @ends[$piece], @excluded[$piece], &give);
@@ -695,7 +998,7 @@ my sub sequence-chain(Mu \left, Mu \right, \rest, $skip-first) {
 			give(value);
 			$at++;
 		}
-	}
+	})
 }
 
 # The endpoint and what follows it: the elements of a list on the right
@@ -741,15 +1044,15 @@ my sub sequence-ended(\source, $index, Mu \value) {
 # they are asked for.
 my sub sequence-rest(\items) {
 	if items.is-lazy {
-		return SEQUENCE-LAZY(gather {
+		return SEQUENCE-LAZY(SEQUENCE-PASSES-TAKE(gather {
 			my $index = 1;
 			loop {
 				my \value = items[$index];
 				last if sequence-ended(items, $index, value);
-				take value;
+				PRODUCE(value);
 				$index++;
 			}
-		});
+		}));
 	}
 	my @rest;
 	my $index = 1;
@@ -766,7 +1069,8 @@ my sub sequence-endless(Mu $endpoint) {
 	$endpoint ~~ Whatever || ($endpoint.defined && $endpoint ~~ Num && $endpoint == Inf)
 }
 
-# The routine that hands the values of a sequence to its `gather`: every
+# The routine that hands the values of a sequence to its `gather`
+# (`PRODUCE`, which is meant for the producer that calls it): every
 # value, but the first one when the sequence leaves it out (of a `Slip`
 # given first, its first value).
 my sub sequence-output($skip-first) {
@@ -779,7 +1083,7 @@ my sub sequence-output($skip-first) {
 					$skip = False;
 					my $index = 1;
 					while $index < @values.elems {
-						take @values[$index]<>;
+						PRODUCE(@values[$index]<>);
 						$index++;
 					}
 				}
@@ -790,7 +1094,10 @@ my sub sequence-output($skip-first) {
 		}
 		# A value, never the variable that held it: a list among the values
 		# is flattened by `flat` as any list outside of a container is.
-		take value<>;
+		PRODUCE(value<>);
+		# Not the value: the call is a statement, and a `Seq` given back
+		# would be sunk, which reads it.
+		Nil
 	}
 }
 

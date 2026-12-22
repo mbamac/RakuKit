@@ -1,0 +1,5 @@
+# The three count-only assertions for Num and Rat ranges run: those iterators
+# know how many values are left. The skips on the two later assertions stay.
+~~2 is $r.count-only, 5, '$r.count-only works';
+~~3 is $r.count-only, 5, '$r.count-only works';
+~~ is $r.count-only, 4, '$r.count-only works';

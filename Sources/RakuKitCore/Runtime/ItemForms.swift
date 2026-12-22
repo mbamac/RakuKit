@@ -52,9 +52,11 @@ extension Runtime {
 	public mutating func itemForm(of value: Value) throws(Raise) -> Value {
 		let raku = symbols.intern("raku")
 		guard value.isContainer else {
+			try produceAhead(of: value, Int.max)
 			return try callMethod(raku, on: value)
 		}
 		let content = heap.decont(value)
+		try produceAhead(of: content, Int.max)
 		let answer = try callMethod(raku, on: content)
 		// Only what gives its elements away is marked; a number in a
 		// variable is written like the number.

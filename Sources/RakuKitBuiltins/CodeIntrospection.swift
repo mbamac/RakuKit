@@ -27,6 +27,18 @@ enum CodeIntrospection {
 
 	// MARK: Text
 
+	// The name of a routine given as a value; empty for code without one.
+	static func nameOfCode(_ runtime: inout Runtime, _ callable: Value) -> String {
+		if runtime.heap.isDispatcher(callable) {
+			let name = runtime.heap.field(callable.ref, DispatcherLayout.name)
+			return runtime.heap.isStr(name) ? runtime.heap.string(of: name) : ""
+		}
+		guard runtime.heap.isInvocable(callable) else {
+			return ""
+		}
+		return runtime.heap.name(ofCode: runtime.heap.code(of: callable.ref))
+	}
+
 	// `.gist` of a routine: its name after `&`, or, for one without a
 	// name, the word that declares its kind with an empty body
 	// (`sub { }`).
@@ -35,7 +47,7 @@ enum CodeIntrospection {
 		if Support.isTypeObject(runtime, invocant) {
 			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
 		}
-		let name = ListRoutines.nameOfCode(&runtime, invocant)
+		let name = nameOfCode(&runtime, invocant)
 		if !name.isEmpty {
 			return runtime.heap.makeStr("&" + name)
 		}
@@ -49,7 +61,7 @@ enum CodeIntrospection {
 		if Support.isTypeObject(runtime, invocant) {
 			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
 		}
-		return runtime.heap.makeStr(ListRoutines.nameOfCode(&runtime, invocant))
+		return runtime.heap.makeStr(nameOfCode(&runtime, invocant))
 	}
 
 	// MARK: Signature counts

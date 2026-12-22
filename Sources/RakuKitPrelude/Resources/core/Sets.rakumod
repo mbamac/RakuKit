@@ -245,7 +245,13 @@ role QuantHash {
 	# The views of the entries are sequences, made afresh on every call.
 	# A set gives `True` as the weight of each element.
 	method keys() { self.qh-entries.map({ .key }) }
+	# The weights of an immutable set are all `True` and known in number,
+	# so the iterator over them tells how many are left (`count-only`).
+	# The views of a container that can change do not tell.
 	method values() {
+		if self.defined && self.rank == 0 && !self.mutable {
+			return (True xx %!entries.elems).List.Seq;
+		}
 		self.qh-entries.map({ self.rank == 0 ?? True !! .value })
 	}
 	method pairs() {
@@ -312,11 +318,13 @@ role QuantHash {
 		my $second = $format.substr(@starts[1]);
 		self.pairs.map({ (.key,).fmt($first) ~ (.value,).fmt($second) }).join($separator)
 	}
-	method grep(Mu $matcher, :$k, :$v, :$kv, :$p) {
-		self.pairs.grep($matcher, k => $k, v => $v, kv => $kv, p => $p)
+	# The adverbs go on as they were given: one that was not given is not
+	# passed as an undefined one.
+	method grep(Mu $matcher, *%adverbs) {
+		self.pairs.grep($matcher, |%adverbs)
 	}
-	method first(Mu $matcher = Mu, :$end, :$k, :$v, :$kv, :$p) {
-		self.pairs.first($matcher, end => $end, k => $k, v => $v, kv => $kv, p => $p)
+	method first(Mu $matcher = Mu, *%adverbs) {
+		self.pairs.first($matcher, |%adverbs)
 	}
 	method sort($code?) {
 		$code.defined ?? self.pairs.sort($code) !! self.pairs.sort
@@ -345,7 +353,7 @@ role QuantHash {
 		my $todo = qh-count($count, $total);
 		return ().Seq if $todo < 1 || !@chances;
 		if $todo == Inf {
-			return gather { loop { take qh-choose(@chances, $total).key } };
+			return SEQUENCE-PASSES-TAKE(gather { loop { PRODUCE(qh-choose(@chances, $total).key) } });
 		}
 		(^$todo).map({ qh-choose(@chances, $total).key }).list.Seq
 	}
@@ -869,6 +877,13 @@ my sub qh-all-weights($left, $right, &holds) {
 my sub qh-subset($left, $right) { qh-all-weights($left, $right, -> $a, $b { $a <= $b }) }
 my sub qh-equal($left, $right) { qh-all-weights($left, $right, -> $a, $b { $a == $b }) }
 
+# A subset that is not equal. The operands are made containers once: a
+# sequence among them can be read only once.
+my sub qh-proper-subset($left, $right) {
+	my @both = qh-pair($left, $right);
+	qh-subset(@both[0], @both[1]) && !qh-equal(@both[0], @both[1])
+}
+
 # `$element (elem) $container`.
 my sub qh-element($element, $container) {
 	qh-check($element);
@@ -1009,16 +1024,16 @@ multi sub infix:<(.)>(**@operands) {
 
 multi sub infix:<<(<=)>>($left, $right) { qh-subset($left, $right) }
 multi sub infix:<<(>=)>>($left, $right) { qh-subset($right, $left) }
-multi sub infix:<<(<)>>($left, $right) { qh-subset($left, $right) && !qh-equal($left, $right) }
-multi sub infix:<<(>)>>($left, $right) { qh-subset($right, $left) && !qh-equal($left, $right) }
+multi sub infix:<<(<)>>($left, $right) { qh-proper-subset($left, $right) }
+multi sub infix:<<(>)>>($left, $right) { qh-proper-subset($right, $left) }
 multi sub infix:<<(==)>>($left, $right) { qh-equal($left, $right) }
 multi sub infix:<(elem)>($element, $container) { qh-element($element, $container) }
 multi sub infix:<(cont)>($container, $element) { qh-element($element, $container) }
 
 multi sub infix:<∉>($element, $container) { !qh-element($element, $container) }
 multi sub infix:<∌>($container, $element) { !qh-element($element, $container) }
-multi sub infix:<⊄>($left, $right) { !(qh-subset($left, $right) && !qh-equal($left, $right)) }
-multi sub infix:<⊅>($left, $right) { !(qh-subset($right, $left) && !qh-equal($left, $right)) }
+multi sub infix:<⊄>($left, $right) { !qh-proper-subset($left, $right) }
+multi sub infix:<⊅>($left, $right) { !qh-proper-subset($right, $left) }
 multi sub infix:<⊈>($left, $right) { !qh-subset($left, $right) }
 multi sub infix:<⊉>($left, $right) { !qh-subset($right, $left) }
 multi sub infix:<≢>($left, $right) { !qh-equal($left, $right) }

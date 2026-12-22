@@ -84,18 +84,18 @@ enum Captures {
 	/// Tells whether two captures are equivalent (`eqv`): of the same type,
 	/// with equivalent positional arguments and equivalent named ones,
 	/// whatever their order.
-	static func equivalent(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) -> Bool {
+	static func equivalent(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Bool {
 		guard runtime.heap.typeID(of: lhs) == runtime.heap.typeID(of: rhs) else {
 			return false
 		}
 		let leftList = positional(runtime, lhs)
 		let rightList = positional(runtime, rhs)
-		if !TypeAndEquivalence.equivalent(&runtime, leftList, rightList) {
+		if !(try TypeAndEquivalence.equivalent(&runtime, leftList, rightList)) {
 			return false
 		}
 		let leftHash = named(runtime, lhs)
 		let rightHash = named(runtime, rhs)
-		return TypeAndEquivalence.equivalent(&runtime, leftHash, rightHash)
+		return try TypeAndEquivalence.equivalent(&runtime, leftHash, rightHash)
 	}
 
 	// The invocant of a method that needs an instance.

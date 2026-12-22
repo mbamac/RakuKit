@@ -13,12 +13,8 @@
 #?rakukit skip 'stage 27: antipairs'
 @@ is [[2, 3], [4, [5, 6]]]».categorize(*.[0]).gist, '({2 => [2], 3 => [3]} {4 => [4], 5 => [[5 6]]})', ".categorize is nodal";
 #?rakukit 5 skip 'stage 25: categorize, classify, combinations, deepmap, duckmap'
-@@ is [[2, 3], [4, [5, 6]]]».flatmap(*+1).gist, "((3 4) (5 3))", ".flatmap is nodal";
-#?rakukit skip 'stage 24: flatmap'
 @@ is [[2, 3], [4, [5, 6]]]».keys.gist, "((0 1) (0 1))", ".keys is nodal";
 #?rakukit 2 skip 'stage 26: keys and kv'
-@@ is [[2, 3], [4, [5, 6]]]».nodemap(*+1).gist, "((3 4) (5 3))", ".nodemap is nodal";
-#?rakukit skip 'stage 24: nodemap'
 @@ is [[2, 3], [4, [5, 6]]]».pairs.gist, "((0 => 2 1 => 3) (0 => 4 1 => [5 6]))", ".pairs is nodal";
 #?rakukit skip 'stage 26: pairs'
 @@ is [[2, 3], [4, [5, 6]]]».pairup.gist, "((2 => 3) (4 => [5 6]))", ".pairup is nodal";

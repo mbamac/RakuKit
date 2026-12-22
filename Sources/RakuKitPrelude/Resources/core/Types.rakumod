@@ -186,6 +186,100 @@ my sub duration-arithmetic($duration, $operator, Mu \other, $reversed) {
 DECLARE-BUILTIN-ROLE(Instant, Real);
 DECLARE-BUILTIN-ROLE(Duration, Real);
 
+# The iterator protocol.
+#
+# `Iterator` is the role of everything that gives values one at a time
+# through `pull-one`, which answers `IterationEnd` when there are no more;
+# `PredictiveIterator` is the role of an iterator that also tells how many
+# values it has left without producing one (`count-only`).
+#
+# A class that does `Iterator` writes `pull-one`; every other method of the
+# role works through it and may be written again when the class can do
+# better. None of them asks for a value after `IterationEnd`. The role has
+# no method `iterator` and does not make its objects `Iterable`: an
+# iterator is one value, and `Seq.new` is what reads its values.
+role Iterator {
+	# The next value, or `IterationEnd` when there are no more.
+	method pull-one() { ... }
+
+	# Passes over one value: 1 when there was one, 0 at the end.
+	method skip-one() {
+		self.pull-one =:= IterationEnd ?? 0 !! 1
+	}
+
+	# Pushes the next `$count` values to `target`: the count when there were
+	# that many, `IterationEnd` when the values ran out first.
+	method push-exactly(\target, Int() $count) {
+		my $left = $count;
+		while $left != 0 {
+			my \value = self.pull-one;
+			return IterationEnd if value =:= IterationEnd;
+			target.push(value);
+			$left--;
+		}
+		$count
+	}
+
+	# As `push-exactly`: an iterator that may work ahead pushes more.
+	method push-at-least(\target, Int() $count) {
+		self.push-exactly(target, $count)
+	}
+
+	# Pushes every value that is left to `target`.
+	method push-all(\target) {
+		loop {
+			my \value = self.pull-one;
+			last if value =:= IterationEnd;
+			target.push(value);
+		}
+		IterationEnd
+	}
+
+	# Pushes every value that is left, unless the iterator is lazy: then
+	# nothing is pushed and the answer is `True`.
+	method push-until-lazy(\target) {
+		self.is-lazy || self.push-all(target)
+	}
+
+	# Passes over `$count` values: 1 when there were that many, else 0.
+	method skip-at-least(Int() $count) {
+		my $left = $count;
+		while $left > 0 {
+			return 0 unless self.skip-one;
+			$left--;
+		}
+		1
+	}
+
+	# Passes over `$count` values and gives the one after them.
+	method skip-at-least-pull-one(Int() $count) {
+		self.skip-at-least($count) ?? self.pull-one !! IterationEnd
+	}
+
+	# Reads every value that is left, for what reading it does.
+	method sink-all() {
+		Nil while self.skip-one;
+		IterationEnd
+	}
+
+	method is-lazy() { False }
+
+	method is-deterministic() { True }
+
+	method is-monotonically-increasing() { False }
+}
+
+role PredictiveIterator does Iterator {
+	# How many values are left, without producing them.
+	method count-only() { ... }
+
+	# Whether a value is left, without producing it.
+	method bool-only() { self.count-only.Bool }
+
+	# An iterator that knows its count has an end.
+	method push-until-lazy(\target) { self.push-all(target) }
+}
+
 # The instant the clock shows when the term `now` is evaluated: a term
 # without an instruction of its own is the routine of its name. The clock
 # gives nanoseconds; the whole seconds go through the leap seconds.

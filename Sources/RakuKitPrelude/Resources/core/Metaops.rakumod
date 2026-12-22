@@ -194,22 +194,69 @@ sub METAOP_CROSS(&op, &reduce) {
 }
 
 # `Zop`: the operator applied to the first values of all the lists, then
-# to the second ones, and so on, until the shortest list ends. A list that
-# ends with `*` goes on with its last value for as long as needed. The
-# answer is lazy when every list is.
+# to the second ones, and so on, until the shortest list ends. A `*` in a
+# list stands for the value before it: at its end, for as long as needed.
+# The answer is lazy when every list is.
 sub METAOP_ZIP(&op, &reduce) {
 	-> Mu \first = Absent, Mu \second = Absent, |more {
 		zip-call(&op, &reduce, first, second, more)
 	}
 }
 
-# `X` and `Z` alone: the combinations are lists.
+# `X` and `Z` alone: the combinations are lists. With `:with` the given
+# operator combines the values instead, as `Xop` and `Zop` do. `cross` and
+# `zip` are the same operators under a name.
 sub infix:<X>(Mu \first = Absent, Mu \second = Absent, |more) {
-	cross-call(&infix:<,>, &METAOP_REDUCE_LISTINFIX, first, second, more)
+	combination(True, first, second, more)
 }
 
 sub infix:<Z>(Mu \first = Absent, Mu \second = Absent, |more) {
-	zip-call(&infix:<,>, &METAOP_REDUCE_LISTINFIX, first, second, more)
+	combination(False, first, second, more)
+}
+
+sub cross(Mu \first = Absent, Mu \second = Absent, |more) {
+	combination(True, first, second, more)
+}
+
+sub zip(Mu \first = Absent, Mu \second = Absent, |more) {
+	combination(False, first, second, more)
+}
+
+# `X` (`$cross`) or `Z` with the operator `:with` names, the comma without
+# one.
+my sub combination($cross, Mu \first, Mu \second, \more) {
+	my \rest = more.list;
+	unless more.hash<with>:exists {
+		return $cross
+			?? cross-call(&infix:<,>, &METAOP_REDUCE_LISTINFIX, first, second, rest)
+			!! zip-call(&infix:<,>, &METAOP_REDUCE_LISTINFIX, first, second, rest);
+	}
+	my &op = with-operator(more<with>);
+	my &reduce = named-reduction(&op);
+	$cross
+		?? cross-call(&op, &reduce, first, second, rest)
+		!! zip-call(&op, &reduce, first, second, rest)
+}
+
+# The value of `:with`, which has to be code.
+my sub with-operator(&with) {
+	&with
+}
+
+# How an operator given as a value combines more than two values: it says
+# so by its name alone. From the right for `**`, as a chain for a
+# comparison, as a list for the comma, from the left for any other.
+my sub named-reduction(&op) {
+	my $name = &op.name;
+	return &METAOP_REDUCE_LISTINFIX if $name eq 'infix:<,>';
+	return &METAOP_REDUCE_RIGHT if $name eq 'infix:<**>';
+	for 'infix:<==>', 'infix:<!=>', 'infix:<≠>', 'infix:«<»', 'infix:«<=»', 'infix:<≤>', 'infix:«>»',
+		'infix:«>=»', 'infix:<≥>', 'infix:<eq>', 'infix:<ne>', 'infix:<lt>', 'infix:<le>', 'infix:<gt>',
+		'infix:<ge>', 'infix:<eqv>', 'infix:<===>', 'infix:<=:=>', 'infix:<~~>', 'infix:<before>',
+		'infix:<after>', 'infix:<%%>' -> $chaining {
+		return &METAOP_REDUCE_CHAIN if $name eq $chaining;
+	}
+	&METAOP_REDUCE_LEFT
 }
 
 # `»op«` and its variants: the operator applied element by element, walking
@@ -369,12 +416,13 @@ my sub hyper-hashy(Mu \value) {
 }
 
 # True for a list or an array held in a scalar, which `X` and `Z` take as
-# one value. A sequence never is: looking into it would use it up.
+# one value. A sequence never is. The container is asked, not the
+# elements: flattening the list to look would read a sequence among them.
 my sub itemized(Mu \value) {
 	if !listy(value) || value ~~ Seq || value.is-lazy {
 		return False;
 	}
-	(value,).flat[0] === value
+	value.VAR ~~ Scalar
 }
 
 # The values of a list that has an end, read by position: a list or an
@@ -393,22 +441,112 @@ my sub list-ended(\source, $index, Mu \value) {
 	value.WHAT === Nil
 }
 
+# The values of one operand of `X` or `Z`, read one at a time: `value-at`
+# for `X`, which comes back to them, `next-value` for `Z`, which does not.
+# A list with an end (`list`) is read by position, so that the elements of
+# an array come in their containers (`@a X*= 10`); so is a list without one
+# (`open`), until its values run out. A sequence (`seq`) is read through
+# its iterator, taken at the first read, so that the code behind it runs
+# for one value at a time, in step with the code behind the other
+# operands; `X` keeps the values it gave, to combine them again.
+my class ListOperand {
+	has Mu $!source;
+	has $!kind;
+	has $!size;
+	has Mu $!iterator;
+	has $!started;
+	has $!done;
+	has @!kept;
+	has $!position;
+	has $!repeating;
+	has Mu $!last;
+
+	submethod BUILD(Mu :$source, :$kind) {
+		$!source := $source;
+		$!kind = $kind;
+		$!size = $kind eq 'list' ?? $source.elems !! Inf;
+		$!started = False;
+		$!done = False;
+		$!position = 0;
+		$!repeating = 0;
+		$!last := Any;
+	}
+
+	# What the laziness of the answer is learned from.
+	method model() is raw { $!source }
+
+	method is-lazy() { $!kind ne 'list' && $!source.is-lazy }
+
+	# The value at `$index`, `IterationEnd` past the last one.
+	method value-at($index) is raw {
+		if $!kind eq 'list' {
+			return $index < $!size ?? $!source[$index] !! IterationEnd;
+		}
+		if $!kind eq 'open' {
+			my \value = $!source[$index];
+			return list-ended($!source, $index, value) ?? IterationEnd !! value;
+		}
+		while !$!done && $index >= @!kept.elems {
+			my \value = self.pulled-value;
+			if value =:= IterationEnd {
+				$!done = True;
+			}
+			else {
+				@!kept[@!kept.elems] := value;
+			}
+		}
+		$index < @!kept.elems ?? @!kept[$index] !! IterationEnd
+	}
+
+	# The value after the one given last, `IterationEnd` when there are no
+	# more. A `*` among the values stands for the value before it (`Any`
+	# at the start) until another value comes, and for ever when none does.
+	method next-value() is raw {
+		return $!last if $!repeating == 2;
+		my \value = $!kind eq 'seq' ?? self.pulled-value !! self.value-at($!position);
+		$!position++;
+		if value =:= IterationEnd {
+			return IterationEnd unless $!repeating;
+			$!repeating = 2;
+			return $!last;
+		}
+		if value.WHAT === Whatever {
+			$!repeating = 1;
+			return $!last;
+		}
+		$!repeating = 0;
+		$!last := value;
+		value
+	}
+
+	method pulled-value() is raw {
+		unless $!started {
+			$!iterator := $!source.iterator;
+			$!started = True;
+		}
+		$!iterator.pull-one
+	}
+}
+
 # One operand of `X` or `Z` as the values it stands for: a list gives its
 # elements, a hash its pairs, anything else is one value, and so is a list
-# held in a scalar when `$whole` says to look for one. A list with no end is
-# given back as it is, to be read by position. A set, a bag or a mix gives
-# its pairs when `$sets` says so (`Z`) and is one value otherwise (`X`).
-my sub operand-source(Mu \operand, $whole, $sets) {
+# held in a scalar when `$whole` says to look for one. A set, a bag or a mix
+# gives its pairs when `$sets` says so (`Z`) and is one value otherwise
+# (`X`).
+my sub list-operand(Mu \operand, $whole, $sets) {
 	if listy(operand) && !($whole && itemized(operand)) {
-		if operand.is-lazy {
-			return operand;
+		if operand ~~ Seq {
+			return ListOperand.new(source => operand, kind => 'seq');
 		}
-		return as-list(operand);
+		if operand.is-lazy {
+			return ListOperand.new(source => operand, kind => 'open');
+		}
+		return ListOperand.new(source => as-list(operand), kind => 'list');
 	}
 	if hashy(operand) && !(operand ~~ Pair) && ($sets || !quanthash(operand)) {
-		return operand.list;
+		return ListOperand.new(source => operand.list, kind => 'list');
 	}
-	(operand,)
+	ListOperand.new(source => (operand,), kind => 'list')
 }
 
 # The operands of `X` or `Z` as they came: none gives an empty sequence;
@@ -431,17 +569,9 @@ my sub cross-call(&op, &reduce, Mu \first, Mu \second, \more) {
 
 my sub cross-lists(&op, &reduce, \operands, $whole) {
 	my @sources;
-	my @sizes;
 	my $index = 0;
 	while $index < operands.elems {
-		my \source = operand-source(operands[$index], $whole, False);
-		@sources.push(source);
-		if source.is-lazy {
-			@sizes.push(Inf);
-		}
-		else {
-			@sizes.push(source.elems);
-		}
+		@sources.push(list-operand(operands[$index], $whole, False));
 		$index++;
 	}
 	my $pairwise = @sources.elems == 2;
@@ -449,36 +579,36 @@ my sub cross-lists(&op, &reduce, \operands, $whole) {
 	# Bound, not held in a scalar: the sequence given back is run when the
 	# call is sunk, so that `@a X*= 10;` assigns. It is lazy when one of
 	# the lists is, and without an end when one of them is.
-	my \values = gather {
-		cross-take(&op, &combine, $pairwise, @sources, @sizes, 0, ());
-	};
+	my \values = SEQUENCE-PASSES-TAKE(gather {
+		cross-take(&op, &combine, $pairwise, @sources, 0, ());
+	});
 	# Marked once for each list; the sequence is bound, so that marking it
 	# is not sinking it.
-	for @sources -> \source {
-		my \marked = SEQUENCE-LAZY-LIKE(values, source);
+	for @sources -> $source {
+		my \marked = SEQUENCE-LAZY-LIKE(values, $source.model);
 	}
 	values
 }
 
 # Takes the combinations that start with the values in `prefix`, one from
-# each list before the list at `$depth`.
-my sub cross-take(&op, &combine, $pairwise, @sources, @sizes, $depth, \prefix) {
-	my \source = @sources[$depth];
-	my $size = @sizes[$depth];
+# each list before the list at `$depth`. False when the list at `$depth`
+# has no values: then there are no combinations at all, and the lists
+# before it are not read on.
+my sub cross-take(&op, &combine, $pairwise, @sources, $depth, \prefix) {
+	my $source = @sources[$depth];
 	my $last = $depth == @sources.elems - 1;
 	my $index = 0;
-	while $index < $size {
-		my \value = source[$index];
-		# A list without a known end is read until its values run out.
-		last if $size == Inf && list-ended(source, $index, value);
+	while True {
+		my \value = $source.value-at($index);
+		return $index > 0 if value =:= IterationEnd;
 		if !$last {
-			cross-take(&op, &combine, $pairwise, @sources, @sizes, $depth + 1, (|prefix, value));
+			return False unless cross-take(&op, &combine, $pairwise, @sources, $depth + 1, (|prefix, value));
 		}
 		elsif $pairwise {
-			take op(prefix[0], value);
+			PRODUCE(op(prefix[0], value));
 		}
 		else {
-			take combine((|prefix, value));
+			PRODUCE(combine((|prefix, value)));
 		}
 		$index++;
 	}
@@ -502,35 +632,12 @@ my sub zip-call(&op, &reduce, Mu \first, Mu \second, \more) {
 
 my sub zip-lists(&op, &reduce, \operands, $whole) {
 	my @sources;
-	# The number of values of each list before a closing `*`, and whether
-	# the list goes on with its last value after them.
-	my @ends;
-	my @holds;
 	my $lazy = True;
-	my $count = Inf;
 	my $index = 0;
 	while $index < operands.elems {
-		my \source = operand-source(operands[$index], $whole, True);
-		@sources.push(source);
-		if source.is-lazy {
-			@ends.push(Inf);
-			@holds.push(False);
-		}
-		else {
-			$lazy = False;
-			my $size = source.elems;
-			if $size > 1 && source[$size - 1].WHAT === Whatever {
-				@ends.push($size - 1);
-				@holds.push(True);
-			}
-			else {
-				@ends.push($size);
-				@holds.push(False);
-				if $size < $count {
-					$count = $size;
-				}
-			}
-		}
+		my $source = list-operand(operands[$index], $whole, True);
+		$lazy = False unless $source.is-lazy;
+		@sources.push($source);
 		$index++;
 	}
 	if @sources.elems == 0 {
@@ -539,47 +646,40 @@ my sub zip-lists(&op, &reduce, \operands, $whole) {
 	my $pairwise = @sources.elems == 2;
 	my &combine = $pairwise ?? &op !! reduce(&op);
 	# Bound, not held in a scalar, as for `X`.
-	my \values = gather {
-		zip-take(&op, &combine, $pairwise, @sources, @ends, @holds, $count);
-	};
+	my \values = SEQUENCE-PASSES-TAKE(gather {
+		zip-take(&op, &combine, $pairwise, @sources);
+	});
 	$lazy ?? values.lazy !! values
 }
 
-# Without a list that has an end (`$count` is `Inf`), the zip ends where
-# the values of one of the lists run out.
-my sub zip-take(&op, &combine, $pairwise, @sources, @ends, @holds, $count) {
-	my $index = 0;
-	while $index < $count {
+# Every step reads one value of each list, all of them, and the zip ends at
+# the first step where one of the lists has none left.
+my sub zip-take(&op, &combine, $pairwise, @sources) {
+	while True {
 		if $pairwise {
-			my $left-at = zip-position($index, @ends[0], @holds[0]);
-			my $right-at = zip-position($index, @ends[1], @holds[1]);
-			my \left = @sources[0][$left-at];
-			my \right = @sources[1][$right-at];
-			if $count == Inf {
-				return if list-ended(@sources[0], $left-at, left)
-					|| list-ended(@sources[1], $right-at, right);
-			}
-			take op(left, right);
+			my \left = @sources[0].next-value;
+			my \right = @sources[1].next-value;
+			return if left =:= IterationEnd || right =:= IterationEnd;
+			PRODUCE(op(left, right));
 		}
 		else {
 			my $tuple = ();
+			my $ended = False;
 			my $which = 0;
 			while $which < @sources.elems {
-				my $at = zip-position($index, @ends[$which], @holds[$which]);
-				my \value = @sources[$which][$at];
-				return if $count == Inf && list-ended(@sources[$which], $at, value);
-				$tuple = (|$tuple, value);
+				my \value = @sources[$which].next-value;
+				if value =:= IterationEnd {
+					$ended = True;
+				}
+				else {
+					$tuple = (|$tuple, value);
+				}
 				$which++;
 			}
-			take combine($tuple<>);
+			return if $ended;
+			PRODUCE(combine($tuple<>));
 		}
-		$index++;
 	}
-}
-
-# The position of the value a list gives for the `$index`th step of a zip.
-my sub zip-position($index, $end, $hold) {
-	$hold && $index >= $end ?? $end - 1 !! $index
 }
 
 my sub hyper-call(&op, $dl, $dr, Mu \left, Mu \right, \more) {
@@ -786,11 +886,12 @@ my sub dwim-position($index, $end, $size, $dwim) {
 
 # A list against one value: the value goes with every element, which needs
 # the list side to be repeatable unless the list has exactly one element.
+# A sequence keeps its values: it can be read again afterwards.
 my sub hyper-list-item(&op, Mu \left, Mu \right, $dl, $dr) {
 	if left.is-lazy {
 		hyper-infinite(&op, 'left');
 	}
-	my \lefts = as-list(left);
+	my \lefts = left ~~ Seq ?? left.cache !! as-list(left);
 	my $count = lefts.elems;
 	if !($count == 1 || ($count > 1 && $dr) || ($count == 0 && ($dl || $dr))) {
 		hyper-uneven(&op, $count, 1);
@@ -808,7 +909,7 @@ my sub hyper-item-list(&op, Mu \left, Mu \right, $dl, $dr) {
 	if right.is-lazy {
 		hyper-infinite(&op, 'right');
 	}
-	my \rights = as-list(right);
+	my \rights = right ~~ Seq ?? right.cache !! as-list(right);
 	my $count = rights.elems;
 	if !($count == 1 || ($count > 1 && $dl) || ($count == 0 && ($dl || $dr))) {
 		hyper-uneven(&op, 1, $count);
@@ -1104,8 +1205,8 @@ my sub reduce-endless(&op, $triangle, @values, $kind, $plain = False) {
 		die X::Cannot::Lazy.new(action => 'reduce');
 	}
 	if $kind eq 'chain' {
-		return SEQUENCE-LAZY(gather {
-			take True;
+		return SEQUENCE-LAZY(SEQUENCE-PASSES-TAKE(gather {
+			PRODUCE(True);
 			my $answer = True;
 			my $index = 1;
 			while True {
@@ -1114,13 +1215,13 @@ my sub reduce-endless(&op, $triangle, @values, $kind, $plain = False) {
 				if $answer {
 					$answer = apply-pair(&op, @values[$index - 1], value);
 				}
-				take $answer;
+				PRODUCE($answer);
 				$index++;
 			}
-		});
+		}));
 	}
 	if $kind eq 'list' {
-		return SEQUENCE-LAZY(gather {
+		return SEQUENCE-LAZY(SEQUENCE-PASSES-TAKE(gather {
 			my @prefix;
 			my $index = 0;
 			while True {
@@ -1129,41 +1230,41 @@ my sub reduce-endless(&op, $triangle, @values, $kind, $plain = False) {
 				prefix-push(@prefix, triangle-operand(&op, $index, value));
 				my \partial = list-apply(&op, @prefix.List, $plain);
 				last if triangle-ended(partial);
-				take partial;
+				PRODUCE(partial);
 				$index++;
 			}
-		});
+		}));
 	}
-	SEQUENCE-LAZY(gather {
+	SEQUENCE-LAZY(SEQUENCE-PASSES-TAKE(gather {
 		my $accumulator := @values[0];
-		take $accumulator;
+		PRODUCE($accumulator);
 		my $index = 1;
 		while True {
 			my \value = @values[$index];
 			last if list-ended(@values, $index, value);
 			$accumulator := apply-pair(&op, $accumulator, value);
-			take $accumulator;
+			PRODUCE($accumulator);
 			$index++;
 		}
-	})
+	}))
 }
 
 my sub reduce-left(&op, $triangle, @values) {
 	return reduce-endless(&op, $triangle, @values, 'left') if @values.is-lazy;
 	my $count = @values.elems;
 	if $triangle {
-		return partial-results(gather {
+		return partial-results(SEQUENCE-PASSES-TAKE(gather {
 			if $count > 0 {
 				my $accumulator := @values[0];
-				take $accumulator;
+				PRODUCE($accumulator);
 				my $index = 1;
 				while $index < $count {
 					$accumulator := apply-pair(&op, $accumulator, @values[$index]);
-					take $accumulator;
+					PRODUCE($accumulator);
 					$index++;
 				}
 			}
-		});
+		}));
 	}
 	if $count == 0 {
 		return op();
@@ -1191,18 +1292,18 @@ my sub reduce-right(&op, $triangle, @values) {
 	return reduce-endless(&op, $triangle, @values, 'right') if @values.is-lazy;
 	my $count = @values.elems;
 	if $triangle {
-		return partial-results(gather {
+		return partial-results(SEQUENCE-PASSES-TAKE(gather {
 			if $count > 0 {
 				my $accumulator := @values[$count - 1];
-				take $accumulator;
+				PRODUCE($accumulator);
 				my $index = $count - 2;
 				while $index >= 0 {
 					$accumulator := apply-pair(&op, @values[$index], $accumulator);
-					take $accumulator;
+					PRODUCE($accumulator);
 					$index--;
 				}
 			}
-		});
+		}));
 	}
 	if $count == 0 {
 		return op();
@@ -1265,7 +1366,7 @@ my sub reduce-list(&op, $triangle, @values, $plain) {
 	return reduce-endless(&op, $triangle, @values, 'list', $plain) if @values.is-lazy;
 	my $count = @values.elems;
 	if $triangle {
-		return partial-results(gather {
+		return partial-results(SEQUENCE-PASSES-TAKE(gather {
 			my @operands;
 			my $index = 0;
 			while $index < $count {
@@ -1282,13 +1383,13 @@ my sub reduce-list(&op, $triangle, @values, $plain) {
 				}
 				my \partial = list-apply(&op, @prefix, $plain);
 				last if triangle-ended(partial);
-				take partial;
+				PRODUCE(partial);
 				$length++;
 			}
 			if $count == 0 {
-				take op();
+				PRODUCE(op());
 			}
-		});
+		}));
 	}
 	list-apply(&op, @values, $plain)
 }
@@ -1508,10 +1609,80 @@ multi sub infix:<o>(&f) { &f }
 
 multi sub infix:<o>() { -> $x { $x } }
 
+# The iterator of `value xx count` for a value that is one value: it gives
+# the value until the count runs out, and tells how many copies are left
+# without making them, so that a count of any size costs nothing until it
+# is read, and sinking the copies costs nothing at all. A count that does
+# not fit 31 bits makes the sequence lazy, so that it is not read whole by
+# mistake.
+my class RepeatedValue does PredictiveIterator {
+	has Mu $!value;
+	has $!left;
+
+	submethod BUILD(Mu :$value, :$left) {
+		$!value := $value;
+		$!left = $left;
+	}
+
+	method pull-one() {
+		return IterationEnd unless $!left > 0;
+		$!left--;
+		$!value<>
+	}
+
+	method skip-one() {
+		return 0 unless $!left > 0;
+		$!left--;
+		1
+	}
+
+	method skip-at-least(Int() $count) {
+		if $count > $!left {
+			$!left = 0;
+			return 0;
+		}
+		$!left -= $count if $count > 0;
+		1
+	}
+
+	method count-only() { $!left }
+
+	method bool-only() { $!left > 0 }
+
+	method sink-all() {
+		$!left = 0;
+		IterationEnd
+	}
+
+	method is-lazy() { $!left >= 2 ** 31 }
+}
+
+# The same without an end: it has no count to tell, and sinking it ends
+# at once.
+my class EndlessValue does Iterator {
+	has Mu $!value;
+
+	submethod BUILD(Mu :$value) {
+		$!value := $value;
+	}
+
+	method pull-one() { $!value<> }
+
+	method skip-one() { 1 }
+
+	method skip-at-least(Int() $count) { 1 }
+
+	method sink-all() { IterationEnd }
+
+	method is-lazy() { True }
+}
+
 # `value xx count` for a left side that does not change: the sequence gives
 # the value `count` times without making the copies first, so a huge count
 # costs nothing until it is read. The count is read as for `REPEAT-THUNK`;
 # `Inf` and `*` make the sequence endless, and it says so to `.is-lazy`.
+# A `Slip` gives all its elements for each copy, and a `Seq` its values:
+# such a left side is not one value, and its copies are made one by one.
 sub REPEAT-VALUE(Mu $value, $count) {
 	my $times = $count;
 	if $count ~~ Positional {
@@ -1523,21 +1694,25 @@ sub REPEAT-VALUE(Mu $value, $count) {
 	else {
 		$times = $count.Numeric;
 	}
+	unless $value ~~ Slip || $value ~~ Seq {
+		return Seq.new(EndlessValue.new(value => $value)) if $times == Inf;
+		return Seq.new(RepeatedValue.new(value => $value, left => $times < 0 ?? 0 !! $times.Int));
+	}
 	if $times == Inf {
-		return SEQUENCE-LAZY(gather {
+		return SEQUENCE-LAZY(SEQUENCE-PASSES-TAKE(gather {
 			loop {
-				take $value;
+				PRODUCE($value);
 			}
-		});
+		}));
 	}
 	my $wanted = $times < 0 ?? 0 !! $times.Int;
-	gather {
+	SEQUENCE-PASSES-TAKE(gather {
 		my $made = 0;
 		while $made < $wanted {
-			take $value;
+			PRODUCE($value);
 			$made++;
 		}
-	}
+	})
 }
 
 # `code xx count`, for a left side that has to be worked out again for
@@ -1558,24 +1733,24 @@ sub REPEAT-THUNK($thunk, $count) {
 		$times = $count.Numeric;
 	}
 	if $times == Inf {
-		return SEQUENCE-LAZY(gather {
+		return SEQUENCE-LAZY(SEQUENCE-PASSES-TAKE(gather {
 			loop {
 				my $value = $thunk();
 				if $value ~~ Slip {
 					# An endless sequence has to give something for every
 					# copy, or reading it would never end.
 					if $value.list.elems == 0 {
-						take Nil;
+						PRODUCE(Nil);
 					}
 					for $value.list -> $item {
-						take $item;
+						PRODUCE($item);
 					}
 				}
 				else {
-					take $value ~~ Seq ?? $value.list !! $value;
+					PRODUCE($value ~~ Seq ?? $value.list !! $value);
 				}
 			}
-		});
+		}));
 	}
 	my @copies;
 	my $wanted = $times < 0 ?? 0 !! $times.Int;
@@ -1600,11 +1775,11 @@ sub REPEAT-THUNK($thunk, $count) {
 # nothing to pick from and gives an empty sequence.
 sub ROLL-ENDLESS(\source) {
 	return ().Seq if source.elems == 0;
-	SEQUENCE-LAZY(gather {
+	SEQUENCE-LAZY(SEQUENCE-PASSES-TAKE(gather {
 		loop {
-			take source.roll;
+			PRODUCE(source.roll);
 		}
-	})
+	}))
 }
 
 # The methods of code.

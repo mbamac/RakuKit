@@ -224,18 +224,24 @@ enum ObjectForms {
 	/// else.
 	///
 	/// - Parameter itemized: Whether the value is the value of a hash
-	///   entry, where an array shows with a `$` in front.
+	///   entry or an element held in a container, where an array and a
+	///   `Seq` show with a `$` in front.
 	static func rakuText(_ runtime: inout Runtime, _ operand: Value, itemized: Bool) throws(Raise) -> String {
 		if let text = try coreRakuText(&runtime, operand, itemized: itemized) {
 			return text
 		}
 		let value = runtime.heap.decont(operand)
+		// A `Seq` held as one item keeps the mark; its text is a call, so
+		// the mark goes around all of it: `(1, $((2, 3).Seq))`.
+		let heldSeq = itemized && runtime.isSeq(value) && !Support.isTypeObject(runtime, value)
+		try runtime.produceAhead(of: value, Int.max)
 		let answer = try runtime.callMethod(runtime.symbols.intern("raku"), on: value)
 		let text = runtime.heap.decont(answer)
 		guard runtime.heap.isStr(text) else {
 			throw runtime.fail(.invalidOperand, "raku of \(runtime.typeName(of: value)) returned \(runtime.typeName(of: text)) instead of a Str")
 		}
-		return runtime.heap.string(of: text)
+		let form = runtime.heap.string(of: text)
+		return heldSeq ? "$(" + form + ")" : form
 	}
 
 	/// The `.raku` form of the values the core types make themselves, and
@@ -401,7 +407,11 @@ enum ObjectForms {
 		var parts: [String] = []
 		var index = 0
 		while index < lazyRakuElementLimit && index < present {
-			parts.append(try rakuText(&runtime, runtime.listValue(value.ref, index), itemized: false))
+			// An element held in a container shows as one item, as in a
+			// list with all its elements.
+			let slot = runtime.heap.listSlot(value.ref, Int64(index))
+			let element = slot.isAbsent ? runtime.listValue(value.ref, index) : slot
+			parts.append(try rakuText(&runtime, element, itemized: slot.isContainer))
 			index += 1
 		}
 		return (itemized ? "$(" : "(") + parts.joined(separator: ", ") + (more ? "...).lazy" : ").lazy")

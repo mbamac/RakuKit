@@ -988,7 +988,8 @@ struct CodeGenerator {
 			try emitNewVariableStorage(variable, type: type, scope: scope, into: register, at: position, &runtime)
 			return
 		}
-		let isScalar = variable.name.hasPrefix("$")
+		// A variable with `&` is a container too.
+		let isScalar = variable.name.hasPrefix("$") || variable.name.hasPrefix("&")
 		if scope == environment.unitScope && type == nil {
 			let pooled = builder.constant(rooted: prepared)
 			builder.emit(.loadConst, register, pooled)

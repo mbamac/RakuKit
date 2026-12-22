@@ -694,6 +694,9 @@ enum RangeMethods {
 				do {
 					subject = runtime.heap.keep(try runtime.numify(topic))
 				} catch {
+					if runtime.isTakePending {
+						throw error
+					}
 					if runtime.takeFailure() == nil {
 						_ = runtime.takeFault()
 					}
@@ -741,6 +744,9 @@ enum RangeMethods {
 				low = lowOrder
 				high = highOrder
 			} catch {
+				if runtime.isTakePending {
+					throw error
+				}
 				if runtime.takeFailure() == nil {
 					_ = runtime.takeFault()
 				}
@@ -795,10 +801,12 @@ enum RangeMethods {
 
 	/// Whether two ranges are equivalent: of one type, with equivalent ends,
 	/// leaving out the same ends.
-	static func equivalent(_ runtime: inout Runtime, _ a: Value, _ b: Value) -> Bool {
-		runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b)
-			&& runtime.rangeFlags(a.ref) == runtime.rangeFlags(b.ref)
-			&& TypeAndEquivalence.equivalent(&runtime, runtime.rangeLowerEnd(a.ref), runtime.rangeLowerEnd(b.ref))
-			&& TypeAndEquivalence.equivalent(&runtime, runtime.rangeUpperEnd(a.ref), runtime.rangeUpperEnd(b.ref))
+	static func equivalent(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool {
+		guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b), runtime.rangeFlags(a.ref) == runtime.rangeFlags(b.ref),
+			try TypeAndEquivalence.equivalent(&runtime, runtime.rangeLowerEnd(a.ref), runtime.rangeLowerEnd(b.ref))
+		else {
+			return false
+		}
+		return try TypeAndEquivalence.equivalent(&runtime, runtime.rangeUpperEnd(a.ref), runtime.rangeUpperEnd(b.ref))
 	}
 }

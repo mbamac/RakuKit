@@ -5,6 +5,19 @@
 import Foundation
 import RakuKitCore
 
+// Field indices of the iterator behind `.head(code)`.
+enum HeadIteratorLayout {
+	// The iterator over the source; absent once it has ended.
+	static let source = 0
+	// The values read and not given yet, a `List`, from `start` on.
+	static let buffer = 1
+	// The position of the first value of the buffer not given yet.
+	static let start = 2
+	// How many values are left out at the end, an `Int` above 0.
+	static let left = 3
+	static let fieldCount = 4
+}
+
 enum ListAggregates {
 	static func install(into runtime: inout Runtime) {
 		runtime.registerRoutine("sum", sumRoutine)
@@ -112,8 +125,18 @@ enum ListAggregates {
 	// `.head`: the first value, `Nil` when there is none; `.head(n)`: a
 	// `Seq` of the first n values, all of them for `*`, none for n below
 	// 1. A `Seq` or a range without an end gives only what is asked for.
+	// Code says how many values to leave out at the end (`headAllButLast`).
 	static func anyHead(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
+		if arguments.count > 1 {
+			let count = runtime.heap.decont(arguments[1])
+			if Trees.isCallable(runtime, count) {
+				return try headAllButLast(&runtime, invocant, count)
+			}
+		}
+		// The reader of a sequence, asked once: the values are read by
+		// index below.
+		try runtime.claimSeq(invocant)
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		var wanted = 1
@@ -143,6 +166,101 @@ enum ListAggregates {
 			return runtime.nilValue
 		}
 		return runtime.makeSeq(of: result)
+	}
+
+	// `.head(code)`: the code is called once, with 0, and minus what it
+	// gives is how many values to leave out at the end (`*-2`: two). The
+	// `Seq` gives the other values as they are read: each one once the
+	// values that have to follow it have been read. Leaving out none or
+	// fewer gives all the values, as lazy as the source.
+	static func headAllButLast(_ runtime: inout Runtime, _ invocant: Value, _ code: Value) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let source = runtime.heap.keep(invocant)
+		let answer = runtime.heap.keep(try runtime.call(code, [.int(0)]))
+		let number = runtime.heap.plainInt(try NumericOperators.integer(&runtime, answer))
+		let left: Int
+		if number.isInt {
+			let given = number.intValue
+			left = given >= 0 ? 0 : (given == Int64.min ? Int.max : Int(-given))
+		} else {
+			left = runtime.intSign(number) < 0 ? Int.max : 0
+		}
+		guard left > 0, let type = runtime.findType(named: headIteratorTypeName) else {
+			return try runtime.makeSeq(over: source)
+		}
+		let iterator = runtime.heap.keep(try runtime.makeIterator(over: source))
+		let buffer = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		let object = runtime.heap.keep(.object(runtime.heap.allocate(type: type, fieldCount: HeadIteratorLayout.fieldCount)))
+		runtime.heap.setField(object.ref, HeadIteratorLayout.source, iterator)
+		runtime.heap.setField(object.ref, HeadIteratorLayout.buffer, buffer)
+		runtime.heap.setField(object.ref, HeadIteratorLayout.start, .int(0))
+		runtime.heap.setField(object.ref, HeadIteratorLayout.left, .int(Int64(left)))
+		return try runtime.makeSeq(overIterator: object)
+	}
+
+	// The iterator behind `.head(code)`, a type no program can name. It
+	// says nothing of being lazy, so neither does its `Seq`.
+	static let headIteratorTypeName = "head iterator"
+
+	// Registered behind everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installHeadIterator(into runtime: inout Runtime) {
+		guard let type = try? runtime.defineType(name: headIteratorTypeName, parents: [.any]) else {
+			fatalError("RakuKit: the type \(headIteratorTypeName) cannot be defined")
+		}
+		runtime.addMethod("pull-one", to: type, headIteratorPullOne)
+	}
+
+	// `pull-one` of the iterator behind `.head(code)`: values of the source
+	// are read until more than the number left out wait in the buffer;
+	// then the first of them is given. `IterationEnd` once the source has
+	// ended: what waits then is what is left out.
+	static func headIteratorPullOne(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard let type = runtime.findType(named: headIteratorTypeName),
+			invocant.isObject, runtime.heap.typeID(of: invocant) == type,
+			!runtime.heap.header(of: invocant.ref).isTypeObject
+		else {
+			return runtime.iterationEnd
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let object = runtime.heap.keep(invocant)
+		let left = Int(runtime.heap.field(object.ref, HeadIteratorLayout.left).intValue)
+		var start = Int(runtime.heap.field(object.ref, HeadIteratorLayout.start).intValue)
+		let pullOne = runtime.symbols.intern("pull-one")
+		while runtime.heap.listCount(runtime.heap.field(object.ref, HeadIteratorLayout.buffer).ref) - start <= left {
+			let source = runtime.heap.field(object.ref, HeadIteratorLayout.source)
+			guard !source.isAbsent else {
+				return runtime.iterationEnd
+			}
+			let value = try runtime.callMethod(pullOne, on: source)
+			if value == runtime.iterationEnd {
+				// What is left out is let go.
+				let empty = runtime.makeEmptyList(type: .list)
+				runtime.heap.setField(object.ref, HeadIteratorLayout.buffer, empty)
+				runtime.heap.setField(object.ref, HeadIteratorLayout.source, .absent)
+				runtime.heap.setField(object.ref, HeadIteratorLayout.start, .int(0))
+				return runtime.iterationEnd
+			}
+			runtime.listPush(runtime.heap.field(object.ref, HeadIteratorLayout.buffer), value)
+		}
+		let buffer = runtime.heap.keep(runtime.heap.field(object.ref, HeadIteratorLayout.buffer))
+		let value = runtime.heap.keep(runtime.listValue(buffer.ref, start))
+		start += 1
+		let count = runtime.heap.listCount(buffer.ref)
+		if start >= 64 && start * 2 >= count {
+			// The values given so far leave the buffer.
+			let rest = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count - start))
+			for index in start..<count {
+				runtime.listPush(rest, runtime.listValue(buffer.ref, index))
+			}
+			runtime.heap.setField(object.ref, HeadIteratorLayout.buffer, rest)
+			start = 0
+		}
+		runtime.heap.setField(object.ref, HeadIteratorLayout.start, .int(Int64(start)))
+		return value
 	}
 
 	// The value at a position of what `.head` reads; absent behind the

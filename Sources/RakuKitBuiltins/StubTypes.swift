@@ -26,7 +26,6 @@ enum StubTypes {
 		("array", "array"),
 		("Supply", "Supply"),
 		("Channel", "Channel"),
-		("IterationBuffer", "IterationBuffer"),
 		("PseudoStash", "PseudoStash"),
 		("Uni", "Uni"),
 		("Proxy", "Proxy"),

@@ -116,6 +116,34 @@ enum CoreControlExceptions {
 	// exceptions.
 	static let controlRoleName = "X::Control"
 
+	// The name of the routine that tells a handler block which loop a
+	// `next`, `last` or `redo` it has caught was meant for: one argument,
+	// the exception; the answer is the `Label` it was thrown with, and
+	// `Nil` for one thrown without a label and for any other value. For
+	// code of the prelude that runs a loop under a label it is given as
+	// a value: the handlers of a loop name their label in the code, so
+	// such a loop compares for itself (`=:=`, a label is told by
+	// identity) and lets what is not meant for it pass.
+	static let controlLabelRoutineName = "CONTROL-LABEL"
+
+	// See `controlLabelRoutineName`.
+	static func controlLabel(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, controlLabelRoutineName, &runtime)
+		let exception = runtime.heap.decont(arguments[0])
+		// The field holds other things for other control exceptions (the
+		// value of a `take`, the cell of a `return`).
+		guard runtime.isException(exception), let category = runtime.controlCategory(of: exception),
+			category.rawValue & loopCategories != 0
+		else {
+			return runtime.nilValue
+		}
+		let label = runtime.heap.field(exception.ref, ExceptionLayout.label)
+		guard label.isObject, runtime.heap.typeID(of: label) == .label, !runtime.heap.header(of: label.ref).isTypeObject else {
+			return runtime.nilValue
+		}
+		return label
+	}
+
 	// `succeed`: ends the `when` block that is running and the block
 	// around it, whose value is the argument: without one `Nil`, several
 	// as the list of them. Code that stands in the frame of its `when`

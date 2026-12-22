@@ -164,6 +164,7 @@ extension CodeGenerator {
 		marks: RoutineMarks = [],
 		returnsRaw: Bool = false,
 		deprecated: DeprecatedRoutine? = nil,
+		bodyIsUnread: Bool = false,
 		_ runtime: inout Runtime
 	) throws -> CompiledFunction {
 		let position = body.range.lowerBound
@@ -314,7 +315,11 @@ extension CodeGenerator {
 			try emitDeprecationNotice(deprecated, name: name, at: position, &runtime)
 		}
 		builder.emit(.loadNil, result)
+		// The body of a `gather` gives its value to nobody: its last
+		// statement is one nobody reads, like those in front of it.
+		valueIsUnread = bodyIsUnread
 		try emitScopeBody(body.statements, into: result, &runtime)
+		valueIsUnread = false
 		leaveScope()
 		// A routine gives back a value, not one of its variables; a list
 		// it held as one item stays one item on the way out. A block gives
@@ -706,6 +711,7 @@ extension CodeGenerator {
 		_ statement: Statement,
 		name: String,
 		takingTurns: Bool = false,
+		valueIsUnread unread: Bool = false,
 		at position: Int,
 		_ runtime: inout Runtime
 	) throws -> CompiledFunction {
@@ -717,13 +723,17 @@ extension CodeGenerator {
 		// The statement is not one of a list, so nobody has said yet what
 		// becomes of the value of the blocks it runs: the body of a loop
 		// gives its value to nobody, here as anywhere.
-		blockValueIsUnread = blocksAreUnread(in: statement, unread: false, listIsUnread: false)
+		blockValueIsUnread = blocksAreUnread(in: statement, unread: unread, listIsUnread: unread)
 		if takingTurns {
 			loopValueIsRead = true
 			loopTurnsAreTaken = true
 		}
 		try emitStatement(statement, into: result, &runtime)
 		loopTurnsAreTaken = false
+		// The statement of a `gather` gives its value to nobody.
+		if unread && mayLeaveFailure(statement) {
+			try emitSink(result, of: statement, &runtime)
+		}
 		blockValueIsUnread = false
 		builder.emit(.decont, result, result)
 		builder.emit(.ret, result)

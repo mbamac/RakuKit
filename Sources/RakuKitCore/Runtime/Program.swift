@@ -175,6 +175,7 @@ enum CoreProgram {
 		if runtime.heap.isBigInt(value) && runtime.heap.typeID(of: value) == .int {
 			return runtime.intDecimalString(value)
 		}
+		try runtime.produceAhead(of: value, Int.max)
 		let answer = try runtime.callMethod(runtime.names.gist, on: value)
 		return try runtime.stringify(answer)
 	}

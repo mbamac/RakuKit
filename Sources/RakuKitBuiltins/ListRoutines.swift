@@ -1,109 +1,15 @@
-// The list routines `cross`, `zip` and `cache`, `substr` as a routine, and
-// the methods `.cache` and `.batch` of any value.
-//
-// `cross` and `zip` are the operators `X` and `Z` under a name: the work is
-// done by the routines of the prelude behind the operators. With `:with`
-// the given operator combines the values, as the metaoperators `Xop` and
-// `Zop` do.
+// The list routine `cache`, `substr` as a routine, and the methods
+// `.cache` and `.batch` of any value. The routines `cross` and `zip` are
+// written in the prelude.
 
 import RakuKitCore
 
 enum ListRoutines {
 	static func install(into runtime: inout Runtime) {
-		runtime.registerRoutine("cross", cross)
-		runtime.registerRoutine("zip", zip)
 		runtime.registerRoutine("cache", cacheRoutine)
 		runtime.registerRoutine("substr", substrRoutine)
 		runtime.addMethod("cache", to: .any, anyCache)
 		runtime.addMethod("batch", to: .any, anyBatch)
-	}
-
-	// MARK: cross and zip
-
-	// `cross(list, …)`: every combination of one value from each list, as
-	// `X` makes them; `:with(&op)` applies the operator to each.
-	static func cross(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try combine(&runtime, arguments, plain: "infix:<X>", meta: "METAOP_CROSS")
-	}
-
-	// `zip(list, …)`: the first values of all lists, then the second
-	// ones, as `Z` makes them; `:with(&op)` applies the operator to each.
-	static func zip(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try combine(&runtime, arguments, plain: "infix:<Z>", meta: "METAOP_ZIP")
-	}
-
-	// The comparisons: more than two values are combined as a chain.
-	static let chainingOperators: Set<String> = [
-		"infix:<==>", "infix:<!=>", "infix:<≠>", "infix:«<»", "infix:«<=»", "infix:<≤>", "infix:«>»",
-		"infix:«>=»", "infix:<≥>", "infix:<eq>", "infix:<ne>", "infix:<lt>", "infix:<le>", "infix:<gt>",
-		"infix:<ge>", "infix:<eqv>", "infix:<===>", "infix:<=:=>", "infix:<~~>", "infix:<before>",
-		"infix:<after>", "infix:<%%>",
-	]
-
-	// The operators that group to the right: more than two values are
-	// combined from the right.
-	static let rightOperators: Set<String> = ["infix:<**>"]
-
-	// The routine of the prelude that combines more than two values with
-	// an operator given as a value: the operator has no other mark of how
-	// it groups than its name.
-	static func reducerName(for name: String) -> String {
-		if rightOperators.contains(name) {
-			return "METAOP_REDUCE_RIGHT"
-		}
-		if chainingOperators.contains(name) {
-			return "METAOP_REDUCE_CHAIN"
-		}
-		return "METAOP_REDUCE_LEFT"
-	}
-
-	// The name of a routine given as a value; empty for code without one.
-	static func nameOfCode(_ runtime: inout Runtime, _ callable: Value) -> String {
-		if runtime.heap.isDispatcher(callable) {
-			let name = runtime.heap.field(callable.ref, DispatcherLayout.name)
-			return runtime.heap.isStr(name) ? runtime.heap.string(of: name) : ""
-		}
-		guard runtime.heap.isInvocable(callable) else {
-			return ""
-		}
-		return runtime.heap.name(ofCode: runtime.heap.code(of: callable.ref))
-	}
-
-	static func combine(_ runtime: inout Runtime, _ arguments: Arguments, plain: String, meta: String) throws(Raise) -> Value {
-		var operands: [Value] = []
-		var index = 0
-		while index < arguments.count {
-			operands.append(arguments[index])
-			index += 1
-		}
-		let given = runtime.namedArgument("with", of: arguments)
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		let operation = given.isAbsent ? given : runtime.heap.decont(given)
-		var name = ""
-		if !operation.isAbsent {
-			guard runtime.heap.isInvocable(operation) || runtime.heap.isDispatcher(operation) else {
-				throw runtime.raise(
-					.typeCheckBinding,
-					"Type check failed in binding to parameter '&with'; expected Callable but got \(runtime.typeName(of: operation))")
-			}
-			name = nameOfCode(&runtime, operation)
-		}
-		// The comma is what the operator alone applies.
-		if operation.isAbsent || name == "infix:<,>" {
-			guard let routine = runtime.exportedRoutine(named: plain, ofModule: Repetition.coreModuleName) else {
-				throw runtime.raise(.internalError, "The routine \(plain) is missing")
-			}
-			return runtime.heap.decont(try runtime.call(routine, operands, named: []))
-		}
-		let reducer = reducerName(for: name)
-		guard let maker = runtime.exportedRoutine(named: meta, ofModule: Repetition.coreModuleName),
-			let reduction = runtime.exportedRoutine(named: reducer, ofModule: Repetition.coreModuleName)
-		else {
-			throw runtime.raise(.internalError, "The routine \(meta) is missing")
-		}
-		let applied = runtime.heap.keep(runtime.heap.decont(try runtime.call(maker, [operation, reduction], named: [])))
-		return runtime.heap.decont(try runtime.call(applied, operands, named: []))
 	}
 
 	// MARK: cache

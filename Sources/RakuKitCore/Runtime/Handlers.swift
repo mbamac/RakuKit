@@ -265,14 +265,17 @@ extension Runtime {
 			}
 		}
 		abandonedPC = pc
-		if taking {
+		if taking != .nothing {
 			// A `take`: the task is suspended, when it can be; otherwise
 			// what is pending is the failure that says why not.
-			taking = false
-			if let suspended = suspendProducer(task, pc, floor: floor) {
+			let kind = taking
+			taking = .nothing
+			if let suspended = suspendProducer(task, pc, floor: floor, kind) {
 				return suspended
 			}
-			if !task.pointee.isProducer {
+			// No reader a passing `take` stopped is carried out again.
+			forgetStoppedReaders()
+			if !task.pointee.isProducer && !kind.isOwn {
 				// No producer runs: the `take` is a control exception
 				// for the handler blocks of the program, and an error
 				// only when none of them takes it.
@@ -280,8 +283,10 @@ extension Runtime {
 				let value = heap.permanentRoot(core.pendingLabel)
 				_ = raiseControl(.take, message: message, payload: value)
 				// A handler block that resumes it lets the code go on
-				// behind the `take`.
-				throwerResumes = true
+				// behind the `take`. One that came here through a
+				// sequence of the library was thrown by the read of that
+				// sequence, which has no value to go on with.
+				throwerResumes = kind.isPlain
 			}
 		}
 		if junctionIsPending {

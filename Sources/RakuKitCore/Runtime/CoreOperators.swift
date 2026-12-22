@@ -100,6 +100,7 @@ enum CoreOperators {
 		if isNumberObject(runtime, value) {
 			return value
 		}
+		try runtime.produceAhead(of: value, Int.max)
 		let answer: Value
 		do {
 			answer = try runtime.callMethod(runtime.names.numeric, on: value)
@@ -173,6 +174,7 @@ enum CoreOperators {
 		if runtime.heap.isStr(value) {
 			return runtime.heap.string(of: value)
 		}
+		try runtime.produceAhead(of: value, Int.max)
 		let answer = try runtime.callMethod(runtime.names.str, on: value)
 		let coerced = runtime.heap.decont(answer)
 		guard runtime.heap.isStr(coerced) else {
@@ -575,6 +577,7 @@ enum CoreOperators {
 			// A defined object without an opinion is true.
 			return true
 		}
+		try runtime.produceAhead(of: value, 1)
 		let returned = try runtime.callMethod(runtime.names.bool, on: value)
 		let answer = runtime.heap.decont(returned)
 		guard answer.isBool else {

@@ -123,8 +123,20 @@ enum LateRoutines {
 	// `sort(…)`: the arguments sorted, as `.sort` sorts them. Code as the
 	// first of several arguments is how to compare or what to compare by;
 	// a single argument that holds values, outside of a container, gives
-	// them (`sort(@a)`).
+	// them (`sort(@a)`). `:k` is passed on to the method; nothing to sort is
+	// an error. A `Seq` given stays readable, unlike one `.sort` is called
+	// on.
 	static func sortRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		// Asked before anything else is called, which would not see it.
+		let positions = runtime.namedArgument("k", of: arguments)
+		if arguments.count == 0 {
+			throw runtime.raise(.adHoc, "Must specify something to sort")
+		}
+		try Support.keepSequences(&runtime, arguments)
+		var named: [(name: String, value: Value)] = []
+		if !positions.isAbsent {
+			named.append((name: "k", value: positions))
+		}
 		var first = 0
 		var comparator: Value?
 		if arguments.count > 1 {
@@ -154,9 +166,9 @@ enum LateRoutines {
 		}
 		let sort = runtime.symbols.intern("sort")
 		if let comparator {
-			return try runtime.callMethod(sort, on: source, [comparator])
+			return try runtime.callMethod(sort, on: source, [comparator], named: named)
 		}
-		return try runtime.callMethod(sort, on: source)
+		return try runtime.callMethod(sort, on: source, [], named: named)
 	}
 
 	// MARK: Smartmatch as a routine
@@ -212,20 +224,37 @@ enum LateRoutines {
 
 	// MARK: Sequences of iterators
 
-	// `Seq.new(iterator)`: a sequence of what an iterator object gives,
-	// taken from the same place as the iterator takes them. A `Seq` or a
-	// range is taken as its own sequence of values.
+	// `Seq.new(iterator)`: a sequence of what an iterator gives, taken
+	// from the same place as the iterator takes them: an iterator object
+	// of the library, or an object of the program with a method
+	// `pull-one`. Any other value, a list or a `Seq` too, or more than one
+	// value, matches neither form of the constructor.
 	static func seqNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		guard arguments.count == 2 else {
-			throw runtime.raise(.notYetImplemented, "Seq.new without an iterator not yet implemented. Sorry.")
+		if arguments.count == 1 {
+			// No iterator: a sequence that has been read already, which is
+			// what the text of such a sequence stands for.
+			return runtime.makeConsumedSeq()
 		}
-		let source = runtime.heap.decont(arguments[1])
-		if runtime.isIterator(source) {
-			return runtime.makeSeq(overIterator: source)
+		if arguments.count == 2 {
+			let source = runtime.heap.decont(arguments[1])
+			if runtime.isIterator(source) || runtime.isForeignIterator(source) {
+				return try runtime.makeSeq(overIterator: source)
+			}
 		}
-		if runtime.isSeq(source) || runtime.isRange(source) {
-			return source
+		// Described as a call that found no candidate describes its
+		// arguments.
+		var shown: [String] = []
+		var index = 0
+		while index < arguments.count {
+			let content = runtime.heap.decont(arguments[index])
+			shown.append("\(runtime.typeName(of: content)):\(Support.isTypeObject(runtime, content) ? "U" : "D")")
+			index += 1
 		}
-		throw runtime.raise(.notYetImplemented, "Seq.new with a \(runtime.typeName(of: source)) not yet implemented. Sorry.")
+		let invocant = shown.removeFirst()
+		let passed = shown.isEmpty ? "" : " " + shown.joined(separator: ", ")
+		throw runtime.raise(
+			.multiNoMatch,
+			"Cannot resolve caller new(\(invocant):\(passed)); none of these signatures matches:\n"
+				+ "    (Seq $:: Iterator:D $iter, *%_)\n    (Seq $:: *%_)")
 	}
 }

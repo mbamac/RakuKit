@@ -91,6 +91,16 @@ enum ForIteratorFlags {
 	// part stays where it is, so the list goes on saying it is lazy, and
 	// nobody asks it for one more value until the bit is taken back.
 	static let busy: UInt16 = 1 << 4
+	// The source is an object of the program that is an iterator itself:
+	// each value is what its method `pull-one` gives
+	// (`Runtime.foreignIteratorNext`).
+	static let foreign: UInt16 = 1 << 5
+	// On the iterator a `Seq` reads its values through, when the source
+	// is a `Seq` too: no reader has taken that `Seq` for this iterator
+	// yet. It is taken when the first value is asked for
+	// (`Runtime.claimLateSource(of:)`), and until then it is free for
+	// any other reader.
+	static let claimsLate: UInt16 = 1 << 6
 
 	static func describing(_ reach: ValueReach) -> UInt16 {
 		switch reach {
@@ -276,11 +286,14 @@ extension Runtime {
 	///     elements.
 	/// - Returns: The object; not rooted.
 	/// - Throws: ``Raise`` for what the first value of a range throws, or
-	///   an element of a whole source the array does not accept.
+	///   an element of a whole source the array does not accept; of class
+	///   `X::Seq::Consumed` for a `Seq` another reader has taken: the
+	///   object is the reader of a `Seq` (``claimSeq(_:)``).
 	public mutating func makeLazyList(type: TypeID = .list, from source: Value) throws(Raise) -> Value {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let values = heap.keep(heap.decont(source))
+		try claimSeq(values)
 		let list = heap.keep(makeEmptyList(type: type))
 		if reach(of: values) != .whole {
 			try setPending(list.ref, from: values)
@@ -290,7 +303,14 @@ extension Runtime {
 			return list
 		}
 		let fromList = heap.isList(values)
-		let whole = heap.keep(try wholeElements(of: values, "list", onto: "List"))
+		// A `Seq` that is whole has every value in its list, and has been
+		// taken above.
+		let whole: Value
+		if isSeq(values) {
+			whole = heap.keep(heap.field(values.ref, SeqLayout.produced))
+		} else {
+			whole = heap.keep(try wholeElements(of: values, "list", onto: "List"))
+		}
 		if heap.isArray(list) {
 			try arrayStore(list.ref, from: whole)
 			return list
@@ -318,12 +338,25 @@ extension Runtime {
 	///   - lazy: Whether the `Seq` says it is lazy whatever the source
 	///     says. A source that is lazy or has no end makes the `Seq` so
 	///     either way.
+	///   - claimingLate: Whether a source that is a `Seq` is left to
+	///     other readers until the first value of the new `Seq` is asked
+	///     for: making the `Seq` does not touch the source then, and the
+	///     failure of a source another reader has taken comes from that
+	///     first reading instead of from here.
 	/// - Returns: The `Seq`; not rooted.
-	/// - Throws: ``Raise`` for what the first value of a range throws.
-	public mutating func makeSeq(over source: Value, lazy: Bool = false) throws(Raise) -> Value {
+	/// - Throws: ``Raise`` for what the first value of a range throws, and
+	///   of class `X::Seq::Consumed` for a source that is a `Seq` another
+	///   reader has taken: the new `Seq` is the reader of that one from
+	///   here on (``claimSeq(_:)``), before any value is asked for, unless
+	///   `claimingLate` is true.
+	public mutating func makeSeq(over source: Value, lazy: Bool = false, claimingLate: Bool = false) throws(Raise) -> Value {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		var values = heap.keep(heap.decont(source))
+		let claimsLate = claimingLate && isSeq(values)
+		if !claimsLate {
+			try claimSeq(values)
+		}
 		if heap.isHash(values) && heap.isDefined(values) {
 			values = heap.keep(hashPairs(values.ref))
 		} else if !(heap.isList(values) || isSeq(values) || isRange(values)) {
@@ -346,6 +379,10 @@ extension Runtime {
 			// as the list of its values.
 			iterator = heap.keep(try makeValueIterator(over: iterator))
 		}
+		if claimsLate {
+			// The iterator over a `Seq` is an object made here.
+			heap.setAux(of: iterator.ref, to: heap.aux(of: iterator.ref) | ForIteratorFlags.claimsLate)
+		}
 		let seq = heap.keep(makeSeq(of: nilValue))
 		heap.setField(seq.ref, SeqLayout.source, iterator)
 		heap.setAux(of: seq.ref, to: heap.aux(of: seq.ref) | flags)
@@ -353,19 +390,22 @@ extension Runtime {
 	}
 
 	/// The list of the values of a `Seq`, the same object every time it
-	/// is asked for: what `.cache` and `.list` give. None of the values
-	/// is produced here; the list has them as a pending part, lazy when
-	/// the `Seq` is.
+	/// is asked for: what `.cache` gives. None of the values is produced
+	/// here; the list has them as a pending part, lazy when the `Seq` is.
+	/// From here on the values of the `Seq` are kept (``keepSeq(_:)``):
+	/// it can be read any number of times, by any reader.
 	///
 	/// - Parameter seq: A `Seq`, outside of a container; it does not have
 	///   to be rooted.
 	/// - Returns: The list, which the `Seq` keeps alive.
-	/// - Throws: ``Raise`` as ``makeLazyList(type:from:)`` does.
+	/// - Throws: ``Raise`` as ``makeLazyList(type:from:)`` does, and of
+	///   class `X::Seq::Consumed` for a `Seq` a reader has taken.
 	public mutating func cachedList(of seq: Value) throws(Raise) -> Value {
 		let cached = heap.field(seq.ref, SeqLayout.cache)
 		if cached.isObject {
 			return cached
 		}
+		try keepSeq(seq)
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(seq)
@@ -707,7 +747,10 @@ extension Runtime {
 	///     (``refuseLazy(_:_:onto:)``).
 	/// - Returns: The list; not rooted.
 	/// - Throws: ``Raise`` of class `X::Cannot::Lazy`, or what the code
-	///   that produces a value throws.
+	///   that produces a value throws; of class `X::Seq::Consumed` for a
+	///   `Seq` another reader has taken. This is a reader that takes a
+	///   `Seq` (``claimSeq(_:)``): the same `Seq` cannot be asked twice
+	///   unless its values are kept (``keepSeq(_:)``).
 	public mutating func wholeElements(
 		of source: Value,
 		_ action: String,
@@ -717,6 +760,11 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(source)
+		// Refused before anything runs: the values of a `Seq` belong to
+		// the reader that took them.
+		if isConsumedSeq(source) {
+			throw seqConsumed()
+		}
 		if forcing {
 			try forceWhole(source, action, onto: what)
 		} else {
@@ -726,6 +774,9 @@ extension Runtime {
 			return source
 		}
 		if isSeq(source) {
+			// Taken once the values are known to have an end: a `Seq`
+			// that refused can still be read by someone else.
+			try claimSeq(source)
 			return heap.field(source.ref, SeqLayout.produced)
 		}
 		if isRange(source) {
@@ -754,7 +805,11 @@ extension Runtime {
 	///   positional object these are the elements
 	///   `heap.reifiedCount(_:)` counts, of a `Seq` the first values of
 	///   ``seqValue(_:at:)``.
-	/// - Throws: ``Raise`` for what the code that produces a value throws.
+	/// - Throws: ``Raise`` for what the code that produces a value throws,
+	///   and of class `X::Seq::Consumed` for a `Seq` a reader has taken.
+	///   Looking at the front of a `Seq` leaves the values where they
+	///   are, so they are kept from here on (``keepSeq(_:)``), and the
+	///   same `Seq` can be asked again.
 	public mutating func firstElements(of value: Value, _ count: Int) throws(Raise) -> Int {
 		if heap.isList(value) {
 			if heap.reifiedCount(value.ref) < count {
@@ -765,6 +820,7 @@ extension Runtime {
 		guard isSeq(value) else {
 			return 0
 		}
+		try keepSeq(value)
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(value)
@@ -772,6 +828,45 @@ extension Runtime {
 			_ = try seqValue(value, at: count - 1)
 		}
 		return heap.listCount(heap.field(value.ref, SeqLayout.produced).ref)
+	}
+
+	/// Produces ahead, in native code, the values of a `Seq` of the
+	/// library (``SeqFlags/passesTake``) that a method of the prelude is
+	/// about to read when native code calls it (`.Str`, `.gist`, `.raku`,
+	/// `.Numeric`, `.Bool`), and keeps them, as those methods do. A `take`
+	/// of the code of the program the sequence runs reaches the `gather`
+	/// around the caller only from a read made here: the instruction that
+	/// called the native code is carried out again. Under the method call
+	/// the read would stand on the native stack, where the `take` cannot
+	/// suspend its `gather`. The method then finds the values made.
+	///
+	/// - Parameters:
+	///   - value: Any value, outside of a container; it does not have to
+	///     be rooted. Only a `Seq` that passes a `take` on and that no
+	///     reader has taken is read; one without an end only when a
+	///     single value is wanted.
+	///   - count: How many values the method reads: 1 for the truth of
+	///     the sequence, `Int.max` for all of them.
+	/// - Throws: ``Raise`` for what the code that produces a value throws,
+	///   a `take` passing on included.
+	public mutating func produceAhead(of value: Value, _ count: Int) throws(Raise) {
+		// One a reader has taken is left to the method, which tells what
+		// that means for it.
+		guard isSeq(value), heap.aux(of: value.ref) & (SeqFlags.passesTake | SeqFlags.consumed) == SeqFlags.passesTake else {
+			return
+		}
+		try readAhead(value, count)
+	}
+
+	// The reading of `produceAhead(of:_:)`, apart from its test: every
+	// coercion that calls a method comes by the test, and nearly none of
+	// them gets here.
+	@inline(never)
+	mutating func readAhead(_ seq: Value, _ count: Int) throws(Raise) {
+		if count > 1 && isLazySource(seq) {
+			return
+		}
+		_ = try firstElements(of: seq, count)
 	}
 }
 
@@ -811,10 +906,18 @@ enum CoreLazyLists {
 
 	// See `Runtime.lazyLikeRoutineName`.
 	static func markLazyLike(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try CoreOperators.expect(2, arguments, Runtime.lazyLikeRoutineName, &runtime)
+		if arguments.count != 3 {
+			try CoreOperators.expect(2, arguments, Runtime.lazyLikeRoutineName, &runtime)
+		}
 		let seq = runtime.heap.decont(arguments[0])
 		guard runtime.isSeq(seq) else {
 			return arguments[0]
+		}
+		// Asked before the source is: this can run a method of the
+		// program, and nothing is held across it.
+		var endsByCode = false
+		if arguments.count == 3 {
+			endsByCode = try runtime.truth(of: arguments[2])
 		}
 		var flags: UInt16 = 0
 		switch runtime.reach(of: runtime.heap.decont(arguments[1])) {
@@ -826,6 +929,9 @@ enum CoreLazyLists {
 			// The code that walks the source still runs when nobody reads
 			// the sequence.
 			flags = SeqFlags.lazy | Runtime.endlessSeqFlag | SeqFlags.runsUnread
+			if endsByCode {
+				flags |= SeqFlags.endsByCode
+			}
 		}
 		runtime.heap.setAux(of: seq.ref, to: runtime.heap.aux(of: seq.ref) | flags)
 		return seq
@@ -841,8 +947,10 @@ enum CoreLazyLists {
 	static func lazyGather(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(1, arguments, "lazy-gather", &runtime)
 		let seq = runtime.makeGather(arguments[0])
-		// Nothing allocates between the making and the mark.
-		runtime.heap.setAux(of: seq.ref, to: runtime.heap.aux(of: seq.ref) | SeqFlags.lazy)
+		// Nothing allocates between the making and the mark. The loop
+		// hands its turns over by itself (`PRODUCE-RW`); a `take` in its
+		// body is for a `gather` around the loop.
+		runtime.heap.setAux(of: seq.ref, to: runtime.heap.aux(of: seq.ref) | SeqFlags.lazy | SeqFlags.passesTake)
 		return seq
 	}
 
@@ -870,10 +978,9 @@ enum CoreLazyLists {
 		try CoreOperators.expect(2, arguments, Runtime.declareRoleRoutineName, &runtime)
 		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
 		let wanted = runtime.heap.typeID(of: runtime.heap.decont(arguments[1]))
-		guard type != .null, let role = runtime.builtinRoles[wanted.raw] else {
+		guard type != .null, runtime.declareBuiltinRole(wanted, doneBy: type) else {
 			throw runtime.fail(.invalidOperand, "\(Runtime.declareRoleRoutineName) needs a type and one of the built-in roles")
 		}
-		runtime.builtinRoleDoers.append((type: type, role: role))
 		return runtime.nilValue
 	}
 }
@@ -971,6 +1078,14 @@ extension Runtime {
 	/// any other leaves it as it is. Code of the prelude that makes a
 	/// sequence by walking a source calls it, so that the result of a
 	/// `map` over a lazy list refuses what the list refuses.
+	///
+	/// A third argument, when it is true, says that the walk runs a block
+	/// of the program, which can end it with `last` whatever the source
+	/// is: `SEQUENCE-LAZY-LIKE(gather { … }, @source, True)`. Over a
+	/// source without an end such a sequence still says it is lazy, but
+	/// `.eager` reads it instead of refusing (``SeqFlags/endsByCode``).
+	/// Code that cannot hold a `last` (`* + 1`, a value to match) is not
+	/// to be passed as true: `.eager` would never return.
 	public static let lazyLikeRoutineName = "SEQUENCE-LAZY-LIKE"
 
 	/// The name of the routine that makes a `Seq` over a value without

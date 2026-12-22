@@ -364,6 +364,16 @@ extension InterpreterCore {
 	// and for any other value nothing, which stands for the value alone.
 	// The result is kept in the scope the caller has open.
 	static func walked(_ target: Value, _ runtime: inout Runtime) throws -> Value? {
+		if runtime.isSeq(target) {
+			// A host reads a sequence as often as it asks: the values are
+			// kept. One the program has read already gives what its
+			// reader left with it, without a failure.
+			if runtime.isConsumedSeq(target) {
+				try runtime.forceWhole(target, "list", onto: "List")
+				return runtime.heap.keep(runtime.heap.field(target.ref, SeqLayout.produced))
+			}
+			try runtime.keepSeq(target)
+		}
 		if runtime.isSeq(target) || runtime.isRange(target) || runtime.isLazyList(target) {
 			// Every value: those still to come are computed here.
 			return runtime.heap.keep(try runtime.reify(target))
@@ -478,6 +488,10 @@ extension InterpreterCore {
 		operate(&runtime, nested: nested, core.bridge) { runtime in
 			let target = runtime.heap.permanentRoot(source)
 			if runtime.isSeq(target) {
+				// Read where the values are: see `walked`.
+				if !runtime.isConsumedSeq(target) {
+					try runtime.keepSeq(target)
+				}
 				let value = try runtime.seqValue(target, at: position)
 				return value.isAbsent ? nil : rooted(value, &runtime)
 			}

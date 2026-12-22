@@ -71,12 +71,12 @@ struct PredictiveIteratorProgramTests {
 			"5\n3\nTrue\n5\nFalse\n3\n"),
 		PrintedCase(
 			#"say (1..*).iterator.can("count-only").so; say (1.5..4).iterator.can("count-only").so; say (1..5).iterator.can("count-only").so"#,
-			"False\nFalse\nTrue\n"),
+			"False\nTrue\nTrue\n"),
 		// After the end there is nothing left
 		PrintedCase("my $i = (1..2).iterator; $i.pull-one; $i.pull-one; $i.pull-one; say $i.count-only; say $i.bool-only", "0\nFalse\n"),
 	]
 
-	@Test("the iterator of an integer range counts what is left without taking it", arguments: PredictiveIteratorProgramTests.cases)
+	@Test("the iterator of a range with an end counts what is left without taking it", arguments: PredictiveIteratorProgramTests.cases)
 	func counts(_ testCase: PrintedCase) throws {
 		try expectStageOutput(testCase)
 	}

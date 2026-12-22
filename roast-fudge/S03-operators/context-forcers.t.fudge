@@ -8,8 +8,3 @@
 # that line into a comment.
 @@ for 1, 2.0, 3e0, 1+4i {
 #?rakukit emit skip('stage 29: Complex (imaginary literals)', 2); for 1, 2.0, 3e0 { #
-# A Seq that has been read once does not throw the consumed error yet (stage 24).
-@@ dies-ok { sink (list seq)».abs, (list seq)».abs }, "list listop doesn't cache";
-#?rakukit skip 'stage 24: one-shot Seq (X::Seq::Consumed)'
-@@2 dies-ok { sink (list seq)».abs, (list seq)».abs }, "list listop doesn't cache";
-#?rakukit skip 'stage 24: one-shot Seq (X::Seq::Consumed)'

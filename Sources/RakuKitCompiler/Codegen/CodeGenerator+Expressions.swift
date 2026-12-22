@@ -2198,6 +2198,15 @@ extension CodeGenerator {
 				if block.statements.isEmpty {
 					continue
 				}
+				// The value of the block is read: by the string. What the
+				// statement around says about its own blocks (the body
+				// of a loop, a statement nobody reads) is not meant for
+				// a block inside one of its expressions; taken for
+				// unread, the value would be looked at before the string
+				// gets it, and a sequence in it would be run and spent.
+				let outerBlockIsUnread = blockValueIsUnread
+				blockValueIsUnread = false
+				defer { blockValueIsUnread = outerBlockIsUnread }
 				try emitBlock(block, into: piece, &runtime)
 				setLine(position)
 				builder.emit(.concat, target, target, piece)

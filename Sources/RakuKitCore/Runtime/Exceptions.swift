@@ -98,6 +98,9 @@ public struct ExceptionName: Sendable, Hashable {
 	public static let invalidConcreteness = ExceptionName("X::Parameter::InvalidConcreteness")
 	/// `RakuKit::InternalError`: a limit of the interpreter itself.
 	public static let internalError = ExceptionName("RakuKit::InternalError")
+	/// `X::Seq::Consumed`: a `Seq` is read after its one reader has taken
+	/// its values.
+	public static let seqConsumed = ExceptionName("X::Seq::Consumed")
 
 	// The classes every runtime starts with, each after its parent.
 	// `Exception` and `X::AdHoc` are defined with the core types, because
@@ -122,6 +125,7 @@ public struct ExceptionName: Sendable, Hashable {
 		(.outOfRange, .exception),
 		(.invalidConcreteness, .exception),
 		(.internalError, .exception),
+		(.seqConsumed, .exception),
 	]
 }
 
@@ -782,6 +786,10 @@ extension Runtime {
 	/// failure. Whoever catches a ``Raise`` and does not pass it on calls
 	/// this, or ``takeException()``.
 	public mutating func takeFault() -> InternalFault? {
+		if taking != .nothing {
+			// A `take` travels without its description until one is read.
+			describePendingTake(taking)
+		}
 		let fault = pendingFault
 		clearPendingFailure()
 		return fault
@@ -792,6 +800,9 @@ extension Runtime {
 	///
 	/// - Returns: The exception, not rooted; `nil` when nothing is pending.
 	public mutating func takeException() -> Value? {
+		if taking != .nothing {
+			describePendingTake(taking)
+		}
 		guard pendingFault != nil else {
 			return nil
 		}
@@ -838,6 +849,9 @@ extension Runtime {
 		resumeRecord = -1
 		failureIsPending = false
 		junctionIsPending = false
+		// A `take` thrown on through native code that dropped it is over
+		// with the failure it travelled as.
+		taking = .nothing
 		warningSupport.takenDepth = -1
 		heap.setPermanentRoot(core.pendingException, to: .absent)
 		heap.setPermanentRoot(core.pendingLabel, to: .absent)
@@ -850,6 +864,9 @@ extension Runtime {
 		let existing = heap.permanentRoot(core.pendingException)
 		var exception = existing
 		if existing.isAbsent {
+			if taking != .nothing {
+				describePendingTake(taking)
+			}
 			let fault = pendingFault ?? InternalFault(code: .invalidOperand, message: "The program failed without a description")
 			if fault.fields.isEmpty {
 				exception = makeException(ExceptionName(fault.typeName), message: fault.message)

@@ -45,6 +45,9 @@ enum ListFormatting {
 		defer { runtime.heap.closeScope(scope) }
 		var list = invocant
 		if runtime.isSeq(invocant) || runtime.isRange(invocant) {
+			// A sequence is read where it is, as for its text: its values
+			// are kept.
+			try runtime.keepSeq(invocant)
 			list = runtime.heap.keep(try runtime.reify(invocant))
 		}
 		var texts: [String] = []

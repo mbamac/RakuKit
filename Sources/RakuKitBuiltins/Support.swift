@@ -46,6 +46,65 @@ enum Support {
 		return seq
 	}
 
+	/// Keeps the values of every `Seq` given outside of a container among
+	/// the arguments from `first` on (``Runtime/keepSeq(_:)``). A routine
+	/// that takes its values as a flattened list reads a `Seq` there and
+	/// leaves it readable again, where the method of the same name takes
+	/// it for good.
+	///
+	/// - Throws: ``Raise`` of class `X::Seq::Consumed` for a `Seq` another
+	///   reader has taken.
+	static func keepSequences(_ runtime: inout Runtime, _ arguments: Arguments, from first: Int = 0) throws(Raise) {
+		var index = first
+		while index < arguments.count {
+			let argument = arguments[index]
+			if !argument.isContainer {
+				try runtime.keepSeq(argument)
+			}
+			index += 1
+		}
+	}
+
+	/// Native code that has taken several `Seq`s and reads them in turns
+	/// calls this when a `take` passing on out of one of them has stopped
+	/// it (``Runtime/isTakePending``): its instruction is carried out
+	/// again, and every `Seq` it has taken lets it in again then, as the
+	/// one the `take` came out of does (``Runtime/letReaderBack(into:)``).
+	/// Pass the throw on afterwards. Values that are no `Seq`, and `Seq`s
+	/// no reader has taken, are left as they are; nothing is allocated.
+	static func readAgain(_ runtime: inout Runtime, _ values: Value...) {
+		readAgain(&runtime, values)
+	}
+
+	/// ``readAgain(_:_:)`` for the values of a list.
+	static func readAgain(_ runtime: inout Runtime, _ values: [Value]) {
+		for item in values {
+			let value = runtime.heap.decont(item)
+			runtime.letReaderBack(into: value)
+		}
+	}
+
+	/// What native code that may have called ``readAgain(_:_:)`` calls
+	/// when it has read its `Seq`s: from now on they refuse every other
+	/// reader again. Nothing is allocated.
+	static func endReading(_ runtime: inout Runtime, _ values: Value...) {
+		endReading(&runtime, values)
+	}
+
+	/// ``endReading(_:_:)`` for the values of a list.
+	static func endReading(_ runtime: inout Runtime, _ values: [Value]) {
+		for item in values {
+			let value = runtime.heap.decont(item)
+			guard runtime.isSeq(value) else {
+				continue
+			}
+			let flags = runtime.heap.aux(of: value.ref)
+			if flags & SeqFlags.interrupted != 0 {
+				runtime.heap.setAux(of: value.ref, to: flags & ~SeqFlags.interrupted)
+			}
+		}
+	}
+
 	/// True for `Nil`.
 	static func isNil(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
 		value == runtime.nilValue

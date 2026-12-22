@@ -202,6 +202,19 @@ enum CoreRoles {
 		return runtime.types.isRole(type) ? type : nil
 	}
 
+	// The built-in role an argument stands for: the type of a type object
+	// that is one of the built-in roles standing in as types. Those are
+	// no roles to the type tables, so `roleArgument` refuses them; a
+	// class and a role can do one all the same.
+	static func builtinRoleArgument(_ runtime: inout Runtime, _ argument: Value) -> TypeID? {
+		let value = runtime.heap.decont(argument)
+		guard value.isObject, runtime.heap.header(of: value.ref).isTypeObject else {
+			return nil
+		}
+		let type = runtime.heap.typeID(of: value)
+		return runtime.isBuiltinRole(type) ? type : nil
+	}
+
 	// MARK: Roles
 
 	static func addRoleCandidate(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -215,6 +228,12 @@ enum CoreRoles {
 		try CoreOperators.expect(2, arguments, "role-does", &runtime)
 		let role = try CoreClasses.typeArgument(&runtime, arguments[0], "role-does")
 		guard let other = roleArgument(&runtime, arguments[1]) else {
+			if let builtin = builtinRoleArgument(&runtime, arguments[1]) {
+				// The role, and every class that composes it, passes for
+				// the built-in role.
+				runtime.declareBuiltinRole(builtin, doneBy: role)
+				return arguments[0]
+			}
 			throw runtime.notComposable(arguments[1], into: role)
 		}
 		runtime.types.addConformance([other], to: role)
@@ -241,7 +260,7 @@ enum CoreRoles {
 	static func beginComposition(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(3, arguments, "begin-composition", &runtime)
 		let type = try CoreClasses.typeArgument(&runtime, arguments[0], "begin-composition")
-		guard let role = roleArgument(&runtime, arguments[1]) else {
+		guard let role = roleArgument(&runtime, arguments[1]) ?? builtinRoleArgument(&runtime, arguments[1]) else {
 			throw runtime.notComposable(arguments[1], into: type)
 		}
 		return try runtime.beginComposition(of: role, into: type, isDirect: arguments[2] == .bool(true))
@@ -872,12 +891,24 @@ extension Runtime {
 	///     when a role being composed into the class does.
 	/// - Returns: The dispatcher to call with the type object of the
 	///   class and then the arguments of the role; ``Value/absent`` when
-	///   the class has composed this very role before.
+	///   the class has composed this very role before, and for one of the
+	///   built-in roles that stand in as types, which bring nothing.
 	/// - Throws: ``Raise`` of class `X::Composition::NotComposable` when
 	///   `role` is not a role, and of class
 	///   `X::Role::Parametric::NoSuchCandidate` when no body of the role
 	///   takes its arguments.
 	public mutating func beginComposition(of role: TypeID, into type: TypeID, isDirect: Bool = true) throws(Raise) -> Value {
+		if isBuiltinRole(role) {
+			// One of the built-in roles that stand in as types: the class
+			// passes for it, and there is nothing to compose. The role is
+			// not listed among the roles of the class, which holds only
+			// what the type tables know as a role.
+			guard types.classInfo(type) != nil else {
+				throw fail(.invalidOperand, "A role can only be composed into a class")
+			}
+			declareBuiltinRole(role, doneBy: type)
+			return .absent
+		}
 		guard types.isRole(role) else {
 			throw raise(.notComposable, "\(types.name(of: role)) is not composable, so \(types.name(of: type)) cannot compose it")
 		}

@@ -604,7 +604,9 @@ extension CodeGenerator {
 				// type makes of it.
 				try emitParameterCoercion(parameter, element, record: nil, &runtime)
 			}
-			if let type = try parameterType(parameter, runtime) {
+			// Every value is a `Mu`: a parameter that asks for no more is
+			// bound as one without a type.
+			if let type = try parameterType(parameter, runtime), type != .mu {
 				let inner = nextRegister
 				let window = try allocate(3, at: parameter.range.lowerBound)
 				builder.emit(.move, window, element)

@@ -97,4 +97,6 @@ public func installBuiltins(into runtime: inout Runtime) {
 	Deprecations.install(into: &runtime)
 	TextLines.installChop(into: &runtime)
 	CharacterMethods.installCodes(into: &runtime)
+	ListOrdering.installRoutineForms(into: &runtime)
+	ListAggregates.installHeadIterator(into: &runtime)
 }

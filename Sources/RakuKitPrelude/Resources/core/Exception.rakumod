@@ -379,8 +379,10 @@ class X::Adverb is Exception {
 	has $.unexpected;
 	has $.nogo;
 	method message() {
-		my @unexpected = $.unexpected.defined ?? $.unexpected.list !! ();
-		my @nogo = $.nogo.defined ?? $.nogo.list !! ();
+		# Kept, not read: a sequence of names can be asked for its message
+		# again.
+		my @unexpected = $.unexpected.defined ?? $.unexpected.cache !! ();
+		my @nogo = $.nogo.defined ?? $.nogo.cache !! ();
 		my $text = '';
 		if @unexpected.elems == 1 {
 			$text = "Unexpected adverb '" ~ @unexpected[0] ~ "'";

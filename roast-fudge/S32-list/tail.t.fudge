@@ -1,0 +1,14 @@
+# The private method !SET-SELF in the anonymous class is stage 35. The subtest
+# (1 assertion) is hidden in an embedded comment that emit opens and closes
+# (emit joins its text with the next line); the comment closes before the next
+# line that stays.
+@@ subtest 'tail makes use .count-only when it is implemented' => {
+#?rakukit emit skip('stage 35: private methods', 1); #`{{
+@@ # https://github.com/Raku/old-issue-tracker/issues/5867
+#?rakukit emit }}#`('stage 35: end of the skipped subtest');
+# A smiley on an attribute type (has Bool:D $!x) is stage 36; the statement
+# (1 assertion) is hidden the same way, closing before the last comment line.
+@@ is-deeply Seq.new(class :: does Iterator {
+#?rakukit emit skip('stage 36: type smileys on attributes', 1); #`{{
+@@ # vim: expandtab shiftwidth=4
+#?rakukit emit }}#`('stage 36: end of the skipped statement');
