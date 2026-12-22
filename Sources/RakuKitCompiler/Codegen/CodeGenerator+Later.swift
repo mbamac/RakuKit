@@ -677,6 +677,17 @@ extension CodeGenerator {
 				emitLoad(location, into: window)
 				builder.emit(.move, window.advanced(by: 1), last)
 				builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+				if let type = enumTypes[position] {
+					// The key belongs to the package of the enumeration as
+					// well, under its bare name: that is where a name
+					// written with the package (`E::key`) and whoever asks
+					// the package for its values find it.
+					let container = runtime.globalVariable(runtime.types.name(of: type) + "::" + item.key)
+					let home = builder.constant(rooted: container)
+					builder.emit(.loadConst, window, home)
+					builder.emit(.move, window.advanced(by: 1), last)
+					builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+				}
 			}
 			release(to: mark)
 		}

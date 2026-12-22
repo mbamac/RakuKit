@@ -73,6 +73,16 @@ extension Runtime {
 	/// what the hash is to hold. No program can write the name.
 	public static let objectHashVariableRoutineName = "object hash variable"
 
+	/// The name of the routine that carries out one of the methods behind
+	/// a subscript (`AT-KEY`, `ASSIGN-POS` …) called on a variable that
+	/// may hold nothing yet. A method gets its invocant without the
+	/// container, so it could never make an array or a hash of the
+	/// variable; the routine gets the container. The arguments: the name
+	/// of the method, a `Str`; the invocant as it is; then the arguments
+	/// of the method as they are. The result is that of the method. No
+	/// program can write the name.
+	public static let unsetVariableSubscriptRoutineName = "subscript method of a variable"
+
 	// MARK: Classes that answer a subscript
 
 	// Tells whether a value, outside of a container, is an object or a
@@ -89,28 +99,114 @@ extension Runtime {
 		return types.findMethod(name, in: type).kind == .code
 	}
 
-	// The element `key` of an object whose class answers the subscript
-	// itself, or nil when the class of `receiver` has no method for it.
-	// `receiver` is outside of a container; both values lie in rooted
-	// memory. The result is not rooted.
-	mutating func elementThroughMethod(_ receiver: Value, _ key: Value, positional: Bool) throws(Raise) -> Value? {
-		let reader = positional ? classSupport.atPos : classSupport.atKey
-		guard hasSubscriptMethod(reader, receiver) else {
+	// The keys of an object whose class answers `{ }` itself, as its method
+	// `keys` gives them, appended to `keys`. Everything lies in rooted
+	// memory.
+	@inline(never)
+	mutating func appendKeysThroughMethod(of object: Value, to keys: Value) throws(Raise) {
+		guard let name = symbols.lookup("keys"), findMethod(name, on: object).isPresent else {
+			return
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let answer = heap.keep(try callMethod(name, on: object))
+		let found = heap.keep(try reify(answer))
+		guard heap.isList(found) else {
+			listPush(keys, found)
+			return
+		}
+		var position = 0
+		while position < heap.listCount(found.ref) {
+			let slot = heap.listSlot(found.ref, Int64(position))
+			listPush(keys, slot.isAbsent ? nilValue : heap.decont(slot))
+			position += 1
+		}
+	}
+
+	// The number of elements an object whose class answers `[ ]` itself
+	// says it has, for code given as an index (`[*-1]`); nil when the
+	// class of `receiver` has no such method or no method `elems` written
+	// in the language. `receiver` is outside of a container, in rooted
+	// memory.
+	@inline(never)
+	mutating func elementCountThroughMethod(_ receiver: Value) throws(Raise) -> Int64? {
+		guard hasSubscriptMethod(classSupport.atPos, receiver), !heap.isList(receiver), let name = symbols.lookup("elems"),
+			findMethod(name, on: receiver).kind == .code
+		else {
 			return nil
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
+		let answer = heap.keep(try callMethod(name, on: receiver))
+		let count = heap.plainInt(heap.decont(answer))
+		return count.isInt ? count.intValue : nil
+	}
+
+	// The index or key as a method behind a subscript gets it: a key as it
+	// is, without its container; an index as the whole number it stands
+	// for, so that `["1"]` and `[1.7]` reach the class as `1`, and code is
+	// asked first (`[*-1]`). `receiver` is outside of a container; both
+	// values lie in rooted memory. The result is not rooted.
+	mutating func subscriptArgument(_ key: Value, of receiver: Value, positional: Bool) throws(Raise) -> Value {
 		let place = heap.decont(key)
-		let element = heap.keep(try callMethod(reader, on: receiver, [place]))
+		guard positional, !place.isInt else {
+			return place
+		}
+		if place.isObject && heap.header(of: place.ref).isTypeObject {
+			// No number at all: the class is shown what was written.
+			return place
+		}
+		return .int(try elementPlace(place, in: receiver).position)
+	}
+
+	// The element `key` of an object whose class answers the subscript
+	// itself, or nil when the class of `receiver` has no method for it.
+	// `receiver` is outside of a container; both values lie in rooted
+	// memory. The result is not rooted.
+	//
+	// `forStore` says that the element is the target of an assignment
+	// written straight to the subscript (`$o[0] = 5`). A class with a
+	// method `ASSIGN-POS` or `ASSIGN-KEY` is then not asked for the
+	// element at all: the result is a container that hands the value
+	// assigned to it to that method, and reads as what the method
+	// answered. Every other store (`++`, `+=`, an element made on the way
+	// to a deeper one) goes into what `AT-POS` or `AT-KEY` gave.
+	mutating func elementThroughMethod(_ receiver: Value, _ key: Value, positional: Bool, forStore: Bool = false) throws(Raise) -> Value? {
+		let reader = positional ? classSupport.atPos : classSupport.atKey
 		let writer = positional ? classSupport.assignPos : classSupport.assignKey
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		if forStore, hasSubscriptMethod(writer, receiver) {
+			let place = heap.keep(try subscriptArgument(key, of: receiver, positional: positional))
+			return subscriptProxy(of: receiver, at: place, holding: .object(core.anyObject), positional: positional)
+		}
+		guard hasSubscriptMethod(reader, receiver) else {
+			return nil
+		}
+		let place = heap.keep(try subscriptArgument(key, of: receiver, positional: positional))
+		let element = heap.keep(try callMethod(reader, on: receiver, [place]))
+		if element.isContainer {
+			// A method that hands out a container has said where a store
+			// goes: into that container, and nobody else is told.
+			return element
+		}
 		guard hasSubscriptMethod(writer, receiver) else {
 			return element
 		}
-		// The class stores through a method: the element goes out in a
-		// container that tells the class about every assignment.
+		// The class gave a value and stores through a method: the element
+		// goes out in a container that tells the class about every
+		// assignment.
+		return subscriptProxy(of: receiver, at: place, holding: heap.decont(element), positional: positional)
+	}
+
+	// The container that stands for an element of an object whose class
+	// stores through a method: an assignment to it calls the method
+	// (`storeThroughProxy`). Everything lies in rooted memory; the result
+	// is not rooted.
+	mutating func subscriptProxy(of receiver: Value, at place: Value, holding value: Value, positional: Bool) -> Value {
 		let container = heap.allocate(type: .scalar, fieldCount: SubscriptProxyLayout.fieldCount)
 		heap.setField(container, ScalarLayout.descriptor, .object(core.vivifyDescriptor))
-		heap.setField(container, ScalarLayout.value, heap.decont(element))
+		heap.setField(container, ScalarLayout.value, value)
 		heap.setField(container, VivifierLayout.array, receiver)
 		heap.setField(container, VivifierLayout.index, place)
 		heap.setField(container, SubscriptProxyLayout.isPositional, .bool(positional))
@@ -221,7 +317,8 @@ extension Runtime {
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
-		let answer = heap.keep(try callMethod(asker, on: receiver, [heap.decont(key)]))
+		let place = heap.keep(try subscriptArgument(key, of: receiver, positional: positional))
+		let answer = heap.keep(try callMethod(asker, on: receiver, [place]))
 		return try truth(of: answer)
 	}
 
@@ -244,7 +341,10 @@ extension Runtime {
 		let receiver = heap.decont(target)
 		let remover = positional ? classSupport.deletePos : classSupport.deleteKey
 		if hasSubscriptMethod(remover, receiver) {
-			return try callMethod(remover, on: receiver, [heap.decont(key)])
+			let scope = heap.openScope()
+			defer { heap.closeScope(scope) }
+			let place = heap.keep(try subscriptArgument(key, of: receiver, positional: positional))
+			return try callMethod(remover, on: receiver, [place])
 		}
 		if positional {
 			// Code as the index is run first: it may store into the target.
@@ -254,7 +354,15 @@ extension Runtime {
 				return .absent
 			}
 			guard heap.isArray(object) else {
+				if isListOfItself(object) {
+					// A value that is no list has the one element it is,
+					// and that cannot go; the subscript gives the failure.
+					throw asFailure(raise(.adHoc, "Can not remove elements from a \(typeName(of: object))"))
+				}
 				throw raise(.adHoc, "Cannot delete an element of \(typeName(of: object))")
+			}
+			if let kind = nativeArrayKind(object) {
+				throw nativeDeletionRefused(kind)
 			}
 			return arrayDelete(object.ref, at: Int(place.position))
 		}
@@ -266,6 +374,10 @@ extension Runtime {
 			return .absent
 		}
 		guard heap.isHash(object) else {
+			if isListOfItself(object) && !heap.isPair(object) {
+				// As above, for a value that has no keys.
+				throw asFailure(raise(.adHoc, "Can not remove values from a \(typeName(of: object))"))
+			}
 			throw raise(.adHoc, "Cannot delete a key of \(typeName(of: object))")
 		}
 		return hashDelete(object.ref, text)
@@ -387,6 +499,10 @@ extension Runtime {
 						}
 						entry += 1
 					}
+				} else if hasSubscriptMethod(classSupport.atKey, object) {
+					// A class that answers `{ }` itself says which keys it
+					// has.
+					try appendKeysThroughMethod(of: object, to: keys)
 				}
 			}
 			return true
@@ -621,13 +737,29 @@ extension Runtime {
 	///   - index: What stands between the brackets, as it is; in rooted
 	///     memory.
 	///   - positional: True for `[ ]`, false for `{ }`.
+	///   - forStore: The subscript is the target of an assignment written
+	///     straight to it. Only an object whose class answers the
+	///     subscript itself cares: one index or key, and every key of a
+	///     list of keys in `{ }`, then goes to its method `ASSIGN-POS` or
+	///     `ASSIGN-KEY` without the element being asked for. The elements
+	///     of a list of indices in `[ ]` are read all the same.
 	/// - Returns: The element or the list; not rooted.
-	public mutating func elements(of target: Value, at index: Value, positional: Bool) throws(Raise) -> Value {
+	public mutating func elements(of target: Value, at index: Value, positional: Bool, forStore: Bool = false) throws(Raise) -> Value {
 		if index.isContainer || index.isInt {
-			return try singleElement(of: target, at: index, positional: positional)
+			return try singleElement(of: target, at: index, positional: positional, forStore: forStore)
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
+		if positional, index.isAbsent || (index.isObject && heap.isDefined(index) && heap.typeID(of: index) == .whatever) {
+			let receiver = heap.decont(target)
+			if hasSubscriptMethod(classSupport.atPos, receiver), !heap.isList(receiver) {
+				// Every element of an object that is no list is the
+				// object: its class is asked for single elements only.
+				let whole = heap.keep(makeEmptyList(type: .list, capacity: 1))
+				listPush(whole, receiver)
+				return whole
+			}
+		}
 		let isCode = positional && index.isObject && (heap.isInvocable(index) || heap.isDispatcher(index))
 		let found = try subscriptKeys(of: index, in: target, positional: positional)
 		let keys = heap.keep(found.keys)
@@ -650,22 +782,26 @@ extension Runtime {
 					throw indexOutOfRange(ElementPlace(position: position, isComputed: true), ofItem: isItem)
 				}
 			}
-			return try singleElement(of: target, at: key, positional: positional)
+			return try singleElement(of: target, at: key, positional: positional, forStore: forStore)
 		}
-		return try sliceElements(of: target, keys: keys, positional: positional)
+		let slice = heap.keep(try sliceElements(of: target, keys: keys, positional: positional, forStore: forStore && !positional))
+		if positional, !heap.isList(index), !isSeq(index), nativeArrayKind(heap.decont(target)) != nil {
+			return nativeSlice(slice, of: heap.decont(target))
+		}
+		return slice
 	}
 
 	// The element under one index or key. Both lie in rooted memory.
-	mutating func singleElement(of target: Value, at key: Value, positional: Bool) throws(Raise) -> Value {
+	mutating func singleElement(of target: Value, at key: Value, positional: Bool, forStore: Bool = false) throws(Raise) -> Value {
 		if positional {
-			return try CoreLists.atPos(&self, target, key)
+			return try CoreLists.atPos(&self, target, key, instruction: forStore ? Instruction.storeMark : 0)
 		}
-		return try CoreHashes.atKey(&self, target, key)
+		return try CoreHashes.atKey(&self, target, key, forStore: forStore)
 	}
 
 	// The list of the elements under the keys `subscriptKeys` gave.
 	// Everything lies in rooted memory; the result is not rooted.
-	mutating func sliceElements(of target: Value, keys: Value, positional: Bool) throws(Raise) -> Value {
+	mutating func sliceElements(of target: Value, keys: Value, positional: Bool, forStore: Bool = false) throws(Raise) -> Value {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let count = heap.listCount(keys.ref)
@@ -675,15 +811,31 @@ extension Runtime {
 			let key = heap.listSlot(keys.ref, Int64(position))
 			position += 1
 			if !key.isContainer && heap.isList(key) {
-				listPush(result, try sliceElements(of: target, keys: key, positional: positional))
+				listPush(result, try sliceElements(of: target, keys: key, positional: positional, forStore: forStore))
 			} else {
-				listPush(result, try singleElement(of: target, at: key, positional: positional))
+				listPush(result, try singleElement(of: target, at: key, positional: positional, forStore: forStore))
 			}
 		}
 		return result
 	}
 
 	// MARK: The identity of a value
+
+	// The identity of a junction: a value, the same as another of the same
+	// kind whose values are the same in the same order. Without this two
+	// junctions written alike would be two keys of a hash that keeps its
+	// keys as objects. `values` is the list of the junction, which the
+	// caller keeps alive.
+	@inline(never)
+	mutating func junctionIdentityText(_ name: String, _ kind: JunctionKind, _ values: Value) throws(Raise) -> String {
+		var texts: [String] = []
+		var index = 0
+		while index < heap.listCount(values.ref) {
+			texts.append(try identityText(of: listValue(values.ref, index)))
+			index += 1
+		}
+		return name + "|\(kind)(" + texts.joined(separator: ", ") + ")"
+	}
 
 	/// The text that stands for the identity of a value: two values have
 	/// the same text exactly when they are the same value. A number, a
@@ -715,6 +867,9 @@ extension Runtime {
 		let name = typeName(of: content)
 		if heap.header(of: content.ref).isTypeObject {
 			return name + "|U"
+		}
+		if let parts = junctionParts(content) {
+			return try junctionIdentityText(name, parts.kind, parts.values)
 		}
 		let type = heap.typeID(of: content)
 		if classSupport.whichMethodCount != 0, type != .null, types.findMethod(classSupport.which, in: type).kind == .code {

@@ -118,15 +118,11 @@ extension Parser {
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
 		}
-		if let declaredOperator {
-			try parseOperatorTraits(of: declaredOperator)
-		}
 		var returnType = returnType
+		var associativity: Associativity? = nil
 		let (traits, export, deprecation) = try parseRoutineTraits(
-			unsupported: "Traits on routines", returnType: &returnType)
-		if let declaredOperator {
-			try parseOperatorTraits(of: declaredOperator)
-		}
+			unsupported: "Traits on routines", returnType: &returnType, associativity: &associativity,
+			operator: declaredOperator)
 		guard lexer.peek() == "{" else {
 			if lexer.peek() == ";" {
 				// A semicolon in place of the body would make the rest of
@@ -183,6 +179,7 @@ extension Parser {
 		if let deprecation {
 			declaration.deprecation = deprecation
 		}
+		declaration.associativity = associativity
 		if name != nil {
 			environment.routineCompleted(declaration)
 		}
@@ -201,11 +198,18 @@ extension Parser {
 	///   - feature: How the traits that are not handled are named in the diagnostic.
 	///   - returnType: The return type written so far, outside the
 	///     signature; set to the one a trait gives. A routine takes one.
+	///   - associativity: Set to what `is assoc<…>` says, and left alone
+	///     when the trait is not written.
+	///   - declared: The operator the routine is, when its name is one: the
+	///     traits that say how an operator binds may stand among the others,
+	///     in any order.
 	/// - Returns: The traits that were written, `is export` with its tags
 	///   when it is among them, and `is DEPRECATED` when it is.
 	mutating func parseRoutineTraits(
 		unsupported feature: String,
-		returnType: inout TypeConstraint?
+		returnType: inout TypeConstraint?,
+		associativity: inout Associativity?,
+		operator declared: DeclaredOperator? = nil
 	) throws -> (traits: RoutineTraits, export: ExportTrait?, deprecation: DeprecationTrait?) {
 		var traits: RoutineTraits = []
 		var export: ExportTrait? = nil
@@ -237,6 +241,14 @@ extension Parser {
 				try lexer.skipWhitespace()
 				continue
 			}
+			if word.text == "is", let written = probe.peekIdentifier(), Parser.operatorTraitWords.contains(written.text) {
+				guard
+					try parseBindingTrait(written, traitStart: traitStart, operator: declared, associativity: &associativity)
+				else {
+					throw notYetImplemented(feature, at: traitStart)
+				}
+				continue
+			}
 			guard word.text == "is", let written = probe.peekIdentifier(),
 				let known = RoutineTraits.words.first(where: { $0.word == written.text })
 			else {
@@ -259,6 +271,47 @@ extension Parser {
 			try lexer.skipWhitespace()
 		}
 		return (traits, export, deprecation)
+	}
+
+	/// Parses a trait that says how a routine binds its operands, and the
+	/// space after it; the cursor is on the `is` of the trait.
+	///
+	/// A routine that is an operator takes all of them, and they change the
+	/// operator table. Any other routine takes `is assoc<…>` alone: it has
+	/// no place among the operators, but what applies it to a list, as a
+	/// reduction does, asks the routine how to group.
+	/// - Parameters:
+	///   - word: The word after `is`, one of ``operatorTraitWords``.
+	///   - traitStart: Where the `is` of the trait starts.
+	///   - declared: The operator the routine is, or nil.
+	///   - associativity: Set to the associativity the trait gives the
+	///     routine, and left alone when it gives none.
+	/// - Returns: False when the trait is not handled; the cursor is then not moved.
+	@inline(never)
+	mutating func parseBindingTrait(
+		_ word: IdentifierToken,
+		traitStart: Int,
+		operator declared: DeclaredOperator?,
+		associativity: inout Associativity?
+	) throws -> Bool {
+		if let declared {
+			if let written = try parseOperatorTraits(of: declared) {
+				associativity = written
+			}
+			return lexer.position != traitStart
+		}
+		guard word.text == "assoc" else {
+			return false
+		}
+		var probe = lexer
+		probe.position = word.end
+		guard let written = Parser.scanAssociativity(&probe) else {
+			return false
+		}
+		associativity = written
+		lexer.position = probe.position
+		try lexer.skipWhitespace()
+		return true
 	}
 
 	/// The word of the trait that marks a declaration as one not to be used any more.
@@ -1160,9 +1213,9 @@ extension Parser {
 		// Declared before the default value is read: the expression may name
 		// the parameter itself, and those in front of it.
 		if !isDeclared {
-			if sigilless != nil && asInvocant && hasInvocantMarker {
-				throw notYetImplemented("An invocant without a sigil", at: start)
-			}
+			// An invocant without a sigil is declared like any parameter
+			// without one: only a variable has a declaration of its own
+			// for the invocant, and the signature says which parameter it is.
 			try declareParameterName(
 				variable: variable, sigilless: sigilless, asInvocant: asInvocant && hasInvocantMarker)
 		} else if asInvocant && hasInvocantMarker {

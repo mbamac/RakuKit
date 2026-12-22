@@ -557,7 +557,13 @@ enum CoreClasses {
 		case .code:
 			return .object(entry.code)
 		case .native:
-			throw runtime.raise(.notYetImplemented, "The built-in method '\(text)' as a value not yet implemented. Sorry.")
+			// Code that hands whatever it is called with, the invocant
+			// first, the arguments passed by name included, to the
+			// function: made once for each function and kept.
+			guard let callable = runtime.callableValue(of: entry.native, named: text) else {
+				throw runtime.raise(.notYetImplemented, "The built-in method '\(text)' as a value not yet implemented. Sorry.")
+			}
+			return callable
 		case .absent:
 			return missing
 		}

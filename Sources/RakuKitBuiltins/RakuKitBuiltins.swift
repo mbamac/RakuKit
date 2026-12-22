@@ -99,4 +99,9 @@ public func installBuiltins(into runtime: inout Runtime) {
 	CharacterMethods.installCodes(into: &runtime)
 	ListOrdering.installRoutineForms(into: &runtime)
 	ListAggregates.installHeadIterator(into: &runtime)
+	SubscriptMethods.install(into: &runtime)
+	Undefining.install(into: &runtime)
+	BufferMethods.install(into: &runtime)
+	NativeArrays.install(into: &runtime)
+	Ordering.installPairs(into: &runtime)
 }

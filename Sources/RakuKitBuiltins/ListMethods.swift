@@ -23,7 +23,7 @@ enum ListMethods {
 		runtime.addMethod("List", to: .any, anyList)
 		runtime.addMethod("eager", to: .any, anyEager)
 		runtime.addMethod("values", to: .any, anyValues)
-		runtime.addMethod("AT-POS", to: .any, anyAtPos)
+		runtime.addMethod("AT-POS", to: .any, SubscriptMethods.anyAtPos)
 		for type in [TypeID.list, TypeID.seq, TypeID.range, TypeID.map] {
 			runtime.addMethod("lazy", to: type, iterableLazy)
 		}
@@ -231,18 +231,6 @@ enum ListMethods {
 			return runtime.makeSeq(of: list)
 		}
 		return try listOf(&runtime, invocant)
-	}
-
-	// `.AT-POS(index)`: the element at the index, as `[index]` gives it:
-	// the container of an array element, or of a `Seq` element handed over
-	// with `take-rw`, which can be assigned to. The subscript does not ask
-	// this method, so a class that has its own does not change `[ ]`.
-	static func anyAtPos(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try Support.expect(2, arguments, "AT-POS", &runtime)
-		guard let index = runtime.findRoutine("postcircumfix:<[ ]>") else {
-			throw runtime.raise(.internalError, "The routine postcircumfix:<[ ]> is missing")
-		}
-		return try runtime.callNative(index, [runtime.heap.decont(arguments[0]), arguments[1]])
 	}
 
 	// MARK: Laziness

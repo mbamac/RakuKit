@@ -1,0 +1,3 @@
+# Values of a user enum are plain Int, so they do not match the enum type (stage 36).
+@@ is A.roll(4).grep(A).elems, 4, 'RandomEnum.roll works';
+#?rakukit todo 'stage 36: values of a user enum are typed'

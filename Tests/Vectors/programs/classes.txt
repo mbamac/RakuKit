@@ -78,7 +78,7 @@ ok	class A { }; my $a = A.new; my $b = A.new; say $a.WHICH eq $a.WHICH; say $a.W
 ok	class A { }; my $a = A.new; my $b = A.new; say $a.WHERE ~~ Int; say $a.WHERE != $b.WHERE	True\nTrue\n
 ok	class A { }; say A.new.REPR; say A.REPR	P6opaque\nP6opaque\n
 ok	class A { method m { } }; say A.^can('m').WHAT	(List)\n
-errp	class A { }; say A.^find_method('defined').WHAT		X::NYI	The built-in method 'defined' as a value not yet implemented
+ok	class A { }; my $m = A.^find_method('defined'); say defined($m); say $m(A.new)	True\nTrue\n
 ok	class A { method foo:bar<baz>() { 'ok' } }; say A.new.foo:bar<baz>()	ok\n
 ok	class A { method foo:bar<baz>() { 'ok' } }; my $n = 'foo:bar<baz>'; say A.new."$n"()	ok\n
 ok	class A { method gist { 42 } }; say A.new	42\n

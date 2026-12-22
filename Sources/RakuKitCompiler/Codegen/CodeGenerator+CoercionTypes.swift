@@ -275,7 +275,8 @@ extension CodeGenerator {
 	mutating func writtenContainerType(_ type: TypeConstraint, _ runtime: inout Runtime) throws -> TypeID {
 		let position = type.range.lowerBound
 		guard let arguments = type.arguments, type.native == nil, type.coercionSource == nil,
-			let base = typeID(named: type.name.text, runtime), base == .array || base == .hash || runtime.takesKeyType(base),
+			let base = typeID(named: type.name.text, runtime),
+			base == .array || base == .hash || runtime.takesKeyType(base) || runtime.isNativeArrayBase(base),
 			arguments.list.arguments.count == 1, case .positional(let written) = arguments.list.arguments[0]
 		else {
 			throw notYetImplemented("The type '\(type.text)'", at: position)
@@ -301,6 +302,12 @@ extension CodeGenerator {
 		}
 		guard let found = element else {
 			throw notYetImplemented("The type '\(type.text)'", at: position)
+		}
+		if runtime.isNativeArrayBase(base) {
+			// An array of native elements: the library keeps the type.
+			// An element type that is not native fails the way the other
+			// types made here do.
+			return try runtime.nativeArrayType(element: .object(runtime.types.typeObject(of: found)))
 		}
 		if base != .array, base != .hash {
 			// A set, a bag or a mix of keys of one type: a class of its

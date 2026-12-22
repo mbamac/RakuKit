@@ -64,6 +64,41 @@ extension Runtime {
 	/// under; it is their method `new`, and no routine a program calls.
 	public static let typedContainerConstructorName = "typed container constructor"
 
+	/// The name of the routine of the library that gives the type
+	/// `array[T]`: one argument, the type object of a native type (`int8`);
+	/// the result is the type object of the array type, the same one every
+	/// time. It throws for a type that is not native. No program can write
+	/// the name.
+	public static let nativeArrayTypeRoutineName = "native array type"
+
+	/// The name of the type whose argument in brackets is a native type:
+	/// `array[int]`.
+	public static let nativeArrayTypeName = "array"
+
+	/// Tells whether a type is the one `array[T]` is written with, in a
+	/// runtime whose library makes such types.
+	public func isNativeArrayBase(_ type: TypeID) -> Bool {
+		findRoutine(Runtime.nativeArrayTypeRoutineName) != nil && findType(named: Runtime.nativeArrayTypeName) == type
+	}
+
+	/// The type `array[T]` for an element type, from the routine of the
+	/// library that makes it (``nativeArrayTypeRoutineName``).
+	///
+	/// - Parameter element: The type object between the brackets, in
+	///   rooted memory.
+	/// - Throws: ``Raise`` for an element type that is not native, and in
+	///   a runtime without the routine.
+	public mutating func nativeArrayType(element: Value) throws(Raise) -> TypeID {
+		guard let maker = findRoutine(Runtime.nativeArrayTypeRoutineName) else {
+			throw raise(.notParametric, "\(Runtime.nativeArrayTypeName) cannot be parameterized")
+		}
+		let made = try callNative(maker, [element])
+		guard made.isObject, heap.header(of: made.ref).isTypeObject else {
+			throw fail(.invalidOperand, "\(Runtime.nativeArrayTypeRoutineName) gave no type")
+		}
+		return heap.typeID(of: made)
+	}
+
 	/// Installs the native function of this file. Called once, when the
 	/// runtime is created, behind everything else, so that the numbers of
 	/// the native functions before it stay as they are.

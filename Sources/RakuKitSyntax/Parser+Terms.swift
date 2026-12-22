@@ -1213,6 +1213,15 @@ extension Parser {
 				}
 				return term
 			}
+			// A program that declares the word means its own symbol by it.
+			// A comma delimits as well: a word the program has not declared
+			// is no member of a list, so `s,a,b,` can only be a substitution.
+			if Parser.substitutionKeywords.contains(word.text) && (startsQuoteDelimiter(next) || next == ",")
+				&& environment.classify(Name(word.text)) == .unknown
+			{
+				lexer.position = end
+				return try parseSubstitution(start: start, keyword: word.text)
+			}
 			if Parser.quoteKeywords.contains(word.text) && startsQuoteDelimiter(next) {
 				throw notYetImplemented("The quoting construct '\(word.text)'", at: start)
 			}
@@ -2193,7 +2202,8 @@ extension Parser {
 	/// Parses the name and the arguments of a method call; the cursor is on the name.
 	///
 	/// Arguments follow in parentheses directly after the name, or after a
-	/// colon and whitespace, in which case they run to the next loose operator.
+	/// colon and then whitespace or the brace of a block, in which case
+	/// they run to the next loose operator.
 	mutating func parseMethodCallSuffix(dotStart: Int) throws -> MethodCallSuffix {
 		let nameStart = lexer.position
 		guard let word = lexer.peekIdentifier() else {
@@ -2241,7 +2251,11 @@ extension Parser {
 		}
 		if lexer.peek() == "(" {
 			arguments = try parseParenthesizedArguments()
-		} else if lexer.peek() == ":" && CharacterClass.isWhitespace(lexer.peek(1)) {
+		} else if lexer.peek() == ":" && (CharacterClass.isWhitespace(lexer.peek(1)) || lexer.peek(1) == "{") {
+			// A brace may follow the colon at once: the list of arguments
+			// then starts with a block. No pair is written `:{`, and a hash
+			// that keeps its keys as objects only stands where a term does,
+			// which the place after the name of a method is not.
 			lexer.advance()
 			try lexer.skipWhitespace()
 			let expression = try parseExpression(tighterThan: .listPrefix, afterInfix: true)

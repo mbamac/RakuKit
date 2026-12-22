@@ -566,7 +566,8 @@ extension CodeGenerator {
 			isMethod: true,
 			isDefault: declaration.isDefault,
 			marks: CodeGenerator.marks(of: declaration.traits, usesCallerContext: declaration.usesCallerContext),
-			returnsRaw: declaration.traits.contains(.raw),
+			returnsRaw: declaration.traits.returnsContainer,
+			returnKeepsContainer: declaration.traits.contains(.raw),
 			deprecated: declaration.deprecation.map {
 				DeprecatedRoutine(
 					trait: $0, kind: declaration.keyword == .submethod ? "Submethod" : "Method",
@@ -588,7 +589,7 @@ extension CodeGenerator {
 	//
 	// Returns whether it does.
 	mutating func emitInvocant(_ invocant: Parameter?, scope: ScopeID, isCandidate: Bool, at position: Int, _ runtime: inout Runtime) throws -> Bool {
-		var info = ParameterInfo(name: invocant?.variable?.text ?? "", type: currentClass ?? .mu)
+		var info = ParameterInfo(name: invocant?.variable?.text ?? invocant?.sigilless?.name ?? "", type: currentClass ?? .mu)
 		info.isInvocant = true
 		var binds = false
 		if let invocant {
@@ -611,9 +612,19 @@ extension CodeGenerator {
 			names[variable.text] = Register(0)
 		}
 		variableRegisters[scope] = names
+		setLine(position)
+		if let sigilless = invocant?.sigilless {
+			// An invocant written without a sigil is the argument as it
+			// was passed: taken before `self` loses the container, so a
+			// caller that hands the variable over gets the variable under
+			// the name. It has a register of its own, because `self`
+			// stays the value.
+			let home = try allocate(at: position)
+			builder.emit(.move, home, Register(0))
+			try emitSigillessParameter(sigilless, home, scope: scope, &runtime)
+		}
 		// A method call passes the invocant without its container; a call
 		// of the method as a routine may not.
-		setLine(position)
 		builder.emit(.decont, Register(0), Register(0))
 		return binds
 	}

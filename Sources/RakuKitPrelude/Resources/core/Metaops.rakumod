@@ -27,15 +27,16 @@ my class Absent {
 
 # Reduction of an operator that groups to the left: `[-] 10, 3, 2` is
 # `(10 - 3) - 2`. The triangle form (`[\-]`) gives every partial result.
+# The answer is a value: a container a fold may give is for `reduce` alone.
 sub METAOP_REDUCE_LEFT(&op, $triangle = False) {
-	-> +@values { reduce-left(&op, $triangle, @values) }
+	-> +@values { reduce-left(&op, $triangle, @values)<> }
 }
 
 # Reduction of an operator that groups to the right: `[**] 2, 3, 2` is
 # `2 ** (3 ** 2)`. The triangle form gives the partial results in the order
 # they are worked out, from the right.
 sub METAOP_REDUCE_RIGHT(&op, $triangle = False) {
-	-> +@values { reduce-right(&op, $triangle, @values) }
+	-> +@values { reduce-right(&op, $triangle, @values)<> }
 }
 
 # Reduction of a comparison: `[<] 1, 2, 3` is true when every neighbouring
@@ -118,7 +119,7 @@ sub METAOP_REDUCE_NONASSOC(&op, $triangle = False) {
 		if @values.elems > 2 {
 			die "Incorrect number of elements for non-associative operator: expected 2, got {@values.elems}";
 		}
-		reduce-left(&op, $triangle, @values)
+		reduce-left(&op, $triangle, @values)<>
 	}
 }
 
@@ -243,20 +244,22 @@ my sub with-operator(&with) {
 	&with
 }
 
-# How an operator given as a value combines more than two values: it says
-# so by its name alone. From the right for `**`, as a chain for a
-# comparison, as a list for the comma, from the left for any other.
+# How an operator given as a value combines more than two values, by the
+# way it groups: from the right as `**`, as a chain of comparisons, all at
+# once as the comma, from the left as any other code.
 my sub named-reduction(&op) {
+	my $grouping = ROUTINE-ASSOCIATIVITY(&op);
+	return &METAOP_REDUCE_RIGHT if $grouping eq 'right';
+	return &METAOP_REDUCE_CHAIN if $grouping eq 'chain';
+	return &METAOP_REDUCE_LEFT unless $grouping eq 'list';
+	combines-lists(&op) ?? &METAOP_REDUCE_LISTINFIX !! &METAOP_REDUCE_LIST
+}
+
+# True for the operators that are given the values without the elements
+# that hold them (see `METAOP_REDUCE_LISTINFIX`).
+my sub combines-lists(&op) {
 	my $name = &op.name;
-	return &METAOP_REDUCE_LISTINFIX if $name eq 'infix:<,>';
-	return &METAOP_REDUCE_RIGHT if $name eq 'infix:<**>';
-	for 'infix:<==>', 'infix:<!=>', 'infix:<≠>', 'infix:«<»', 'infix:«<=»', 'infix:<≤>', 'infix:«>»',
-		'infix:«>=»', 'infix:<≥>', 'infix:<eq>', 'infix:<ne>', 'infix:<lt>', 'infix:<le>', 'infix:<gt>',
-		'infix:<ge>', 'infix:<eqv>', 'infix:<===>', 'infix:<=:=>', 'infix:<~~>', 'infix:<before>',
-		'infix:<after>', 'infix:<%%>' -> $chaining {
-		return &METAOP_REDUCE_CHAIN if $name eq $chaining;
-	}
-	&METAOP_REDUCE_LEFT
+	$name eq 'infix:<,>' || $name eq 'infix:<Z>' || $name eq 'infix:<X>'
 }
 
 # `»op«` and its variants: the operator applied element by element, walking
@@ -1249,34 +1252,85 @@ my sub reduce-endless(&op, $triangle, @values, $kind, $plain = False) {
 	}))
 }
 
-my sub reduce-left(&op, $triangle, @values) {
-	return reduce-endless(&op, $triangle, @values, 'left') if @values.is-lazy;
+# How many operands a fold gives the operator at a time: as many as it says
+# it takes, but two when that is fewer or any number.
+my sub operands-at-once(&op) {
+	my $count = &op.count;
+	$count > 2 && $count != Inf ?? $count !! 2
+}
+
+# A fold steps with `loop`, not at the end of a body: a `next` in the code
+# it folds with goes on with the next value, a `last` leaves what there is.
+# The operator is given the elements as they lie, and what it gives is kept
+# as it is, so that code with a raw parameter can hand a container on.
+my sub reduce-left(&op, $triangle, @values) is raw {
+	if @values.is-lazy {
+		my $size = operands-at-once(&op);
+		return reduce-endless(&op, $triangle, @values, 'left') if $size == 2 || !$triangle;
+		# Bound, here and below, so that a sequence it ends with is not sunk.
+		return SEQUENCE-LAZY(SEQUENCE-PASSES-TAKE(gather {
+			my \folded = fold-groups-left(&op, $size, $triangle, @values);
+		}));
+	}
 	my $count = @values.elems;
+	if $count < 2 && !$triangle {
+		return $count == 0 ?? op() !! op(@values[0]);
+	}
+	if $count > 2 || $triangle {
+		# Asked here, not through `operands-at-once`: a call for every short
+		# fold is felt.
+		my $size = &op.count;
+		if $size > 2 && $size != Inf {
+			if $triangle {
+				return partial-results(SEQUENCE-PASSES-TAKE(gather {
+					my \folded = fold-groups-left(&op, $size, $triangle, @values);
+				}));
+			}
+			return $count < $size ?? op(|@values) !! fold-groups-left(&op, $size, $triangle, @values);
+		}
+	}
 	if $triangle {
 		return partial-results(SEQUENCE-PASSES-TAKE(gather {
 			if $count > 0 {
 				my $accumulator := @values[0];
 				PRODUCE($accumulator);
-				my $index = 1;
-				while $index < $count {
-					$accumulator := apply-pair(&op, $accumulator, @values[$index]);
+				loop (my $index = 1; $index < $count; $index++) {
+					$accumulator := op($accumulator, @values[$index]);
 					PRODUCE($accumulator);
-					$index++;
 				}
 			}
 		}));
 	}
-	if $count == 0 {
-		return op();
-	}
-	if $count == 1 {
-		return op(@values[0]);
-	}
 	my $accumulator := @values[0];
-	my $index = 1;
-	while $index < $count {
-		$accumulator := apply-pair(&op, $accumulator, @values[$index]);
-		$index++;
+	loop (my $index = 1; $index < $count; $index++) {
+		$accumulator := op($accumulator, @values[$index]);
+	}
+	$accumulator
+}
+
+# A fold from the left with an operator of `$size` operands, more than two:
+# each call takes the result so far and the next values, and values too few
+# for another call are left out. With `$triangle` every result is handed to
+# the `gather` this is called in.
+my sub fold-groups-left(&op, $size, $triangle, @values) is raw {
+	my $accumulator;
+	my $started = False;
+	my @group;
+	for @values -> Mu \value {
+		if $started {
+			@group[@group.elems] := value;
+			if @group.elems == $size - 1 {
+				my \operands = @group.List;
+				@group = ();
+				$accumulator := op($accumulator, |operands);
+				PRODUCE($accumulator) if $triangle;
+			}
+		}
+		else {
+			$accumulator := value;
+			$started = True;
+			PRODUCE($accumulator) if $triangle;
+		}
 	}
 	$accumulator
 }
@@ -1288,34 +1342,42 @@ my sub partial-results(\partials) {
 	partials.eager.Seq
 }
 
-my sub reduce-right(&op, $triangle, @values) {
+# From the right, what the operator gives for no values or for one is a
+# partial result too.
+my sub reduce-right(&op, $triangle, @values) is raw {
 	return reduce-endless(&op, $triangle, @values, 'right') if @values.is-lazy;
 	my $count = @values.elems;
+	my $size = $count > 1 ?? operands-at-once(&op) !! 2;
+	if $count < $size {
+		return $triangle ?? (op(|@values),).Seq !! op(|@values);
+	}
 	if $triangle {
 		return partial-results(SEQUENCE-PASSES-TAKE(gather {
-			if $count > 0 {
-				my $accumulator := @values[$count - 1];
-				PRODUCE($accumulator);
-				my $index = $count - 2;
-				while $index >= 0 {
-					$accumulator := apply-pair(&op, @values[$index], $accumulator);
-					PRODUCE($accumulator);
-					$index--;
-				}
-			}
+			my \folded = fold-right(&op, $size, $triangle, @values);
 		}));
 	}
-	if $count == 0 {
-		return op();
-	}
-	if $count == 1 {
-		return op(@values[0]);
-	}
-	my $accumulator := @values[$count - 1];
-	my $index = $count - 2;
-	while $index >= 0 {
-		$accumulator := apply-pair(&op, @values[$index], $accumulator);
-		$index--;
+	fold-right(&op, $size, $triangle, @values)
+}
+
+# A fold from the right with an operator of `$size` operands: each call
+# takes the values before the ones already folded and the result so far.
+# The last call takes the values that are left, be they too few.
+my sub fold-right(&op, $size, $triangle, @values) is raw {
+	my $next = @values.elems - 1;
+	my $accumulator := @values[$next];
+	PRODUCE($accumulator) if $triangle;
+	while $next > 0 {
+		if $size == 2 {
+			$next--;
+			$accumulator := op(@values[$next], $accumulator);
+		}
+		else {
+			my $from = $next < $size ?? 0 !! $next - $size + 1;
+			my \operands = @values[$from ..^ $next].List;
+			$next = $from;
+			$accumulator := op(|operands, $accumulator);
+		}
+		PRODUCE($accumulator) if $triangle;
 	}
 	$accumulator
 }
@@ -1782,6 +1844,167 @@ sub ROLL-ENDLESS(\source) {
 	}))
 }
 
+# `reduce` and `produce`: the reduction an operator, or any code, asks for
+# by the way it groups, with one answer or with every partial result.
+sub reduce(&op, +@values) {
+	@values.reduce(&op)
+}
+
+sub produce(&op, +@values) {
+	@values.produce(&op)
+}
+
+my sub reduce-grouping(&op, $triangle, @values) is raw {
+	my $grouping = ROUTINE-ASSOCIATIVITY(&op);
+	if $grouping eq 'left' && !@values.is-lazy {
+		return reduce-left(&op, $triangle, @values);
+	}
+	if $grouping eq 'right' {
+		die X::Cannot::Lazy.new(action => '.elems') if @values.is-lazy;
+		return reduce-right(&op, $triangle, @values);
+	}
+	if $grouping eq 'chain' {
+		return @values.is-lazy && !$triangle
+			?? chain-until-false(&op, @values)
+			!! reduce-chain(&op, $triangle, @values);
+	}
+	my \given = $triangle ?? @values !! all-values(@values);
+	$grouping eq 'list'
+		?? reduce-list(&op, $triangle, given, combines-lists(&op))
+		!! reduce-left(&op, $triangle, given)
+}
+
+# The values of a list that is read to its end: one that is only marked
+# lazy is read now, one without an end is refused.
+my sub all-values(\values) {
+	values.is-lazy ?? values.eager !! values
+}
+
+# A chain over a list whose end is not known: read no further than the
+# first false answer.
+my sub chain-until-false(&op, @values) {
+	my $index = 1;
+	loop {
+		my \value = @values[$index];
+		return True if list-ended(@values, $index, value);
+		my $answer = compare-pair(&op, @values[$index - 1], value);
+		return $answer unless $answer;
+		$index++;
+	}
+}
+
+# `deepmap` and `duckmap`: the method of the value, which is not taken apart.
+sub deepmap(&code, Mu \values) {
+	values.deepmap(&code)
+}
+
+sub duckmap(&code, Mu \values) {
+	values.duckmap(&code)
+}
+
+# What the code gives for the values of a list or a hash, in one of the same
+# kind (a sequence, a range or a single value gives a list). The code runs
+# in the loop here, so `next` leaves a value out and `last` ends this list,
+# not the ones around it. A `Slip` the code gives joins the list; an empty
+# one takes the key out of a hash. Values are bound, not assigned: `Nil`
+# stays, and a list inside keeps the container that makes it one value.
+#
+# The loop here is not the one the phasers of the code were written for:
+# every list gone into warns of them once, a hash only in `duckmap`.
+my sub map-inside(&code, Mu \values, &mapped, $method) {
+	my @results;
+	my $hash = values.DEFINITE && !(values ~~ Pair) && (values ~~ Associative || quanthash(values));
+	unless $hash && $method eq 'deepmap' {
+		my \ignored = CODE-LOOP-PHASERS(&code);
+		warn ".$method ignores {ignored.join(', ')} phaser(s)" if ignored.elems;
+	}
+	if $hash {
+		my @keys;
+		for values.keys -> $key {
+			my \result = mapped(&code, values{$key});
+			next if result.WHAT === Slip && result.elems == 0;
+			@keys.push($key);
+			@results[@results.elems] := result;
+		}
+		return hash-result(values, @keys, @results);
+	}
+	for values.DEFINITE ?? all-values(values.list) !! (values,) -> Mu \value {
+		my \result = mapped(&code, value);
+		if result.WHAT === Slip {
+			@results.push(result);
+		}
+		else {
+			@results[@results.elems] := result;
+		}
+	}
+	# `.List` of the array itself would drop the containers.
+	values ~~ Slip || values ~~ Array ?? hyper-result(values, @results) !! @results.Seq.List
+}
+
+# A value `deepmap` and `duckmap` can go into.
+my sub has-inside(Mu \value) {
+	value.WHAT !=== Junction && value.DEFINITE && value ~~ Iterable
+}
+
+my sub mapped-deep(&code, Mu \value) is raw {
+	return map-inside(&code, value, &mapped-deep, 'deepmap').item if has-inside(value);
+	code(value)<>
+}
+
+# The code is tried on the value as it is. When it does not take it, or
+# dies, the values inside are tried; a value without any stays.
+my sub mapped-duck(&code, Mu \value) is raw {
+	CATCH {
+		default {
+			return has-inside(value) ?? map-inside(&code, value, &mapped-duck, 'duckmap').item !! value<>;
+		}
+	}
+	code(value)<>
+}
+
+my sub check-single-parameter(Mu \code, $method) {
+	die X::Multi::NoMatch.new unless code ~~ Callable;
+	my $count = code.count;
+	unless $count == 1 || $count == Inf {
+		die ".$method only supports Callables with a single parameter, got $count";
+	}
+}
+
+class RakuKit::Core::Any {
+	# The values folded into one with the operator, from the side it groups
+	# to. No values give what the operator gives without arguments, one
+	# value what it gives for that value alone. The answer can be a
+	# container the code gave.
+	#
+	# Here and below anything may be passed, so that what is no code is
+	# refused as a call no signature takes.
+	method reduce(Mu \op) is raw {
+		die X::Multi::NoMatch.new unless op ~~ Callable;
+		return Nil unless self.DEFINITE;
+		reduce-grouping(op, False, self.list)
+	}
+
+	# The same with every partial result, as a sequence.
+	method produce(Mu \op) {
+		die X::Multi::NoMatch.new unless op ~~ Callable;
+		return Nil unless self.DEFINITE;
+		reduce-grouping(op, True, self.list)
+	}
+
+	# What the code gives for every value inside, at any depth.
+	method deepmap(Mu \code) {
+		check-single-parameter(code, 'deepmap');
+		map-inside(code, self, &mapped-deep, 'deepmap')
+	}
+
+	# What the code gives for the values it takes; the lists and hashes it
+	# does not take are gone into, and anything else stays.
+	method duckmap(Mu \code) {
+		check-single-parameter(code, 'duckmap');
+		map-inside(code, self, &mapped-duck, 'duckmap')
+	}
+}
+
 # The methods of code.
 class RakuKit::Core::Code {
 	# The code with the first arguments, positional and named, fixed: the
@@ -1800,8 +2023,9 @@ class RakuKit::Core::Code {
 # keys. A method that asks about a list as a whole (`elems`,
 # `sum`, `sort` ...) is called on the elements of the values themselves,
 # without walking into them, and a list of any kind gives a list.
-# Positional arguments up to three are passed on to the method (the call
-# of a method cannot spread a capture yet). A set, a bag or a mix is walked
+# Positional arguments up to three are passed on to the method (a call with
+# the name in a string cannot spread a capture yet), and named ones with
+# any number of them. A set, a bag or a mix is walked
 # by its weights only as the operand itself; inside the values it is a leaf.
 sub METAOP_HYPER_METHOD(\object, Str $name, |arguments) {
 	if quanthash(object) {
@@ -1815,6 +2039,7 @@ sub METAOP_HYPER_METHOD(\object, Str $name, |arguments) {
 # A method that asks about a list as a whole, called on every element of
 # the values, or on the values themselves when they are no list.
 my sub hyper-nodal(Mu \object, Str $name, |arguments) {
+	return hyper-leaf(object, $name, |arguments) unless object.DEFINITE;
 	if object ~~ Associative {
 		if object ~~ Map && !(object ~~ Hash) {
 			my @pairs;
@@ -1858,7 +2083,8 @@ my sub hyper-weights(\object, Str $name, |arguments) {
 # mix among the values is a leaf, and so is a pair: only the operand itself
 # is walked by its value (`(a => 1, b => 2)».key` gives the keys).
 my sub hyper-deep(Mu \object, Str $name, |arguments) {
-	if quanthash(object) {
+	# The type object of a list has nothing inside but would list itself.
+	if !object.DEFINITE || quanthash(object) {
 		return hyper-leaf(object, $name, |arguments);
 	}
 	if object ~~ Associative {
@@ -1900,6 +2126,12 @@ my sub nodal-method(Str $name) {
 }
 
 my sub hyper-leaf(Mu \object, Str $name, |arguments) {
+	# Only the call of a value can spread named arguments of any name. A
+	# method that is missing goes on to the calls below, which say so.
+	if arguments.hash.elems {
+		my $method = object.^find_method($name);
+		return $method(object, |arguments) if $method.defined;
+	}
 	my $count = arguments.elems;
 	if $count == 0 {
 		return object."$name"();

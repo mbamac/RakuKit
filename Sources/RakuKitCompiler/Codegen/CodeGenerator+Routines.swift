@@ -163,6 +163,7 @@ extension CodeGenerator {
 		takesClass: Bool = false,
 		marks: RoutineMarks = [],
 		returnsRaw: Bool = false,
+		returnKeepsContainer: Bool = false,
 		deprecated: DeprecatedRoutine? = nil,
 		bodyIsUnread: Bool = false,
 		_ runtime: inout Runtime
@@ -204,7 +205,7 @@ extension CodeGenerator {
 
 		beginFunction(kind: kind, name: name, parameterCount: parameterCount, closureType: closureType, at: position)
 		defer { endFunction() }
-		builder.marks = marks
+		builder.marks = marks.union(CodeGenerator.loopPhaserMarks(of: body.statements))
 		if let written = signature?.returnType, written.arguments == nil, written.native == nil,
 			let declared = typeID(named: written.name.text, runtime)
 		{
@@ -216,8 +217,11 @@ extension CodeGenerator {
 			// checks its value against.
 			returnTypes.append(signature?.returnType)
 			// A routine declared `is raw` hands out what it returns as it
-			// is: a variable stays the variable.
-			rawReturns.append(returnsRaw)
+			// is: a variable stays the variable. One declared `is rw`
+			// does so only with what its body ends in; its `return`
+			// gives a value like any other, and `return-rw` is what
+			// keeps the variable.
+			rawReturns.append(returnKeepsContainer)
 		}
 		defer {
 			if kind == .routine {
@@ -497,8 +501,10 @@ extension CodeGenerator {
 			closureType: .sub,
 			role: role,
 			isDefault: declaration.isDefault,
-			marks: CodeGenerator.marks(of: declaration.traits, usesCallerContext: declaration.usesCallerContext),
-			returnsRaw: declaration.traits.contains(.raw),
+			marks: CodeGenerator.marks(
+				of: declaration.traits, usesCallerContext: declaration.usesCallerContext, associativity: declaration.associativity),
+			returnsRaw: declaration.traits.returnsContainer,
+			returnKeepsContainer: declaration.traits.contains(.raw),
 			deprecated: declaration.deprecation.map {
 				DeprecatedRoutine(trait: $0, kind: "Sub", package: packageName(around: declaration.body.scope))
 			},
@@ -557,10 +563,34 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
+	// Which phasers of a loop the body of a block or a routine writes. The
+	// phasers are instructions of the body and leave nothing else behind;
+	// code of the library that calls a block for every value of a list
+	// cannot run them, and asks so that it can say so.
+	static func loopPhaserMarks(of statements: [Statement]) -> RoutineMarks {
+		var marks: RoutineMarks = []
+		for site in TreeSurvey.leavingNeeds(of: statements).phasers {
+			switch site.phaser.phase {
+			case .first:
+				marks.insert(.writesFirst)
+			case .next:
+				marks.insert(.writesNext)
+			case .last:
+				marks.insert(.writesLast)
+			default:
+				break
+			}
+		}
+		return marks
+	}
+
 	// What the traits of a declaration, and what the parser found in its
 	// body, say about a routine beyond its signature.
-	static func marks(of traits: RoutineTraits, usesCallerContext: Bool) -> RoutineMarks {
+	static func marks(of traits: RoutineTraits, usesCallerContext: Bool, associativity: Associativity? = nil) -> RoutineMarks {
 		var marks: RoutineMarks = []
+		// Only what the declaration writes: an operator that says nothing
+		// is asked about by its name, when somebody wants to know.
+		marks.associativity = associativity.flatMap { Compiler.routineAssociativity(of: $0) }
 		if traits.contains(.testAssertion) {
 			marks.insert(.testAssertion)
 		}

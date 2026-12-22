@@ -91,6 +91,8 @@ struct JunctionPositionProgramTests {
 		// Assigning to the junction of the elements assigns to each one.
 		PrintedCase("my %h; %h{any <a b>} = 7; say %h.sort", "(a => 7 b => 7)\n"),
 		PrintedCase("my %h; %h{any <a b>}.push: 4; say %h.sort", "(a => [4] b => [4])\n"),
+		PrintedCase("my $h = {a => 1, c => 3}; $h{any <a b>} = 7; say $h.sort", "(a => 7 b => 7 c => 3)\n"),
+		PrintedCase("my @a = 1, 2, 3; @a[any 0, 1] = 7; say @a", "[7 7 3]\n"),
 	]
 
 	@Test("a junction as a key is a junction of the elements", arguments: JunctionPositionProgramTests.keyCases)

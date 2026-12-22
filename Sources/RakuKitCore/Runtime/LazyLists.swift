@@ -1057,6 +1057,12 @@ extension Runtime {
 		if descriptor.isObject {
 			heap.setField(array.ref, ListLayout.descriptor, descriptor)
 		}
+		if nativeArrayKind(model) != nil {
+			// Its type is not below `Array`, so the flag is not there yet,
+			// and its descriptor names the array it belongs to.
+			heap.setAux(of: array.ref, to: heap.aux(of: array.ref) | ListFlags.array.rawValue)
+			heap.setField(array.ref, ListLayout.descriptor, .object(makeNativeElementDescriptor(like: model.ref, of: array.ref)))
+		}
 		return array
 	}
 

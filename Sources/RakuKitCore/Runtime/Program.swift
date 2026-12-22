@@ -518,6 +518,10 @@ extension Runtime {
 			if heap.isInvocable(proto) {
 				marks.formUnion(heap.marks(ofCode: heap.codeObject(of: proto.ref)))
 			}
+			// The flags add up; the associativity is a number, and two
+			// candidates that say different ones add up to nonsense. It
+			// has a reader of its own (`associativity(ofCallable:)`).
+			marks.associativity = nil
 			return marks
 		}
 		guard heap.isInvocable(value) else {

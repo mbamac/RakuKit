@@ -941,7 +941,7 @@ extension Runtime {
 			}
 			// The element under each key of a junction of keys is kept as
 			// the container it is.
-			let isSubscript = number == intrinsics.atKey.raw
+			let isSubscript = number == intrinsics.atKey.raw || givesElements(NativeID(raw: number))
 			guard
 				let result = try threadNative(
 					function, Arguments(base: regs + a, count: Instruction.b(word)), from: 0, keepingContainers: isSubscript)

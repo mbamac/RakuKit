@@ -287,6 +287,13 @@ public struct Runtime: ~Copyable {
 	// What a warning of native code is handed to its handlers with; see
 	// `Warnings.swift`. Behind everything the loop reads too.
 	var warningSupport = WarningSupport()
+	/// How the infix operator of a symbol (`**`) groups its operands by
+	/// the grammar, asked for an operator routine whose declaration does
+	/// not say (``associativity(ofCallable:)``); `nil` for a symbol the
+	/// grammar has no operator for. Set by whoever compiles for the
+	/// runtime; without it every such routine groups to the left. Behind
+	/// everything the loop reads too.
+	public var infixAssociativity: ((String) -> RoutineAssociativity?)? = nil
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.
@@ -449,6 +456,13 @@ public struct Runtime: ~Copyable {
 		installCoreKeyedTypes()
 		// Three routines and one method behind those, and no type.
 		installCoreIteratorProtocol()
+		// Behind those, and with no type: the routine that asks for the
+		// associativity of an operator,
+		installCoreAssociativity()
+		// the routines that reach an element to store into it, and the one
+		// that asks which loop phasers a block has.
+		installCoreSubscriptStores()
+		installCoreLoopPhaserMarks()
 	}
 
 	deinit {
@@ -1027,13 +1041,21 @@ public struct Runtime: ~Copyable {
 		if !flags.isDisjoint(with: .native) {
 			// A natively typed variable takes a value of exactly its kind,
 			// and has no default to go back to.
-			if !flags.isDisjoint(with: .nativeSized) {
-				// One with a size takes what is left of the value.
-				try assignSized(value, to: container, nativeType(of: flags))
-				return
+			do {
+				if isVivifying {
+					// An element of a native array that does not exist yet:
+					// it has to be put into the array as well.
+					try assignNativeElement(value, to: container, flags)
+				} else if !flags.isDisjoint(with: .nativeSized) {
+					// One with a size takes what is left of the value.
+					try assignSized(value, to: container, nativeType(of: flags))
+				} else {
+					let unboxed = try unbox(heap.decont(value), as: nativeType(of: flags))
+					heap.setField(container, ScalarLayout.value, unboxed)
+				}
+			} catch {
+				throw nativeElementRefused(error, value, container, descriptor)
 			}
-			let unboxed = try unbox(heap.decont(value), as: nativeType(of: flags))
-			heap.setField(container, ScalarLayout.value, unboxed)
 			return
 		}
 		var stored = heap.decont(value)
@@ -1083,6 +1105,30 @@ public struct Runtime: ~Copyable {
 		}
 		if !settled.isNull {
 			heap.setField(container, ScalarLayout.descriptor, .object(settled))
+		}
+		heap.setField(container, ScalarLayout.value, stored)
+	}
+
+	// The first assignment to a container that stands for a missing
+	// element of an array of native elements: the value is cut down to the
+	// type of the elements, and only when it has been accepted does the
+	// container become the element. `flags` are those of the element
+	// descriptor of the array. Kept out of line: natively typed variables
+	// come past the test in front of it and never in here.
+	@inline(never)
+	mutating func assignNativeElement(_ value: Value, to container: ObjRef, _ flags: DescriptorFlags) throws(Raise) {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(.container(container))
+		let native = nativeType(of: flags)
+		let stored: Value
+		if !flags.isDisjoint(with: .nativeSized) {
+			stored = heap.keep(try narrow(heap.decont(value), to: native))
+		} else {
+			stored = heap.keep(try unbox(heap.decont(value), as: native))
+		}
+		if try attachVivifier(container, keeping: stored) {
+			return
 		}
 		heap.setField(container, ScalarLayout.value, stored)
 	}

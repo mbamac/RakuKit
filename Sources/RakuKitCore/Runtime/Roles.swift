@@ -749,8 +749,62 @@ extension Runtime {
 		guard dispatcher.isObject else {
 			throw fail(.invalidOperand, "A body can only be added to a role")
 		}
+		// The scope around a declaration may be entered again, in a loop or
+		// in a routine that is called twice, and then hands over the same
+		// body closed over the new scope. It takes the place of the one
+		// from the entry before: two bodies with one signature would leave
+		// no way to choose between them.
+		let fresh = heap.decont(body)
+		let candidates = heap.field(dispatcher.ref, DispatcherLayout.candidates)
+		if heap.isInvocable(fresh), heap.isList(candidates) {
+			let code = heap.codeObject(of: fresh.ref)
+			var index = 0
+			while index < heap.listCount(candidates.ref) {
+				let earlier = heap.listSlot(candidates.ref, Int64(index))
+				if heap.isInvocable(earlier), heap.codeObject(of: earlier.ref) == code {
+					setListSlot(candidates.ref, index, fresh)
+					// Both tables describe the old set.
+					heap.setField(dispatcher.ref, DispatcherLayout.order, .absent)
+					heap.setField(dispatcher.ref, DispatcherLayout.cache, .absent)
+					if heap.isClosure(fresh), heap.captureCount(ofClosure: fresh.ref) > 0, earlier != fresh {
+						// The new body sees other variables than the old
+						// one did: a class made of the role from here on
+						// is another class.
+						forgetClassesMade(of: role)
+					}
+					return
+				}
+				index += 1
+			}
+		}
 		// The role keeps the dispatcher alive.
 		try addCandidate(body, to: dispatcher)
+	}
+
+	// A body of a role was given again, closed over a scope entered anew.
+	// The classes remembered for the role (what it is mixed into, and
+	// what stands in for it when it is used as a class) were made with the
+	// old body and stay what they are for the objects that have them;
+	// whoever asks next gets a class made with the new one. A role whose
+	// body closes over nothing never comes here, and keeps its classes.
+	@inline(never)
+	mutating func forgetClassesMade(of role: TypeID) {
+		let group = types.roleGroup(of: role)
+		guard group != .null, let info = types.roleInfo(group) else {
+			return
+		}
+		// What a mixin of several roles is remembered under names every
+		// role with its generation, so one remembered under another role
+		// is not found again either.
+		info.pointee.bodyGeneration &+= 1
+		info.pointee.mixins.removeAll()
+		info.pointee.pun = .null
+		for parameterization in info.pointee.parameterizations.values {
+			if let made = types.roleInfo(parameterization) {
+				made.pointee.mixins.removeAll()
+				made.pointee.pun = .null
+			}
+		}
 	}
 
 	// What tells two arguments of a role apart: a type by itself, a
@@ -822,6 +876,11 @@ extension Runtime {
 			if arguments.count == 1, arguments[0].isObject, heap.header(of: arguments[0].ref).isTypeObject, takesKeyType(role) {
 				// `Bag[Str]`: a class that takes the type of its keys.
 				return try parameterizedKeyedType(role, key: heap.typeID(of: arguments[0]))
+			}
+			if arguments.count == 1, isNativeArrayBase(role) {
+				// `array[int]`: the library keeps one type for each native
+				// element type.
+				return try nativeArrayType(element: arguments[0])
 			}
 			throw raise(.notParametric, "\(types.name(of: role)) cannot be parameterized")
 		}
@@ -1070,6 +1129,12 @@ extension Runtime {
 				)
 			}
 			key += ",\(role.raw)"
+			// A role whose body was given again over a new scope makes
+			// other classes from then on (`forgetClassesMade`).
+			let generation = types.roleInfo(types.roleGroup(of: role))?.pointee.bodyGeneration ?? 0
+			if generation != 0 {
+				key += "#\(generation)"
+			}
 			names.append(types.name(of: role))
 		}
 		if let existing = types.roleInfo(first)?.pointee.mixins[key] {

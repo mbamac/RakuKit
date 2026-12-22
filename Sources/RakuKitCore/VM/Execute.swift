@@ -831,7 +831,10 @@ extension Runtime {
 							continue
 						}
 					}
-					regs[a] = try CoreLists.atPos(&self, target, index)
+					// The word goes along: it says whether the element is
+					// read to be assigned to, which only an object whose
+					// class answers the subscript itself cares about.
+					regs[a] = try CoreLists.atPos(&self, target, index, instruction: word)
 
 				case .regex:
 					// The regex loop runs this instruction and the regex

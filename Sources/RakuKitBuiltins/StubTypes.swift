@@ -23,7 +23,6 @@ enum StubTypes {
 		("Proc::Async", "Proc::Async"),
 		("Complex", "Complex"),
 		("ComplexStr", "ComplexStr"),
-		("array", "array"),
 		("Supply", "Supply"),
 		("Channel", "Channel"),
 		("PseudoStash", "PseudoStash"),

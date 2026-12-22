@@ -123,6 +123,25 @@ public enum Compiler {
 			modules: ModuleSources(bundled: modules))
 	}
 
+	// The associativity of the grammar as the runtime keeps it with a
+	// routine. An operator of one operand groups nothing.
+	static func routineAssociativity(of associativity: Associativity) -> RoutineAssociativity? {
+		switch associativity {
+		case .left:
+			return .left
+		case .right:
+			return .right
+		case .non:
+			return .non
+		case .chain:
+			return .chain
+		case .list:
+			return .list
+		case .unary:
+			return nil
+		}
+	}
+
 	// Compiles a unit; with a module name, the unit of that module, whose
 	// code hands the routines the module exports to the runtime when it
 	// runs. A unit of a program that does not keep its routines sees the
@@ -144,6 +163,14 @@ public enum Compiler {
 		modules: ModuleSources
 	) throws -> CompiledUnit {
 		let source = Source(text, name: name)
+		if runtime.infixAssociativity == nil {
+			// How an operator of the library groups its operands is
+			// written in the operator table of the grammar and nowhere
+			// else; code that runs asks through the runtime.
+			runtime.infixAssociativity = { (symbol: String) -> RoutineAssociativity? in
+				OperatorTable.standard.entry(.infix, symbol).flatMap { Compiler.routineAssociativity(of: $0.associativity) }
+			}
+		}
 		// For the whole compilation the runtime is reached through one
 		// pointer. While the program is read, the environment asks it what
 		// a name means; while code is generated, the generator has it to

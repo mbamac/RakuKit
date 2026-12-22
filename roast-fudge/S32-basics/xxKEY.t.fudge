@@ -1,0 +1,2 @@
+# BIND-KEY on an undefined scalar keeps the binding, so the inherited todo goes.
+~~ is $a.AT-KEY("a"),        65, "\$a.AT-KEY (defined)";

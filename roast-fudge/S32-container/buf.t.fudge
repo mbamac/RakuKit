@@ -1,0 +1,13 @@
+# A Buf in an array is flattened like a list, so [~] joins its bytes (stage 44:
+# Blob and Buf roles).
+@@ is-deeply ([~] [$b]),    $b, '[~] works with array with 1 blob';
+#?rakukit todo 'stage 44: a Buf in an array is flattened like a list'
+# The helper calls ».fmt on the elements of a blob; .fmt is stage 44.
+@@ is-deeply Blob.new(|$_).gist, make-gist([1..100]), '100 els'
+#?rakukit skip 'stage 44: .fmt'
+@@ is-deeply Blob.new(|$_).gist, make-gist([1..100], '...'), '101 els'
+#?rakukit skip 'stage 44: .fmt'
+@@ is-deeply Blob.new(|$_).gist, make-gist([1..100], '...'), '102 els'
+#?rakukit skip 'stage 44: .fmt'
+@@ is-deeply Blob.new(|$_).gist, make-gist([1..100], '...'), '1000 els'
+#?rakukit skip 'stage 44: .fmt'

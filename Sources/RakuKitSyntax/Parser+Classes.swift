@@ -299,20 +299,40 @@ extension Parser {
 		let keywordEnd = lexer.position
 		try lexer.skipWhitespace()
 		let nameStart = lexer.position
-		guard let (name, nameEnd) = peekQualifiedName() else {
-			if lexer.peek() == "{" {
-				throw notYetImplemented("Roles without a name", at: nameStart)
+		// Without a name the role is a value and nothing else: it is
+		// declared nowhere, and a declarator in front of it has nothing to
+		// declare. Two colons with no word after them stand where the name
+		// would and say outright that there is none.
+		let hasEmptyName =
+			lexer.peek() == ":" && lexer.peek(1) == ":" && !CharacterClass.isIdentifierStart(lexer.peek(2))
+		let isAnonymous = lexer.peek() == "{" || hasEmptyName
+		let scope = isAnonymous ? nil : scope
+		let name: Name
+		let nameEnd: Int
+		if isAnonymous {
+			if hasEmptyName {
+				lexer.advance()
+				lexer.advance()
 			}
-			throw makeError(.malformed(what: "role"), at: keywordEnd)
-		}
-		if lexer.scalar(at: nameEnd) == ":" {
-			throw notYetImplemented("Adverbs on the name of a role", at: nameEnd)
+			name = RoleDeclaration.anonymousName(at: nameStart)
+			nameEnd = nameStart
+		} else {
+			guard let (written, writtenEnd) = peekQualifiedName() else {
+				throw makeError(.malformed(what: "role"), at: keywordEnd)
+			}
+			if lexer.scalar(at: writtenEnd) == ":" {
+				throw notYetImplemented("Adverbs on the name of a role", at: writtenEnd)
+			}
+			name = written
+			nameEnd = writtenEnd
 		}
 		let nameRange = SourceRange(nameStart, nameEnd)
-		try checkPackageScope(scope, declaring: "role", at: nameStart)
-		lexer.position = nameEnd
-		try declare(.role(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
-		hasDeclaredPackage = true
+		if !isAnonymous {
+			try checkPackageScope(scope, declaring: "role", at: nameStart)
+			lexer.position = nameEnd
+			try declare(.role(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
+			hasDeclaredPackage = true
+		}
 
 		let bodyScope = openScope(.roleBody(name))
 		classContexts.append(ClassContext(name: name, kind: .role))
@@ -783,8 +803,13 @@ extension Parser {
 		}
 		let traitsStart = lexer.position
 		var returnType: TypeConstraint? = nil
+		var associativity: Associativity? = nil
 		let (traits, export, deprecation) = try parseRoutineTraits(
-			unsupported: "Traits on methods", returnType: &returnType)
+			unsupported: "Traits on methods", returnType: &returnType, associativity: &associativity)
+		if associativity != nil {
+			// A method is never applied to a list of operands.
+			throw notYetImplemented("Traits on methods", at: traitsStart)
+		}
 		if returnType != nil {
 			try setReturnType(returnType, ofMethod: &signature)
 		}

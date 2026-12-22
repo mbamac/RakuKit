@@ -16,10 +16,18 @@
 #   interpreter gave is what `message` answers. A class that programs
 #   make with `.new` gets a `message` built from its attributes; one the
 #   interpreter throws too may have it only when every place that throws
-#   it fills in the attributes the text is made of.
+#   it fills in the attributes the text is made of, or when its `message`
+#   asks for the text the interpreter gave first (`given-message`).
 # - A role cannot have a parent yet, so the roles below carry only
 #   attributes; every class that does one of them names `Exception`
 #   as its parent itself.
+
+# The text the interpreter gave an exception it threw; undefined for one a
+# program made with `.new`, whose class then builds the text itself.
+my sub given-message($exception) {
+	my $given = $exception.Exception::message;
+	$given.defined ?? $given !! Str
+}
 
 # Roles that group classes and give them common attributes.
 
@@ -133,6 +141,11 @@ class X::OutOfRange is Exception {
 	has $.got = "<unknown>";
 	has $.range = "<unknown>";
 	has $.comment;
+	method message() {
+		given-message(self)
+			// "$.what out of range. Is: {$.got.gist}, should be in {$.range.gist}"
+				~ ($.comment.defined ?? "; $.comment" !! "")
+	}
 }
 
 # Type checks.
@@ -204,15 +217,32 @@ class X::Coerce::Impossible is X::Coerce {
 
 class X::Assignment::RO is Exception {
 	has $.value;
+	method typename() {
+		$.value.^name
+	}
+	method message() {
+		given-message(self)
+			// "Cannot modify an immutable " ~ ($.value.defined
+				?? "{$.value.^name} ({$.value.gist})"
+				!! "'{$.value.^name}' type object")
+	}
 }
 
 class X::Immutable is Exception {
 	has $.typename;
 	has $.method;
+	method message() {
+		given-message(self) // "Cannot call '$.method' on an immutable '$.typename'"
+	}
 }
 
 class X::Bind is Exception {
 	has $.target;
+	method message() {
+		given-message(self) // ($.target.defined
+			?? "Cannot bind to $.target"
+			!! "Cannot use bind operator with this left-hand side")
+	}
 }
 
 class X::Bind::Rebind is X::Bind {
@@ -260,6 +290,24 @@ class X::Localizer::NoContainer is Exception {
 class X::Hash::Store::OddNumber is Exception {
 	has $.found;
 	has $.last;
+}
+
+class X::Pairup::OddNumber is Exception {
+	method message() {
+		"Odd number of elements found for .pairup()"
+	}
+}
+
+# Code asked for a value gave one that cannot be used, as the mapper of
+# `classify` may.
+class X::Invalid::ComputedValue is Exception {
+	has $.name;
+	has $.method;
+	has $.value;
+	has $.reason;
+	method message() {
+		"$.name on $.method computed to $.value, which cannot be used because $.reason"
+	}
 }
 
 class X::Cannot::Lazy is Exception {
@@ -438,6 +486,9 @@ class X::Method::InvalidQualifier is Exception {
 class X::Multi::NoMatch is Exception {
 	has $.dispatcher;
 	has $.capture;
+	method message() {
+		given-message(self) // "Cannot resolve the call; none of the signatures matches"
+	}
 }
 
 class X::Multi::Ambiguous is Exception {

@@ -180,9 +180,9 @@ struct RegexErrorTests {
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
 	}
 
-	@Test("the substitution form of a regex is not yet implemented", arguments: ["s/a/b/"])
-	func quotingConstructs(code: String) {
-		let rejected = failure(of: code)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	@Test("the substitution form of a regex is read, and raises X::NYI only when it runs", arguments: ["s/a/b/"])
+	func quotingConstructs(code: String) throws {
+		let shown = try tree(code)
+		#expect(shown.hasPrefix("(method throw (method new (type X::NYI)"), "parsing \(code): \(shown)")
 	}
 }

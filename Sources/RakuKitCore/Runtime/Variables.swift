@@ -209,6 +209,9 @@ enum CoreVariables {
 	// that variable, anything else an element that cannot be assigned to.
 	static func bindPosition(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(3, arguments, "bind-position", &runtime)
+		if runtime.classSupport.subscriptMethodCount != 0, try runtime.bindThroughMethod(arguments, positional: true) {
+			return arguments[2]
+		}
 		let place = try runtime.elementPlace(arguments[1], in: arguments[0])
 		guard place.position >= 0 else {
 			throw runtime.indexOutOfRange(place, ofItem: false)
@@ -225,6 +228,9 @@ enum CoreVariables {
 		}
 		guard runtime.heap.isArray(object) else {
 			throw runtime.raise(.bind, "Cannot use bind operator with this left-hand side")
+		}
+		if let kind = runtime.nativeArrayKind(object) {
+			throw runtime.nativeBindingRefused(kind)
 		}
 		if runtime.isLazyList(object) {
 			// The elements in front of the place are computed first: what
@@ -253,6 +259,9 @@ enum CoreVariables {
 	// `target{key} := value`. Three arguments, as they are.
 	static func bindKey(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(3, arguments, "bind-key", &runtime)
+		if runtime.classSupport.subscriptMethodCount != 0, try runtime.bindThroughMethod(arguments, positional: false) {
+			return arguments[2]
+		}
 		let key = try runtime.hashKey(arguments[1], in: arguments[0])
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }

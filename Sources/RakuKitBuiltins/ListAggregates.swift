@@ -316,7 +316,7 @@ enum ListAggregates {
 	static func anyPermutations(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let source = runtime.heap.keep(try values(&runtime, arguments[0]))
+		let source = runtime.heap.keep(try values(&runtime, arguments[0], ".elems", onto: ""))
 		let count = runtime.heap.listCount(source.ref)
 		var total = 1
 		for factor in stride(from: 2, through: max(count, 1), by: 1) {
@@ -371,7 +371,7 @@ enum ListAggregates {
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let source = runtime.heap.keep(try values(&runtime, arguments[0]))
+		let source = runtime.heap.keep(try values(&runtime, arguments[0], ".elems", onto: ""))
 		let count = runtime.heap.listCount(source.ref)
 		var smallest = 0
 		var largest = count

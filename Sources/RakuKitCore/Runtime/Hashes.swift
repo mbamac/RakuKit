@@ -192,14 +192,17 @@ enum CoreHashes {
 	/// first. A key that is a list, outside of a container, gives the list
 	/// of the elements under its keys.
 	///
-	/// Both values lie in rooted memory.
-	static func atKey(_ runtime: inout Runtime, _ target: Value, _ key: Value) throws(Raise) -> Value {
+	/// Both values lie in rooted memory. `forStore` says that the element
+	/// is the target of an assignment written straight to the subscript,
+	/// which only an object whose class answers the subscript itself
+	/// cares about (`Runtime.elementThroughMethod`).
+	static func atKey(_ runtime: inout Runtime, _ target: Value, _ key: Value, forStore: Bool = false) throws(Raise) -> Value {
 		if key.isObject && runtime.heap.isDefined(key)
 			&& (runtime.isRange(key) || runtime.isSeq(key) || runtime.heap.typeID(of: key) == .whatever)
 		{
 			// A range or a sequence of keys, and the star for all of
 			// them, outside of a container: a slice like a list of keys.
-			return try runtime.elements(of: target, at: key, positional: false)
+			return try runtime.elements(of: target, at: key, positional: false, forStore: forStore)
 		}
 		if runtime.heap.isList(key) {
 			let scope = runtime.heap.openScope()
@@ -214,7 +217,7 @@ enum CoreHashes {
 			while index < runtime.heap.listCount(key.ref) {
 				let slot = runtime.heap.listSlot(key.ref, Int64(index))
 				let one = slot.isAbsent ? runtime.nilValue : slot
-				let element = try atKey(&runtime, target, one)
+				let element = try atKey(&runtime, target, one, forStore: forStore)
 				runtime.listPush(result, element)
 				index += 1
 			}
@@ -230,7 +233,9 @@ enum CoreHashes {
 				// mix; it holds an empty one from here on.
 				receiver = made
 			}
-			if !runtime.heap.isHash(receiver), let found = try runtime.elementThroughMethod(receiver, key, positional: false) {
+			if !runtime.heap.isHash(receiver),
+				let found = try runtime.elementThroughMethod(receiver, key, positional: false, forStore: forStore)
+			{
 				return found
 			}
 		}
@@ -293,6 +298,14 @@ enum CoreHashes {
 	static func atKeyIntrinsic(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "postcircumfix:<{ }>", &runtime)
 		return try atKey(&runtime, arguments[0], arguments[1])
+	}
+
+	// `target{key}` as the target of an assignment written straight to
+	// the subscript: what `at-key` gives, except that an object whose
+	// class has a method `ASSIGN-KEY` is not asked for the element.
+	static func atKeyForStore(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, "postcircumfix:<{ }>", &runtime)
+		return try atKey(&runtime, arguments[0], arguments[1], forStore: true)
 	}
 
 	// `key => value`. The value is kept as it is: a pair made from a
@@ -565,7 +578,12 @@ extension Runtime {
 	// The failure of indexing by key something that has no keys. The one
 	// place its wording lives.
 	mutating func noAssociativeIndexing(_ value: Value) -> Raise {
-		raise(.adHoc, "Type \(typeName(of: value)) does not support associative indexing.")
+		if isAssociativeObject(value) {
+			// A class that says it has keys and has no method to give
+			// their values: what is missing is the method.
+			return raise(.adHoc, "Associative indexing implementation missing from type \(typeName(of: value))")
+		}
+		return raise(.adHoc, "Type \(typeName(of: value)) does not support associative indexing.")
 	}
 
 	// The descriptor the value containers of a hash are made with.
@@ -786,17 +804,44 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let result = heap.keep(makeEmptyList(type: .list, capacity: heap.hashCount(hash)))
+		let keepsObjects = isObjectHash(hash)
 		var entry = 0
 		while entry < heap.hashEntryCount(hash) {
 			// A hash that keeps its keys as objects gives them back.
 			let key = hashKeyObject(hash, entry)
 			if !key.isAbsent {
-				let pair = makePair(key: key, value: heap.hashEntrySlot(hash, entry))
+				let pair = keepsObjects ? entryPair(hash, entry, key) : makePair(key: key, value: heap.hashEntrySlot(hash, entry))
 				listPush(result, pair)
 			}
 			entry += 1
 		}
 		return result
+	}
+
+	// The pair of an entry of a hash that keeps its keys as objects: the
+	// same object every time the entry is asked for, for as long as the
+	// entry keeps its container, so that two readings of the pairs give
+	// pairs that are the same (`===`). The pair is remembered beside the
+	// key objects, under a name no identity of a key can be. The hash
+	// lies in rooted memory, and so does `key`, through the hash. The
+	// result is kept alive by the hash.
+	@inline(never)
+	mutating func entryPair(_ hash: ObjRef, _ entry: Int, _ key: Value) -> Value {
+		let slot = heap.hashEntrySlot(hash, entry)
+		let keys = heap.field(hash, HashLayout.keyObjects)
+		guard keys.isObject else {
+			return makePair(key: key, value: slot)
+		}
+		let name = "\u{0}pair|" + heap.string(of: heap.hashEntryKey(hash, entry))
+		let remembered = hashFind(keys.ref, name)
+		if !remembered.isAbsent, heap.isPair(remembered), heap.pairValue(remembered.ref) == slot {
+			return remembered
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let pair = heap.keep(makePair(key: key, value: slot))
+		hashBind(keys.ref, key: name, pair)
+		return pair
 	}
 
 	// MARK: Assignment
@@ -976,8 +1021,11 @@ extension Runtime {
 					let key = heap.hashEntryKey(element.ref, entry)
 					if !key.isAbsent {
 						var text = heap.string(of: key)
-						if keepsObjects {
-							// The key as the other hash was given it.
+						if keepsObjects || isObjectHash(element.ref) {
+							// The key as the other hash was given it: what
+							// a hash that keeps its keys as objects stores
+							// them under is their identity, which is no
+							// key for a hash of strings.
 							let given = heap.keep(hashKeyObject(element.ref, entry))
 							text = try hashKey(given, in: fresh)
 						}

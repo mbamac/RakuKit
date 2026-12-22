@@ -529,7 +529,18 @@ enum CoreOperators {
 	static func concat(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Value {
 		// Both texts are copied out as Swift strings, so nothing on the heap
 		// has to survive between the two coercions and the allocation.
-		let left = try string(&runtime, lhs)
+		let left: String
+		do {
+			left = try string(&runtime, lhs)
+		} catch {
+			// A buffer has no text, so two of them end up here; asked only
+			// now, the question costs strings nothing.
+			guard runtime.areBuffers(lhs, rhs) else {
+				throw error
+			}
+			runtime.clearPendingFailure()
+			return runtime.joinedBuffers(lhs, rhs)
+		}
 		let right = try string(&runtime, rhs)
 		return runtime.heap.makeStr(left + right)
 	}
@@ -742,6 +753,15 @@ enum CoreOperators {
 	}
 
 	static func infixConcat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 1 {
+			// One buffer of bytes is itself: it has no text to give.
+			let operand = runtime.heap.decont(arguments[0])
+			if runtime.heap.isList(operand), let blob = runtime.findType(named: "Blob"),
+				runtime.types.isSubtype(runtime.heap.typeID(of: operand), of: blob)
+			{
+				return operand
+			}
+		}
 		if let answer = try runtime.fewOperands(arguments, "infix:<~>", identity: .string(""), single: .text) {
 			return answer
 		}

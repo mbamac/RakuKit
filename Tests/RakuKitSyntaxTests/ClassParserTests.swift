@@ -489,7 +489,7 @@ struct MethodParserTests {
 	}
 
 	@Test("forms of methods outside the supported subset are not yet implemented", arguments: [
-		"class A { method !p() { } }", "class A { method ^m($o) { } }", "class A { method m() is rw { } }",
+		"class A { method !p() { } }", "class A { method ^m($o) { } }",
 		"class A { method m(::?CLASS:D: $x) { } }", "class A { method m { self!p } }",
 	])
 	func notYetImplemented(code: String) {

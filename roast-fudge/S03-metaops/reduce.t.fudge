@@ -1,6 +1,3 @@
-# reduce as a routine.
-@@ is-deeply (reduce &infix:<+>, "2"), 2, "functional form of reduce works with the plus operator";
-#?rakukit skip 'stage 25: reduce routine'
 # The block declares an operator with the assoc and pure traits (32nd line that
 # holds only an opening brace).
 @@32 {

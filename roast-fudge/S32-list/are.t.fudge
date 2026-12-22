@@ -1,0 +1,6 @@
+# Date is stage 52 (an undeclared name ends the whole file).
+@@ is-deeply (1,2,3,Date.today).are, Any,  'list of Ints and Date';
+#?rakukit skip 'stage 52: Date'
+# A class derived from a built-in type with its own representation is stage 34.
+@@ is-deeply ("foo",Ztr.new(value => "bar")).are, Str,
+#?rakukit skip 'stage 34: class derived from Str'

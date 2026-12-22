@@ -12,6 +12,13 @@ extension CodeGenerator {
 	// The methods that make an array of a variable that holds nothing yet.
 	static let vivifyingMethods: Set<String> = ["push", "append", "unshift", "prepend"]
 
+	// The methods a subscript stands for, which make an array or a hash
+	// of a variable that holds nothing yet, as the subscript does.
+	static let subscriptMethods: Set<String> = [
+		"AT-KEY", "EXISTS-KEY", "ASSIGN-KEY", "BIND-KEY", "DELETE-KEY",
+		"AT-POS", "EXISTS-POS", "ASSIGN-POS", "BIND-POS", "DELETE-POS",
+	]
+
 	mutating func setLine(_ position: Int) {
 		builder.currentLine = source.line(at: position)
 	}
@@ -516,24 +523,63 @@ extension CodeGenerator {
 		}
 	}
 
+	// `< >` without a word, which stands for the whole thing like empty
+	// braces.
+	static func isEmptyWordList(_ index: Expr) -> Bool {
+		if case .wordList(let list) = index.kind {
+			return list.words.isEmpty
+		}
+		return false
+	}
+
 	// Compiles the target of an assignment as it is, like `emitExpression`.
 	// A target that is one element under a number (`base[index]`) keeps
 	// what it was read out of in a register of its own, which is the
 	// result and stays allocated: the store names it
 	// (`CodeBuilder.emitAssign`), so that an assignment to an element of a
 	// list or a range, which is no container, fails as one to the list or
-	// the range. The instructions are those of the subscript, and as
-	// many. Nil for every other target.
+	// the range. Nil for every other target.
+	//
+	// A subscript that is assigned to straight away is read with a mark
+	// that says so: the same instruction with one bit set, or, where the
+	// subscript is a call of a routine, the variant of that routine. An
+	// array, a hash and everything else built in never looks at the mark
+	// and does what the plain subscript does, with as many instructions;
+	// an object whose class has `ASSIGN-POS` or `ASSIGN-KEY` is then given
+	// the value by the assignment instead of being asked for the element.
+	// The right side is computed between the two, as the language has it.
 	@inline(never)
 	mutating func emitElementTarget(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws -> Register? {
-		guard case .subscripted(let subscripted) = expression.kind, subscripted.adverbs.isEmpty,
-			subscripted.kind == .positional, let index = subscripted.index,
-			!(CodeGenerator.mayBeSlice(index) && runtime.findRoutine(Runtime.positionalSubscriptRoutineName) != nil)
+		guard case .subscripted(let subscripted) = expression.kind, subscripted.adverbs.isEmpty, let index = subscripted.index,
+			!CodeGenerator.isEmptyWordList(index)
 		else {
 			try emitExpression(expression, into: target, &runtime)
 			return nil
 		}
 		let position = expression.range.lowerBound
+		if subscripted.kind == .associative {
+			// As in `emitSubscriptExpression`: both as they are.
+			let mark = nextRegister
+			let window = try allocate(2, at: position)
+			try emitExpression(subscripted.base, into: window, &runtime)
+			try emitExpression(index, into: window.advanced(by: 1), &runtime)
+			setLine(subscripted.bracketRange.lowerBound)
+			let native = runtime.findRoutine(Runtime.keyElementForStoreRoutineName) ?? runtime.intrinsics.atKey
+			builder.emitCallNative(native, window, argumentCount: 2)
+			builder.emit(.move, target, window)
+			release(to: mark)
+			return nil
+		}
+		if CodeGenerator.mayBeSlice(index), runtime.findRoutine(Runtime.positionalSubscriptRoutineName) != nil {
+			// What may turn out to be a list of indices goes to the
+			// routine of the brackets.
+			guard let native = runtime.findRoutine(Runtime.positionElementForStoreRoutineName) else {
+				try emitExpression(expression, into: target, &runtime)
+				return nil
+			}
+			try emitSliceSubscript(subscripted, index, native, at: position, into: target, &runtime)
+			return nil
+		}
 		setLine(position)
 		let owner = try allocate(at: position)
 		try emitExpression(subscripted.base, into: owner, &runtime)
@@ -541,7 +587,7 @@ extension CodeGenerator {
 		let place = try allocate(at: position)
 		try emitValue(index, into: place, &runtime)
 		setLine(subscripted.bracketRange.lowerBound)
-		builder.emit(.atPos, target, owner, place)
+		builder.emitElementForStore(target, owner, place)
 		release(to: mark)
 		return owner
 	}
@@ -596,6 +642,67 @@ extension CodeGenerator {
 		return false
 	}
 
+	// One of the methods behind a subscript called by name on something
+	// that may be a variable holding nothing yet: `$a.AT-KEY("a") = 1`.
+	//
+	// A method gets its invocant without the container, so the variable
+	// could never become an array or a hash through the call. When what
+	// the invocant holds is undefined at the moment of the call, a routine
+	// of the library does the work on the invocant as it is; a defined
+	// one gets the ordinary call of the method, at the cost of one test.
+	//
+	// Returns false, with nothing emitted, for an invocant that cannot be
+	// such a variable and for a runtime without the routine.
+	@inline(never)
+	mutating func emitSubscriptMethodOfVariable(
+		_ call: MethodCall, _ arguments: [Expr], at position: Int, into target: Register, _ runtime: inout Runtime
+	) throws -> Bool {
+		switch call.invocant.kind {
+		case .variable(let variable):
+			guard variable.sigil == .scalar else {
+				return false
+			}
+		case .termName:
+			// A role written by name is called through a class made of
+			// it, not as it is.
+			guard !isWrittenAsRole(call.invocant, runtime) else {
+				return false
+			}
+		case .subscripted:
+			break
+		default:
+			return false
+		}
+		guard let native = runtime.findRoutine(Runtime.unsetVariableSubscriptRoutineName) else {
+			return false
+		}
+		let mark = nextRegister
+		// The name of the method for the routine, then the invocant and
+		// the arguments, which are the window of the ordinary call.
+		let window = try allocate(arguments.count + 2, at: position)
+		let invocant = window.advanced(by: 1)
+		try emitExpression(call.invocant, into: invocant, &runtime)
+		for (index, argument) in arguments.enumerated() {
+			try emitExpression(argument, into: window.advanced(by: index + 2), &runtime)
+		}
+		let ordinary = builder.newLabel()
+		let done = builder.newLabel()
+		setLine(call.nameRange.lowerBound)
+		builder.emitJump(.jumpIfDefined, invocant, to: ordinary)
+		let text = builder.constant(string: call.name)
+		builder.emit(.loadConst, window, text)
+		builder.emitCallNative(native, window, argumentCount: arguments.count + 2)
+		builder.emit(.move, target, window)
+		builder.emitJump(to: done)
+		builder.bind(ordinary)
+		let name = builder.constant(symbol: runtime.symbols.intern(call.name))
+		builder.emitCallMethod(name, invocant, argumentCount: arguments.count + 1)
+		builder.emit(.move, target, invocant)
+		builder.bind(done)
+		release(to: mark)
+		return true
+	}
+
 	@inline(never)
 	mutating func emitMethodCallExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
 		let position = expression.range.lowerBound
@@ -619,6 +726,11 @@ extension CodeGenerator {
 			}
 			let arguments = try positionalArguments(call.arguments)
 			if try emitMixinMethod(expression, into: target, &runtime) {
+				break
+			}
+			if CodeGenerator.subscriptMethods.contains(call.name),
+				try emitSubscriptMethodOfVariable(call, arguments, at: position, into: target, &runtime)
+			{
 				break
 			}
 			let mark = nextRegister
@@ -1479,6 +1591,13 @@ extension CodeGenerator {
 		}
 		builder.emitCallNative(runtime.bindingIntrinsics.checkSigilBinding, window, argumentCount: elements == nil ? 2 : 3)
 		release(to: mark)
+		if asked != .code {
+			// An array or a hash variable stands for the object, not for
+			// the scalar variable the object came in: an assignment to it
+			// afterwards is one to the object, which says itself whether
+			// it can be stored into.
+			builder.emit(.decont, value, value)
+		}
 	}
 
 	// `target[index] := value` and `target{key} := value`.
@@ -1678,7 +1797,10 @@ extension CodeGenerator {
 			return false
 		}
 		if isBoxed(variable.text) {
-			return true
+			// An array or a hash variable that was bound stands for an
+			// object, and a store into one that takes none fails as a
+			// store into that object, which the instruction reports.
+			return variable.sigil != .array && variable.sigil != .hash
 		}
 		if variable.text == "$_", let scope = CodeGenerator.declaringScope("$_", scopeChain, variableRegisters) {
 			// The topic of a handler block is what was thrown, in the

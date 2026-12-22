@@ -34,6 +34,11 @@ struct RoleRecord {
 	// The classes made by mixing roles into values, this role first among
 	// them: by the type of the value and the roles.
 	var mixins: [String: TypeID] = [:]
+	// For a group: how many times a body of the role was given again as a
+	// closure over a scope entered anew (a role declared in a loop). A
+	// class made by mixing the role in is one of a generation: its methods
+	// see the variables of the scope the body closed over then.
+	var bodyGeneration: UInt32 = 0
 
 	init(group: TypeID) {
 		self.group = group

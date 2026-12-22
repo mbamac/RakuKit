@@ -52,6 +52,13 @@ extension CodeGenerator {
 			let type: TypeID
 			if let existing = environment.declaredClass(named: declaration.name.text, from: outer), runtime.types.isRole(existing) {
 				type = existing
+			} else if declaration.isAnonymous {
+				// A role without a name belongs to no package: its made-up
+				// name is all it is called. The scope still knows the type
+				// under that name, which is how the body of the role finds
+				// itself.
+				type = runtime.declareRole(name: declaration.name.text)
+				environment.setClass(type, named: declaration.name.text, in: outer)
 			} else {
 				type = runtime.declareRole(name: environment.packagePrefix(of: outer) + declaration.name.text)
 				environment.setClass(type, named: declaration.name.text, in: outer)
@@ -765,9 +772,10 @@ extension CodeGenerator {
 		}
 		// `Array[T]` and `Hash[T]` are no roles, and take an argument all
 		// the same: the type of their elements.
-		// So does a class that takes the type of its keys (`Bag[Str]`).
+		// So does a class that takes the type of its keys (`Bag[Str]`),
+		// and the array of native elements (`array[int]`).
 		if let type = typeID(named: constraint.name.text, runtime), !runtime.types.isRole(type), type != .array, type != .hash,
-			!runtime.takesKeyType(type)
+			!runtime.takesKeyType(type), !runtime.isNativeArrayBase(type)
 		{
 			throw compileTimeError("X::NotParametric", "\(constraint.name.text) cannot be parameterized", at: position)
 		}

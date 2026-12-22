@@ -220,6 +220,11 @@ enum Ordering {
 	static func compare(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Int {
 		let a = runtime.heap.decont(lhs)
 		let b = runtime.heap.decont(rhs)
+		// Two small integers first: each question below that borrows the
+		// runtime copies it for the call.
+		if a.isInt && b.isInt {
+			return a.intValue < b.intValue ? -1 : (a.intValue == b.intValue ? 0 : 1)
+		}
 		if a.isObject && a == b {
 			if runtime.heap.isJunction(a) {
 				// Compared through each of its values, even with itself.
@@ -542,9 +547,15 @@ enum Ordering {
 	// The values the operators and routines look at: the arguments, or the
 	// elements of the one argument when it is the only one and holds
 	// values (a list, a `Seq`, a hash). Elements still to come have no
-	// extreme: a lazy one is refused, `action` names what was asked.
-	static func candidates(_ runtime: inout Runtime, _ arguments: Arguments, _ action: String) throws(Raise) -> Value {
-		if arguments.count == 1 && ObjectForms.isIterable(runtime, arguments[0]) && !runtime.isRange(runtime.heap.decont(arguments[0])) {
+	// extreme: a lazy one is refused, `action` names what was asked. A
+	// range on its own is one value with two ends, unless `walksRange`
+	// asks for its values.
+	static func candidates(
+		_ runtime: inout Runtime, _ arguments: Arguments, _ action: String, walksRange: Bool = false
+	) throws(Raise) -> Value {
+		if arguments.count == 1 && ObjectForms.isIterable(runtime, arguments[0])
+			&& (walksRange || !runtime.isRange(runtime.heap.decont(arguments[0])))
+		{
 			let content = runtime.heap.decont(arguments[0])
 			try refuseLazy(&runtime, content, action)
 			return try ListOrdering.elements(&runtime, content)
@@ -558,29 +569,32 @@ enum Ordering {
 		return runtime.makeList(elements)
 	}
 
+	// Of two operands that are equal the operators give the right one,
+	// where the methods and routines, and the operators called with more
+	// operands or with one list, give the first.
 	static func infixMin(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let list = try runtime.heap.keep(candidates(&runtime, arguments, ".min"))
-		return try extreme(&runtime, list, wanted: -1, by: .absent)
+		return try extreme(&runtime, list, wanted: -1, by: .absent, lastWins: arguments.count == 2)
 	}
 
 	static func infixMax(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let list = try runtime.heap.keep(candidates(&runtime, arguments, ".max"))
-		return try extreme(&runtime, list, wanted: 1, by: .absent)
+		return try extreme(&runtime, list, wanted: 1, by: .absent, lastWins: arguments.count == 2)
 	}
 
 	static func infixMinmax(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let list = try runtime.heap.keep(candidates(&runtime, arguments, ".minmax"))
-		return try minmax(&runtime, list)
+		return try minmax(&runtime, list, by: .absent)
 	}
 
-	// `min(…)` and `max(…)`: as the operators, with `:by`. A range on its
-	// own gives its own end.
+	// `min(…)` and `max(…)`: as the operators, with `:by` and the adverbs
+	// of `adverb(of:)`. A range on its own gives its own end.
 	static func routineMin(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try routineExtreme(&runtime, arguments, wanted: -1)
 	}
@@ -590,19 +604,53 @@ enum Ordering {
 	}
 
 	static func routineExtreme(_ runtime: inout Runtime, _ arguments: Arguments, wanted: Int) throws(Raise) -> Value {
-		let by = runtime.namedArgument("by", of: arguments)
+		let hasNamed = runtime.namedArgumentCount(of: arguments) > 0
+		let by = hasNamed ? runtime.namedArgument("by", of: arguments) : .absent
 		if arguments.count == 1 && runtime.isRange(runtime.heap.decont(arguments[0])) && by.isAbsent {
 			// The adverbs `:k`, `:kv`, `:p` go on with the arguments.
 			return try RangeMethods.end(&runtime, runtime.heap.decont(arguments[0]), wanted: wanted, arguments)
 		}
+		// Asked before anything else is called, which would not see it.
+		let form = hasNamed ? try adverb(&runtime, of: arguments) : nil
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let list = try runtime.heap.keep(candidates(&runtime, arguments, wanted < 0 ? ".min" : ".max"))
-		return try extreme(&runtime, list, wanted: wanted, by: by)
+		let ofHash = arguments.count == 1 && runtime.heap.isHash(arguments[0])
+		// Of a range alone with something to compare by, the ends say
+		// nothing.
+		let list = try runtime.heap.keep(candidates(&runtime, arguments, wanted < 0 ? ".min" : ".max", walksRange: !by.isAbsent))
+		return try extreme(&runtime, list, wanted: wanted, by: by, form: form, ofHash: ofHash)
 	}
 
+	// `minmax(…)`: as the operator, with `:by`.
 	static func routineMinmax(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try infixMinmax(&runtime, arguments)
+		let by = runtime.namedArgument("by", of: arguments)
+		if arguments.count == 1 {
+			let only = runtime.heap.decont(arguments[0])
+			if runtime.isRange(only) {
+				try refuseLazy(&runtime, only, ".minmax")
+				if by.isAbsent {
+					// The numbers it has, not the ends it leaves out.
+					let ends = rangeBounds(runtime, only)
+					return try runtime.makeRange(from: ends.0, to: ends.1, flags: [])
+				}
+			}
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let list = try runtime.heap.keep(candidates(&runtime, arguments, ".minmax", walksRange: !by.isAbsent))
+		return try minmax(&runtime, list, by: by)
+	}
+
+	// The adverb that asks `min` and `max` for every element that is as
+	// small or as large as the best one: `k` for the positions, `v` for the
+	// values, `kv` for both in turns, `p` for pairs of them. The first of
+	// them in this order that was passed decides, and passed as false it
+	// asks for nothing.
+	static func adverb(_ runtime: inout Runtime, of arguments: Arguments) throws(Raise) -> String? {
+		for name in ["k", "v", "kv", "p"] where !runtime.namedArgument(name, of: arguments).isAbsent {
+			return try runtime.namedFlag(name, of: arguments) ? name : nil
+		}
+		return nil
 	}
 
 	// `.min`, `.max`, `.minmax` of anything: of its elements. The
@@ -617,31 +665,79 @@ enum Ordering {
 
 	static func methodExtreme(_ runtime: inout Runtime, _ arguments: Arguments, wanted: Int) throws(Raise) -> Value {
 		try refuseFailure(&runtime, arguments[0])
+		if Support.isTypeObject(runtime, runtime.heap.decont(arguments[0])) {
+			let forms = ["", ":&by!, ", "&by, ", "&by = Code.new, :$k!, ", "&by = Code.new, :$v!, ", "&by = Code.new, :$kv!, ", "&by = Code.new, :$p!, "]
+			throw Support.noMatch(&runtime, wanted < 0 ? "min" : "max", arguments, signatures: forms.map { "(Any:D $:: \($0)*%_)" })
+		}
 		// Elements still to come have no extreme.
 		try refuseLazy(&runtime, runtime.heap.decont(arguments[0]), wanted == 1 ? ".max" : ".min")
+		// One question for all the names: most calls pass none, and looking
+		// for each name costs as much as comparing two short lists.
+		let hasNamed = runtime.namedArgumentCount(of: arguments) > 0
+		var by = hasNamed ? runtime.namedArgument("by", of: arguments) : .absent
+		if arguments.count > 1 {
+			by = arguments[1]
+		}
+		let form = hasNamed ? try adverb(&runtime, of: arguments) : nil
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let invocant = runtime.heap.decont(arguments[0])
+		let list = try runtime.heap.keep(ListOrdering.elements(&runtime, invocant))
+		return try extreme(&runtime, list, wanted: wanted, by: by, form: form, ofHash: runtime.heap.isHash(invocant))
+	}
+
+	static func anyMinmax(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		var by = runtime.namedArgument("by", of: arguments)
 		if arguments.count > 1 {
 			by = arguments[1]
 		}
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		let list = try runtime.heap.keep(ListOrdering.elements(&runtime, runtime.heap.decont(arguments[0])))
-		return try extreme(&runtime, list, wanted: wanted, by: by)
-	}
-
-	static func anyMinmax(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try refuseFailure(&runtime, arguments[0])
+		if Support.isTypeObject(runtime, runtime.heap.decont(arguments[0])) {
+			throw Support.noMatch(
+				&runtime, "minmax", arguments, signatures: ["(Any:D $:: *%_)", "(Any:D $:: :&by!, *%_)", "(Any:D $:: &by, *%_)"])
+		}
 		try refuseLazy(&runtime, runtime.heap.decont(arguments[0]), ".minmax")
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let list = try runtime.heap.keep(ListOrdering.elements(&runtime, runtime.heap.decont(arguments[0])))
-		return try minmax(&runtime, list)
+		return try minmax(&runtime, list, by: by)
 	}
 
-	// Refuses a lazy list or `Seq`, and computes one nobody called lazy;
-	// a range answers `.min`, `.max` and `.minmax` itself.
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installPairs(into runtime: inout Runtime) {
+		runtime.addMethod("minpairs", to: .any) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try extremePairs(&runtime, arguments, "minpairs", wanted: -1)
+		}
+		runtime.addMethod("maxpairs", to: .any) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try extremePairs(&runtime, arguments, "maxpairs", wanted: 1)
+		}
+	}
+
+	// `.minpairs` and `.maxpairs`: a pair of the position and the value for
+	// every value that ties for the extreme; of a hash its pairs. The
+	// result is a list. The comparison is given positionally.
+	static func extremePairs(
+		_ runtime: inout Runtime, _ arguments: Arguments, _ method: String, wanted: Int
+	) throws(Raise) -> Value {
+		try refuseFailure(&runtime, arguments[0])
+		let invocant = runtime.heap.decont(arguments[0])
+		guard arguments.count <= 2, !Support.isTypeObject(runtime, invocant) else {
+			throw Support.noMatch(&runtime, method, arguments, signatures: ["(Any:D $:: &by = Code.new, *%_)"])
+		}
+		try refuseLazy(&runtime, invocant, wanted < 0 ? ".min" : ".max")
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let ofHash = runtime.heap.isHash(invocant)
+		let list = try runtime.heap.keep(ListOrdering.elements(&runtime, invocant))
+		let by = arguments.count == 2 ? arguments[1] : Value.absent
+		return try extreme(&runtime, list, wanted: wanted, by: by, form: "p", ofHash: ofHash)
+	}
+
+	// Refuses a lazy list, a lazy `Seq` or a range without an end, and
+	// computes one nobody called lazy.
 	static func refuseLazy(_ runtime: inout Runtime, _ value: Value, _ action: String) throws(Raise) {
-		if runtime.heap.isList(value) || runtime.isSeq(value) {
+		if runtime.heap.isList(value) || runtime.isSeq(value) || runtime.isRange(value) {
 			try runtime.refuseLazy(value, action)
 		}
 	}
@@ -664,25 +760,33 @@ enum Ordering {
 
 	// The smallest (`wanted` -1) or largest (1) defined element of a
 	// rooted list; an infinity of the other sign when there is none. The
-	// first of equal elements wins. `by` is absent, a comparator of two
+	// first of equal elements wins, or with `lastWins` the last. `by` is
+	// absent, a comparator of two
 	// values, or a function of one value that gives the key to compare.
-	static func extreme(_ runtime: inout Runtime, _ list: Value, wanted: Int, by: Value) throws(Raise) -> Value {
+	// With a `form` (see `adverb(of:)`) the result is a list that tells
+	// about each of the equal elements, empty when there is none; of the
+	// pairs of a hash (`ofHash`) the values are compared then, and the
+	// keys stand for the positions.
+	static func extreme(
+		_ runtime: inout Runtime, _ list: Value, wanted: Int, by: Value, form: String? = nil, ofHash: Bool = false,
+		lastWins: Bool = false
+	) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		var comparator = false
 		let function = runtime.heap.decont(by)
 		let hasFunction = !function.isAbsent && runtime.heap.isDefined(function)
-		if hasFunction {
-			// By how many it takes at most, as a sort tells them apart:
-			// the value of an operator takes two and requires none.
-			let count = runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("count"), on: function))
-			comparator = count.isInt && count.intValue >= 2
-		}
+		let comparator = hasFunction ? try isComparator(&runtime, function) : false
 		var best = Value.absent
 		var bestKey = Value.absent
+		// The positions of the elements equal to the best one, kept only
+		// when a form asks for them.
+		var places: [Int] = []
 		var index = 0
 		while index < runtime.heap.listCount(list.ref) {
-			let element = runtime.heap.decont(runtime.listValue(list.ref, index))
+			var element = runtime.heap.decont(runtime.listValue(list.ref, index))
+			if ofHash && form != nil && runtime.heap.isPair(element) {
+				element = runtime.heap.decont(runtime.heap.pairValue(element.ref))
+			}
 			index += 1
 			guard isConcrete(runtime, element) else {
 				continue
@@ -694,6 +798,9 @@ enum Ordering {
 			if best.isAbsent {
 				best = element
 				bestKey = key
+				if form != nil {
+					places = [index - 1]
+				}
 				continue
 			}
 			let order: Int
@@ -703,10 +810,18 @@ enum Ordering {
 			} else {
 				order = try compare(&runtime, key, bestKey)
 			}
-			if order == wanted {
+			if order == wanted || (order == 0 && lastWins) {
 				best = element
 				bestKey = key
+				if form != nil {
+					places = [index - 1]
+				}
+			} else if order == 0 && form != nil {
+				places.append(index - 1)
 			}
+		}
+		if let form {
+			return extremes(&runtime, list, at: places, form, ofHash: ofHash)
 		}
 		if best.isAbsent {
 			return .num(wanted < 0 ? .infinity : -.infinity)
@@ -714,14 +829,87 @@ enum Ordering {
 		return best
 	}
 
+	// Whether a function given to `min`, `max` or `minmax` compares two
+	// values instead of giving the key of one. By how many it takes at
+	// most, as a sort tells them apart: the value of an operator takes two
+	// and requires none.
+	static func isComparator(_ runtime: inout Runtime, _ function: Value) throws(Raise) -> Bool {
+		let count = runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("count"), on: function))
+		return count.isInt && count.intValue >= 2
+	}
+
+	// The list a form of `min` or `max` gives for the elements of a rooted
+	// list at some positions; not rooted.
+	static func extremes(_ runtime: inout Runtime, _ list: Value, at places: [Int], _ form: String, ofHash: Bool) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: form == "kv" ? places.count * 2 : places.count))
+		for place in places {
+			var key = Value.int(Int64(place))
+			var value = runtime.heap.decont(runtime.listValue(list.ref, place))
+			if ofHash && runtime.heap.isPair(value) {
+				let pair = value.ref
+				key = runtime.heap.decont(runtime.heap.pairKey(pair))
+				value = runtime.heap.decont(runtime.heap.pairValue(pair))
+			}
+			switch form {
+			case "k":
+				runtime.listPush(result, key)
+			case "v":
+				runtime.listPush(result, value)
+			case "kv":
+				runtime.listPush(result, key)
+				runtime.listPush(result, value)
+			default:
+				let pair = runtime.heap.keep(runtime.makePair(key: key, value: value))
+				runtime.listPush(result, pair)
+			}
+		}
+		return result
+	}
+
 	// The range from the smallest to the largest defined element of a
-	// rooted list. A range among them takes part with its ends, a list
-	// with its own smallest and largest element.
-	static func minmax(_ runtime: inout Runtime, _ list: Value) throws(Raise) -> Value {
+	// rooted list, `Inf..-Inf` when there is none, so that it changes
+	// nothing in another `minmax`. A range among the elements takes part
+	// with its ends, a list with its own smallest and largest element. An
+	// end a range leaves out is left out of the result too, unless an
+	// equal one came first.
+	// `by` is that of `extreme`.
+	static func minmax(_ runtime: inout Runtime, _ list: Value, by: Value) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let given = runtime.heap.decont(by)
+		guard !given.isAbsent, runtime.heap.isDefined(given) else {
+			return try minmax(&runtime, list, function: .absent, comparator: false)
+		}
+		return try minmax(&runtime, list, function: given, comparator: isComparator(&runtime, given))
+	}
+
+	// What two values compare as for `minmax`: by themselves, by the
+	// answer of a comparator, or by the keys a function gives them.
+	static func order(
+		_ runtime: inout Runtime, _ a: Value, _ b: Value, function: Value, comparator: Bool
+	) throws(Raise) -> Int {
+		if function.isAbsent {
+			return try compare(&runtime, a, b)
+		}
+		if comparator {
+			let answer = runtime.heap.decont(try runtime.call(function, [a, b]))
+			return Int(number(runtime, answer))
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let left = runtime.heap.keep(runtime.heap.decont(try runtime.call(function, [a])))
+		let right = runtime.heap.keep(runtime.heap.decont(try runtime.call(function, [b])))
+		return try compare(&runtime, left, right)
+	}
+
+	static func minmax(_ runtime: inout Runtime, _ list: Value, function: Value, comparator: Bool) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		var low = Value.absent
 		var high = Value.absent
+		var flags: RangeFlags = []
 		var index = 0
 		while index < runtime.heap.listCount(list.ref) {
 			let element = runtime.heap.decont(runtime.listValue(list.ref, index))
@@ -730,34 +918,45 @@ enum Ordering {
 				continue
 			}
 			var ends: (Value, Value)
+			var excluded: RangeFlags = []
 			if runtime.isRange(element) {
-				ends = rangeBounds(runtime, element)
+				ends = (runtime.rangeLowerEnd(element.ref), runtime.rangeUpperEnd(element.ref))
+				excluded = runtime.rangeFlags(element.ref)
 			} else if runtime.heap.isList(element) || runtime.isSeq(element) {
 				try refuseLazy(&runtime, element, ".minmax")
-				let inner = try runtime.heap.keep(minmax(&runtime, runtime.heap.keep(ListOrdering.elements(&runtime, element))))
+				let elements = try runtime.heap.keep(ListOrdering.elements(&runtime, element))
+				let inner = try runtime.heap.keep(minmax(&runtime, elements, function: function, comparator: comparator))
 				guard runtime.isRange(inner) else {
 					continue
 				}
-				ends = rangeBounds(runtime, inner)
+				// Its ends as they are: a function can put the larger
+				// number first, and such a range has no numbers to walk.
+				ends = (runtime.rangeLowerEnd(inner.ref), runtime.rangeUpperEnd(inner.ref))
+				excluded = runtime.rangeFlags(inner.ref)
 			} else {
 				ends = (element, element)
 			}
 			if low.isAbsent {
 				low = ends.0
 				high = ends.1
+				flags = excluded.intersection([.excludesMin, .excludesMax])
 				continue
 			}
-			if try compare(&runtime, ends.0, low) < 0 {
+			if try order(&runtime, ends.0, low, function: function, comparator: comparator) < 0 {
 				low = ends.0
+				flags.remove(.excludesMin)
+				flags.formUnion(excluded.intersection(.excludesMin))
 			}
-			if try compare(&runtime, ends.1, high) > 0 {
+			if try order(&runtime, ends.1, high, function: function, comparator: comparator) > 0 {
 				high = ends.1
+				flags.remove(.excludesMax)
+				flags.formUnion(excluded.intersection(.excludesMax))
 			}
 		}
 		if low.isAbsent {
-			throw runtime.raise(.notYetImplemented, "minmax of nothing not yet implemented. Sorry.")
+			return try runtime.makeRange(from: .num(.infinity), to: .num(-.infinity), flags: [])
 		}
-		return try runtime.makeRange(from: runtime.heap.plainInt(low), to: runtime.heap.plainInt(high), flags: [])
+		return try runtime.makeRange(from: runtime.heap.plainInt(low), to: runtime.heap.plainInt(high), flags: flags)
 	}
 
 	// The smallest and the largest value of a range: its first and last

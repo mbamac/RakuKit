@@ -916,6 +916,22 @@ public struct CodeBuilder {
 		append(.assign, a: target.index, b: value.index, c: owner.index)
 	}
 
+	/// Emits `atPos` for an element that is the target of an assignment
+	/// written straight to the subscript: `target = owner[index]`, with a
+	/// mark that nothing but an object whose class answers the subscript
+	/// itself looks at. Such an object with a method `ASSIGN-POS` is not
+	/// asked for the element; the register gets a container that hands the
+	/// value assigned to it to that method. For everything else the
+	/// instruction is the plain one, at the same cost.
+	///
+	/// - Parameters:
+	///   - target: The register of the element.
+	///   - owner: The register of what is subscripted, as it is.
+	///   - index: The register of the index.
+	public mutating func emitElementForStore(_ target: Register, _ owner: Register, _ index: Register) {
+		append(.atPos, sub: 1, a: target.index, b: owner.index, c: index.index)
+	}
+
 	/// Emits an instruction that takes three registers.
 	public mutating func emit(_ opcode: Opcode, _ a: Register, _ b: Register, _ c: Register) {
 		precondition(opcode.shape == .registerTriple, "\(opcode) does not take three registers")
@@ -1427,6 +1443,10 @@ public struct CodeBuilder {
 			switch instruction.opcode.shape {
 			case .register, .registerPair, .registerTriple, .registerPairImmediate, .registerFlag, .call:
 				words[address] = Instruction.encode(instruction.opcode, a: instruction.a, b: instruction.b, c: instruction.c)
+				if instruction.opcode == .atPos && instruction.sub != 0 {
+					// An element read to be assigned to.
+					words[address] |= Instruction.storeMark
+				}
 			case .registerImmediate, .registerConstant:
 				words[address] = Instruction.encode(instruction.opcode, a: instruction.a, wide: instruction.wide)
 			case .jump, .registerJump:

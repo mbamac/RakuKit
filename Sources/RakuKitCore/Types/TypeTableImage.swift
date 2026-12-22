@@ -265,5 +265,6 @@ extension TypeTable {
 			hasher.combine(key)
 			hasher.combine(info.pointee.mixins[key]?.raw ?? 0)
 		}
+		hasher.combine(info.pointee.bodyGeneration)
 	}
 }

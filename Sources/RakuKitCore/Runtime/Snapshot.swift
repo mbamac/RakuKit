@@ -548,5 +548,6 @@ extension Runtime {
 		("junctionIsPending", .transient),
 		("junctionSupport", .snapshot),
 		("warningSupport", .snapshot),
+		("infixAssociativity", .host),
 	]
 }

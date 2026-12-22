@@ -43,6 +43,9 @@ enum SubscriptAdverbs {
 		// Whether elements that are not there give something too.
 		var includesMissing = false
 		var source = ""
+		// Whether the class of what is subscripted removes elements by a
+		// method of its own, which sees every question it is asked.
+		var removesThroughClass = false
 	}
 
 	// MARK: Reading the adverbs
@@ -148,7 +151,7 @@ enum SubscriptAdverbs {
 			let name = positional ? Runtime.positionalSubscriptRoutineName : Runtime.associativeSubscriptRoutineName
 			throw runtime.fail(.wrongArgumentCount, "\(name) takes 1 or 2 arguments, but got \(arguments.count)")
 		}
-		let given = try adverbs(&runtime, arguments)
+		var given = try adverbs(&runtime, arguments)
 		let target = arguments[0]
 		let index: Value = arguments.count == 2 ? arguments[1] : .absent
 		let isPlain = given.exists == nil && !given.delete && given.view == nil
@@ -163,7 +166,13 @@ enum SubscriptAdverbs {
 		defer { runtime.heap.closeScope(scope) }
 		let (keys, isSlice) = try runtime.subscriptKeys(of: index, in: target, positional: positional)
 		runtime.heap.protect(keys)
-		let results = try answers(&runtime, target, keys, given, positional: positional, flattened: isSlice)
+		given.removesThroughClass = given.delete && hasOwnMethod(&runtime, target, positional ? "DELETE-POS" : "DELETE-KEY")
+		// The class is asked once how many elements it has, before the
+		// first element of a slice is removed. Code among the indices has
+		// been given that number already.
+		var asksCount = given.removesThroughClass && positional && isSlice
+			&& !holdsCode(runtime, index) && hasOwnMethod(&runtime, target, "elems")
+		let results = try answers(&runtime, target, keys, given, positional: positional, flattened: isSlice, asksCount: &asksCount)
 		if isSlice {
 			return results
 		}
@@ -175,17 +184,47 @@ enum SubscriptAdverbs {
 		return results
 	}
 
+	// Whether the class of a value has a method written in the language.
+	static func hasOwnMethod(_ runtime: inout Runtime, _ target: Value, _ name: String) -> Bool {
+		let object = runtime.heap.decont(target)
+		guard object.isObject else {
+			return false
+		}
+		return runtime.findMethod(runtime.symbols.intern(name), on: object).kind == .code
+	}
+
+	// Whether an index is code, or a list with code at its top level.
+	static func holdsCode(_ runtime: borrowing Runtime, _ index: Value) -> Bool {
+		if runtime.heap.isInvocable(index) || runtime.heap.isDispatcher(index) {
+			return true
+		}
+		guard index.isObject, !index.isContainer, runtime.heap.isList(index), !Support.isTypeObject(runtime, index) else {
+			return false
+		}
+		var position = 0
+		while position < runtime.heap.reifiedCount(index.ref) {
+			let slot = runtime.heap.listSlot(index.ref, Int64(position))
+			if runtime.heap.isInvocable(slot) || runtime.heap.isDispatcher(slot) {
+				return true
+			}
+			position += 1
+		}
+		return false
+	}
+
 	// What the adverbs make of every key of a list of them, as a new list;
 	// a key that is itself a list outside of a container is a slice nested
 	// in this one, whose answers are a list of their own. The list of keys
-	// lies in rooted memory; the result is not rooted.
+	// lies in rooted memory; the result is not rooted. `asksCount` says
+	// that the class is still to be asked for its number of elements.
 	static func answers(
 		_ runtime: inout Runtime,
 		_ target: Value,
 		_ keys: Value,
 		_ given: Adverbs,
 		positional: Bool,
-		flattened: Bool
+		flattened: Bool,
+		asksCount: inout Bool
 	) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -195,12 +234,13 @@ enum SubscriptAdverbs {
 			let slot = runtime.heap.listSlot(keys.ref, Int64(position))
 			position += 1
 			if !slot.isContainer && runtime.heap.isList(slot) {
-				let nested = runtime.heap.keep(try answers(&runtime, target, slot, given, positional: positional, flattened: true))
+				let nested = runtime.heap.keep(
+					try answers(&runtime, target, slot, given, positional: positional, flattened: true, asksCount: &asksCount))
 				runtime.listPush(results, nested)
 				continue
 			}
 			let key = runtime.heap.keep(runtime.heap.decont(slot))
-			try answer(&runtime, target, key, given, positional: positional, into: results, flattened: flattened)
+			try answer(&runtime, target, key, given, positional: positional, into: results, flattened: flattened, asksCount: &asksCount)
 		}
 		return results
 	}
@@ -221,13 +261,22 @@ enum SubscriptAdverbs {
 		_ given: Adverbs,
 		positional: Bool,
 		into results: Value,
-		flattened: Bool
+		flattened: Bool,
+		asksCount: inout Bool
 	) throws(Raise) {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let isThere = try runtime.elementExists(target, at: key, positional: positional)
+		// A class that removes by itself is asked only when the answer is
+		// used. For everything else asking also computes an element of a
+		// lazy array, which has to be there to be removed.
+		let needsExistence = given.exists != nil || given.view != nil || !given.removesThroughClass
+		let isThere = needsExistence ? try runtime.elementExists(target, at: key, positional: positional) : false
 		var value = Value.absent
 		if given.delete {
+			if asksCount {
+				asksCount = false
+				_ = try runtime.callMethod(runtime.symbols.intern("elems"), on: target)
+			}
 			let slot = runtime.heap.keep(try runtime.elementDelete(target, at: key, positional: positional))
 			value = slot.isAbsent ? .object(runtime.core.anyObject) : runtime.heap.decont(slot)
 		} else if given.view != nil && given.exists == nil && given.view != .k {

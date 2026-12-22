@@ -11,32 +11,12 @@
 # not in the library yet. Each statement is a single assertion.
 @@ is [[2, 3], [4, [5, 6]]]».antipairs.gist, "((2 => 0 3 => 1) (4 => 0 [5 6] => 1))", ".antipairs is nodal";
 #?rakukit skip 'stage 27: antipairs'
-@@ is [[2, 3], [4, [5, 6]]]».categorize(*.[0]).gist, '({2 => [2], 3 => [3]} {4 => [4], 5 => [[5 6]]})', ".categorize is nodal";
-#?rakukit 5 skip 'stage 25: categorize, classify, combinations, deepmap, duckmap'
 @@ is [[2, 3], [4, [5, 6]]]».keys.gist, "((0 1) (0 1))", ".keys is nodal";
 #?rakukit 2 skip 'stage 26: keys and kv'
 @@ is [[2, 3], [4, [5, 6]]]».pairs.gist, "((0 => 2 1 => 3) (0 => 4 1 => [5 6]))", ".pairs is nodal";
 #?rakukit skip 'stage 26: pairs'
-@@ is [[2, 3], [4, [5, 6]]]».pairup.gist, "((2 => 3) (4 => [5 6]))", ".pairup is nodal";
-#?rakukit skip 'stage 25: pairup'
-@@ is [[2, 3], [4, [5, 6]]]».produce(&[+]).gist, "((2 5) (4 6))", ".produce is nodal";
-#?rakukit skip 'stage 25: produce'
-@@ is [[2, 3], [4, [5, 6]]]».repeated.gist, "(() ())", ".repeated is nodal";
-#?rakukit skip 'stage 25: repeated'
-# roll(*) is not lazy yet, and printing its result never ends.
-@@ is [[2, 3], [4, [5, 6]]]».roll(*).gist, "((...) (...))", ".roll is nodal";
-#?rakukit skip 'stage 25: lazy roll(*)'
-@@ is [[2, 3], [4, [5, 6]]]».rotor(2).gist, "(((2 3)) ((4 [5 6])))", ".rotor is nodal";
-#?rakukit skip 'stage 25: rotor'
-@@ is [[2, 3], [4, [5, 6]]]».squish.gist, "((2 3) (4 [5 6]))", ".squish is nodal";
-#?rakukit skip 'stage 25: squish'
 @@ is [[2, 3], [4, [5, 6]]]».Supply.elems, 2, ".Supply is nodal";
 #?rakukit skip 'stage 54: Supply'
-@@ is ((2, 3), (2,3), (4, (5, (6, 7), (6, 7)), (5, (6, 7), (6, 7))))».unique(:with(&[eqv])).gist, "((2 3) (2 3) (4 (5 (6 7) (6 7))))", ".unique is nodal";
-#?rakukit skip 'stage 25: unique'
-# The block with the three deepmap calls (12th line holding only an opening brace).
-@@12 {
-#?rakukit skip 'stage 25: deepmap'
 # The hyper postfix as a routine: the declaration is not a test, so emit turns it
 # into a line comment, and the two assertions that use it are skipped.
 @@ my &post = &postfix:<»i>;

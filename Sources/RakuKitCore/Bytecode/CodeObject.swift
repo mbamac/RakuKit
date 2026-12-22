@@ -299,10 +299,12 @@ struct SignatureFlags: OptionSet, BitwiseCopyable {
 	// A `multi` candidate declared `is default`.
 	static let isDefault = SignatureFlags(rawValue: 1 << 9)
 	// What the declaration of the routine says about it beyond its
-	// signature; see `RoutineMarks`. The four bits lie together, in the
-	// order of the marks.
+	// signature; see `RoutineMarks`. The eleven bits lie together, in the
+	// order of the marks: four flags, the three bits of the
+	// associativity, the three flags of the loop phasers, and the flag of
+	// an associativity that was looked up.
 	static let marksShift: UInt32 = 10
-	static let marks = SignatureFlags(rawValue: 0b1111 << 10)
+	static let marks = SignatureFlags(rawValue: 0b111_1111_1111 << 10)
 }
 
 /// What the declaration of a routine says about the routine beyond its
@@ -762,8 +764,11 @@ struct CodePayload {
 	let positionalCount: Int32
 	// Number of parameters of any kind: the registers a call fills.
 	let slotCount: Int32
-	// `SignatureFlags`.
-	let signatureFlags: UInt32
+	// `SignatureFlags`. Written once when the code is built, except for
+	// the associativity an operator is found to have by its name, which is
+	// remembered here the first time it is asked for
+	// (`Heap.rememberMarks`).
+	var signatureFlags: UInt32
 	// The register that holds the activation token of a routine out of
 	// whose nested blocks a `return` can come, or -1. The token is made
 	// anew for every call; the frame that holds it is the one such a
@@ -890,6 +895,15 @@ extension Heap {
 	public func marks(ofCode code: ObjRef) -> RoutineMarks {
 		let flags = codePayload(code).pointee.signatureFlags & SignatureFlags.marks.rawValue
 		return RoutineMarks(rawValue: flags >> SignatureFlags.marksShift)
+	}
+
+	// Replaces the marks of a code object. Only for what is found out about
+	// the code after it was built and is the same whoever asks and
+	// whenever: the associativity an operator has by its name.
+	func rememberMarks(_ marks: RoutineMarks, ofCode code: ObjRef) {
+		let payload = codePayload(code)
+		let kept = payload.pointee.signatureFlags & ~SignatureFlags.marks.rawValue
+		payload.pointee.signatureFlags = kept | ((marks.rawValue << SignatureFlags.marksShift) & SignatureFlags.marks.rawValue)
 	}
 
 	/// The register that holds the activation token of the code object's

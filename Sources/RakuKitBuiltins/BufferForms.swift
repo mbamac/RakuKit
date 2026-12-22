@@ -91,6 +91,15 @@ enum BufferForms {
 
 	// One element of a new buffer.
 	private static func byteValue(_ runtime: inout Runtime, _ element: Value, position: Int, type: TypeID) throws(Raise) -> Int64 {
+		if let byte = BufferForms.byte(&runtime, of: element) {
+			return byte
+		}
+		throw try typeFailure(&runtime, "initializing element #\(position) to \(runtime.types.name(of: type))", got: element)
+	}
+
+	/// The byte a value is as an element of a buffer: a whole number
+	/// outside 0 to 255 wraps around. `nil` for what is no whole number.
+	static func byte(_ runtime: inout Runtime, of element: Value) -> Int64? {
 		let value = runtime.heap.decont(element)
 		if value.isInt || value.isNativeInt {
 			return value.intValue & 255
@@ -100,7 +109,8 @@ enum BufferForms {
 		}
 		if Allomorphs.isAllomorph(runtime, value), runtime.heap.isInteger(Allomorphs.numericPart(runtime, value)) {
 			// An `IntStr` is its number; other allomorphs are refused.
-			return try byteValue(&runtime, Allomorphs.numericPart(runtime, value), position: position, type: type)
+			let number = Allomorphs.numericPart(runtime, value)
+			return byte(&runtime, of: number)
 		}
 		if runtime.heap.isBigInt(value) && runtime.heap.typeID(of: value) == .int {
 			// Only the lowest eight bits matter, and the decimal text of
@@ -112,11 +122,30 @@ enum BufferForms {
 			}
 			return Int64(text.hasPrefix("-") && remainder != 0 ? 256 - remainder : remainder)
 		}
+		return nil
+	}
+
+	/// The failure of a value that is no byte.
+	///
+	/// - Parameters:
+	///   - operation: What was done with it, as the message names it
+	///     (`push to Buf`).
+	///   - got: The value; in rooted memory.
+	static func typeFailure(_ runtime: inout Runtime, _ operation: String, got: Value) throws(Raise) -> Raise {
+		let value = runtime.heap.decont(got)
+		let name = runtime.typeName(of: value)
 		let shown = try ObjectForms.rakuText(&runtime, value, itemized: false)
-		throw runtime.raise(
-			.typeCheck,
-			"Type check failed in initializing element #\(position) to \(runtime.types.name(of: type)); expected uint8 but got \(runtime.typeName(of: value)) (\(shown))"
-		)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var fields: [(name: String, value: Value)] = [(name: "got", value: value)]
+		fields.append((name: "operation", value: runtime.heap.keep(runtime.heap.makeStr(operation))))
+		if let byteType = runtime.findType(named: "uint8") {
+			fields.append((name: "expected", value: .object(runtime.types.typeObject(of: byteType))))
+		}
+		let exception = runtime.heap.keep(
+			runtime.makeException(
+				.typeCheck, message: "Type check failed in \(operation); expected uint8 but got \(name) (\(shown))", fields: fields))
+		return runtime.raise(exception: exception)
 	}
 
 	// `.raku`: the call that makes the same buffer.
@@ -153,18 +182,29 @@ enum BufferForms {
 			return try TextForms.undefinedStr(&runtime, invocant)
 		}
 		let name = runtime.typeName(of: invocant)
+		throw notText(
+			&runtime, invocant, "Str",
+			"Stringification of a \(name) is not done with 'Str'. The 'decode' method\nshould be used to convert a Buf to a Str.")
+	}
+
+	/// The failure of a method that wants text and was called on a buffer.
+	///
+	/// - Parameters:
+	///   - buffer: The buffer, outside of a container.
+	///   - method: The name of the method.
+	static func notText(_ runtime: inout Runtime, _ buffer: Value, _ method: String, _ message: String) -> Raise {
 		// The exception carries the buffer itself, which a plain field
 		// description cannot hold, so the object is made here.
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		runtime.heap.protect(invocant)
-		let method = runtime.heap.keep(runtime.heap.makeStr("Str"))
+		runtime.heap.protect(buffer)
+		let name = runtime.heap.keep(runtime.heap.makeStr(method))
 		let exception = runtime.heap.keep(
 			runtime.makeException(
 				ExceptionName("X::Buf::AsStr"),
-				message: "Stringification of a \(name) is not done with 'Str'. The 'decode' method\nshould be used to convert a Buf to a Str.",
-				fields: [(name: "object", value: invocant), (name: "method", value: method)]
+				message: message,
+				fields: [(name: "object", value: buffer), (name: "method", value: name)]
 			))
-		throw runtime.raise(exception: exception)
+		return runtime.raise(exception: exception)
 	}
 }

@@ -351,13 +351,13 @@ struct RoutineTraitsParserTests {
 
 	@Test("the words of the traits are listed with their flags, each trait once")
 	func words() {
-		#expect(RoutineTraits.words.map { $0.word } == ["default", "export", "test-assertion", "hidden-from-backtrace", "raw"])
+		#expect(RoutineTraits.words.map { $0.word } == ["default", "export", "test-assertion", "hidden-from-backtrace", "raw", "rw", "pure"])
 		var seen: RoutineTraits = []
 		for entry in RoutineTraits.words {
 			#expect(seen.contains(entry.trait) == false)
 			seen.insert(entry.trait)
 		}
-		#expect(seen == [.default, .export, .testAssertion, .hiddenFromBacktrace, .raw])
+		#expect(seen == [.default, .export, .testAssertion, .hiddenFromBacktrace, .raw, .rw, .pure])
 	}
 
 	@Test("is default written twice is noted and counts once")
@@ -380,9 +380,9 @@ struct RoutineTraitsParserTests {
 
 	@Test("a trait with an argument and a trait the parser does not know are not yet implemented", arguments: [
 		"sub f is test-assertion(1) { }",
-		"sub f is pure { }", "sub f is rw { }", "sub f is nonsense { }", "sub f is default(True) { }",
-		"sub f is export is pure { }", "sub f is pure is export { }",
-		"class A { method m is rw { } }", "class A { method m is export(:ALL) { } }",
+		"sub f is nonsense { }", "sub f is default(True) { }",
+		"sub f is export is nonsense { }", "sub f is nonsense is export { }",
+		"class A { method m is export(:ALL) { } }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")

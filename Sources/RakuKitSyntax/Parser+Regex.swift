@@ -137,6 +137,124 @@ extension Parser {
 		return try parseRegexBody(context, start: start)
 	}
 
+	/// The words that open a substitution when a delimiter follows them.
+	static let substitutionKeywords: Set<String> = ["s", "ss", "S", "Ss"]
+
+	/// Reads a substitution, as in `s/a/b/` and `s:g/$old/$new/`; the
+	/// cursor is just past the keyword.
+	///
+	/// Substitutions are not carried out yet, and a file that holds one it
+	/// never reaches has to load all the same. So the text is only measured
+	/// here, by its delimiters, and the term is code that reports the
+	/// missing feature when it runs. Nothing between the delimiters is
+	/// parsed: whatever it declared or opened would belong to no node of
+	/// the tree.
+	/// - Parameters:
+	///   - start: Where the keyword starts.
+	///   - keyword: The keyword as written.
+	@inline(never)
+	mutating func parseSubstitution(start: Int, keyword: String) throws -> TermResult {
+		while lexer.peek() == ":" {
+			let adverb = lexer.position
+			guard regexAdverbWord() != nil else {
+				throw makeError(.adHoc(payload: "Unrecognized regex modifier"), at: adverb)
+			}
+			lexer.advance()
+			while lexer.peek() == "!" || CharacterClass.decimalDigitValue(lexer.peek()) != nil {
+				lexer.advance()
+			}
+			_ = lexer.scanIdentifier()
+			if lexer.peek() == "(" {
+				do {
+					try skipDelimitedText(closer: ")", opener: "(", nestingBraces: false)
+				} catch {
+					throw makeError(.adHoc(payload: "Unrecognized regex modifier"), at: adverb)
+				}
+			}
+		}
+		skipRegexWhitespace()
+		let opener = lexer.peek()
+		if lexer.isAtEnd || CharacterClass.isWord(opener) || Brackets.isCloser(opener) {
+			throw makeError(.adHoc(payload: "Use of a closing delimiter for an opener is reserved"), at: lexer.position)
+		}
+		let bracketCloser = Parser.closingDelimiter(for: opener)
+		do {
+			try skipDelimitedText(closer: bracketCloser ?? opener, opener: bracketCloser == nil ? nil : opener, nestingBraces: false)
+		} catch {
+			throw makeError(.regexUnterminated, at: lexer.position)
+		}
+		if bracketCloser != nil {
+			// Brackets around the pattern leave no delimiter for the
+			// replacement, which is then assigned: `s[a] = 'b'`.
+			throw notYetImplemented("The quoting construct '\(keyword)' with an assigned replacement", at: start)
+		}
+		// The pattern ended on the delimiter that opens the replacement.
+		// The replacement is a string that may hold code in braces, where
+		// the delimiter means what it means in code.
+		lexer.position -= 1
+		do {
+			try skipDelimitedText(closer: opener, opener: nil, nestingBraces: true)
+		} catch {
+			throw makeError(.malformed(what: "replacement part; couldn't find final \(opener)"), at: lexer.position)
+		}
+		let range = SourceRange(start, lexer.position)
+		let feature = NamedArgument(
+			name: "feature", nameRange: range,
+			value: Expr(kind: .string("The quoting construct '\(keyword)'"), range: range))
+		let exception = MethodCall(
+			invocant: Expr(kind: .typeName(Name(parts: ["X", "NYI"])), range: range), name: "new", nameRange: range,
+			arguments: ArgumentList(arguments: [.named(feature)], range: range))
+		let raised = MethodCall(
+			invocant: Expr(kind: .methodCall(exception), range: range), name: "throw", nameRange: range,
+			arguments: ArgumentList(arguments: [], range: range))
+		return TermResult(expression: Expr(kind: .methodCall(raised), range: range))
+	}
+
+	/// Skips a delimited text without reading what it means; the cursor is
+	/// on the opening delimiter and ends up just past the closing one.
+	///
+	/// A backslash takes the character after it along, so an escaped
+	/// delimiter closes nothing.
+	/// - Parameters:
+	///   - closer: The delimiter that ends the text.
+	///   - opener: The delimiter that starts it when the two differ; such
+	///     delimiters nest. Nil when the same character opens and closes.
+	///   - nestingBraces: Braces hold code, in which the closing delimiter ends nothing.
+	/// - Throws: ``SkippedTextError`` when the text runs to the end of the
+	///   source; the cursor is then at the end.
+	mutating func skipDelimitedText(closer: Unicode.Scalar, opener: Unicode.Scalar?, nestingBraces: Bool) throws {
+		lexer.advance()
+		var depth = 0
+		var braces = 0
+		while !lexer.isAtEnd {
+			let scalar = lexer.peek()
+			lexer.advance()
+			if scalar == "\\" {
+				if !lexer.isAtEnd {
+					lexer.advance()
+				}
+			} else if nestingBraces && scalar == "{" {
+				braces += 1
+			} else if nestingBraces && scalar == "}" && braces > 0 {
+				braces -= 1
+			} else if braces > 0 {
+				continue
+			} else if scalar == closer {
+				if depth == 0 {
+					return
+				}
+				depth -= 1
+			} else if scalar == opener {
+				depth += 1
+			}
+		}
+		throw SkippedTextError()
+	}
+
+	/// A text skipped by its delimiters ran to the end of the source. The
+	/// caller reports it in the words of the construct it was reading.
+	struct SkippedTextError: Error {}
+
 	/// Parses `$0` or `$<name>` outside a pattern: a capture of the last
 	/// match, which is `$/[0]` or `$/<name>`.
 	/// - Returns: The subscript of `$/`, or nil, with the cursor unmoved,

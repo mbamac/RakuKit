@@ -390,6 +390,7 @@ extension SnapshotWriter {
 		typesByText(info.parameterizations)
 		plain(info.pun)
 		typesByText(info.mixins)
+		plain(info.bodyGeneration)
 	}
 }
 
@@ -501,6 +502,7 @@ extension SnapshotReader {
 		info.parameterizations = try typesByText()
 		info.pun = try plain(TypeID.self)
 		info.mixins = try typesByText()
+		info.bodyGeneration = try plain(UInt32.self)
 		return info
 	}
 }

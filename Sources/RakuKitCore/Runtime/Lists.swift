@@ -173,8 +173,12 @@ enum CoreLists {
 	/// the index (`@a[*-1]`). An index that can point at no element, one
 	/// below zero or one past the only position of a value that is not
 	/// positional, makes the result a `Failure` of class `X::OutOfRange`.
+	///
+	/// `instruction` is the word of the instruction, when one asks: it
+	/// tells an element read to be assigned to (`Instruction.storeMark`)
+	/// from any other.
 	@inline(never)
-	static func atPos(_ runtime: inout Runtime, _ target: Value, _ index: Value) throws(Raise) -> Value {
+	static func atPos(_ runtime: inout Runtime, _ target: Value, _ index: Value, instruction: UInt64 = 0) throws(Raise) -> Value {
 		if target.isObject && runtime.heap.typeID(of: target) == .forIterator {
 			// The element of a turn of a `for` loop over values produced
 			// on demand: the next one, whatever the number of the turn.
@@ -188,7 +192,10 @@ enum CoreLists {
 		if runtime.classSupport.subscriptMethodCount != 0 {
 			// An object whose class answers the subscript itself.
 			let receiver = runtime.heap.decont(target)
-			if !runtime.heap.isList(receiver), let found = try runtime.elementThroughMethod(receiver, index, positional: true) {
+			let forStore = instruction & Instruction.storeMark != 0
+			if !runtime.heap.isList(receiver),
+				let found = try runtime.elementThroughMethod(receiver, index, positional: true, forStore: forStore)
+			{
 				return found
 			}
 		}
@@ -619,6 +626,11 @@ extension Runtime {
 		let held = heap.decont(target)
 		if target.isContainer && !heap.isDefined(held) && held != nilValue {
 			return 0
+		}
+		if classSupport.subscriptMethodCount != 0, let count = try elementCountThroughMethod(held) {
+			// An object whose class answers the subscript itself says
+			// how many elements it has.
+			return count
 		}
 		return try positionCount(of: target)
 	}

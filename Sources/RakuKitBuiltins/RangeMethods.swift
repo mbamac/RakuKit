@@ -216,8 +216,12 @@ enum RangeMethods {
 
 	// `.minmax`: the first and the last integer of a range of integers,
 	// the two ends of any other; a failure for such a range that leaves
-	// an end out.
+	// an end out. With a function to compare by, given positionally or as
+	// `:by`, the ends say nothing and the values are looked at.
 	static func minmax(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count > 1 || !runtime.namedArgument("by", of: arguments).isAbsent {
+			return try Ordering.anyMinmax(&runtime, arguments)
+		}
 		let invocant = try range(&runtime, arguments, "minmax")
 		if hasIntegerEnds(runtime, invocant) {
 			return try intBoundsMethod(&runtime, arguments)
@@ -314,13 +318,19 @@ enum RangeMethods {
 	// a sequence of n of them, each chosen anew; `.roll(*)` without end.
 	static func roll(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = try range(&runtime, arguments, "roll")
+		try refuseEndless(&runtime, invocant, ".roll from")
 		if arguments.count < 2 {
 			return try oneAtRandom(&runtime, invocant)
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let wanted = runtime.heap.decont(arguments[1])
-		if wanted.isObject && runtime.heap.typeID(of: wanted) == .whatever {
+		if runtime.heap.isInvocable(wanted) || runtime.heap.isDispatcher(wanted) || TypeAndEquivalence.isHyperWhatever(&runtime, wanted) {
+			throw Support.noMatch(
+				&runtime, "roll", arguments,
+				signatures: ["(Range:D $:: Whatever, *%_)", "(Range:D $:: *%_)", "(Range $:: Int(Cool) $todo, *%_)"])
+		}
+		if asksForAll(runtime, wanted) {
 			// Values without end come from the prelude, one `.roll` each
 			// time the sequence is asked for one.
 			guard let producer = runtime.exportedRoutine(named: endlessRollRoutineName, ofModule: Repetition.coreModuleName) else {
@@ -342,17 +352,51 @@ enum RangeMethods {
 		return runtime.makeSeq(of: result)
 	}
 
+	// The failure of choosing from a range without an end, which has no
+	// value it could choose fairly.
+	static func refuseEndless(_ runtime: inout Runtime, _ range: Value, _ action: String) throws(Raise) {
+		guard runtime.isInfiniteRange(range.ref) else {
+			return
+		}
+		throw runtime.asFailure(
+			runtime.raise(
+				ExceptionName("X::Cannot::Lazy"),
+				"Cannot \(action) a lazy list",
+				fields: [FaultField("action", .string(action)), FaultField("what", .string("Range"))]
+			)
+		)
+	}
+
+	// Whether a number of values asked for is `*` or `Inf`.
+	static func asksForAll(_ runtime: borrowing Runtime, _ wanted: Value) -> Bool {
+		if wanted.isNum {
+			return wanted.numValue == .infinity
+		}
+		return wanted.isObject && runtime.heap.typeID(of: wanted) == .whatever
+	}
+
 	// `.pick`: one value at random; `.pick(n)`: n different ones;
-	// `.pick(*)`: all of them, in an order chosen at random.
+	// `.pick(*)`: all of them, in an order chosen at random; `.pick(**)`:
+	// all of them over and over. Code is given the number of values and
+	// tells how many to pick.
 	static func pick(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = try range(&runtime, arguments, "pick")
+		try refuseEndless(&runtime, invocant, ".pick from")
 		if arguments.count < 2 {
 			return try oneAtRandom(&runtime, invocant)
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let wanted = runtime.heap.decont(arguments[1])
-		let all = wanted.isObject && runtime.heap.typeID(of: wanted) == .whatever
+		var wanted = runtime.heap.decont(arguments[1])
+		if TypeAndEquivalence.isHyperWhatever(&runtime, wanted) {
+			let values = runtime.heap.keep(try runtime.reify(invocant))
+			return try runtime.callMethod(runtime.symbols.intern("pick"), on: values, [wanted])
+		}
+		if runtime.heap.isInvocable(wanted) || runtime.heap.isDispatcher(wanted) {
+			let count = runtime.heap.keep(try runtime.rangeCount(invocant))
+			wanted = runtime.heap.keep(runtime.heap.decont(try runtime.call(wanted, [count])))
+		}
+		let all = asksForAll(runtime, wanted)
 		var count = Int.max
 		if !all {
 			count = try repetitions(&runtime, wanted)
@@ -420,12 +464,8 @@ enum RangeMethods {
 		return Int(max(plain.intValue, 0))
 	}
 
-	// One value of a range at random; `Nil` when it has none. A range of
-	// integers without an end has no value it could choose fairly.
+	// One value at random of a range with an end; `Nil` when it has none.
 	static func oneAtRandom(_ runtime: inout Runtime, _ range: Value) throws(Raise) -> Value {
-		if runtime.isInfiniteRange(range.ref) {
-			return .object(runtime.core.anyObject)
-		}
 		if runtime.isIntegerRange(range.ref), let last = runtime.rangeLast(range.ref) {
 			let first = runtime.rangeFirst(range.ref)
 			guard last >= first else {
@@ -492,17 +532,26 @@ enum RangeMethods {
 	// written, `Inf` for one without an upper end. `:k` gives the index of
 	// the end instead (0, or the last index, `Inf` when there is none),
 	// `:kv` both, `:p` both as a pair; of the three the first present
-	// decides, and a false one gives the end. The routines `min` and `max`
-	// of a range alone hand their arguments on, adverbs included.
+	// decides, and a false one gives the end. Without them `:by` asks for
+	// the extreme of the values; code to compare by is not taken
+	// positionally. The routines `min` and `max` of a range alone hand
+	// their arguments on, adverbs included.
 	static func end(_ runtime: inout Runtime, _ range: Value, wanted: Int, _ arguments: Arguments) throws(Raise) -> Value {
 		guard runtime.isRange(range) else {
 			return runtime.nilValue
+		}
+		if arguments.count > 1 {
+			let forms = ["", ":$k!, ", ":$kv!, ", ":$p!, ", ":&by!, "]
+			throw Support.noMatch(&runtime, wanted < 0 ? "min" : "max", arguments, signatures: forms.map { "(Range $:: \($0)*%_)" })
 		}
 		let value = wanted < 0 ? runtime.rangeLowerEnd(range.ref) : runtime.rangeUpperEnd(range.ref)
 		var form = ""
 		for name in ["k", "kv", "p"] where !runtime.namedArgument(name, of: arguments).isAbsent {
 			form = name
 			break
+		}
+		if form.isEmpty, !runtime.namedArgument("by", of: arguments).isAbsent {
+			return try Ordering.methodExtreme(&runtime, arguments, wanted: wanted)
 		}
 		guard !form.isEmpty, try runtime.namedFlag(form, of: arguments) else {
 			return value

@@ -83,18 +83,21 @@ extension Parser {
 	///
 	/// Only an operator the declaration added changes; a routine for an
 	/// operator that existed leaves it as it was.
+	/// - Returns: The associativity the traits give the routine itself, as
+	///   `is assoc` and `is equiv` of an infix operator do; nil when none does.
 	@inline(never)
-	mutating func parseOperatorTraits(of declared: DeclaredOperator) throws {
+	mutating func parseOperatorTraits(of declared: DeclaredOperator) throws -> Associativity? {
+		var written: Associativity? = nil
 		while let word = lexer.peekIdentifier(), word.text == "is", isKeywordEnd(at: word.end) {
 			let traitStart = lexer.position
 			var probe = lexer
 			probe.position = word.end
 			try probe.skipWhitespace()
 			guard let trait = probe.peekIdentifier(), Parser.operatorTraitWords.contains(trait.text) else {
-				return
+				return written
 			}
 			guard var entry = operators.entry(declared.category, declared.symbol) else {
-				return
+				return written
 			}
 			probe.position = trait.end
 			if trait.text == "assoc" {
@@ -103,6 +106,7 @@ extension Parser {
 				}
 				if entry.category == .infix {
 					entry.associativity = associativity
+					written = associativity
 				}
 			} else {
 				guard let other = try scanOperatorArgument(&probe) else {
@@ -117,6 +121,7 @@ extension Parser {
 					entry.precedence = other.precedence
 					if entry.category == .infix && other.category == .infix {
 						entry.associativity = other.associativity
+						written = other.associativity
 					}
 				}
 			}
@@ -126,6 +131,7 @@ extension Parser {
 			lexer.position = probe.position
 			try lexer.skipWhitespace()
 		}
+		return written
 	}
 
 	/// Reads the argument of `is assoc`: one of the words for an

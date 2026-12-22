@@ -1,0 +1,6 @@
+# BIND-POS on an undefined scalar works, so the inherited skip goes.
+~~3 {
+# A Positional role whose AT-POS returns Str.substr-rw (stage 43): the assertion
+# depends on the assignment through it, so the whole block is skipped.
+@@6 {
+#?rakukit skip 'stage 43: substr-rw'

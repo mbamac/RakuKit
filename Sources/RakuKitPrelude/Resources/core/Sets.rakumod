@@ -143,6 +143,11 @@ role QuantHash {
 		$held
 	}
 
+	# An element has no container another one could be put in place of.
+	method BIND-KEY($element, Mu \value) {
+		die X::Bind.new(target => self.^name);
+	}
+
 	# A copy with storage of its own, of the same class.
 	method clone() {
 		my $copy = self.WHAT.bless;
@@ -480,6 +485,8 @@ role QuantHash {
 		})
 	}
 	method Str() {
+		# The type object warns and gives an empty string, as any other.
+		return self.Mu::Str unless self.defined;
 		self.qh-render({
 			self.qh-entries.map({
 				self.rank == 0 || .value == 1 ?? .key.Str !! .key.Str ~ '(' ~ .value ~ ')'

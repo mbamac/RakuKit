@@ -52,6 +52,8 @@ extension Compiler {
 		"core::Iterators",
 		"core::Lists",
 		"core::Sets",
+		// After the sets: grouping into a bag or a mix extends their types.
+		"core::Grouping",
 	]
 
 	/// Loads the core prelude into a runtime: compiles and runs every

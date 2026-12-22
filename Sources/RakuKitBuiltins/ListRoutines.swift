@@ -90,11 +90,10 @@ enum ListRoutines {
 				])
 		}
 		if try TypeAndEquivalence.isLazyValue(&runtime, invocant) {
-			throw runtime.raise(
-				ExceptionName("X::Cannot::Lazy"),
-				"Cannot batch a lazy list onto a List",
-				fields: [FaultField("action", .string("batch")), FaultField("what", .string("List"))]
-			)
+			// Cut as it is read, by the method that cuts into lists of any
+			// sizes.
+			return try runtime.callMethod(
+				runtime.symbols.intern("rotor"), on: invocant, [.int(size)], named: [(name: "partial", value: .bool(true))])
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -149,20 +148,8 @@ enum ListRoutines {
 	// The failure of `.batch` called without a length it can use, as the
 	// choice between its two forms reports it.
 	static func batchNoMatch(_ runtime: inout Runtime, _ arguments: Arguments) -> Raise {
-		var described: [String] = []
-		var index = 1
-		while index < arguments.count {
-			let value = runtime.heap.decont(arguments[index])
-			described.append(runtime.typeName(of: value) + (runtime.heap.isDefined(value) ? ":D" : ":U"))
-			index += 1
-		}
-		let invocant = runtime.heap.decont(arguments[0])
-		let own = runtime.typeName(of: invocant) + (runtime.heap.isDefined(invocant) ? ":D" : ":U")
-		let call = "batch(\(own): " + described.joined(separator: ", ") + ")"
-		return runtime.raise(
-			.multiNoMatch,
-			"Cannot resolve caller \(call); none of these signatures matches:\n"
-				+ "    (Any:D $:: Int:D :$elems!, *%_)\n    (Any:D $:: Int:D $batch, *%_)")
+		Support.noMatch(
+			&runtime, "batch", arguments, signatures: ["(Any:D $:: Int:D :$elems!, *%_)", "(Any:D $:: Int:D $batch, *%_)"])
 	}
 
 	// MARK: substr

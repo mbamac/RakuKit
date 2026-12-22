@@ -151,7 +151,7 @@ struct RoleDeclarationParserTests {
 	}
 
 	@Test("forms of roles outside the supported subset are not yet implemented", arguments: [
-		"role { }", "role R is Int { }", "role R:ver<1> { }", "role R is Int { }", "role R[Int ::T] { }",
+		"role R is Int { }", "role R:ver<1> { }", "role R is Int { }", "role R[Int ::T] { }",
 		"role A { }; role R does A:D { }",
 	])
 	func notYetImplemented(code: String) {
@@ -551,8 +551,8 @@ struct DefaultCandidateParserTests {
 	}
 
 	@Test("other traits of routines are not yet implemented", arguments: [
-		"sub f is default(True) { }", "sub f is pure { }",
-		"class A { method m is rw { } }",
+		"sub f is default(True) { }", "sub f is nonsense { }",
+		"class A { method m is assoc<left> { } }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")

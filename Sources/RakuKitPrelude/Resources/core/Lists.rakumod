@@ -104,6 +104,115 @@ my sub first-answer(Mu $form, $index, Mu \value) is raw {
 	value
 }
 
+# What `pick` and `roll` choose from: the type object of an enumeration
+# stands for its values, which its package holds; anything else is a list.
+my sub values-to-choose-from(Mu \source) is raw {
+	if !source.defined && source ~~ Enumeration {
+		my @values = source.WHO.values;
+		return @values.List if @values.elems;
+	}
+	source.list
+}
+
+# How many values `pick` is asked for; `Inf` for all of them.
+my sub pick-count($count, $elems) {
+	my $wanted = $count ~~ Callable ?? $count($elems) !! $count;
+	return Inf if $wanted ~~ Whatever || $wanted == Inf;
+	$wanted = $wanted.Int;
+	if $wanted < 0 {
+		die X::OutOfRange.new(what => 'Coercion to UInt', got => $wanted, range => '0..^Inf');
+	}
+	$wanted
+}
+
+# Up to `$wanted` of the values, each once, in random order: a value that
+# was picked gives its place to the last one not picked yet.
+my sub picked-values(\values, $wanted) {
+	my @left = values;
+	my $count = @left.elems;
+	my @picked;
+	while $count > 0 && @picked.elems < $wanted {
+		my $index = (rand * $count).Int;
+		$count--;
+		@picked.push(@left[$index]);
+		@left[$index] = @left[$count];
+	}
+	@picked.List
+}
+
+# The types a value of the type is of, the nearest first: its classes, each
+# followed by the roles that come with it and not with the next one.
+my sub types-from(Mu \type) {
+	my @classes = type.^mro;
+	my @roles = type.^roles;
+	@roles.append(Stringy, Real, Numeric, Positional, Associative, Iterable, Callable);
+	my @types;
+	for @classes.kv -> $index, Mu \holder {
+		@types.push(holder);
+		for @roles -> Mu \held {
+			next unless holder ~~ held;
+			@types.push(held) unless $index + 1 < @classes.elems && @classes[$index + 1] ~~ held;
+		}
+	}
+	@types
+}
+
+# `combinations(5, 2)`, and `permutations(3)` below: a number stands for the
+# numbers below it, a list for its values.
+sub combinations($from, $size?) {
+	my \values = $from ~~ Iterable ?? $from<> !! ^($from.Int max 0);
+	$size.defined ?? values.combinations($size) !! values.combinations
+}
+
+# Every order of the numbers below `count`, the first one ascending, the
+# last one descending. How many there are is known without making them, so
+# that they can be counted when there are too many to be read.
+my class PositionOrders does PredictiveIterator {
+	has $!count;
+	has $!left;
+	has @!order;
+
+	submethod BUILD(:$count) {
+		$!count = $count;
+		$!left = [*] 1..$count;
+	}
+
+	method pull-one() {
+		return IterationEnd unless $!left;
+		if $!count > 20 {
+			die "Cowardly refusing to permutate more than 20 elements, tried $!count";
+		}
+		$!left--;
+		if @!order.elems {
+			# The last number with a larger one behind it changes places with
+			# the last larger one; what is behind it then goes up again.
+			my $pivot = $!count - 2;
+			$pivot-- while @!order[$pivot] > @!order[$pivot + 1];
+			my $other = $!count - 1;
+			$other-- while @!order[$other] < @!order[$pivot];
+			my $number = @!order[$pivot];
+			@!order[$pivot] = @!order[$other];
+			@!order[$other] = $number;
+			@!order.append(@!order.splice($pivot + 1).reverse);
+		}
+		else {
+			@!order = ^$!count;
+		}
+		@!order.List
+	}
+
+	method count-only() { $!left }
+
+	method bool-only() { $!left > 0 }
+}
+
+sub permutations($from) {
+	return $from.permutations if $from ~~ Iterable;
+	my $count = $from.Int max 0;
+	# Few enough to be made at once, or one at a time.
+	$count < 10 ?? (^$count).permutations !! Seq.new(PositionOrders.new(count => $count))
+}
+
 # What a feed puts into a variable (`@source ==> @target`): the values of
 # the source are appended to the target, which is not emptied. The list of
 # the values goes on to the next stage. A source without an end is an error
@@ -489,58 +598,87 @@ class RakuKit::Core::Any {
 		}), @indices)
 	}
 
-	# The values folded from the left with the operator; no values give
-	# what the operator gives without arguments, one value what it gives
-	# for that value alone.
-	method reduce(&op) {
-		my $fold = METAOP_REDUCE_LEFT(&op);
-		$fold(self.list)
-	}
-
 	# One value picked at random, or with a count that many different
-	# values (all of them, in random order, for `*` or a count that is too
-	# large). A list without a known end cannot be picked from.
+	# values (all of them, in random order, for `*`, `Inf` or a count that
+	# is too large; code is given the number of values and says the count).
+	# `**` goes on without end: when all have been picked, it begins again.
+	# A list without a known end cannot be picked from.
 	method pick($count?) {
-		die X::Cannot::Lazy.new(action => '.pick from', what => 'List') if self.is-lazy;
-		my @values = self.list;
-		if !$count.defined {
-			return @values.elems > 0 ?? @values[(rand * @values.elems).Int] !! Nil;
+		my \values = values-to-choose-from(self);
+		if values.is-lazy {
+			fail X::Cannot::Lazy.new(action => '.pick from', what => values.^name);
 		}
-		my $wanted = $count ~~ Whatever ?? @values.elems !! ($count < 0 ?? 0 !! $count.Int);
-		my @chosen;
-		my $left = @values.elems;
-		while @chosen.elems < $wanted && $left > 0 {
-			my $index = (rand * $left).Int;
-			@chosen.push(@values[$index]);
-			$left--;
-			@values[$index] = @values[$left];
+		my $elems = values.elems;
+		unless $count.defined {
+			return $elems ?? values[(rand * $elems).Int] !! Nil;
 		}
-		@chosen.List.Seq
-	}
-
-	# One value picked at random, or with a count that many values, each
-	# picked from all of them again; `*` goes on without end. A list without
-	# a known end cannot be rolled from.
-	method roll($count?) {
-		die X::Cannot::Lazy.new(action => '.roll from', what => 'List') if self.is-lazy;
-		my @values = self.list;
-		if !$count.defined {
-			return @values.elems > 0 ?? @values[(rand * @values.elems).Int] !! Nil;
-		}
-		if $count ~~ Whatever || $count == Inf {
+		return () unless $elems;
+		if $count ~~ HyperWhatever {
 			return SEQUENCE-LAZY(SEQUENCE-PASSES-TAKE(gather {
 				loop {
-					PRODUCE(@values[(rand * @values.elems).Int]);
+					for picked-values(values, $elems) -> Mu \value {
+						PRODUCE(value);
+					}
 				}
 			}));
 		}
-		my @chosen;
-		my $made = 0;
-		while $made < $count && @values.elems > 0 {
-			@chosen.push(@values[(rand * @values.elems).Int]);
-			$made++;
+		picked-values(values, pick-count($count, $elems)).Seq
+	}
+
+	# One value picked at random, or with a count that many values, each
+	# picked from all of them again; `*` and `Inf` go on without end. An
+	# element of an array is given in its container. A list without a known
+	# end cannot be rolled from.
+	method roll($count?) {
+		my \values = values-to-choose-from(self);
+		if values.is-lazy {
+			fail X::Cannot::Lazy.new(action => '.roll from', what => values.^name);
 		}
-		@chosen.List.Seq
+		my $elems = values.elems;
+		unless $count.defined {
+			return $elems ?? values[(rand * $elems).Int] !! Nil;
+		}
+		return ().Seq unless $elems;
+		my $wanted = $count ~~ Whatever || $count == Inf ?? Inf !! $count.Int;
+		my \rolled = SEQUENCE-PASSES-TAKE(gather {
+			loop (my $made = 0; $made < $wanted; $made++) {
+				PRODUCE-RW(values[(rand * $elems).Int]);
+			}
+		});
+		$wanted == Inf ?? SEQUENCE-LAZY(rolled) !! rolled
+	}
+
+	# The nearest type all the values are of (`Nil` for none), or with a
+	# type whether all of them are of it: a failure names the first one that
+	# is not. A type object is asked about itself.
+	method are(|expected) {
+		if expected.elems {
+			my \type = expected[0];
+			unless self.DEFINITE {
+				return True if TYPE-ACCEPTS(type, self);
+				fail "Expected '{type.^name}' but got '{self.^name}'";
+			}
+			my \values = self.list;
+			fail X::Cannot::Lazy.new(action => <infer type on>) if values.is-lazy;
+			my $index = 0;
+			for values -> Mu \value {
+				unless TYPE-ACCEPTS(type, value) {
+					fail "Expected '{type.^name}' but got '{value.^name}' in element $index";
+				}
+				$index++;
+			}
+			return True;
+		}
+		return self unless self.DEFINITE;
+		my \values = self.list;
+		die X::Cannot::Lazy.new(action => <infer type on>) if values.is-lazy;
+		my @types;
+		my $at = 0;
+		for values -> Mu \value {
+			@types = types-from(value.WHAT) unless @types.elems;
+			$at++ until TYPE-ACCEPTS(@types[$at], value);
+		}
+		@types.elems ?? @types[$at] !! Nil
 	}
 
 	# The values as a sequence; a value that is no list is a sequence of

@@ -2273,6 +2273,25 @@ public struct RoleDeclaration: Equatable, Sendable {
 	/// `is export`, when written among the roles.
 	public var export: ExportTrait?
 
+	/// The start of the made-up names of roles written without one.
+	private static let anonymousPrefix = "<anon|"
+
+	/// The name of a role written without one, as in `1 but role { … }`:
+	/// a made-up name that no program can write, and that no other role of
+	/// the file has. Such a role is a value only and is declared nowhere;
+	/// roles that share a name are candidates of one role, so each role
+	/// without a name gets its own.
+	/// - Parameter position: The offset where the name would stand.
+	public static func anonymousName(at position: Int) -> Name {
+		return Name("\(anonymousPrefix)\(position)>")
+	}
+
+	/// True when the role was written without a name; ``name`` is then a
+	/// made-up one, and ``nameRange`` is empty, at the place the name would stand.
+	public var isAnonymous: Bool {
+		return name.text.hasPrefix(RoleDeclaration.anonymousPrefix)
+	}
+
 	/// Creates a role declaration node.
 	public init(
 		scope: DeclarationScope?,
@@ -2745,6 +2764,16 @@ public struct RoutineDeclaration: Equatable, Sendable {
 	/// value and the trait is seldom written, so it is kept out of line.
 	private var deprecationStorage: [DeprecationTrait] = []
 
+	/// How the routine groups its operands when it is applied to a list of
+	/// more than it takes at once, as a reduction does: what `is assoc<…>`
+	/// says, and for a routine that is an infix operator what the operator
+	/// table says. Nil for any other routine without the trait; such a
+	/// routine groups to the left.
+	///
+	/// The fact belongs to the code and not to the name: the routine keeps
+	/// it when it is passed around as a value.
+	public var associativity: Associativity? = nil
+
 	/// True when `is default` is written after the signature: among `multi`
 	/// candidates that fit a call equally well, this one is chosen.
 	public var isDefault: Bool {
@@ -2809,12 +2838,25 @@ public struct RoutineTraits: OptionSet, Hashable, Sendable {
 	/// `is raw`: what the routine gives back is handed to the caller as it
 	/// is, container included, so the caller can assign and bind to it.
 	public static let raw = RoutineTraits(rawValue: 1 << 4)
+	/// `is rw`: what the routine gives back keeps its container, so the
+	/// caller can assign to the result of the call.
+	public static let rw = RoutineTraits(rawValue: 1 << 5)
+	/// `is pure`: the routine gives the same result for the same arguments
+	/// and does nothing else, so a call with constant arguments may be
+	/// computed ahead of time.
+	public static let pure = RoutineTraits(rawValue: 1 << 6)
 
 	/// The traits with the word each is written with, in the order they are described in.
 	public static let words: [(trait: RoutineTraits, word: String)] = [
 		(.default, "default"), (.export, "export"), (.testAssertion, "test-assertion"),
-		(.hiddenFromBacktrace, "hidden-from-backtrace"), (.raw, "raw"),
+		(.hiddenFromBacktrace, "hidden-from-backtrace"), (.raw, "raw"), (.rw, "rw"), (.pure, "pure"),
 	]
+
+	/// True when the caller gets the container of what the routine gives
+	/// back and not only the value in it: `is raw` or `is rw` is written.
+	public var returnsContainer: Bool {
+		return contains(.raw) || contains(.rw)
+	}
 }
 
 /// The parameters of a routine.
@@ -2824,7 +2866,8 @@ public struct Signature: Equatable, Sendable {
 	/// The parameter written in front of a colon at the start of the
 	/// signature of a method, as in `(Foo:D $self: $x)`: it receives the
 	/// object the method is called on, and its type has to accept that
-	/// object. It may lack a variable (`(Foo:D: $x)`). Nil when no invocant
+	/// object. It may lack a variable (`(Foo:D: $x)`), or have a name
+	/// without a sigil in place of one (`(\SELF: $x)`). Nil when no invocant
 	/// is written, and always nil outside of a method.
 	public var invocant: Parameter? {
 		get {

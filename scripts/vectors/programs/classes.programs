@@ -115,11 +115,9 @@ class A { }; say A.new.REPR; say A.REPR
 # .^can answers with the list of the methods found
 class A { method m { } }; say A.^can('m').WHAT
 
-# Where this interpreter differs from the reference implementation on purpose
-# (given by hand): a built-in method cannot yet be had as a value with
-# .^find_method, which fails as not yet implemented, where the reference gives
-# the method
-class A { }; say A.^find_method('defined').WHAT	!! X::NYI	The built-in method 'defined' as a value not yet implemented
+# A built-in method had with .^find_method is a value that can be called (what
+# type it says it is differs between implementations, so it is not asked)
+class A { }; my $m = A.^find_method('defined'); say defined($m); say $m(A.new)
 
 # A method whose name carries a colon pair is called by its whole name: the
 # plain call form reaches the method declared as foo:bar<baz>

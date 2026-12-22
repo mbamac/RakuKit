@@ -226,6 +226,9 @@ extension Expr {
 				parts.append(signature.treeDescription)
 			}
 			parts += TreeText.traits(routine.traits)
+			if let associativity = routine.associativity {
+				parts.append("(is assoc \(associativity.rawValue))")
+			}
 			parts += TreeText.exportTags(routine.export)
 			parts += TreeText.deprecation(routine.deprecation)
 			parts.append(routine.body.treeDescription)

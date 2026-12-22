@@ -478,6 +478,13 @@ enum Instruction {
 		UInt64(Opcode.control.rawValue) | (UInt64(sub) << 8) | (UInt64(a) << 16) | (UInt64(UInt32(bitPattern: wide)) << 32)
 	}
 
+	// Bit 8 of an `atPos` word: the element is read as the target of an
+	// assignment written straight to the subscript. The inline path of the
+	// instruction never looks at it; an object whose class answers the
+	// subscript itself is then given the value instead of being asked for
+	// the element (`CodeBuilder.emitElementForStore`).
+	static let storeMark: UInt64 = 1 << 8
+
 	// Bits 8 ... 15: which control instruction a word with the opcode
 	// `control` is. The raw value of a `ControlOpcode`.
 	@inline(__always)

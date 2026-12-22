@@ -162,6 +162,31 @@ enum Support {
 		return runtime.raise(.invalidConcreteness, wrapWords(text))
 	}
 
+	/// The failure of a method none of whose forms takes what it was called
+	/// with.
+	///
+	/// - Parameters:
+	///   - method: The name of the method.
+	///   - arguments: The invocant and the positional arguments.
+	///   - signatures: The forms the method has, as the message lists them.
+	static func noMatch(
+		_ runtime: inout Runtime, _ method: String, _ arguments: Arguments, signatures: [String]
+	) -> Raise {
+		var described: [String] = []
+		var index = 0
+		while index < arguments.count {
+			let value = runtime.heap.decont(arguments[index])
+			let isInstance = runtime.heap.isDefined(value) || runtime.isFailure(value)
+			described.append(runtime.typeName(of: value) + (isInstance ? ":D" : ":U"))
+			index += 1
+		}
+		let own = described.removeFirst()
+		return runtime.raise(
+			.multiNoMatch,
+			"Cannot resolve caller \(method)(\(own): \(described.joined(separator: ", "))); none of these signatures matches:"
+				+ signatures.map { "\n    " + $0 }.joined())
+	}
+
 	/// Breaks a message into lines the way the language wraps the longer
 	/// messages of its exceptions: words joined by single spaces, a new line
 	/// before a word that would reach the 72nd column.
