@@ -93,9 +93,38 @@ role RakuKit::Real does RakuKit::Numeric {
 	method truncate() { self.Bridge < 0 ?? self.ceiling !! self.floor }
 	method round(|c) { self.Bridge.round(|c) }
 
-	method sqrt() { self.Bridge.sqrt }
-	method exp(|c) { self.Bridge.exp(|c) }
-	method log(|c) { self.Bridge.log(|c) }
+	# These three have forms for numbers only: a type object fits none of
+	# them, whatever its `Bridge` would give.
+	method sqrt() { self.defined ?? self.Bridge.sqrt !! die X::Multi::NoMatch.new }
+	method exp(|c) { self.defined ?? self.Bridge.exp(|c) !! die X::Multi::NoMatch.new }
+	method log(|c) { self.defined ?? self.Bridge.log(|c) !! die X::Multi::NoMatch.new }
+
+	method sin() { self.Bridge.sin }
+	method cos() { self.Bridge.cos }
+	method tan() { self.Bridge.tan }
+	method sec() { self.Bridge.sec }
+	method cosec() { self.Bridge.cosec }
+	method cotan() { self.Bridge.cotan }
+	method asin() { self.Bridge.asin }
+	method acos() { self.Bridge.acos }
+	method atan() { self.Bridge.atan }
+	method asec() { self.Bridge.asec }
+	method acosec() { self.Bridge.acosec }
+	method acotan() { self.Bridge.acotan }
+	method sinh() { self.Bridge.sinh }
+	method cosh() { self.Bridge.cosh }
+	method tanh() { self.Bridge.tanh }
+	method sech() { self.Bridge.sech }
+	method cosech() { self.Bridge.cosech }
+	method cotanh() { self.Bridge.cotanh }
+	method asinh() { self.Bridge.asinh }
+	method acosh() { self.Bridge.acosh }
+	method atanh() { self.Bridge.atanh }
+	method asech() { self.Bridge.asech }
+	method acosech() { self.Bridge.acosech }
+	method acotanh() { self.Bridge.acotanh }
+	method atan2(|c) { self.Bridge.atan2(|c) }
+
 	method cis() { self.Bridge.cis }
 	method unpolar(|c) { self.Bridge.unpolar(|c) }
 	method rand() { self.Bridge.rand }

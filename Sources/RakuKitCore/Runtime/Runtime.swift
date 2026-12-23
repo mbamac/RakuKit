@@ -229,7 +229,7 @@ public struct Runtime: ~Copyable {
 	public internal(set) var roleIntrinsics: RoleIntrinsics
 	// The named arguments of the native call that is running, see
 	// `callNative(_:with:)`. Behind everything the loop reads too.
-	var nativeNamed = NativeNamedArguments()
+	@usableFromInline var nativeNamed = NativeNamedArguments()
 	// What is kept for regexes and grammars: the type `Grammar` and the
 	// automata of alternations. Behind everything the loop reads too.
 	var regexSupport = RegexSupport()

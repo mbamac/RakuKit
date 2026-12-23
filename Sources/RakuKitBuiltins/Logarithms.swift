@@ -1,19 +1,58 @@
-// `log`, `log2`, `log10` and `atanh`, each as a routine and as a method of
-// `Cool`. An integer or a fraction that no `Num` holds is scaled to a
-// significand and a power of 2, whose logarithms are added: its `Num` would
-// be an infinity or zero, its logarithm is finite.
+// `log`, `log2` and `log10`, each as a routine and as a method. An integer
+// or a fraction that no `Num` holds is scaled to a significand and a power
+// of 2, whose logarithms are added: its `Num` would be an infinity or zero,
+// its logarithm is finite.
 
 import Darwin
 import RakuKitCore
 
 enum Logarithms {
 	static func install(into runtime: inout Runtime) {
-		let functions: [(String, NativeFunction)] = [
-			("log", logarithm), ("log2", binaryLogarithm), ("log10", decimalLogarithm), ("atanh", areaTangent),
+		NumberFunctions.install(
+			NumberFunction(
+				name: "log",
+				most: 2,
+				candidates: [
+					"(Numeric $x)", "(Numeric $x, Numeric $base)", "(Cool $x)", "(Cool $x, Cool $base)", "(num $x --> num)",
+				],
+				worker: "log",
+				workerCandidates: methodForms,
+				countsByCandidates: true,
+				body: logarithm
+			),
+			into: &runtime)
+		let functions: [(name: String, body: NumberFunction.Body)] = [
+			("log2", binaryLogarithm), ("log10", decimalLogarithm),
 		]
-		for (name, function) in functions {
-			runtime.registerRoutine(name, function)
-			runtime.addMethod(name, to: .cool, function)
+		for entry in functions {
+			NumberFunctions.install(
+				NumberFunction(
+					name: entry.name,
+					candidates: ["(Numeric $x)", "(Cool $x)"],
+					worker: "log",
+					workerArguments: "Num:D",
+					workerCandidates: methodForms,
+					body: entry.body
+				),
+				into: &runtime)
+		}
+	}
+
+	// The forms of the method `log` for a kind of number.
+	static func methodForms(_ kind: NumberKind) -> [String] {
+		let ofNumeric = ["(Numeric:D $:: Cool $base, *%_)", "(Numeric:D $:: Numeric $base, *%_)"]
+		let ofReal = ["(Real:D $:: *%_)", "(Real:D $:: Real $base, *%_)"]
+		switch kind {
+		case .num:
+			return ["(Num:D $:: *%_)", "(Num:D $:: Num \\base, *%_)"] + ofReal + ofNumeric
+		case .integer, .rational, .real:
+			return ofReal + ofNumeric
+		case .complex:
+			return ["(Complex:D $:: *%_)"] + ofNumeric
+		case .numeric:
+			return ofNumeric
+		case .other:
+			return ["(Cool:D $:: *%_)", "(Cool:D $:: $base, *%_)"]
 		}
 	}
 
@@ -82,17 +121,21 @@ enum Logarithms {
 	// `log(x)`: the natural logarithm; `log(x, base)`: the quotient of the
 	// two natural logarithms, which fails as a Num division by zero when
 	// the base is 1.
-	static func logarithm(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+	static func logarithm(_ runtime: inout Runtime, _ number: Value, _ arguments: Arguments) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let number = runtime.heap.keep(try NumericFunctions.anyOperand(&runtime, arguments, "log"))
+		runtime.heap.protect(number)
 		if arguments.count < 2 {
 			if runtime.heap.isComplex(number) {
 				return runtime.makeComplex(runtime.heap.complexParts(of: number).naturalLogarithm())
 			}
 			return .num(natural(&runtime, number))
 		}
-		let base = runtime.heap.keep(try runtime.numifyAny(arguments[1]))
+		let given = try NumberFunctions.secondNumber(&runtime, arguments, "log") { (runtime: inout Runtime) -> [String] in
+			let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+			return methodForms(NumberFunctions.kind(&runtime, of: type))
+		}
+		let base = runtime.heap.keep(given)
 		if runtime.heap.isComplex(number) || runtime.heap.isComplex(base) {
 			let value = runtime.complexNumber(ofNumber: number)
 			let radix = runtime.complexNumber(ofNumber: base)
@@ -106,16 +149,14 @@ enum Logarithms {
 		return .num(dividend / divisor)
 	}
 
-	static func binaryLogarithm(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let number = try NumericFunctions.anyOperand(&runtime, arguments, "log2")
+	static func binaryLogarithm(_ runtime: inout Runtime, _ number: Value, _: Arguments) throws(Raise) -> Value {
 		if runtime.heap.isComplex(number) {
 			return complexLogarithm(&runtime, number, base: 2)
 		}
 		return .num(binary(&runtime, number))
 	}
 
-	static func decimalLogarithm(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let number = try NumericFunctions.anyOperand(&runtime, arguments, "log10")
+	static func decimalLogarithm(_ runtime: inout Runtime, _ number: Value, _: Arguments) throws(Raise) -> Value {
 		if runtime.heap.isComplex(number) {
 			return complexLogarithm(&runtime, number, base: 10)
 		}
@@ -127,14 +168,5 @@ enum Logarithms {
 	static func complexLogarithm(_ runtime: inout Runtime, _ number: Value, base: Double) -> Value {
 		let parts = runtime.heap.complexParts(of: number).naturalLogarithm()
 		return runtime.makeComplex(parts.divided(by: ComplexNumber(real: Darwin.log(base))))
-	}
-
-	// `atanh`: infinite at 1 and -1, NaN outside them.
-	static func areaTangent(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let number = try NumericFunctions.anyOperand(&runtime, arguments, "atanh")
-		if runtime.heap.isComplex(number) {
-			throw runtime.raise(.notYetImplemented, "atanh of a Complex not yet implemented. Sorry.")
-		}
-		return .num(Darwin.atanh(Ordering.double(&runtime, number)))
 	}
 }

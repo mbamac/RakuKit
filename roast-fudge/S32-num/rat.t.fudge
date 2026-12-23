@@ -1,5 +1,3 @@
-@@ is-approx sin(5.0e0), sin(10/2), 'sin(Rat) works';
-#?rakukit skip 'stage 30: sin'
 # StrDistance is not declared yet. The last line of the list is commented out and
 # written again without that element; the plan counts the list.
 @@ '42' ~~ /.+/, StrDistance.new(:before<a>, :after('b' x 42));

@@ -89,6 +89,12 @@ private let cacheToolPrograms = [
 	CacheToolProgram(
 		label: "a failed test", code: "use Test; plan 1; ok 0, 'a'", output: "1..1\nnot ok 1 - a\n",
 		errorParts: ["# Failed test 'a'"], status: 1),
+	// The first class of a program that inherits from a built-in role makes
+	// a class of the role's type and composes a role of the library into it.
+	CacheToolProgram(
+		label: "a class that inherits from a built-in role",
+		code: "class D is Real { method Bridge { 4e0 } }; say D.new.sqrt; say D.new + 1; say D.new.cos == cos(4); say D.^mro.map(*.^name).join(' ')",
+		output: "2\n5\nTrue\nD Real Any Mu\n", errorParts: [], status: 0),
 	CacheToolProgram(label: "an error", code: "sub g { die 'boom' }; g()", output: "", errorParts: ["boom"], status: 1),
 ]
 

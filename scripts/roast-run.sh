@@ -32,12 +32,15 @@
 # own process group. The status of a run stopped by the time limit is 142 and is
 # reported as a timeout; the whole group is then stopped (TERM, then KILL), so
 # processes that the test spawned do not stay behind. Only processes that this
-# script started are ever stopped.
+# script started are ever stopped. A run that needs more memory than
+# RUN_LIMITED_MEMORY allows (see run-limited.pl) is stopped with status 140 and
+# reported as "memory limit".
 #
 # When files fail, the last line counts the failures by class: compile (the
 # compiler's "===SORRY!===" on standard error and no TAP), execution (nonzero
-# exit status without a failed assertion), assertions or plan (a "not ok", a
-# plan that is not met, a missing plan, a bail out) and timeout. The prepared
+# exit status without a failed assertion, or the memory limit), assertions or
+# plan (a "not ok", a plan that is not met, a missing plan, a bail out) and
+# timeout. The prepared
 # copy is incremental: an up-to-date copy of Roast is not copied again.
 
 # The script lives one level below the project root.
@@ -297,6 +300,9 @@ do
 	if [ "$CODE" -eq 142 ]
 	then
 		WHAT=timeout
+	elif [ "$CODE" -eq 140 ]
+	then
+		WHAT="memory limit"
 	else
 		if [ "$CODE" -ne 0 ]
 		then
@@ -332,6 +338,9 @@ do
 		if [ "$CODE" -eq 142 ]
 		then
 			N_TIMEOUT=$((N_TIMEOUT + 1))
+		elif [ "$CODE" -eq 140 ]
+		then
+			N_EXEC=$((N_EXEC + 1))
 		elif [ "$PLAN" -lt 0 ] && [ "$RAN" -eq 0 ] && grep -q '===SORRY!===' "$DIR/err"
 		then
 			N_COMPILE=$((N_COMPILE + 1))

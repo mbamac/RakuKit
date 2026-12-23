@@ -5,9 +5,6 @@
 # itself); printing the array ends the process, so the block is skipped, not todo.
 ~~76 {
 #?rakukit skip 'debt: ,= as push contradicts the ,= test of an array holding itself'
-# The constant pi does not exist yet.
-@@ throws-like { EVAL 'called pi = 4' }, X::Assignment::RO,
-#?rakukit todo 'stage 30: pi'
 # Int(1) is a coercion written as a call.
 @@ is x(Int(1), my $y = 2, 3), 3, 'declarator gets its own precedence analysis (2)';
 #?rakukit skip 'stage 36: coercion written as a call, Int(1)'

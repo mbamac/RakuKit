@@ -17,15 +17,16 @@
 
 /// The named arguments of the native call that is running, if it was made
 /// with any.
+@usableFromInline
 struct NativeNamedArguments: BitwiseCopyable {
 	// The first positional argument of the call they belong to; nil when
 	// no native call with named arguments is running.
-	var owner: UnsafePointer<Value>?
+	@usableFromInline var owner: UnsafePointer<Value>?
 	// The symbol of each name.
 	var names: UnsafePointer<UInt32>?
 	// The values, as passed; rooted by whoever made the call.
 	var values: UnsafePointer<Value>?
-	var count: Int
+	@usableFromInline var count: Int
 
 	init() {
 		owner = nil
@@ -78,8 +79,12 @@ extension Runtime {
 
 	/// The number of arguments passed by name to a native call.
 	///
+	/// Inlined because small functions ask it on every call: called, it
+	/// would be handed a copy of the whole runtime.
+	///
 	/// - Parameter arguments: The arguments the native function was called
 	///   with.
+	@inlinable @inline(__always)
 	public func namedArgumentCount(of arguments: Arguments) -> Int {
 		nativeNamed.owner == UnsafePointer(arguments.base) ? nativeNamed.count : 0
 	}

@@ -1213,6 +1213,46 @@ extension Runtime {
 		return made
 	}
 
+	/// Makes one of the built-in roles that stand in as types the class
+	/// that stands in for its companion (``builtinRoleCompanion(of:)``):
+	/// what a class inherits from when the role is written after `is`.
+	/// The type keeps its name and its place among the types, so the
+	/// class that inherits from it lists it among its parents, and finds
+	/// the methods of the role behind its own and in front of those of
+	/// the classes that follow.
+	///
+	/// The type is made a class here, the companion is recorded as the
+	/// role it stands in for, and whatever inherits from it passes for the
+	/// role. The companion is composed into it by whoever asked, with
+	/// ``beginComposition(of:into:isDirect:)``, the way the role is
+	/// composed into the class ``punType(of:)`` makes. Asked again, the
+	/// function changes nothing.
+	///
+	/// - Parameter role: A type.
+	/// - Returns: The companion to compose; `nil` when `role` is not one
+	///   of the built-in roles or has no companion, and brings nothing.
+	public mutating func classStandingIn(forBuiltinRole role: TypeID) -> TypeID? {
+		guard let companion = builtinRoleCompanion(of: role) else {
+			return nil
+		}
+		if types.classInfo(role) == nil {
+			makeClass(of: role)
+		}
+		guard let info = types.classInfo(role) else {
+			return nil
+		}
+		if info.pointee.punOf == .null {
+			info.pointee.punOf = companion
+			if let made = types.roleInfo(companion), made.pointee.pun == .null {
+				made.pointee.pun = role
+			}
+			// Every class that inherits from the type passes for the
+			// role, and for the roles the role implies.
+			declareBuiltinRole(role, doneBy: role)
+		}
+		return companion
+	}
+
 	/// Gives a value the type of a mixin.
 	///
 	/// - Parameters:

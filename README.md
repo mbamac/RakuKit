@@ -8,7 +8,7 @@ RakuKit is an interpreter of the Raku language written in Swift: a library for e
 ## Project status
 
 > [!IMPORTANT]
-> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–29 are done (as of 2026-12-23). The library version is 0.1.0, and the API may still change.
+> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–30 are done (as of 2026-12-23). The library version is 0.1.0, and the API may still change.
 
 Done so far:
 
@@ -17,17 +17,17 @@ Done so far:
 - **Tooling**: the `Test` module, `EVAL`, typed exceptions, modules, the `rakuswift` tool, an embedding API with host procedures and `async` variants.
 - **Roast chapters**: lexical conventions, literals and quoting, statements, blocks and declarations, phasers and exceptions, operators (arithmetic, comparison, set, range, flip-flop, repetition, reduction, user-defined), smartmatch, binding and feeds, junctions with autothreading, metaoperators and hyperoperators, the sequence operator (`...`) and lazy lists.
 - **Built-in types**: sets, bags and mixes (`Set`, `SetHash`, `Bag`, `BagHash`, `Mix`, `MixHash`), sized native types with wrap-around, `FatRat`, `Inf`/`NaN`, `Instant`/`Duration`, `Version`, multi-dimensional subscripts and `is DEPRECATED`.
-- **Numbers**: `Complex`, the `Numeric`, `Real` and `Rational` roles, random numbers (`rand`, `srand`), and number functions such as `expmod`, `is-prime`, `polymod`, `base` and `parse-base`. Trigonometry is the next stage.
+- **Numbers**: `Complex`, the `Numeric`, `Real` and `Rational` roles, random numbers (`rand`, `srand`), and number functions such as `expmod`, `is-prime`, `polymod`, `base` and `parse-base`, trigonometric and hyperbolic functions (also for `Complex`), and classes declared with `is Real`, `is Numeric` or `is Rational`.
 - **Lists**: searching and mapping (`first`, `grep`, `map`, lazy where the source is), one-shot `Seq` with `cache`, the `Iterator` protocol for user classes, `IterationBuffer`; grouping (`classify`, `categorize`, `rotor`), uniqueness (`unique`, `repeated`, `squish`), combinatorics (`combinations`, `permutations`, cross, zip and `roundrobin`), `reduce`/`produce`, `min`/`max`/`minmax`, `pick` and `roll`.
 - **Arrays**: slices and subscript adverbs, `splice`, autovivification of nested containers, typed, packed native, shaped and multi-dimensional arrays.
 - **Hashes**: slices and subscript adverbs, `Map`, object hashes, iteration (`keys`, `values`, `kv`, `pairs`, `antipairs`, `invert`), `push` and `append`.
 
-Next: trigonometry, signatures and multi-dispatch in full, classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
+Next: signatures and multi-dispatch in full, classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
 
-Tests at the end of stage 29 (2026-12-23, debug build):
+Tests at the end of stage 30 (2026-12-23, debug build):
 
-- **Roast**: all 468 files of the passing list (`spectest.rakukit`, including 4 stress files) pass, 44857 assertions. Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
-- **Swift tests**: 4814 run, no failures, 12 known gaps (under `xcodebuild`: 9 skipped, 2 expected failures). The collector stress mode passes on the test suites of this stage, on the core tests and on the sanity programs.
+- **Roast**: all 484 files of the passing list (`spectest.rakukit`, including 4 stress files) pass, 46657 assertions. Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
+- **Swift tests**: 4841 run, no failures, 9 skipped, 42 known-issue reports (under `xcodebuild`: 9 skipped, 6 expected failures). The collector stress mode passes on the test suites of this stage and of classes and roles, on the core tests and on the sanity programs.
 
 ## The `rakuswift` tool
 

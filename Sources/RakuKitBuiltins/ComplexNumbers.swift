@@ -10,11 +10,8 @@ import Darwin
 import RakuKitCore
 
 enum ComplexNumbers {
-	// The forms of the methods that have several, as the failure of a call
-	// on the type object lists them.
-	static let rootSignatures = ["(Cool:D $:: *%_)", "(Complex:D $:: *%_)"]
-	static let exponentialSignatures = ["(Complex:D $:: *%_)", "(Numeric:D $:: $base, *%_)"]
-	static let logarithmSignatures = ["(Complex:D $:: *%_)", "(Numeric:D $:: Cool $base, *%_)"]
+	// The forms of the method that has several, as the failure of a call on
+	// the type object lists them.
 	static let roundSignatures = ["(Complex:D $:: *%_)", "(Complex:D $:: Real(Any) $scale, *%_)"]
 
 	static func install(into runtime: inout Runtime) {
@@ -39,26 +36,20 @@ enum ComplexNumbers {
 	}
 
 	static func installFunctions(into runtime: inout Runtime) {
-		let functions: [(name: String, signatures: [String], function: (ComplexNumber) -> ComplexNumber)] = [
-			("conj", [], { $0.conjugate }),
-			("cis", [], { $0.unitAtAngle() }),
-			("sqrt", rootSignatures, { $0.squareRoot() }),
-			("log2", [], { $0.naturalLogarithm().divided(by: ComplexNumber(real: log(2.0))) }),
-			("log10", [], { $0.naturalLogarithm().divided(by: ComplexNumber(real: log(10.0))) }),
-			("floor", [], { $0.rounded { $0.rounded(.down) } }),
-			("ceiling", [], { $0.rounded { $0.rounded(.up) } }),
-			("truncate", [], { $0.rounded { $0.rounded(.towardZero) } }),
+		let functions: [(name: String, function: (ComplexNumber) -> ComplexNumber)] = [
+			("conj", { $0.conjugate }),
+			("floor", { $0.rounded { $0.rounded(.down) } }),
+			("ceiling", { $0.rounded { $0.rounded(.up) } }),
+			("truncate", { $0.rounded { $0.rounded(.towardZero) } }),
 		]
 		for entry in functions {
-			let (name, signatures, function) = entry
+			let (name, function) = entry
 			runtime.addMethod(name, to: .complex) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 				try Support.expect(1, arguments, name, &runtime)
-				let number = try invocant(&runtime, arguments, name, signatures)
+				let number = try invocant(&runtime, arguments, name)
 				return runtime.makeComplex(function(number))
 			}
 		}
-		runtime.addMethod("exp", to: .complex, exponential)
-		runtime.addMethod("log", to: .complex, logarithmMethod)
 		runtime.addMethod("round", to: .complex, roundMethod)
 		runtime.addMethod("roots", to: .complex, rootsMethod)
 		runtime.addMethod("narrow", to: .complex, narrow)
@@ -88,13 +79,23 @@ enum ComplexNumbers {
 	static func installCoolForms(into runtime: inout Runtime) {
 		runtime.addMethod("Complex", to: .cool, coolComplex)
 		runtime.addMethod("conj", to: .cool, coolConj)
-		runtime.addMethod("cis", to: .cool, coolCis)
 		runtime.addMethod("unpolar", to: .cool, coolUnpolar)
 		runtime.addMethod("roots", to: .cool, rootsMethod)
-		runtime.registerRoutine("cis", cisRoutine)
+		// The routine `cis` takes a real number and nothing that would have
+		// to be converted to one. The method of an undefined `Num` fails in
+		// the cosine it begins with.
+		NumberFunctions.install(
+			NumberFunction(
+				name: "cis",
+				domain: .real,
+				candidates: ["(Real $a)"],
+				worker: "cos",
+				workerCandidates: { $0 == .num ? ["(Num:D $:: *%_)"] : [] },
+				body: cis
+			),
+			into: &runtime)
 		runtime.registerRoutine("unpolar", unpolarRoutine)
 		runtime.registerRoutine("roots", rootsMethod)
-		runtime.declareSignature(of: "cis", RoutineSignature("($, *%)", required: 1, most: 1))
 		runtime.declareSignature(of: "unpolar", RoutineSignature("($, $, *%)", required: 2, most: 2))
 		runtime.declareSignature(of: "roots", RoutineSignature("($, $, *%)", required: 2, most: 2))
 		runtime.registerRoutine("postfix:<i>", postfixUnit)
@@ -493,30 +494,6 @@ enum ComplexNumbers {
 		return try quotient(&runtime, dividend, divisor)
 	}
 
-	// `z.exp`: e to the power z; `z.exp(base)`: `base ** z`.
-	static func exponential(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let number = try invocant(&runtime, arguments, "exp", exponentialSignatures)
-		if arguments.count == 1 {
-			return runtime.makeComplex(number.exponential())
-		}
-		try Support.expect(2, arguments, "exp", &runtime)
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		let exponent = runtime.heap.keep(runtime.makeComplex(number))
-		return try NumericOperators.power(&runtime, arguments[1], exponent)
-	}
-
-	// `z.log`: the natural logarithm; `z.log(base)`: that to a base.
-	static func logarithmMethod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let number = try invocant(&runtime, arguments, "log", logarithmSignatures)
-		if arguments.count == 1 {
-			return runtime.makeComplex(number.naturalLogarithm())
-		}
-		try Support.expect(2, arguments, "log", &runtime)
-		let base = try runtime.numifyAny(arguments[1])
-		return try logarithm(&runtime, number, base: runtime.complexNumber(ofNumber: base))
-	}
-
 	// `.narrow`: zero is the `Int` 0; a number whose imaginary part is
 	// negligible beside the real one is its real part narrowed; any other
 	// stays as it is.
@@ -569,20 +546,10 @@ enum ComplexNumbers {
 	// MARK: Polar form
 
 	// `x.cis`: the number at distance 1 and angle x.
-	static func coolCis(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try Support.expect(1, arguments, "cis", &runtime)
-		let number = try coolNumber(&runtime, arguments, "cis")
-		return runtime.makeComplex(runtime.complexNumber(ofNumber: number).unitAtAngle())
-	}
-
-	// The routine takes a real number and nothing that would have to be
-	// converted to one.
-	static func cisRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try Support.expect(1, arguments, "cis", &runtime)
-		guard let angle = try realArgument(&runtime, arguments[0]) else {
-			throw noRoutineMatch(&runtime, "cis", arguments, "(Real $a)")
-		}
-		return runtime.makeComplex(ComplexNumber(real: angle).unitAtAngle())
+	static func cis(_ runtime: inout Runtime, _ number: Value, _: Arguments) throws(Raise) -> Value {
+		let angle = runtime.heap.isComplex(number)
+			? runtime.heap.complexParts(of: number) : ComplexNumber(real: Ordering.double(&runtime, number))
+		return runtime.makeComplex(angle.unitAtAngle())
 	}
 
 	// `distance.unpolar(angle)`. On a number the angle has to be a real
@@ -614,7 +581,7 @@ enum ComplexNumbers {
 	static func unpolarRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "unpolar", &runtime)
 		guard let distance = try realArgument(&runtime, arguments[0]), let angle = try realArgument(&runtime, arguments[1]) else {
-			throw noRoutineMatch(&runtime, "unpolar", arguments, "(Real $mag, Real $angle)")
+			throw Support.noRoutineMatch(&runtime, "unpolar", arguments, candidates: ["(Real $mag, Real $angle)"])
 		}
 		return runtime.makeComplex(ComplexNumber.polar(magnitude: distance, angle: angle))
 	}
@@ -623,23 +590,6 @@ enum ComplexNumbers {
 	// would get the one of `Cool`.
 	static func noUnpolar(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		throw BufferMethods.noMethod(&runtime, arguments, "unpolar")
-	}
-
-	// The failure of a routine none of whose forms takes the arguments.
-	static func noRoutineMatch(
-		_ runtime: inout Runtime, _ routine: String, _ arguments: Arguments, _ signature: String
-	) -> Raise {
-		var described: [String] = []
-		var index = 0
-		while index < arguments.count {
-			let value = runtime.heap.decont(arguments[index])
-			described.append(runtime.typeName(of: value) + (runtime.heap.isDefined(value) ? ":D" : ":U"))
-			index += 1
-		}
-		return runtime.raise(
-			.multiNoMatch,
-			"Cannot resolve caller \(routine)(\(described.joined(separator: ", "))); none of these signatures matches:\n    \(signature)"
-		)
 	}
 
 	// MARK: Roots

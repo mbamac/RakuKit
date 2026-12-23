@@ -159,10 +159,37 @@ enum CodeIntrospection {
 		if Support.isTypeObject(runtime, invocant) {
 			throw Support.typeObjectInvocant(&runtime, method, "Code", invocant)
 		}
+		if let counts = builtinCounts(&runtime, invocant) {
+			return counts
+		}
 		guard let counts = positionalCounts(runtime, invocant) else {
 			throw runtime.fail(.invalidOperand, "\(method) needs code, not \(runtime.typeName(of: invocant))")
 		}
 		return counts
+	}
+
+	// The counts of a built-in routine held as a value (`&log`), from the
+	// description of its parameters: the code of the value hands on
+	// whatever it is called with, so its own parameters say nothing. Nil
+	// for any other code and for a routine nobody described.
+	static func builtinCounts(_ runtime: inout Runtime, _ callable: Value) -> PositionalCounts? {
+		guard runtime.heap.isClosure(callable) else {
+			return nil
+		}
+		let code = runtime.heap.code(of: callable.ref)
+		// Only such code has a record of its arguments, besides a `proto`,
+		// which may have the name of a built-in routine; it is told apart
+		// below, where the value is compared with that routine's.
+		guard runtime.heap.parameters(of: code).contains(where: { $0.kind == .arguments }) else {
+			return nil
+		}
+		let name = runtime.heap.name(ofCode: code)
+		guard let native = runtime.findRoutine(name), let signature = runtime.signature(ofRoutine: native),
+			runtime.routineValue(named: name) == callable
+		else {
+			return nil
+		}
+		return PositionalCounts(arity: signature.required, count: signature.most)
 	}
 
 	// `.count`: the most positional arguments the code takes, `Inf` when

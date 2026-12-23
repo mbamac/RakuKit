@@ -1,7 +1,12 @@
 #!/usr/bin/perl
-# run-limited.pl - run a command in its own process group with a time limit.
+# run-limited.pl - run a command in its own process group with a time limit and
+# a memory limit.
 #
 # Usage: run-limited.pl seconds home command [argument...]
+#
+# Environment:
+#   RUN_LIMITED_MEMORY  megabytes that the whole group may use together
+#                       (default 2048; 0 - no limit)
 #
 # The command runs with HOME set to "home" (only for the command: perl itself
 # may be found through the caller's HOME) and inherits standard input, output
@@ -11,8 +16,16 @@
 # that the command spawned do not outlive it, and processes of other runs do
 # not die with it.
 #
+# A time limit does not protect the machine: a program that loops while it
+# allocates can take all the memory there is, compressed and swapped, long
+# before the time is up. So the memory of the group is added up ten times a
+# second, and when it is over the limit the group is stopped with KILL at once,
+# since every further second costs gigabytes; a line on standard error says so.
+# "ulimit -v" is no help, the system does not enforce it.
+#
 # Exit status: that of the command; 128 + n when a signal n ended it; 142 when
-# the time limit stopped it; 127 when it could not be started; 2 for usage.
+# the time limit stopped it; 140 when the memory limit did; 127 when it could
+# not be started; 2 for usage.
 use strict;
 use warnings;
 use POSIX ();
@@ -21,6 +34,12 @@ use Time::HiRes qw(sleep time);
 my ($LIMIT, $HOME, @COMMAND) = @ARGV;
 if (!defined $LIMIT || $LIMIT !~ /^[0-9]+$/ || !defined $HOME || !@COMMAND) {
 	print STDERR "usage: run-limited.pl seconds home command [argument...]\n";
+	exit 2;
+}
+my $MEMORY = $ENV{RUN_LIMITED_MEMORY};
+$MEMORY = 2048 if !defined $MEMORY || $MEMORY eq '';
+if ($MEMORY !~ /^[0-9]+$/) {
+	print STDERR "run-limited.pl: RUN_LIMITED_MEMORY must be a number of megabytes\n";
 	exit 2;
 }
 
@@ -78,11 +97,44 @@ for my $name (qw(INT TERM HUP)) {
 	};
 }
 
+# group_memory - megabytes in use by the processes of the group together, or
+# undef when the system does not tell. The kernel is asked directly (the call
+# behind libproc), because "ps" may not run inside a sandbox, where most trial
+# programs do. The figure is the physical footprint, which unlike the resident
+# size counts what has been compressed or swapped out.
+sub group_memory {
+	return undef if $^O ne 'darwin';
+	my ($PROC_INFO, $LIST_PIDS, $PID_RUSAGE, $OF_GROUP) = (336, 1, 9, 2);
+	my $pids = "\0" x 4096;
+	my $bytes = syscall($PROC_INFO, $LIST_PIDS, $OF_GROUP, $PID, 0, $pids, length $pids);
+	return undef if $bytes <= 0;
+	my $sum = 0;
+	for my $member (grep { $_ > 0 } unpack('l*', substr($pids, 0, $bytes))) {
+		# struct rusage_info_v0: 16 bytes of UUID, then eight 64-bit fields,
+		# the footprint last. A process that is gone by now adds nothing.
+		my $usage = "\0" x 512;
+		next if syscall($PROC_INFO, $PID_RUSAGE, $member, 0, 0, $usage, 0) != 0;
+		$sum += (unpack('x16 Q8', $usage))[7];
+	}
+	return $sum / 2**20;
+}
+
 my $DEADLINE = time + $LIMIT;
+my $LOOK = time + 0.1;
 while (!reap(POSIX::WNOHANG())) {
 	if (time >= $DEADLINE) {
 		stop_group();
 		exit 142;
+	}
+	if ($MEMORY > 0 && time >= $LOOK) {
+		my $used = group_memory();
+		if (defined $used && $used > $MEMORY) {
+			kill('KILL', -$PID);
+			reap(0);
+			printf STDERR "run-limited.pl: stopped, %d MB in use and the limit is %d MB\n", $used, $MEMORY;
+			exit 140;
+		}
+		$LOOK = time + 0.1;
 	}
 	sleep(0.02);
 }

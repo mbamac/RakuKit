@@ -65,6 +65,11 @@ extension CodeGenerator {
 				guard !runtime.types.isRole(type), !runtime.types.isSubset(type), parent.arguments == nil else {
 					throw notYetImplemented("A class that inherits from the role or subset '\(parent.text)'", at: parent.range.lowerBound)
 				}
+				// `is Real`: the parent is the type of the role, which is
+				// made a class here. The role that brings its methods is
+				// composed into it when the class declared here is built
+				// (`emitBuiltinRoleParents`).
+				_ = runtime.classStandingIn(forBuiltinRole: type)
 				parents.append(type)
 			}
 			if declaration.roles.contains(where: { $0.name.text == "X::Control" }),
@@ -342,6 +347,7 @@ extension CodeGenerator {
 		defer { currentClass = outerClass }
 
 		setLine(position)
+		try emitBuiltinRoleParents(of: type, at: position, &runtime)
 		try emitClassCall(runtime.classIntrinsics.beginClass, type, at: position)
 		try enterScope(block.scope, block.statements, at: block.range.lowerBound, &runtime)
 		try emitPackageRoutines(of: block.scope, block.statements, at: position, &runtime)

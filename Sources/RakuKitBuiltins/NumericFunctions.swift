@@ -9,22 +9,80 @@ enum NumericFunctions {
 	static func install(into runtime: inout Runtime) {
 		let functions: [(String, NativeFunction)] = [
 			("floor", floor), ("ceiling", ceiling), ("round", round), ("truncate", truncate),
-			("sqrt", squareRoot), ("exp", exponential), ("sign", sign),
+			("sign", sign),
 		]
 		for (name, function) in functions {
-			if name == "exp" {
-				runtime.registerRoutine(name, exponentialRoutine)
-			} else {
-				runtime.registerRoutine(name, function)
-			}
+			runtime.registerRoutine(name, function)
 			runtime.addMethod(name, to: .cool, function)
 		}
+		installRootAndPower(into: &runtime)
 		for type in [TypeID.int, .num, .rat, .fatRat] {
 			runtime.addMethod("isNaN", to: type, isNaN)
 		}
 		runtime.addMethod("new", to: .int, intNew)
 		runtime.addMethod("new", to: .num, numNew)
 		runtime.registerRoutine("infix:<%%>", infixDivisible)
+	}
+
+	// `sqrt` and `exp`. The routine `exp` takes numbers only, where the
+	// method takes anything with a numeric value.
+	static func installRootAndPower(into runtime: inout Runtime) {
+		let ofNum = "(Num:D $:: *%_)"
+		let ofReal = "(Real:D $:: *%_)"
+		let ofComplex = "(Complex:D $:: *%_)"
+		let ofCool = "(Cool:D $:: *%_)"
+		NumberFunctions.install(
+			NumberFunction(
+				name: "sqrt",
+				candidates: ["(Numeric \\x)", "(Cool \\x)", "(num $a)"],
+				worker: "sqrt",
+				workerCandidates: { (kind: NumberKind) -> [String] in
+					switch kind {
+					case .integer:
+						return [ofCool, "(Int:D $:: *%_ --> Num:D)", ofReal]
+					case .rational:
+						return [ofCool, ofReal]
+					case .num:
+						return [ofCool, ofNum, ofReal]
+					case .complex:
+						return [ofCool, ofComplex]
+					case .real:
+						return [ofReal]
+					case .numeric:
+						return []
+					case .other:
+						return [ofCool]
+					}
+				},
+				body: squareRoot
+			),
+			into: &runtime)
+		let withBase = "(Numeric:D $:: $base, *%_)"
+		NumberFunctions.install(
+			NumberFunction(
+				name: "exp",
+				domain: .numeric,
+				most: 2,
+				candidates: ["(Numeric $x)", "(Numeric $x, Numeric $base)"],
+				worker: "exp",
+				workerCandidates: { (kind: NumberKind) -> [String] in
+					switch kind {
+					case .integer, .rational, .real:
+						return [ofReal, withBase]
+					case .num:
+						return [ofNum, ofReal, withBase]
+					case .complex:
+						return [ofComplex, withBase]
+					case .numeric:
+						return [withBase]
+					case .other:
+						return [ofCool, "(Cool:D $:: $base, *%_)"]
+					}
+				},
+				countsByCandidates: true,
+				body: exponential
+			),
+			into: &runtime)
 	}
 
 	// `Int.new` and `Num.new`: zero, or the number given, of the type. A
@@ -106,16 +164,6 @@ enum NumericFunctions {
 			return .int(0)
 		}
 		return try runtime.numify(value)
-	}
-
-	// The number of the first argument, a `Complex` included. A type object
-	// is refused.
-	static func anyOperand(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String) throws(Raise) -> Value {
-		let value = try argument(&runtime, arguments, name)
-		if Support.isTypeObject(runtime, value) {
-			throw Support.typeObjectInvocant(&runtime, name, runtime.typeName(of: value), value)
-		}
-		return try runtime.numifyAny(value)
 	}
 
 	// MARK: Rounding
@@ -302,33 +350,16 @@ enum NumericFunctions {
 	// MARK: Other functions
 
 	// The root of a negative real number is NaN.
-	static func squareRoot(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try expectOne(&runtime, arguments)
-		let number = try anyOperand(&runtime, arguments, "sqrt")
+	static func squareRoot(_ runtime: inout Runtime, _ number: Value, _: Arguments) throws(Raise) -> Value {
 		if runtime.heap.isComplex(number) {
 			return runtime.makeComplex(runtime.heap.complexParts(of: number).squareRoot())
 		}
 		return .num(Darwin.sqrt(Ordering.double(&runtime, number)))
 	}
 
-	// The routine `exp` takes numbers only, where the method takes anything
-	// with a numeric value.
-	static func exponentialRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		var index = 0
-		while index < arguments.count {
-			let value = runtime.heap.decont(arguments[index])
-			if runtime.heap.isStr(value) && runtime.heap.typeID(of: value) == .str {
-				throw Support.noMatch(&runtime, "exp", arguments, signatures: ["(Numeric $x)", "(Numeric $x, Numeric $base)"])
-			}
-			index += 1
-		}
-		return try exponential(&runtime, arguments)
-	}
-
 	// `exp(x)`: e to the power x, a Num; `exp(x, base)`: `base ** x`, with
 	// the types of the power operator (`exp(2, 3)` is the Int 9).
-	static func exponential(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let number = try anyOperand(&runtime, arguments, "exp")
+	static func exponential(_ runtime: inout Runtime, _ number: Value, _ arguments: Arguments) throws(Raise) -> Value {
 		if arguments.count > 1 {
 			let scope = runtime.heap.openScope()
 			defer { runtime.heap.closeScope(scope) }

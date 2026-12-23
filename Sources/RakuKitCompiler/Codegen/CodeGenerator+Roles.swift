@@ -1009,6 +1009,35 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
+	// `class C is Real`: a parent that is one of the built-in roles with
+	// methods is the class standing in for the role, which is the type of
+	// the role itself (`Runtime.classStandingIn(forBuiltinRole:)`). The
+	// role that brings the methods is composed into that class in front
+	// of the body of `C`, the first time such a class is built; the
+	// methods are then inherited, so a method `C` declares hides
+	// the one of the role, and the order of the parents decides between
+	// the role and other classes.
+	@inline(never)
+	mutating func emitBuiltinRoleParents(of type: TypeID, at position: Int, _ runtime: inout Runtime) throws {
+		for parent in runtime.types.parents(of: type) {
+			guard let companion = runtime.classStandingIn(forBuiltinRole: parent) else {
+				continue
+			}
+			let mark = nextRegister
+			let classRegister = try allocate(at: position)
+			let role = try allocate(at: position)
+			let window = try allocate(at: position)
+			let standIn = builder.constant(typeObject: parent)
+			builder.emit(.loadConst, classRegister, standIn)
+			let composed = builder.constant(typeObject: companion)
+			builder.emit(.loadConst, role, composed)
+			try emitCompositionCall(class: classRegister, role: role, isDirect: true, at: position, &runtime)
+			builder.emit(.move, window, classRegister)
+			builder.emitCallNative(runtime.roleIntrinsics.finishComposedClass, window, argumentCount: 1)
+			release(to: mark)
+		}
+	}
+
 	// MARK: Mixins
 
 	// The roles the right side of `does` or `but` names, and the value in

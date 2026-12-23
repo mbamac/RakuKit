@@ -1,14 +1,6 @@
-# atanh and the other trigonometric functions are stage 30.
-@@ cmp-ok 1e0.atanh, '==', ∞, '1e0.atanh returns ∞';
-#?rakukit skip 'stage 30: atanh'
-# The block with the trigonometric functions (16 subtests, stage 30) is hidden in
-# an embedded comment that emit opens and closes (emit joins its text with the
-# next line).
-@@ { # coverage; 2016-10-18
-#?rakukit emit skip('stage 30: trigonometry', 16); #`[[
-# The atanh assertion with Complex results is a 6.e behaviour for good; it stays
-# marked inside the hidden block, so it is right when the block comes back.
+# asinh of a huge negative value and of a negative zero follows IEEE; the
+# inherited todo is dropped, so both assertions are required.
+~~ cmp-ok asinh(my num $ = -1e200), '==', -∞, '-1e200';
+# The atanh assertion with Complex results is a 6.e behaviour for good.
 ~~ is-approx atanh(my num $ = $x), log((1+$x)/(1-$x))/2,
 #?rakukit todo '6.e behaviour'
-@@64 }
-#?rakukit emit ]]#`('stage 30: end of the skipped block'); #

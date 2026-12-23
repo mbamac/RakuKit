@@ -154,6 +154,49 @@ enum Support {
 		runtime.raise(.adHoc, "Too many positionals passed; expected \(expected) argument\(expected == 1 ? "" : "s") but got \(got)")
 	}
 
+	/// Checks the number of positional arguments, the invocant of a method
+	/// included, of a function that takes one, or one and an optional
+	/// second one.
+	///
+	/// - Parameter most: 1 or 2.
+	static func expectOne(upTo most: Int, _ arguments: Arguments, _ runtime: inout Runtime) throws(Raise) {
+		if arguments.count >= 1 && arguments.count <= most {
+			return
+		}
+		let wanted = most == 1 ? "1 argument" : "1 or \(most) arguments"
+		let verdict = arguments.count == 0 ? "Too few" : "Too many"
+		throw runtime.raise(.adHoc, "\(verdict) positionals passed; expected \(wanted) but got \(arguments.count)")
+	}
+
+	/// The failure of a routine none of whose candidates takes what it was
+	/// called with, arguments passed by name included.
+	///
+	/// - Parameters:
+	///   - routine: The name of the routine.
+	///   - arguments: The arguments the native function was called with.
+	///   - candidates: The signatures of the candidates, as the message
+	///     lists them.
+	static func noRoutineMatch(
+		_ runtime: inout Runtime, _ routine: String, _ arguments: Arguments, candidates: [String]
+	) -> Raise {
+		var described: [String] = []
+		var index = 0
+		while index < arguments.count {
+			let value = runtime.heap.decont(arguments[index])
+			described.append(runtime.typeName(of: value) + (runtime.heap.isDefined(value) ? ":D" : ":U"))
+			index += 1
+		}
+		index = 0
+		while index < runtime.namedArgumentCount(of: arguments) {
+			described.append(":" + runtime.namedArgumentName(at: index, of: arguments))
+			index += 1
+		}
+		return runtime.raise(
+			.multiNoMatch,
+			"Cannot resolve caller \(routine)(\(described.joined(separator: ", "))); none of these signatures matches:"
+				+ candidates.map { "\n    " + $0 }.joined())
+	}
+
 	/// The failure of an argument that a parameter of a built-in routine
 	/// does not accept.
 	///

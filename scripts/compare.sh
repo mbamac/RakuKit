@@ -24,7 +24,9 @@
 # (TODO diagnostics of the Test module) or the home directory still matches.
 # The language version is pinned to 6.d; a "use v6.x" line inside a script wins
 # over that. Every run has its own process group; when the time limit passes the
-# whole group is stopped (TERM, then KILL), never anything outside it.
+# whole group is stopped (TERM, then KILL), never anything outside it. The same
+# happens to a run that needs more memory than RUN_LIMITED_MEMORY allows (see
+# run-limited.pl).
 
 # The script lives one level below the project root, here and in RakuKit.
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
@@ -144,6 +146,9 @@ describe() {
 	if [ "$1" -eq 142 ]
 	then
 		echo "timeout"
+	elif [ "$1" -eq 140 ]
+	then
+		echo "memory limit"
 	else
 		echo "$1"
 	fi

@@ -1,15 +1,12 @@
 // Routines and methods installed after all the others, so that the native
-// functions registered before keep their numbers: `atan2`, `sort` as a
-// routine, the smartmatch operators as values, the text of code, and
-// `Seq.new` of an iterator object.
+// functions registered before keep their numbers: `sort` as a routine, the
+// smartmatch operators as values, the text of code, and `Seq.new` of an
+// iterator object.
 
-import Darwin
 import RakuKitCore
 
 enum LateRoutines {
 	static func install(into runtime: inout Runtime) {
-		runtime.registerRoutine("atan2", atan2Routine)
-		runtime.addMethod("atan2", to: .cool, atan2Routine)
 		runtime.registerRoutine("sort", sortRoutine)
 		runtime.registerRoutine("infix:<~~>", smartmatch)
 		runtime.registerRoutine("infix:<!~~>", negatedSmartmatch)
@@ -129,22 +126,6 @@ enum LateRoutines {
 		}
 		let flipped = BufferForms.bytes(runtime, operand).map { Value.int(~$0 & 0xFF) }
 		return runtime.makeList(flipped, type: runtime.heap.typeID(of: operand))
-	}
-
-	// MARK: Numbers
-
-	// `atan2(y, x = 1)` and `y.atan2(x = 1)`: the angle of the point (x, y)
-	// from the positive x axis, in radians, as a `Num`.
-	static func atan2Routine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		guard arguments.count == 1 || arguments.count == 2 else {
-			throw runtime.fail(.wrongArgumentCount, "atan2 takes 1 or 2 arguments, but got \(arguments.count)")
-		}
-		let y = Ordering.double(&runtime, try runtime.numify(arguments[0]))
-		var x = 1.0
-		if arguments.count == 2 {
-			x = Ordering.double(&runtime, try runtime.numify(arguments[1]))
-		}
-		return .num(Darwin.atan2(y, x))
 	}
 
 	// MARK: Lists
