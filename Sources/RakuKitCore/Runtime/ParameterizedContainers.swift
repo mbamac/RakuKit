@@ -99,6 +99,150 @@ extension Runtime {
 		return heap.typeID(of: made)
 	}
 
+	// MARK: `Positional[T]`
+
+	/// Tells whether a type takes the type of elements as an argument
+	/// without being a role of the type tables: the built-in role
+	/// `Positional`.
+	public func takesElementType(_ type: TypeID) -> Bool {
+		builtinRoles[type.raw] == .positional
+	}
+
+	/// The type `Positional[T]`, the same one every time: what is
+	/// positional and holds its elements to a type that is `T` or passes
+	/// for it. No object has it as its own; ``typeConforms(_:to:)`` and
+	/// ``isTypedContainer(_:of:)`` answer for it.
+	///
+	/// - Parameters:
+	///   - base: The built-in role `Positional`.
+	///   - element: The type of the elements.
+	/// - Throws: ``Raise`` when the type cannot be defined.
+	public mutating func parameterizedPositionalType(
+		_ base: TypeID, element: TypeID, definedness: ParameterInfo.Definedness = .any
+	) throws(Raise) -> TypeID {
+		// The same table as `Array[T]`: the base tells the entries apart,
+		// and the two bits above the element say what it has to be.
+		let key = UInt64(base.raw) << 34 | UInt64(definedness.rawValue) << 32 | UInt64(element.raw)
+		if let made = containerParameterizations[key] {
+			return made
+		}
+		var suffix = ""
+		if definedness == .defined {
+			suffix = ":D"
+		} else if definedness == .undefined {
+			suffix = ":U"
+		}
+		let name = "\(types.name(of: base))[\(types.name(of: element))\(suffix)]"
+		let made = try defineUnnamedType(name: name, parents: [base])
+		containerElementTypes[made.raw] = element
+		if definedness != .any {
+			containerElementDefinedness[made.raw] = definedness
+		}
+		containerParameterizations[key] = made
+		return made
+	}
+
+	// The type of elements `Positional[T]` was made with; nil for every
+	// other type.
+	func positionalArgument(of type: TypeID) -> TypeID? {
+		guard let element = containerElementTypes[type.raw], let base = types.parents(of: type).first,
+			builtinRoles[base.raw] == .positional
+		else {
+			return nil
+		}
+		return element
+	}
+
+	// The type of elements a type of positional objects says its objects
+	// hold: that of `Array[T]`, and for an array of a native type the
+	// native type its name is written with (`array[int8]`), also for a
+	// class derived from one. Nil for every other type.
+	func declaredElementType(ofType type: TypeID) -> TypeID? {
+		if let element = containerElementTypes[type.raw], types.parents(of: type).first == .array {
+			return element
+		}
+		let prefix = Runtime.nativeArrayTypeName + "["
+		for member in types.mro(of: type) {
+			let name = types.name(of: member)
+			if name.hasPrefix(prefix), name.hasSuffix("]") {
+				return findType(named: String(name.dropFirst(prefix.count).dropLast()))
+			}
+		}
+		return nil
+	}
+
+	// Whether a type passes for `Positional[T]`, `wanted`: it says of its
+	// objects that they hold elements of a type that is `T`, is derived
+	// from it or does it. A native type counts as the type its values
+	// have: `array[int]` passes for `Positional[Int]`, and not for
+	// `Positional[int8]`. A type that says nothing of its elements does
+	// not pass, whatever `T` is. Asked only where the type tables have
+	// answered no.
+	@inline(never)
+	func conformsToPositional(_ type: TypeID, _ wanted: TypeID) -> Bool {
+		guard var asked = positionalArgument(of: wanted), var held = declaredElementType(ofType: type) else {
+			return false
+		}
+		let wantsDefinedness = containerElementDefinedness[wanted.raw] ?? .any
+		if wantsDefinedness != .any {
+			// `Positional[Str:D]`: the elements have to be held to the
+			// same. Those of an array of a native type always have a
+			// value.
+			let isNative = types.parents(of: type).first != .array
+			let holds = isNative ? ParameterInfo.Definedness.defined : (containerElementDefinedness[type.raw] ?? .any)
+			guard holds == wantsDefinedness else {
+				return false
+			}
+		}
+		if held == asked {
+			return true
+		}
+		// A subset stands for the type it narrows, on either side: the
+		// elements are not asked one by one.
+		if types.isSubset(asked) {
+			asked = types.subsetBase(of: asked)
+		}
+		if types.isSubset(held) {
+			held = types.subsetBase(of: held)
+		}
+		return held == asked || types.isSubtype(held, of: asked) || (builtinRoles[asked.raw] != nil && typeConforms(held, to: asked))
+	}
+
+	/// What a container that holds nothing gets to hold when an element
+	/// of it is stored into or it is pushed to: an `Array` or a `Hash`,
+	/// and for a container typed `Array[T]` or `Hash[T]` one whose
+	/// elements are held to `T`.
+	///
+	/// - Parameters:
+	///   - container: The container, a variable or an element that does
+	///     not exist yet; in rooted memory.
+	///   - positional: True for an array, false for a hash.
+	/// - Returns: The empty array or hash; not rooted. The caller assigns
+	///   it to the container.
+	public mutating func vivifiedContent(for container: Value, positional: Bool) -> Value {
+		guard container.isContainer else {
+			return positional ? makeArray() : makeHash()
+		}
+		var descriptor = heap.field(container.ref, ScalarLayout.descriptor).ref
+		if DescriptorFlags(rawValue: heap.aux(of: descriptor)).contains(.vivifying) {
+			descriptor = vivifierDescriptor(container.ref)
+		}
+		let constraint = heap.field(descriptor, DescriptorLayout.constraint)
+		let facade = heap.typeID(of: constraint)
+		guard constraint.isObject, facade != .null, let element = containerElementTypes[facade.raw],
+			objectHashKeyTypes[facade.raw] == nil, types.parents(of: facade).first == (positional ? TypeID.array : TypeID.hash)
+		else {
+			return positional ? makeArray() : makeHash()
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let initial = Value.object(types.typeObject(of: element))
+		let elements = makeDescriptor(
+			constraint: element, defaultValue: initial, name: "", definedness: containerElementDefinedness[facade.raw] ?? .any)
+		heap.protect(.object(elements))
+		return positional ? makeArray(descriptor: elements) : makeHash(descriptor: elements)
+	}
+
 	/// Installs the native function of this file. Called once, when the
 	/// runtime is created, behind everything else, so that the numbers of
 	/// the native functions before it stay as they are.
@@ -116,6 +260,42 @@ extension Runtime {
 	///   - facade: Any type; the answer is false when it is no `Array[T]`
 	///     or `Hash[T]`.
 	public func isTypedContainer(_ value: Value, of facade: TypeID) -> Bool {
+		if let asked = positionalArgument(of: facade) {
+			// `Positional[T]`: an array declared with a type of elements
+			// that passes for `T`, or an object of a type that says
+			// itself what its elements are (an array of a native type).
+			guard value.isObject, heap.isDefined(value) else {
+				return false
+			}
+			guard heap.typeID(of: value) == .array else {
+				return conformsToPositional(heap.typeID(of: value), facade)
+			}
+			let held = heap.field(value.ref, ListLayout.descriptor)
+			guard held.isObject else {
+				return false
+			}
+			var element = heap.typeID(of: heap.field(held.ref, DescriptorLayout.constraint))
+			guard element != .null, element != .mu else {
+				return false
+			}
+			let wantsDefinedness = containerElementDefinedness[facade.raw] ?? .any
+			if wantsDefinedness != .any {
+				let flags = DescriptorFlags(rawValue: heap.aux(of: held.ref))
+				let holds: ParameterInfo.Definedness = flags.contains(.definite) ? .defined : flags.contains(.undefinite) ? .undefined : .any
+				guard holds == wantsDefinedness else {
+					return false
+				}
+			}
+			var wanted = asked
+			if types.isSubset(wanted) {
+				wanted = types.subsetBase(of: wanted)
+			}
+			if types.isSubset(element) {
+				element = types.subsetBase(of: element)
+			}
+			return element == wanted || types.isSubtype(element, of: wanted)
+				|| (builtinRoles[wanted.raw] != nil && typeConforms(element, to: wanted))
+		}
 		// `Hash[V,K]` keeps the type of its values in the same table, but
 		// its hashes are objects of its own type.
 		guard let element = containerElementTypes[facade.raw], objectHashKeyTypes[facade.raw] == nil, value.isObject,
@@ -378,6 +558,15 @@ enum CoreParameterizedContainers {
 			constraint: element, defaultValue: initial, name: "", definedness: runtime.containerElementDefinedness[type.raw] ?? .any)
 		runtime.heap.protect(.object(descriptor))
 		if base == .array {
+			if runtime.heap.isShaped(plain), let sizes = runtime.shape(of: plain.ref) {
+				// Made with `:shape`: an array with that shape and
+				// elements of the type. The leaves that were given a
+				// value take it; one that was not stays without, and is
+				// not held to the type.
+				let shaped = runtime.heap.keep(try runtime.makeShapedArray(descriptor: descriptor, shape: sizes))
+				try runtime.arrayStore(shaped.ref, from: plain)
+				return shaped
+			}
 			let typed = runtime.heap.keep(runtime.makeArray(descriptor: descriptor))
 			try runtime.arrayStore(typed.ref, from: plain)
 			return typed

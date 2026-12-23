@@ -6,8 +6,8 @@
 // after a literal, and the warning about a literal that nothing reads.
 //
 // Expected values come from running the language; where the language's
-// default front-end differs from what the Roast files require, the parser
-// follows the files and the test says so.
+// default front-end differs from what the language's own tests require, the
+// parser follows those tests and the test here says so.
 
 import RakuKitSyntax
 import Testing
@@ -154,11 +154,6 @@ struct TypeMethodInitializerParserTests {
 		let environment = TestEnvironment()
 		_ = try Parser.parse("my Int $x .= new", environment: environment)
 		#expect(environment.declarationLog == ["my $x"])
-	}
-
-	@Test("an array or hash declaration with .= is not yet implemented", arguments: ["my @y .= new", "my %y .= new"])
-	func notYetImplemented(code: String) {
-		#expect(failure(of: code, declared: [])?.typeName == "X::NYI", "parsing \(code)")
 	}
 
 	@Test("a pair after the call of the assignment of a variable is an argument by name")

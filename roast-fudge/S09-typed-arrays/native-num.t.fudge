@@ -1,0 +1,13 @@
+# A num32 array cannot hold 4.4 exactly, so the comparisons with the num literals
+# are skipped for num32 only; num and num64 run them. emit joins its text with the
+# next line, which builds an if/else around each group. The .keys assertion does
+# not depend on the values and runs for every type. The quote-words form of the
+# type name keeps the skip reason the first quoted string of the marker.
+~~ is @arr.values,    (4.0e0,5.0e0,4.4e0,5.2e0), ".values from a $t array";
+#?rakukit emit if $t eq <num32> { skip 'excluded: num32 cannot hold these values exactly', 2 } else {
+~~ is @arr.keys,                  ( 0, 1, 2, 3), ".keys from a $t array";
+#?rakukit emit };
+@@ is @arr.pairs,     (0=>4.0e0,1=>5.0e0,2=>4.4e0,3=>5.2e0), "[$t].pairs";
+#?rakukit emit if $t eq <num32> { skip 'excluded: num32 cannot hold these values exactly', 5 } else {
+@@ @arr[1] = @arr[0];
+#?rakukit emit };

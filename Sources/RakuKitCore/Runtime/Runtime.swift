@@ -463,6 +463,11 @@ public struct Runtime: ~Copyable {
 		// that asks which loop phasers a block has.
 		installCoreSubscriptStores()
 		installCoreLoopPhaserMarks()
+		// and the two routines of the arrays of native types.
+		installCorePackedArrays()
+		// and those of subscripts with several dimensions and of arrays
+		// with a fixed shape.
+		installCoreDimensions()
 	}
 
 	deinit {
@@ -1021,6 +1026,38 @@ public struct Runtime: ~Copyable {
 		// the hash as it was.
 		let isVivifying = flags.contains(.vivifying)
 		if isVivifying {
+			if let element = packedReferenceTarget(container) {
+				// The stand-in of an element of an array without
+				// containers: the array takes the value, at once. A small
+				// `Int` or a `Num` into an element there is of an array
+				// of full machine words is stored here, in line; what
+				// the array holds then is the value itself.
+				let storage = heap.field(element.array, ListLayout.storage)
+				if storage.isObject, element.index >= 0,
+					element.index < Int(heap.field(element.array, ExtendedListLayout.count).intValue)
+				{
+					let cell = heap.header(of: storage.ref)
+					if cell.fieldCount == 0 {
+						let place = (element.index &+ Int(heap.field(element.array, ExtendedListLayout.start).intValue)) &<< 3
+						if value.isInt, cell.aux == UInt16(ParameterInfo.Native.int.rawValue) {
+							heap.payloadPointer(storage.ref).storeBytes(of: value.intValue, toByteOffset: place, as: Int64.self)
+							heap.setField(container, ScalarLayout.value, value)
+							return
+						}
+						if value.isNum, cell.aux == UInt16(ParameterInfo.Native.num.rawValue) {
+							heap.payloadPointer(storage.ref).storeBytes(of: value.numValue, toByteOffset: place, as: Double.self)
+							heap.setField(container, ScalarLayout.value, value)
+							return
+						}
+					}
+				}
+				do {
+					try storeThroughPackedReference(value, container, element.array, at: element.index)
+				} catch {
+					throw nativeElementRefused(error, value, container, heap.field(element.array, ListLayout.descriptor).ref)
+				}
+				return
+			}
 			descriptor = vivifierDescriptor(container)
 			flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
 		}
@@ -1123,6 +1160,13 @@ public struct Runtime: ~Copyable {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(.container(container))
+		if let target = packedReferenceTarget(container) {
+			// The stand-in of an element of an array without containers:
+			// the array takes the value.
+			heap.protect(value)
+			try storeThroughPackedReference(value, container, target.array, at: target.index)
+			return
+		}
 		let native = nativeType(of: flags)
 		let stored: Value
 		if !flags.isDisjoint(with: .nativeSized) {

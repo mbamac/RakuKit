@@ -643,6 +643,22 @@ enum CoreOperators {
 			let sized = runtime.nativeType(of: DescriptorFlags(rawValue: native))
 			return try runtime.stepSized(target.ref, by: delta, returningOld: returningOld, sized)
 		}
+		if let element = runtime.packedReferenceTarget(target.ref) {
+			// An element of an array of a native integer type: the step
+			// wraps around at 64 bits, as that of a native variable does,
+			// and the array cuts the result down to its own size.
+			let held = runtime.heap.field(target.ref, ScalarLayout.value)
+			let native = runtime.packedElement(of: element.array)
+			if held.isInt, native.kind == .int {
+				let updated = Value.int(held.intValue &+ delta)
+				try runtime.assign(updated, to: target)
+				if native == .int || returningOld {
+					// A full machine word is stored as it is.
+					return returningOld ? held : updated
+				}
+				return runtime.heap.elementValue(element.array, Int64(element.index))
+			}
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		var old = runtime.heap.decont(target)
@@ -700,6 +716,13 @@ enum CoreOperators {
 			// method reads as what the class made of the new value: a
 			// bag has no weight below zero.
 			return runtime.heap.decont(target)
+		}
+		if !returningOld, let element = runtime.packedReferenceTarget(target.ref) {
+			// The element of an array of a native type reads as what the
+			// array made of the new value: it wraps around at the ends
+			// of the type.
+			let stored = runtime.heap.elementValue(element.array, Int64(element.index))
+			return stored.isAbsent ? updated : stored
 		}
 		return returningOld ? old : updated
 	}

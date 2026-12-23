@@ -88,13 +88,11 @@ struct FeedAppendProgramTests {
 	}
 
 	static let shapedCases: [PrintedCase] = [
-		PrintedCase(#"my @a = 1,2; my @b[3]; try { @a ==> @b }; say $!.^name"#, "X::IllegalOnFixedDimensionArray\n"),
+		PrintedCase(#"my @a = 1,2; my @b[3]; try { @a ==> @b }; say $!.^name; say $!.operation"#, "X::IllegalOnFixedDimensionArray\nappend\n"),
+		PrintedCase(#"my @a = 1,2; my @b[3]; try { @b <== @a }; say $!.^name; say @b.elems"#, "X::IllegalOnFixedDimensionArray\n3\n"),
 	]
 
-	@Test(
-		"a feed into an array with a shape is an error",
-		.disabled("arrays with a shape are not implemented yet"),
-		arguments: FeedAppendProgramTests.shapedCases)
+	@Test("a feed into an array with a shape is an error", arguments: FeedAppendProgramTests.shapedCases)
 	func shaped(_ testCase: PrintedCase) throws {
 		try expectPrinted(testCase)
 	}

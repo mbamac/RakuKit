@@ -21,10 +21,6 @@
 #?rakukit skip 'stage 40: s/// substitution'
 @@67 {
 #?rakukit 2 skip 'stage 40: s/// substitution'
-# Holes of a typed array (my Int @a) changed by a for loop; typed arrays are
-# stage 28.
-@@79 {
-#?rakukit skip 'stage 28: typed array my Int @a'
 # The subtest of next with a label inside list comprehensions uses the bare
 # sigil @ (stage 38) and --> in pointy blocks (stage 31).
 @@72 {

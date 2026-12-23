@@ -182,21 +182,6 @@ struct DeprecatedTraitParserTests {
 
 @Suite("Parser: a subscript of several dimensions")
 struct MultiDimensionSubscriptParserTests {
-	@Test("dimensions that are single indexes are the same as subscripts one inside the other", arguments: [
-		("@a[1;1]", "@a[1][1]"),
-		("@a.[1;1]", "@a[1][1]"),
-		("$m[1;0]", "$m[1][0]"),
-		("@a[$i;$j]", "@a[$i][$j]"),
-		("@a[$i+1;$j-1;0]", "@a[$i+1][$j-1][0]"),
-		("@a[1;0;2]", "@a[1][0][2]"),
-	])
-	func nested(code: String, nested: String) throws {
-		let shown = try tree(code, declared: dimensionVariables)
-		let expected = try tree(nested, declared: dimensionVariables)
-		#expect(shown == expected, "parsing \(code)")
-		#expect(!shown.contains("ELEMENT-AT-DIMENSIONS"), "parsing \(code): \(shown)")
-	}
-
 	@Test("a semicolon with nothing after it adds no dimension", arguments: [
 		("@a[1;]", "@a[1]"),
 		("@a[1;0;]", "@a[1;0]"),
@@ -208,28 +193,21 @@ struct MultiDimensionSubscriptParserTests {
 		#expect(shown == expected, "parsing \(code)")
 	}
 
-	@Test("a dimension that may pick several elements makes a call that takes the dimensions", arguments: [
+	@Test("a dimension of any form makes the node", arguments: [
 		"@a[0,1;0]", "@a[*;0]", "@a[1;*-1]", "@a[0;{$_}]", "@a[@a;0]", "@a[0..1;0]", "@a[f();0]",
 	])
-	func call(code: String) throws {
+	func node(code: String) throws {
 		let shown = try tree(code, declared: dimensionVariables)
-		#expect(shown.contains("(call ELEMENT-AT-DIMENSIONS (var @a)"), "parsing \(code): \(shown)")
+		#expect(shown.hasPrefix("(index-dimensions (var @a) "), "parsing \(code): \(shown)")
 	}
 
-	@Test("an assignment to a subscript of several dimensions is an assignment to the call", arguments: [
+	@Test("an assignment to a subscript of several dimensions is an assignment to the node", arguments: [
 		"@a[0;*;1] = <a b>", "@a[0,1;0] = 1, 2",
 	])
 	func assignment(code: String) throws {
 		let shown = try tree(code, declared: dimensionVariables)
-		#expect(shown.contains("ELEMENT-AT-DIMENSIONS"), "parsing \(code): \(shown)")
+		#expect(shown.contains("index-dimensions"), "parsing \(code): \(shown)")
 		#expect(shown.contains("(assign"), "parsing \(code): \(shown)")
-	}
-
-	@Test("an assignment to nested dimensions is a list assignment to the nested subscripts")
-	func nestedAssignment() throws {
-		let shown = try tree("$m[1;0] = 1, 2", declared: dimensionVariables)
-		let expected = try tree("$m[1][0] = 1, 2", declared: dimensionVariables)
-		#expect(shown == expected)
 	}
 
 	@Test("an interpolated subscript of several dimensions is read like one outside a string")
@@ -258,22 +236,23 @@ struct MultiDimensionSubscriptParserTests {
 		#expect(rejected != nil)
 	}
 
-	@Test("adverbs after a subscript of several dimensions go to the call", arguments: ["@a[0;1]:exists", "@a[*;1]:exists"])
+	@Test("adverbs after a subscript of several dimensions belong to the node", arguments: ["@a[0;1]:exists", "@a[*;1]:exists"])
 	func adverb(code: String) throws {
 		let shown = try tree(code, declared: dimensionVariables)
-		#expect(shown.hasPrefix("(call ELEMENT-AT-DIMENSIONS (var @a) "), "parsing \(code): \(shown)")
-		#expect(shown.contains("(named exists "), "parsing \(code): \(shown)")
+		#expect(shown.hasPrefix("(index-dimensions (var @a) "), "parsing \(code): \(shown)")
+		#expect(shown.contains("(adverb exists "), "parsing \(code): \(shown)")
 	}
 
-	@Test("dimensions of a hash subscript are a call of their own")
+	@Test("dimensions of a hash subscript are a node of their own")
 	func hashDimensions() throws {
 		let shown = try tree("%h{1;2}", declared: dimensionVariables)
-		#expect(shown == "(call ELEMENT-AT-KEYS (var %h) (int 1) (int 2))", "\(shown)")
+		#expect(shown == "(key-dimensions (var %h) (int 1) (int 2))", "\(shown)")
 	}
 
-	@Test("after the hyper marks the dimensions stay a call, also with an empty last one")
+	@Test("after the hyper marks an empty last dimension makes a plain subscript")
 	func afterHyper() throws {
 		let shown = try tree("@a».[1;]", declared: dimensionVariables)
-		#expect(shown.contains("ELEMENT-AT-DIMENSIONS"), "\(shown)")
+		let plain = try tree("@a».[1]", declared: dimensionVariables)
+		#expect(shown == plain, "\(shown)")
 	}
 }

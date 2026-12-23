@@ -89,13 +89,7 @@ struct DimensionProtocolProgramTests {
 		PrintedCase(positionalClass + #"try { $p[0;1] }; say $!.^name"#, "X::AdHoc\n"),
 	]
 
-	// The syntax tree does not keep the dimensions apart from nested
-	// subscripts yet, so the class sees one call for each index.
-	@Test(
-		"indexes of several dimensions go to one call",
-		.disabled("the dimensions of a subscript are not kept in the syntax tree yet"),
-		arguments: DimensionProtocolProgramTests.cases
-	)
+	@Test("indexes of several dimensions go to one call", arguments: DimensionProtocolProgramTests.cases)
 	func calls(_ testCase: PrintedCase) throws {
 		try expectListProgram(testCase)
 	}

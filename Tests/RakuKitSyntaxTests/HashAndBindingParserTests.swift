@@ -330,10 +330,10 @@ struct HashSubscriptParserTests {
 		#expect(keyed?.primary.kind == .undeclared(what: "Variable", symbol: "%g"))
 	}
 
-	@Test("keys cut by semicolons are the dimensions of a call")
+	@Test("keys cut by semicolons are the dimensions of one node")
 	func dimensions() throws {
 		let shown = try tree("%h{1; 2}", declared: syntaxVariables)
-		#expect(shown == "(call ELEMENT-AT-KEYS (var %h) (int 1) (int 2))", "\(shown)")
+		#expect(shown == "(key-dimensions (var %h) (int 1) (int 2))", "\(shown)")
 	}
 
 	@Test("keys in doubled angle brackets or guillemets are words that interpolate", arguments: [

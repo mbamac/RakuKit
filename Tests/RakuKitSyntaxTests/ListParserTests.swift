@@ -108,14 +108,6 @@ struct ArrayParserTests {
 		#expect(rejected?.typeName == "X::Comp::FailGoal", "parsing \(code)")
 	}
 
-	@Test("forms of arrays outside the supported subset are not yet implemented", arguments: [
-		"my @a[3]",
-	])
-	func notYetImplemented(code: String) {
-		let rejected = failure(of: code, declared: arrayVariables)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
-	}
-
 	@Test("a list of words in doubled brackets is a list of words", arguments: [
 		TreeCase("<<a b>>", #"(words "a" "b")"#),
 		TreeCase("<<a>>", #"(words "a")"#),

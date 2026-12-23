@@ -376,6 +376,9 @@ enum TreeSurvey {
 		/// The type of the keys of a hash declared with one
 		/// (`state %h{Any}`), if it is.
 		var keyType: TypeConstraint? = nil
+		/// The shape an array is declared with (`state @a[3]`), if it is:
+		/// the array is made with it where its storage is made.
+		var shape: ShapeDeclaration? = nil
 	}
 
 	/// The blocks an expression holds itself, not those of the expressions
@@ -472,7 +475,8 @@ enum TreeSurvey {
 					found.append(StateSite(
 						scope: block.scope, name: declaration.variable.text, sigil: declaration.variable.sigil,
 						type: declaration.type, anonymousAt: nil, initializedAt: needsGuard ? position : nil,
-						containerType: declaration.traits.containerType, keyType: declaration.traits.keyType))
+						containerType: declaration.traits.containerType, keyType: declaration.traits.keyType,
+						shape: declaration.traits.shape))
 				case .declarationList(let list):
 					guard list.scope == .state else {
 						break
@@ -823,6 +827,12 @@ enum TreeSurvey {
 				// A variable declared with a type of its own stands for
 				// an object of that type, which its declaration binds.
 				if declaration.traits.containerType != nil {
+					names.insert(declaration.variable.text)
+				}
+				// So does one declared with a shape: the array with the
+				// shape is made when the declaration runs.
+				// A `state` variable gets its array with its storage.
+				if declaration.traits.shape != nil && declaration.scope != .state {
 					names.insert(declaration.variable.text)
 				}
 			case .signatureBinding(let binding):
@@ -1241,7 +1251,8 @@ enum TreeSurvey {
 		case .contextualizer(let contextualizer):
 			visit(contextualizer.content, reach: reach, body, each: each)
 		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup, .enumDeclaration,
-			.match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .signatureBinding, .signatureLiteral:
+			.match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .signatureBinding, .signatureLiteral,
+			.dimensionSubscript:
 			// Kept out of this function, like the expressions of roles.
 			visitLaterExpression(expression, reach: reach, body, each: each)
 		case .phaser(let phaser):
@@ -1291,6 +1302,12 @@ enum TreeSurvey {
 		if let value = traits.defaultValue {
 			visit(value, reach: reach, body, each: each)
 		}
+		if let shape = traits.shape {
+			// The sizes are computed where the declaration stands.
+			for dimension in shape.dimensions {
+				visit(dimension, reach: reach, body, each: each)
+			}
+		}
 		guard reach == .unit || reach == .routine else {
 			return
 		}
@@ -1332,11 +1349,24 @@ enum TreeSurvey {
 				visit(initial, reach: reach, body, each: each)
 			}
 		case .anonymousVariable(let declaration):
+			if let shape = declaration.shape {
+				for dimension in shape.dimensions {
+					visit(dimension, reach: reach, body, each: each)
+				}
+			}
 			if let initializer = declaration.initializer {
 				switch initializer {
 				case .assign(let initial), .bind(let initial):
 					visit(initial, reach: reach, body, each: each)
 				}
+			}
+		case .dimensionSubscript(let node):
+			visit(node.base, reach: reach, body, each: each)
+			for dimension in node.dimensions {
+				visit(dimension, reach: reach, body, each: each)
+			}
+			for adverb in node.adverbs {
+				visit(adverb.value, reach: reach, body, each: each)
 			}
 		case .capture(let arguments):
 			visit(arguments, reach: reach, body, each: each)

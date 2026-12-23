@@ -167,6 +167,9 @@ enum ListOrdering {
 	// elements still to come has no last one: that is a `Failure`.
 	static func anyReverse(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
+		if runtime.heap.isShaped(invocant) {
+			try ShapedForms.refuseDimensions(&runtime, invocant, "reverse")
+		}
 		if runtime.heap.isList(invocant) && runtime.reach(of: invocant) >= .lazy {
 			let isArray = runtime.heap.isArray(invocant)
 			throw runtime.asFailure(runtime.lazyListRefused(isArray ? ".reverse" : "reverse", onto: isArray ? "Array" : "List"))
@@ -185,7 +188,7 @@ enum ListOrdering {
 		let elementAt = runtime.heap.isArray(source) ? runtime.findRoutine("postcircumfix:<[ ]>") : nil
 		var index = count - 1
 		while index >= 0 {
-			var slot = runtime.heap.listSlot(source.ref, Int64(index))
+			var slot = runtime.heap.elementValue(source.ref, Int64(index))
 			if slot.isAbsent {
 				if let elementAt {
 					slot = runtime.heap.keep(try runtime.callNative(elementAt, [source, .int(Int64(index))]))

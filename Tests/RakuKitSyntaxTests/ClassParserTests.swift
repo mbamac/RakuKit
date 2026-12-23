@@ -269,10 +269,24 @@ struct AttributeParserTests {
 
 	@Test("forms of attributes outside the supported subset are not yet implemented", arguments: [
 		"class A { has ($.a, $.b) }", "class A { has Int:D $.x = 1 }",
-		"class A { has &!cb }", "class A { has $.x .= new }",
+		"class A { has &!cb }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test(".= after a scalar attribute makes the default a method call on its type", arguments: [
+		("class A { has $.x .= new }", "(method new (type Any))"),
+		("class Box { }; class A { has Box[Int] $.foo .= new: 1, 2, 3 }", "(method new "),
+	])
+	func methodDefault(code: String, expected: String) throws {
+		let shown = try tree(code, declared: [])
+		#expect(shown.contains(expected), "parsing \(code): \(shown)")
+	}
+
+	@Test("an attribute may have a type with arguments in square brackets")
+	func parameterizedAttributeType() throws {
+		_ = try tree("class Box { }; class A { has Box[Int] $.foo }", declared: [])
 	}
 }
 

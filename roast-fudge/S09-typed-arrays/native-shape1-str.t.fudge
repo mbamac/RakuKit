@@ -1,0 +1,5 @@
+# A shaped native array is a typed Positional, and a slice of it is a List.
+~~ ok array[$T].new(:shape(5)) ~~ Positional[$T], "$t array is Positional[$t]";
+~~ ok @a ~~ Positional[$T],     "$t array is Positional[$t]";
+~~ ok @a.new ~~ Positional[$T], ".new from $t array Positional[$t]";
+~~ is-deeply @arr[^2], <a b>, 'does slice return correctly';

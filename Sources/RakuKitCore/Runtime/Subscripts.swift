@@ -33,6 +33,12 @@ public enum SubscriptProxyLayout {
 	@inlinable @inline(__always)
 	public static var isPositional: Int { 4 }
 
+	/// What the field ``isPositional`` holds instead of a truth value for
+	/// an element asked for with several indices (`$o[1;2]`): the place is
+	/// then the list of the indices, and the method is given each of them.
+	@inlinable @inline(__always)
+	public static var severalIndices: Int64 { 2 }
+
 	/// Number of fields. More than a container for a missing element has,
 	/// which is what tells the two apart.
 	@inlinable @inline(__always)
@@ -118,7 +124,7 @@ extension Runtime {
 		}
 		var position = 0
 		while position < heap.listCount(found.ref) {
-			let slot = heap.listSlot(found.ref, Int64(position))
+			let slot = heap.elementValue(found.ref, Int64(position))
 			listPush(keys, slot.isAbsent ? nilValue : heap.decont(slot))
 			position += 1
 		}
@@ -270,7 +276,20 @@ extension Runtime {
 	mutating func storeThroughProxy(_ container: ObjRef, _ value: Value) throws(Raise) -> Value {
 		let owner = heap.field(container, VivifierLayout.array)
 		let place = heap.field(container, VivifierLayout.index)
-		let positional = heap.field(container, SubscriptProxyLayout.isPositional) == .bool(true)
+		let kind = heap.field(container, SubscriptProxyLayout.isPositional)
+		if kind == .int(SubscriptProxyLayout.severalIndices) {
+			// Several indices: the method takes each, then the value.
+			var given: [Value] = []
+			var index = 0
+			let count = heap.listCount(place.ref)
+			while index < count {
+				given.append(heap.elementValue(place.ref, Int64(index)))
+				index += 1
+			}
+			given.append(value)
+			return try callMethod(classSupport.assignPos, on: owner, given)
+		}
+		let positional = kind == .bool(true)
 		let writer = positional ? classSupport.assignPos : classSupport.assignKey
 		return try callMethod(writer, on: owner, [place, value])
 	}
@@ -360,6 +379,17 @@ extension Runtime {
 				// the one element it is. The subscript gives the failure.
 				throw asFailure(raise(.adHoc, "Can not remove elements from a \(typeName(of: object))"))
 			}
+			if heap.isShaped(object), let sizes = shape(of: object.ref) {
+				// One index of an array with a fixed shape: with more
+				// dimensions it names no element, and an index outside of
+				// the one dimension is refused.
+				guard sizes.count == 1 else {
+					throw notEnoughDimensions("delete from", got: 1, needed: sizes.count)
+				}
+				guard place.position < Int64(sizes[0]) else {
+					throw dimensionOutOfRange(place.position, dimension: 1, size: sizes[0])
+				}
+			}
 			if let kind = nativeArrayKind(object) {
 				throw nativeDeletionRefused(kind)
 			}
@@ -407,7 +437,9 @@ extension Runtime {
 	public mutating func arrayDelete(_ array: ObjRef, at index: Int) -> Value {
 		// Among the elements there are: one still to come is not there.
 		var count = heap.reifiedCount(array)
-		guard index >= 0, index < count else {
+		guard index >= 0, index < count, !heap.isGuardedList(array) else {
+			// No such element, or an array this function does not take
+			// elements out of: one whose places all have a value.
 			return .absent
 		}
 		let storage = heap.field(array, ListLayout.storage).ref
@@ -417,7 +449,7 @@ extension Runtime {
 		// computed element is followed by those that are not computed yet,
 		// and taking the place away would hand its index to the next of
 		// them.
-		if index == count - 1 && !heap.field(array, ListLayout.pending).isObject {
+		if index == count - 1 && !heap.field(array, ListLayout.pending).isObject && heap.aux(of: array) & ListFlags.shaped.rawValue == 0 {
 			while count > 0 && heap.field(storage, count - 1).isAbsent {
 				count -= 1
 			}
@@ -600,7 +632,7 @@ extension Runtime {
 		}
 		var position = 0
 		while position < heap.listCount(list.ref) {
-			let slot = heap.listSlot(list.ref, Int64(position))
+			let slot = heap.elementValue(list.ref, Int64(position))
 			position += 1
 			if slot.isAbsent {
 				listPush(keys, nilValue)
@@ -632,7 +664,7 @@ extension Runtime {
 					listPush(keys, inner)
 				}
 			} else if heap.listCount(inner.ref) > 0 {
-				listPush(keys, heap.listSlot(inner.ref, 0))
+				listPush(keys, heap.elementValue(inner.ref, 0))
 			}
 		}
 		return true
@@ -700,7 +732,7 @@ extension Runtime {
 						listPush(keys, inner)
 					}
 				} else if heap.listCount(inner.ref) > 0 {
-					listPush(keys, heap.listSlot(inner.ref, 0))
+					listPush(keys, heap.elementValue(inner.ref, 0))
 				}
 				continue
 			}
@@ -791,7 +823,7 @@ extension Runtime {
 			if position >= Int64(heap.reifiedCount(object.ref)) && isLazyList(object) {
 				_ = try reifyList(object, toCount: Int(position) + 1)
 			}
-			return !heap.listSlot(object.ref, position).isAbsent
+			return !heap.elementValue(object.ref, position).isAbsent
 		}
 		if isMatch(object) {
 			let captures = matchPositionalCaptures(of: object)
@@ -833,6 +865,13 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		if positional, index.isAbsent || (index.isObject && heap.isDefined(index) && heap.typeID(of: index) == .whatever) {
 			let receiver = heap.decont(target)
+			if heap.isShaped(receiver), heap.isGuardedList(receiver.ref), !heap.header(of: receiver.ref).isTypeObject,
+				(shape(of: receiver.ref)?.count ?? 1) > 1
+			{
+				// Every element of an array with several dimensions: its
+				// leaves; without an index, the array itself.
+				return index.isAbsent ? receiver : leafSlots(of: receiver.ref)
+			}
 			if hasSubscriptMethod(classSupport.atPos, receiver), !heap.isList(receiver) {
 				// Every element of an object that is no list is the
 				// object: its class is asked for single elements only.
@@ -845,7 +884,7 @@ extension Runtime {
 		let found = try subscriptKeys(of: index, in: target, positional: positional)
 		let keys = heap.keep(found.keys)
 		guard found.isSlice else {
-			let key = heap.listCount(keys.ref) > 0 ? heap.listSlot(keys.ref, 0) : index
+			let key = heap.listCount(keys.ref) > 0 ? heap.elementValue(keys.ref, 0) : index
 			if isCode && !key.isContainer {
 				// A position code worked out is reported as such when it
 				// points in front of the first element (`@a[*-9]`).
@@ -877,8 +916,11 @@ extension Runtime {
 			}
 		}
 		let slice = heap.keep(try sliceElements(of: target, keys: keys, positional: positional, forStore: forStore && !positional))
-		if positional, !heap.isList(index), !isSeq(index), nativeArrayKind(heap.decont(target)) != nil {
-			return nativeSlice(slice, of: heap.decont(target))
+		if positional, !forStore, !heap.isList(index), !isSeq(index), heap.isPacked(heap.decont(target)) {
+			// Read with a range, the star or code, a slice of an array of
+			// a native type is such an array; one that is assigned to
+			// stays the list of its elements.
+			return try nativeSlice(slice, of: heap.decont(target), index: index)
 		}
 		return slice
 	}
@@ -900,7 +942,7 @@ extension Runtime {
 		let result = heap.keep(makeEmptyList(type: .list, capacity: count))
 		var position = 0
 		while position < heap.listCount(keys.ref) {
-			let key = heap.listSlot(keys.ref, Int64(position))
+			let key = heap.elementValue(keys.ref, Int64(position))
 			position += 1
 			if !key.isContainer && heap.isList(key) {
 				listPush(result, try sliceElements(of: target, keys: key, positional: positional, forStore: forStore))

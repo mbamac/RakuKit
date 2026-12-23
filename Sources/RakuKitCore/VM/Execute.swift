@@ -825,7 +825,7 @@ extension Runtime {
 						// Absent stands for everything the inline path does
 						// not decide: not a positional object, an index
 						// outside it, an element never assigned.
-						let element = heap.listSlot(target.ref, index.intValue)
+						let element = heap.plainSlot(target.ref, index.intValue)
 						if !element.isAbsent {
 							regs[a] = element
 							continue

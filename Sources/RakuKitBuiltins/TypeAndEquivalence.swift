@@ -114,6 +114,10 @@ enum TypeAndEquivalence {
 			guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) else {
 				return false
 			}
+			// Arrays with a shape are equivalent only with the same one.
+			if (runtime.heap.isShaped(a) || runtime.heap.isShaped(b)) && runtime.shape(of: a.ref) != runtime.shape(of: b.ref) {
+				return false
+			}
 			// The elements computed so far say nothing about the rest: a
 			// lazy object is equivalent to itself only.
 			if runtime.reach(of: a) >= .lazy || runtime.reach(of: b) >= .lazy {

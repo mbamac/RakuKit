@@ -100,7 +100,6 @@ struct StarInvocantProgramTests {
 		// The star in the arguments in parentheses stays a value
 		PrintedCase("sub g($a, $b) { $a ~ $b }; my $d = 5.&g(*); say $d.^name", "Str\n"),
 		PrintedCase("sub f($x) { $x + 1 }; say (*.&f + 1)(2)", "4\n"),
-		// A star before a multidimensional index (`*[1;0]`) waits for the stage of multidimensional indexes
 	]
 
 	@Test("a star as the invocant of .& makes code", arguments: StarInvocantProgramTests.cases)

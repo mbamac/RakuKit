@@ -176,7 +176,7 @@ enum CoreSliceBinding {
 		// The count is read again on every turn: binding an element can
 		// run code of the program.
 		while position < runtime.heap.listCount(keys.ref) {
-			let key = runtime.heap.listSlot(keys.ref, Int64(position))
+			let key = runtime.heap.elementValue(keys.ref, Int64(position))
 			position += 1
 			if !key.isContainer && runtime.heap.isList(key) {
 				runtime.listPush(result, try bindKeys(&runtime, key, &state))
@@ -221,7 +221,7 @@ enum CoreSliceBinding {
 			if try runtime.appendSubscriptKeys(key, in: state.row[0], positional: true, to: inner) {
 				runtime.listPush(result, try bindKeys(&runtime, inner, &state))
 			} else if runtime.heap.listCount(inner.ref) > 0 {
-				let one = runtime.heap.listSlot(inner.ref, 0)
+				let one = runtime.heap.elementValue(inner.ref, 0)
 				runtime.listPush(result, try bindNext(&runtime, one, &state))
 			}
 		}

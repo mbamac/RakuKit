@@ -65,6 +65,41 @@ struct WhateverCodeParserTests {
 
 // MARK: - Operators that keep the star or the routine
 
+@Suite("Parser: the star under an assignment with an operator")
+struct WhateverCompoundAssignmentParserTests {
+	static let curried: [TreeCase] = [
+		TreeCase("* *= 2", "(whatever-code 1 (op= * (whatever-param 0) (int 2)))"),
+		TreeCase("* += 1", "(whatever-code 1 (op= + (whatever-param 0) (int 1)))"),
+		TreeCase(#"* ~= "x""#, #"(whatever-code 1 (op= ~ (whatever-param 0) (str "x")))"#),
+		TreeCase("* max= 3", "(whatever-code 1 (op= max (whatever-param 0) (int 3)))"),
+		TreeCase("* ,= 1", "(whatever-code 1 (invoke (call METAOP_ASSIGN (var &infix:<,>)) (whatever-param 0) (int 1)))"),
+		TreeCase("$x += *", "(whatever-code 1 (op= + (var $x) (whatever-param 0)))"),
+		TreeCase("* += *", "(whatever-code 2 (op= + (whatever-param 0) (whatever-param 1)))"),
+		TreeCase("*+1 += 2", "(whatever-code 1 (op= + (infix + (whatever-param 0) (int 1)) (int 2)))"),
+		// The comma behind the assignment ends it.
+		TreeCase("* += 1, 2", "(list , (whatever-code 1 (op= + (whatever-param 0) (int 1))) (int 2))"),
+	]
+
+	@Test("the operator in front of = says whether the star makes code", arguments: WhateverCompoundAssignmentParserTests.curried)
+	func makesCode(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
+	}
+
+	@Test("a reversed operator with = makes code like the operator under it")
+	func metaoperator() throws {
+		let text = try tree("* R-= 3", declared: syntaxVariables)
+		#expect(text.hasPrefix("(whatever-code 1 "), "\(text)")
+	}
+
+	@Test("an operator that keeps the star as a value, = and .= make no code",arguments: [
+		"* //= 2", "* ||= 2", "* &&= 2", "* = 5", "$x = *", "* .= foo",
+	])
+	func staysValue(code: String) throws {
+		let text = try tree(code, declared: syntaxVariables)
+		#expect(!text.contains("whatever-code"), "parsing \(code): \(text)")
+	}
+}
+
 @Suite("Parser: the star where an operator leaves it alone")
 struct WhateverValueParserTests {
 	@Test("a star stays a value when an operator does not compute all its operands or builds lists and pairs", arguments: [

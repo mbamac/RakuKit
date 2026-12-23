@@ -329,6 +329,55 @@ public struct ListFlags: OptionSet, BitwiseCopyable, Sendable {
 	/// The object is a `Slip`: put into a list being built, it gives the
 	/// list its elements instead of itself.
 	public static let slip = ListFlags(rawValue: 1 << 1)
+	/// The object keeps its number of elements away from the instruction
+	/// loop: ``ListLayout/count`` reads zero, so the inline path of a
+	/// subscript never serves it, and the number is in
+	/// ``ExtendedListLayout/count``. Such an object has the fields of
+	/// ``ExtendedListLayout``; ``Heap/listCount(_:)`` and
+	/// ``Heap/listSlot(_:_:)`` know of it.
+	public static let guarded = ListFlags(rawValue: 1 << 2)
+	/// The elements have no containers: they lie as plain numbers in a
+	/// cell of bytes, or as values in the fields of the storage cell.
+	/// Always together with ``guarded``.
+	public static let packed = ListFlags(rawValue: 1 << 3)
+	/// The object has a fixed shape, in ``ExtendedListLayout/shape``.
+	public static let shaped = ListFlags(rawValue: 1 << 4)
+	/// The object is no array a program sees but the model of the arrays
+	/// of an attribute declared with a shape: an empty array of the
+	/// declared kind that keeps, in ``ExtendedListLayout/shape``, the
+	/// sizes as they were written. Every object gets an array made from
+	/// it, with the shape the sizes give then.
+	public static let shapeModel = ListFlags(rawValue: 1 << 5)
+}
+
+/// The fields a positional object has behind those of ``ListLayout`` when
+/// its header says ``ListFlags/guarded`` or ``ListFlags/shaped``.
+public enum ExtendedListLayout {
+	/// Number of elements, an `Int`: the one readers outside of the
+	/// instruction loop go by.
+	@inlinable @inline(__always)
+	public static var count: Int { 4 }
+
+	/// The place in the storage cell of the first element, an `Int`:
+	/// taking an element off the front moves it instead of the elements.
+	@inlinable @inline(__always)
+	public static var start: Int { 5 }
+
+	/// The sizes of the dimensions, a `List` of `Int`; absent for an
+	/// object without a shape.
+	@inlinable @inline(__always)
+	public static var shape: Int { 6 }
+
+	/// For an array whose elements have no containers: the container
+	/// that stood for an element in the last assignment whose result
+	/// nobody read, kept to stand for the element of the next one;
+	/// absent until there was such an assignment.
+	@inlinable @inline(__always)
+	public static var reference: Int { 7 }
+
+	/// Number of fields, those of ``ListLayout`` included.
+	@inlinable @inline(__always)
+	public static var fieldCount: Int { 8 }
 }
 
 /// The extra fields of a `Scalar` that stands for an element of an array or

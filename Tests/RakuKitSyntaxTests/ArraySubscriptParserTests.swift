@@ -15,32 +15,32 @@ private let subscriptVariables = syntaxVariables + ["$y"]
 @Suite("Parser: a hash subscript of several dimensions")
 struct HashDimensionParserTests {
 	static let treeCases: [TreeCase] = [
-		TreeCase("%h{1;2}", "(call ELEMENT-AT-KEYS (var %h) (int 1) (int 2))"),
-		TreeCase("%h{'a';'b';'c'}", #"(call ELEMENT-AT-KEYS (var %h) (str "a") (str "b") (str "c"))"#),
+		TreeCase("%h{1;2}", "(key-dimensions (var %h) (int 1) (int 2))"),
+		TreeCase("%h{'a';'b';'c'}", #"(key-dimensions (var %h) (str "a") (str "b") (str "c"))"#),
 		TreeCase(
 			"%h{<a b>; 'x', 'y'}",
-			#"(call ELEMENT-AT-KEYS (var %h) (words "a" "b") (group (list , (str "x") (str "y"))))"#),
-		TreeCase("$x{1;2}", "(call ELEMENT-AT-KEYS (var $x) (int 1) (int 2))"),
-		TreeCase("@a[0]{1;2}", "(call ELEMENT-AT-KEYS (index (var @a) (int 0)) (int 1) (int 2))"),
+			#"(key-dimensions (var %h) (words "a" "b") (list , (str "x") (str "y")))"#),
+		TreeCase("$x{1;2}", "(key-dimensions (var $x) (int 1) (int 2))"),
+		TreeCase("@a[0]{1;2}", "(key-dimensions (index (var @a) (int 0)) (int 1) (int 2))"),
 		TreeCase("%h{1;}", "(key (var %h) (int 1))"),
 	]
 
-	@Test("keys cut by semicolons make a call that takes one argument for each dimension", arguments: HashDimensionParserTests.treeCases)
+	@Test("keys cut by semicolons make a node with one expression for each dimension", arguments: HashDimensionParserTests.treeCases)
 	func shapes(_ testCase: TreeCase) throws {
 		try expectParsed(testCase, declared: subscriptVariables)
 	}
 
-	@Test("an assignment to several dimensions of a hash is an assignment to the call")
+	@Test("an assignment to several dimensions of a hash is an assignment to the node")
 	func assignment() throws {
 		let shown = try tree("%h{1;2} = 5, 6", declared: subscriptVariables)
-		#expect(shown.hasPrefix("(assign list (call ELEMENT-AT-KEYS (var %h) (int 1) (int 2)) "), "\(shown)")
+		#expect(shown.hasPrefix("(assign list (key-dimensions (var %h) (int 1) (int 2)) "), "\(shown)")
 	}
 
-	@Test("after the hyper marks the dimensions of a hash stay a call")
+	@Test("after the hyper marks the dimensions of a hash stay a node")
 	func afterHyper() throws {
 		let shown = try tree("@a».{1;2}", declared: subscriptVariables)
 		#expect(shown.hasPrefix("(call METAOP_HYPER_APPLY (var @a) "), "\(shown)")
-		#expect(shown.contains("ELEMENT-AT-KEYS"), "\(shown)")
+		#expect(shown.contains("key-dimensions"), "\(shown)")
 	}
 
 	@Test("a subscript that is not closed names the missing brace")
@@ -59,16 +59,16 @@ struct HashDimensionParserTests {
 @Suite("Parser: adverbs after a subscript of several dimensions")
 struct DimensionAdverbParserTests {
 	static let treeCases: [TreeCase] = [
-		TreeCase("@a[0;1]:exists", "(call ELEMENT-AT-DIMENSIONS (var @a) (int 0) (int 1) (named exists (name True)))"),
-		TreeCase("@a[*;1]:exists", "(call ELEMENT-AT-DIMENSIONS (var @a) (term *) (int 1) (named exists (name True)))"),
-		TreeCase("@a[0;1] :delete", "(call ELEMENT-AT-DIMENSIONS (var @a) (int 0) (int 1) (named delete (name True)))"),
+		TreeCase("@a[0;1]:exists", "(index-dimensions (var @a) (int 0) (int 1) (adverb exists (name True)))"),
+		TreeCase("@a[*;1]:exists", "(index-dimensions (var @a) (term *) (int 1) (adverb exists (name True)))"),
+		TreeCase("@a[0;1] :delete", "(index-dimensions (var @a) (int 0) (int 1) (adverb delete (name True)))"),
 		TreeCase(
 			"%h{1;2}:exists:!v",
-			"(call ELEMENT-AT-KEYS (var %h) (int 1) (int 2) (named exists (name True)) (named v (name False)))"),
-		TreeCase("%h{1;2}:delete($x)", "(call ELEMENT-AT-KEYS (var %h) (int 1) (int 2) (named delete (group (var $x))))"),
+			"(key-dimensions (var %h) (int 1) (int 2) (adverb exists (name True)) (adverb v (name False)))"),
+		TreeCase("%h{1;2}:delete($x)", "(key-dimensions (var %h) (int 1) (int 2) (adverb delete (group (var $x))))"),
 	]
 
-	@Test("each adverb is an argument passed by name to the call", arguments: DimensionAdverbParserTests.treeCases)
+	@Test("each adverb belongs to the node", arguments: DimensionAdverbParserTests.treeCases)
 	func shapes(_ testCase: TreeCase) throws {
 		try expectParsed(testCase, declared: subscriptVariables)
 	}
@@ -85,13 +85,13 @@ struct DimensionAdverbParserTests {
 @Suite("Parser: binding to a subscript of several dimensions")
 struct DimensionBindingParserTests {
 	static let treeCases: [TreeCase] = [
-		TreeCase("@a[0;*] := 1", "(bind (index (var @a) (term *)) (int 1))"),
-		TreeCase("@a[0,1;0] := 1", "(bind (index (var @a) (term *)) (int 1))"),
-		TreeCase("%h{1;2} := 1", "(bind (key (var %h) (term *)) (int 1))"),
-		TreeCase("@a[1;1] := 1", "(bind (index (index (var @a) (int 1)) (int 1)) (int 1))"),
+		TreeCase("@a[0;*] := 1", "(bind (index-dimensions (var @a) (int 0) (term *)) (int 1))"),
+		TreeCase("@a[0,1;0] := 1", "(bind (index-dimensions (var @a) (list , (int 0) (int 1)) (int 0)) (int 1))"),
+		TreeCase("%h{1;2} := 1", "(bind (key-dimensions (var %h) (int 1) (int 2)) (int 1))"),
+		TreeCase("@a[1;1] := 1", "(bind (index-dimensions (var @a) (int 1) (int 1)) (int 1))"),
 	]
 
-	@Test("a slice of several dimensions is bound like a slice, single indices like nested elements", arguments: DimensionBindingParserTests.treeCases)
+	@Test("the node of several dimensions is the target of a binding", arguments: DimensionBindingParserTests.treeCases)
 	func shapes(_ testCase: TreeCase) throws {
 		try expectParsed(testCase, declared: subscriptVariables)
 	}

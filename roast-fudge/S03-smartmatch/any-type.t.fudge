@@ -5,9 +5,3 @@
 #?rakukit emit skip('stage 38: module name as a value', 2); #`{{
 @@3 }
 #?rakukit emit }}#`('end of the skipped body');
-# Parameterized types such as Array[Str] and Positional[Str] (stage 28): the
-# whole last subtest is cut out the same way, up to the final comment line.
-@@ subtest "GH 3383" => {
-#?rakukit emit skip('stage 28: parameterized array types', 1); #`{{
-@@ # vim: expandtab shiftwidth=4
-#?rakukit emit }}#`('end of the skipped body');

@@ -2,18 +2,13 @@
 // and the join of two buffers of bytes. The types themselves are made by the
 // library.
 //
-// An element is an ordinary natively typed container, which knows nothing of
-// the array it lies in. A refused assignment has to say which element it
-// was, so the descriptor all elements share names the array, and the place
-// is looked for once an assignment has failed. Nothing here runs on the way
+// The elements lie in the array without containers (`PackedArrays.swift`).
+// The descriptor the array keeps for them is that of a natively typed
+// variable with one field more: the type the program names the elements
+// with, which the failure of a store names. Nothing here runs on the way
 // of an assignment that succeeds.
 
 extension DescriptorLayout {
-	/// Only in the descriptor of the elements of a native array: the array.
-	/// The descriptor of an attribute without a value has another field in
-	/// this place; the two are told apart by their number of fields.
-	static var nativeArray: Int { 3 }
-
 	/// Only in the descriptor of the elements of a native array: the type
 	/// object of the type the array was declared with (`int8`).
 	static var nativeElementType: Int { 4 }
@@ -30,12 +25,9 @@ extension Runtime {
 	///   - native: The native type.
 	///   - name: The name of an element, for messages.
 	///   - element: The type as the program names it.
-	///   - array: The array the elements lie in, in rooted memory.
 	/// - Returns: The descriptor; the caller roots it, by storing it into
 	///   the array.
-	public mutating func makeNativeElementDescriptor(
-		_ native: ParameterInfo.Native, name: String, element: TypeID, of array: ObjRef
-	) -> ObjRef {
+	mutating func makeNativeElementDescriptor(_ native: ParameterInfo.Native, name: String, element: TypeID) -> ObjRef {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let plain = makeNativeDescriptor(native, name: name)
@@ -48,30 +40,8 @@ extension Runtime {
 		for field in 0..<DescriptorLayout.fieldCount {
 			heap.setField(descriptor, field, heap.field(plain, field))
 		}
-		heap.setField(descriptor, DescriptorLayout.nativeArray, .object(array))
 		heap.setField(descriptor, DescriptorLayout.nativeElementType, .object(types.typeObject(of: element)))
 		return descriptor
-	}
-
-	// The descriptor for the elements of an array made like one of a native
-	// type: that of the model, but for the array it names. Both arrays lie
-	// in rooted memory; the result is not rooted.
-	@inline(never)
-	mutating func makeNativeElementDescriptor(like model: ObjRef, of array: ObjRef) -> ObjRef {
-		let old = heap.field(model, ListLayout.descriptor).ref
-		guard Int(heap.header(of: old).fieldCount) == DescriptorLayout.nativeElementFieldCount else {
-			return old
-		}
-		let fresh = heap.allocate(
-			type: .containerDescriptor,
-			fieldCount: DescriptorLayout.nativeElementFieldCount,
-			aux: heap.aux(of: old)
-		)
-		for field in 0..<DescriptorLayout.nativeElementFieldCount {
-			heap.setField(fresh, field, heap.field(old, field))
-		}
-		heap.setField(fresh, DescriptorLayout.nativeArray, .object(array))
-		return fresh
 	}
 
 	/// The word messages have for the elements of an array of a native
@@ -114,28 +84,17 @@ extension Runtime {
 		else {
 			return error
 		}
-		let array = heap.field(descriptor, DescriptorLayout.nativeArray)
-		var place: Int?
-		if heap.field(container, ScalarLayout.descriptor) == .object(core.vivifyDescriptor) {
-			let index = heap.field(container, VivifierLayout.index)
-			place = index.isInt ? Int(index.intValue) : nil
-		} else {
-			var index = 0
-			let count = heap.reifiedCount(array.ref)
-			while index < count {
-				let slot = heap.listSlot(array.ref, Int64(index))
-				if slot.isContainer && slot.ref == container {
-					place = index
-					break
-				}
-				index += 1
-			}
-		}
-		guard let number = place else {
-			// An element on its way into the array has no place yet: what
-			// adds it says what was refused.
+		// Only an assignment written straight to the subscript names the
+		// element: the container made for it says so by its size. A
+		// store through the topic of a loop or through a slice fails as
+		// the value alone does.
+		guard let target = packedReferenceTarget(container),
+			Int(heap.header(of: container).fieldCount) == PackedReferenceLayout.assignmentFieldCount,
+			heap.field(container, PackedReferenceLayout.isTopic) != .bool(true)
+		else {
 			return error
 		}
+		let number = target.index
 		clearPendingFailure()
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
@@ -184,21 +143,27 @@ extension Runtime {
 		return raise(ExceptionName("X::Delete"), "Cannot delete from \(target)", fields: [FaultField("target", .string(target))])
 	}
 
-	// A slice of a native array taken with a range, the star or code, which
-	// is of the type of the array. It holds the containers of `slice`, so
-	// that assigning to it assigns to the elements, and is therefore a list
-	// of that type and no array of its own.
+	// A slice of an array of a native type that is read with a range, the
+	// star or code: the star gives the array itself, anything else a new
+	// array of the same type with the values of `slice`, the list of the
+	// elements. An array with a fixed shape gives that list. The slice and
+	// the array lie in rooted memory; the result is not rooted.
 	@inline(never)
-	mutating func nativeSlice(_ slice: Value, of array: Value) -> Value {
+	mutating func nativeSlice(_ slice: Value, of array: Value, index: Value) throws(Raise) -> Value {
+		if isWhateverValue(heap.decont(index)) {
+			return array
+		}
+		if heap.isShaped(array) {
+			return slice
+		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
-		heap.protect(slice)
 		let count = heap.listCount(slice.ref)
-		let result = heap.keep(makeEmptyList(type: heap.typeID(of: array), capacity: count))
-		var index = 0
-		while index < count {
-			listPush(result, heap.listSlot(slice.ref, Int64(index)))
-			index += 1
+		let result = heap.keep(makePackedArray(like: array.ref, capacity: count))
+		var position = 0
+		while position < count {
+			try packedPush(result.ref, heap.elementValue(slice.ref, Int64(position)))
+			position += 1
 		}
 		return result
 	}

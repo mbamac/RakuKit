@@ -144,18 +144,34 @@ extension CodeGenerator {
 		declared.isRW = attribute.isRW && attribute.hasAccessor
 		if let constraint = attribute.type {
 			if let native = constraint.native {
-				guard attribute.variable.sigil == .scalar else {
+				guard attribute.variable.sigil == .scalar || attribute.variable.sigil == .array else {
 					throw notYetImplemented("Attributes of this kind declared with the type '\(constraint.name.text)'", at: constraint.range.lowerBound)
 				}
 				declared.native = coreNative(constraint)
-				switch native {
-				case .int:
-					declared.type = .int
-				case .num:
-					declared.type = .num
-				case .str:
-					declared.type = .str
+				if attribute.variable.sigil == .array {
+					// An array of a native type: the runtime makes it
+					// from the type the elements are named with.
+					guard let named = typeID(named: constraint.name.text, from: scope, runtime) else {
+						throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
+					}
+					declared.type = named
+				} else {
+					switch native {
+					case .int:
+						declared.type = .int
+					case .num:
+						declared.type = .num
+					case .str:
+						declared.type = .str
+					}
 				}
+			} else if constraint.arguments != nil, attribute.variable.sigil == .scalar {
+				// `has Array[Numeric] $.a`, `has Positional[Int] $.a`: the
+				// type of the arrays with elements of the type between
+				// the brackets.
+				var bare = constraint
+				bare.definedness = nil
+				declared.type = try writtenContainerType(bare, &runtime)
 			} else {
 				guard let found = typeID(named: constraint.name.text, from: scope, runtime) else {
 					throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
@@ -406,6 +422,15 @@ extension CodeGenerator {
 				let key = try allocate(at: position)
 				builder.emitLoadInt(key, Runtime.attributeKey(declaredBy: type, index: index))
 				try emitAttributeContainerType(container, key: key, at: position, &runtime)
+				release(to: mark)
+			} else if let shape = attribute.traits.shape {
+				// `has @.a[2;3]`: the class is told, when its body runs,
+				// what the arrays are made from; the sizes are read when
+				// an object is made.
+				let mark = nextRegister
+				let key = try allocate(at: position)
+				builder.emitLoadInt(key, Runtime.attributeKey(declaredBy: type, index: index))
+				try emitAttributeShape(attribute, shape, key: key, at: position, &runtime)
 				release(to: mark)
 			}
 			if attribute.traits.constraint != nil || attribute.traitDefault != nil {

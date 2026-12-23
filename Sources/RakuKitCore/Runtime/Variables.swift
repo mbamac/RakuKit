@@ -135,7 +135,11 @@ enum CoreVariables {
 		if target.isContainer {
 			let content = runtime.heap.decont(target)
 			if !runtime.heap.isDefined(content) && content != runtime.nilValue {
-				let array = runtime.makeArray()
+				// Of the type the variable is held to, when that is an
+				// array with typed elements (`my Array[Int] $u`).
+				let scope = runtime.heap.openScope()
+				defer { runtime.heap.closeScope(scope) }
+				let array = runtime.heap.keep(runtime.vivifiedContent(for: target, positional: true))
 				try runtime.assign(array, to: target)
 			}
 		}
@@ -241,9 +245,27 @@ enum CoreVariables {
 			// is still to come stays behind the one bound here.
 			_ = try runtime.reifyList(object, toCount: position + 1)
 		}
-		let bound = runtime.heap.keep(runtime.boundElement(arguments[2]))
+		var value = arguments[2]
+		let own = runtime.heap.field(object.ref, ListLayout.descriptor)
+		if own.isObject {
+			// The elements of the array are held to a type: what is bound
+			// has to be of it, like an argument of a parameter `value`.
+			value = runtime.heap.keep(try runtime.valueBound(value, heldTo: own.ref))
+		}
+		let bound = runtime.heap.keep(runtime.boundElement(value))
 		let array = object.ref
 		let count = runtime.heap.reifiedCount(array)
+		if runtime.heap.aux(of: array) & ListFlags.shaped.rawValue != 0 {
+			// An array with a fixed shape does not grow, and one with
+			// several dimensions has no element under one index.
+			let rank = runtime.shape(of: array)?.count ?? 1
+			guard rank == 1 else {
+				throw runtime.notEnoughDimensions("bind to", got: 1, needed: rank)
+			}
+			guard position < count else {
+				throw runtime.dimensionOutOfRange(Int64(position), dimension: 1, size: count)
+			}
+		}
 		runtime.reserveList(array, position + 1)
 		let storage = runtime.heap.field(array, ListLayout.storage).ref
 		// Whatever an earlier, longer life of the array left beyond its
@@ -330,7 +352,15 @@ enum CoreVariables {
 				// those in front of it with it.
 				_ = try runtime.reifyList(object, toCount: position == Int.max ? position : position + 1)
 			}
-			return .bool(!runtime.heap.listSlot(object.ref, Int64(position)).isAbsent)
+			if runtime.heap.isShaped(object), runtime.heap.isGuardedList(object.ref),
+				let sizes = runtime.shape(of: object.ref), sizes.count > 1
+			{
+				// One index of an array with several dimensions names a
+				// part of it, which is there when the index lies in the
+				// first dimension.
+				return .bool(position < sizes[0])
+			}
+			return .bool(!runtime.heap.elementValue(object.ref, Int64(position)).isAbsent)
 		}
 		if runtime.isMatch(object) {
 			return .bool(runtime.matchCapture(of: object, at: position) != runtime.nilValue)
@@ -738,6 +768,7 @@ extension Runtime {
 	}
 
 	// The native type the containers of a descriptor are declared with.
+	@inline(__always)
 	func nativeType(of flags: DescriptorFlags) -> ParameterInfo.Native {
 		if !flags.isDisjoint(with: .nativeSized) {
 			return sizedNativeType(of: flags)
@@ -772,7 +803,8 @@ extension Runtime {
 			return true
 		}
 		guard let role = builtinRoles[wanted.raw] else {
-			return false
+			// `Positional[T]`: a type that says what its elements are.
+			return containerElementTypes[wanted.raw] != nil && conformsToPositional(type, wanted)
 		}
 		let builtin: Bool
 		switch role {
@@ -921,7 +953,7 @@ extension Runtime {
 			}
 		}
 		guard fits else {
-			throw bindingTypeFailure("value", expected: expected, type: constraint, content)
+			throw bindingTypeFailure("value", expected: expected, type: constraint, content, symbol: "value")
 		}
 		return result
 	}

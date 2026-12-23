@@ -1,0 +1,3 @@
+# A missing element of a native str array is the empty string.
+~~ is @arr[5], "",   "Accessing non-existing on $t array gives empty string";
+~~ is @arr[  9],  "", "Elems before non-contiguous assign are \"\" on $t array";

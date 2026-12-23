@@ -309,7 +309,17 @@ extension CodeGenerator {
 	//
 	// From the head to the tail the loop is the innermost one. A turn
 	// that starts again goes on with the slot it has.
-	mutating func emitForHead(_ source: Expr, label: Value? = nil, at position: Int, _ runtime: inout Runtime) throws -> ForLoopState {
+	//
+	// `readsValue` says that the body gets the value of the turn and not
+	// the slot (one plain parameter): an array whose elements have no
+	// containers then gives the value without a container for it.
+	// `keepsNoElement` says that the body stores into its topic and keeps
+	// it nowhere (`CodeGenerator.topicUse`): such an array then hands out
+	// one container for every turn.
+	mutating func emitForHead(
+		_ source: Expr, label: Value? = nil, readsValue: Bool = false, keepsNoElement: Bool = false, at position: Int,
+		_ runtime: inout Runtime
+	) throws -> ForLoopState {
 		let mark = nextRegister
 		let list = try allocate(at: position)
 		let count = try allocate(at: position)
@@ -330,6 +340,11 @@ extension CodeGenerator {
 		builder.emitJump(to: test)
 		builder.bind(body)
 		builder.emit(.atPos, element, list, index)
+		if readsValue {
+			builder.markElementReadAsValue(element)
+		} else if keepsNoElement {
+			builder.markElementOfTurn(element)
+		}
 		// A turn that starts again keeps its slot: taking it once more
 		// would give the next value of a source that produces its values
 		// on demand.
@@ -374,7 +389,26 @@ extension CodeGenerator {
 		}
 		let mark = nextRegister
 		let values = try beginLoopValues(collecting, at: position, &runtime)
-		let state = try emitForHead(loop.source, label: label, at: position, &runtime)
+		// One plain parameter gets the value of the turn, which cannot be
+		// assigned to: the element is read for its value alone.
+		var readsValue = signature?.parameters.first?.variable?.sigil == .scalar
+		var keepsNoElement = false
+		if signature == nil {
+			// The topic: what the body does with it decides. A body that
+			// only reads it gets the value; one that stores into it and
+			// keeps it nowhere, and whose value nobody reads, shares one
+			// container among the turns. Anything else gets the slot.
+			switch CodeGenerator.topicUse(in: loop.body.statements) {
+			case .reads:
+				readsValue = true
+			case .writes:
+				keepsNoElement = values == nil
+			case .unknown:
+				break
+			}
+		}
+		let state = try emitForHead(
+			loop.source, label: label, readsValue: readsValue, keepsNoElement: keepsNoElement, at: position, &runtime)
 		let scratch = try values?.advanced(by: 1) ?? allocate(at: position)
 		let outerBlockIsUnread = blockValueIsUnread
 		if values != nil {
@@ -907,7 +941,22 @@ extension CodeGenerator {
 		case .for:
 			let mark = nextRegister
 			let values = try beginLoopValues(collecting, at: position, &runtime)
-			let state = try emitForHead(loop.expression, at: loop.keywordRange.lowerBound, &runtime)
+			// As for a loop with a block: what the statement does with
+			// the topic decides how the element is read.
+			var readsValue = false
+			var keepsNoElement = false
+			if modified.condition == nil {
+				switch CodeGenerator.topicUse(in: [modified.body]) {
+				case .reads:
+					readsValue = true
+				case .writes:
+					keepsNoElement = values == nil
+				case .unknown:
+					break
+				}
+			}
+			let state = try emitForHead(
+				loop.expression, readsValue: readsValue, keepsNoElement: keepsNoElement, at: loop.keywordRange.lowerBound, &runtime)
 			// The condition sees the topic of the turn too.
 			pushTopic(state.element)
 			try emitTurnStatement(modified, values, at: position, &runtime)

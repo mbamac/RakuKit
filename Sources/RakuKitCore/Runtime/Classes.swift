@@ -970,7 +970,29 @@ extension Runtime {
 		let made: Value
 		switch sigil {
 		case .array:
-			made = makeArray(descriptor: descriptor)
+			let native = info.pointee.attributes[index].declaration.native
+			let model = info.pointee.attributes[index].containerType
+			if !model.isNull && isShapeModel(.object(model)) {
+				// `has @.a[2;3]`: an array made from the model the body
+				// of the class left. The sizes were checked when the
+				// object was made; a failure here leaves a plain array.
+				do {
+					made = try makeArray(fromShapeModel: model)
+				} catch {
+					clearPendingFailure()
+					made = makeArray(descriptor: descriptor)
+				}
+			} else if !model.isNull && heap.isShaped(.object(model)) {
+				made = emptyShapedArray(like: model)
+			} else if native != .none {
+				// `has int @.a`: an array without containers, of the type
+				// the declaration names its elements with.
+				made = makeDeclaredNativeArray(
+					element: native, elementType: info.pointee.attributes[index].declaration.type,
+					name: info.pointee.attributes[index].declaration.variableName)
+			} else {
+				made = makeArray(descriptor: descriptor)
+			}
 			heap.setAux(of: made.ref, to: heap.aux(of: made.ref) | AttributeMark.unassigned)
 		case .hash:
 			made = makeHash(descriptor: descriptor)

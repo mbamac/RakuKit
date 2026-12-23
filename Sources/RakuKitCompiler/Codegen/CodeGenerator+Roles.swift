@@ -482,6 +482,8 @@ extension CodeGenerator {
 			}
 			if let container = attribute.traits.containerType {
 				try emitAttributeContainerType(container, key: key, at: declared, &runtime)
+			} else if let shape = attribute.traits.shape {
+				try emitAttributeShape(attribute, shape, key: key, at: declared, &runtime)
 			}
 			try emitAttributeTraits(attribute, key: key, at: declared, &runtime)
 			if let value = attribute.defaultValue {
@@ -775,7 +777,7 @@ extension CodeGenerator {
 		// So does a class that takes the type of its keys (`Bag[Str]`),
 		// and the array of native elements (`array[int]`).
 		if let type = typeID(named: constraint.name.text, runtime), !runtime.types.isRole(type), type != .array, type != .hash,
-			!runtime.takesKeyType(type), !runtime.isNativeArrayBase(type)
+			!runtime.takesKeyType(type), !runtime.isNativeArrayBase(type), !runtime.takesElementType(type)
 		{
 			throw compileTimeError("X::NotParametric", "\(constraint.name.text) cannot be parameterized", at: position)
 		}

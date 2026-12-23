@@ -109,4 +109,7 @@ public func installBuiltins(into runtime: inout Runtime) {
 	SubscriptAdverbs.installDeclaredForms(into: &runtime)
 	HashMethods.installConversions(into: &runtime)
 	ObjectForms.installItemForm(into: &runtime)
+	NativeArrays.installForms(into: &runtime)
+	ProcessVariables.installKernelBits(into: &runtime)
+	ShapedForms.install(into: &runtime)
 }

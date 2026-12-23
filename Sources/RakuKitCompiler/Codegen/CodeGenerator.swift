@@ -212,6 +212,17 @@ struct CodeGenerator {
 	// The variables declared with a native type, by the scope that
 	// declares them: they cannot be bound.
 	var nativeVariables: [ScopeID: Set<String>] = [:]
+	// The variables declared as arrays of a native type (`my int @a`), by
+	// the scope that declares them: an assignment to one of their elements
+	// stores into the array at once (`emitNativeElementStore`).
+	var nativeArrayVariables: [ScopeID: Set<String>] = [:]
+	// Where the assignment starts that is a statement whose value nobody
+	// reads, while that statement is compiled; -1 otherwise. The element
+	// such an assignment stores into is needed only until the store
+	// (`CodeBuilder.emitElementForStore`).
+	var unreadAssignmentStart = -1
+	// Set while the element of such an assignment is asked for.
+	var storeResultIsUnread = false
 	// Those of them, and the parameters, that are declared `int`: their
 	// arithmetic wraps around at 64 bits.
 	var nativeIntVariables: [ScopeID: Set<String>] = [:]
@@ -1045,8 +1056,14 @@ struct CodeGenerator {
 		if let type, isHash, type.native != nil {
 			throw notYetImplemented("native value types for hashes", at: type.range.lowerBound)
 		}
-		if let type, variable.scope == .our || ((isArray || isHash) && type.native != nil) {
+		if let type, variable.scope == .our, !isArray {
 			throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
+		}
+		if let type, isArray, type.native != nil, variable.scope == .my {
+			// An array of a native type: its elements have no containers.
+			try emitNewNativeArray(type, name: variable.name, into: register, at: position, &runtime)
+			nativeArrayVariables[scope, default: []].insert(variable.name)
+			return
 		}
 		switch variable.scope {
 		case .state:
@@ -1134,6 +1151,15 @@ struct CodeGenerator {
 			let key = String(variable.name.prefix(1)) + packagePrefix(of: scope) + String(variable.name.dropFirst())
 			if isHash, let keyType = keyTypedHashes[variable.range.lowerBound] {
 				try emitGlobalKeyTypedHash(key, keyType, into: register, at: position, &runtime)
+				break
+			}
+			if isArray, let type {
+				// Declared with a type of elements: the array of the
+				// package holds its elements to it.
+				try emitGlobalTypedArray(key, type, name: variable.name, into: register, at: position, &runtime)
+				if type.native != nil {
+					nativeArrayVariables[scope, default: []].insert(variable.name)
+				}
 				break
 			}
 			let container = runtime.globalVariable(key)
@@ -1376,6 +1402,11 @@ struct CodeGenerator {
 			let isLast = index == statements.count - 1
 			let unread = !isLast || listIsUnread
 			blockValueIsUnread = blocksAreUnread(in: statement, unread: unread, listIsUnread: listIsUnread)
+			if unread, case .expression(let expression) = statement.kind, case .assignment = expression.kind {
+				unreadAssignmentStart = expression.range.lowerBound
+			} else {
+				unreadAssignmentStart = -1
+			}
 			if isLast {
 				loopValueIsRead = loopIsRead
 				try emitStatement(statement, into: target, &runtime)

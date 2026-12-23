@@ -1,0 +1,5 @@
+# A partially dimensioned view works.
+~~ lives-ok { @arr[*;0] }, 'Partially dimensioned view lives';
+# Deleting out of bounds dies here; the default value is returned only by 6.e.
+~~ is-deeply (try @arr[2;0]:delete), @arr.default,
+#?rakukit 2 todo '6.e behaviour'

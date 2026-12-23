@@ -35,6 +35,8 @@ struct NativeArrayProgramTests {
 		PrintedCase(#"say array[int8].new(1..3).raku; say array[num].new(1e0, 2e0).deepmap(* + 1).raku"#, "array[int8].new(1, 2, 3)\narray[num].new(2e0, 3e0)\n"),
 		PrintedCase(#"say array[int8].new(1, 2) eqv (1, 2); say array[int8].new(1) eqv array[int8].new(1)"#, "False\nTrue\n"),
 		PrintedCase(#"say array[int8].new(1, 2).Array.raku; say array[int8].new(1, 2).List.raku"#, "[1, 2]\n(1, 2)\n"),
+		PrintedCase(#"say array[uint64].new(18446744073709551615).raku; say array[int16].new(40000).raku"#, "array[uint64].new(18446744073709551615)\narray[int16].new(-25536)\n"),
+		PrintedCase(#"my @a := array[int].new(1, 2); try { @a = lazy 1..3 }; say $!.^name; say @a.raku"#, "X::Cannot::Lazy\narray[int].new(1, 2)\n"),
 	]
 
 	@Test("a natively typed array reads, writes and grows", arguments: NativeArrayProgramTests.cases)
@@ -61,6 +63,8 @@ struct NativeArrayErrorProgramTests {
 		PrintedCase(#"my @a := array[int8].new; try { @a.pop }; say $!.^name; say $!.message"#, "X::Cannot::Empty\nCannot pop from an empty array[int8]\n"),
 		PrintedCase(#"my @a := array[str].new; try { @a.shift }; say $!.^name"#, "X::Cannot::Empty\n"),
 		PrintedCase(#"try { array.new(1) }; say $!.^name"#, "X::MustBeParametric\n"),
+		PrintedCase(#"try { array[int].new(1, "x") }; say $!.^name; say $!.message"#, "X::AdHoc\nThis type cannot unbox to a native integer: P6opaque, Str\n"),
+		PrintedCase(#"try { array[int].new(1..*) }; say $!.^name"#, "X::Cannot::Lazy\n"),
 	]
 
 	@Test("binding, deleting and values of another type are refused", arguments: NativeArrayErrorProgramTests.cases)

@@ -257,6 +257,11 @@ extension Runtime {
 			heap.setField(object, HashLayout.used, heap.field(fresh.ref, HashLayout.used))
 			return twin
 		}
+		if heap.isPacked(target) {
+			// The elements are plain numbers or values: the twin is a copy
+			// of them, and the array goes on with those it has.
+			return packedCopy(of: object)
+		}
 		let twin = heap.keep(makeEmptyList(type: heap.typeID(of: target)))
 		copyListFields(from: object, to: twin.ref)
 		// The elements there are; a part still to come is shared by the
@@ -293,6 +298,11 @@ extension Runtime {
 		heap.setField(target, ListLayout.descriptor, heap.field(source, ListLayout.descriptor))
 		heap.setField(target, ListLayout.count, heap.field(source, ListLayout.count))
 		heap.setField(target, ListLayout.pending, heap.field(source, ListLayout.pending))
+		if heap.isGuardedList(source) && heap.isGuardedList(target) {
+			heap.setField(target, ExtendedListLayout.count, heap.field(source, ExtendedListLayout.count))
+			heap.setField(target, ExtendedListLayout.start, heap.field(source, ExtendedListLayout.start))
+			heap.setField(target, ExtendedListLayout.shape, heap.field(source, ExtendedListLayout.shape))
+		}
 	}
 
 	// The same for an associative object.
@@ -370,6 +380,14 @@ extension Runtime {
 	// it has to be: as long as it was then, unless it holds elements
 	// further on.
 	mutating func removeLocalizedElement(of array: ObjRef, at position: Int, countBefore: Int) {
+		if heap.isGuardedList(array) {
+			// Every place up to the end has a value: the array is only
+			// made as short as it was.
+			if heap.isPacked(.object(array)) {
+				packedTruncate(array, to: countBefore)
+			}
+			return
+		}
 		var count = heap.reifiedCount(array)
 		if position < count {
 			heap.setField(heap.field(array, ListLayout.storage).ref, position, .absent)

@@ -877,6 +877,23 @@ extension Runtime {
 				// `Bag[Str]`: a class that takes the type of its keys.
 				return try parameterizedKeyedType(role, key: heap.typeID(of: arguments[0]))
 			}
+			if arguments.count == 1, takesElementType(role), arguments[0].isObject, heap.header(of: arguments[0].ref).isTypeObject {
+				// `Positional[Int]`: what is positional with elements of
+				// the type.
+				return try parameterizedPositionalType(role, element: heap.typeID(of: arguments[0]))
+			}
+			if arguments.count == 1, takesElementType(role), arguments[0].isObject,
+				let narrowed = findType(named: Runtime.definiteTypeName), heap.typeID(of: arguments[0]) == narrowed
+			{
+				// `Positional[Str:D]`: a type narrowed to instances or to
+				// type objects is a value that holds the type.
+				let element = heap.field(arguments[0].ref, DefiniteTypeLayout.type)
+				let wantsDefined = heap.field(arguments[0].ref, DefiniteTypeLayout.wantsDefined).intValue != 0
+				if element.isObject, heap.header(of: element.ref).isTypeObject {
+					return try parameterizedPositionalType(
+						role, element: heap.typeID(of: element), definedness: wantsDefined ? .defined : .undefined)
+				}
+			}
 			if arguments.count == 1, isNativeArrayBase(role) {
 				// `array[int]`: the library keeps one type for each native
 				// element type.

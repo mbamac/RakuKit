@@ -113,7 +113,7 @@ enum ListRoutines {
 			var slots: [Value] = []
 			var index = start
 			while index < end {
-				let slot = runtime.heap.listSlot(list.ref, index)
+				let slot = runtime.heap.elementValue(list.ref, index)
 				slots.append(slot.isAbsent ? runtime.listValue(list.ref, Int(index)) : slot)
 				index += 1
 			}

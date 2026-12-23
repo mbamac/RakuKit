@@ -448,7 +448,7 @@ extension CodeGenerator {
 		}
 		for site in TreeSurvey.stateSites(inBlocksOf: statements) {
 			if !site.name.isEmpty {
-				if let type = site.type, type.native != nil {
+				if let type = site.type, type.native != nil, site.sigil != .array {
 					throw notYetImplemented("A state variable of a native type", at: type.range.lowerBound)
 				}
 				var key = CodeGenerator.stateHomeName(site.name, in: site.scope)
@@ -458,7 +458,11 @@ extension CodeGenerator {
 				if registers[key] == nil {
 					let home = try allocate(at: position)
 					registers[key] = home
-					if let container = site.containerType {
+					if let shape = site.shape, site.sigil == .array {
+						// `state @a[3]`: one array with the shape for all
+						// the times the block is entered.
+						try emitShapedArray(type: site.type, name: site.name, shape, into: home, at: position, &runtime)
+					} else if let container = site.containerType {
 						try emitStateContainerOfType(container, into: home, at: position, &runtime)
 					} else if let keyType = site.keyType {
 						// `state %h{Any}`: a hash that keeps its keys as

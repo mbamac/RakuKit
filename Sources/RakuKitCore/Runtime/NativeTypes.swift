@@ -50,6 +50,7 @@ extension Runtime {
 	}
 
 	// The native type of a descriptor whose flags name a size.
+	@inline(__always)
 	func sizedNativeType(of flags: DescriptorFlags) -> ParameterInfo.Native {
 		if flags.contains(.nativeNum) {
 			return .num32

@@ -111,7 +111,8 @@ my sub values-to-choose-from(Mu \source) is raw {
 		my @values = source.WHO.values;
 		return @values.List if @values.elems;
 	}
-	source.list
+	# With several dimensions they are read by number from the leaves.
+	HAS-DIMENSIONS(source) ?? SHAPED-LEAVES(source) !! source.list
 }
 
 # How many values `pick` is asked for; `Inf` for all of them.
@@ -419,6 +420,7 @@ class RakuKit::Core::Any {
 	# empty list.
 	method keys() {
 		return () unless self.defined;
+		return SHAPED-INDEXED(self, 'keys') if HAS-DIMENSIONS(self);
 		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			my $index = 0;
 			for self -> Mu \value {
@@ -430,6 +432,7 @@ class RakuKit::Core::Any {
 
 	method kv() {
 		return () unless self.defined;
+		return SHAPED-INDEXED(self, 'kv') if HAS-DIMENSIONS(self);
 		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			my $index = 0;
 			for self -> Mu \value {
@@ -442,6 +445,7 @@ class RakuKit::Core::Any {
 
 	method pairs() {
 		return () unless self.defined;
+		return SHAPED-INDEXED(self, 'pairs') if HAS-DIMENSIONS(self);
 		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			my $index = 0;
 			for self -> Mu \value {
@@ -453,6 +457,7 @@ class RakuKit::Core::Any {
 
 	method antipairs() {
 		return () unless self.defined;
+		return SHAPED-INDEXED(self, 'antipairs') if HAS-DIMENSIONS(self);
 		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			my $index = 0;
 			for self -> Mu \value {
@@ -468,6 +473,7 @@ class RakuKit::Core::Any {
 	# among the values is an error. Nothing for a type object.
 	method invert() {
 		return () unless self.defined;
+		return SHAPED-INDEXED(self, 'invert') if HAS-DIMENSIONS(self);
 		SEQUENCE-LAZY-LIKE(SEQUENCE-PASSES-TAKE(gather {
 			for self -> Mu \pair {
 				unless pair ~~ Pair {
@@ -517,7 +523,7 @@ class RakuKit::Core::Any {
 			return Nil;
 		}
 		if $end {
-			my $values = self.list;
+			my $values = HAS-DIMENSIONS(self) ?? SHAPED-LEAVES(self) !! self.list;
 			my $index = $values.elems;
 			while $index > 0 {
 				$index--;
@@ -548,7 +554,7 @@ class RakuKit::Core::Any {
 			return ().Seq if $passed > 0 && !iterator.skip-at-least($passed);
 			return Seq.new(iterator);
 		}
-		my $values = self.list;
+		my $values = HAS-DIMENSIONS(self) ?? SHAPED-LEAVES(self) !! self.list;
 		die X::Cannot::Lazy.new(action => 'tail') if $values.is-lazy;
 		my $total = $values.elems;
 		if !$count.defined {

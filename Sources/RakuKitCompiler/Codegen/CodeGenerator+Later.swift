@@ -83,6 +83,8 @@ extension CodeGenerator {
 			try emitSignatureLiteral(literal, at: position, into: target, &runtime)
 		case .imaginary(let literal):
 			try emitImaginary(literal, range: expression.range, into: target, &runtime)
+		case .dimensionSubscript:
+			try emitDimensionSubscript(expression, .element, into: target, &runtime)
 		default:
 			throw internalError("Not an expression of this kind", at: position)
 		}
@@ -193,11 +195,17 @@ extension CodeGenerator {
 			builder.emit(.newScalar, target, descriptor)
 		case .array, .hash:
 			var descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: name)
-			if let type {
-				// The type is that of the elements.
-				guard type.native == nil else {
+			if let type, type.native != nil {
+				guard sigil == .array else {
 					throw notYetImplemented("Variables of this kind declared with the type '\(type.text)'", at: type.range.lowerBound)
 				}
+				// An array of a native type: its elements have no
+				// containers.
+				try emitNewNativeArray(type, name: name, into: target, at: position, &runtime)
+				return
+			}
+			if let type {
+				// The type is that of the elements.
 				let types = try declaredVariableTypes(type, &runtime)
 				descriptor = builder.constant(
 					descriptorWithConstraint: types.constraint, defaultType: types.initial, name: name,
@@ -227,7 +235,11 @@ extension CodeGenerator {
 			storage = try makeKeyTypedHash(keyType, values: type, name: name, &runtime)
 		} else if name.hasPrefix("@") || name.hasPrefix("%") {
 			if let type {
-				throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
+				guard name.hasPrefix("@") else {
+					throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
+				}
+				// Held by the scope of roots of the whole generation.
+				return try makeTypedArray(type, name: name, &runtime)
 			}
 			storage = name.hasPrefix("@") ? runtime.makeArray() : runtime.makeHash()
 		} else if let type {
@@ -317,6 +329,12 @@ extension CodeGenerator {
 		let range = declaration.variable.range
 		for phaser in traits.phasers {
 			try emitVariablePhaser(phaser, of: declaration.variable, &runtime)
+		}
+		if let shape = traits.shape {
+			// `my @a[2;3]`: the variable stands for an array with that
+			// shape, made when the declaration runs.
+			try emitShapedDeclaration(declaration, shape, at: position, into: target, &runtime)
+			return
 		}
 		if let container = traits.containerType {
 			// `is Map`: the variable stands for an object of that type.
@@ -477,6 +495,9 @@ extension CodeGenerator {
 		} else if let keyType = declaration.keyType {
 			// `my %{Any}`: a hash that keeps its keys as objects.
 			try emitKeyTypedHash(keyType, values: declaration.type, into: target, at: position, &runtime)
+		} else if let shape = declaration.shape, declaration.sigil == .array {
+			// `my int @[5]`: an array with the shape.
+			try emitShapedArray(type: declaration.type, name: "", shape, into: target, at: position, &runtime)
 		} else {
 			try emitFreshContainer(sigil: declaration.sigil, type: declaration.type, into: target, at: position, &runtime)
 		}
@@ -1442,15 +1463,25 @@ extension CodeGenerator {
 		}
 		// A return value is not coerced yet: said aloud, since checking it
 		// against the target alone would refuse what the type takes.
-		guard constraint.arguments == nil, constraint.native == nil, !isCoerced(constraint, runtime) else {
+		guard constraint.native == nil, !isCoerced(constraint, runtime) else {
 			throw notYetImplemented("The return type '\(constraint.text)'", at: constraint.range.lowerBound)
 		}
-		guard let found = typeID(named: constraint.name.text, runtime) else {
-			throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
+		let type: TypeID
+		if constraint.arguments != nil {
+			// `Positional[Int]`, `Array[Str]`: what is positional, or an
+			// array, with elements of the type; the runtime asks the
+			// value what its elements are.
+			var bare = constraint
+			bare.definedness = nil
+			type = try writtenContainerType(bare, &runtime)
+		} else {
+			guard let found = typeID(named: constraint.name.text, runtime) else {
+				throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
+			}
+			// A subset stands for the type it refines, as it does for a
+			// parameter; its condition is not asked here.
+			type = runtime.types.subsetBase(of: found)
 		}
-		// A subset stands for the type it refines, as it does for a
-		// parameter; its condition is not asked here.
-		let type = runtime.types.subsetBase(of: found)
 		var definedness: Int64 = 0
 		switch constraint.definedness {
 		case .defined?:

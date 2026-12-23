@@ -159,7 +159,9 @@ extension Runtime {
 		// The count is read again on every turn: computing the values of
 		// an element can run code of the program.
 		while position < heap.reifiedCount(list.ref) {
-			let slot = heap.listSlot(list.ref, Int64(position))
+			// An element without a container goes as one that stores into
+			// its array.
+			let slot = elementSlot(list.ref, position)
 			if !slot.isAbsent {
 				try appendLeaves(of: slot, to: leaves, depth: depth + 1)
 			} else if heap.isArray(list) {

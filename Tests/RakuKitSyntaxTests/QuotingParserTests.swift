@@ -150,6 +150,25 @@ struct QuoteDelimiterTests {
 	}
 }
 
+@Suite("Parser: a declared name that is also a quoting word")
+struct QuotingWordNameTests {
+	@Test("in front of a closing bracket, or once declared, the word is the name", arguments: [
+		"class Box { }; class Q { }; my Box[Q] $p",
+		"class Q { }; sub f($t) { }; f(Q)",
+		"class Q { }; { Q }",
+		"class Q { }; say <a Q>",
+	])
+	func name(code: String) throws {
+		_ = try tree(code, declared: syntaxVariables)
+	}
+
+	@Test("a role of that name takes arguments in square brackets")
+	func parameterized() throws {
+		let shown = try tree("role Q[::T] { }; my Q[Int] $q", declared: syntaxVariables)
+		#expect(shown.contains("Q[Int]"), "\(shown)")
+	}
+}
+
 // MARK: - Interpolation
 
 @Suite("Parser: variables, blocks and subscripts in strings")

@@ -107,7 +107,7 @@ enum ListMethods {
 		while index < count {
 			// An element of an array that was never assigned is the
 			// default of the array's elements.
-			let slot = runtime.heap.listSlot(content.ref, Int64(index))
+			let slot = runtime.heap.elementValue(content.ref, Int64(index))
 			runtime.listPush(slip, slot.isAbsent ? runtime.listValue(content.ref, index) : slot)
 			index += 1
 		}
@@ -135,7 +135,15 @@ enum ListMethods {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let source = runtime.heap.keep(try listOf(&runtime, invocant))
-		let array = runtime.heap.keep(runtime.makeArray())
+		// The leaves of an array with a shape keep the type of its elements.
+		var descriptor = ObjRef.null
+		if runtime.heap.isShaped(source) && !runtime.heap.isPacked(source) {
+			let own = runtime.heap.field(source.ref, ListLayout.descriptor)
+			if own.isObject {
+				descriptor = own.ref
+			}
+		}
+		let array = runtime.heap.keep(runtime.makeArray(descriptor: descriptor))
 		guard runtime.heap.isList(source) && !Support.isTypeObject(runtime, source) else {
 			try runtime.arrayPush(array, source)
 			return array
@@ -179,9 +187,10 @@ enum ListMethods {
 		let list = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
 		var index = 0
 		while index < count && index < runtime.heap.listCount(source.ref) {
-			let slot = runtime.heap.listSlot(source.ref, Int64(index))
+			let slot = runtime.heap.elementValue(source.ref, Int64(index))
 			if slot.isAbsent {
-				runtime.listPush(list, runtime.nilValue)
+				// A leaf nothing was stored into reads as the default.
+				runtime.listPush(list, runtime.heap.isShaped(source) ? runtime.listValue(source.ref, index) : runtime.nilValue)
 			} else {
 				runtime.listPush(list, isArray ? runtime.heap.decont(slot) : slot)
 			}
@@ -219,6 +228,9 @@ enum ListMethods {
 		if runtime.isLazyList(invocant) {
 			return try runtime.makeSeq(over: invocant)
 		}
+		if runtime.heap.isPacked(invocant) {
+			return packedElements(&runtime, invocant)
+		}
 		if runtime.heap.isList(invocant) {
 			return runtime.makeSeq(of: try withoutHoles(&runtime, invocant))
 		}
@@ -233,6 +245,24 @@ enum ListMethods {
 		return try listOf(&runtime, invocant)
 	}
 
+	// `.values` of a native array: a `List` of containers that stand for its
+	// elements, so that they can be assigned to. The array lies in rooted
+	// memory; the result is not rooted.
+	static func packedElements(_ runtime: inout Runtime, _ array: Value) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let count = runtime.heap.listCount(array.ref)
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
+		var index = 0
+		while index < count {
+			// Into the list at once: there is room, so nothing is made
+			// between the two.
+			runtime.listPush(result, runtime.elementSlot(array.ref, index))
+			index += 1
+		}
+		return result
+	}
+
 	// A positional object whose elements are all there, for a sequence to
 	// be made of: the object itself, or for an array with elements never
 	// assigned a list with the container the subscript gives in the place
@@ -242,6 +272,23 @@ enum ListMethods {
 	static func withoutHoles(_ runtime: inout Runtime, _ list: Value) throws(Raise) -> Value {
 		guard runtime.heap.isArray(list) else {
 			return list
+		}
+		if runtime.heap.isPacked(list) {
+			// No holes, but a sequence holds values: they are copied out.
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let count = runtime.heap.listCount(list.ref)
+			let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
+			var index = 0
+			while index < count {
+				runtime.listPush(result, runtime.heap.elementValue(list.ref, Int64(index)))
+				index += 1
+			}
+			return result
+		}
+		if runtime.heap.isShaped(list) {
+			// The leaves have no index of one number to be subscripted by.
+			return runtime.leafSlots(of: list.ref)
 		}
 		let count = runtime.heap.listCount(list.ref)
 		var index = 0
@@ -394,6 +441,10 @@ enum ListMethods {
 		}
 		// Those of a list nobody called lazy are computed to be counted.
 		try runtime.refuseLazy(invocant, ".elems")
+		if runtime.heap.isShaped(invocant) {
+			// The size of the first dimension.
+			return .int(Int64(runtime.elementCount(of: invocant.ref)))
+		}
 		return .int(Int64(runtime.heap.listCount(invocant.ref)))
 	}
 
@@ -420,6 +471,9 @@ enum ListMethods {
 			try runtime.refuseLazy(invocant, "gist")
 		}
 		let text = try SelfReferenceForms.write(&runtime, invocant, .gist) { (runtime: inout Runtime) throws(Raise) -> String in
+			if runtime.heap.isShaped(invocant) {
+				return try ShapedForms.gist(&runtime, invocant)
+			}
 			var parts: [String] = []
 			var index = 0
 			// The count is read again on every turn: `.gist` of an element is
@@ -493,6 +547,9 @@ enum ListMethods {
 			throw runtime.asFailure(runtime.lazyListRefused(".elems"))
 		}
 		try runtime.refuseLazy(invocant, ".elems")
+		if runtime.heap.isShaped(invocant) {
+			return .int(Int64(runtime.elementCount(of: invocant.ref)))
+		}
 		return .int(Int64(runtime.heap.listCount(invocant.ref)))
 	}
 
@@ -585,7 +642,7 @@ enum ListMethods {
 		}
 		var index = 0
 		while index < runtime.heap.reifiedCount(list.ref) {
-			let slot = runtime.heap.listSlot(list.ref, Int64(index))
+			let slot = runtime.heap.elementValue(list.ref, Int64(index))
 			if slot.isAbsent || pairs {
 				// An element never assigned is the default of the elements.
 				runtime.listPush(result, runtime.listValue(list.ref, index))
@@ -825,7 +882,7 @@ enum ListMethods {
 				// Nothing behind a range without an end is reached.
 				return
 			}
-			let slot = runtime.heap.listSlot(list.ref, Int64(index))
+			let slot = runtime.heap.elementValue(list.ref, Int64(index))
 			if slot.isAbsent {
 				try refuseTail(&runtime, tail)
 				let element = runtime.listValue(list.ref, index)
@@ -899,6 +956,7 @@ enum ListMethods {
 		if arguments.count > 2 {
 			throw runtime.fail(.wrongArgumentCount, "rotate takes 0 or 1 arguments, but got \(arguments.count - 1)")
 		}
+		try ShapedForms.refuseDimensions(&runtime, invocant, "rotate")
 		var amount: Int64 = 1
 		if arguments.count == 2 {
 			let number = try NumberConversions.truncatedInteger(&runtime, try runtime.numify(arguments[1]))
@@ -928,7 +986,7 @@ enum ListMethods {
 			var step: Int64 = 0
 			while step < count {
 				let index = (start + step) % count
-				let slot = runtime.heap.listSlot(list.ref, index)
+				let slot = runtime.heap.elementValue(list.ref, index)
 				rotated.append(slot.isAbsent ? runtime.listValue(list.ref, Int(index)) : slot)
 				step += 1
 			}

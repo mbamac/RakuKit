@@ -106,7 +106,7 @@ enum CoreCaptures {
 		let slip = runtime.heap.keep(runtime.makeEmptyList(type: .slip, capacity: count))
 		var index = 0
 		while index < count {
-			let element = runtime.heap.listSlot(content.ref, Int64(index))
+			let element = runtime.heap.elementValue(content.ref, Int64(index))
 			runtime.listPush(slip, element.isAbsent ? runtime.holeValue(of: content.ref, otherwise: .object(runtime.core.anyObject)) : element)
 			index += 1
 		}
@@ -203,6 +203,11 @@ enum CoreCaptures {
 		let definedness = runtime.heap.decont(arguments[2])
 		let type = runtime.heap.typeID(of: value)
 		var fits = wanted == .mu || type == wanted || (type != .null && runtime.typeConforms(type, to: wanted))
+		if !fits && wanted != .null && runtime.containerElementType(of: wanted) != nil {
+			// `Array[T]`, `Positional[T]`: no object has such a type as
+			// its own; an array with elements of the type is one.
+			fits = runtime.isTypedContainer(value, of: wanted)
+		}
 		if fits && definedness.isInt && definedness.intValue != 0 {
 			fits = runtime.heap.isDefined(value) == (definedness.intValue == 1)
 		}
@@ -210,7 +215,11 @@ enum CoreCaptures {
 			return arguments[0]
 		}
 		let written = try runtime.stringify(arguments[3])
-		let shown = runtime.describeAsWritten(value)
+		var shown = runtime.describeAsWritten(value)
+		if wanted != .null, runtime.containerElementType(of: wanted) != nil, runtime.listElementType(value) == nil {
+			// An array that only happens to hold the right values.
+			shown += ". You have to pass an explicitly typed array, not one that just might happen to contain elements of the correct type."
+		}
 		throw runtime.raiseTypeCheck(
 			ExceptionName("X::TypeCheck::Return"),
 			"Type check failed for return value; expected \(written) but got \(shown)",
@@ -291,7 +300,10 @@ enum CoreCaptures {
 		if wantedObject != runtime.nilValue {
 			let wanted = runtime.heap.typeID(of: wantedObject)
 			let type = runtime.heap.typeID(of: value)
+			// `Array[T]`, `Positional[T]`: no object has such a type as its
+			// own; an array with elements of the type is one.
 			let fits = wanted == .mu || type == wanted || (type != .null && runtime.typeConforms(type, to: wanted))
+				|| (wanted != .null && runtime.containerElementType(of: wanted) != nil && runtime.isTypedContainer(value, of: wanted))
 			if !fits {
 				let name = try runtime.stringify(arguments[3])
 				let shown = runtime.describeAsWritten(value)

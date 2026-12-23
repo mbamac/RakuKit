@@ -288,6 +288,7 @@ extension Runtime {
 		hasher.combine(configuration.collectOnEveryAllocation)
 		hasher.combine(configuration.poisonFreedCells)
 		hasher.combine(configuration.trapsPrefixReads)
+		hasher.combine(configuration.trapsPackedReads)
 		hasher.combine(configuration.quarantineCollections)
 		hasher.combine(heap.shadowCapacity)
 		hasher.combine(heap.payloadKindCount)

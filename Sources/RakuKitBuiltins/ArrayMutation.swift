@@ -33,6 +33,13 @@ enum ArrayMutation {
 		for (name, method) in routines {
 			runtime.registerRoutine(name) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 				try refuseNamed(&runtime, arguments, name)
+				// `push` and `unshift` of one value refuse it by name, as
+				// the methods of a native array do.
+				if arguments.count == 2 && (name == "push" || name == "unshift")
+					&& runtime.heap.isPacked(runtime.heap.decont(arguments[0]))
+				{
+					return try NativeArrays.add(&runtime, arguments, name, method)
+				}
 				return try method(&runtime, arguments)
 			}
 		}
@@ -117,10 +124,11 @@ enum ArrayMutation {
 	// `.push`: each argument becomes one element, a list or an array too;
 	// a slip gives its elements. The result is the array itself.
 	static func push(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if let hash = hashTarget(&runtime, arguments[0]) {
+		if let hash = try hashTarget(&runtime, arguments[0]) {
 			try hashAdd(&runtime, hash, arguments, append: false)
 			return hash
 		}
+		try ShapedForms.refuseSizeChange(&runtime, arguments[0], "push")
 		try rejectNonList(&runtime, arguments, "push")
 		let array = try target(&runtime, arguments[0], "push")
 		try runtime.refuseLazy(array, "push to", onto: "Array")
@@ -130,13 +138,17 @@ enum ArrayMutation {
 
 	// `.append`: like `push`, but a positional argument gives its elements.
 	static func append(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if let hash = hashTarget(&runtime, arguments[0]) {
+		if let hash = try hashTarget(&runtime, arguments[0]) {
 			try hashAdd(&runtime, hash, arguments, append: true)
 			return hash
 		}
+		try ShapedForms.refuseSizeChange(&runtime, arguments[0], "append")
 		try rejectNonList(&runtime, arguments, "append")
 		let array = try target(&runtime, arguments[0], "append")
 		try runtime.refuseLazy(array, "append to", onto: "Array")
+		if runtime.heap.isPacked(array) {
+			try refuseLazySources(&runtime, array, arguments, ".append")
+		}
 		// A lazy source is refused as the push it amounts to.
 		try appendValues(&runtime, array, arguments, spread: true, action: "push")
 		return array
@@ -145,6 +157,7 @@ enum ArrayMutation {
 	// `.unshift`: the arguments in front of the elements, in the order
 	// they were given.
 	static func unshift(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try ShapedForms.refuseSizeChange(&runtime, arguments[0], "unshift")
 		try rejectNonList(&runtime, arguments, "unshift")
 		let array = try target(&runtime, arguments[0], "unshift")
 		try prependValues(&runtime, array, arguments, spread: false)
@@ -153,6 +166,7 @@ enum ArrayMutation {
 
 	// `.prepend`: like `unshift`, but a positional argument gives its elements.
 	static func prepend(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try ShapedForms.refuseSizeChange(&runtime, arguments[0], "prepend")
 		try rejectNonList(&runtime, arguments, "prepend")
 		let array = try target(&runtime, arguments[0], "prepend")
 		try prependValues(&runtime, array, arguments, spread: true)
@@ -164,7 +178,16 @@ enum ArrayMutation {
 	static func pop(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try refuseImmutable(&runtime, arguments, "pop")
 		try onlyArray(&runtime, arguments)
+		try ShapedForms.refuseSizeChange(&runtime, arguments[0], "pop")
 		let array = try target(&runtime, arguments[0], "pop")
+		if runtime.heap.isPacked(array) {
+			// An empty native array fails at once, with no `Failure`.
+			let value = runtime.packedPop(array.ref)
+			if value.isAbsent {
+				throw emptyFailure(&runtime, "pop", array)
+			}
+			return value
+		}
 		// An array with elements still to come has no last one.
 		try runtime.refuseLazy(array, "pop from", onto: "Array")
 		let count = runtime.heap.listCount(array.ref)
@@ -183,7 +206,15 @@ enum ArrayMutation {
 	static func shift(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try refuseImmutable(&runtime, arguments, "shift")
 		try onlyArray(&runtime, arguments)
+		try ShapedForms.refuseSizeChange(&runtime, arguments[0], "shift")
 		let array = try target(&runtime, arguments[0], "shift")
+		if runtime.heap.isPacked(array) {
+			let value = runtime.packedShift(array.ref)
+			if value.isAbsent {
+				throw emptyFailure(&runtime, "shift", array)
+			}
+			return value
+		}
 		// Only the first element is computed; the rest, still to come, stays
 		// behind those the array has.
 		let count = try runtime.firstElements(of: array, 1)
@@ -242,6 +273,10 @@ enum ArrayMutation {
 	static func splice(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try checkSpliceCall(&runtime, arguments)
 		let array = runtime.heap.decont(arguments[0])
+		try ShapedForms.refuseSizeChange(&runtime, array, "splice")
+		if runtime.heap.isPacked(array) {
+			return try splicePacked(&runtime, array, arguments)
+		}
 		if runtime.isLazyList(array) && spliceNeedsCount(&runtime, arguments) {
 			try runtime.refuseLazy(array, ".elems")
 		}
@@ -322,6 +357,55 @@ enum ArrayMutation {
 		return result
 	}
 
+	// `splice` of an array whose elements have no containers: the same
+	// offsets and sizes; the new values are put in as they are, all of them
+	// or, when one is of another kind, none.
+	static func splicePacked(_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments) throws(Raise) -> Value {
+		let elements = runtime.heap.listCount(array.ref)
+		let offset = try spliceNumber(&runtime, arguments, 1, defaultValue: 0, elements: elements)
+		if offset < 0 || offset > elements {
+			throw spliceOutOfRange(&runtime, "Offset argument to splice", offset, "0..\(elements)")
+		}
+		let size = try spliceNumber(&runtime, arguments, 2, defaultValue: elements - offset, elements: elements - offset)
+		if size < 0 {
+			throw spliceOutOfRange(&runtime, "Size argument to splice", size, "0..^\(elements - offset)")
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var given: [Value] = []
+		if arguments.count >= 4 {
+			let onto = runtime.typeName(of: array)
+			// As for any array: a single positional argument gives its
+			// elements, several are one element each.
+			let spread = arguments.count == 4 && !runtime.heap.isHash(runtime.heap.decont(arguments[3]))
+			var position = 3
+			while position < arguments.count {
+				given.append(contentsOf: try values(
+					&runtime, of: arguments[position], spread: spread, refusing: "splice in", onto: onto))
+				position += 1
+			}
+		}
+		let list = runtime.heap.keep(runtime.makeList(given))
+		return try runtime.packedSplice(array.ref, at: offset, removing: size, inserting: list)
+	}
+
+	// Refuses the values of an argument of `append`, `unshift` or `prepend`
+	// of a native array that has no end, as a `Failure`.
+	static func refuseLazySources(
+		_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments, _ action: String
+	) throws(Raise) {
+		var position = 1
+		while position < arguments.count {
+			let content = runtime.heap.decont(arguments[position])
+			position += 1
+			if (runtime.heap.isList(content) || runtime.isSeq(content) || runtime.isRange(content))
+				&& runtime.reach(of: content) >= .lazy
+			{
+				throw runtime.asFailure(runtime.lazyListRefused(action, onto: runtime.typeName(of: array)))
+			}
+		}
+	}
+
 	// Only an array that is there can be spliced, at an offset and by a
 	// size that are integers, `*` or code. Any other call matches no
 	// candidate; an undefined variable does not become an array.
@@ -369,6 +453,10 @@ enum ArrayMutation {
 			return defaultValue
 		}
 		var given = runtime.heap.decont(arguments[position])
+		if given.isInt {
+			// The usual argument, with nothing to ask the heap about.
+			return Int(given.intValue)
+		}
 		if given.isObject && runtime.heap.typeID(of: given) == .whatever {
 			// `*` as the offset is the end of the array, as the size the rest.
 			return position == 1 ? elements : defaultValue
@@ -521,9 +609,19 @@ enum ArrayMutation {
 
 	// MARK: Hashes
 
-	// The hash a `push` or `append` works on, or nil for anything else.
-	static func hashTarget(_ runtime: inout Runtime, _ invocant: Value) -> Value? {
+	// The hash a `push` or `append` works on, or nil for anything else. A
+	// variable declared to hold a hash, with nothing in it yet, gets one.
+	static func hashTarget(_ runtime: inout Runtime, _ invocant: Value) throws(Raise) -> Value? {
 		let content = runtime.heap.decont(invocant)
+		if invocant.isContainer && content.isObject && !runtime.heap.isDefined(content)
+			&& runtime.types.isSubtype(runtime.heap.typeID(of: content), of: .hash)
+		{
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let fresh = runtime.heap.keep(runtime.vivifiedContent(for: invocant, positional: false))
+			try runtime.assign(fresh, to: invocant)
+			return runtime.heap.decont(invocant)
+		}
 		guard runtime.heap.isHash(content), runtime.heap.isDefined(content),
 			runtime.types.isSubtype(runtime.heap.typeID(of: content), of: .hash)
 		else {
@@ -713,7 +811,8 @@ enum ArrayMutation {
 		if invocant.isContainer && !runtime.heap.isDefined(content) {
 			let scope = runtime.heap.openScope()
 			defer { runtime.heap.closeScope(scope) }
-			let fresh = runtime.heap.keep(runtime.makeArray())
+			// Of the type of elements the variable is declared with.
+			let fresh = runtime.heap.keep(runtime.vivifiedContent(for: invocant, positional: true))
 			try runtime.assign(fresh, to: invocant)
 			return runtime.heap.decont(invocant)
 		}
@@ -805,14 +904,54 @@ enum ArrayMutation {
 		}
 	}
 
+	// Whether the elements of an array are held to a type, so that a value
+	// can be refused. Read field by field, which copies nothing.
+	static func holdsToType(_ runtime: borrowing Runtime, _ array: Value) -> Bool {
+		let descriptor = runtime.heap.field(array.ref, ListLayout.descriptor)
+		guard descriptor.isObject else {
+			return false
+		}
+		let constraint = runtime.heap.field(descriptor.ref, DescriptorLayout.constraint)
+		guard constraint.isObject else {
+			return false
+		}
+		let type = runtime.heap.typeID(of: constraint)
+		return type != .mu && type != .any
+	}
+
 	// Pushes the new elements after the old ones, then rotates the storage
 	// so that they stand in front. The rotation only moves slots that are
 	// held by the storage, and allocates nothing.
 	// prefix: elements still to come stay behind the new ones, which go in
 	// front of those the array has.
 	static func prependValues(_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments, spread: Bool) throws(Raise) {
+		if runtime.heap.isPacked(array) {
+			// The values go into an array of their own first, so that
+			// nothing is added when one of them is refused.
+			try refuseLazySources(&runtime, array, arguments, ".unshift")
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let fresh = runtime.heap.keep(NativeArrays.makeEmpty(&runtime, like: array, capacity: arguments.count - 1))
+			try appendValues(&runtime, fresh, arguments, spread: spread, action: nil)
+			_ = try runtime.packedSplice(array.ref, at: 0, removing: 0, inserting: fresh)
+			return
+		}
 		let before = runtime.heap.reifiedCount(array.ref)
-		try appendValues(&runtime, array, arguments, spread: spread, action: nil)
+		if holdsToType(runtime, array) {
+			// As for a native array: the containers are made in an array of
+			// their own, and taken over once every value has been accepted.
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let fresh = runtime.heap.keep(runtime.makeArray(like: array))
+			try appendValues(&runtime, fresh, arguments, spread: spread, action: nil)
+			var position = 0
+			while position < runtime.heap.reifiedCount(fresh.ref) {
+				runtime.listPush(array, runtime.heap.listSlot(fresh.ref, Int64(position)))
+				position += 1
+			}
+		} else {
+			try appendValues(&runtime, array, arguments, spread: spread, action: nil)
+		}
 		let total = runtime.heap.reifiedCount(array.ref)
 		if before == 0 || total == before {
 			return

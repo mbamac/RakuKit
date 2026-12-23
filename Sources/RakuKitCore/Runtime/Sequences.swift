@@ -448,7 +448,9 @@ extension Runtime {
 		let produced = heap.keep(makeEmptyList(type: .list, capacity: count))
 		var index = 0
 		while index < count {
-			listPush(produced, heap.listSlot(source.ref, Int64(index)))
+			// An element without a container goes as one that stores
+			// into its array.
+			listPush(produced, elementSlot(source.ref, index))
 			index += 1
 		}
 		return finishedSeq(producing: produced)
@@ -1151,7 +1153,7 @@ extension Runtime {
 		let count = heap.listCount(source.ref)
 		var index = 0
 		while index < count {
-			let element = heap.listSlot(source.ref, Int64(index))
+			let element = elementSlot(source.ref, index)
 			listPush(produced, element.isAbsent ? .object(core.anyObject) : element)
 			index += 1
 		}
@@ -1306,7 +1308,7 @@ extension Runtime {
 				}
 			}
 			heap.setField(iterator.ref, ForIteratorLayout.next, .int(position + 1))
-			let slot = heap.listSlot(source.ref, position)
+			let slot = elementSlot(source.ref, Int(position))
 			return slot.isAbsent ? holeValue(of: source.ref, otherwise: nilValue) : slot
 		}
 		if !next.isInt {
@@ -1504,6 +1506,12 @@ enum CoreSequences {
 				// Walked through an iterator too: its elements are computed
 				// as the loop comes to them.
 				return try runtime.makeValueIterator(over: source)
+			}
+			if runtime.heap.isShaped(source), runtime.heap.isGuardedList(source.ref), !runtime.heap.header(of: source.ref).isTypeObject {
+				// An array with a fixed shape that the loop cannot walk
+				// by one index: its leaves, each as something that can be
+				// stored into.
+				return runtime.leafSlots(of: source.ref)
 			}
 			if !source.isContainer, let walker = try runtime.walkerThroughMethod(source) {
 				// An object whose class says how it is walked: the loop

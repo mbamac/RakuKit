@@ -846,7 +846,7 @@ extension Runtime {
 			// methods.
 			// The elements there are: a message computes nothing.
 			while heap.isList(value) && index < heap.reifiedCount(value.ref) {
-				let slot = heap.listSlot(value.ref, Int64(index))
+				let slot = heap.elementValue(value.ref, Int64(index))
 				parts.append(writtenForm(of: slot.isAbsent ? .object(core.anyObject) : slot, depth: depth + 1))
 				index += 1
 			}
@@ -939,7 +939,9 @@ extension Runtime {
 	// parameter. The value is shown as its type and, in parentheses, the
 	// way it would be written. `value` lies in rooted memory.
 	@inline(never)
-	mutating func bindingTypeFailure(_ parameter: String, expected: String, type: TypeID? = nil, _ value: Value) -> Raise {
+	mutating func bindingTypeFailure(
+		_ parameter: String, expected: String, type: TypeID? = nil, _ value: Value, symbol: String? = nil
+	) -> Raise {
 		let shown = describeAsWritten(value, expected: type)
 		// A parameter that is a type alone, or a type in front of a
 		// sub-signature, has no name to show.
@@ -948,7 +950,8 @@ extension Runtime {
 			.typeCheckBindingParameter,
 			"Type check failed in binding to parameter '\(name)'; expected \(expected) but got \(shown)",
 			expected: type,
-			got: value
+			got: value,
+			symbol: symbol
 		)
 	}
 
@@ -971,7 +974,9 @@ extension Runtime {
 	// what was passed: the methods `expected` and `got` read them. The
 	// object is made at once; such a failure is not on any path that has
 	// to be cheap. `got` lies in rooted memory.
-	mutating func raiseTypeCheck(_ name: ExceptionName, _ message: String, expected: TypeID?, got: Value) -> Raise {
+	mutating func raiseTypeCheck(
+		_ name: ExceptionName, _ message: String, expected: TypeID?, got: Value, symbol: String? = nil
+	) -> Raise {
 		let type = defineExceptionType(name)
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
@@ -982,6 +987,10 @@ extension Runtime {
 			var fields = [(name: "got", value: heap.decont(got))]
 			if let expected {
 				fields.append((name: "expected", value: .object(types.typeObject(of: expected))))
+			}
+			if let symbol {
+				// What was bound to, for a class that names it.
+				fields.append((name: "symbol", value: heap.keep(heap.makeStr(symbol))))
 			}
 			let made = heap.keep(makeException(name, message: message, fields: fields))
 			return raise(exception: made)
@@ -1125,7 +1134,7 @@ extension Runtime {
 			// The elements there are: a `Slip` with a part still to come
 			// gives the ones computed so far.
 			while index < heap.reifiedCount(slip.ref) {
-				let element = heap.listSlot(slip.ref, Int64(index))
+				let element = heap.elementValue(slip.ref, Int64(index))
 				let holder = heap.keep(
 					makeItemHolder(element.isAbsent ? holeValue(of: slip.ref, otherwise: .object(core.anyObject)) : element))
 				listPush(array, holder)
@@ -1195,7 +1204,7 @@ extension Runtime {
 		}
 		var index = 0
 		while index < heap.listCount(elements.ref) {
-			let element = heap.listSlot(elements.ref, Int64(index))
+			let element = heap.elementValue(elements.ref, Int64(index))
 			let holder = heap.keep(
 				makeItemHolder(element.isAbsent ? holeValue(of: elements.ref, otherwise: .object(core.anyObject)) : element))
 			listPush(array, holder)
@@ -1247,7 +1256,7 @@ extension Runtime {
 			let elements = heap.keep(try wholeList(of: argument))
 			var index = 0
 			while index < heap.listCount(elements.ref) {
-				let element = heap.listSlot(elements.ref, Int64(index))
+				let element = heap.elementValue(elements.ref, Int64(index))
 				// The element is held while the ones nested in it are
 				// read: reading may run code that changes the list.
 				let inner = heap.openScope()
@@ -1701,7 +1710,7 @@ extension Runtime {
 			}
 			var index = 0
 			while index < heap.listCount(value.ref) {
-				let element = heap.listSlot(value.ref, Int64(index))
+				let element = heap.elementValue(value.ref, Int64(index))
 				listPush(positional, element.isAbsent ? holeValue(of: value.ref, otherwise: .object(core.anyObject)) : element)
 				index += 1
 			}

@@ -314,7 +314,7 @@ struct ObjectHashParserTests {
 		#expect(!declaration.traits.isEmpty)
 	}
 
-	@Test("other shapes in a declaration are not yet implemented", arguments: ["my @g[3]", "my $g{Any}", "my %g{Any, Int}"])
+	@Test("other shapes in a declaration are not yet implemented", arguments: ["my $g{Any}", "my %g{Any, Int}"])
 	func otherShapes(code: String) {
 		#expect(failure(of: code, declared: [])?.typeName == "X::NYI", "parsing \(code)")
 	}

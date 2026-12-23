@@ -62,11 +62,10 @@ extension Parser {
 		case metaMethodCall(MethodCallSuffix)
 		/// A subscript; the range covers the brackets and the adverbs after them.
 		case subscripted(kind: SubscriptKind, index: Expr?, range: SourceRange, adverbs: [PairLiteral] = [])
-		/// A positional subscript of several dimensions, each of them one
-		/// index whatever the program does, as in `@a[1; $i]`: the element
-		/// under the first index subscripted with the next, and so on. The
-		/// range covers the brackets.
-		case nestedSubscripts(indices: [Expr], range: SourceRange)
+		/// A subscript of several dimensions, each as it was written, as in
+		/// `@a[1; $i]`; the range covers the brackets and the adverbs
+		/// after them.
+		case dimensionSubscript(kind: SubscriptKind, dimensions: [Expr], range: SourceRange, adverbs: [PairLiteral] = [])
 		/// A call of the term's value; the range covers the argument list.
 		case invocation(ArgumentList, range: SourceRange)
 		/// A call of a method named by a quoted string; the range runs from
@@ -99,8 +98,8 @@ extension Parser {
 			switch self {
 			case .symbol(let entry, _): return entry.precedence
 			case .hyper(let operation): return operation.precedence
-			case .methodCall, .metaMethodCall, .subscripted, .nestedSubscripts, .invocation, .indirectMethodCall, .routineCall,
-				.prefixCall, .hyperMethodCall, .codeCall, .power:
+			case .methodCall, .metaMethodCall, .subscripted, .dimensionSubscript, .invocation,
+				.indirectMethodCall, .routineCall, .prefixCall, .hyperMethodCall, .codeCall, .power:
 				return .methodCall
 			}
 		}
@@ -117,7 +116,7 @@ extension Parser {
 			case .methodCall(let suffix): return "." + suffix.name
 			case .metaMethodCall(let suffix): return ".^" + suffix.name
 			case .subscripted(let kind, _, _, _): return kind == .positional ? "[ ]" : "{ }"
-			case .nestedSubscripts: return "[ ]"
+			case .dimensionSubscript(let kind, _, _, _): return kind == .positional ? "[ ]" : "{ }"
 			case .invocation: return "( )"
 			case .indirectMethodCall: return ".\"\""
 			}
@@ -329,11 +328,7 @@ extension Parser {
 					continue parsing
 				case .binding:
 					if let target = operands.last?.expression {
-						if let slice = Parser.dimensionsAsSlice(target) {
-							operands[operands.count - 1].expression = slice
-						} else {
-							try requireBindable(target)
-						}
+						try requireBindable(target)
 					}
 					// A binding takes a list on its right whatever stands on
 					// its left, like a list assignment: `$x := 1, 2` binds
@@ -728,116 +723,31 @@ extension Parser {
 	}
 
 	/// True when the last of the postfixes read so far is a subscript
-	/// whose indices or keys are cut by semicolons, in any of the forms
-	/// the parser gives it.
+	/// whose indices or keys are cut by semicolons.
 	///
 	/// A function of its own for the reason ``endsWithMethodCall(_:)`` is.
 	@inline(never)
 	static func endsWithSeveralDimensions(_ postfixes: [PostfixOperation]) -> Bool {
-		switch postfixes.last {
-		case .nestedSubscripts?:
-			return true
-		case .routineCall(let suffix)?:
-			return isDimensionCall(suffix)
-		default:
+		guard case .dimensionSubscript? = postfixes.last else {
 			return false
 		}
-	}
-
-	/// True for the call a subscript with several dimensions was turned
-	/// into. No program can write that call: the name range is empty only
-	/// when the brackets stood for it.
-	static func isDimensionCall(_ suffix: MethodCallSuffix) -> Bool {
-		guard suffix.qualifier == nil, suffix.nameRange.count == 0 else {
-			return false
-		}
-		return suffix.name == dimensionedElementRoutineName || suffix.name == dimensionedKeyRoutineName
+		return true
 	}
 
 	/// Reads one adverb after a subscript with several dimensions, the
-	/// last of the postfixes; the cursor is on the colon.
-	///
-	/// With an adverb what the dimensions give is known only when the
-	/// program runs, also when every dimension is one index: the subscript
-	/// becomes the call of the routine of the library, and each adverb an
-	/// argument passed to it by name.
+	/// last of the postfixes; the cursor is on the colon. The subscript
+	/// keeps its adverbs like a plain one; what they make it do is found
+	/// out when the program runs.
 	///
 	/// A function of its own for the reason ``endsWithMethodCall(_:)`` is.
 	@inline(never)
 	mutating func parseDimensionAdverb(onto postfixes: inout [PostfixOperation]) throws {
-		var suffix: MethodCallSuffix
-		switch postfixes.last {
-		case .nestedSubscripts(let indices, let range)?:
-			let arguments = ArgumentList(arguments: indices.map { Argument.positional($0) }, range: range)
-			suffix = MethodCallSuffix(
-				name: Parser.dimensionedElementRoutineName, nameRange: SourceRange(range.lowerBound, range.lowerBound),
-				arguments: arguments, range: range)
-		case .routineCall(let call)?:
-			suffix = call
-		default:
+		guard case .dimensionSubscript(let kind, let dimensions, let range, var adverbs)? = postfixes.last else {
 			return
 		}
-		let adverb = try parseColonPair()
-		suffix.arguments.arguments.append(
-			.named(NamedArgument(name: adverb.key, nameRange: adverb.keyRange, value: adverb.value)))
-		suffix.range = SourceRange(suffix.range.lowerBound, lexer.position)
-		suffix.arguments.range = suffix.range
-		postfixes[postfixes.count - 1] = .routineCall(suffix)
-	}
-
-	/// The plain subscript that stands for a subscript with several
-	/// dimensions on the left of `:=`, or nil when the expression is no
-	/// such subscript.
-	///
-	/// What several dimensions pick is a list of elements, and a list of
-	/// elements takes no binding. The refusal belongs to the running
-	/// program and names the type of what is subscripted, like the one for
-	/// a subscript that holds the star: so the star is what the dimensions
-	/// are replaced with, and the code generator needs no case of its own.
-	/// Dimensions that are each one index never get here; they are
-	/// subscripts one on the other.
-	@inline(never)
-	static func dimensionsAsSlice(_ target: Expr) -> Expr? {
-		guard case .call(let call) = target.kind, call.hasInvocantArgument, call.nameRange.count == 0,
-			call.name.parts.count == 1, case .positional(let base)? = call.arguments.arguments.first
-		else {
-			return nil
-		}
-		let kind: SubscriptKind
-		switch call.name.text {
-		case dimensionedElementRoutineName:
-			kind = .positional
-		case dimensionedKeyRoutineName:
-			kind = .associative
-		default:
-			return nil
-		}
-		let brackets = SourceRange(base.range.upperBound, target.range.upperBound)
-		let star = Expr(kind: .term("*"), range: brackets)
-		let node = Subscript(base: base, kind: kind, index: star, bracketRange: brackets)
-		return Expr(kind: .subscripted(node), range: target.range)
-	}
-
-	/// The node for a subscript of several dimensions that are each one
-	/// index: a subscript for every dimension, each on the one before it.
-	/// Written that way the element is read, assigned to, bound and made
-	/// when it is missing like any element of a nested array.
-	/// - Parameters:
-	///   - indices: The indices, at least two.
-	///   - bracketRange: The source covered by the brackets.
-	///   - expression: What is subscripted.
-	@inline(never)
-	static func nestedSubscripts(_ indices: [Expr], bracketRange: SourceRange, on expression: Expr) -> Expr {
-		var result = expression
-		for (level, index) in indices.enumerated() {
-			// Every level but the last ends at its index, so that no two
-			// nodes cover the same source.
-			let end = level == indices.count - 1 ? bracketRange.upperBound : index.range.upperBound
-			let covered = SourceRange(bracketRange.lowerBound, end)
-			let node = Subscript(base: result, kind: .positional, index: index, bracketRange: covered)
-			result = Expr(kind: .subscripted(node), range: expression.range.union(covered))
-		}
-		return result
+		adverbs.append(try parseColonPair())
+		postfixes[postfixes.count - 1] = .dimensionSubscript(
+			kind: kind, dimensions: dimensions, range: SourceRange(range.lowerBound, lexer.position), adverbs: adverbs)
 	}
 
 	/// True when the last of the postfixes read so far is a method call.
@@ -1126,7 +1036,7 @@ extension Parser {
 				"it was bound in a signature and variables bound in signatures cannot be rebound "
 					+ "unless they were declared with the 'is rw' or 'is copy' traits", false
 			)
-		case .declaration, .anonymousVariable, .subscripted, .attributeVariable:
+		case .declaration, .anonymousVariable, .subscripted, .dimensionSubscript, .attributeVariable:
 			return
 		case .termName(let name):
 			rebound = (name.text, "it is a term and terms cannot be rebound", false)
@@ -1411,8 +1321,10 @@ extension Parser {
 		case .subscripted(let kind, let index, let range, let adverbs):
 			let node = Subscript(base: expression, kind: kind, index: index, bracketRange: range, adverbs: adverbs)
 			return Expr(kind: .subscripted(node), range: expression.range.union(range))
-		case .nestedSubscripts(let indices, let range):
-			return nestedSubscripts(indices, bracketRange: range, on: expression)
+		case .dimensionSubscript(let kind, let dimensions, let range, let adverbs):
+			let node = DimensionSubscript(
+				base: expression, kind: kind, dimensions: dimensions, bracketRange: range, adverbs: adverbs)
+			return Expr(kind: .dimensionSubscript(node), range: expression.range.union(range))
 		case .invocation(let arguments, let range):
 			let node = Invocation(callee: expression, arguments: arguments)
 			return Expr(kind: .invocation(node), range: expression.range.union(range))

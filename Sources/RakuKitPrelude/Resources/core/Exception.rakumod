@@ -277,6 +277,75 @@ class X::Bind::ZenSlice is X::Bind::Slice {
 	}
 }
 
+# `:delete` on an element that cannot be removed, as in a native array.
+class X::Delete is Exception {
+	has $.target;
+	method message() {
+		given-message(self) // ($.target.defined
+			?? "Cannot delete from $.target"
+			!! "Cannot delete from this left-hand side")
+	}
+}
+
+# Arrays with a shape. `operation` is what was tried; the dimensions are
+# counted in the shape of the array and in the subscript used.
+class X::IllegalOnFixedDimensionArray is Exception {
+	has $.operation;
+	method message() {
+		given-message(self) // "Cannot $.operation a fixed-dimension array"
+	}
+}
+
+class X::NotEnoughDimensions is Exception {
+	has $.operation;
+	has $.got-dimensions;
+	has $.needed-dimensions;
+	method message() {
+		given-message(self)
+			// "Cannot $.operation a $.needed-dimensions dimension array with only $.got-dimensions dimensions"
+	}
+}
+
+class X::TooManyDimensions is Exception {
+	has $.operation;
+	has $.got-dimensions;
+	has $.needed-dimensions;
+	method message() {
+		given-message(self)
+			// "Cannot $.operation a $.needed-dimensions dimension array with $.got-dimensions dimensions"
+	}
+}
+
+# `dim` is the first size of a shape that is not above zero.
+class X::IllegalDimensionInShape is Exception {
+	has $.dim;
+	method message() {
+		given-message(self)
+			// "Illegal dimension in shape: $.dim. All dimensions must be integers bigger than 0"
+	}
+}
+
+# A value without structure assigned to an array of the shape `shape`.
+class X::Assignment::ToShaped is Exception {
+	has $.shape;
+	method message() {
+		given-message(self) // "Assignment to array with shape $.shape must provide structured data"
+	}
+}
+
+class X::ArrayShapeMismatch is Exception {
+	has $.action = "assign";
+	has $.source-shape;
+	has $.target-shape;
+	method message() {
+		given-message(self)
+			// "Cannot assign an array of shape $.source-shape to an array of shape $.target-shape"
+	}
+}
+
+class X::Assignment::ArrayShapeMismatch is X::ArrayShapeMismatch {
+}
+
 class X::Cannot::Capture is Exception {
 	has $.what;
 	method message() {

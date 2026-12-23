@@ -1,33 +1,3 @@
-# Arrays of native integers and numbers are stage 28: their declarations do not
-# compile. Each declaration, and each row of the table of tested types that uses
-# one, is turned into a comment (emit joins its text with the next line). The
-# plan is computed from the table, so it follows.
-@@ my   int @int;
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ my  int8 @int8;
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ my int16 @int16;
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ my int32 @int32;
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ my int64 @int64;
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ my   num @num;
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ my num32 @num32;
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ my num64 @num64;
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ $@int, array[int],
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ $@int8, array[int8],
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ $@int16, array[int16],
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ $@int32, array[int32],
-#?rakukit emit # 'stage 28: native typed arrays'
-@@ $@int64, array[int64],
-#?rakukit emit # 'stage 28: native typed arrays'
 # The test expects the name of the array type where the exception carries the
 # element type.
 ~~ throws-like $code, X::TypeCheck::Splice,

@@ -315,7 +315,7 @@ enum SubscriptAdverbs {
 		}
 		var position = 0
 		while position < runtime.heap.reifiedCount(index.ref) {
-			let slot = runtime.heap.listSlot(index.ref, Int64(position))
+			let slot = runtime.heap.elementValue(index.ref, Int64(position))
 			if runtime.heap.isInvocable(slot) || runtime.heap.isDispatcher(slot) {
 				return true
 			}
@@ -344,7 +344,7 @@ enum SubscriptAdverbs {
 		let results = runtime.heap.keep(runtime.makeEmptyList(type: .list))
 		var position = 0
 		while position < runtime.heap.listCount(keys.ref) {
-			let slot = runtime.heap.listSlot(keys.ref, Int64(position))
+			let slot = runtime.heap.elementValue(keys.ref, Int64(position))
 			position += 1
 			if !slot.isContainer && runtime.heap.isList(slot) {
 				let nested = runtime.heap.keep(

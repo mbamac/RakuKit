@@ -136,13 +136,6 @@ struct VariableListParserTests {
 		#expect(rejected?.primary.message.hasPrefix("Unexpected block in infix position") == true, "parsing \(code)")
 	}
 
-	@Test("forms of lists outside the supported subset are not yet implemented", arguments: [
-		"my @y .= new",
-	])
-	func notYetImplemented(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
-	}
-
 	@Test("a list of variables bound to a value is a bind of a signature, whatever the declarator", arguments: [
 		"my ($p, $q) := 1, 2", "my ($p, *@r) := (1, 2, 3)", "my ($p, ($q, $r)) := (1, (2, 3))", "my ($p, [$q, $r]) := (1, [2, 3])",
 		"my ($p, |c) := (1, 2)", "my (Int $p, :$n) := (1, n => 2)", "our ($p, $q) := (1, 2)", "state ($p, $q) := (1, 2)",

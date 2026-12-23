@@ -317,7 +317,7 @@ extension Runtime {
 		}
 		var index = 0
 		while index < heap.listCount(whole.ref) {
-			let slot = heap.listSlot(whole.ref, Int64(index))
+			let slot = elementSlot(whole.ref, index)
 			// An element of another list comes without the container that
 			// list holds it in.
 			listPush(list, slot.isAbsent ? nilValue : (fromList ? heap.decont(slot) : slot))
@@ -548,7 +548,7 @@ extension Runtime {
 			}
 			var inner = 0
 			while inner < heap.listCount(argument.ref) {
-				let slot = heap.listSlot(argument.ref, Int64(inner))
+				let slot = elementSlot(argument.ref, inner)
 				listPush(parts, slot.isAbsent ? nilValue : slot)
 				inner += 1
 			}
@@ -1052,19 +1052,15 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(model)
+		if heap.isPacked(model) {
+			// An array of a native type: one whose elements have no
+			// containers either.
+			return makePackedArray(like: model.ref)
+		}
 		let array = heap.keep(makeEmptyList(type: heap.typeID(of: model)))
 		let descriptor = heap.field(model.ref, ListLayout.descriptor)
 		if descriptor.isObject {
 			heap.setField(array.ref, ListLayout.descriptor, descriptor)
-		}
-		// Whether the model is an array of a native type, asked of the
-		// flags of its descriptor in line: an ordinary array, which is
-		// what nearly every model is, pays for no call.
-		if descriptor.isObject && !DescriptorFlags(rawValue: heap.aux(of: descriptor.ref)).isDisjoint(with: .native) {
-			// Its type is not below `Array`, so the flag is not there yet,
-			// and its descriptor names the array it belongs to.
-			heap.setAux(of: array.ref, to: heap.aux(of: array.ref) | ListFlags.array.rawValue)
-			heap.setField(array.ref, ListLayout.descriptor, .object(makeNativeElementDescriptor(like: model.ref, of: array.ref)))
 		}
 		return array
 	}

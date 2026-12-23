@@ -373,7 +373,9 @@ my sub dimensions-adverb(Mu \value, \indices, \adverbs) {
 		}
 		return delete-at-dimensions(value, indices, 0);
 	}
-	if !dimensions-exist(value, indices, 0, indices.elems) {
+	# Asked of the value with all the indices at once, which an array with
+	# a shape and a class that writes the two methods answer themselves.
+	if !value.EXISTS-POS(|indices) {
 		return ();
 	}
 	my @key;
@@ -383,14 +385,15 @@ my sub dimensions-adverb(Mu \value, \indices, \adverbs) {
 	if $name eq 'k' {
 		return @key.List;
 	}
-	my $element = element-at-dimensions(value, indices, 0);
+	# Bound, so that the answer can be assigned to.
+	my \element = value.AT-POS(|indices);
 	if $name eq 'v' {
-		return $element;
+		return element;
 	}
 	if $name eq 'kv' {
-		return (@key.List, $element);
+		return (@key.List, element);
 	}
-	Pair.new(@key.List, $element)
+	Pair.new(@key.List, element)
 }
 
 # True when the first `count` indices lead to an element.
@@ -670,9 +673,12 @@ my sub itemized(Mu \value) {
 }
 
 # The values of a list that has an end, read by position: a list or an
-# array is that itself, so that its elements can be assigned to.
+# array is that itself, so that its elements can be assigned to. An array
+# with several dimensions gives the list of its leaves, to be assigned to
+# as well.
 my sub as-list(Mu \value) {
-	value ~~ List ?? value !! value.list
+	return value.list unless value ~~ List;
+	HAS-DIMENSIONS(value) ?? SHAPED-LEAVES(value) !! value
 }
 
 # True when `value`, read at `$index` of a list, is not one of its values
@@ -1218,7 +1224,8 @@ my sub hyper-result(Mu \model, @values) {
 	if model ~~ Slip {
 		return @values.Slip;
 	}
-	if model ~~ Array {
+	# What is made of an array with a shape is a list.
+	if model ~~ Array && !IS-SHAPED(model) {
 		my $made;
 		try {
 			$made = model.WHAT === Array ?? array-like(model, @values) !! model.WHAT.new(@values);
@@ -2222,14 +2229,15 @@ class RakuKit::Core::Any {
 	method reduce(Mu \op) is raw {
 		die X::Multi::NoMatch.new unless op ~~ Callable;
 		return Nil unless self.DEFINITE;
-		reduce-grouping(op, False, self.list)
+		# The fold reads by number: with several dimensions, the leaves.
+		reduce-grouping(op, False, HAS-DIMENSIONS(self) ?? SHAPED-LEAVES(self) !! self.list)
 	}
 
 	# The same with every partial result, as a sequence.
 	method produce(Mu \op) {
 		die X::Multi::NoMatch.new unless op ~~ Callable;
 		return Nil unless self.DEFINITE;
-		reduce-grouping(op, True, self.list)
+		reduce-grouping(op, True, HAS-DIMENSIONS(self) ?? SHAPED-LEAVES(self) !! self.list)
 	}
 
 	# What the code gives for every value inside, at any depth.

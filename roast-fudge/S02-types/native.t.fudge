@@ -1,9 +1,2 @@
 # The uint64 attribute test is lifted from the inherited todo marker.
 ~~ is class :: { has uint64 $.x; }.new( x => 2**64-1 ).x, 2**64-1, 'uint64 attributes don\'t get sign-extended';
-# Native arrays are stage 28: the subtest and the two blocks after it (4
-# assertions) are hidden in an embedded comment that emit opens and closes (emit
-# joins its text with the next line).
-@@ subtest 'meta-assign op with native nums' => {
-#?rakukit emit skip('stage 28: native arrays', 4); #`[[
-@@40 }
-#?rakukit emit ]]#`('stage 28: end of the skipped blocks'); #

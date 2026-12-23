@@ -163,6 +163,13 @@ extension Parser {
 				node.base = $0[0]
 				return Expr(kind: .subscripted(node), range: range)
 			}
+		case .dimensionSubscript(var node):
+			// Only what is subscripted is taken over; a star that is a
+			// dimension stays the value it is.
+			return curried([node.base], .both, range: range, issues: issues) {
+				node.base = $0[0]
+				return Expr(kind: .dimensionSubscript(node), range: range)
+			}
 		case .pair(var pair):
 			pair.value = curryingWhatever(pair.value, issues)
 			return Expr(kind: .pair(pair), range: range)
@@ -175,10 +182,8 @@ extension Parser {
 			assignment.target = curryingWhatever(assignment.target, issues)
 			assignment.value = curryingWhatever(assignment.value, issues)
 			return Expr(kind: .assignment(assignment), range: range)
-		case .compoundAssignment(var assignment):
-			assignment.target = curryingWhatever(assignment.target, issues)
-			assignment.value = curryingWhatever(assignment.value, issues)
-			return Expr(kind: .compoundAssignment(assignment), range: range)
+		case .compoundAssignment(let assignment):
+			return curryingCompoundAssignment(assignment, range: range, issues: issues)
 		case .binding(var binding):
 			binding.target = curryingWhatever(binding.target, issues)
 			binding.value = curryingWhatever(binding.value, issues)
@@ -216,6 +221,27 @@ extension Parser {
 		var applied = call
 		applied.invocant = curryingWhatever(call.invocant, issues)
 		return Expr(kind: .methodCall(applied), range: range)
+	}
+
+	/// An operator joined with `=` (`* *= 2`, `$x += *`): it takes over
+	/// from both sides what the operator in front of the `=` takes over,
+	/// so a star on the left is a parameter that the routine assigns to,
+	/// and the argument has to be a container. An operator that keeps a
+	/// star as a value keeps it here too (`* //= 2`, `* ||= 2`). The comma
+	/// is the exception: alone it builds a list of the values as they
+	/// are, joined with `=` it makes a routine.
+	@inline(never)
+	private static func curryingCompoundAssignment(
+		_ assignment: CompoundAssignment, range: SourceRange, issues: WhateverIssues?
+	) -> Expr {
+		let symbol = assignment.baseOperator.canonicalSymbol
+		let policy: WhateverPolicy = symbol == "," ? .both : whateverPolicy(ofInfixSymbol: symbol)
+		return curried([assignment.target, assignment.value], policy, range: range, issues: issues) {
+			var applied = assignment
+			applied.target = $0[0]
+			applied.value = $0[1]
+			return Expr(kind: .compoundAssignment(applied), range: range)
+		}
 	}
 
 	/// A routine called like a method (`*.&f(1)`): the term in front of
@@ -269,6 +295,22 @@ extension Parser {
 	private static func whateverPolicy(ofMetaoperatorFrom maker: Call) -> WhateverPolicy? {
 		if curriedMetaoperatorMakers.contains(maker.name.text) {
 			return .both
+		}
+		if maker.name.text == assigningRoutineName {
+			// An operator joined with `=` that is written as a call of the
+			// library (`* ,= 1`, `* R-= 3`) takes over what the node of
+			// such an operator does: what the operator underneath takes
+			// over, and everything when that is the comma or is itself
+			// made by a metaoperator.
+			let prefix = "infix:"
+			guard case .positional(let inner)? = maker.arguments.arguments.first,
+				case .variable(let variable) = inner.kind, variable.sigil == .code,
+				variable.name.hasPrefix(prefix), variable.name.count > prefix.count + 2
+			else {
+				return .both
+			}
+			let symbol = String(variable.name.dropFirst(prefix.count + 1).dropLast())
+			return symbol == "," ? .both : whateverPolicy(ofInfixSymbol: symbol)
 		}
 		guard maker.name.text == crossRoutineName || maker.name.text == zipRoutineName else {
 			return nil
@@ -505,6 +547,13 @@ extension Parser {
 		case .subscripted(var node):
 			node.base = renumbered(node.base, by: offset)
 			return Expr(kind: .subscripted(node), range: range)
+		case .dimensionSubscript(var node):
+			node.base = renumbered(node.base, by: offset)
+			return Expr(kind: .dimensionSubscript(node), range: range)
+		case .compoundAssignment(var assignment):
+			assignment.target = renumbered(assignment.target, by: offset)
+			assignment.value = renumbered(assignment.value, by: offset)
+			return Expr(kind: .compoundAssignment(assignment), range: range)
 		case .invocation(var invocation):
 			// A metaoperator applied to operands, or a routine that was called.
 			invocation.callee = renumbered(invocation.callee, by: offset)

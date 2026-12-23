@@ -91,6 +91,15 @@ enum ListAggregates {
 
 	// `.sum`: the sum of the values.
 	static func anySum(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		// Asked before anything else is called, which would not see it.
+		if try runtime.namedFlag("wrap", of: arguments) {
+			let invocant = runtime.heap.decont(arguments[0])
+			// Only integers wrap; any other array is summed as usual.
+			let kind = runtime.nativeArrayKind(invocant)
+			if runtime.heap.isPacked(invocant) && (kind == "int" || kind == "uint") {
+				return try NativeArrays.wrappingSum(&runtime, invocant)
+			}
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let list = runtime.heap.keep(try values(&runtime, arguments[0], ".sum", onto: "Seq"))

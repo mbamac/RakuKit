@@ -521,8 +521,10 @@ extension Parser {
 		}
 		var type: TypeConstraint? = nil
 		if CharacterClass.isIdentifierStart(lexer.peek()) {
+			// The name of the type ends at space or goes on with its
+			// arguments in square brackets, as in `has Array[Int] $.a`.
 			guard let word = lexer.peekIdentifier(), isTypeName(Name(word.text)),
-				CharacterClass.isWhitespace(lexer.scalar(at: word.end))
+				CharacterClass.isWhitespace(lexer.scalar(at: word.end)) || lexer.scalar(at: word.end) == "["
 			else {
 				throw notYetImplemented("Attribute declarations of this form", at: lexer.position)
 			}
@@ -554,15 +556,21 @@ extension Parser {
 						+ "maybe you'd like a class or a role?"),
 				at: variableStart)
 		}
-		if CharacterClass.isOne(lexer.peek(), of: "[{(<") {
+		// The dimensions of a shape belong to the body of the class: they
+		// are read in its scope, where no object exists yet.
+		let shape = try parseDeclaredShape(sigil: variable.sigil)
+		if shape == nil, CharacterClass.isOne(lexer.peek(), of: "[{(<") {
 			throw notYetImplemented("Shapes in attribute declarations", at: lexer.position)
 		}
 		var traitDefault: AttributeDefault? = nil
 		var isRW = false
 		var deprecation: DeprecationTrait? = nil
-		let traits = try parseAttributeTraits(
+		var traits = try parseAttributeTraits(
 			sigil: variable.sigil, variableStart: variableStart, traitDefault: &traitDefault, isRW: &isRW,
 			deprecation: &deprecation)
+		if let shape {
+			traits.shape = shape
+		}
 		if isRW && variable.twigil != .accessor {
 			// Without an accessor there is nothing the trait could make writable.
 			let shown = "\(variable.sigil.rawValue)!\(variable.name)"
@@ -586,6 +594,11 @@ extension Parser {
 		if let match = operators.longestMatch(.infix, in: lexer.scalars, at: lexer.position) {
 			switch match.entry.symbol {
 			case "=":
+				if traits.shape != nil {
+					// The array of every new object is made from its shape,
+					// and values written here would be lost without a word.
+					throw notYetImplemented("Defaults on compound attribute types", at: lexer.position)
+				}
 				lexer.advance(match.length)
 				// A scalar takes one value, everything else takes the whole list that follows.
 				let limit: Precedence = variable.sigil == .scalar ? Precedence.itemAssignment.looser : .listPrefix
@@ -597,6 +610,18 @@ extension Parser {
 				defaultValue = AttributeDefault(expression: value, scope: scope)
 			case ":=":
 				throw makeError(.adHoc(payload: "Cannot use := to initialize an attribute"), at: lexer.position)
+			case ".=" where variable.sigil == .scalar:
+				// `has Foo $.x .= new` starts the attribute of every new
+				// object with what the method gives when it is called on
+				// the type: a default value like one after `=`.
+				let operatorStart = lexer.position
+				lexer.advance(match.length)
+				let scope = openScope(.attributeDefault)
+				selfDepth += 1
+				let value = try parseTypeMethodInitializer(type: type, defaultType: "Any", operatorStart: operatorStart)
+				selfDepth -= 1
+				closeScope()
+				defaultValue = AttributeDefault(expression: value, scope: scope)
 			case "::=", ".=":
 				throw notYetImplemented("The initializer \(match.entry.symbol)", at: lexer.position)
 			default:

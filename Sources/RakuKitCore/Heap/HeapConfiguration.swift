@@ -41,6 +41,16 @@ public struct HeapConfiguration: Sendable, Equatable {
 	/// field of the heap, and of whatever holds a heap, that follows it.
 	public var trapsPrefixReads: Bool
 
+	/// End the process when ``Heap/listSlot(_:_:)`` is asked for an
+	/// element of an array whose elements have no containers: a reader
+	/// that means to store into what it is given would not reach the
+	/// array. Only a debug build looks at this; a reader that only reads
+	/// asks ``Heap/elementValue(_:_:)``, one that hands the element out to
+	/// be stored into asks `Runtime.elementSlot`.
+	///
+	/// In the padding behind the other flags, like ``trapsPrefixReads``.
+	public var trapsPackedReads: Bool
+
 	/// Number of collections a freed cell stays out of reuse. While it is
 	/// quarantined, a stale reference to it is detected by the next
 	/// collection and its poison is not overwritten by a new object. Works
@@ -56,10 +66,15 @@ public struct HeapConfiguration: Sendable, Equatable {
 	/// ``trapsPrefixReads`` on.
 	public static let prefixTrapEnvironmentVariable = "RAKUKIT_LAZY_TRAP"
 
+	/// The name of the environment variable that turns
+	/// ``trapsPackedReads`` on.
+	public static let packedTrapEnvironmentVariable = "RAKUKIT_PACKED_TRAP"
+
 	/// The production configuration: 64 GiB reserved, a 16 MiB threshold,
 	/// no test mode.
 	public init() {
 		trapsPrefixReads = false
+		trapsPackedReads = false
 		reservedBytes = 1 << 36
 		minimumThresholdBytes = 16 << 20
 		liveHeapMultiplier = 1.0
@@ -103,6 +118,13 @@ public struct HeapConfiguration: Sendable, Equatable {
 		}
 		if stressRequested(byEnvironmentValue: trap) {
 			configuration.trapsPrefixReads = true
+		}
+		var packedTrap: String? = nil
+		if let raw = getenv(packedTrapEnvironmentVariable) {
+			packedTrap = String(cString: raw)
+		}
+		if stressRequested(byEnvironmentValue: packedTrap) {
+			configuration.trapsPackedReads = true
 		}
 		return configuration
 	}

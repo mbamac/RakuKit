@@ -3,7 +3,7 @@
 // only star code called in place, colon pairs of variables one after
 // another, a class named by two colons, and a second type on a variable.
 //
-// Expected values come from running the language: a form that the reference
+// Expected values come from running the language: a form that the language
 // takes is parsed, one that it refuses is a failure of the class it names.
 
 import RakuKitSyntax
@@ -33,8 +33,10 @@ struct StarInvocantParserTests {
 		#expect(!text.contains("whatever-code"), "parsing \(code): \(text)")
 	}
 
-	// A star before a multidimensional index (`*[0;1]`) is not tested here: multidimensional
-	// indexes are a later stage (`@a[1;1]` is X::NYI for now).
+	@Test("a star before a subscript of several dimensions is one parameter")
+	func dimensions() throws {
+		try expectParsed(TreeCase("*[0;1]", "(whatever-code 1 (index-dimensions (whatever-param 0) (int 0) (int 1)))"))
+	}
 
 	@Test("two stars in one expression make code of two parameters")
 	func twoStars() throws {

@@ -103,26 +103,19 @@ struct HyperCallParserTests {
 		#expect(text.hasPrefix("(call METAOP_HYPER_APPLY "), "parsing \(code): \(text)")
 	}
 
-	@Test("a subscript of several dimensions after the marks is a call that takes the dimensions", arguments: [
-		"@a».[1;1]", "@a»[0,1; 1]", "@a>>.[1;1;1]", "@a».[1;]",
+	@Test("a subscript of several dimensions after the marks is applied to each node", arguments: [
+		"@a».[1;1]", "@a»[0,1; 1]", "@a>>.[1;1;1]",
 	])
 	func dimensions(code: String) throws {
 		let text = try tree(code, declared: syntaxVariables)
 		#expect(text.hasPrefix("(call METAOP_HYPER_APPLY (var @a) (whatever-code 1 "), "parsing \(code): \(text)")
-		#expect(text.contains("ELEMENT-AT-DIMENSIONS"), "parsing \(code): \(text)")
+		#expect(text.contains("index-dimensions"), "parsing \(code): \(text)")
 	}
 
-	@Test("a subscript of one dimension after the marks is a plain subscript", arguments: ["@a».[1]", "@a»[1]"])
+	@Test("a subscript of one dimension after the marks is a plain subscript", arguments: ["@a».[1]", "@a»[1]", "@a».[1;]"])
 	func oneDimension(code: String) throws {
 		let text = try tree(code, declared: syntaxVariables)
-		#expect(!text.contains("ELEMENT-AT-DIMENSIONS"), "parsing \(code): \(text)")
-	}
-
-	@Test("a subscript of several dimensions anywhere else is the subscripts one inside the other", arguments: ["@a[1;1]", "@a.[1;1]"])
-	func elsewhere(code: String) throws {
-		let text = try tree(code, declared: syntaxVariables)
-		let nested = try tree("@a[1][1]", declared: syntaxVariables)
-		#expect(text == nested, "parsing \(code)")
+		#expect(!text.contains("index-dimensions"), "parsing \(code): \(text)")
 	}
 }
 

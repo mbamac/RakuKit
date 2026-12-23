@@ -55,7 +55,30 @@ enum LateRoutines {
 	// them (`Array.new((1, 2))` is `[1, 2]`). Any other type derived from
 	// them is made as every other object is.
 	static func listNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		let invocant = runtime.heap.decont(arguments[0])
+		let type = runtime.heap.typeID(of: invocant)
+		if type == .array {
+			// The shape asked for, or that of the array `new` was called on;
+			// the star asks for none.
+			let given = runtime.namedArgument("shape", of: arguments)
+			var sizes: [Int]?
+			var descriptor = ObjRef.null
+			if runtime.heap.isShaped(invocant) {
+				let own = runtime.heap.field(invocant.ref, ListLayout.descriptor)
+				if own.isObject {
+					descriptor = own.ref
+				}
+				if given.isAbsent {
+					sizes = runtime.shape(of: invocant.ref)
+				}
+			}
+			if !given.isAbsent {
+				sizes = try runtime.shapeSizes(from: [given])
+			}
+			if let sizes {
+				return try ShapedForms.new(&runtime, arguments, descriptor, sizes)
+			}
+		}
 		guard type == .list || type == .slip || type == .array else {
 			let entry = runtime.types.findMethod(runtime.symbols.intern("new"), in: .mu)
 			return try runtime.invoke(entry, arguments)

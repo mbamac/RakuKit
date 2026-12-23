@@ -108,6 +108,12 @@ enum ObjectForms {
 			return try runtime.makeLazyList(type: type, from: source)
 		}
 		try runtime.refuseLazy(source, "clone")
+		if runtime.heap.isPacked(source) {
+			return try NativeArrays.copy(&runtime, of: source)
+		}
+		if runtime.heap.isShaped(source) {
+			return try ShapedForms.clone(&runtime, source)
+		}
 		let count = runtime.heap.listCount(source.ref)
 		let isArray = runtime.heap.isArray(source)
 		// An array keeps the type constraint and the default of its
@@ -325,12 +331,19 @@ enum ObjectForms {
 		}
 		if runtime.heap.isList(value) {
 			let type = runtime.heap.typeID(of: value)
-			if type != .list && type != .array && BufferForms.isBuffer(runtime, value) {
+			if runtime.heap.isPacked(value) || (type != .list && type != .array && BufferForms.isBuffer(runtime, value)) {
 				return nil
 			}
 			let scope = runtime.heap.openScope()
 			defer { runtime.heap.closeScope(scope) }
 			runtime.heap.protect(value)
+			if runtime.heap.isShaped(value) {
+				var name = runtime.typeName(of: value)
+				if let constraint = elementConstraintName(runtime, value) {
+					name += "[\(constraint)]"
+				}
+				return try ShapedForms.raku(&runtime, value, name: name)
+			}
 			if runtime.reach(of: value) >= .lazy {
 				return try lazyListText(&runtime, value, itemized: itemized)
 			}
@@ -409,7 +422,8 @@ enum ObjectForms {
 		if runtime.heap.isHash(value) {
 			return true
 		}
-		guard runtime.heap.isList(value) else {
+		// A native array holds no structure and has a form of its own.
+		guard runtime.heap.isList(value), !runtime.heap.isPacked(value) else {
 			return false
 		}
 		let type = runtime.heap.typeID(of: value)

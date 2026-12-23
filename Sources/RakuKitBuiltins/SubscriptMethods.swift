@@ -61,6 +61,11 @@ enum SubscriptMethods {
 	static func answer(
 		_ runtime: inout Runtime, _ arguments: Arguments, _ name: String, _ operation: Operation, positional: Bool
 	) throws(Raise) -> Value {
+		if positional && arguments.count > 1 && runtime.heap.isShaped(runtime.heap.decont(arguments[0])),
+			let value = try ShapedForms.subscriptMethod(&runtime, arguments, operation)
+		{
+			return value
+		}
 		var rest: [Value] = []
 		var index = 1
 		while index < arguments.count {

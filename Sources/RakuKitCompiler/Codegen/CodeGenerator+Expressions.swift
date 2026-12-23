@@ -105,7 +105,8 @@ extension CodeGenerator {
 	func mayYieldContainer(_ expression: Expr) -> Bool {
 		switch expression.kind {
 		case .variable, .declaration, .assignment, .compoundAssignment, .parentheses, .ternary, .listInfix, .subscripted, .statementPrefix, .binding,
-			.attributeVariable, .contextualizer, .methodCallAssignment, .anonymousVariable, .localized, .whateverParameter:
+			.attributeVariable, .contextualizer, .methodCallAssignment, .anonymousVariable, .localized, .whateverParameter,
+			.dimensionSubscript:
 			return true
 		case .infix(let reference, _, _):
 			let row = OperatorLowering.infix[reference.canonicalSymbol]
@@ -139,9 +140,29 @@ extension CodeGenerator {
 			try emitAttribute(variable, asValue: true, into: target, &runtime)
 			return
 		}
+		if case .dimensionSubscript = expression.kind {
+			// Read for the value: an element without a container comes
+			// without one.
+			setLine(expression.range.lowerBound)
+			try emitDimensionSubscript(expression, .value, into: target, &runtime)
+			return
+		}
 		try emitExpression(expression, into: target, &runtime)
 		if mayYieldContainer(expression) {
+			markElementValue(expression, in: target)
 			builder.emit(.decont, target, target)
+		}
+	}
+
+	// Says of a subscript with one index that was just compiled into
+	// `target`, and whose result is taken out of its container next, that
+	// the element is wanted for its value alone: an array whose elements
+	// have no containers need not make one. A function of its own: the
+	// frame of `emitValue` is on the way of every nested expression.
+	@inline(never)
+	mutating func markElementValue(_ expression: Expr, in target: Register) {
+		if case .subscripted(let subscripted) = expression.kind, subscripted.kind == .positional, subscripted.adverbs.isEmpty {
+			builder.markElementReadAsValue(target)
 		}
 	}
 
@@ -192,7 +213,7 @@ extension CodeGenerator {
 			try emitRoleExpression(expression, into: target, &runtime)
 		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup,
 			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .localized,
-			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary:
+			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary, .dimensionSubscript:
 			try emitLaterExpression(expression, into: target, &runtime)
 		}
 		if tryDepth > 0 || environment.usesFatal {
@@ -492,6 +513,10 @@ extension CodeGenerator {
 			// computed before the value, and the element is asked for
 			// after it.
 			let outer = nextRegister
+			// Whether this very assignment is the statement nobody reads
+			// the value of; an assignment inside it is another one.
+			let resultIsUnread = unreadAssignmentStart == position
+			unreadAssignmentStart = -1
 			let pending = try emitElementOperands(assignment.target, into: target, &runtime)
 			let mark = nextRegister
 			let value = try allocate(at: position)
@@ -504,7 +529,16 @@ extension CodeGenerator {
 				// gives its own, and that is for the assignment to see.
 				try emitExpression(assignment.value, into: value, &runtime)
 			}
+			if try emitNativeElementStore(pending, of: assignment.target, value, into: target, at: position, &runtime) {
+				// An element of a variable declared as an array of a
+				// native type: stored at once, and the value is the result.
+				release(to: mark)
+				release(to: outer)
+				break
+			}
+			storeResultIsUnread = resultIsUnread
 			let owner = emitPendingElement(pending, into: target)
+			storeResultIsUnread = false
 			setLine(assignment.operatorRange.lowerBound)
 			if isReadonlyTarget(assignment.target) {
 				// The right side has run, as it would have; the store is
@@ -571,6 +605,13 @@ extension CodeGenerator {
 	// value by the assignment instead of being asked for the element.
 	@inline(never)
 	mutating func emitElementOperands(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws -> PendingElement {
+		if case .dimensionSubscript = expression.kind {
+			// Several dimensions: the element is asked for as the target
+			// of an assignment, in front of the right side.
+			setLine(expression.range.lowerBound)
+			try emitDimensionSubscript(expression, .store, into: target, &runtime)
+			return .none
+		}
 		guard case .subscripted(let subscripted) = expression.kind, subscripted.adverbs.isEmpty, let index = subscripted.index,
 			!CodeGenerator.isEmptyWordList(index)
 		else {
@@ -626,7 +667,7 @@ extension CodeGenerator {
 			return nil
 		case .position(let owner, let place, let line):
 			setLine(line)
-			builder.emitElementForStore(target, owner, place)
+			builder.emitElementForStore(target, owner, place, resultIsUnread: storeResultIsUnread)
 			return owner
 		}
 	}
@@ -704,7 +745,7 @@ extension CodeGenerator {
 			guard !isWrittenAsRole(call.invocant, runtime) else {
 				return false
 			}
-		case .subscripted:
+		case .subscripted, .dimensionSubscript:
 			break
 		default:
 			return false
@@ -783,7 +824,7 @@ extension CodeGenerator {
 				// A name without a sigil may stand for a variable that
 				// holds nothing yet (`sub f(\target) { target.push(1) }`).
 				mayBeEmptyVariable = true
-			case .subscripted:
+			case .subscripted, .dimensionSubscript:
 				mayBeEmptyVariable = true
 			default:
 				break
@@ -1365,6 +1406,12 @@ extension CodeGenerator {
 	// is refused where the variable is declared; so is binding such a
 	// variable.
 	func checkNativeInitializer(_ native: NativeType, _ variable: Variable, _ initializer: Initializer, at position: Int) throws {
+		guard variable.sigil == .scalar else {
+			// An array of a native type takes a binding, and what is
+			// assigned to it is cut down to the type when the program
+			// runs.
+			return
+		}
 		let value: Expr
 		switch initializer {
 		case .bind:
@@ -1425,7 +1472,9 @@ extension CodeGenerator {
 	// later, is cut down to the type when the program runs.
 	@inline(never)
 	func checkSizedInitializer(_ sized: SizedNativeType, _ variable: Variable, _ initializer: Initializer) throws {
-		guard case .assign(let value) = initializer, let bits = sized.integerBits else {
+		// Only a variable that holds one value: an array cuts what it is
+		// given down to the type when the program runs.
+		guard variable.sigil == .scalar, case .assign(let value) = initializer, let bits = sized.integerBits else {
 			return
 		}
 		var isNegative = false
@@ -1484,6 +1533,10 @@ extension CodeGenerator {
 		}
 		if case .attributeVariable(let attribute) = binding.target.kind {
 			try emitAttributeBinding(attribute, binding.value, at: position, into: target, &runtime)
+			return
+		}
+		if case .dimensionSubscript(let node) = binding.target.kind {
+			try emitDimensionBinding(node, binding.value, at: position, into: target, &runtime)
 			return
 		}
 		guard case .variable(let variable) = binding.target.kind else {
@@ -1579,6 +1632,14 @@ extension CodeGenerator {
 	// was declared with a type: then it takes only what is of the type.
 	@inline(never)
 	mutating func emitSigilBindingCheck(_ variable: Variable, _ value: Register, at position: Int, _ runtime: inout Runtime) throws {
+		if variable.sigil == .array, isNativeArrayVariable(variable.text),
+			let check = runtime.findRoutine(Runtime.packedBindingCheckRoutineName)
+		{
+			// Declared as an array of a native type: only such an array
+			// can be bound to it, where the variable is declared and
+			// later.
+			builder.emitCallNative(check, value, argumentCount: 1)
+		}
 		let asked: ParameterInfo.Sigil
 		switch variable.sigil {
 		case .scalar:

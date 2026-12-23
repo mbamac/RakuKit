@@ -40,8 +40,11 @@ extension Runtime {
 	///   value, or `wanted` is no type object.
 	public mutating func setAttributeContainerType(_ wanted: Value, forAttribute index: Int, of type: TypeID) throws(Raise) {
 		let object = heap.decont(wanted)
+		// An array with a fixed shape in the place of the type is a model:
+		// the attribute of every object is an empty array like it
+		// (`has @.a[2;3]`).
 		guard let info = types.classInfo(type), index >= 0, index < info.pointee.attributes.count, object.isObject,
-			heap.header(of: object.ref).isTypeObject
+			heap.header(of: object.ref).isTypeObject || heap.isShaped(object) || isShapeModel(object)
 		else {
 			throw fail(.invalidOperand, "A type for an attribute needs an attribute of the class and a type object")
 		}
@@ -78,6 +81,22 @@ extension Runtime {
 	) throws(Raise) {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
+		if wanted.isObject, heap.isShaped(wanted) || isShapeModel(wanted) {
+			// No type but a model of arrays with a shape: the attribute
+			// is an empty array made from it, with the sizes read now,
+			// which takes the value by an assignment.
+			var array = Value.absent
+			if isShapeModel(wanted) {
+				array = heap.keep(try makeArray(fromShapeModel: wanted.ref))
+			} else {
+				array = heap.keep(emptyShapedArray(like: wanted.ref))
+			}
+			if !initial.isAbsent {
+				try assign(initial, to: array)
+			}
+			try bindAttribute(of: object, declaredBy: owner, index: index, to: array)
+			return
+		}
 		let new = symbols.intern("new")
 		var made = Value.absent
 		if initial.isAbsent {

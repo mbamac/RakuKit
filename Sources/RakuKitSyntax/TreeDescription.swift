@@ -205,6 +205,14 @@ extension Expr {
 				parts.append("(adverb \(adverb.key) \(adverb.value.treeDescription))")
 			}
 			return TreeText.list(node.kind == .positional ? "index" : "key", parts)
+		case .dimensionSubscript(let node):
+			// `(index-dimensions @a 1 2 (adverb exists True))`.
+			var parts = [node.base.treeDescription]
+			parts += node.dimensions.map { $0.treeDescription }
+			for adverb in node.adverbs {
+				parts.append("(adverb \(adverb.key) \(adverb.value.treeDescription))")
+			}
+			return TreeText.list(node.kind == .positional ? "index-dimensions" : "key-dimensions", parts)
 		case .invocation(let invocation):
 			return TreeText.list(
 				"invoke", [invocation.callee.treeDescription] + TreeText.arguments(invocation.arguments))
@@ -475,6 +483,9 @@ extension Expr {
 			}
 			head.append(declaration.sigil.rawValue)
 			var parts: [String] = []
+			if let shape = declaration.shape {
+				parts.append(TreeText.list("shape", shape.dimensions.map { $0.treeDescription }))
+			}
 			if let keyType = declaration.keyType {
 				parts.append("(keys \(keyType.text))")
 			}
@@ -764,6 +775,10 @@ enum TreeText {
 	/// `(is default …)` and one `(will leave (arrow …))` for each block, in source order.
 	static func variableTraits(_ traits: VariableTraits) -> [String] {
 		var parts: [String] = []
+		if let shape = traits.shape {
+			// `(shape 2 3)`; empty brackets give `(shape)`.
+			parts.append(TreeText.list("shape", shape.dimensions.map { $0.treeDescription }))
+		}
 		if let keyType = traits.keyType {
 			parts.append("(keys \(keyType.text))")
 		}

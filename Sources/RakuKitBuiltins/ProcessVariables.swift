@@ -59,6 +59,14 @@ enum ProcessVariables {
 		runtime.registerRoutine("indir", indirRoutine)
 	}
 
+	// Installed at the very end, so that the native functions registered
+	// before keep their numbers.
+	static func installKernelBits(into runtime: inout Runtime) {
+		if let kernel = runtime.findType(named: kernelTypeName) {
+			runtime.addMethod("bits", to: kernel, kernelBits)
+		}
+	}
+
 	// MARK: Finding and making the variables
 
 	/// What a dynamic variable stands for, seen from the native code that
@@ -283,6 +291,11 @@ enum ProcessVariables {
 
 	static func kernelRelease(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		kernelField(&runtime, arguments, KernelLayout.release)
+	}
+
+	// `.bits`: the width of a machine word.
+	static func kernelBits(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		.int(Int64(Int.bitWidth))
 	}
 
 	// MARK: The working directory

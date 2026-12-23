@@ -1232,7 +1232,10 @@ extension Parser {
 				lexer.position = end
 				return try parseSubstitution(start: start, keyword: word.text)
 			}
-			if Parser.quoteKeywords.contains(word.text) && startsQuoteDelimiter(next) {
+			// A program that declares the word means its own symbol by it.
+			if Parser.quoteKeywords.contains(word.text) && startsQuoteDelimiter(next)
+				&& environment.classify(Name(word.text)) == .unknown
+			{
 				throw notYetImplemented("The quoting construct '\(word.text)'", at: start)
 			}
 		}
@@ -1429,7 +1432,9 @@ extension Parser {
 		if scalar == "\u{0}" || CharacterClass.isWhitespace(scalar) || CharacterClass.isWord(scalar) {
 			return false
 		}
-		return !CharacterClass.isOne(scalar, of: "(),;=.")
+		// A bracket that closes what stands around the word opens nothing:
+		// in `Positional[Q]` the word is the name of a type.
+		return !CharacterClass.isOne(scalar, of: "(),;=.]}>»")
 	}
 
 	// MARK: Calls
@@ -2338,10 +2343,7 @@ extension Parser {
 
 	/// Parses a positional subscript; the cursor is on the opening bracket.
 	/// - Parameter start: Where the subscript starts: at the bracket, or at the dot in front of it.
-	/// - Parameter readsDimensions: The subscript is applied to every
-	///   element of the term, where it only reads: indices cut by
-	///   semicolons then always go to the routine of the library.
-	mutating func parseSubscript(start: Int, readsDimensions: Bool = false) throws -> PostfixOperation {
+	mutating func parseSubscript(start: Int) throws -> PostfixOperation {
 		let line = lexer.source.line(at: lexer.position)
 		lexer.advance()
 		try lexer.skipWhitespace()
@@ -2351,7 +2353,7 @@ extension Parser {
 			index = first
 			try lexer.skipWhitespace()
 			if lexer.peek() == ";" {
-				return try parseSubscriptDimensions(first: first, start: start, line: line, readsOnly: readsDimensions)
+				return try parseSubscriptDimensions(first: first, start: start, line: line)
 			}
 		}
 		guard lexer.peek() == "]" else {
@@ -2400,34 +2402,22 @@ extension Parser {
 			at: lexer.position)
 	}
 
-	/// The routine of the library that gives the element a subscript with
-	/// several dimensions leads to: `ELEMENT-AT-DIMENSIONS(value, i, j)`
-	/// is what `value[i; j]` gives. A dimension that is a list, a range,
-	/// the star or code picks several elements, and the result is then
-	/// the list of every element picked. The elements come as the nested
-	/// lists hold them, so that the result can be assigned to.
-	static let dimensionedElementRoutineName = "ELEMENT-AT-DIMENSIONS"
-
 	/// Parses the rest of a positional subscript whose indices are cut by
-	/// semicolons, one index for every level of nesting; the cursor is on
-	/// the first semicolon.
+	/// semicolons, one dimension for every level of nesting; the cursor is
+	/// on the first semicolon.
 	///
-	/// The subscript needs no node of its own. When every dimension is one
-	/// index whatever the program does, it is a subscript on a subscript
-	/// (``PostfixOperation/nestedSubscripts(indices:range:)``). Otherwise
-	/// what the dimensions pick is known only when the program runs: the
-	/// subscript is the routine of the library called with the term first
-	/// and one argument for every dimension, where indices listed with
-	/// commas are one list. A semicolon with nothing after it adds no
-	/// dimension, so one index followed by it is a plain subscript.
+	/// The subscript is a node of its own
+	/// (``PostfixOperation/dimensionSubscript(kind:dimensions:range:adverbs:)``)
+	/// with every dimension as it was written: whether a dimension is one
+	/// index or picks several elements is known only when the program
+	/// runs. A semicolon with nothing after it adds no dimension, so one
+	/// index followed by it is a plain subscript.
 	/// - Parameters:
 	///   - first: The index in front of the first semicolon.
 	///   - start: Where the subscript starts.
 	///   - line: The line of the opening bracket.
-	///   - readsOnly: The subscript is applied to every element of the
-	///     term; it is then always the call of the routine.
 	@inline(never)
-	mutating func parseSubscriptDimensions(first: Expr, start: Int, line: Int, readsOnly: Bool) throws -> PostfixOperation {
+	mutating func parseSubscriptDimensions(first: Expr, start: Int, line: Int) throws -> PostfixOperation {
 		var indices = [first]
 		while lexer.peek() == ";" {
 			lexer.advance()
@@ -2441,57 +2431,15 @@ extension Parser {
 		guard lexer.peek() == "]" else {
 			throw makeError(.failGoal(dba: "subscript", goal: "']'", lineReal: line), at: lexer.position)
 		}
-		if !readsOnly, indices.count == 1, let obsolete = obsoleteNegativeSubscript(first) {
+		if indices.count == 1, let obsolete = obsoleteNegativeSubscript(first) {
 			throw obsolete
 		}
 		lexer.advance()
 		let range = SourceRange(start, lexer.position)
-		if !readsOnly {
-			if indices.count == 1 {
-				return .subscripted(kind: .positional, index: first, range: range)
-			}
-			if indices.allSatisfy({ Parser.isSingleIndex($0) }) {
-				return .nestedSubscripts(indices: indices, range: range)
-			}
+		if indices.count == 1 {
+			return .subscripted(kind: .positional, index: first, range: range)
 		}
-		let dimensions = indices.map { subscriptDimension($0) }
-		let arguments = ArgumentList(arguments: dimensions.map { Argument.positional($0) }, range: range)
-		return .routineCall(
-			MethodCallSuffix(
-				name: Parser.dimensionedElementRoutineName, nameRange: SourceRange(start, start), arguments: arguments,
-				range: range))
-	}
-
-	/// The infix operators that give one number when both operands are one.
-	static let singleIndexInfixes: Set<String> = ["+", "-", "*", "div", "%", "mod"]
-
-	/// Tells whether a dimension of a subscript is one index whatever the
-	/// program does: an integer literal, a variable with `$` (a list in a
-	/// container is one index), or arithmetic on such. The test is one of
-	/// form; everything else may turn out to be a list, a range, the star
-	/// or code, which pick several elements.
-	@inline(never)
-	static func isSingleIndex(_ index: Expr) -> Bool {
-		switch index.kind {
-		case .integer:
-			return true
-		case .variable(let variable):
-			return variable.sigil == .scalar
-		case .infix(let reference, let left, let right):
-			return singleIndexInfixes.contains(reference.symbol) && isSingleIndex(left) && isSingleIndex(right)
-		default:
-			return false
-		}
-	}
-
-	/// One dimension of a subscript as an argument: indices listed with
-	/// commas stay together as one list.
-	func subscriptDimension(_ index: Expr) -> Expr {
-		guard case .listInfix(let reference, _) = index.kind, reference.symbol == "," else {
-			return index
-		}
-		let statement = Statement(kind: .expression(index), range: index.range)
-		return Expr(kind: .parentheses([statement]), range: index.range)
+		return .dimensionSubscript(kind: .positional, dimensions: indices, range: range)
 	}
 
 	/// Parses an associative subscript in braces; the cursor is on the opening brace.
@@ -2527,22 +2475,14 @@ extension Parser {
 		return .subscripted(kind: .associative, index: index, range: SourceRange(start, lexer.position))
 	}
 
-	/// The routine of the library that gives what a subscript in braces
-	/// with several dimensions leads to: `ELEMENT-AT-KEYS(value, a, b)` is
-	/// what `value{a; b}` gives. Unlike the positional one, the result is
-	/// a list whatever the keys are, of the elements as the nested hashes
-	/// hold them, so that the result can be assigned to.
-	static let dimensionedKeyRoutineName = "ELEMENT-AT-KEYS"
-
 	/// Parses the rest of a subscript in braces whose keys are cut by
 	/// semicolons, one key or list of keys for every level of nesting; the
 	/// cursor is on the first semicolon.
 	///
-	/// The subscript is always the routine of the library called with the
-	/// term first and one argument for every dimension: even keys that are
-	/// each one value give a list, which no subscript on a subscript does.
-	/// A semicolon with nothing after it adds no dimension, so one key
-	/// followed by it is a plain subscript.
+	/// The subscript is a node of its own, like the positional one, with
+	/// every dimension as it was written. A semicolon with nothing after
+	/// it adds no dimension, so one key followed by it is a plain
+	/// subscript.
 	/// - Parameters:
 	///   - first: The key in front of the first semicolon.
 	///   - start: Where the subscript starts.
@@ -2567,12 +2507,7 @@ extension Parser {
 		if keys.count == 1 {
 			return .subscripted(kind: .associative, index: first, range: range)
 		}
-		let dimensions = keys.map { subscriptDimension($0) }
-		let arguments = ArgumentList(arguments: dimensions.map { Argument.positional($0) }, range: range)
-		return .routineCall(
-			MethodCallSuffix(
-				name: Parser.dimensionedKeyRoutineName, nameRange: SourceRange(start, start), arguments: arguments,
-				range: range))
+		return .dimensionSubscript(kind: .associative, dimensions: keys, range: range)
 	}
 
 	/// Parses an associative subscript in angle brackets, whose keys are
@@ -2938,6 +2873,7 @@ extension Parser {
 			// the keys of a hash without a name.
 			if let sigil = Sigil(scalar: next), sigil != .code,
 				endsAnonymousVariable(at: lexer.position + 1) || (sigil == .hash && lexer.peek(1) == "{")
+					|| (sigil == .array && lexer.peek(1) == "[")
 			{
 				return try parseAnonymousDeclaration(scope: scope, type: type, sigil: sigil, start: start)
 			}
@@ -2962,7 +2898,8 @@ extension Parser {
 		}
 		try requireSupported(variable, as: .declaration)
 		var keyType: TypeConstraint? = nil
-		if CharacterClass.isOne(lexer.peek(), of: "[{(<") {
+		let shape = try parseDeclaredShape(sigil: variable.sigil)
+		if shape == nil, CharacterClass.isOne(lexer.peek(), of: "[{(<") {
 			// Brackets directly after the name give the variable a shape or a
 			// signature; they are no subscript.
 			keyType = try parseKeyType(of: variable)
@@ -2975,6 +2912,9 @@ extension Parser {
 		let isImplicit = applyVariablesPragma(to: &type, sigil: variable.sigil, at: variable.range.lowerBound)
 		var traits = writtenTraits
 		traits.keyType = keyType
+		if let shape {
+			traits.shape = shape
+		}
 		if let export, scope != .our {
 			let message = "Can't apply trait 'is export' on a \(scope.rawValue) scoped variable. "
 				+ "Only our scoped variables are supported."
@@ -2996,7 +2936,7 @@ extension Parser {
 		// already refers to the new variable.
 		try declare(.variable(scope: scope, variable: variable))
 
-		let initializer = try parseInitializer(sigil: variable.sigil, of: [variable.text], type: type)
+		let initializer = try parseInitializer(sigil: variable.sigil, of: [variable.text], type: type, variable: variable)
 		if initializer == nil && traits.defaultValue == nil {
 			try requireInitializer(
 				for: type, sigil: variable.sigil, isImplicit: isImplicit, at: variable.range.lowerBound)
@@ -3009,6 +2949,55 @@ extension Parser {
 			expression: Expr(kind: .declaration(declaration), range: range),
 			isItemTarget: variable.sigil == .scalar,
 			acceptsPostfix: initializer == nil)
+	}
+
+	/// Parses the square brackets directly after the name of a declared
+	/// array, as in `my @a[2; 3]`: its shape. The cursor is just past the
+	/// name.
+	///
+	/// The brackets touch the name, or whitespace hidden with a backslash
+	/// stands between the two (`my @a\ [7]`). A dot in front of the bracket
+	/// (`my @a.[2]`, also after hidden whitespace) makes it a subscript on
+	/// the new variable, which is not read here. The dimensions are
+	/// expressions cut by semicolons; a semicolon with nothing after it
+	/// adds none. They are read before the variable is declared, so its
+	/// name in them is that of a variable around.
+	/// - Parameter sigil: The sigil of the variable being declared; only an array takes a shape.
+	/// - Returns: The shape, with the cursor just past the closing bracket;
+	///   nil (with the cursor unmoved) when no shape is written.
+	@inline(never)
+	mutating func parseDeclaredShape(sigil: Sigil) throws -> ShapeDeclaration? {
+		guard sigil == .array else {
+			return nil
+		}
+		var probe = lexer
+		try probe.skipHiddenWhitespace()
+		guard probe.peek() == "[" else {
+			return nil
+		}
+		let open = probe.position
+		lexer.position = open
+		let line = lexer.source.line(at: open)
+		lexer.advance()
+		try lexer.skipWhitespace()
+		var dimensions: [Expr] = []
+		while lexer.peek() != "]" && !lexer.isAtEnd {
+			dimensions.append(try parseExpression())
+			try lexer.skipWhitespace()
+			guard lexer.peek() == ";" else {
+				break
+			}
+			lexer.advance()
+			try lexer.skipWhitespace()
+		}
+		guard lexer.peek() == "]" else {
+			throw makeError(.failGoal(dba: "shape definition", goal: "']'", lineReal: line), at: lexer.position)
+		}
+		lexer.advance()
+		if lexer.peek() == "[" {
+			throw notYetImplemented("More than one shape on a variable", at: lexer.position)
+		}
+		return ShapeDeclaration(dimensions: dimensions, range: SourceRange(open, lexer.position))
 	}
 
 	/// Parses the type in braces directly after the name of a declared
@@ -3408,8 +3397,15 @@ extension Parser {
 	///   - names: The variables being declared, written with their sigils;
 	///     the initializer may not use them.
 	///   - type: The type written in the declaration, if any: what `.=`
-	///     calls its method on.
-	mutating func parseInitializer(sigil: Sigil, of names: [String], type: TypeConstraint? = nil) throws -> Initializer? {
+	///     calls its method on when the variable is a scalar.
+	///   - variable: The variable being declared, when it has a name: what
+	///     `.=` calls its method on when the variable is an array or a hash.
+	mutating func parseInitializer(
+		sigil: Sigil,
+		of names: [String],
+		type: TypeConstraint? = nil,
+		variable: Variable? = nil
+	) throws -> Initializer? {
 		var initializer: Initializer? = nil
 		let afterName = lexer.position
 		try lexer.skipWhitespace()
@@ -3439,6 +3435,12 @@ extension Parser {
 				lexer.advance(match.length)
 				initializer = .assign(
 					try parseTypeMethodInitializer(type: type, defaultType: "Any", operatorStart: operatorStart))
+			case ".=" where variable != nil && (sigil == .array || sigil == .hash):
+				let operatorStart = lexer.position
+				lexer.advance(match.length)
+				if let variable {
+					initializer = .assign(try parseContainerMethodInitializer(of: variable, operatorStart: operatorStart))
+				}
 			case "::=", ".=":
 				throw notYetImplemented("The initializer \(match.entry.symbol)", at: lexer.position)
 			default:
@@ -3448,6 +3450,35 @@ extension Parser {
 			lexer.position = afterName
 		}
 		return initializer
+	}
+
+	/// Parses what follows the `.=` of a declared array or hash: the name
+	/// of a method and its arguments, as in `my Int @a .= new(1, 2)`.
+	///
+	/// Unlike a scalar, which starts out as the type object the method is
+	/// then called on, an array or a hash exists as soon as it is declared:
+	/// the method is called on the new variable itself, with its element
+	/// type, key type and shape, and what it gives is assigned to the
+	/// variable. The node is that assignment written out.
+	/// - Parameters:
+	///   - variable: The variable being declared; it is declared already.
+	///   - operatorStart: Where the `.=` starts; the cursor is just past it.
+	/// - Returns: The call of the method on the variable.
+	@inline(never)
+	mutating func parseContainerMethodInitializer(of variable: Variable, operatorStart: Int) throws -> Expr {
+		try lexer.skipWhitespace()
+		if lexer.peekIdentifier() == nil {
+			throw notYetImplemented("The .= operator in front of anything but a method name", at: operatorStart)
+		}
+		var suffix = try parseMethodCallSuffix(dotStart: operatorStart)
+		if suffix.qualifier != nil {
+			throw notYetImplemented("The .= operator with a package-qualified method name", at: operatorStart)
+		}
+		try parseAdverbArguments(into: &suffix)
+		let invocant = try variableReference(variable)
+		let call = MethodCall(
+			invocant: invocant, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
+		return Expr(kind: .methodCall(call), range: SourceRange(variable.range.lowerBound, lexer.position))
 	}
 
 	/// Reports a declaration whose `=` or `:=` has no value after it; the
@@ -3494,6 +3525,11 @@ extension Parser {
 			// after space it is a block that nothing asked for.
 			keyType = try parseHashKeyShape()
 		}
+		// Likewise only a bracket that touches the sigil is a shape.
+		var shape: ShapeDeclaration? = nil
+		if lexer.peek() == "[" {
+			shape = try parseDeclaredShape(sigil: sigil)
+		}
 		var probe = lexer
 		try probe.skipWhitespace()
 		if let word = probe.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
@@ -3506,7 +3542,7 @@ extension Parser {
 			try requireInitializer(for: type, sigil: sigil, isImplicit: isImplicit, at: sigilStart)
 		}
 		let declaration = AnonymousVariableDeclaration(
-			scope: scope, type: type, sigil: sigil, initializer: initializer, keyType: keyType)
+			scope: scope, type: type, sigil: sigil, initializer: initializer, keyType: keyType, shape: shape)
 		return TermResult(
 			expression: Expr(kind: .anonymousVariable(declaration), range: SourceRange(start, lexer.position)),
 			isItemTarget: sigil == .scalar,

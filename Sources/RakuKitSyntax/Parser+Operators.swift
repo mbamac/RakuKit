@@ -449,8 +449,7 @@ extension Parser {
 
 	/// Parses a positional subscript after the marks that apply what
 	/// follows to every element, with or without a dot in front of it, as
-	/// in `@a»[0]` and `@a».[1;1]`. Applied to every element a subscript
-	/// only reads, so here it may have several dimensions.
+	/// in `@a»[0]` and `@a».[1;1]`.
 	/// - Returns: The operation, or nil (with the cursor unmoved) when no
 	///   bracket stands there.
 	@inline(never)
@@ -463,7 +462,7 @@ extension Parser {
 		if hasDot {
 			lexer.advance()
 		}
-		return try parseSubscript(start: start, readsDimensions: true)
+		return try parseSubscript(start: start)
 	}
 
 	/// Reads raised digits after the marks that apply what follows to
@@ -809,7 +808,7 @@ extension Parser {
 			switch target.kind {
 			case .variable(let variable) where variable.sigil == .scalar:
 				kind = .item
-			case .subscripted:
+			case .subscripted, .dimensionSubscript:
 				kind = .list
 			default:
 				throw notYetImplemented(unsupported, at: start)
@@ -896,6 +895,9 @@ extension Parser {
 		case .subscripted(var node):
 			node.adverbs.append(pair)
 			kind = .subscripted(node)
+		case .dimensionSubscript(var node):
+			node.adverbs.append(pair)
+			kind = .dimensionSubscript(node)
 		case .prefix(let reference, let operand), .postfix(let reference, let operand):
 			kind = Parser.operatorCall(reference, [operand], named, range: range)
 		case .infix(let reference, let left, let right):

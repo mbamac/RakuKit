@@ -928,8 +928,50 @@ public struct CodeBuilder {
 	///   - target: The register of the element.
 	///   - owner: The register of what is subscripted, as it is.
 	///   - index: The register of the index.
-	public mutating func emitElementForStore(_ target: Register, _ owner: Register, _ index: Register) {
-		append(.atPos, sub: 1, a: target.index, b: owner.index, c: index.index)
+	///   - resultIsUnread: True when the assignment is a statement whose
+	///     value nobody reads, so that the element is needed only until
+	///     the store: an array whose elements have no containers then
+	///     hands out one container for all such assignments to it
+	///     instead of a new one each time.
+	public mutating func emitElementForStore(_ target: Register, _ owner: Register, _ index: Register, resultIsUnread: Bool = false) {
+		append(.atPos, sub: resultIsUnread ? 3 : 1, a: target.index, b: owner.index, c: index.index)
+	}
+
+	/// Says of the instruction emitted last that it reads an element only
+	/// for its value: the caller takes the result out of its container
+	/// with the next instruction and uses it for nothing else. An array
+	/// whose elements have no containers then gives the value without
+	/// making a container for it; for everything else the instruction is
+	/// the plain one.
+	///
+	/// Nothing happens unless the last instruction is a plain `atPos` into
+	/// the register given.
+	///
+	/// - Parameter target: The register the element was read into.
+	public mutating func markElementReadAsValue(_ target: Register) {
+		guard let last = instructions.last, last.opcode == .atPos, last.sub == 0, last.a == target.index else {
+			return
+		}
+		instructions[instructions.count - 1].sub = 2
+	}
+
+	/// Says of the instruction emitted last that the element it reads is
+	/// the topic of one turn of a loop whose body stores into it and
+	/// keeps it nowhere: an array whose elements have no containers then
+	/// hands out the one container it keeps for elements that are needed
+	/// only for a moment, set to the element of the turn, instead of a
+	/// new one each turn. For everything else the instruction is the
+	/// plain one.
+	///
+	/// Nothing happens unless the last instruction is a plain `atPos` into
+	/// the register given.
+	///
+	/// - Parameter target: The register the element was read into.
+	public mutating func markElementOfTurn(_ target: Register) {
+		guard let last = instructions.last, last.opcode == .atPos, last.sub == 0, last.a == target.index else {
+			return
+		}
+		instructions[instructions.count - 1].sub = 7
 	}
 
 	/// Emits an instruction that takes three registers.
@@ -1444,8 +1486,17 @@ public struct CodeBuilder {
 			case .register, .registerPair, .registerTriple, .registerPairImmediate, .registerFlag, .call:
 				words[address] = Instruction.encode(instruction.opcode, a: instruction.a, b: instruction.b, c: instruction.c)
 				if instruction.opcode == .atPos && instruction.sub != 0 {
-					// An element read to be assigned to.
-					words[address] |= Instruction.storeMark
+					// An element read to be assigned to, or one read for
+					// its value only.
+					if instruction.sub & 1 != 0 {
+						words[address] |= Instruction.storeMark
+					}
+					if instruction.sub & 2 != 0 {
+						words[address] |= Instruction.valueMark
+					}
+					if instruction.sub & 4 != 0 {
+						words[address] |= Instruction.turnMark
+					}
 				}
 			case .registerImmediate, .registerConstant:
 				words[address] = Instruction.encode(instruction.opcode, a: instruction.a, wide: instruction.wide)

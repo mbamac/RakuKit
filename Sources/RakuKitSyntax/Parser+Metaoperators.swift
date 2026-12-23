@@ -1087,9 +1087,8 @@ extension Parser {
 
 	/// The routines of the library that ask about a list as a whole: called
 	/// like a method on every element, as in `@a».&elems`, such a routine
-	/// gets the elements as they are and is not handed down into them. A
-	/// subscript with several dimensions is read by such a routine.
-	static let wholeListRoutines: Set<String> = ["elems", dimensionedElementRoutineName, dimensionedKeyRoutineName]
+	/// gets the elements as they are and is not handed down into them.
+	static let wholeListRoutines: Set<String> = ["elems"]
 
 	/// The node for a postfix operation written as code of one argument
 	/// that a routine of the library calls for the values of an expression.

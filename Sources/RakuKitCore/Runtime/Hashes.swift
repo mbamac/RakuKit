@@ -215,7 +215,7 @@ enum CoreHashes {
 			let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
 			var index = 0
 			while index < runtime.heap.listCount(key.ref) {
-				let slot = runtime.heap.listSlot(key.ref, Int64(index))
+				let slot = runtime.heap.elementValue(key.ref, Int64(index))
 				let one = slot.isAbsent ? runtime.nilValue : slot
 				let element = try atKey(&runtime, target, one, forStore: forStore)
 				runtime.listPush(result, element)
@@ -613,6 +613,7 @@ extension Runtime {
 	}
 
 	// The descriptor the value containers of a hash are made with.
+	@inline(__always)
 	func hashElementDescriptor(_ hash: ObjRef) -> ObjRef {
 		let own = heap.field(hash, HashLayout.descriptor)
 		return own.isObject ? own.ref : core.defaultDescriptor
@@ -958,7 +959,7 @@ extension Runtime {
 			let produced = heap.keep(try reify(argument))
 			var index = 0
 			while index < heap.listCount(produced.ref) {
-				try flattenHashElements(heap.listSlot(produced.ref, Int64(index)), heldByArray: false, into: elements)
+				try flattenHashElements(heap.elementValue(produced.ref, Int64(index)), heldByArray: false, into: elements)
 				index += 1
 			}
 			return
@@ -973,7 +974,7 @@ extension Runtime {
 			// Counted every turn: producing a sequence further in runs
 			// code, which can change the list.
 			while index < heap.listCount(argument.ref) {
-				try flattenHashElements(heap.listSlot(argument.ref, Int64(index)), heldByArray: holdsItems, into: elements)
+				try flattenHashElements(heap.elementValue(argument.ref, Int64(index)), heldByArray: holdsItems, into: elements)
 				index += 1
 			}
 			return
@@ -984,7 +985,7 @@ extension Runtime {
 			let pairs = heap.keep(hashPairs(argument.ref))
 			var index = 0
 			while index < heap.listCount(pairs.ref) {
-				listPush(elements, heap.listSlot(pairs.ref, Int64(index)))
+				listPush(elements, heap.elementValue(pairs.ref, Int64(index)))
 				index += 1
 			}
 			return
@@ -1017,7 +1018,7 @@ extension Runtime {
 			elements = heap.keep(makeEmptyList(type: .list, capacity: count))
 			var index = 0
 			while index < count {
-				pushHashElement(heap.listSlot(whole.ref, Int64(index)), item: holdsItems, into: elements)
+				pushHashElement(heap.elementValue(whole.ref, Int64(index)), item: holdsItems, into: elements)
 				index += 1
 			}
 		} else if isAssociativeObject(whole) {
@@ -1028,7 +1029,7 @@ extension Runtime {
 			elements = heap.keep(makeEmptyList(type: .list, capacity: count))
 			var index = 0
 			while index < count {
-				pushHashElement(heap.listSlot(pairs.ref, Int64(index)), item: false, into: elements)
+				pushHashElement(heap.elementValue(pairs.ref, Int64(index)), item: false, into: elements)
 				index += 1
 			}
 		} else {
@@ -1084,7 +1085,7 @@ extension Runtime {
 		}
 		var index = 0
 		while index < count {
-			let slot = heap.listSlot(values.ref, Int64(index))
+			let slot = heap.elementValue(values.ref, Int64(index))
 			let element = heap.decont(slot)
 			if heap.isPair(element) {
 				let key = try hashKey(heap.pairKey(element.ref), in: fresh)
@@ -1124,7 +1125,7 @@ extension Runtime {
 				throw oddNumberOfElements(found: 2 * heap.hashCount(fresh.ref) + 1, last: element)
 			}
 			let key = try hashKey(element, in: fresh)
-			try hashFillStore(fresh.ref, key: key, heap.listSlot(values.ref, Int64(index + 1)), asGiven: asGiven)
+			try hashFillStore(fresh.ref, key: key, heap.elementValue(values.ref, Int64(index + 1)), asGiven: asGiven)
 			index += 2
 		}
 		if keepsObjects {

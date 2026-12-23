@@ -743,6 +743,9 @@ public indirect enum ExprKind: Equatable, Sendable {
 	case block(Block)
 	/// A subscript after an expression, such as `@a[0]`.
 	case subscripted(Subscript)
+	/// A subscript whose indices or keys are cut by semicolons, one
+	/// dimension for every level, such as `@a[1; 2]` and `%h{'a'; 'b'}`.
+	case dimensionSubscript(DimensionSubscript)
 	/// A call of the value of an expression, such as `$code(1)`.
 	case invocation(Invocation)
 	/// A routine declaration; its value is the routine.
@@ -1259,6 +1262,20 @@ public struct AnonymousVariableDeclaration: Equatable, Sendable {
 	/// strings. The type is whole as written: with its arguments, with
 	/// `:D` or `:U`, and with the type it coerces from.
 	public var keyType: TypeConstraint?
+	/// The square brackets directly after the sigil of an array, as in
+	/// `my int @[5]`: its shape, as ``VariableTraits/shape`` is for an
+	/// array with a name. Nil when no brackets are written.
+	public var shape: ShapeDeclaration? {
+		get {
+			return shapeStorage.first
+		}
+		set {
+			shapeStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``shape``: empty or one element; kept out of line because
+	/// few declarations have one.
+	private var shapeStorage: [ShapeDeclaration]
 
 	/// Creates an anonymous declaration node.
 	public init(
@@ -1266,13 +1283,15 @@ public struct AnonymousVariableDeclaration: Equatable, Sendable {
 		type: TypeConstraint?,
 		sigil: Sigil,
 		initializer: Initializer?,
-		keyType: TypeConstraint? = nil
+		keyType: TypeConstraint? = nil,
+		shape: ShapeDeclaration? = nil
 	) {
 		self.scope = scope
 		self.type = type
 		self.sigil = sigil
 		self.initializer = initializer
 		self.keyType = keyType
+		self.shapeStorage = shape.map { [$0] } ?? []
 	}
 }
 
@@ -1972,7 +1991,22 @@ public struct VariableTraits: Equatable, Sendable {
 			return rareStorage.first?.containerType
 		}
 		set {
-			setRareTraits(containerType: newValue, constraint: constraint)
+			setRareTraits(containerType: newValue, constraint: constraint, shape: shape)
+		}
+	}
+
+	/// The square brackets directly after the name of an array, as in
+	/// `my @a[2; 3]`: the array has that many elements in every dimension,
+	/// for as long as it lives. Nil when no brackets are written. Only a
+	/// variable with the sigil `@` takes a shape. It is no trait in the
+	/// text, but it is kept here because a variable and an attribute both
+	/// carry this structure.
+	public var shape: ShapeDeclaration? {
+		get {
+			return rareStorage.first?.shape
+		}
+		set {
+			setRareTraits(containerType: containerType, constraint: constraint, shape: newValue)
 		}
 	}
 
@@ -1981,18 +2015,19 @@ public struct VariableTraits: Equatable, Sendable {
 	private struct RareTraits: Equatable, Sendable {
 		var containerType: TypeConstraint?
 		var constraint: WhereClause?
+		var shape: ShapeDeclaration?
 	}
 
-	/// Holds ``containerType`` and ``constraint``: empty or one element.
+	/// Holds ``containerType``, ``constraint`` and ``shape``: empty or one element.
 	private var rareStorage: [RareTraits]
 
 	/// Stores the rare traits; nothing is stored when there are none, so
 	/// that two nodes without them compare equal.
-	private mutating func setRareTraits(containerType: TypeConstraint?, constraint: WhereClause?) {
-		if containerType == nil && constraint == nil {
+	private mutating func setRareTraits(containerType: TypeConstraint?, constraint: WhereClause?, shape: ShapeDeclaration?) {
+		if containerType == nil && constraint == nil && shape == nil {
 			rareStorage = []
 		} else {
-			rareStorage = [RareTraits(containerType: containerType, constraint: constraint)]
+			rareStorage = [RareTraits(containerType: containerType, constraint: constraint, shape: shape)]
 		}
 	}
 
@@ -2007,7 +2042,7 @@ public struct VariableTraits: Equatable, Sendable {
 			return rareStorage.first?.constraint
 		}
 		set {
-			setRareTraits(containerType: containerType, constraint: newValue)
+			setRareTraits(containerType: containerType, constraint: newValue, shape: shape)
 		}
 	}
 
@@ -2018,20 +2053,20 @@ public struct VariableTraits: Equatable, Sendable {
 		keyType: TypeConstraint? = nil,
 		isDynamic: Bool = false,
 		containerType: TypeConstraint? = nil,
-		constraint: WhereClause? = nil
+		constraint: WhereClause? = nil,
+		shape: ShapeDeclaration? = nil
 	) {
 		self.defaultValue = defaultValue
 		self.phasers = phasers
 		self.keyType = keyType
 		self.isDynamic = isDynamic
 		self.rareStorage = []
-		setRareTraits(containerType: containerType, constraint: constraint)
+		setRareTraits(containerType: containerType, constraint: constraint, shape: shape)
 	}
 
-	/// True when no trait is written.
+	/// True when no trait and no shape is written.
 	public var isEmpty: Bool {
-		return defaultValue == nil && phasers.isEmpty && keyType == nil && !isDynamic && containerType == nil
-			&& constraint == nil
+		return defaultValue == nil && phasers.isEmpty && keyType == nil && !isDynamic && rareStorage.isEmpty
 	}
 }
 
@@ -2682,6 +2717,69 @@ public struct Subscript: Equatable, Sendable {
 		self.index = index
 		self.bracketRange = bracketRange
 		self.adverbs = adverbs
+	}
+}
+
+/// A subscript of several dimensions: indices or keys cut by semicolons,
+/// as in `@a[1; 2]` and `%h{'a'; 'b'}`.
+///
+/// Every dimension stands as it was written: a number, a variable, the
+/// star, a range, a list written with commas (a `listInfix` node, without
+/// parentheses around it), code. Whether a dimension is one index or picks
+/// several elements is known only when the program runs, so the node says
+/// nothing about it. A star that is a whole dimension is the value it is
+/// and makes no routine of the subscript; a star that is subscripted
+/// (`*[1; 0]`) does, as for a plain subscript.
+///
+/// A semicolon with nothing after it adds no dimension: `@a[1;]` is a
+/// plain ``Subscript``.
+public struct DimensionSubscript: Equatable, Sendable {
+	/// The expression that is subscripted.
+	public var base: Expr
+	/// The brackets used: square brackets or braces.
+	public var kind: SubscriptKind
+	/// What stands between the semicolons, in source order; at least two.
+	public var dimensions: [Expr]
+	/// The source covered by the brackets and what they hold, and by the
+	/// adverbs after them.
+	public var bracketRange: SourceRange
+	/// The adverbs written after the brackets, in source order, as in
+	/// `@a[1; 2]:exists`. With an adverb the subscript does something other
+	/// than give the element, so a compiler must not overlook them.
+	public var adverbs: [PairLiteral]
+
+	/// Creates a subscript node of several dimensions.
+	public init(
+		base: Expr, kind: SubscriptKind, dimensions: [Expr], bracketRange: SourceRange, adverbs: [PairLiteral] = []
+	) {
+		self.base = base
+		self.kind = kind
+		self.dimensions = dimensions
+		self.bracketRange = bracketRange
+		self.adverbs = adverbs
+	}
+}
+
+/// The shape of a declared array: the square brackets directly after its
+/// name, as in `my @a[2; 3]` and `has @.a[3, 3]`.
+///
+/// The dimensions are the expressions between the semicolons, as written.
+/// One of them may be a list written with commas (`my @a[3, 3]` has one
+/// dimension expression, a `listInfix` node) or give a list when the
+/// program runs (`my @a[$dims]`): the sizes are what all of them give, one
+/// after the other. A star as the only dimension (`my @a[*]`) declares an
+/// array without a fixed size. Empty brackets give no dimension at all,
+/// which no array can be made with.
+public struct ShapeDeclaration: Equatable, Sendable {
+	/// The expressions between the semicolons, in source order.
+	public var dimensions: [Expr]
+	/// The source covered by the brackets and what they hold.
+	public var range: SourceRange
+
+	/// Creates a shape node.
+	public init(dimensions: [Expr], range: SourceRange) {
+		self.dimensions = dimensions
+		self.range = range
 	}
 }
 

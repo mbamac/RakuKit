@@ -99,6 +99,25 @@ enum CoreItemForms {
 		guard value.isContainer else {
 			return value
 		}
+		if let element = runtime.packedReferenceTarget(value.ref) {
+			// The stand-in of an element of an array of a native type is
+			// no `Scalar` to a program: it answers as the type of
+			// references to such elements, when the library has one.
+			let name: String
+			switch runtime.packedElement(of: element.array) {
+			case .num, .num32:
+				name = "NumPosRef"
+			case .str:
+				name = "StrPosRef"
+			case .uint8, .uint16, .uint32, .uint64:
+				name = "UIntPosRef"
+			default:
+				name = "IntPosRef"
+			}
+			if let type = runtime.findType(named: name) {
+				return .object(runtime.types.typeObject(of: type))
+			}
+		}
 		// The same cell, seen as an object.
 		return .object(value.ref)
 	}

@@ -113,7 +113,7 @@ enum CoreLists {
 				}
 				var inner = 0
 				while inner < runtime.heap.listCount(argument.ref) {
-					let slot = runtime.heap.listSlot(argument.ref, Int64(inner))
+					let slot = runtime.heap.elementValue(argument.ref, Int64(inner))
 					runtime.listPush(list, slot.isAbsent ? runtime.nilValue : slot)
 					inner += 1
 				}
@@ -179,6 +179,69 @@ enum CoreLists {
 	/// from any other.
 	@inline(never)
 	static func atPos(_ runtime: inout Runtime, _ target: Value, _ index: Value, instruction: UInt64 = 0) throws(Raise) -> Value {
+		if target.isObject && index.isInt && index.intValue >= 0 && runtime.heap.isGuardedList(target.ref) {
+			// An array the inline path of the instruction leaves alone,
+			// with a plain index: its short way. An element of full
+			// machine words read for its value is read here, in line.
+			if instruction & (Instruction.storeMark | Instruction.valueMark) == Instruction.valueMark,
+				runtime.heap.aux(of: target.ref) & (ListFlags.packed.rawValue | ListFlags.shaped.rawValue) == ListFlags.packed.rawValue
+			{
+				let storage = runtime.heap.field(target.ref, ListLayout.storage)
+				if storage.isObject, index.intValue < runtime.heap.field(target.ref, ExtendedListLayout.count).intValue {
+					let cell = runtime.heap.header(of: storage.ref)
+					if cell.fieldCount == 0 {
+						let place = (Int(index.intValue) &+ Int(runtime.heap.field(target.ref, ExtendedListLayout.start).intValue)) &<< 3
+						if cell.aux == UInt16(ParameterInfo.Native.int.rawValue) {
+							return .int(UnsafeRawPointer(runtime.heap.payloadPointer(storage.ref)).load(fromByteOffset: place, as: Int64.self))
+						}
+						if cell.aux == UInt16(ParameterInfo.Native.num.rawValue) {
+							return .num(UnsafeRawPointer(runtime.heap.payloadPointer(storage.ref)).load(fromByteOffset: place, as: Double.self))
+						}
+					}
+				}
+			}
+			if instruction & (Instruction.storeMark | Instruction.valueMark) == Instruction.storeMark | Instruction.valueMark,
+				runtime.heap.aux(of: target.ref) & (ListFlags.packed.rawValue | ListFlags.shaped.rawValue) == ListFlags.packed.rawValue
+			{
+				// The element is needed only for a moment (the target of
+				// an assignment nobody reads the value of, the topic of a
+				// turn): the one container the array keeps for that is
+				// told its place and what the element is now.
+				let kept = runtime.heap.field(target.ref, ExtendedListLayout.reference)
+				let storage = runtime.heap.field(target.ref, ListLayout.storage)
+				if kept.isContainer, storage.isObject,
+					index.intValue < runtime.heap.field(target.ref, ExtendedListLayout.count).intValue
+				{
+					let cell = runtime.heap.header(of: storage.ref)
+					if cell.fieldCount == 0 {
+						let place = (Int(index.intValue) &+ Int(runtime.heap.field(target.ref, ExtendedListLayout.start).intValue)) &<< 3
+						let bytes = UnsafeRawPointer(runtime.heap.payloadPointer(storage.ref))
+						// Whether it stands for the topic of a turn: a
+						// store of another type then fails another way.
+						runtime.heap.setField(kept.ref, PackedReferenceLayout.isTopic, .bool(instruction & Instruction.turnMark != 0))
+						if cell.aux == UInt16(ParameterInfo.Native.int.rawValue) {
+							runtime.heap.setField(kept.ref, VivifierLayout.index, index)
+							runtime.heap.setField(kept.ref, ScalarLayout.value, .int(bytes.load(fromByteOffset: place, as: Int64.self)))
+							return kept
+						}
+						if cell.aux == UInt16(ParameterInfo.Native.num.rawValue) {
+							runtime.heap.setField(kept.ref, VivifierLayout.index, index)
+							runtime.heap.setField(kept.ref, ScalarLayout.value, .num(bytes.load(fromByteOffset: place, as: Double.self)))
+							return kept
+						}
+					}
+				}
+			}
+			return try runtime.guardedElement(target.ref, index.intValue, instruction)
+		}
+		return try atPosOfAnything(&runtime, target, index, instruction: instruction)
+	}
+
+	// Everything `atPos` does not decide on its short ways. Kept apart so
+	// that those ways run in a small frame: this function needs a large
+	// one, which is touched page by page on entry.
+	@inline(never)
+	static func atPosOfAnything(_ runtime: inout Runtime, _ target: Value, _ index: Value, instruction: UInt64) throws(Raise) -> Value {
 		if target.isObject && runtime.heap.typeID(of: target) == .forIterator {
 			// The element of a turn of a `for` loop over values produced
 			// on demand: the next one, whatever the number of the turn.
@@ -252,6 +315,9 @@ enum CoreLists {
 			return .int(first + Int64(position))
 		}
 		if runtime.heap.isList(object) {
+			if runtime.heap.isGuardedList(object.ref) {
+				return try runtime.guardedElement(object.ref, Int64(position), instruction)
+			}
 			var slot = runtime.heap.listSlot(object.ref, Int64(position))
 			if slot.isAbsent && runtime.isLazyList(object) {
 				// An element that is not computed yet is computed now, with
@@ -264,6 +330,11 @@ enum CoreLists {
 				return slot
 			}
 			if runtime.heap.isArray(object) {
+				if runtime.heap.aux(of: object.ref) & ListFlags.shaped.rawValue != 0, position >= runtime.heap.listCount(object.ref) {
+					// An array with a fixed shape has no element there
+					// and never will.
+					throw runtime.dimensionOutOfRange(Int64(position), dimension: 1, size: runtime.heap.listCount(object.ref))
+				}
 				return runtime.makeVivifier(object.ref, position)
 			}
 			return runtime.nilValue
@@ -378,6 +449,9 @@ extension Heap {
 			checkWholeList(list)
 		}
 		#endif
+		if isGuardedList(list) {
+			return Int(field(list, ExtendedListLayout.count).intValue)
+		}
 		return Int(field(list, ListLayout.count).intValue)
 	}
 
@@ -386,7 +460,34 @@ extension Heap {
 	/// reader that knows of that part.
 	@inlinable @inline(__always)
 	public func reifiedCount(_ list: ObjRef) -> Int {
-		Int(field(list, ListLayout.count).intValue)
+		if isGuardedList(list) {
+			return Int(field(list, ExtendedListLayout.count).intValue)
+		}
+		return Int(field(list, ListLayout.count).intValue)
+	}
+
+	/// Tells whether an object is a positional one that keeps its number
+	/// of elements away from the instruction loop (``ListFlags/guarded``).
+	/// The flag is looked at only in a positional object: other objects
+	/// use the same bits of their header for something else.
+	@inlinable @inline(__always)
+	public func isGuardedList(_ object: ObjRef) -> Bool {
+		let cell = header(of: object)
+		return cell.aux & ListFlags.guarded.rawValue != 0 && cell.payloadKind.raw == PayloadKind.list.raw
+	}
+
+	/// Tells whether a value is an array whose elements have no
+	/// containers (``ListFlags/packed``). A container reference is not.
+	@inlinable @inline(__always)
+	public func isPacked(_ value: Value) -> Bool {
+		isList(value) && header(of: value.ref).aux & ListFlags.packed.rawValue != 0
+	}
+
+	/// Tells whether a value is an array with a fixed shape
+	/// (``ListFlags/shaped``). A container reference is not.
+	@inlinable @inline(__always)
+	public func isShaped(_ value: Value) -> Bool {
+		isList(value) && header(of: value.ref).aux & ListFlags.shaped.rawValue != 0
 	}
 
 	// Ends the process when a positional object has a part that is not
@@ -414,8 +515,58 @@ extension Heap {
 	/// - Returns: The slot, or ``Value/absent`` when the object is not
 	///   positional, the index is outside it, or the element of an array
 	///   was never assigned.
+	///
+	/// An element of an array whose elements have no containers comes as
+	/// its value: storing into it does not reach the array. A debug build
+	/// ends the process for such an array when the configuration says so
+	/// (``HeapConfiguration/trapsPackedReads``); a reader that only reads
+	/// asks ``elementValue(_:_:)``.
 	@inlinable @inline(__always)
 	public func listSlot(_ object: ObjRef, _ index: Int64) -> Value {
+		let cell = header(of: object)
+		if cell.payloadKind.raw != PayloadKind.list.raw {
+			return .absent
+		}
+		if cell.aux & ListFlags.guarded.rawValue != 0 {
+			#if DEBUG
+			if configuration.trapsPackedReads {
+				Heap.checkPackedRead(cell)
+			}
+			#endif
+			return Heap.guardedSlot(in: base, object, index)
+		}
+		// One unsigned comparison rejects a negative index too.
+		if UInt64(bitPattern: index) >= UInt64(bitPattern: field(object, ListLayout.count).intValue) {
+			return .absent
+		}
+		return field(field(object, ListLayout.storage).ref, Int(index))
+	}
+
+	/// What ``listSlot(_:_:)`` gives, for a reader that never stores into
+	/// what it is given: an element without a container is its value.
+	@inlinable @inline(__always)
+	public func elementValue(_ object: ObjRef, _ index: Int64) -> Value {
+		let cell = header(of: object)
+		if cell.payloadKind.raw != PayloadKind.list.raw {
+			return .absent
+		}
+		if cell.aux & ListFlags.guarded.rawValue != 0 {
+			return Heap.guardedSlot(in: base, object, index)
+		}
+		if UInt64(bitPattern: index) >= UInt64(bitPattern: field(object, ListLayout.count).intValue) {
+			return .absent
+		}
+		return field(field(object, ListLayout.storage).ref, Int(index))
+	}
+
+	/// The slot of an element the way the instruction loop reads it: only
+	/// of an object that keeps its number of elements in
+	/// ``ListLayout/count``. Every other object gives ``Value/absent``,
+	/// which sends the instruction the long way; the test that does so is
+	/// the one against the number of elements, so the loop pays nothing
+	/// for the objects it does not serve.
+	@inlinable @inline(__always)
+	public func plainSlot(_ object: ObjRef, _ index: Int64) -> Value {
 		if header(of: object).payloadKind.raw != PayloadKind.list.raw {
 			return .absent
 		}
@@ -424,6 +575,77 @@ extension Heap {
 			return .absent
 		}
 		return field(field(object, ListLayout.storage).ref, Int(index))
+	}
+
+	/// The slot of an element of an object with ``ListFlags/guarded``: the
+	/// field of the storage cell, or the number that lies in its bytes.
+	///
+	/// - Parameters:
+	///   - object: A positional object with the flag.
+	///   - index: The position.
+	/// - Returns: The slot or the number; ``Value/absent`` outside of the
+	///   elements.
+	@inlinable @inline(__always)
+	public func guardedSlot(_ object: ObjRef, _ index: Int64) -> Value {
+		Heap.guardedSlot(in: base, object, index)
+	}
+
+	// The work of `guardedSlot`, out of line and on the memory of the heap
+	// alone. A method of the heap that is not inlined is handed a copy of
+	// the whole heap structure by every caller that holds the heap inside
+	// a runtime; this one is called from the inlined readers of lists,
+	// and so from everywhere, and takes only the address the objects lie
+	// at. Nothing here checks the reference, also in a debug build.
+	@usableFromInline @inline(never)
+	static func guardedSlot(in memory: UnsafeMutableRawPointer, _ object: ObjRef, _ index: Int64) -> Value {
+		let fields = memory + ((Int(object.index) &+ 1) &<< 4)
+		let count = fields.load(fromByteOffset: ExtendedListLayout.count &<< 4, as: Value.self).intValue
+		if UInt64(bitPattern: index) >= UInt64(bitPattern: count) {
+			return .absent
+		}
+		let storage = Int(fields.load(fromByteOffset: ListLayout.storage &<< 4, as: Value.self).ref.index)
+		let position = Int(index) &+ Int(fields.load(fromByteOffset: ExtendedListLayout.start &<< 4, as: Value.self).intValue)
+		let cell = memory.load(fromByteOffset: storage &<< 4, as: ObjectHeader.self)
+		if cell.fieldCount != 0 {
+			return memory.load(fromByteOffset: (storage &+ 1 &+ position) &<< 4, as: Value.self)
+		}
+		// A cell of bytes: its header says what one element is. The
+		// bytes follow the header at once, as the cell has no fields.
+		let bytes = UnsafeRawPointer(memory + ((storage &+ 1) &<< 4))
+		switch cell.aux {
+		case UInt16(ParameterInfo.Native.int.rawValue):
+			return .int(bytes.load(fromByteOffset: position &<< 3, as: Int64.self))
+		case UInt16(ParameterInfo.Native.num.rawValue):
+			return .num(bytes.load(fromByteOffset: position &<< 3, as: Double.self))
+		case UInt16(ParameterInfo.Native.int8.rawValue):
+			return .int(Int64(bytes.load(fromByteOffset: position, as: Int8.self)))
+		case UInt16(ParameterInfo.Native.uint8.rawValue):
+			return .int(Int64(bytes.load(fromByteOffset: position, as: UInt8.self)))
+		case UInt16(ParameterInfo.Native.int16.rawValue):
+			return .int(Int64(bytes.load(fromByteOffset: position &<< 1, as: Int16.self)))
+		case UInt16(ParameterInfo.Native.uint16.rawValue):
+			return .int(Int64(bytes.load(fromByteOffset: position &<< 1, as: UInt16.self)))
+		case UInt16(ParameterInfo.Native.int32.rawValue):
+			return .int(Int64(bytes.load(fromByteOffset: position &<< 2, as: Int32.self)))
+		case UInt16(ParameterInfo.Native.uint32.rawValue):
+			return .int(Int64(bytes.load(fromByteOffset: position &<< 2, as: UInt32.self)))
+		case UInt16(ParameterInfo.Native.num32.rawValue):
+			return .num(Double(bytes.load(fromByteOffset: position &<< 2, as: Float.self)))
+		default:
+			return .absent
+		}
+	}
+
+	// Ends the process when an element of an array whose elements have no
+	// containers is read through `listSlot`: see there.
+	@usableFromInline @inline(never)
+	static func checkPackedRead(_ cell: ObjectHeader) {
+		if cell.aux & ListFlags.packed.rawValue != 0 {
+			fatalError(
+				"listSlot of an array whose elements have no containers (type \(cell.typeID.raw)): a reader that only reads has to ask "
+					+ "Heap.elementValue, one that hands the element out to be stored into Runtime.elementSlot"
+			)
+		}
 	}
 }
 
@@ -460,6 +682,9 @@ extension Runtime {
 	// Makes room for at least `needed` elements. The object is rooted by
 	// the caller; growing allocates.
 	mutating func reserveList(_ list: ObjRef, _ needed: Int) {
+		if heap.aux(of: list) & ListFlags.guarded.rawValue != 0 {
+			Runtime.slotWriteRefused("reserveList")
+		}
 		let storage = heap.field(list, ListLayout.storage)
 		let capacity = storage.isObject ? Int(heap.header(of: storage.ref).fieldCount) : 0
 		if needed <= capacity {
@@ -488,9 +713,15 @@ extension Runtime {
 	///   - element: The value or container to store.
 	public mutating func listPush(_ list: Value, _ element: Value) {
 		let object = list.ref
+		// One test on the header: only positional objects come here, and
+		// one that keeps its elements away from the loop has no slots to
+		// push into.
+		if heap.aux(of: object) & ListFlags.guarded.rawValue != 0 {
+			Runtime.slotWriteRefused("listPush")
+		}
 		// Behind the elements there are: a part still to come stays behind
 		// what is pushed.
-		let count = heap.reifiedCount(object)
+		let count = Int(heap.field(object, ListLayout.count).intValue)
 		let storage = heap.field(object, ListLayout.storage)
 		if !storage.isObject || count == Int(heap.header(of: storage.ref).fieldCount) {
 			let scope = heap.openScope()
@@ -541,6 +772,7 @@ extension Runtime {
 	}
 
 	// The descriptor the element containers of an array are made with.
+	@inline(__always)
 	func elementDescriptor(_ array: ObjRef) -> ObjRef {
 		let own = heap.field(array, ListLayout.descriptor)
 		return own.isObject ? own.ref : core.defaultDescriptor
@@ -554,6 +786,13 @@ extension Runtime {
 	/// - Throws: ``Raise`` when the value fails the type constraint of the
 	///   array's elements.
 	public mutating func arrayPush(_ array: Value, _ value: Value) throws(Raise) {
+		if heap.isShaped(array) {
+			throw fixedDimensionRefused("push")
+		}
+		if heap.isPacked(array) {
+			try packedPush(array.ref, value)
+			return
+		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(value)
@@ -572,7 +811,7 @@ extension Runtime {
 	/// - Returns: The value. An element of an array that was never
 	///   assigned reads as the default of the array's elements.
 	public func listValue(_ list: ObjRef, _ index: Int) -> Value {
-		let slot = heap.listSlot(list, Int64(index))
+		let slot = heap.elementValue(list, Int64(index))
 		if slot.isAbsent {
 			return heap.field(elementDescriptor(list), DescriptorLayout.defaultValue)
 		}
@@ -749,6 +988,7 @@ extension Runtime {
 	// The descriptor the element a vivifying container stands for will
 	// have: that of the elements of its owner, or the default one when the
 	// owner is a container that has nothing to hold elements yet.
+	@inline(__always)
 	func vivifierDescriptor(_ container: ObjRef) -> ObjRef {
 		let owner = heap.field(container, VivifierLayout.array)
 		if heap.isList(owner) {
@@ -835,13 +1075,24 @@ extension Runtime {
 		if owner.isContainer {
 			var content = heap.decont(owner)
 			if !heap.isDefined(content) {
-				content = heap.keep(place.isInt ? makeArray() : makeHash())
+				// Of the type the container is held to, when that is an
+				// array or a hash with typed elements.
+				content = heap.keep(vivifiedContent(for: owner, positional: place.isInt))
 				try assign(content, to: owner)
 			}
 			// What the container holds stays alive through the container.
 			owner = content
 		}
 		if place.isInt {
+			if heap.isPacked(owner) {
+				// The element of an array whose elements have no
+				// containers: the value goes into the array, and the
+				// container stays what it is for the next assignment. It
+				// reads as what the array took.
+				let stored = try packedStore(value, into: owner.ref, at: Int(place.intValue))
+				heap.setField(container, ScalarLayout.value, stored)
+				return true
+			}
 			guard heap.isArray(owner) else {
 				if isWritableBuffer(owner) {
 					// The element of a buffer in a slice that is assigned
@@ -854,6 +1105,19 @@ extension Runtime {
 			}
 			let array = owner.ref
 			let index = Int(place.intValue)
+			if heap.aux(of: array) & ListFlags.shaped.rawValue != 0 {
+				// A leaf of an array with a fixed shape: the cell has a
+				// place for it, and the array does not grow.
+				let leaves = heap.listCount(array)
+				guard index >= 0, index < leaves else {
+					throw dimensionOutOfRange(Int64(index), dimension: 1, size: leaves)
+				}
+				heap.setField(container, ScalarLayout.descriptor, .object(elementDescriptor(array)))
+				heap.setField(container, VivifierLayout.array, .absent)
+				heap.setField(container, VivifierLayout.index, .absent)
+				heap.setField(heap.field(array, ListLayout.storage).ref, index, .container(container))
+				return false
+			}
 			heap.setField(container, ScalarLayout.descriptor, .object(elementDescriptor(array)))
 			heap.setField(container, VivifierLayout.array, .absent)
 			heap.setField(container, VivifierLayout.index, .absent)
@@ -909,7 +1173,7 @@ extension Runtime {
 			// A missing element of an array is the default of that
 			// array's elements; of a list it is `Nil`, which the
 			// assignment turns into the default of its target.
-			let slot = heap.listSlot(source.ref, Int64(index))
+			let slot = heap.elementValue(source.ref, Int64(index))
 			listPush(values, slot.isAbsent ? holeValue(of: source.ref, otherwise: nilValue) : heap.decont(slot))
 			index += 1
 		}
@@ -919,6 +1183,14 @@ extension Runtime {
 	// `@a = …`: the array gets new containers, one per element of the right
 	// side. The array is changed only once every element has been accepted.
 	mutating func arrayStore(_ array: ObjRef, from source: Value) throws(Raise) {
+		if heap.aux(of: array) & (ListFlags.packed.rawValue | ListFlags.shaped.rawValue) != 0 {
+			if heap.aux(of: array) & ListFlags.shaped.rawValue != 0 {
+				try shapedStore(array, from: source)
+			} else {
+				try packedAssign(array, from: source)
+			}
+			return
+		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(.object(array))
@@ -1033,10 +1305,17 @@ extension Runtime {
 		while index < heap.listCount(targets) {
 			let target = heap.listSlot(targets, Int64(index))
 			if target.isContainer {
-				let value = cursor < available ? heap.listSlot(values.ref, Int64(cursor)) : nilValue
+				var value = cursor < available ? heap.listSlot(values.ref, Int64(cursor)) : nilValue
+				if cursor >= available, let element = packedReferenceTarget(target.ref) {
+					// No value left for an element of an array of a native
+					// type: it gets what it reads as before anything is
+					// stored, zero or the empty string. `Nil` written out
+					// is refused like any value of another type.
+					value = packedDefault(element.array)
+				}
 				cursor += 1
 				try assign(value, to: target)
-			} else if heap.isArray(target) && remainder.isObject {
+			} else if heap.isArray(target) && remainder.isObject && !heap.isGuardedList(target.ref) {
 				// The array becomes one without elements whose values are
 				// those the right side has not given yet. The iterator is
 				// reachable from the array before anything else allocates.

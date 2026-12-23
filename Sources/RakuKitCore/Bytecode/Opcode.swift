@@ -485,6 +485,21 @@ enum Instruction {
 	// the element (`CodeBuilder.emitElementForStore`).
 	static let storeMark: UInt64 = 1 << 8
 
+	// Bit 9 of an `atPos` word: the element is read for its value, and the
+	// instruction that follows takes it out of its container. The inline
+	// path never looks at it either; an array whose elements have no
+	// containers then gives the value itself instead of making a
+	// container that stands for the element
+	// (`CodeBuilder.markElementReadAsValue`).
+	static let valueMark: UInt64 = 1 << 9
+
+	// Bit 10 of an `atPos` word, only beside the two above: the element
+	// is the topic of a turn of a loop, not the target of an assignment
+	// written to a subscript. A store of a value of another type through
+	// it fails as the value alone does, without naming the element
+	// (`CodeBuilder.markElementOfTurn`).
+	static let turnMark: UInt64 = 1 << 10
+
 	// Bits 8 ... 15: which control instruction a word with the opcode
 	// `control` is. The raw value of a `ControlOpcode`.
 	@inline(__always)
