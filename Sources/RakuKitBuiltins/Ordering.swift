@@ -181,6 +181,20 @@ enum Ordering {
 		ListOrdering.isNumber(runtime, value)
 	}
 
+	/// Whether a value outside of a container is an instance of a class of
+	/// the program that does `Real`: a real number too, which
+	/// `Runtime.numify` turns into the number it stands for.
+	static func isRealObject(_ runtime: inout Runtime, _ value: Value) -> Bool {
+		guard value.isObject, !runtime.heap.header(of: value.ref).isTypeObject else {
+			return false
+		}
+		let type = runtime.heap.typeID(of: value)
+		guard type != .null, runtime.types.isClass(type), let real = runtime.findType(named: "Real") else {
+			return false
+		}
+		return runtime.typeConforms(type, to: real)
+	}
+
 	// A number that compares exactly: an `Int`, or a rational with a
 	// denominator other than zero.
 	static func isExact(_ runtime: inout Runtime, _ number: Value) -> Bool {
@@ -205,11 +219,13 @@ enum Ordering {
 
 	/// The order of two values as `cmp` gives it.
 	///
-	/// Two real numbers compare by value; a NaN sorts as its text does, so
-	/// it is after every number. Two allomorphs of equal numbers compare
-	/// by their texts. A real number and anything else compare
-	/// by their texts, except that an infinity is before or after
-	/// everything. Two pairs compare by key and then by value; two ranges
+	/// Two real numbers compare by value, an object of a class that does
+	/// `Real` by the number it stands for; a NaN sorts as its text does, so
+	/// it is after every number. A complex number compares with any number
+	/// by the real parts and then by the imaginary ones. Two allomorphs of
+	/// equal numbers compare by their texts. A number and anything else
+	/// compare by their texts, except that a real infinity is before or
+	/// after everything. Two pairs compare by key and then by value; two ranges
 	/// by their ends; two lists element by element and then by length,
 	/// a hash as the list of its pairs in order; two versions by their
 	/// parts. Anything else compares by text.
@@ -232,8 +248,13 @@ enum Ordering {
 			}
 			return 0
 		}
-		let leftReal = isReal(runtime, a)
-		let rightReal = isReal(runtime, b)
+		if ComplexNumbers.isComplex(&runtime, a) || ComplexNumbers.isComplex(&runtime, b) {
+			if let order = try compareComplex(&runtime, a, b) {
+				return order
+			}
+		}
+		let leftReal = isReal(runtime, a) || isRealObject(&runtime, a)
+		let rightReal = isReal(runtime, b) || isRealObject(&runtime, b)
 		if leftReal && rightReal {
 			let order = try compareReals(&runtime, a, b)
 			// Two allomorphs of the same number are told apart by their
@@ -284,6 +305,36 @@ enum Ordering {
 			}
 		}
 		return try compareTexts(&runtime, a, b)
+	}
+
+	// Two values of which at least one is a complex number: by the real
+	// parts, then by the imaginary parts, where a real number has zero.
+	// Nil when the other one is no number.
+	@inline(never)
+	static func compareComplex(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Int? {
+		guard let left = try comparedNumber(&runtime, a), let right = try comparedNumber(&runtime, b) else {
+			return nil
+		}
+		var order = compareNums(left.re, right.re)
+		if order == 0 {
+			order = compareNums(left.im, right.im)
+		}
+		if order == 0 && Allomorphs.isAllomorph(runtime, a) && Allomorphs.isAllomorph(runtime, b) {
+			return try compareTexts(&runtime, a, b)
+		}
+		return order
+	}
+
+	// The parts of a value `cmp` takes for a number, or nil.
+	static func comparedNumber(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> ComplexNumber? {
+		if ComplexNumbers.isComplex(&runtime, value) {
+			return ComplexNumbers.parts(&runtime, value)
+		}
+		guard isReal(runtime, value) || isRealObject(&runtime, value) else {
+			return nil
+		}
+		let number = try runtime.numify(value)
+		return ComplexNumber(real: double(&runtime, number))
 	}
 
 	static func compareTexts(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Int {
@@ -452,15 +503,29 @@ enum Ordering {
 	/// The numeric order of two values: both are taken as numbers. Two
 	/// integers or rationals compare exactly (a zero denominator as well,
 	/// by the cross products); otherwise both are compared as `Num`s.
+	/// Complex numbers compare by their real parts as long as their
+	/// imaginary parts are negligible.
 	///
 	/// - Returns: -1, 0 or 1; nil when a NaN takes part.
+	/// - Throws: ``Raise`` of class `X::Numeric::Real`, to become a
+	///   `Failure`, for complex numbers that are not on one line.
 	static func compareNumerically(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Int? {
 		let a = runtime.heap.decont(lhs)
 		let b = runtime.heap.decont(rhs)
 		if Versions.isVersion(runtime, a) && Versions.isVersion(runtime, b) {
 			return Versions.compare(&runtime, a, b)
 		}
-		switch try runtime.numericOperands(a, b) {
+		let operands: NumericOperands
+		switch try runtime.anyNumericOperands(a, b) {
+		case .real(let real):
+			operands = real
+		case .complex(let x, let y):
+			guard let order = complexOrder(x, y, tolerance: runtime.imaginaryTolerance()) else {
+				throw runtime.asFailure(ComplexNumbers.notOrderable(&runtime))
+			}
+			return order
+		}
+		switch operands {
 		case .nums(let x, let y):
 			if x.isNaN || y.isNaN {
 				return nil
@@ -485,6 +550,18 @@ enum Ordering {
 		}
 	}
 
+	// The numeric order of two complex numbers by their real parts, or nil
+	// when an imaginary part counts or a real part is a NaN. An imaginary
+	// part is negligible when it is below the tolerance, which grows with
+	// the mean of the real parts; beside a zero it is taken as it is.
+	static func complexOrder(_ a: ComplexNumber, _ b: ComplexNumber, tolerance: Double) -> Int? {
+		let limit = a.isZero || b.isZero ? tolerance : (a.re.magnitude + b.re.magnitude) / 2 * tolerance
+		guard a.im == 0 || a.im.magnitude < limit, b.im == 0 || b.im.magnitude < limit, !a.re.isNaN, !b.re.isNaN else {
+			return nil
+		}
+		return a.re < b.re ? -1 : (a.re > b.re ? 1 : 0)
+	}
+
 	// MARK: =~=
 
 	/// What `=~=` tolerates when nothing says otherwise.
@@ -494,6 +571,8 @@ enum Ordering {
 	// relative to the larger magnitude when neither is zero and as it is
 	// otherwise. The tolerance is `:tolerance`, else `$*TOLERANCE`. Equal
 	// infinities are equal; with fewer than two operands nothing differs.
+	// Two complex numbers are close when both parts are, or when `<=>`
+	// takes them for the same real number.
 	static func infixApproximatelyEqual(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		if arguments.count < 2 {
 			return .bool(true)
@@ -510,17 +589,28 @@ enum Ordering {
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let left = try runtime.numify(arguments[0])
+		let left = try runtime.numifyAny(arguments[0])
 		runtime.heap.protect(left)
-		let x = double(&runtime, left)
-		let y = double(&runtime, try runtime.numify(arguments[1]))
+		let right = try runtime.numifyAny(arguments[1])
+		if runtime.heap.isComplex(left) || runtime.heap.isComplex(right) {
+			let a = runtime.complexNumber(ofNumber: left)
+			let b = runtime.complexNumber(ofNumber: right)
+			if isClose(a.re, b.re, tolerance) && isClose(a.im, b.im, tolerance) {
+				return .bool(true)
+			}
+			return .bool(complexOrder(a, b, tolerance: tolerance) == 0)
+		}
+		return .bool(isClose(double(&runtime, left), double(&runtime, right), tolerance))
+	}
+
+	static func isClose(_ x: Double, _ y: Double, _ tolerance: Double) -> Bool {
 		if x == y {
-			return .bool(true)
+			return true
 		}
 		if x != 0 && y != 0 && tolerance != 0 {
-			return .bool((x - y).magnitude < max(x.magnitude, y.magnitude) * tolerance)
+			return (x - y).magnitude < max(x.magnitude, y.magnitude) * tolerance
 		}
-		return .bool((x - y).magnitude < tolerance)
+		return (x - y).magnitude < tolerance
 	}
 
 	// MARK: before and after

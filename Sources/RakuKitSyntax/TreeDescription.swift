@@ -191,7 +191,9 @@ extension Expr {
 			head.append(declaration.variable.text)
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .wordList(let list):
-			return TreeText.list("words", list.words.map { TreeText.quoted($0) })
+			// A word that is a number alone is told apart by its head.
+			let head = list.number == nil ? "words" : "number-word"
+			return TreeText.list(head, list.words.map { TreeText.quoted($0) })
 		case .arrayComposer(let statements):
 			return TreeText.list("array", statements.map { $0.treeDescription })
 		case .block(let block):

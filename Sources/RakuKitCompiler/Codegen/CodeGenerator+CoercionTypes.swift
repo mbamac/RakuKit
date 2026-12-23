@@ -522,6 +522,15 @@ extension CodeGenerator {
 					break
 				}
 			}
+		case .wordList(let list):
+			// One word in angle brackets that is a number alone.
+			guard let number = list.number, let word = list.words.first else {
+				return
+			}
+			literalType = number == .rational ? "Rat" : "Complex"
+			if number == .complex {
+				rewritten = CodeGenerator.realSpelling(ofComplexWord: word, as: declared)
+			}
 		default:
 			return
 		}
@@ -529,7 +538,7 @@ extension CodeGenerator {
 			return
 		}
 		let text = source.text(in: value.range)
-		let suggestion = declared == "Complex" ? "Numeric" : "Real"
+		let suggestion = declared == "Complex" || literalType == "Complex" ? "Numeric" : "Real"
 		var message = "Cannot assign a literal of type \(literalType) (\(text)) to a variable (\(variable)) of type \(declared). "
 		message += "You can declare the variable to be of type \(suggestion), or try to coerce the value with "
 		message += "\(text).\(declared) or \(declared)(\(text))"
@@ -549,6 +558,35 @@ extension CodeGenerator {
 			at: value.range.lowerBound,
 			in: source
 		)
+	}
+
+	// How to write the complex number of a word such as `42+0i` as a
+	// value of a real type: only for a real part in plain decimal digits
+	// and an imaginary part of zero; empty otherwise.
+	static func realSpelling(ofComplexWord word: String, as declared: String) -> String {
+		var real = Substring(word)
+		for ending in ["+0i", "-0i", "−0i"] where real.hasSuffix(ending) {
+			real = real.dropLast(ending.count)
+			var sign = ""
+			if let first = real.first, first == "-" || first == "−" || first == "+" {
+				sign = first == "+" ? "" : "-"
+				real = real.dropFirst()
+			}
+			guard !real.isEmpty, real.allSatisfy({ $0 >= "0" && $0 <= "9" }), let number = Int(real) else {
+				return ""
+			}
+			switch declared {
+			case "Int":
+				return "\(sign)\(number)"
+			case "Num":
+				return "\(sign)\(number)e0"
+			case "Rat":
+				return "\(sign)\(number).0"
+			default:
+				return ""
+			}
+		}
+		return ""
 	}
 
 	// A long message broken into lines at its spaces. A word goes onto a

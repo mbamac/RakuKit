@@ -427,6 +427,12 @@ enum CoreRoles {
 		try CoreOperators.expect(2, arguments, "type-accepts", &runtime)
 		let type = try CoreClasses.typeArgument(&runtime, arguments[1], "type-accepts")
 		let actual = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		if runtime.types.isSubset(type) {
+			// Asked about a subset, the question is whether the value is
+			// its type object, or that of a subset made from it; the
+			// conditions of a subset are asked by compiled code.
+			return .bool(runtime.isTypeObject(arguments[0], ofSubset: type))
+		}
 		if runtime.isCoercionType(type) {
 			// The base of a subset of a type that narrows or coerces.
 			return .bool(try runtime.coercionAccepts(arguments[0], type))
@@ -551,7 +557,20 @@ enum CoreRoles {
 		if runtime.heap.isHash(named), !runtime.hashFind(named.ref, "transitive").isAbsent {
 			transitive = flag(&runtime, arguments[2], "transitive")
 		}
-		return CoreClasses.typeObjects(&runtime, runtime.introspectRoles(of: type, local: local, transitive: transitive))
+		// A role of the prelude that brings the methods of a built-in
+		// role is shown as that role, and a number of the core does the
+		// built-in roles of numbers without composing anything.
+		var shown: [TypeID] = []
+		for role in runtime.introspectRoles(of: type, local: local, transitive: transitive) {
+			let named = runtime.builtinRole(ofCompanion: role) ?? role
+			if !shown.contains(named) {
+				shown.append(named)
+			}
+		}
+		for role in runtime.numberRoles(ofCoreType: type) where !shown.contains(role) {
+			shown.append(role)
+		}
+		return CoreClasses.typeObjects(&runtime, shown)
 	}
 
 	// `.^attributes`, with `:local`.
@@ -976,13 +995,17 @@ extension Runtime {
 	public mutating func beginComposition(of role: TypeID, into type: TypeID, isDirect: Bool = true) throws(Raise) -> Value {
 		if isBuiltinRole(role) {
 			// One of the built-in roles that stand in as types: the class
-			// passes for it, and there is nothing to compose. The role is
-			// not listed among the roles of the class, which holds only
-			// what the type tables know as a role.
+			// passes for it. The role is not listed among the roles of
+			// the class, which holds only what the type tables know as a
+			// role; its methods, when it has any, come with the role of
+			// the prelude that is its companion.
 			guard types.classInfo(type) != nil else {
 				throw fail(.invalidOperand, "A role can only be composed into a class")
 			}
 			declareBuiltinRole(role, doneBy: type)
+			if let companion = builtinRoleCompanion(of: role) {
+				return try beginComposition(of: companion, into: type, isDirect: isDirect)
+			}
 			return .absent
 		}
 		guard types.isRole(role) else {
@@ -1072,9 +1095,15 @@ extension Runtime {
 	///   the class has replaced it since.
 	/// - Throws: ``Raise`` when the invocant does not pass for the type,
 	///   when there is no such method, and for a method written in Swift.
-	public mutating func qualifiedMethod(named name: String, of qualifier: TypeID, on invocant: Value) throws(Raise) -> Value {
+	public mutating func qualifiedMethod(named name: String, of written: TypeID, on invocant: Value) throws(Raise) -> Value {
 		let subject = heap.decont(invocant)
 		let type = heap.typeID(of: subject)
+		// One of the built-in roles that stand in as types names the role
+		// that brought its methods, for an invocant that composed it.
+		var qualifier = written
+		if type != .null, let companion = builtinRoleCompanion(of: written), types.isSubtype(type, of: companion) {
+			qualifier = companion
+		}
 		guard type != .null, types.isSubtype(type, of: qualifier) else {
 			throw raise(
 				.invalidQualifier,
@@ -1277,6 +1306,25 @@ extension Runtime {
 		return subject
 	}
 
+	/// An `Int` of a class derived from `Int`: the same number as an
+	/// object of the class, which is what `new` of such a class gives.
+	/// The object is an integer to everything that computes with
+	/// integers, and arithmetic on it gives a plain `Int` again.
+	///
+	/// - Parameters:
+	///   - number: An `Int` of either form, of any type.
+	///   - type: `Int`, or a class that inherits from it.
+	/// - Returns: The object, not rooted; for `Int` itself the plain
+	///   `Int`, small when it fits.
+	public mutating func makeInt(_ number: Value, ofType type: TypeID) -> Value {
+		let plain = Runtime.plainInteger(number)
+		if type == .int {
+			// Through the one place that makes a plain `Int`.
+			return intAdd(plain, .int(0))
+		}
+		return mixIntoValue(plain, type)
+	}
+
 	// An `Int` or a `Str` with the type of a mixin: an object of that type
 	// that holds the same number or text, and after it the slots of the
 	// attributes the roles brought.
@@ -1344,6 +1392,17 @@ extension Runtime {
 			fatalError("RakuKit: the subset \(name) cannot be defined")
 		}
 		types.makeSubset(type, base: base)
+		// No value has the subset as its type but its type object, and
+		// that one is taken wherever a type object of the refined type
+		// is: by a parameter or a variable of that type, of a type it
+		// inherits from, and of a subset this one is made from. So the
+		// subset passes for all of them in the type tables, which every
+		// check asks first; nothing is asked anew where a check fails.
+		// Methods are still looked up among the parents of the subset
+		// alone.
+		if base != .null {
+			types.addConformance(types.mro(of: base), to: type)
+		}
 		return type
 	}
 
@@ -1369,10 +1428,38 @@ extension Runtime {
 		return .object(info.pointee.refinement)
 	}
 
+	/// Tells whether a value is the type object of a subset, or of a
+	/// subset made from it, however many steps away. Such a type object
+	/// belongs to the subset without any condition being asked: the
+	/// conditions are written for values.
+	///
+	/// - Parameters:
+	///   - value: Any value; a container is replaced by its content.
+	///   - subset: A subset.
+	///
+	/// Declared `mutating` although it only reads: a function of the
+	/// runtime that is not, and is not inlined, is handed a copy of the
+	/// whole runtime, and this one is asked on the way of an assignment.
+	public mutating func isTypeObject(_ value: Value, ofSubset subset: TypeID) -> Bool {
+		let content = heap.decont(value)
+		guard content.isObject, heap.header(of: content.ref).isTypeObject else {
+			return false
+		}
+		var type = heap.typeID(of: content)
+		while type != .null, types.isSubset(type) {
+			if type == subset {
+				return true
+			}
+			type = types.directSubsetBase(of: type)
+		}
+		return false
+	}
+
 	/// Tells whether a value belongs to a type, where the type may be a
 	/// subset: the value is then of the type the subset refines, itself
 	/// perhaps a subset, and the condition of each subset on the way says
-	/// so, the innermost one asked first.
+	/// so, the innermost one asked first. The type object of the subset,
+	/// or of one made from it, belongs to it and is asked nothing.
 	///
 	/// A condition is code of the program, called here and now: this is
 	/// the check of a place that has no compiled code of its own to make
@@ -1398,6 +1485,9 @@ extension Runtime {
 				return try coercionAccepts(content, type)
 			}
 			return type == .mu || typeConforms(valueType, to: type) || isTypedContainer(content, of: type)
+		}
+		if isTypeObject(content, ofSubset: type) {
+			return true
 		}
 		if !(try belongs(content, to: types.directSubsetBase(of: type))) {
 			return false
@@ -1640,6 +1730,10 @@ extension Runtime {
 		// one that asks for `Real` is the narrower.
 		if let real = findType(named: "Real"), let numeric = findType(named: "Numeric") {
 			types.addConformance([numeric], to: real)
+			// And `Rational` does `Real`, the same way.
+			if let rational = findType(named: "Rational") {
+				types.addConformance([real], to: rational)
+			}
 		}
 		guard let attributeType = try? defineType(name: "Attribute", parents: [.any]) else {
 			fatalError("RakuKit: the type of attribute objects cannot be defined")

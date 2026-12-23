@@ -1,0 +1,2 @@
+@@ is-approx(exp(1i * $arg), cos($arg) + 1i * sin($arg), 'ex$pi == cos + i sin No. ' ~ $_);
+#?rakukit skip 'stage 30: sin and cos'

@@ -124,6 +124,7 @@ public struct CodeBuilder {
 		case descriptor(constraint: TypeID, defaultType: TypeID, name: String, isRW: Bool, definedness: ParameterInfo.Definedness)
 		case integer(digits: [UInt8], radix: Int, negative: Bool)
 		case rational(numerator: [UInt8], denominator: [UInt8], radix: Int, negative: Bool)
+		case complex(re: Double, im: Double)
 		case bytes([UInt8])
 		case nativeDescriptor(native: ParameterInfo.Native, name: String)
 		case label(name: String, line: Int)
@@ -776,6 +777,13 @@ public struct CodeBuilder {
 	/// A `Num` constant.
 	public mutating func constant(num value: Double) -> Constant {
 		addConstant(.value(.num(value)))
+	}
+
+	/// A `Complex` constant: the value of an imaginary literal. The object
+	/// is created by `finish`; nothing changes it afterwards, so every run
+	/// of the code reads the same one.
+	public mutating func constant(complex value: ComplexNumber) -> Constant {
+		addConstant(.complex(re: value.re, im: value.im))
 	}
 
 	/// A `Str` constant; the string object is created by `finish`. Equal
@@ -1796,6 +1804,8 @@ public struct CodeBuilder {
 				let bottom = runtime.makeInt(digits: denominator, radix: radix, negative: false)
 				value = runtime.makeRational(numerator: top, denominator: bottom, fat: false)
 				runtime.heap.closeScope(parts)
+			case .complex(let re, let im):
+				value = runtime.makeComplex(ComplexNumber(re: re, im: im))
 			case .bytes(let bytes):
 				value = .object(runtime.heap.makeBytes(bytes))
 			case .nativeDescriptor(let native, let name):

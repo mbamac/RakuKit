@@ -1,0 +1,4 @@
+~~ is(sqrt(-1), i, 'sqrt(-1) is i');
+#?rakukit todo '6.e behaviour'
+~~ is(sqrt(-Inf), 0+Inf\i, 'sqrt(-Inf) is 0+Inf\\i');
+#?rakukit todo '6.e behaviour'

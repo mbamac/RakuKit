@@ -549,5 +549,6 @@ extension Runtime {
 		("junctionSupport", .snapshot),
 		("warningSupport", .snapshot),
 		("infixAssociativity", .host),
+		("random", .transient),
 	]
 }

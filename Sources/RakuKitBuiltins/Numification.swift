@@ -21,6 +21,14 @@ enum Numification {
 		let invocant = arguments[0]
 		if !runtime.heap.isDefined(invocant) {
 			try Support.warnUndefinedNumeric(&runtime, invocant)
+			// A class of the program that does `Numeric` says itself what
+			// its type object stands for: the object it makes.
+			let type = runtime.heap.typeID(of: invocant)
+			if runtime.types.isClass(type), let numeric = runtime.findType(named: "Numeric"),
+				runtime.typeConforms(type, to: numeric)
+			{
+				return try runtime.callMethod(runtime.symbols.intern("new"), on: invocant)
+			}
 			return .int(0)
 		}
 		let name = runtime.typeName(of: invocant)
@@ -109,6 +117,9 @@ enum Numification {
 			return try quotient(&runtime, numerator, denominator)
 		case .num(let value):
 			return .num(value)
+		case .complex(let real, let imaginary):
+			let parts = ComplexNumber(re: try double(&runtime, real), im: try double(&runtime, imaginary))
+			return runtime.makeComplex(parts)
 		case .malformed(let reason, let position):
 			throw strNumericFailure(&runtime, text: text, position: position, reason: reason)
 		case .unsupported(let what):
@@ -198,6 +209,32 @@ enum Numification {
 		}
 	}
 
+	// One part of a complex number as a `Num`. The sign is applied last, so
+	// that a zero written with a minus sign is a negative zero.
+	static func double(_ runtime: inout Runtime, _ part: NumberReader.Outcome) throws(Raise) -> Double {
+		switch part {
+		case .integer(var digits):
+			let isNegative = digits.negative
+			digits.negative = false
+			let magnitude = double(&runtime, NumberReader.Part.integer(digits))
+			return isNegative ? -magnitude : magnitude
+		case .decimal(var digits, let fractionCount):
+			let isNegative = digits.negative
+			digits.negative = false
+			let number = decimal(&runtime, digits, fractionCount)
+			let magnitude = runtime.rationalToNum(number)
+			return isNegative ? -magnitude : magnitude
+		case .quotient(let top, let bottom):
+			let number = try quotient(&runtime, top, bottom)
+			return Ordering.double(&runtime, number)
+		case .num(let value):
+			return value
+		case .complex, .malformed, .unsupported:
+			// The reader makes a complex number of real ones only.
+			return .nan
+		}
+	}
+
 	static func nilNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.warn(&runtime, "Use of Nil in numeric context")
 		return .int(0)
@@ -215,27 +252,31 @@ enum Numification {
 /// exponent (a `Num`); only a plain decimal number may start with the
 /// point (`.5`). Two numbers joined by `/` form a fraction: two integers
 /// make a `Rat`, a `Num` on either side makes a `Num`; a side with a radix
-/// point and a denominator with a sign are refused. Digits may be
-/// separated by single underscores; decimal digits of any script count.
-/// An empty or all-blank string is 0.
+/// point and a denominator with a sign are refused. Any of these followed
+/// by `i` is an imaginary number, and two of them joined by the sign of
+/// the second one, the second followed by `i`, are a complex number
+/// (`1.5-2e3i`); after `Inf` and `NaN` the letter needs a backslash
+/// (`Inf\i`), and `NaN` takes a sign there. Digits may be separated by
+/// single underscores; decimal digits of any script count. An empty or
+/// all-blank string is 0.
 ///
 /// Positions are counted in characters of the whole string, white space
 /// included, because the error message shows the string as given.
 enum NumberReader {
 	/// The digits of an integer: their values, most significant first.
-	struct Digits: Equatable {
+	struct Digits: Equatable, Sendable {
 		var values: [UInt8]
 		var radix: Int
 		var negative: Bool
 	}
 
 	/// One side of a fraction.
-	enum Part: Equatable {
+	enum Part: Equatable, Sendable {
 		case integer(Digits)
 		case num(Double)
 	}
 
-	enum Outcome: Equatable {
+	enum Outcome: Equatable, Sendable {
 		/// An `Int` of any size.
 		case integer(Digits)
 		/// A `Rat`: all the digits, before and after the radix point, over
@@ -244,6 +285,9 @@ enum NumberReader {
 		/// `A/B`.
 		case quotient(Part, Part)
 		case num(Double)
+		/// A `Complex`: the real and the imaginary part, each one of the
+		/// kinds above.
+		indirect case complex(Outcome, Outcome)
 		/// Not a number; the reason and the position where reading stopped.
 		case malformed(reason: String, position: Int)
 		/// A number of a kind the interpreter cannot represent yet.
@@ -267,12 +311,101 @@ enum NumberReader {
 			return .integer(Digits(values: [], radix: 10, negative: false))
 		}
 		var reader = Cursor(characters: characters, index: start, end: end)
-		let first = simpleNumber(&reader)
+		let first = realNumber(&reader)
 		if isFailure(first) {
 			return first
 		}
-		if reader.peek != "/" {
+		// The number may be the real part of a complex one, or, with the
+		// letter behind it, the imaginary part alone.
+		switch reader.peek {
+		case "i"?:
+			return imaginaryEnd(&reader, real: zero, imaginary: first)
+		case "\\"? where reader.character(at: 1) == "i":
+			return imaginaryEnd(&reader, real: zero, imaginary: first)
+		case "+"?, "-"?, "\u{2212}"?:
+			let isNegative = reader.peek != "+"
+			reader.index += 1
+			// The sign belongs to the number that follows; it is given to
+			// that number once it has been read, and another one is an
+			// error.
+			if reader.peek == "+" || reader.peek == "-" || reader.peek == "\u{2212}" {
+				return .malformed(reason: "base-10 number must begin with valid digits or '.'", position: reader.index)
+			}
+			let second = realNumber(&reader)
+			if isFailure(second) {
+				return second
+			}
+			return imaginaryEnd(&reader, real: first, imaginary: isNegative ? negated(second) : second)
+		default:
 			return reader.finish(first)
+		}
+	}
+
+	// The real part of a number that is written without one.
+	static let zero = Outcome.integer(Digits(values: [0], radix: 10, negative: false))
+
+	// The end of a complex number: the `i` behind the imaginary part, and
+	// nothing after it.
+	static func imaginaryEnd(_ reader: inout Cursor, real: Outcome, imaginary: Outcome) -> Outcome {
+		if reader.peek == "i" {
+			if !isFinite(imaginary) {
+				return .malformed(
+					reason: "Imaginary component of 'NaN' or 'Inf' must be followed by \\i",
+					position: reader.index
+				)
+			}
+			reader.index += 1
+		} else if reader.peek == "\\" && reader.character(at: 1) == "i" {
+			reader.index += 2
+		} else {
+			return .malformed(
+				reason: "imaginary part of complex number must be followed by 'i' or '\\i'",
+				position: reader.index
+			)
+		}
+		return reader.finish(.complex(real, imaginary))
+	}
+
+	// Whether a part of a complex number has a finite value, as far as its
+	// form tells: no infinity, no NaN and no fraction over zero.
+	static func isFinite(_ outcome: Outcome) -> Bool {
+		switch outcome {
+		case .num(let value):
+			return value.isFinite
+		case .quotient(_, .integer(let denominator)):
+			return denominator.values.contains { $0 != 0 }
+		default:
+			return true
+		}
+	}
+
+	// A number read without a sign, with a minus sign.
+	static func negated(_ outcome: Outcome) -> Outcome {
+		switch outcome {
+		case .integer(var digits):
+			digits.negative.toggle()
+			return .integer(digits)
+		case .decimal(var digits, let fractionCount):
+			digits.negative.toggle()
+			return .decimal(digits, fractionCount: fractionCount)
+		case .quotient(.integer(var digits), let denominator):
+			digits.negative.toggle()
+			return .quotient(.integer(digits), denominator)
+		case .quotient(.num(let value), let denominator):
+			return .quotient(.num(-value), denominator)
+		case .num(let value):
+			return .num(-value)
+		case .complex, .malformed, .unsupported:
+			return outcome
+		}
+	}
+
+	// One real number: a simple one or a fraction of two. What follows it
+	// is left unread.
+	static func realNumber(_ reader: inout Cursor) -> Outcome {
+		let first = simpleNumber(&reader)
+		if isFailure(first) || reader.peek != "/" {
+			return first
 		}
 		let slash = reader.index
 		reader.index += 1
@@ -295,7 +428,7 @@ enum NumberReader {
 		guard let denominator = part(of: second) else {
 			return .malformed(reason: "denominator of a fraction must be an integer", position: denominatorStart)
 		}
-		return reader.finish(.quotient(numerator, denominator))
+		return .quotient(numerator, denominator)
 	}
 
 	static func isFailure(_ outcome: Outcome) -> Bool {

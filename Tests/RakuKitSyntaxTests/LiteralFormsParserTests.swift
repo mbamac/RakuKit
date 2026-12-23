@@ -428,10 +428,10 @@ struct NumeralLiteralParserTests {
 
 	static let fractionCases: [TreeCase] = [
 		// A fraction or a negative value is the rational the word `n/d` stands for.
-		TreeCase("\u{2154}", #"(words "2/3")"#),
-		TreeCase("\u{2150}", #"(words "1/7")"#),
-		TreeCase("\u{00BD}", #"(words "1/2")"#),
-		TreeCase("\u{0F33}", #"(words "-1/2")"#),
+		TreeCase("\u{2154}", #"(number-word "2/3")"#),
+		TreeCase("\u{2150}", #"(number-word "1/7")"#),
+		TreeCase("\u{00BD}", #"(number-word "1/2")"#),
+		TreeCase("\u{0F33}", #"(number-word "-1/2")"#),
 	]
 
 	static let namedCases: [TreeCase] = [

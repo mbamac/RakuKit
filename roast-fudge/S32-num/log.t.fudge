@@ -1,0 +1,6 @@
+~~ is( log(-Inf), 'Inf+3.141592653589793i', 'log(-Inf) = complex');
+#?rakukit todo '6.e behaviour'
+~~ is( log10(-Inf), 'Inf+1.3643763538418412i', 'log10(-Inf) = complex');
+#?rakukit todo '6.e behaviour'
+# The logarithm of a huge Int passes, so it is not a todo.
+~~ is-approx (10 ** 1000).log10, 1000, "Can take the log of very large Ints";

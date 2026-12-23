@@ -110,10 +110,11 @@ class X::Numeric::CannotConvert is Exception {
 	has $.source;
 }
 
-# A weight of a mix that is not a real number.
+# A complex number where a real one is needed. Every place that throws it
+# fills in the three attributes the text is made of.
 class X::Numeric::Real is X::Numeric::CannotConvert {
 	method message() {
-		"Can not convert {$.source.raku} to {$.target.^name}: {$.reason}"
+		"Cannot convert $.source to {$.target.^name}: $.reason"
 	}
 }
 
@@ -130,6 +131,9 @@ class X::Numeric::Underflow is Exception {
 
 class X::Numeric::Uninitialized is Exception {
 	has $.type;
+	method message() {
+		given-message(self) // "Use of uninitialized value of type {$.type.^name} in numeric context"
+	}
 }
 
 class X::NoZeroArgMeaning is Exception {
@@ -170,6 +174,10 @@ class X::TypeCheck::Binding::Parameter is X::TypeCheck::Binding {
 	has $.constraint;
 	has $.what;
 	has $.omitted;
+	method message() {
+		given-message(self)
+			// "Type check failed in binding to parameter '$.symbol'; expected {$.expected.^name} but got {$.got.^name} ({$.got.raku})"
+	}
 }
 
 # A value `splice` puts in that is not of the type of the elements.
@@ -207,6 +215,12 @@ class X::Parameter::InvalidConcreteness is Exception {
 	has $.param;
 	has $.should-be-concrete;
 	has $.param-is-invocant;
+	method message() {
+		my $start = "Parameter '$.param' of routine '$.routine' must be";
+		given-message(self) // ($.should-be-concrete
+			?? "$start an object instance of type\n'$.expected', not a type object of type '$.got'. Did you forget a '.new'?"
+			!! "$start a type object of type '$.expected',\nnot an object instance of type '$.got'. Did you forget a 'multi'?")
+	}
 }
 
 # A coercion to `target-type` of a value of `from-type`. The interpreter
@@ -573,6 +587,9 @@ class X::Method::NotFound is Exception {
 	has $.addendum;
 	has $.in-class-call;
 	has $.containerized;
+	method message() {
+		given-message(self) // "No such method '$.method' for invocant of type '$.typename'"
+	}
 }
 
 class X::Method::Duplicate is Exception {

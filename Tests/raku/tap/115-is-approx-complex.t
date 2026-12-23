@@ -1,0 +1,10 @@
+use Test;
+plan 8;
+is-approx 1+2i, 1+2i, 'same';
+is-approx 1+2i, 1.0000001+2i, 'close';
+is-approx 1+2i, 1+3i, 'far';
+is-approx 3+0i, 3, 'mixed';
+is-approx 2, 2+1i, 'mixed far';
+is-approx 100+100i, 100.00000001+100i, 'relative';
+is-approx 1+1i, 1.1+1i, 0.2, 'absolute tolerance';
+is-approx 1+1i, 1.1+1i, rel-tol => 0.01, 'rel-tol';

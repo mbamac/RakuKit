@@ -1313,7 +1313,7 @@ extension Runtime {
 			}
 			return source
 		}
-		if heap.isStr(source) || heap.isInteger(source) || heap.isRational(source) {
+		if heap.isStr(source) || heap.isInteger(source) || heap.isRational(source) || heap.isComplex(source) {
 			return source
 		}
 		guard header.payloadKind == .null else {

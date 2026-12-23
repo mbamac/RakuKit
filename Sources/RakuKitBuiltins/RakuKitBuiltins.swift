@@ -112,4 +112,10 @@ public func installBuiltins(into runtime: inout Runtime) {
 	NativeArrays.installForms(into: &runtime)
 	ProcessVariables.installKernelBits(into: &runtime)
 	ShapedForms.install(into: &runtime)
+	Logarithms.install(into: &runtime)
+	NumberTheory.install(into: &runtime)
+	BaseConversions.install(into: &runtime)
+	SleepAndRandom.installSeed(into: &runtime)
+	ComplexNumbers.install(into: &runtime)
+	ComplexForms.install(into: &runtime)
 }

@@ -82,7 +82,8 @@ enum TypeAndEquivalence {
 	/// container counts as what it holds, and type objects are equal only
 	/// to themselves. Paths and captures compare by what they hold
 	/// (`Paths.equivalent`, `Captures.equivalent`), versions by their order
-	/// (`Versions.equivalent`). A junction compares through its values
+	/// (`Versions.equivalent`), complex numbers by the numeric equality of
+	/// their parts. A junction compares through its values
 	/// (`junctionEquivalent`). Anything else compares as `===` does.
 	///
 	/// A value that cannot be computed makes the answer false; the one
@@ -254,6 +255,12 @@ enum TypeAndEquivalence {
 		if runtime.isRange(a) && runtime.isRange(b) {
 			return try RangeMethods.equivalent(&runtime, a, b)
 		}
+		if runtime.heap.isComplex(a) && runtime.heap.isComplex(b) {
+			// Equal as numbers: a zero of either sign is the same, and a
+			// NaN is equivalent only within the same object.
+			let sameParts = runtime.heap.complexParts(of: a) == runtime.heap.complexParts(of: b)
+			return a == b || (runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) && sameParts)
+		}
 		if ValueIdentity.identical(&runtime, a, b) {
 			return true
 		}
@@ -420,9 +427,19 @@ enum TypeAndEquivalence {
 
 	static func typeAccepts(_ runtime: inout Runtime, _ selfType: TypeID, _ topic: Value) throws(Raise) -> Bool {
 		let content = runtime.heap.decont(topic)
-		let topicType = runtime.heap.typeID(of: content)
+		var topicType = runtime.heap.typeID(of: content)
 		if topicType == .null {
 			return false
+		}
+		// The type object of a subset is of that subset and of what it was
+		// declared of; no condition is asked about it.
+		if Support.isTypeObject(runtime, content) && runtime.types.isSubset(topicType) {
+			while runtime.types.isSubset(topicType) {
+				if topicType == selfType {
+					return true
+				}
+				topicType = runtime.types.directSubsetBase(of: topicType)
+			}
 		}
 		if runtime.types.isSubset(selfType) {
 			let base = runtime.types.directSubsetBase(of: selfType)
@@ -794,7 +811,8 @@ enum TypeAndEquivalence {
 		return .bool(false)
 	}
 
-	// A number accepts what is numerically equal to it. A topic that has no
+	// A number accepts what is numerically equal to it, and one that is
+	// not a number (in either part of a complex one) another such. A topic that has no
 	// numeric value is simply not accepted: smartmatching `'abc' ~~ 5` is
 	// not an error.
 	static func numericAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -809,7 +827,7 @@ enum TypeAndEquivalence {
 		}
 		let number: Value
 		do {
-			number = try runtime.numify(topic)
+			number = try runtime.numifyAny(topic)
 		} catch {
 			if runtime.isTakePending {
 				throw error
@@ -821,7 +839,14 @@ enum TypeAndEquivalence {
 			}
 			return .bool(false)
 		}
-		switch try runtime.numericOperands(invocant, number) {
+		let operands: NumericOperands
+		switch try runtime.anyNumericOperands(invocant, number) {
+		case .real(let real):
+			operands = real
+		case .complex(let left, let right):
+			return .bool(left == right || (left.isNaN && right.isNaN))
+		}
+		switch operands {
 		case .ints(let left, let right):
 			return .bool(left == right)
 		case .integers(let left, let right):

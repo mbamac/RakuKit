@@ -154,9 +154,9 @@ extension Runtime {
 		case .any:
 			return true
 		case .defined:
-			return heap.isDefined(value)
+			return heap.isInstance(value)
 		case .undefined:
-			return !heap.isDefined(value)
+			return !heap.isInstance(value)
 		}
 	}
 
@@ -269,6 +269,10 @@ extension Runtime {
 	// caller roots the value.
 	mutating func meetsConditions(_ value: Value, of type: TypeID) throws(Raise) -> Bool {
 		guard types.isSubset(type) else {
+			return true
+		}
+		// The type object of the subset is asked nothing.
+		if isTypeObject(value, ofSubset: type) {
 			return true
 		}
 		if !(try meetsConditions(value, of: types.directSubsetBase(of: type))) {

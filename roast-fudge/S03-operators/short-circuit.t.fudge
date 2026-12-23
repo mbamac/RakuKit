@@ -1,3 +1,0 @@
-# A Complex literal.
-@@ isa-ok 7.5i ^^ Mu, Complex, '^^ can return a Complex';
-#?rakukit skip 'stage 29: Complex (imaginary literal)'

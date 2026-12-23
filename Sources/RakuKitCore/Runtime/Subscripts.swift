@@ -1022,6 +1022,14 @@ extension Runtime {
 			let answer = heap.keep(try callMethod(classSupport.which, on: content))
 			return try CoreOperators.string(&self, answer)
 		}
+		if heap.isComplex(content) {
+			// Told by the bits of its parts, as a `Num` is: a negative
+			// zero is not a positive one, and every `NaN` is the same.
+			let parts = heap.complexParts(of: content)
+			let real = parts.re.isNaN ? Double.nan.bitPattern : parts.re.bitPattern
+			let imaginary = parts.im.isNaN ? Double.nan.bitPattern : parts.im.bitPattern
+			return "\(name)|\(real)|\(imaginary)"
+		}
 		if heap.isStr(content) || heap.isBigInt(content) || heap.isRational(content) {
 			// Told by what it holds: the text of the value says it all.
 			return name + "|" + (try CoreOperators.string(&self, content))

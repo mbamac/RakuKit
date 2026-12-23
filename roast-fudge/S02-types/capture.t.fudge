@@ -6,10 +6,6 @@
 #?rakukit 1 skip 'stage 54: supply block'
 # The calls below are not test functions, so each one is replaced by a skip of
 # one subtest through emit, which also comments the call out.
-@@ <42+1i>.&has-nameds: %(:re(42e0), :im(1e0));
-#?rakukit emit skip('stage 29: Complex literal <42+1i>', 1); #
-@@ < 42+1i >.&has-nameds: %(:re(42e0), :im(1e0));
-#?rakukit emit skip('stage 29: Complex literal <42+1i>', 1); #
 # Channel is not declared yet; the block header becomes an empty loop so the
 # body still parses and one subtest is skipped.
 @@ with Channel.new -> $c {

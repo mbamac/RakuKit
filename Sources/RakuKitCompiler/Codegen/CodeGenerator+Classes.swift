@@ -348,7 +348,7 @@ extension CodeGenerator {
 		// The roles in front of the members of the class: a method the
 		// class declares replaces one a role has given it.
 		for role in declaration.roles {
-			try emitComposition(of: role, into: type, isDirect: true, &runtime)
+			try emitComposition(of: composedRole(role, from: lexicalScope, runtime), into: type, isDirect: true, &runtime)
 		}
 		try emitClassMembers(declaration, memberType, &runtime)
 		setLine(position)

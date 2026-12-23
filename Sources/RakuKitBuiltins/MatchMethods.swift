@@ -11,6 +11,77 @@ enum MatchMethods {
 		runtime.addMethod("elems", to: .match, matchElems)
 		runtime.addMethod("subst", to: .cool, coolSubst)
 		runtime.addMethod("match", to: .cool, coolMatch)
+		runtime.addMethod("raku", to: .match, matchRaku)
+	}
+
+	// MARK: Text form
+
+	// `.raku` of a match: the call that makes it, with its captures and
+	// what `make` stored when there are any. The keys of the named
+	// captures are sorted. The name is `Match` also for a match of a
+	// grammar.
+	static func matchRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let match = runtime.heap.decont(arguments[0])
+		guard runtime.isMatch(match) else {
+			return runtime.heap.makeStr(runtime.typeName(of: match))
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let original = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("orig"), on: match))
+		let range = runtime.matchRange(of: match)
+		let originalText = try ObjectForms.rakuText(&runtime, original, itemized: false)
+		var text = "Match.new(:orig(\(originalText))"
+		text += ", :from(\(range.from)), :pos(\(range.to))"
+
+		let positional = runtime.matchPositionalCaptures(of: match)
+		if positional.isObject && runtime.heap.listCount(positional.ref) > 0 {
+			var parts: [String] = []
+			var index = 0
+			while index < runtime.heap.listCount(positional.ref) {
+				let capture = runtime.listValue(positional.ref, index)
+				// A group that took no part shows as `Mu`.
+				if Support.isNil(runtime, capture) {
+					parts.append("Mu")
+				} else {
+					parts.append(try ObjectForms.rakuText(&runtime, capture, itemized: false))
+				}
+				index += 1
+			}
+			text += ", :list((" + parts.joined(separator: ", ") + (parts.count == 1 ? ",))" : "))")
+		}
+
+		let named = runtime.matchNamedCaptures(of: match)
+		if named.isObject && runtime.heap.listCount(named.ref) > 0 {
+			var pairs: [(name: String, text: String)] = []
+			var index = 0
+			while index + 1 < runtime.heap.listCount(named.ref) {
+				let name = runtime.heap.string(of: runtime.listValue(named.ref, index))
+				let capture = runtime.listValue(named.ref, index + 1)
+				let value = try ObjectForms.rakuText(&runtime, capture, itemized: false)
+				pairs.append((name, value))
+				index += 2
+			}
+			pairs.sort { $0.name < $1.name }
+			let entries = pairs.map { pair in
+				isPlainKey(pair.name) ? ":\(pair.name)(\(pair.text))" : "\(StringMethods.quoted(pair.name)) => \(pair.text)"
+			}
+			text += ", :hash(Map.new((" + entries.joined(separator: ",") + ")))"
+		}
+
+		let made = runtime.heap.keep(runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("made"), on: match)))
+		if !Support.isNil(runtime, made) {
+			let madeText = try ObjectForms.rakuText(&runtime, made, itemized: false)
+			text += ", :made(\(madeText))"
+		}
+		return runtime.heap.makeStr(text + ")")
+	}
+
+	// Whether a key can be written in the colon form of a pair.
+	static func isPlainKey(_ name: String) -> Bool {
+		guard let first = name.first, first.isLetter || first == "_" else {
+			return false
+		}
+		return name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
 	}
 
 	// MARK: Matching

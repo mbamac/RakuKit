@@ -1,8 +1,0 @@
-# The three blocks with the imaginary unit (2 assertions each), counted as
-# blocks that are a line with a curly bracket alone.
-@@13 {
-#?rakukit skip 'stage 29: Complex (imaginary literals)'
-@@14 {
-#?rakukit skip 'stage 29: Complex (imaginary literals)'
-@@16 {
-#?rakukit skip 'stage 29: Complex (imaginary literals)'

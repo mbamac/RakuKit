@@ -1,0 +1,19 @@
+# Failed test 'far'
+# at 115-is-approx-complex.t line 5
+#     expected approximately: 1+3i
+#                        got: 1+2i
+# maximum relative tolerance: 1e-06
+# actual relative difference: 0.31622776601683794
+# Failed test 'mixed far'
+# at 115-is-approx-complex.t line 7
+#     expected approximately: 2+1i
+#                        got: 2
+# maximum relative tolerance: 1e-06
+# actual relative difference: 0.4472135954999579
+# Failed test 'rel-tol'
+# at 115-is-approx-complex.t line 10
+#     expected approximately: 1.1+1i
+#                        got: 1+1i
+# maximum relative tolerance: 0.01
+# actual relative difference: 0.0672672793996313
+# You failed 3 tests of 8

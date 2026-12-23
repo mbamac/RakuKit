@@ -415,7 +415,7 @@ enum RangeMethods {
 				// Few of many: chosen one by one, without listing the range.
 				var chosen = Set<Int64>()
 				while chosen.count < count {
-					let number = first + Int64.random(in: 0..<size)
+					let number = first + Int64(runtime.randomBelow(UInt64(size)))
 					if chosen.insert(number).inserted {
 						runtime.listPush(result, .int(number))
 					}
@@ -447,9 +447,13 @@ enum RangeMethods {
 		}
 		let list = runtime.heap.keep(try runtime.reify(invocant))
 		var order = Array(0..<runtime.heap.listCount(list.ref))
-		order.shuffle()
-		for index in order.prefix(count) {
-			runtime.listPush(result, runtime.listValue(list.ref, index))
+		// A shuffle that stops when enough are chosen.
+		var position = 0
+		while position < min(count, order.count) {
+			let other = position + Int(runtime.randomBelow(UInt64(order.count - position)))
+			order.swapAt(position, other)
+			runtime.listPush(result, runtime.listValue(list.ref, order[position]))
+			position += 1
 		}
 		return runtime.makeSeq(of: result)
 	}
@@ -473,7 +477,8 @@ enum RangeMethods {
 			}
 			let (span, overflow) = last.subtractingReportingOverflow(first)
 			if !overflow {
-				return .int(first + Int64.random(in: 0...span))
+				// The span is below the largest `Int64`.
+				return .int(first + Int64(runtime.randomBelow(UInt64(span) + 1)))
 			}
 		}
 		let scope = runtime.heap.openScope()
@@ -496,7 +501,7 @@ enum RangeMethods {
 		guard count > 0 else {
 			return runtime.nilValue
 		}
-		return runtime.listValue(list.ref, Int.random(in: 0..<count))
+		return runtime.listValue(list.ref, Int(runtime.randomBelow(UInt64(count))))
 	}
 
 	// Installed last, so that the native functions registered before keep
@@ -647,7 +652,7 @@ enum RangeMethods {
 		let span = high - low
 		var value: Double
 		repeat {
-			value = low + Double.random(in: 0..<1) * span
+			value = low + runtime.randomUnit() * span
 		} while (flags.contains(.excludesMin) && value == low) || (flags.contains(.excludesMax) && value == high)
 		return .num(value)
 	}
@@ -659,7 +664,7 @@ enum RangeMethods {
 	static func randomBelow(_ runtime: inout Runtime, _ bound: Value) throws(Raise) -> Value {
 		let plain = runtime.heap.plainInt(bound)
 		if plain.isInt {
-			return .int(Int64.random(in: 0..<plain.intValue))
+			return .int(Int64(runtime.randomBelow(UInt64(plain.intValue))))
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -669,7 +674,7 @@ enum RangeMethods {
 		var reach: Value = .int(1)
 		while runtime.intCompare(reach, target) < 0 {
 			// 62 bits at a time: a chunk is a small `Int` and never negative.
-			let chunk = Value.int(Int64(UInt64.random(in: 0...UInt64.max) >> 2))
+			let chunk = Value.int(Int64(runtime.randomBits() >> 2))
 			let shifted = runtime.heap.keep(try runtime.intShiftLeft(drawn, .int(62)))
 			drawn = runtime.heap.keep(runtime.intAdd(shifted, chunk))
 			reach = runtime.heap.keep(try runtime.intShiftLeft(reach, .int(62)))

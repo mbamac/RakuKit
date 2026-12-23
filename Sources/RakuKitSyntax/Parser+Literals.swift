@@ -350,7 +350,148 @@ extension Parser {
 			return TermResult(expression: Expr(kind: .integer(literal), range: range))
 		}
 		let word = "\(value.numerator)/\(value.denominator)"
-		return TermResult(expression: Expr(kind: .wordList(WordList(words: [word])), range: range))
+		return TermResult(expression: Expr(kind: .wordList(WordList(words: [word], number: .rational)), range: range))
+	}
+
+	// MARK: A word that is a number alone
+
+	/// Tells whether a lone word in angle brackets is written as a number
+	/// that stands without its text: a fraction of two integers, or a
+	/// complex number with a real and an imaginary part.
+	///
+	/// Only the spelling is judged; the value comes from the library. A
+	/// fraction is a sign, an integer, a slash and an integer, and in front
+	/// of the slash nothing but signs, ASCII digits and the letters of a
+	/// radix prefix may stand (`<1_0/2>` and `<1.5/2>` keep their text). A
+	/// complex number is a signed number, a sign, a number, and `i` with an
+	/// optional backslash in front; each number is an integer, a decimal
+	/// with or without exponent, `Inf` or `NaN`. An integer may carry an
+	/// explicit radix (`:16<ff>`); in a complex number its digits have to
+	/// be among the characters allowed in front of the `i`.
+	static func wordNumber(_ word: String) -> WordNumber? {
+		let scalars = Array(word.unicodeScalars)
+		if let slash = scalars.firstIndex(of: "/") {
+			let numerator = wordSignEnd(scalars, from: 0)
+			// A numerator with an explicit radix carries any digit.
+			let hasRadix = numerator < slash && scalars[numerator] == ":"
+			guard slash > 0, hasRadix || scalars[..<slash].allSatisfy({ CharacterClass.isOne($0, of: "-−+0123456789boxd") })
+			else {
+				return nil
+			}
+			guard wordIntegerEnd(scalars, from: numerator) == slash,
+				wordIntegerEnd(scalars, from: slash + 1) == scalars.count
+			else {
+				return nil
+			}
+			return .rational
+		}
+		guard let unit = scalars.firstIndex(of: "i"), unit > 0,
+			scalars[..<unit].allSatisfy({ CharacterClass.isOne($0, of: "-−+0123456789<>:.eEboxdInfNa\\") })
+		else {
+			return nil
+		}
+		guard let realEnd = wordRealEnd(scalars, from: wordSignEnd(scalars, from: 0)), realEnd < scalars.count,
+			CharacterClass.isOne(scalars[realEnd], of: "-−+"),
+			var end = wordRealEnd(scalars, from: realEnd + 1)
+		else {
+			return nil
+		}
+		if end < scalars.count && scalars[end] == "\\" {
+			end += 1
+		}
+		return end == scalars.count - 1 && scalars[end] == "i" ? .complex : nil
+	}
+
+	/// The index after a sign at `index`, or `index` when none stands there.
+	private static func wordSignEnd(_ scalars: [Unicode.Scalar], from index: Int) -> Int {
+		return index < scalars.count && CharacterClass.isOne(scalars[index], of: "-−+") ? index + 1 : index
+	}
+
+	/// The index after the digits at `index`, single underscores between
+	/// them included; nil when no digit stands there.
+	private static func wordDigitsEnd(
+		_ scalars: [Unicode.Scalar], from index: Int, isDigit: (Unicode.Scalar) -> Bool = CharacterClass.isDigit
+	) -> Int? {
+		var end = index
+		while end < scalars.count {
+			if isDigit(scalars[end]) {
+				end += 1
+			} else if scalars[end] == "_", end > index, end + 1 < scalars.count, isDigit(scalars[end + 1]) {
+				end += 2
+			} else {
+				break
+			}
+		}
+		return end > index ? end : nil
+	}
+
+	/// The index after the integer at `index`, with or without a radix
+	/// prefix; nil when none stands there.
+	private static func wordIntegerEnd(_ scalars: [Unicode.Scalar], from index: Int) -> Int? {
+		if index < scalars.count, scalars[index] == ":" {
+			// `:16<ff>`: the radix and the digits in angle brackets.
+			guard let radixEnd = wordDigitsEnd(scalars, from: index + 1), radixEnd < scalars.count, scalars[radixEnd] == "<",
+				let digitsEnd = wordDigitsEnd(scalars, from: radixEnd + 1, isDigit: {
+					CharacterClass.isDigit($0) || ($0.isASCII && $0.properties.isAlphabetic)
+				}), digitsEnd < scalars.count, scalars[digitsEnd] == ">"
+			else {
+				return nil
+			}
+			return digitsEnd + 1
+		}
+		if index + 2 < scalars.count, scalars[index] == "0" {
+			var digits = index + 2
+			if scalars[digits] == "_" {
+				digits += 1
+			}
+			let end: Int?
+			switch scalars[index + 1] {
+			case "b":
+				end = wordDigitsEnd(scalars, from: digits) { $0 == "0" || $0 == "1" }
+			case "o":
+				end = wordDigitsEnd(scalars, from: digits) { $0.value >= 0x30 && $0.value <= 0x37 }
+			case "x":
+				end = wordDigitsEnd(scalars, from: digits) { CharacterClass.isDigit($0) || CharacterClass.isOne($0, of: "abcdefABCDEF") }
+			case "d":
+				end = wordDigitsEnd(scalars, from: digits)
+			default:
+				end = nil
+			}
+			if let end {
+				return end
+			}
+		}
+		return wordDigitsEnd(scalars, from: index)
+	}
+
+	/// The index after the exponent at `index` (`e-3`); nil when none stands there.
+	private static func wordExponentEnd(_ scalars: [Unicode.Scalar], from index: Int) -> Int? {
+		guard index < scalars.count, scalars[index] == "e" || scalars[index] == "E" else {
+			return nil
+		}
+		return wordDigitsEnd(scalars, from: wordSignEnd(scalars, from: index + 1))
+	}
+
+	/// The index after the unsigned real number at `index`: `Inf`, `NaN`,
+	/// a decimal with or without exponent, or an integer; nil when none
+	/// stands there.
+	private static func wordRealEnd(_ scalars: [Unicode.Scalar], from index: Int) -> Int? {
+		if index + 3 <= scalars.count {
+			let name = String(String.UnicodeScalarView(scalars[index..<(index + 3)]))
+			// The name has to end there: `Infi` is no number.
+			if name == "Inf" || name == "NaN", index + 3 == scalars.count || !CharacterClass.isWord(scalars[index + 3]) {
+				return index + 3
+			}
+		}
+		let whole = wordDigitsEnd(scalars, from: index)
+		let point = whole ?? index
+		if point < scalars.count, scalars[point] == ".", let fraction = wordDigitsEnd(scalars, from: point + 1) {
+			return wordExponentEnd(scalars, from: fraction) ?? fraction
+		}
+		if let whole, let exponent = wordExponentEnd(scalars, from: whole) {
+			return exponent
+		}
+		return wordIntegerEnd(scalars, from: index)
 	}
 
 	// MARK: A term as an argument list

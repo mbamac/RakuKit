@@ -2678,11 +2678,26 @@ public struct MethodDeclaration: Equatable, Sendable {
 public struct WordList: Equatable, Sendable {
 	/// The words in source order, with `\\`, `\<` and `\>` already replaced.
 	public var words: [String]
+	/// Set when the list is one word that touches both brackets and is
+	/// written as a fraction of two integers (`<1/2>`) or as a complex
+	/// number with both parts (`<1+2i>`): the value is that number alone,
+	/// without its text. Nil for every other list, `< 1/2 >` and `<2i>`
+	/// among them.
+	public var number: WordNumber?
 
 	/// Creates a word list node.
-	public init(words: [String]) {
+	public init(words: [String], number: WordNumber? = nil) {
 		self.words = words
+		self.number = number
 	}
+}
+
+/// The kind of number a lone word in angle brackets is written as.
+public enum WordNumber: Equatable, Sendable {
+	/// A numerator, a slash and a denominator, as in `<-1/2>`.
+	case rational
+	/// A real part, a sign and an imaginary part with `i`, as in `<1-2i>`.
+	case complex
 }
 
 /// The brackets of a subscript.

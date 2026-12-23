@@ -1,6 +1,3 @@
-# 4.sqrt is a runtime error, so skip rather than todo.
-@@ ok(4\       .sqrt == 2, 'unspace with numbers');
-#?rakukit 2 skip 'stage 29: Int.sqrt'
 # augment: compile error, whole block.
 @@8 {
 #?rakukit skip 'stage 34: augment class, colon after an argument block'

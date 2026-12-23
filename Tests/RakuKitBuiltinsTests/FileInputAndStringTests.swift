@@ -184,7 +184,7 @@ struct StringMethodTests {
 	}
 
 	// Expected values come from running the language.
-	@Test("comb without arguments lists the characters of the text", arguments: HeapMode.allCases, [
+	@Test("comb without arguments is a sequence of the characters of the text", arguments: HeapMode.allCases, [
 		("12345678", "(1 2 3 4 5 6 7 8)", 8),
 		("", "()", 0),
 		("a\u{301}b", "(a\u{301} b)", 2),
@@ -194,7 +194,11 @@ struct StringMethodTests {
 		let sink = OutputSink()
 		var runtime = try makeBuiltinsRuntime(mode, sink: sink)
 		let text = rootedText(&runtime, example.0)
-		let list = callMethodNamed(&runtime, "comb", on: text).value
+		let sequence = callMethodNamed(&runtime, "comb", on: text).value
+		_ = runtime.heap.addPermanentRoot(sequence)
+		let isSequence = runtime.heap.typeID(of: sequence) == .seq
+		#expect(isSequence)
+		let list = try runtime.cachedList(of: sequence)
 		_ = runtime.heap.addPermanentRoot(list)
 		#expect(callMethodNamed(&runtime, "elems", on: list).matches(.int(Int64(example.2))))
 		#expect(callMethodNamed(&runtime, "gist", on: list).text == example.1)

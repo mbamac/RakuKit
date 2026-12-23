@@ -27,8 +27,6 @@
 #?rakukit skip 'excluded: type absent from the language'
 @@67 {
 #?rakukit skip 'excluded: type absent from the language'
-@@3 {
-#?rakukit skip 'stage 29: Complex'
 @@14 {
 #?rakukit skip 'stage 44: Buf'
 @@48 {

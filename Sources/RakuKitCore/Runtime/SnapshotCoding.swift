@@ -611,6 +611,7 @@ extension BuiltinRole {
 		case .associative: return 4
 		case .callable: return 5
 		case .iterable: return 6
+		case .rational: return 7
 		}
 	}
 
@@ -623,6 +624,7 @@ extension BuiltinRole {
 		case 4: self = .associative
 		case 5: self = .callable
 		case 6: self = .iterable
+		case 7: self = .rational
 		default: return nil
 		}
 	}

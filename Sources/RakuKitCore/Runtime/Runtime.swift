@@ -294,6 +294,11 @@ public struct Runtime: ~Copyable {
 	/// runtime; without it every such routine groups to the left. Behind
 	/// everything the loop reads too.
 	public var infixAssociativity: ((String) -> RoutineAssociativity?)? = nil
+	/// The generator behind `rand`, `pick` and `roll`; see
+	/// ``RandomSource``. No snapshot carries it: it is seeded by `srand`
+	/// or at its first use. The last field, so that it moves nothing the
+	/// loop reads.
+	public var random = RandomSource()
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.
@@ -349,6 +354,8 @@ public struct Runtime: ~Copyable {
 		precondition(pairKind == PayloadKind.pair, "the pair kind has to be the eleventh registered kind")
 		let junctionKind = heap.registerRawKind()
 		precondition(junctionKind == PayloadKind.junction, "the junction kind has to be the twelfth registered kind")
+		let complexKind = heap.registerRawKind()
+		precondition(complexKind == PayloadKind.complex, "the complex kind has to be the thirteenth registered kind")
 		var symbols = SymbolTable()
 		let names = CoreSymbols(interningIn: &symbols)
 
@@ -645,6 +652,7 @@ public struct Runtime: ~Copyable {
 		defineCoreType("Whatever", parents: [.any], as: .whatever)
 		defineCoreType("RakuKit::ForIterator", parents: [.mu], as: .forIterator)
 		defineCoreType("Failure", parents: [.nilType], as: .failure)
+		defineCoreType("Complex", parents: [.cool], as: .complex)
 
 		core.nilObject = types.typeObject(of: .nilType)
 		core.anyObject = types.typeObject(of: .any)
@@ -1223,7 +1231,8 @@ public struct Runtime: ~Copyable {
 	@inline(never)
 	mutating func checkDefinedness(of stored: Value, _ descriptor: ObjRef, _ flags: DescriptorFlags) throws(Raise) {
 		let wantsInstance = flags.contains(.definite)
-		if heap.isDefined(stored) == wantsInstance {
+		// A `Failure` is an instance here, as it is to a parameter.
+		if heap.isInstance(stored) == wantsInstance {
 			return
 		}
 		let constraint = heap.typeID(of: heap.field(descriptor, DescriptorLayout.constraint))

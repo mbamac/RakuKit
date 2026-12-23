@@ -1,10 +1,6 @@
 # A for loop over zip with signature unpacking -> ($x, $y) (stage 31).
 @@4 {
 #?rakukit skip 'stage 31: signature unpacking -> ($x, $y)'
-# A for loop that calls .sign on each Int of a range; the method is stage 29
-# (numbers).
-@@5 {
-#?rakukit skip 'stage 29: Int.sign'
 # is raw on a slurpy parameter does not alias the arguments (stage 31).
 @@ is [$a, $b], [1, 1], 'is rw on slurpy parameters works (1)';
 #?rakukit 3 todo 'stage 31: is raw on a slurpy parameter'

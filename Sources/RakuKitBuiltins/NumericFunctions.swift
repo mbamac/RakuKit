@@ -1,6 +1,6 @@
 // The rounding functions `floor`, `ceiling`, `round` and `truncate`, and
-// `sqrt`, `exp`, `log` and `sign`, each as a routine and as a method of
-// `Cool`; the divisibility operator `%%`.
+// `sqrt`, `exp` and `sign`, each as a routine and as a method of `Cool`;
+// `Int.new` and `Num.new`; the divisibility operator `%%`.
 
 import Darwin
 import RakuKitCore
@@ -9,59 +9,47 @@ enum NumericFunctions {
 	static func install(into runtime: inout Runtime) {
 		let functions: [(String, NativeFunction)] = [
 			("floor", floor), ("ceiling", ceiling), ("round", round), ("truncate", truncate),
-			("sqrt", squareRoot), ("exp", exponential), ("log", logarithm), ("sign", sign),
+			("sqrt", squareRoot), ("exp", exponential), ("sign", sign),
 		]
 		for (name, function) in functions {
-			runtime.registerRoutine(name, function)
+			if name == "exp" {
+				runtime.registerRoutine(name, exponentialRoutine)
+			} else {
+				runtime.registerRoutine(name, function)
+			}
 			runtime.addMethod(name, to: .cool, function)
 		}
-		runtime.addMethod("isNaN", to: .cool, isNaN)
+		for type in [TypeID.int, .num, .rat, .fatRat] {
+			runtime.addMethod("isNaN", to: type, isNaN)
+		}
 		runtime.addMethod("new", to: .int, intNew)
 		runtime.addMethod("new", to: .num, numNew)
-		runtime.addMethod("base", to: .int, intBase)
 		runtime.registerRoutine("infix:<%%>", infixDivisible)
 	}
 
-	// `Int.base(RADIX)`: the digits of the number in the radix, 2 to 36,
-	// letters in upper case, a minus sign in front of a negative number.
-	static func intBase(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try Support.expect(2, arguments, "base", &runtime)
-		let number = runtime.heap.decont(arguments[0])
-		if Support.isTypeObject(runtime, number) {
-			throw Support.typeObjectInvocant(&runtime, "base", "Int", number)
+	// `Int.new` and `Num.new`: zero, or the number given, of the type. A
+	// class derived from `Int` gives an object of its own.
+	static func intNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count > 2 {
+			throw Support.noMatch(&runtime, "new", arguments, signatures: ["(Int $:: Any:U $type, *%_)", "(Int $:: Any:D $value, *%_)"])
 		}
-		let radixValue = runtime.heap.plainInt(try runtime.numify(arguments[1]))
-		guard radixValue.isInt, radixValue.intValue >= 2, radixValue.intValue <= 36 else {
-			let shown = try runtime.stringify(arguments[1])
-			throw runtime.raise(.outOfRange, "base requires an Int between 2 and 36 inclusive, got \(shown)")
+		let invocant = runtime.heap.decont(arguments[0])
+		let type = runtime.heap.typeID(of: invocant)
+		if type != .int && runtime.typeName(of: invocant) == "UInt" {
+			throw runtime.raise(.adHoc, "You cannot create an instance of this type (UInt)")
 		}
-		let radix = radixValue.intValue
-		let plain = runtime.heap.plainInt(number)
-		if plain.isInt {
-			return runtime.heap.makeStr(String(plain.intValue, radix: Int(radix), uppercase: true))
-		}
-		// A big number: divided by the radix again and again, the
-		// remainders are the digits from the last.
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		var rest = runtime.heap.keep(runtime.intAbsolute(plain))
-		var digits: [Character] = []
-		let alphabet = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-		while !runtime.intIsZero(rest) {
-			let digit = runtime.heap.plainInt(runtime.intFloorRemainder(rest, .int(radix)))
-			digits.append(alphabet[Int(digit.intValue)])
-			rest = runtime.heap.keep(runtime.intFloorDivide(rest, .int(radix)))
+		var whole = Value.int(0)
+		if arguments.count > 1 {
+			let value = runtime.heap.decont(arguments[1])
+			if Support.isTypeObject(runtime, value) {
+				throw runtime.raise(.adHoc, "Cannot create an Int from a '\(runtime.typeName(of: value))' type object")
+			}
+			let number = runtime.heap.keep(try NumberConversions.integerOperand(&runtime, value))
+			whole = runtime.heap.keep(try NumberConversions.truncatedInteger(&runtime, number))
 		}
-		let sign = runtime.intSign(plain) < 0 ? "-" : ""
-		return runtime.heap.makeStr(sign + String(digits.reversed()))
-	}
-
-	// `Int.new` and `Num.new`: zero, or the number given, of the type.
-	static func intNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if arguments.count < 2 {
-			return .int(0)
-		}
-		return try NumberConversions.truncatedInteger(&runtime, runtime.numify(arguments[1]))
+		return runtime.makeInt(whole, ofType: type)
 	}
 
 	// `Num.new(VALUE)`: what the value's own method `Num` makes of it; a
@@ -81,41 +69,111 @@ enum NumericFunctions {
 		return .num(Ordering.double(&runtime, try runtime.numify(answer)))
 	}
 
-	// The number of the first argument; a type object has none.
-	static func operand(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String) throws(Raise) -> Value {
+	// MARK: Operands
+
+	// True for the type object of a type of numbers, which no function
+	// computes with.
+	static func isNumberTypeObject(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		guard Support.isTypeObject(runtime, value) else {
+			return false
+		}
+		let type = runtime.heap.typeID(of: value)
+		for number in [TypeID.int, .num, .rat, .fatRat, .complex] where runtime.types.isSubtype(type, of: number) {
+			return true
+		}
+		return false
+	}
+
+	// The first argument of a function, which must be there and must not be
+	// the type object of a number.
+	static func argument(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String) throws(Raise) -> Value {
 		if arguments.count == 0 {
 			throw runtime.fail(.wrongArgumentCount, "\(name) takes 1 argument, but got 0")
 		}
 		let value = runtime.heap.decont(arguments[0])
+		if isNumberTypeObject(runtime, value) {
+			throw Support.typeObjectInvocant(&runtime, name, runtime.typeName(of: value), value)
+		}
+		return value
+	}
+
+	// The real number of the first argument. Any other type object counts
+	// as 0, with a warning.
+	static func operand(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String) throws(Raise) -> Value {
+		let value = try argument(&runtime, arguments, name)
+		if Support.isTypeObject(runtime, value) {
+			try Support.warnUndefinedNumeric(&runtime, value)
+			return .int(0)
+		}
+		return try runtime.numify(value)
+	}
+
+	// The number of the first argument, a `Complex` included. A type object
+	// is refused.
+	static func anyOperand(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String) throws(Raise) -> Value {
+		let value = try argument(&runtime, arguments, name)
 		if Support.isTypeObject(runtime, value) {
 			throw Support.typeObjectInvocant(&runtime, name, runtime.typeName(of: value), value)
 		}
-		return try runtime.numify(value)
+		return try runtime.numifyAny(value)
 	}
 
 	// MARK: Rounding
 
 	// An integer stays what it is; a rational and a finite `Num` become an
-	// `Int`; an infinity and a NaN stay as they are.
+	// `Int`; an infinity and a NaN stay as they are; a `Complex` rounds
+	// both its parts.
 	static func rounded(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String, _ rule: FloatingPointRoundingRule) throws(Raise) -> Value {
-		let number = try operand(&runtime, arguments, name)
+		try expectOne(&runtime, arguments)
+		let value = try argument(&runtime, arguments, name)
+		// `True.floor` is `True`.
+		if value.isBool {
+			return value
+		}
+		if Support.isTypeObject(runtime, value) {
+			try Support.warnUndefinedNumeric(&runtime, value)
+			return .int(0)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let number = runtime.heap.keep(try runtime.numifyAny(value))
+		if runtime.heap.isComplex(number) {
+			switch rule {
+			case .down:
+				return ComplexNumbers.floor(&runtime, number)
+			case .up:
+				return ComplexNumbers.ceiling(&runtime, number)
+			case .towardZero:
+				return ComplexNumbers.truncate(&runtime, number)
+			default:
+				return try ComplexNumbers.round(&runtime, number, unit: nil)
+			}
+		}
 		if runtime.heap.isInteger(number) {
+			// An object of a class derived from `Int` is its own answer.
+			let type = runtime.heap.typeID(of: number)
+			if type != .int && runtime.types.isClass(type) {
+				return number
+			}
 			return runtime.heap.plainInt(number)
 		}
 		if number.isNum || number.isNativeNum {
-			let value = number.numValue
-			if !value.isFinite {
-				return .num(value)
+			let x = number.numValue
+			if !x.isFinite {
+				return .num(x)
 			}
-			return try NumberConversions.truncatedInteger(&runtime, .num(value.rounded(rule)))
+			var whole = x.rounded(rule)
+			if rule == .toNearestOrAwayFromZero {
+				// Half rounds up; adding 0.5 first would round twice.
+				let down = x.rounded(.down)
+				whole = x - down >= 0.5 ? down + 1 : down
+			}
+			return try NumberConversions.truncatedInteger(&runtime, .num(whole))
 		}
 		if runtime.heap.isRational(number) {
-			let scope = runtime.heap.openScope()
-			defer { runtime.heap.closeScope(scope) }
-			runtime.heap.protect(number)
 			let parts = runtime.rationalParts(of: number)
 			if runtime.intIsZero(parts.denominator) {
-				return .num(Ordering.double(&runtime, number))
+				throw zeroDenominator(&runtime, parts.numerator, rule)
 			}
 			switch rule {
 			case .down:
@@ -136,6 +194,26 @@ enum NumericFunctions {
 			}
 		}
 		return number
+	}
+
+	// A function of one argument refuses more.
+	static func expectOne(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) {
+		if arguments.count > 1 {
+			throw Support.tooManyPositionals(&runtime, expected: 1, got: arguments.count)
+		}
+	}
+
+	// The failure of rounding a fraction with the denominator 0. It names
+	// the method that does the work: `truncate` goes by `floor` or, below
+	// zero, by `ceiling`.
+	static func zeroDenominator(_ runtime: inout Runtime, _ numerator: Value, _ rule: FloatingPointRoundingRule) -> Raise {
+		var method = "floor"
+		if rule == .up || (rule == .towardZero && runtime.intSign(numerator) < 0) {
+			method = "ceiling"
+		} else if rule == .toNearestOrAwayFromZero {
+			method = "round"
+		}
+		return runtime.asFailure(Support.divisionByZero(&runtime, dividend: nil, numerator: nil, "when calling .\(method) on Rational"))
 	}
 
 	static func floor(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -167,18 +245,9 @@ enum NumericFunctions {
 	}
 
 	// `round`: half rounds up, toward positive infinity (`-2.5` gives -2).
-	// A scale to round to is not supported yet.
 	static func round(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		if arguments.count > 1 {
 			return try roundToScale(&runtime, arguments)
-		}
-		let number = try operand(&runtime, arguments, "round")
-		if number.isNum || number.isNativeNum {
-			let value = number.numValue
-			if !value.isFinite {
-				return .num(value)
-			}
-			return try NumberConversions.truncatedInteger(&runtime, .num((value + 0.5).rounded(.down)))
 		}
 		return try rounded(&runtime, arguments, "round", .toNearestOrAwayFromZero)
 	}
@@ -194,8 +263,31 @@ enum NumericFunctions {
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let number = runtime.heap.keep(try operand(&runtime, arguments, "round"))
-		let scale = runtime.heap.keep(try runtime.numify(arguments[1]))
+		let value = try argument(&runtime, arguments, "round")
+		let number: Value
+		if Support.isTypeObject(runtime, value) {
+			number = try operand(&runtime, arguments, "round")
+		} else {
+			number = runtime.heap.keep(try runtime.numifyAny(value))
+		}
+		let unit = runtime.heap.decont(arguments[1])
+		if Support.isTypeObject(runtime, unit) {
+			throw runtime.raise(.numericUninitialized, "Use of uninitialized value of type \(runtime.typeName(of: unit)) in numeric context")
+		}
+		let scale = runtime.heap.keep(try runtime.numify(unit))
+		if runtime.heap.isComplex(number) {
+			return try ComplexNumbers.round(&runtime, number, unit: scale)
+		}
+		if !(try runtime.truth(of: scale)) {
+			throw NumberConversions.divisionByZero(&runtime, number, "using round")
+		}
+		if scale.isNum && !scale.numValue.isFinite {
+			return .num(.nan)
+		}
+		if runtime.heap.isRational(number) && runtime.intIsZero(runtime.heap.denominator(of: number)) {
+			// With a unit this is thrown at once, not handed back as a failure.
+			throw Support.divisionByZero(&runtime, dividend: nil, numerator: nil, "when calling .floor on Rational")
+		}
 		let quotient = runtime.heap.keep(try runtime.callNative(divide, [number, scale]))
 		let half = runtime.heap.keep(try runtime.callNative(divide, [.int(1), .int(2)]))
 		let shifted = runtime.heap.keep(try runtime.numericSum(quotient, half))
@@ -209,49 +301,66 @@ enum NumericFunctions {
 
 	// MARK: Other functions
 
+	// The root of a negative real number is NaN.
 	static func squareRoot(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let number = try operand(&runtime, arguments, "sqrt")
+		try expectOne(&runtime, arguments)
+		let number = try anyOperand(&runtime, arguments, "sqrt")
+		if runtime.heap.isComplex(number) {
+			return runtime.makeComplex(runtime.heap.complexParts(of: number).squareRoot())
+		}
 		return .num(Darwin.sqrt(Ordering.double(&runtime, number)))
+	}
+
+	// The routine `exp` takes numbers only, where the method takes anything
+	// with a numeric value.
+	static func exponentialRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		var index = 0
+		while index < arguments.count {
+			let value = runtime.heap.decont(arguments[index])
+			if runtime.heap.isStr(value) && runtime.heap.typeID(of: value) == .str {
+				throw Support.noMatch(&runtime, "exp", arguments, signatures: ["(Numeric $x)", "(Numeric $x, Numeric $base)"])
+			}
+			index += 1
+		}
+		return try exponential(&runtime, arguments)
 	}
 
 	// `exp(x)`: e to the power x, a Num; `exp(x, base)`: `base ** x`, with
 	// the types of the power operator (`exp(2, 3)` is the Int 9).
 	static func exponential(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let number = try operand(&runtime, arguments, "exp")
+		let number = try anyOperand(&runtime, arguments, "exp")
 		if arguments.count > 1 {
 			let scope = runtime.heap.openScope()
 			defer { runtime.heap.closeScope(scope) }
 			runtime.heap.protect(number)
 			return try NumericOperators.power(&runtime, arguments[1], number)
 		}
+		if runtime.heap.isComplex(number) {
+			return runtime.makeComplex(runtime.heap.complexParts(of: number).exponential())
+		}
 		return .num(Darwin.exp(Ordering.double(&runtime, number)))
 	}
 
-	// `log(x)`: the natural logarithm; `log(x, base)`: the quotient of the
-	// two natural logarithms, which fails as a Num division by zero when
-	// the base is 1.
-	static func logarithm(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let number = try operand(&runtime, arguments, "log")
-		let x = Ordering.double(&runtime, number)
-		if arguments.count > 1 {
-			let base = try runtime.numify(arguments[1])
-			let dividend = Darwin.log(x)
-			let divisor = Darwin.log(Ordering.double(&runtime, base))
-			if divisor == 0 {
-				throw runtime.asFailure(Support.divisionByZero(&runtime, dividend: dividend == 0 ? nil : NumText.format(dividend), numerator: .num(dividend), "using /"))
-			}
-			return .num(dividend / divisor)
-		}
-		return .num(Darwin.log(x))
-	}
-
-	// -1, 0 or 1 as an `Int`; the sign of a NaN is NaN.
+	// -1, 0 or 1 as an `Int`; the sign of a NaN is NaN. A complex number
+	// is taken for the real number it stands for, and one whose imaginary
+	// part counts is refused (`X::Numeric::Real`).
 	static func sign(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 1 {
+			let value = runtime.heap.decont(arguments[0])
+			if Support.isTypeObject(runtime, value) && !isNumberTypeObject(runtime, value) {
+				try Support.warnUndefinedNumeric(&runtime, value)
+				return .int(0)
+			}
+		}
 		let number = try operand(&runtime, arguments, "sign")
 		if runtime.heap.isInteger(number) {
 			// An object of a type derived from `Int` (a key of `Order`)
 			// may hold a small number.
 			return .int(Int64(runtime.intSign(runtime.heap.plainInt(number))))
+		}
+		if runtime.heap.isRational(number) {
+			// 0/0 counts as zero here.
+			return .int(Int64(runtime.intSign(runtime.heap.numerator(of: number))))
 		}
 		let value = Ordering.double(&runtime, number)
 		if value.isNaN {

@@ -51,9 +51,11 @@ my $die_var = 'PERL6';
 # The context `throws-like` evaluates a string in, when `fails-like` is
 # the one that was called from the program.
 my $throws_context;
-# The operators `cmp-ok` finds by name; a table that is the same for
-# every program, so it is not set back.
+# The operators `cmp-ok` finds by name, and the names that are another
+# spelling of one of them; tables that are the same for every program, so
+# they are not set back.
 my %operators;
+my %spellings;
 
 # Sets the state back to what a program finds before its first test.
 sub reset-state() {
@@ -150,7 +152,11 @@ sub deep-raku(Mu $value) {
 	$value.raku;
 }
 
+# The distance of a number from zero. A complex number has no order, so it
+# is asked itself; anything else is compared, which takes a text or a type
+# object for the number it stands for.
 sub abs-of($number) {
+	return $number.abs if $number ~~ Complex;
 	$number < 0 ?? -$number !! $number;
 }
 
@@ -325,13 +331,39 @@ sub load-operators() {
 	%operators{'**'} = -> $a, $b { $a ** $b };
 	%operators{'div'} = -> $a, $b { $a div $b };
 	%operators{'mod'} = -> $a, $b { $a mod $b };
+	# The others are their own routines, whose names are `infix:<…>` or
+	# `infix:«…»`. The set operators without an ASCII form stand for the
+	# negated ones.
+	for &[<=>], &[cmp], &[leg], &[before], &[after], &[=~=],
+		&[%%], &[gcd], &[lcm], &[min], &[max], &[minmax], &[x], &[xx],
+		&[+&], &[+|], &[+^], &[+<], &[+>], &[~&], &[~|], &[~^], &[?&], &[?|], &[?^],
+		&[&], &[|], &[^], &[&&], &[||], &[^^], &[//], &[and], &[or], &[xor],
+		&[andthen], &[notandthen], &[orelse],
+		&[=>], &[,], &[..], &[^..], &[..^], &[^..^], &[...], &[Z], &[X], &[o],
+		&[(elem)], &[∉], &[(cont)], &[∌], &[(<=)], &[⊈], &[(>=)], &[⊉],
+		&[(<)], &[⊄], &[(>)], &[⊅], &[(==)], &[≢],
+		&[(&)], &[(|)], &[(-)], &[(^)], &[(.)], &[(+)] -> $routine {
+		%operators{$routine.name.substr(7, *-1)} = $routine;
+	}
+	%spellings =
+		'≠' => '!=', '≤' => '<=', '≥' => '>=', '≅' => '=~=',
+		'−' => '-', '×' => '*', '÷' => '/', '…' => '...', '∘' => 'o',
+		'∈' => '(elem)', '∋' => '(cont)', '⊆' => '(<=)', '⊇' => '(>=)',
+		'⊂' => '(<)', '⊃' => '(>)', '≡' => '(==)',
+		'∩' => '(&)', '∪' => '(|)', '∖' => '(-)', '⊖' => '(^)', '⊍' => '(.)', '⊎' => '(+)';
 }
 
-# The routine that stands for the operator named `$op`, or Nil.
-sub find-operator($op) {
+# The name an operator has in the table: its ASCII form when it has one.
+sub plain-operator($op) {
 	if !%operators.elems {
 		load-operators();
 	}
+	%spellings{$op} // $op;
+}
+
+# The routine that stands for the operator with the plain name `$op`, or
+# Nil.
+sub find-operator($op) {
 	if %operators{$op}.defined {
 		return %operators{$op};
 	}
@@ -350,7 +382,7 @@ sub operator-name($op) {
 }
 
 # The text of a value in a `cmp-ok` diagnostic.
-sub stringify(Mu $value) {
+sub stringify(Mu $value is raw) {
 	my $text;
 	try {
 		$text = $value.raku;
@@ -469,7 +501,9 @@ multi sub isnt(Mu $got, Mu $expected, $desc) is export is test-assertion is hidd
 	check-isnt($got, $expected, $desc);
 }
 
-sub cmp-ok(Mu $got, $op, Mu $expected, $desc?) is export is test-assertion is hidden-from-backtrace {
+# Both values come as they were given: `=:=` asks for their containers, and
+# a list that is held in none is shown without the `$`.
+sub cmp-ok(Mu $got is raw, $op, Mu $expected is raw, $desc?) is export is test-assertion is hidden-from-backtrace {
 	if $got ~~ Failure {
 		# Looking at a failure marks it as handled.
 		$got.defined;
@@ -486,8 +520,9 @@ sub cmp-ok(Mu $got, $op, Mu $expected, $desc?) is export is test-assertion is hi
 		}
 	}
 	else {
-		$matcher = find-operator($op.Str);
-		$name = operator-name($op.Str);
+		my $plain = plain-operator($op.Str);
+		$matcher = find-operator($plain);
+		$name = operator-name($plain);
 	}
 	my $ok;
 	if $matcher.defined {
@@ -557,14 +592,15 @@ sub is-approx($got, $expected, $third?, $fourth?, :$rel-tol, :$abs-tol) is expor
 sub is-deeply(Mu $got, Mu $expected, $desc?) is export is test-assertion is hidden-from-backtrace {
 	# A sequence is compared as the list it makes; the type object `Seq`
 	# has no values and is compared as it is. The type is asked of the
-	# value's type object, so that a junction is not taken apart here.
-	my $left = $got;
-	my $right = $expected;
+	# value's type object, so that a junction is not taken apart here. The
+	# values are bound: an assignment would turn `Nil` into `Any`.
+	my $left := $got;
+	my $right := $expected;
 	if $left.defined && $left.WHAT ~~ Seq {
-		$left = $left.cache;
+		$left := $left.cache;
 	}
 	if $right.defined && $right.WHAT ~~ Seq {
-		$right = $right.cache;
+		$right := $right.cache;
 	}
 	my $test = $left eqv $right;
 	my $ok = proclaim($test, $desc // '', '');

@@ -1,0 +1,4 @@
+# Rat.Str keeps at most one digit more than the denominator has (at least six),
+# the test wants all sixty.
+~~ Rat_str_test (4.5 ** 60),
+#?rakukit todo 'debt: Rat.Str limits the fraction digits by the size of the denominator, the test wants the full expansion'

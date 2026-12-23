@@ -1,5 +1,0 @@
-# Imaginary literals: single assertions.
-@@ is 4.3i Rcmp 5.Num, 5.Num cmp 4.3i, "4.3i Rcmp 5.Num";
-#?rakukit skip 'stage 29: Complex (imaginary literals)'
-@@ isa-ok 4.3i Rcmp 5.Num, (5.Num cmp 4.3i).WHAT, "4.3i Rcmp 5.Num is the same type as 5.Num cmp 4.3i";
-#?rakukit skip 'stage 29: Complex (imaginary literals)'

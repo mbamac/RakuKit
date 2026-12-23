@@ -1,4 +1,2 @@
 # The inherited todo marker of this block is lifted.
 ~~ {
-@@ isa-ok @a[5], Complex, '< ... -2+3i ...> is a Complex';
-#?rakukit todo 'stage 29: Complex'

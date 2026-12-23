@@ -1,3 +1,0 @@
-# The imaginary unit i and Complex (stage 29): five statements.
-@@ ok exp(i * pi) =~= -1, "=~= does approximate equality";
-#?rakukit 5 skip 'stage 29: Complex'

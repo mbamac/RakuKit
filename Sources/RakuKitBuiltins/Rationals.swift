@@ -67,14 +67,20 @@ enum Rationals {
 		guard runtime.heap.isRational(invocant) else {
 			throw Support.typeObjectInvocant(&runtime, "Int", "Rational", invocant)
 		}
+		if runtime.intIsZero(runtime.heap.denominator(of: invocant)) {
+			// A failure, which throws only when it is used.
+			throw runtime.asFailure(Support.divisionByZero(&runtime, dividend: nil, numerator: nil, "when calling .Int on Rational"))
+		}
 		return try truncated(&runtime, invocant)
 	}
 
 	static func ratNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		guard runtime.heap.isRational(invocant) else {
+			// The type object is the zero of its own type.
 			try Support.warnUndefinedNumeric(&runtime, invocant)
-			return .int(0)
+			let fat = runtime.types.isSubtype(runtime.heap.typeID(of: invocant), of: .fatRat)
+			return runtime.makeRational(numerator: .int(0), denominator: .int(1), fat: fat)
 		}
 		return invocant
 	}
@@ -159,8 +165,21 @@ enum Rationals {
 		if runtime.heap.isInteger(value) {
 			return value
 		}
+		if Allomorphs.isAllomorph(runtime, value) {
+			let number = Allomorphs.numericPart(runtime, value)
+			if runtime.heap.isInteger(number) {
+				return number
+			}
+		}
+		if Support.isTypeObject(runtime, value) && runtime.types.isSubtype(runtime.heap.typeID(of: value), of: .int) {
+			let type = runtime.typeName(of: value)
+			let text = "Parameter '\(name)' of routine 'new' must be an object instance of type 'Int', not a type object of type '\(type)'.  Did you forget a '.new'?"
+			throw runtime.raise(
+				.invalidConcreteness, Support.wrapWords(text),
+				fields: [FaultField("expected", .string("Int")), FaultField("got", .string(type))])
+		}
 		let shown = describe(&runtime, value)
-		throw runtime.raise(.typeCheckBindingParameter, "Type check failed in binding to parameter '\(name)'; expected Int but got \(shown)")
+		throw Support.bindingFailure(&runtime, parameter: name, expected: "Int", got: shown)
 	}
 
 	// A value the way a type check failure shows it: the type, and in

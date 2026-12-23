@@ -22,9 +22,52 @@ enum NumberConversions {
 		if let allomorph = runtime.findType(named: Allomorphs.allomorphName) {
 			runtime.addMethod("narrow", to: allomorph, allomorphNarrow)
 		}
+		for type in [TypeID.int, .num, .rat, .fatRat] {
+			runtime.addMethod("Bridge", to: type, bridge)
+		}
+		for type in [TypeID.rat, .fatRat] {
+			runtime.addMethod("norm", to: type, norm)
+		}
+		runtime.addMethod("UInt", to: .cool, coolUInt)
 	}
 
 	// MARK: Methods
+
+	// `.Bridge` of a real number: the `Num` it computes as.
+	static func bridge(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			let name = runtime.typeName(of: invocant)
+			throw runtime.raise(.numericUninitialized, "Use of uninitialized value of type \(name) in numeric context")
+		}
+		// An allomorph gives its number.
+		let number = try runtime.numify(invocant)
+		return .num(runtime.double(ofNumber: number))
+	}
+
+	// `.norm` of a rational, which is always kept reduced: the number
+	// itself.
+	static func norm(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		guard !Support.isTypeObject(runtime, invocant) else {
+			throw Rationals.noAttributes(&runtime, invocant)
+		}
+		return invocant
+	}
+
+	// `.UInt`: `.Int` of a value that is not below zero.
+	static func coolUInt(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let number = try coolInt(&runtime, arguments)
+		if runtime.isFailure(number) || runtime.intSign(runtime.heap.plainInt(number)) >= 0 {
+			return number
+		}
+		let shown = runtime.intDecimalString(runtime.heap.plainInt(number))
+		let fields = [
+			FaultField("what", .string("Coercion to UInt")), FaultField("got", .number(shown)),
+			FaultField("range", .string("0..^Inf")),
+		]
+		throw runtime.asFailure(runtime.raise(.outOfRange, "Coercion to UInt out of range. Is: \(shown), should be in 0..^Inf", fields: fields))
+	}
 
 	// `.narrow`: the number as an `Int` where one holds it. A rational
 	// with the denominator 1 is its numerator; a `Num` whose integer part
@@ -73,10 +116,14 @@ enum NumberConversions {
 	static func coolInt(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
+			if isUncountedType(runtime, invocant) {
+				try Support.warnUndefinedNumeric(&runtime, invocant)
+				return .int(0)
+			}
 			let name = runtime.typeName(of: invocant)
 			throw Support.typeObjectInvocant(&runtime, "Int", name, invocant)
 		}
-		let number = try numifyKeepingFailure(&runtime, invocant)
+		let number = try realNumber(&runtime, invocant, target: "Int")
 		if runtime.isFailure(number) {
 			return number
 		}
@@ -94,103 +141,141 @@ enum NumberConversions {
 	static func coolNum(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
+			if isUncountedType(runtime, invocant) {
+				try Support.warnUndefinedNumeric(&runtime, invocant)
+				return .num(0)
+			}
 			let name = runtime.typeName(of: invocant)
 			throw Support.typeObjectInvocant(&runtime, "Num", name, invocant)
 		}
-		let number = try numifyKeepingFailure(&runtime, invocant)
+		let number = try realNumber(&runtime, invocant, target: "Num")
 		if runtime.isFailure(number) {
 			return number
 		}
-		return .num(runtime.double(ofNumber: number))
+		let value = runtime.double(ofNumber: number)
+		// A text that writes zero with a minus sign is the negative zero.
+		if value == 0 && isNegativeText(runtime, invocant) {
+			return .num(-0.0)
+		}
+		return .num(value)
+	}
+
+	// Whether a value is a `Str`, not an allomorph, whose first character
+	// behind the spaces is a minus sign.
+	static func isNegativeText(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		let content = runtime.heap.decont(value)
+		guard runtime.heap.isStr(content), runtime.heap.typeID(of: content) == .str else {
+			return false
+		}
+		let text = runtime.heap.string(of: content)
+		let first = text.unicodeScalars.first { !$0.properties.isWhitespace }
+		return first == "-" || first == "\u{2212}"
+	}
+
+	// The type objects `Cool` and `Nil`, which `.Int` and `.Num` take for
+	// zero.
+	static func isUncountedType(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		let type = runtime.heap.typeID(of: runtime.heap.decont(value))
+		return type == .cool || type == .nilType
 	}
 
 	// `.Rat` and `.FatRat` of any defined value: its numeric value as a
 	// fraction. An integer is over 1, a `Num` is approximated to within
 	// 1e-6. The type object counts as 0, with a warning.
 	static func coolRat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try rational(&runtime, arguments[0], fat: false)
+		let epsilon = try epsilonArgument(&runtime, arguments)
+		return try rational(&runtime, arguments[0], fat: false, epsilon: epsilon)
 	}
 
 	static func coolFatRat(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try rational(&runtime, arguments[0], fat: true)
+		let epsilon = try epsilonArgument(&runtime, arguments)
+		return try rational(&runtime, arguments[0], fat: true, epsilon: epsilon)
 	}
 
-	static func rational(_ runtime: inout Runtime, _ invocant: Value, fat: Bool) throws(Raise) -> Value {
+	// `.Rat(EPSILON)`: how far from a `Num` its fraction may be.
+	static func epsilonArgument(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Double? {
+		guard arguments.count > 1 else {
+			return nil
+		}
+		let given = runtime.heap.decont(arguments[1])
+		if runtime.heap.isStr(given) && runtime.heap.typeID(of: given) == .str {
+			let shown = runtime.heap.string(of: given)
+			throw Support.bindingFailure(&runtime, parameter: "epsilon", expected: "Real", got: "Str (\"\(shown)\")")
+		}
+		return Ordering.double(&runtime, try runtime.numify(given))
+	}
+
+	static func rational(_ runtime: inout Runtime, _ invocant: Value, fat: Bool, epsilon: Double?) throws(Raise) -> Value {
 		if Support.isTypeObject(runtime, invocant) {
 			try Support.warnUndefinedNumeric(&runtime, invocant)
 			return runtime.makeRational(numerator: .int(0), denominator: .int(1), fat: fat)
 		}
-		let number = try numifyKeepingFailure(&runtime, invocant)
+		let number = try realNumber(&runtime, invocant, target: fat ? "FatRat" : "Rat")
 		if runtime.isFailure(number) {
 			return number
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(number)
+		// Only a `Num` is approximated; the other numbers are exact. Text
+		// and a `FatRat` take no epsilon at all.
+		let source = runtime.heap.decont(invocant)
+		if epsilon != nil && (runtime.heap.typeID(of: source) == .str || Rationals.isFat(runtime, source)) {
+			throw Support.tooManyPositionals(&runtime, expected: 1, got: 2)
+		}
 		if runtime.heap.isRational(number) {
 			if runtime.heap.isFatRational(number) == fat && runtime.heap.typeID(of: number) == (fat ? TypeID.fatRat : .rat) {
 				return number
+			}
+			if !fat && runtime.heap.isFatRational(number) && !runtime.intFitsUInt64(runtime.heap.denominator(of: number)) {
+				throw runtime.asFailure(runtime.raise(.adHoc, "Cannot convert from FatRat to Rat because denominator is too big"))
 			}
 			let parts = runtime.rationalParts(of: number)
 			return runtime.makeRational(numerator: parts.numerator, denominator: parts.denominator, fat: fat)
 		}
 		if number.isNum {
-			return try approximate(&runtime, number.numValue, fat: fat)
+			return try approximate(&runtime, number.numValue, fat: fat, epsilon: epsilon ?? 1.0e-6)
 		}
 		let whole = try truncatedInteger(&runtime, number)
 		return runtime.makeRational(numerator: whole, denominator: .int(1), fat: fat)
 	}
 
-	/// The simplest fraction within 1e-6 of a `Num`: the first convergent
-	/// of its continued fraction that is close enough. A NaN is 0/0, an
-	/// infinity ±1/0.
-	static func approximate(_ runtime: inout Runtime, _ value: Double, fat: Bool) throws(Raise) -> Value {
+	/// The fraction of a `Num`: the first convergent of its continued
+	/// fraction within `epsilon` of it. A NaN is 0/0, an infinity ±1/0.
+	static func approximate(_ runtime: inout Runtime, _ value: Double, fat: Bool, epsilon: Double) throws(Raise) -> Value {
 		if value.isNaN {
 			return runtime.makeRational(numerator: .int(0), denominator: .int(0), fat: fat)
 		}
 		if value.isInfinite {
 			return runtime.makeRational(numerator: .int(value > 0 ? 1 : -1), denominator: .int(0), fat: fat)
 		}
-		let epsilon = 1.0e-6
 		let magnitude = abs(value)
 		let floor = magnitude.rounded(.down)
-		if magnitude == floor || floor >= 9.0e15 {
-			guard let whole = runtime.intFromNum(value.rounded(.towardZero)) else {
+		var rest = magnitude - floor
+		guard rest != 0, var numerator = BigInteger(truncating: floor) else {
+			guard let whole = runtime.intFromNum(value) else {
 				throw runtime.raise(.numericCannotConvert, "Cannot convert \(NumText.format(value)) to Rat")
 			}
 			return runtime.makeRational(numerator: whole, denominator: .int(1), fat: fat)
 		}
-		// Convergents h/k of the continued fraction, with the two before.
-		var h = Int64(floor)
-		var previousH: Int64 = 1
-		var k: Int64 = 1
-		var previousK: Int64 = 0
-		var rest = magnitude - floor
-		while rest != 0 && abs(magnitude - Double(h) / Double(k)) > epsilon {
+		// Convergents numerator/denominator, with the two before.
+		var previousNumerator = BigInteger(1)
+		var denominator = BigInteger(1)
+		var previousDenominator = BigInteger(0)
+		while rest != 0 && abs(magnitude - BigInteger.ratio(numerator, denominator)) > epsilon {
 			let inverse = 1 / rest
 			let term = inverse.rounded(.down)
 			rest = inverse - term
-			guard term < 9.0e15 else {
+			guard let step = BigInteger(truncating: term) else {
 				break
 			}
-			let step = Int64(term)
-			let nextH = step.multipliedReportingOverflow(by: h)
-			let nextK = step.multipliedReportingOverflow(by: k)
-			if nextH.overflow || nextK.overflow {
-				break
-			}
-			let sumH = nextH.partialValue.addingReportingOverflow(previousH)
-			let sumK = nextK.partialValue.addingReportingOverflow(previousK)
-			if sumH.overflow || sumK.overflow {
-				break
-			}
-			previousH = h
-			previousK = k
-			h = sumH.partialValue
-			k = sumK.partialValue
+			(previousNumerator, numerator) = (numerator, step * numerator + previousNumerator)
+			(previousDenominator, denominator) = (denominator, step * denominator + previousDenominator)
 		}
-		let numerator = Value.int(value < 0 ? -h : h)
-		return runtime.makeRational(numerator: numerator, denominator: .int(k), fat: fat)
+		if value < 0 {
+			numerator = -numerator
+		}
+		return BigNumbers.rational(&runtime, numerator, denominator, fat: fat, degrade: false)
 	}
 
 	// `.Real` of any defined value: its numeric value, or the `Failure` a
@@ -210,7 +295,38 @@ enum NumberConversions {
 			}
 			return .int(0)
 		}
-		return try numifyKeepingFailure(&runtime, invocant)
+		let number = try ComplexNumbers.numberOrFailure(&runtime, invocant)
+		guard runtime.heap.isComplex(number) else {
+			return number
+		}
+		// An imaginary part that counts gives a `Failure` here, where the
+		// other conversions throw.
+		do {
+			return .num(try ComplexNumbers.realPart(&runtime, ofValue: number, target: "Real"))
+		} catch {
+			throw runtime.asFailure(error)
+		}
+	}
+
+	// The real number of an operand of an operator on integers, which needs
+	// it here and now. Not rooted.
+	static func integerOperand(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Value {
+		let number = try realNumber(&runtime, operand, target: "Int")
+		if runtime.isFailure(number) {
+			throw runtime.raise(failure: number)
+		}
+		return number
+	}
+
+	// The real number of a value that is to become one of the type
+	// `target`, or the `Failure` its `.Numeric` gave. A complex number
+	// with an imaginary part that counts is refused. Not rooted.
+	static func realNumber(_ runtime: inout Runtime, _ operand: Value, target: String) throws(Raise) -> Value {
+		let number = try ComplexNumbers.numberOrFailure(&runtime, operand)
+		guard runtime.heap.isComplex(number) else {
+			return number
+		}
+		return .num(try ComplexNumbers.realPart(&runtime, ofValue: number, target: target))
 	}
 
 	/// The numeric value of a value, or the `Failure` its `.Numeric` gave:
@@ -251,7 +367,9 @@ enum NumberConversions {
 		}
 		let value = number.numValue
 		guard let whole = runtime.intFromNum(value) else {
-			throw runtime.raise(.numericCannotConvert, "Cannot convert \(NumText.format(value)) to Int")
+			let shown = NumText.format(value)
+			let fields = [FaultField("target", .type("Int")), FaultField("source", .number(shown))]
+			throw runtime.raise(.numericCannotConvert, "Cannot convert \(shown) to Int", fields: fields)
 		}
 		return whole
 	}

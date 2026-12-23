@@ -1,0 +1,5 @@
+1..4
+ok 1 - both Nil
+not ok 2 - Nil is not Any
+not ok 3 - Any is not Nil
+ok 4 - in lists

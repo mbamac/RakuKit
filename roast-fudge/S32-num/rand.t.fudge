@@ -1,0 +1,2 @@
+~~ # Similar code under Perl runs in < 15s.
+#?rakukit skip 'excluded: srand without an argument does not compile, and the block draws tens of millions of numbers'

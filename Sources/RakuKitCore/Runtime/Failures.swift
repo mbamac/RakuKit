@@ -55,6 +55,31 @@ public enum FailureLayout {
 	public static var fieldCount: Int { 3 }
 }
 
+extension Heap {
+	/// Tells whether a value is an instance where a type asks for one
+	/// with `:D`, or refuses one with `:U`: anything defined, and a
+	/// `Failure`. An instance of `Failure` carries the mark of a type
+	/// object, so that the tests of the machine take it for undefined, but
+	/// it is an object like any other to a parameter, a variable and a
+	/// smartmatch that ask for an instance.
+	///
+	/// Only the header is read: the failure is neither handled nor thrown.
+	/// For a defined value this costs what ``isDefined(_:)`` costs; the
+	/// question about `Failure` is asked only of what looks undefined.
+	@inlinable @inline(__always)
+	public func isInstance(_ value: Value) -> Bool {
+		let content = decont(value)
+		guard content.isObject else {
+			return !content.isAbsent
+		}
+		let found = self.header(of: content.ref)
+		if !found.isTypeObject {
+			return true
+		}
+		return found.typeID == .failure && Int(found.fieldCount) >= FailureLayout.fieldCount
+	}
+}
+
 extension InternalFault {
 	/// What a program that ends with this failure writes to its standard
 	/// error: the message and, when it is known where the failure was

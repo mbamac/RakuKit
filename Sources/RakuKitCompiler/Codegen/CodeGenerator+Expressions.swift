@@ -1442,6 +1442,9 @@ extension CodeGenerator {
 			literalType = "Int"
 		case (.num, .decimal):
 			literalType = "Rat"
+		case (.int, .wordList(let list)) where list.number != nil, (.num, .wordList(let list)) where list.number != nil:
+			// One word in angle brackets that is a number alone.
+			literalType = list.number == .complex ? "Complex" : "Rat"
 		default:
 			return
 		}

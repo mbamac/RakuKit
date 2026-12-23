@@ -103,6 +103,24 @@ extension CodeGenerator {
 		return type
 	}
 
+	// What is composed for a role written after `does`: the role as
+	// written, or, for one of the built-in roles that stand in as types,
+	// the role of the prelude that brings its methods
+	// (`Runtime.builtinRoleCompanion`), with the same arguments. A
+	// built-in role without such a role is left as written and brings
+	// nothing.
+	func composedRole(_ written: TypeConstraint, from scope: ScopeID, _ runtime: borrowing Runtime) -> TypeConstraint {
+		guard !environment.isTypeCapture(named: written.name.text, from: scope),
+			let found = typeID(named: written.name.text, from: scope, runtime),
+			let companion = runtime.builtinRoleCompanion(of: found)
+		else {
+			return written
+		}
+		var composed = written
+		composed.name = Name(runtime.types.name(of: companion))
+		return composed
+	}
+
 	// The methods a role gives a class, as far as the unit shows them:
 	// each name with the role that declares it. A method of the role
 	// itself hides one of a role it does. Nothing is known about a role
@@ -179,9 +197,15 @@ extension CodeGenerator {
 		var seen: [String: (origin: TypeID, role: String)] = [:]
 		var attributesSeen: [String: String] = [:]
 		var multisSeen: [String: String] = [:]
-		for written in declaration.roles {
-			if environment.isTypeCapture(named: written.name.text, from: outer) {
+		for declared in declaration.roles {
+			if environment.isTypeCapture(named: declared.name.text, from: outer) {
 				continue
+			}
+			// A built-in role with methods: the class passes for it, and
+			// the role that brings the methods is checked in its place.
+			let written = composedRole(declared, from: outer, runtime)
+			if written.name != declared.name, let builtin = typeID(named: declared.name.text, from: outer, runtime) {
+				runtime.declareBuiltinRole(builtin, doneBy: type)
 			}
 			guard let found = typeID(named: written.name.text, from: outer, runtime) else {
 				throw notYetImplemented("The type '\(written.name.text)'", at: written.range.lowerBound)
@@ -408,7 +432,7 @@ extension CodeGenerator {
 		}
 		setLine(position)
 		for done in declaration.roles {
-			try emitComposition(of: done, into: nil, isDirect: false, &runtime)
+			try emitComposition(of: composedRole(done, from: scope, runtime), into: nil, isDirect: false, &runtime)
 		}
 
 		let attributes = TreeSurvey.attributes(in: declaration.body.statements)
@@ -1080,10 +1104,25 @@ extension CodeGenerator {
 	// Jumps to `failed` unless the value in `value` belongs to a subset:
 	// it is of the type the subset refines, and the condition of the
 	// subset says so.
+	//
+	// The type object of the subset itself, or of a subset made from it,
+	// belongs to it without being asked anything: the condition is
+	// written for values. Only an undefined value is asked whether it is
+	// one, with a call; a defined value goes straight on.
 	mutating func emitSubsetCheck(_ value: Register, _ type: TypeID, ifNot failed: Label, at position: Int, _ runtime: inout Runtime) throws {
 		let base = runtime.types.directSubsetBase(of: type)
 		let mark = nextRegister
 		let window = try allocate(2, at: position)
+		let passed = builder.newLabel()
+		let pooled = builder.constant(typeObject: type)
+		let ordinary = builder.newLabel()
+		builder.emitJump(.jumpIfDefined, value, to: ordinary)
+		builder.emit(.move, window, value)
+		builder.emit(.loadConst, window.advanced(by: 1), pooled)
+		setLine(position)
+		builder.emitCallNative(runtime.roleIntrinsics.typeAccepts, window, argumentCount: 2)
+		builder.emitJump(.jumpIfTrue, window, to: passed)
+		builder.bind(ordinary)
 		if runtime.types.isSubset(base) {
 			try emitSubsetCheck(value, base, ifNot: failed, at: position, &runtime)
 		} else if base != .mu {
@@ -1097,8 +1136,6 @@ extension CodeGenerator {
 			builder.emitJump(.jumpIfFalse, window, to: failed)
 		}
 		let refine = builder.newLabel()
-		let passed = builder.newLabel()
-		let pooled = builder.constant(typeObject: type)
 		builder.emit(.loadConst, window, pooled)
 		setLine(position)
 		builder.emitCallNative(runtime.roleIntrinsics.subsetRefinement, window, argumentCount: 1)

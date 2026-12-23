@@ -682,7 +682,7 @@ extension Runtime {
 			}
 			if asksDefinedness {
 				let wantsDefined = parameter.pointee.flags & ParameterBinding.wantsDefined != 0
-				if heap.isDefined(value) != wantsDefined {
+				if heap.isInstance(value) != wantsDefined {
 					throw concretenessFailure(code, slot, value)
 				}
 			}

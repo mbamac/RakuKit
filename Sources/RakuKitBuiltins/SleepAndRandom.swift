@@ -1,5 +1,5 @@
-// Waiting, the clock and chance: `sleep`, `time`, `rand` and the method
-// `rand`.
+// Waiting, the clock and chance: `sleep`, `time`, `rand`, the method
+// `rand` and `srand`.
 
 import Foundation
 import RakuKitCore
@@ -63,12 +63,58 @@ enum SleepAndRandom {
 	// `rand`: a `Num` from 0 up to, not including, 1.
 	static func randRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(0, arguments, "rand", &runtime)
-		return .num(Double.random(in: 0..<1))
+		return .num(runtime.randomUnit())
+	}
+
+	// Installed with the clock, behind everything else.
+	static func installSeed(into runtime: inout Runtime) {
+		runtime.registerRoutine("srand", seedRoutine)
+	}
+
+	// `srand(SEED)`: starts the sequence of random numbers of a seed over,
+	// and gives the seed. Any `Int` is one; a big one is folded into the
+	// 64 bits the generator takes.
+	static func seedRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "srand", &runtime)
+		var value = runtime.heap.decont(arguments[0])
+		if value.isBool {
+			value = .int(value.boolValue ? 1 : 0)
+		}
+		// `<42>` is the `Int` it was read as.
+		if Allomorphs.isAllomorph(runtime, value) {
+			value = Allomorphs.numericPart(runtime, value)
+		}
+		guard runtime.heap.isInteger(value) else {
+			throw Support.noMatch(&runtime, "srand", arguments, signatures: ["(Int $seed)"])
+		}
+		let plain = runtime.heap.plainInt(value)
+		if plain.isInt {
+			runtime.seedRandom(UInt64(bitPattern: plain.intValue))
+			return plain
+		}
+		let number = BigNumbers.integer(runtime, plain)
+		var seed: UInt64 = number.isNegative ? 1 : 0
+		for limb in number.limbs {
+			seed = (seed &* 0x100_0000_01B3) ^ limb
+		}
+		runtime.seedRandom(seed)
+		return value
 	}
 
 	// `N.rand`: a `Num` from 0 up to, not including, N.
 	static func coolRand(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let number = try runtime.numify(arguments[0])
+		let value = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, value) {
+			let name = runtime.typeName(of: value)
+			if runtime.types.isSubtype(runtime.heap.typeID(of: value), of: .int) {
+				throw runtime.raise(.numericUninitialized, "Use of uninitialized value of type \(name) in numeric context")
+			}
+			throw Support.typeObjectInvocant(&runtime, "rand", name, value)
+		}
+		let number = try NumberConversions.realNumber(&runtime, value, target: "Num")
+		if runtime.isFailure(number) {
+			return number
+		}
 		let limit: Double
 		if number.isNum {
 			limit = number.numValue
@@ -77,6 +123,8 @@ enum SleepAndRandom {
 		} else {
 			limit = Double(try runtime.stringify(number)) ?? 0
 		}
-		return .num(Double.random(in: 0..<1) * limit)
+		let unit = runtime.randomUnit()
+		// An infinity has no part of itself but itself.
+		return .num(limit.isInfinite ? limit : unit * limit)
 	}
 }

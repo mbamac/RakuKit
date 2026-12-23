@@ -654,10 +654,6 @@ extension CodeGenerator {
 
 	// MARK: Signatures where they stand
 
-	// The name of the routine of the library that makes an imaginary
-	// number of the literal in front of `i`. One argument.
-	static let imaginaryRoutineName = "imaginary literal"
-
 	// `my ($a, $b) := value`: the arguments the value stands for are bound
 	// to the signature as a call binds them, and each variable, which the
 	// scope has declared and keeps in a cell, is bound to what its
@@ -782,38 +778,37 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
-	// `2i`: the imaginary number of the literal in front of `i`, made by
-	// the routine of the library. Without that routine the term compiles
-	// and fails when it runs.
+	// `2i`: the imaginary number of the literal in front of `i`, a
+	// constant of the code. Both parts of a complex number are
+	// floating-point numbers, so the literal is turned into the nearest
+	// one here, on its digits: an integer or a fraction of any length is
+	// rounded once.
 	@inline(never)
 	mutating func emitImaginary(_ literal: NumericLiteral, range: SourceRange, into target: Register, _ runtime: inout Runtime) throws {
 		let position = range.lowerBound
-		let real: Expr
+		let imaginary: Double
 		switch literal {
 		case .integer(let value):
-			real = Expr(kind: .integer(value), range: range)
+			let digits = try digitValues(value.digits, radix: value.radix, at: position)
+			// Nothing is allocated between the making of the number and
+			// its reading.
+			let number = runtime.makeInt(digits: digits, radix: value.radix, negative: false)
+			imaginary = runtime.double(ofNumber: number)
 		case .decimal(let value):
-			real = Expr(kind: .decimal(value), range: range)
+			let whole = try digitValues(value.integerDigits, radix: 10, at: position)
+			let fraction = try digitValues(value.fractionDigits, radix: 10, at: position)
+			let power: [UInt8] = [1] + [UInt8](repeating: 0, count: fraction.count)
+			// The numerator has to survive the making of the denominator.
+			let scope = runtime.heap.openScope()
+			let numerator = runtime.heap.keep(runtime.makeInt(digits: whole + fraction, radix: 10, negative: false))
+			let denominator = runtime.makeInt(digits: power, radix: 10, negative: false)
+			imaginary = runtime.intRatioToNum(numerator, denominator)
+			runtime.heap.closeScope(scope)
 		case .floating(let value):
-			real = Expr(kind: .floating(value), range: range)
+			imaginary = value.value
 		}
-		let mark = nextRegister
-		let window = try allocate(at: position)
-		if let maker = runtime.findRoutine(CodeGenerator.imaginaryRoutineName) {
-			try emitValue(real, into: window, &runtime)
-			setLine(position)
-			builder.emitCallNative(maker, window, argumentCount: 1)
-		} else {
-			guard let refuse = runtime.findRoutine(Runtime.notYetImplementedRoutineName) else {
-				throw notYetImplemented("Complex numbers", at: position)
-			}
-			let feature = builder.constant(string: "Complex numbers")
-			builder.emit(.loadConst, window, feature)
-			setLine(position)
-			builder.emitCallNative(refuse, window, argumentCount: 1)
-		}
-		builder.emit(.move, target, window)
-		release(to: mark)
+		let pooled = builder.constant(complex: ComplexNumber(re: 0, im: imaginary))
+		builder.emit(.loadConst, target, pooled)
 	}
 
 	// `my %h is Map = …`: the variable stands for an object of the type

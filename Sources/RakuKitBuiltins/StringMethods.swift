@@ -141,7 +141,8 @@ enum StringMethods {
 		if pieces.count > limit {
 			pieces.removeLast(pieces.count - limit)
 		}
-		return makeStrList(&runtime, pieces)
+		// The answer is a `Seq`, as that of `.words` and its like.
+		return runtime.makeSeq(of: makeStrList(&runtime, pieces))
 	}
 
 	// The occurrences of a needle in a text that do not overlap, from the

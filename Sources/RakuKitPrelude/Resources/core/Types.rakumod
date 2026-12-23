@@ -75,6 +75,13 @@ class Instant is Cool {
 	method Num() { self.tai.Num }
 	method Int() { $!nanos div 1000000000 }
 	method narrow() { self.tai.narrow }
+	# Nanoseconds are counted, and a count is a number.
+	method isNaN() { False }
+	# The digits are those of a floating-point number, not of the fraction.
+	method base(|c) { self.Num.base(|c) }
+	method polymod(|c) { self.Num.polymod(|c) }
+	method succ() { self + 1 }
+	method pred() { self - 1 }
 
 	# What `+`, `-`, `*`, `%` and unary minus ask when an operand is an
 	# instant: the symbol of the operator (`neg` for unary minus), the
@@ -114,6 +121,11 @@ class Duration is Cool {
 	method narrow() { self.tai.narrow }
 
 	# As for an instant.
+	method isNaN() { False }
+	method base(|c) { self.Num.base(|c) }
+	method polymod(|c) { self.Num.polymod(|c) }
+	method succ() { self + 1 }
+	method pred() { self - 1 }
 	method ARITHMETIC($operator, Mu \other, $reversed) {
 		duration-arithmetic(self, $operator, other, $reversed)
 	}

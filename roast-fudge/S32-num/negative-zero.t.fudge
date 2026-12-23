@@ -1,0 +1,8 @@
+# sprintf is not there yet (an undeclared routine ends the file), and a subtest
+# does not end with a semicolon on its first line. The subtest (one test of the
+# plan, six assertions inside) is hidden in an embedded comment that emit opens
+# and closes; emit joins its text with the next line.
+@@ subtest 'sprintf formats' => {
+#?rakukit emit skip('stage 44: sprintf', 1); #`[[
+@@ # https://github.com/Raku/old-issue-tracker/issues/5557
+#?rakukit emit ]]#`('stage 44: end of the skipped subtest');

@@ -136,7 +136,12 @@ enum CoreCaptures {
 		}
 		let topic = runtime.heap.decont(arguments[1])
 		let wantsDefined = runtime.heap.field(narrowed.ref, DefiniteTypeLayout.wantsDefined).intValue != 0
-		if runtime.heap.isDefined(topic) != wantsDefined {
+		// A `Failure` is an instance, though it is made to look undefined
+		// to the tests of the machine: `:D` takes it and `:U` does not.
+		// Only its header is read here, so it is neither handled nor
+		// thrown by the question.
+		let isInstance = runtime.heap.isDefined(topic) || runtime.isFailure(topic)
+		if isInstance != wantsDefined {
 			return .bool(false)
 		}
 		let type = runtime.heap.field(narrowed.ref, DefiniteTypeLayout.type)

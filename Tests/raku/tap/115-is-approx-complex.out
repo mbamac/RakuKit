@@ -1,0 +1,9 @@
+1..8
+ok 1 - same
+ok 2 - close
+not ok 3 - far
+ok 4 - mixed
+not ok 5 - mixed far
+ok 6 - relative
+ok 7 - absolute tolerance
+not ok 8 - rel-tol

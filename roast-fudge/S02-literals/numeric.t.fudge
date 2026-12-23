@@ -1,15 +1,6 @@
 # Inherited todo markers are lifted where RakuKit passes the test.
 ~~ ok <1/-3>.WHAT === Str, 'negative allowed only on numerator';
 ~~ is <:13<01>/:13<07>>, (1/7), 'Rat works with colon radix numbers';
-# Complex numbers (stage 29): ComplexStr values and imaginary literals.
-@@ isa-ok  <1+1i>, Complex,  '<1+1i> is a Complex literal';
-#?rakukit 5 skip 'stage 29: Complex'
-@@ does-ok <1+1i>, Numeric, '1+1i does Numeric';
-#?rakukit 2 skip 'stage 29: Complex'
-@@ is  <3+2i>,  3 + 2i,  '<3+2i> produces correct value';
-#?rakukit 19 skip 'stage 29: Complex, imaginary literals'
-@@ ok -𝑒 ** −π\i ≅ 1, "We can write 1 in funny ways too";
-#?rakukit skip 'stage 29: Complex, imaginary literal π\i'
 # The block with the subtest on Unicode digits needs the Unicode property
 # routines (4th line that holds only an opening brace).
 @@4 {

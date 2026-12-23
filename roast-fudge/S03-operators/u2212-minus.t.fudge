@@ -1,20 +1,5 @@
-# Complex values written as <40+2i> (stage 29).
-@@ is-deeply 42e0 − <40+2i>,           <2-2i>, 'infix, Num:D, Complex:D';
-#?rakukit skip 'stage 29: Complex'
-@@ is-deeply 42.0 − <40+2i>,           <2-2i>, 'infix, Rat:D, Complex:D';
-#?rakukit skip 'stage 29: Complex'
-@@ is-deeply 42   − <40+2i>,           <2-2i>, 'infix, Int:D, Complex:D';
-#?rakukit skip 'stage 29: Complex'
-@@ is-deeply <42+3i> − 40e0,              <2+3i>, 'infix, Complex:D, Num:D';
-#?rakukit 6 skip 'stage 29: Complex'
-@@ is-deeply (my int $ = 42) − <40+2i>,           <2-2i>, 'infix, int, Complex:D';
-#?rakukit skip 'stage 29: Complex'
-@@ is-deeply (my num $ = 42e0) − <40+2i>,           <2-2i>, 'infix, num, Complex:D';
-#?rakukit skip 'stage 29: Complex'
 # Blocks with Date, Duration and Instant (stage 52).
 @@9 {
 #?rakukit 3 skip 'stage 52: Date, Duration and Instant'
-@@ is-deeply −<42+2i>, -<42+2i>, 'prefix, Complex';
-#?rakukit skip 'stage 29: Complex'
 @@ is-deeply −Duration.new(42), -Duration.new(42), 'prefix, Duration';
 #?rakukit skip 'stage 52: Duration'

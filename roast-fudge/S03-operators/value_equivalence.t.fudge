@@ -1,6 +1,3 @@
-# Complex values (stage 29).
-@@ ok 1i === 1i,                  "=== on Complex (1)";
-#?rakukit 6 skip 'stage 29: Complex'
-# Block 10: an anonymous role and a Complex value.
+# An anonymous role.
 @@10 {
-#?rakukit skip 'stage 37: anonymous role (role { }); 1i is stage 29'
+#?rakukit skip 'stage 37: anonymous role (role { })'

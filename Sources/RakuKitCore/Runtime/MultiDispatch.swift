@@ -359,7 +359,10 @@ extension Runtime {
 	func typeKey(_ argument: Value) -> UInt32 {
 		let value = heap.decont(argument)
 		let type = heap.typeID(of: value).raw
-		let isTypeObject = value.isObject && heap.header(of: value.ref).isTypeObject
+		// An instance of `Failure` is an instance to a candidate that asks
+		// for one, though it carries the mark of a type object: its key
+		// is not that of the type object `Failure`.
+		let isTypeObject = !heap.isInstance(value)
 		// Whether the container is a native one is not in the key: reading
 		// that costs every call two more loads per argument. A dispatcher
 		// with a native parameter among its candidates remembers nothing
@@ -532,7 +535,7 @@ extension Runtime {
 			}
 			let bits = parameter.pointee.flags
 			let asked = bits & ParameterBinding.definedness
-			if asked != 0 && heap.isDefined(argument) != (asked == ParameterBinding.wantsDefined) {
+			if asked != 0 && heap.isInstance(argument) != (asked == ParameterBinding.wantsDefined) {
 				return false
 			}
 			// A candidate does not unbox: a native parameter takes a

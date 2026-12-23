@@ -1,0 +1,2 @@
+@@ isa-ok (1.2.sin+0i).Rat, Rat, "(1.2.sin+0i).Rat is an Rat";
+#?rakukit 2 skip 'stage 30: sin'

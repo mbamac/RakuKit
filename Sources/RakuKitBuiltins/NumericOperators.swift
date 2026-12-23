@@ -1,5 +1,8 @@
 // Numeric operators without an instruction of their own: numeric and bitwise
-// prefixes, `abs`, the bitwise infixes, `**`, `div` and `mod`.
+// prefixes, `abs`, the bitwise infixes, `/`, `**`, `div` and `mod`.
+//
+// Prefix `+`, `abs`, `/` and `**` take complex numbers too; the other
+// operators take one for the real number it stands for, or refuse it.
 
 import Darwin
 import RakuKitCore
@@ -36,7 +39,7 @@ enum NumericOperators {
 	/// The result can be a fresh object and is not rooted; a caller that
 	/// allocates before using it protects it.
 	static func integer(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Value {
-		let value = try runtime.numify(operand)
+		let value = try NumberConversions.integerOperand(&runtime, operand)
 		return try NumberConversions.truncatedInteger(&runtime, value)
 	}
 
@@ -57,7 +60,13 @@ enum NumericOperators {
 		if Support.isMuTypeObject(runtime, arguments[0]) {
 			throw Support.noCandidateForMu(&runtime, "prefix:<+>")
 		}
-		let number = try NumberConversions.numifyKeepingFailure(&runtime, arguments[0])
+		let value = runtime.heap.decont(arguments[0])
+		if Ordering.isRealObject(&runtime, value) {
+			// A real number already: what its own `Numeric` gives, which
+			// is the object unless the class says otherwise.
+			return runtime.heap.decont(try runtime.callMethod(runtime.names.numeric, on: value))
+		}
+		let number = try ComplexNumbers.numberOrFailure(&runtime, arguments[0])
 		// A value of an enumeration (`Order::Less`) is its number as a
 		// plain `Int`.
 		if runtime.heap.isBigInt(number), let enumeration = runtime.findType(named: "Enumeration"),
@@ -77,21 +86,48 @@ enum NumericOperators {
 	// `.abs`: the same as the routine, but a type object has no absolute
 	// value.
 	static func absoluteMethod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		if arguments.count == 1 && Support.isTypeObject(runtime, runtime.heap.decont(arguments[0])) {
+		// Another type object counts as 0, with a warning.
+		if arguments.count == 1 && NumericFunctions.isNumberTypeObject(runtime, runtime.heap.decont(arguments[0])) {
 			let name = runtime.typeName(of: arguments[0])
 			throw Support.typeObjectInvocant(&runtime, "abs", name, arguments[0])
 		}
-		return try absolute(&runtime, arguments)
+		try Support.expect(1, arguments, "abs", &runtime)
+		return try absoluteNumber(&runtime, arguments)
 	}
 
+	// `abs(…)`. An object of a class that does `Real` says itself what its
+	// absolute value is: one that is not negative gives itself.
 	static func absolute(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "abs", &runtime)
-		let value = try runtime.numify(arguments[0])
-		if runtime.heap.isInteger(value) {
+		let value = runtime.heap.decont(arguments[0])
+		if value.isInt {
+			// The common case, without the questions that only an object
+			// needs.
 			return runtime.intAbsolute(value)
+		}
+		if Ordering.isRealObject(&runtime, value) {
+			let method = runtime.symbols.intern("abs")
+			if runtime.findMethod(method, on: value).isPresent {
+				return runtime.heap.decont(try runtime.callMethod(method, on: value))
+			}
+		}
+		return try absoluteNumber(&runtime, arguments)
+	}
+
+	static func absoluteNumber(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let value = try runtime.numifyAny(arguments[0])
+		if runtime.heap.isInteger(value) {
+			let magnitude = runtime.intAbsolute(value)
+			// A number that is not negative comes back as it is, which for
+			// a class derived from `Int` is an object of the class; the
+			// absolute value is always a plain `Int`.
+			return runtime.heap.typeID(of: magnitude) == .int ? magnitude : runtime.makeInt(magnitude, ofType: .int)
 		}
 		if runtime.heap.isRational(value) {
 			return Rationals.absolute(&runtime, value)
+		}
+		if runtime.heap.isComplex(value) {
+			return .num(runtime.heap.complexParts(of: value).magnitude)
 		}
 		return .num(value.numValue.magnitude)
 	}
@@ -182,6 +218,9 @@ enum NumericOperators {
 	}
 
 	static func infixPower(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 1 {
+			return try ComplexNumbers.numberOrFailure(&runtime, arguments[0])
+		}
 		if let answer = try runtime.fewOperands(arguments, "infix:<**>", identity: .int(1), single: .numberOrFailure) {
 			return answer
 		}
@@ -191,9 +230,21 @@ enum NumericOperators {
 
 	// `base ** exponent` with the type rules of the operator: an Int to a
 	// non-negative Int power is an Int, to a negative one a Rat; a rational
-	// to an integer power stays a rational; anything else is a Num.
+	// to an integer power stays a rational; a Complex on either side makes
+	// it a Complex; anything else is a Num.
 	static func power(_ runtime: inout Runtime, _ baseOperand: Value, _ exponentOperand: Value) throws(Raise) -> Value {
-		switch try runtime.numericOperands(baseOperand, exponentOperand) {
+		let operands: NumericOperands
+		switch try runtime.anyNumericOperands(baseOperand, exponentOperand) {
+		case .real(let real):
+			operands = real
+		case .complex(let base, let exponent):
+			// A real NaN on either side makes the power a real NaN.
+			if (base.isReal && base.re.isNaN) || (exponent.isReal && exponent.re.isNaN) {
+				return .num(.nan)
+			}
+			return runtime.makeComplex(base.raised(to: exponent))
+		}
+		switch operands {
 		case .ints(let base, let exponent):
 			if exponent < 0 {
 				return try negativePower(&runtime, .int(base), .int(exponent))
@@ -229,9 +280,6 @@ enum NumericOperators {
 		return .num(result)
 	}
 
-	// `/`: two Ints make a Rat, also when the division leaves nothing over
-	// (`6 / 3`), and a zero divisor gives a Rat with denominator 0 rather
-	// than a failure. Only a Num division by zero fails.
 	// A range divided by a real number: the range of its ends divided,
 	// leaving out the same ends. `nil` for any other pair of operands.
 	static func rangeDivided(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Value? {
@@ -247,7 +295,13 @@ enum NumericOperators {
 		return try runtime.makeRange(from: low, to: high, flags: runtime.rangeFlags(range.ref))
 	}
 
+	// `/`: two Ints make a Rat, also when the division leaves nothing over
+	// (`6 / 3`), and a zero divisor gives a Rat with denominator 0 rather
+	// than a failure. Only a Num or a Complex divided by zero fails.
 	static func infixDivide(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 1 {
+			return try ComplexNumbers.numberOrFailure(&runtime, arguments[0])
+		}
 		if let answer = try runtime.fewOperands(arguments, "infix:</>", identity: nil, single: .numberOrFailure) {
 			return answer
 		}
@@ -255,7 +309,14 @@ enum NumericOperators {
 		if let divided = try rangeDivided(&runtime, arguments[0], arguments[1]) {
 			return divided
 		}
-		switch try runtime.numericOperands(arguments[0], arguments[1]) {
+		let operands: NumericOperands
+		switch try runtime.anyNumericOperands(arguments[0], arguments[1]) {
+		case .real(let real):
+			operands = real
+		case .complex(let left, let right):
+			return try ComplexNumbers.quotient(&runtime, left, right)
+		}
+		switch operands {
 		case .ints(let left, let right):
 			return runtime.makeRationalResult(wideNumerator: Int128(left), wideDenominator: Int128(right), fat: false)
 		case .integers(let left, let right):
@@ -276,9 +337,9 @@ enum NumericOperators {
 		try Support.expect(2, arguments, "infix:<div>", &runtime)
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let leftNumber = try runtime.numify(arguments[0])
+		let leftNumber = try NumberConversions.integerOperand(&runtime, arguments[0])
 		runtime.heap.protect(leftNumber)
-		let rightNumber = try runtime.numify(arguments[1])
+		let rightNumber = try NumberConversions.integerOperand(&runtime, arguments[1])
 		runtime.heap.protect(rightNumber)
 		let left = try NumberConversions.truncatedInteger(&runtime, leftNumber)
 		runtime.heap.protect(left)

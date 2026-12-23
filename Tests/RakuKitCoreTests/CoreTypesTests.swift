@@ -52,6 +52,7 @@ private let coreTypeCases: [CoreTypeCase] = [
 	CoreTypeCase(name: "Whatever", id: .whatever, raw: 33, parents: [.any], mro: [.whatever, .any, .mu]),
 	CoreTypeCase(name: "RakuKit::ForIterator", id: .forIterator, raw: 34, parents: [.mu], mro: [.forIterator, .mu]),
 	CoreTypeCase(name: "Failure", id: .failure, raw: 35, parents: [.nilType], mro: [.failure, .nilType, .cool, .any, .mu]),
+	CoreTypeCase(name: "Complex", id: .complex, raw: 36, parents: [.cool], mro: [.complex, .cool, .any, .mu]),
 ]
 
 /// The exception classes the core defines after the fixed types, each with
@@ -101,7 +102,7 @@ let coreExceptionClassCases: [ExceptionClassCase] = [
 
 /// The names that stand for roles until roles exist: types of their own,
 /// directly under `Any`, defined after the exception classes in this order.
-let coreRoleNames: [String] = ["Numeric", "Real", "Stringy", "Positional", "Associative", "Callable", "Iterable"]
+let coreRoleNames: [String] = ["Numeric", "Real", "Stringy", "Positional", "Associative", "Callable", "Iterable", "Rational"]
 
 /// The exception classes of roles and mixins, defined after the type of
 /// metaobjects, each directly under `Exception`.

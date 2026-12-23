@@ -1,0 +1,10 @@
+# The angle conversion types and methods do not exist in the language; the whole
+# block goes, the DOES line keeps the count.
+~~ #?DOES 4
+#?rakukit skip 'excluded: type absent from the language'
+# A constant return value in a signature is a compile error here. The class is
+# hidden in an embedded comment, so only its one assertion is skipped.
+@@ class Cooler is Cool {
+#?rakukit emit skip('stage 31: constant return value --> 5', 1); #`[[
+@@ is-deeply truncate(Duration.new(4)), 4, 'truncate(Duration)';
+#?rakukit emit ]]#`('stage 31: end of the skipped assertion');

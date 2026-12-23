@@ -1,8 +1,0 @@
-# The whole body uses Complex arithmetic and ACCEPTS, which come in stage 29.
-# The body is cut out by an embedded comment opened right before its first
-# statement and closed right before the closing brace; the skipped count is the
-# number of assertions in it.
-@@ ok (1 + 2i)    ~~ (1 + 2i),  'Complex  ~~ Complex (+)';
-#?rakukit emit skip('stage 29: Complex', 12); #`{{
-@@ }
-#?rakukit emit }}#`('end of the skipped body');

@@ -2,10 +2,3 @@
 # 6.d behaviour differs.
 @@ is-deeply $range.Bool, False, "$range.raku().Bool is False";
 #?rakukit todo '6.e behaviour'
-# The imaginary unit i and the Complex literal are stage 29 (an undeclared
-# routine ends the file). The subtest is cut out by an embedded comment and
-# replaced by one skip; the comment closes before the next line that stays.
-@@ subtest 'Complex smartmatch against Range' => {
-#?rakukit emit skip('stage 29: Complex numbers (i and <0+0i>)', 1); #`{{
-@@ # https://irclog.perlgeek.de/perl6-dev/2017-03-16#i_14277938
-#?rakukit emit }}#`('stage 29: end of the skipped subtest');

@@ -1,8 +1,7 @@
 // What is made of all the values of a list at once: `sum`, `.head`,
 // `.permutations`, `.combinations`; the contextualizers `list` and `item` as routines;
-// `Pair.Hash`; and the constants `pi`, `tau` and `e`.
+// and `Pair.Hash`.
 
-import Foundation
 import RakuKitCore
 
 // Field indices of the iterator behind `.head(code)`.
@@ -27,12 +26,6 @@ enum ListAggregates {
 		runtime.addMethod("Hash", to: .pair, pairHash)
 		runtime.registerRoutine("list", listRoutine)
 		runtime.registerRoutine("item", itemRoutine)
-		for (name, value) in [("pi", Double.pi), ("π", Double.pi), ("tau", 2 * Double.pi), ("τ", 2 * Double.pi), ("e", M_E), ("𝑒", M_E)] {
-			runtime.registerRoutine(name) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
-				try Support.expect(0, arguments, name, &runtime)
-				return .num(value)
-			}
-		}
 	}
 
 	// MARK: Sums

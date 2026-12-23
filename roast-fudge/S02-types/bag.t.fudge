@@ -1,4 +1,0 @@
-# The weight loop holds one Complex value (stage 29). Its two assertions are
-# skipped and the loop runs over the other four pairs.
-@@ for a=>"a", a=>Inf, a=>-Inf, a=>NaN, a=>3i -> $pair {
-#?rakukit emit skip('stage 29: Complex', 2); for a=>"a", a=>Inf, a=>-Inf, a=>NaN -> $pair { #

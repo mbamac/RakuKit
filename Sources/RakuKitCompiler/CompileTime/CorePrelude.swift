@@ -44,6 +44,10 @@ extension Compiler {
 	public static let corePreludeUnits = [
 		"core::Exception",
 		"core::Types",
+		// The roles that bring the methods of `Numeric`, `Real` and
+		// `Rational` to a class that does one of them: before any unit
+		// that could declare such a class.
+		"core::Numeric",
 		// The reductions before the methods of lists, which fold with them.
 		"core::Metaops",
 		// The buffer of iterators, and which types do the roles of

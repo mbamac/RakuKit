@@ -70,20 +70,37 @@ enum CoreOperators {
 
 	// MARK: Coercion
 
-	// A number that is a heap object: a big Int, a Rat or a FatRat.
+	// A number that is a heap object: a big Int, a Rat, a FatRat or a
+	// Complex.
 	@inline(__always)
 	static func isNumberObject(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
 		guard value.isObject else {
 			return false
 		}
 		let kind = runtime.heap.header(of: value.ref).payloadKind.raw
-		return kind == PayloadKind.bigInt.raw || kind == PayloadKind.rational.raw
+		return kind == PayloadKind.bigInt.raw || kind == PayloadKind.rational.raw || kind == PayloadKind.complex.raw
 	}
 
-	// The numeric value of one operand: an Int of either form, a Num or a
-	// rational. `Bool` is an `Int` and needs no method call; anything that
-	// is not a number is asked for `.Numeric`.
+	// The real number of one operand: an Int of either form, a Num or a
+	// rational. This is what nearly every caller can compute with; a
+	// complex number is taken for the real number it stands for, or
+	// refused (`Runtime.realPart(ofComplex:)`).
 	static func numeric(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Value {
+		let value = runtime.heap.decont(operand)
+		if value.isInt || value.isNum {
+			return value
+		}
+		let number = try coerced(&runtime, value)
+		if runtime.heap.isComplex(number) {
+			return .num(try runtime.realPart(ofComplex: number))
+		}
+		return number
+	}
+
+	// The number of one operand, of any kind: an Int of either form, a
+	// Num, a rational or a Complex. `Bool` is an `Int` and needs no method
+	// call; anything that is not a number is asked for `.Numeric`.
+	static func coerced(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Value {
 		let value = runtime.heap.decont(operand)
 		if value.isInt || value.isNum {
 			return value
@@ -118,10 +135,55 @@ enum CoreOperators {
 			// before its exception is the pending one.
 			throw runtime.raise(failure: coerced)
 		}
-		guard coerced.isInt || coerced.isNum || isNumberObject(runtime, coerced) else {
-			throw runtime.fail(.invalidOperand, "Numeric of \(runtime.typeName(of: value)) returned \(runtime.typeName(of: coerced)), which the interpreter cannot compute with yet")
+		if coerced.isInt || coerced.isNum || isNumberObject(runtime, coerced) {
+			// The type object of `Complex` counts as the complex zero,
+			// whatever zero the method that warned about it gave.
+			if value.isObject, !runtime.heap.isComplex(coerced), runtime.heap.header(of: value.ref).isTypeObject,
+				runtime.types.isSubtype(runtime.heap.typeID(of: value), of: .complex)
+			{
+				return runtime.makeComplex(ComplexNumber(re: 0, im: 0))
+			}
+			return coerced
 		}
-		return coerced
+		return try bridged(&runtime, value, coerced)
+	}
+
+	// The number behind an object that is a real number by its role and
+	// not by its form: an instance of a class that does `Real` gives
+	// itself as its `.Numeric`, and the number to compute with as its
+	// `.Bridge`. Such an object is computed with as a `Num`: whatever
+	// real number `Bridge` gives, an `Int` or a rational included, is
+	// turned into one, and what is no number is numified first. An object
+	// that gives itself as its bridge has no number.
+	//
+	// The names are looked up here, on a way few operands take, and not
+	// kept with the names the loop reads.
+	@inline(never)
+	static func bridged(_ runtime: inout Runtime, _ value: Value, _ coerced: Value) throws(Raise) -> Value {
+		if coerced.isObject, !runtime.heap.header(of: coerced.ref).isTypeObject,
+			let real = runtime.findType(named: "Real"), let bridge = runtime.symbols.lookup("Bridge")
+		{
+			let type = runtime.heap.typeID(of: coerced)
+			if type != .null, runtime.typeConforms(type, to: real), runtime.findMethod(bridge, on: coerced).isPresent {
+				// The call keeps its receiver alive.
+				var answer = runtime.heap.decont(try runtime.callMethod(bridge, on: coerced))
+				if !(answer.isInt || answer.isNum || isNumberObject(runtime, answer)) {
+					guard answer != coerced else {
+						throw runtime.fail(
+							.invalidOperand,
+							"Bridge of \(runtime.typeName(of: coerced)) returned the object itself instead of a number"
+						)
+					}
+					// A text, or another object with a number of its own.
+					answer = try CoreOperators.coerced(&runtime, answer)
+				}
+				if answer.isNum || runtime.heap.isComplex(answer) {
+					return answer
+				}
+				return .num(runtime.double(ofNumber: answer))
+			}
+		}
+		throw runtime.fail(.invalidOperand, "Numeric of \(runtime.typeName(of: value)) returned \(runtime.typeName(of: coerced)), which the interpreter cannot compute with yet")
 	}
 
 	// The type object of a number type (`Int`, `Num`, `Rat`, `FatRat`) as
@@ -136,35 +198,72 @@ enum CoreOperators {
 			return
 		}
 		let type = runtime.heap.typeID(of: value)
+		// Not `Complex`: its type object is an operand, the complex zero
+		// with a warning.
 		for number in [TypeID.int, .num, .rat, .fatRat] where runtime.types.isSubtype(type, of: number) {
+			let name = runtime.typeName(of: value)
+			throw runtime.raise(.numericUninitialized, "Use of uninitialized value of type \(name) in numeric context")
+		}
+		if isRealClass(&runtime, type) {
 			let name = runtime.typeName(of: value)
 			throw runtime.raise(.numericUninitialized, "Use of uninitialized value of type \(name) in numeric context")
 		}
 	}
 
+	// Whether a type is a class of a program that does `Real`: its type
+	// object is no operand either, as the type object of a number of the
+	// core is none. Asked for type objects only.
+	@inline(never)
+	static func isRealClass(_ runtime: inout Runtime, _ type: TypeID) -> Bool {
+		guard type != .null, runtime.types.classInfo(type) != nil, let real = runtime.findType(named: "Real") else {
+			return false
+		}
+		return runtime.typeConforms(type, to: real)
+	}
+
+	// Two operands as real numbers: what an operator that has no meaning
+	// for complex numbers computes with. A complex operand is taken for
+	// the real number it stands for, or refused.
 	static func numericPair(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> NumericOperands {
+		switch try coercedPair(&runtime, lhs, rhs) {
+		case .real(let operands):
+			return operands
+		case .complex(let left, let right):
+			return .nums(try runtime.realPart(of: left), try runtime.realPart(of: right))
+		}
+	}
+
+	// Two operands as numbers of any kind.
+	static func coercedPair(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> AnyNumericOperands {
 		try refuseNumberTypeObject(&runtime, lhs)
 		try refuseNumberTypeObject(&runtime, rhs)
-		let left = try numeric(&runtime, lhs)
+		let left = try coerced(&runtime, lhs)
 		// A coercion can return a fresh heap object (the big Int a string
 		// numifies to), and the second coercion can allocate: the first
 		// result has to survive it.
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(left)
-		let right = try numeric(&runtime, rhs)
+		let right = try coerced(&runtime, rhs)
 		if left.isInt && right.isInt {
-			return .ints(left.intValue, right.intValue)
+			return .real(.ints(left.intValue, right.intValue))
+		}
+		// In front of the test for a `Num`: a `Num` and a `Complex` are
+		// complex operands.
+		if runtime.heap.isComplex(left) || runtime.heap.isComplex(right) {
+			let leftParts = runtime.complexNumber(ofNumber: left)
+			let rightParts = runtime.complexNumber(ofNumber: right)
+			return .complex(leftParts, rightParts)
 		}
 		if left.isNum || right.isNum {
 			let leftNum = runtime.double(ofNumber: left)
 			let rightNum = runtime.double(ofNumber: right)
-			return .nums(leftNum, rightNum)
+			return .real(.nums(leftNum, rightNum))
 		}
 		if runtime.heap.isRational(left) || runtime.heap.isRational(right) {
-			return .rationals(left, right)
+			return .real(.rationals(left, right))
 		}
-		return .integers(left, right)
+		return .real(.integers(left, right))
 	}
 
 	// The text of one operand: a string as it is, anything else through
@@ -207,7 +306,18 @@ enum CoreOperators {
 		{
 			return answer
 		}
-		switch try numericPair(&runtime, lhs, rhs) {
+		let operands: NumericOperands
+		switch try coercedPair(&runtime, lhs, rhs) {
+		case .real(let real):
+			operands = real
+		case .complex(let left, let right):
+			if operation != .mod {
+				return ComplexArithmetic.arithmetic(operation, &runtime, left, right)
+			}
+			// A remainder is one of real numbers.
+			operands = .nums(try runtime.realPart(of: left), try runtime.realPart(of: right))
+		}
+		switch operands {
 		case .ints(let left, let right):
 			// A result that leaves 64 bits is computed again in 128, where
 			// it always fits, and becomes a big Int.
@@ -306,7 +416,7 @@ enum CoreOperators {
 			return false
 		}
 		let kind = runtime.heap.header(of: value.ref).payloadKind.raw
-		return kind != PayloadKind.bigInt.raw && kind != PayloadKind.rational.raw
+		return kind != PayloadKind.bigInt.raw && kind != PayloadKind.rational.raw && kind != PayloadKind.complex.raw
 	}
 
 	// `+`, `-`, `*` and `%` with an operand whose class computes them
@@ -438,9 +548,12 @@ enum CoreOperators {
 		if mayComputeItself(runtime, given), let answer = try objectNegation(&runtime, operand) {
 			return answer
 		}
-		let value = try numeric(&runtime, operand)
+		let value = try coerced(&runtime, operand)
 		if value.isNum {
 			return .num(-value.numValue)
+		}
+		if runtime.heap.isComplex(value) {
+			return runtime.makeComplex(-runtime.heap.complexParts(of: value))
 		}
 		if runtime.heap.isRational(value) {
 			return RationalArithmetic.negate(&runtime, value)
@@ -470,7 +583,19 @@ enum CoreOperators {
 			case .greaterOrEqual: return order >= 0
 			}
 		}
-		switch try numericPair(&runtime, lhs, rhs) {
+		let operands: NumericOperands
+		switch try coercedPair(&runtime, lhs, rhs) {
+		case .real(let real):
+			operands = real
+		case .complex(let left, let right):
+			if relation == .equal {
+				return left.re == right.re && left.im == right.im
+			}
+			// Complex numbers have no order: the operands are compared as
+			// the real numbers they stand for, or refused.
+			operands = .nums(try runtime.realPart(of: left), try runtime.realPart(of: right))
+		}
+		switch operands {
 		case .ints(let left, let right):
 			switch relation {
 			case .equal: return left == right
@@ -970,9 +1095,11 @@ extension Runtime {
 					if isFailure(answer) {
 						return answer
 					}
-					return try numify(answer)
+					return try numifyAny(answer)
 				}
-				return try numify(operand)
+				// A complex number is the answer as it is: the operators
+				// that ask this way all compute with complex numbers.
+				return try numifyAny(operand)
 			case .text:
 				return heap.makeStr(try stringify(arguments[0]))
 			case .itself:
@@ -1054,20 +1181,48 @@ extension Runtime {
 		try CoreOperators.string(&self, value)
 	}
 
-	/// The numeric value of a value: a number as it is, anything else
-	/// through its `.Numeric` method.
+	/// The real number of a value: a number as it is, anything else
+	/// through its `.Numeric` method. An instance of a class that does
+	/// `Real` is asked for its `.Bridge`.
+	///
+	/// A complex number is no result of this function: one whose imaginary
+	/// part is negligible gives its real part as a `Num`, any other is
+	/// refused (``realPart(ofComplex:)``). A function that computes with
+	/// complex numbers too asks ``numifyAny(_:)``.
 	///
 	/// - Returns: A small `Int`, a `Num`, or an object: a big `Int`
 	///   (``Heap/isBigInt(_:)``) or a rational (``Heap/isRational(_:)``).
 	///   An object result can be fresh and is not rooted.
-	/// - Throws: ``Raise`` when the value has no usable `.Numeric`.
+	/// - Throws: ``Raise`` when the value has no usable `.Numeric`, and of
+	///   class `X::Numeric::Real` for a complex number that stands for no
+	///   real one.
 	public mutating func numify(_ value: Value) throws(Raise) -> Value {
 		try CoreOperators.numeric(&self, value)
 	}
 
-	/// Coerces two operands to numbers and tells which arithmetic they
-	/// call for. This is the first step of every numeric operator with two
-	/// operands.
+	/// The number of a value, of any kind: what ``numify(_:)`` gives, or a
+	/// `Complex` (``Heap/isComplex(_:)``) as it is.
+	///
+	/// ```swift
+	/// let number = try runtime.numifyAny(arguments[0])
+	/// if runtime.heap.isComplex(number) {
+	/// 	let parts = runtime.heap.complexParts(of: number)
+	/// 	…
+	/// }
+	/// ```
+	///
+	/// - Returns: A small `Int`, a `Num`, or an object: a big `Int`, a
+	///   rational or a `Complex`. An object result can be fresh and is not
+	///   rooted.
+	/// - Throws: ``Raise`` when the value has no usable `.Numeric`.
+	public mutating func numifyAny(_ value: Value) throws(Raise) -> Value {
+		try CoreOperators.coerced(&self, value)
+	}
+
+	/// Coerces two operands to real numbers and tells which arithmetic
+	/// they call for. This is the first step of every numeric operator
+	/// with two operands that has no meaning for complex numbers; a
+	/// complex operand is treated as by ``numify(_:)``.
 	///
 	/// - Returns: The operands sorted into a ``NumericOperands`` case.
 	///   Operands that are objects can be fresh and are not rooted.
@@ -1075,6 +1230,39 @@ extension Runtime {
 	public mutating func numericOperands(_ lhs: Value, _ rhs: Value) throws(Raise) -> NumericOperands {
 		try CoreOperators.numericPair(&self, lhs, rhs)
 	}
+
+	/// Coerces two operands to numbers of any kind: the first step of a
+	/// numeric operator that computes with complex numbers too.
+	///
+	/// ```swift
+	/// switch try runtime.anyNumericOperands(arguments[0], arguments[1]) {
+	/// case .complex(let left, let right):
+	/// 	return runtime.makeComplex(left * right)
+	/// case .real(let operands):
+	/// 	…	// the four cases of `NumericOperands`
+	/// }
+	/// ```
+	///
+	/// - Returns: The operands sorted into an ``AnyNumericOperands`` case.
+	///   Operands that are objects can be fresh and are not rooted.
+	/// - Throws: ``Raise`` when an operand has no usable `.Numeric`.
+	public mutating func anyNumericOperands(_ lhs: Value, _ rhs: Value) throws(Raise) -> AnyNumericOperands {
+		try CoreOperators.coercedPair(&self, lhs, rhs)
+	}
+}
+
+/// Two operands of a numeric operator after coercion, when the operator
+/// takes complex numbers too.
+public enum AnyNumericOperands {
+	/// Neither operand is complex.
+	case real(NumericOperands)
+	/// At least one `Complex`. An operand that was a real number has been
+	/// converted and is marked (``ComplexNumber/isReal``): `+`, `-` and
+	/// `*` of ``ComplexNumber`` compute with it as the language does with
+	/// a real operand, and an operator of the library that tells the two
+	/// apart (a division by a real number divides each part) asks the
+	/// mark.
+	case complex(ComplexNumber, ComplexNumber)
 }
 
 /// Two operands of a numeric operator after coercion, sorted by the

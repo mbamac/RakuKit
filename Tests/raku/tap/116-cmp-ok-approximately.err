@@ -1,0 +1,11 @@
+# Failed test 'not'
+# at 116-cmp-ok-approximately.t line 5
+# expected: <1+3i>
+#  matcher: 'infix:<=~=>'
+#      got: <1+2i>
+# Failed test 'identity'
+# at 116-cmp-ok-approximately.t line 8
+# expected: 5
+#  matcher: 'infix:<=:=>'
+#      got: 5
+# You failed 2 tests of 6

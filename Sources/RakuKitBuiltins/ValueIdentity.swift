@@ -176,6 +176,10 @@ enum ValueIdentity {
 			let parts = runtime.rationalParts(of: value)
 			return (name + "|" + (try runtime.stringify(parts.numerator)) + "/" + (try runtime.stringify(parts.denominator)), true)
 		}
+		if runtime.heap.isComplex(value) {
+			let number = runtime.heap.complexParts(of: value)
+			return (name + "|" + NumText.format(number.re) + "|" + NumText.format(number.im), true)
+		}
 		if runtime.isRange(value) {
 			return (name + "|" + (try RangeForms.text(&runtime, value.ref)), true)
 		}
@@ -284,20 +288,23 @@ enum ValueIdentity {
 		return .bool(identical(&runtime, arguments[0], arguments[1]))
 	}
 
+	// Two `Num`s with the same bits, or two NaNs.
+	static func identicalNums(_ x: Double, _ y: Double) -> Bool {
+		(x.isNaN && y.isNaN) || x.bitPattern == y.bitPattern
+	}
+
 	/// Two values are identical when they are the same object, or when both
 	/// are values of the same type with the same content: numbers, strings,
-	/// allomorphs, rationals and versions compare by what they hold, not by
-	/// where they live.
+	/// allomorphs, rationals, complex numbers and versions compare by what
+	/// they hold, not by where they live.
 	/// Types differ for `1 === 1.0` and `1 === True`; a `Num` compares its
-	/// bits, so `0e0` and `-0e0` differ while every NaN is identical.
+	/// bits, so `0e0` and `-0e0` differ while every NaN is identical, and
+	/// so does each part of a `Complex`.
 	static func identical(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) -> Bool {
 		let a = runtime.heap.decont(lhs)
 		let b = runtime.heap.decont(rhs)
 		if a.isNum && b.isNum {
-			if a.numValue.isNaN && b.numValue.isNaN {
-				return true
-			}
-			return a.numValue.bitPattern == b.numValue.bitPattern
+			return identicalNums(a.numValue, b.numValue)
 		}
 		if a == b {
 			return true
@@ -341,6 +348,11 @@ enum ValueIdentity {
 				return false
 			}
 			return runtime.intCompare(x.denominator, y.denominator) == 0
+		}
+		if runtime.heap.isComplex(a) && runtime.heap.isComplex(b) {
+			let x = runtime.heap.complexParts(of: a)
+			let y = runtime.heap.complexParts(of: b)
+			return identicalNums(x.re, y.re) && identicalNums(x.im, y.im)
 		}
 		// Two identities of one type are the same when their texts are.
 		if isObjAt(runtime, a) && isObjAt(runtime, b) {

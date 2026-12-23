@@ -1,10 +1,3 @@
-# The eight assertions that use Complex values (stage 29) are hidden in an
-# embedded comment that emit opens and closes (emit joins its text with the next
-# line).
-@@ isa-ok NaN + 1i, Complex, "NaN + 1i is a Complex number";
-#?rakukit emit skip('stage 29: Complex', 8); #`[[
-@@ ok truncate(NaN) ~~ NaN, 'truncate(NaN) ~~ NaN';
-#?rakukit emit ]]#`('stage 29: end of the skipped Complex assertions');
 # A subclass of Num has no instance of its own yet: the new object is NaN itself.
 @@ is-deeply $mynan === NaN, False, 'sublcass of NaN !=== NaN';
 #?rakukit todo 'stage 34: instance of a subclass of Num'

@@ -1,3 +1,0 @@
-# Complex numbers are stage 29; one assertion of the subtest "Non-Int values".
-@@ is-deeply combinations(3.5+0i, 2.5+0i), ((0, 1), (0, 2), (1, 2),),
-#?rakukit skip 'stage 29: Complex'

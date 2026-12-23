@@ -1,0 +1,2 @@
+@@ is-approx sin(5.0e0), sin(10/2R), 'sin(FatRat) works';
+#?rakukit skip 'stage 30: sin'

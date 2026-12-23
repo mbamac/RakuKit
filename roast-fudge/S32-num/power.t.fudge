@@ -1,0 +1,6 @@
+# These assertions pass, so they are not todos.
+~~ is-deeply(NaN ** 1i, NaN, "NaN**1i=NaN");
+~~ is-approx (-1) ** -i, 23.1406926327793, "(-1) ** -i is approx 23.1406926327793";
+# The block with the subtest that needs unival; the DOES line keeps the count.
+@@ #?DOES 1
+#?rakukit skip 'stage 45: unival'

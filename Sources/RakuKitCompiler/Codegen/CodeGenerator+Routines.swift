@@ -1758,8 +1758,9 @@ extension CodeGenerator {
 	}
 
 	// `< >`: several words are a list; one word is that one value, and no
-	// word the empty list. A lone word written as a fraction is the number
-	// alone.
+	// word the empty list. A lone word the parser marks as a number (a
+	// fraction, or a complex number with both parts, from bracket to
+	// bracket) is the number alone.
 	mutating func emitWordList(_ list: WordList, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		var values: [Value] = []
 		for word in list.words {
@@ -1768,9 +1769,10 @@ extension CodeGenerator {
 		var constant: Value
 		if values.count == 1 {
 			constant = values[0]
-			// The word read as a number with a text; alone, a fraction
-			// keeps the number only.
-			if list.words[0].contains("/") && runtime.heap.typeID(of: constant) != .str {
+			// The word read as a number with a text; a word marked as a
+			// number keeps the number only. A word the library does not
+			// read as a number stays the text it is.
+			if list.number != nil && runtime.heap.typeID(of: constant) != .str {
 				do {
 					constant = try runtime.callMethod(runtime.names.numeric, on: constant)
 					runtime.heap.protect(constant)

@@ -1,9 +1,6 @@
 # atanh and the other trigonometric functions are stage 30.
 @@ cmp-ok 1e0.atanh, '==', ∞, '1e0.atanh returns ∞';
 #?rakukit skip 'stage 30: atanh'
-# Complex is stage 29.
-@@ is-deeply Num.new(42+0i), 42e0, 'Complex';
-#?rakukit skip 'stage 29: Complex'
 # The block with the trigonometric functions (16 subtests, stage 30) is hidden in
 # an embedded comment that emit opens and closes (emit joins its text with the
 # next line).

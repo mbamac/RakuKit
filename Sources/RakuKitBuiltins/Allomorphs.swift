@@ -1,5 +1,6 @@
-// Allomorphs: `IntStr`, `RatStr` and `NumStr`, values that are a number and
-// the text it was read from at once, and the routine `val` that makes them.
+// Allomorphs: `IntStr`, `RatStr`, `NumStr` and `ComplexStr`, values that are
+// a number and the text it was read from at once, and the routine `val` that
+// makes them.
 
 import RakuKitCore
 
@@ -10,7 +11,8 @@ import RakuKitCore
 /// front of the payload: the number. Every allomorph type shares the layout;
 /// only the kind of number differs.
 enum AllomorphLayout {
-	/// The numeric value: an `Int` of either form, a `Rat` or a `Num`.
+	/// The numeric value: an `Int` of either form, a `Rat`, a `Num` or a
+	/// `Complex`.
 	static let numeric = 0
 	/// Number of fields.
 	static let fieldCount = 1
@@ -21,19 +23,23 @@ enum Allomorphs {
 	static let intStrName = "IntStr"
 	static let ratStrName = "RatStr"
 	static let numStrName = "NumStr"
+	static let complexStrName = "ComplexStr"
 
 	static func install(into runtime: inout Runtime) {
 		// `Allomorph` comes before the numeric parent, so its methods and
 		// those of `Str` are found before the ones of `Int`, `Rat` and
-		// `Num`, which do not know this layout.
+		// `Num`, which do not know this layout. Those of `Complex` do.
 		let allomorph = define(&runtime, allomorphName, parents: [.str])
 		define(&runtime, intStrName, parents: [allomorph, .int])
 		let ratStr = define(&runtime, ratStrName, parents: [allomorph, .rat])
 		define(&runtime, numStrName, parents: [allomorph, .num])
+		let complexStr = define(&runtime, complexStrName, parents: [allomorph, .complex])
 
 		runtime.addMethod("new", to: allomorph, allomorphNew)
 		runtime.addMethod("Numeric", to: allomorph, allomorphNumeric)
 		runtime.addMethod("Real", to: allomorph, allomorphNumeric)
+		// The number of a `ComplexStr` is not real yet.
+		runtime.addMethod("Real", to: complexStr, ComplexNumbers.complexReal)
 		runtime.addMethod("Int", to: allomorph, allomorphInt)
 		runtime.addMethod("Num", to: allomorph, allomorphNum)
 		runtime.addMethod("Bool", to: allomorph, allomorphBool)
@@ -76,6 +82,8 @@ enum Allomorphs {
 			name = ratStrName
 		} else if number.isNum {
 			name = numStrName
+		} else if runtime.heap.isComplex(number) {
+			name = complexStrName
 		} else {
 			return nil
 		}
@@ -165,7 +173,7 @@ enum Allomorphs {
 		}
 		let number: Value
 		do {
-			number = try runtime.numify(value)
+			number = try runtime.numifyAny(value)
 		} catch {
 			// Text that is not a number is not an error here.
 			_ = runtime.takeFault()
@@ -231,6 +239,10 @@ enum Allomorphs {
 			expected = "Num"
 			parameter = "$n"
 			fits = number.isNum
+		} else if runtime.types.isSubtype(type, of: .complex) {
+			expected = "Complex"
+			parameter = "$c"
+			fits = runtime.heap.isComplex(number)
 		} else {
 			let name = runtime.typeName(of: arguments[0])
 			throw runtime.raise(.notYetImplemented, "\(name).new not yet implemented. Sorry.")
@@ -273,6 +285,9 @@ enum Allomorphs {
 			if runtime.types.isSubtype(type, of: .rat) {
 				return runtime.makeRational(numerator: .int(0), denominator: .int(1), fat: false)
 			}
+			if runtime.types.isSubtype(type, of: .complex) {
+				return runtime.makeComplex(ComplexNumber(re: 0, im: 0))
+			}
 			return .int(0)
 		}
 		return numericPart(runtime, invocant)
@@ -285,6 +300,9 @@ enum Allomorphs {
 			return .int(0)
 		}
 		let number = numericPart(runtime, invocant)
+		if runtime.heap.isComplex(number) {
+			return try ComplexNumbers.converted(&runtime, arguments, "Int", target: "Int")
+		}
 		return try NumberConversions.truncatedInteger(&runtime, number)
 	}
 
@@ -295,6 +313,9 @@ enum Allomorphs {
 			return .num(0)
 		}
 		let number = numericPart(runtime, invocant)
+		if runtime.heap.isComplex(number) {
+			return try ComplexNumbers.converted(&runtime, arguments, "Num", target: "Num")
+		}
 		return .num(runtime.double(ofNumber: number))
 	}
 
@@ -309,11 +330,12 @@ enum Allomorphs {
 		return .bool(try runtime.truth(of: number))
 	}
 
-	// `.Str`: the text, as a plain string.
+	// `.Str`: the text, as a plain string; that of a type object is empty,
+	// with a warning.
 	static func allomorphStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
-			throw Support.typeObjectInvocant(&runtime, "Str", allomorphName, invocant)
+			return try TextForms.undefinedStr(&runtime, invocant)
 		}
 		return runtime.heap.makeStr(runtime.heap.string(of: invocant))
 	}
@@ -341,6 +363,8 @@ enum Allomorphs {
 			numberText = runtime.intDecimalString(number)
 		} else if runtime.heap.isRational(number) {
 			numberText = RationalText.raku(&runtime, number)
+		} else if runtime.heap.isComplex(number) {
+			numberText = ComplexForms.raku(runtime.heap.complexParts(of: number))
 		} else {
 			numberText = numRaku(number.numValue)
 		}
@@ -383,7 +407,7 @@ enum Allomorphs {
 		}
 		let topicType = runtime.heap.typeID(of: topic)
 		var numeric = false
-		for type in [TypeID.int, .num, .rat, .fatRat] where runtime.types.isSubtype(topicType, of: type) {
+		for type in [TypeID.int, .num, .rat, .fatRat, .complex] where runtime.types.isSubtype(topicType, of: type) {
 			numeric = true
 		}
 		if numeric {

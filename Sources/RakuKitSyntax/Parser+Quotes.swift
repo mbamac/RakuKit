@@ -1177,7 +1177,14 @@ extension Parser {
 		}
 		let words = try scanAngleWords()
 		let range = SourceRange(start, lexer.position)
-		return TermResult(expression: Expr(kind: .wordList(WordList(words: words)), range: range))
+		var number: WordNumber? = nil
+		if words.count == 1, !CharacterClass.isWordSeparator(lexer.scalar(at: start + 1)),
+			!CharacterClass.isWordSeparator(lexer.scalar(at: lexer.position - 2))
+		{
+			// One word from bracket to bracket may be a number alone.
+			number = Parser.wordNumber(words[0])
+		}
+		return TermResult(expression: Expr(kind: .wordList(WordList(words: words, number: number)), range: range))
 	}
 
 	/// Parses a list of words in doubled angle brackets or guillemets; the

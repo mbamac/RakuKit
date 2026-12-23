@@ -25,12 +25,12 @@
 #?rakukit emit %cut-names{$_} = True for <HyperConfiguration HyperSeq ParallelSequence IO::Socket::INET IO::Socket::Async X::Proc::Async::AlreadyStarted X::Proc::Async::CharsOrBytes X::Proc::Async::MustBeStarted X::Proc::Async::OpenForWriting X::Proc::Async::TapBeforeSpawn>; #`('stage 56: hyper sequences, sockets, asynchronous process exceptions')
 #?rakukit emit %cut-names{$_} = True for <Pod::Block Pod::Block::Code Pod::Block::Comment Pod::Block::Declarator Pod::Block::Named Pod::Block::Para Pod::Block::Table Pod::Config Pod::Defn Pod::FormattingCode Pod::Heading Pod::Item Pod::Raw>; #`('stage 57: Pod classes')
 #?rakukit emit %cut-names{$_} = True for <AST CompUnit::Repository::NQP CompUnit::Repository::Perl5 X::NQP::NotFound X::Pragma::CannotPrecomp>; @normal = @normal.grep({ !%cut-names{$_} }).Array; @exception = @exception.grep({ !%cut-names{$_} }).Array; @concurrent = @concurrent.grep({ !%cut-names{$_} }).Array; @moar = @moar.grep({ !%cut-names{$_} }).Array; #`('excluded: type absent from the language')
-# The first subtest builds objects with start and supply blocks (and the
-# imaginary unit), which end the whole file at compile time. The subtest is cut
+# The first subtest builds objects with start and supply blocks, which end the
+# whole file at compile time. The subtest is cut
 # out by an embedded comment and replaced by one skip; the comment is closed
 # before the next line that stays.
 @@ subtest 'ObjAt.raku gives distinct results for different objects' => {
-#?rakukit emit skip('stage 54: start and supply blocks (also Complex i, stage 29)', 1); #`{{
+#?rakukit emit skip('stage 54: start and supply blocks', 1); #`{{
 @@ # https://github.com/Raku/old-issue-tracker/issues/5860
 #?rakukit emit }}#`('stage 54: end of the skipped subtest');
 # The second subtest names Submethod, an undeclared type, and mixes a role into

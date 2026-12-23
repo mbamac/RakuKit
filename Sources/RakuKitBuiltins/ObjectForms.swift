@@ -57,6 +57,15 @@ enum ObjectForms {
 		if let text = try coreRakuText(&runtime, arguments[0], itemized: false) {
 			return runtime.heap.makeStr(text)
 		}
+		// An object of a class derived from `Int` shows what its `.Str`
+		// gives: its number, unless the class says otherwise.
+		let value = runtime.heap.decont(arguments[0])
+		if runtime.heap.isBigInt(value) && !Support.isTypeObject(runtime, value) {
+			let type = runtime.heap.typeID(of: value)
+			if runtime.types.isClass(type) && runtime.types.isSubtype(type, of: .int) {
+				return try runtime.callMethod(runtime.symbols.intern("Str"), on: value)
+			}
+		}
 		return try StringMethods.muRaku(&runtime, arguments)
 	}
 

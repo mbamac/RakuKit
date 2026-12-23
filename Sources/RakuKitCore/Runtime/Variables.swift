@@ -121,6 +121,7 @@ enum BuiltinRole {
 	case associative
 	case callable
 	case iterable
+	case rational
 }
 
 /// The native functions compiled code calls for variables and elements.
@@ -808,9 +809,16 @@ extension Runtime {
 		}
 		let builtin: Bool
 		switch role {
-		case .numeric, .real:
+		case .numeric:
+			// Every number, the complex ones included.
 			builtin = types.isSubtype(type, of: .int) || types.isSubtype(type, of: .num)
 				|| types.isSubtype(type, of: .rat) || types.isSubtype(type, of: .fatRat)
+				|| types.isSubtype(type, of: .complex)
+		case .real:
+			builtin = types.isSubtype(type, of: .int) || types.isSubtype(type, of: .num)
+				|| types.isSubtype(type, of: .rat) || types.isSubtype(type, of: .fatRat)
+		case .rational:
+			builtin = types.isSubtype(type, of: .rat) || types.isSubtype(type, of: .fatRat)
 		case .stringy:
 			builtin = types.isSubtype(type, of: .str)
 		case .positional:
@@ -865,20 +873,111 @@ extension Runtime {
 		guard let builtin = builtinRoles[role.raw] else {
 			return false
 		}
-		// Said both when a declaration is compiled and when it runs: one
-		// entry for the pair is enough.
-		for doer in builtinRoleDoers where doer.type == type && doer.role == builtin {
-			return true
+		// What does `Rational` does `Real`, and what does `Real` does
+		// `Numeric`.
+		var roles = [builtin]
+		if builtin == .rational {
+			roles.append(.real)
 		}
-		builtinRoleDoers.append((type: type, role: builtin))
+		if builtin == .rational || builtin == .real {
+			roles.append(.numeric)
+		}
+		for wanted in roles {
+			// Said both when a declaration is compiled and when it runs:
+			// one entry for the pair is enough.
+			var known = false
+			for doer in builtinRoleDoers where doer.type == type && doer.role == wanted {
+				known = true
+				break
+			}
+			if !known {
+				builtinRoleDoers.append((type: type, role: wanted))
+			}
+		}
 		return true
+	}
+
+	/// The names of roles of the prelude that bring the methods of the
+	/// built-in roles that stand in as types start with this: the
+	/// companion of `Real` is the role `RakuKit::Real`. See
+	/// ``builtinRoleCompanion(of:)``.
+	public static let builtinRoleCompanionPrefix = "RakuKit::"
+
+	/// The role that brings the methods of one of the built-in roles that
+	/// stand in as types: a role of the name of the built-in one behind
+	/// ``builtinRoleCompanionPrefix``, declared by code of the prelude. A
+	/// class that does the built-in role composes the companion, with the
+	/// arguments the built-in role was written with, and passes for the
+	/// built-in role (``declareBuiltinRole(_:doneBy:)``).
+	///
+	/// - Parameter role: A type.
+	/// - Returns: The companion; `nil` when `role` is not one of the
+	///   built-in roles, and when no such role has been declared: the
+	///   built-in role brings nothing then.
+	public func builtinRoleCompanion(of role: TypeID) -> TypeID? {
+		guard builtinRoles[role.raw] != nil,
+			let companion = findType(named: Runtime.builtinRoleCompanionPrefix + types.name(of: role)),
+			types.isRole(companion)
+		else {
+			return nil
+		}
+		return companion
+	}
+
+	/// The built-in role a role of the prelude is the companion of, see
+	/// ``builtinRoleCompanion(of:)``; `nil` for any other type. A
+	/// parameterization of a companion (`RakuKit::Rational[Int,Int]`)
+	/// answers as the companion does.
+	public func builtinRole(ofCompanion companion: TypeID) -> TypeID? {
+		var name = types.name(of: companion)
+		guard name.hasPrefix(Runtime.builtinRoleCompanionPrefix) else {
+			return nil
+		}
+		name.removeFirst(Runtime.builtinRoleCompanionPrefix.count)
+		if let bracket = name.firstIndex(of: "[") {
+			name = String(name[..<bracket])
+		}
+		guard let role = findType(named: name), builtinRoles[role.raw] != nil else {
+			return nil
+		}
+		return role
+	}
+
+	/// The built-in roles a type of the core does by itself, the
+	/// narrowest first: what `.^roles` shows for a number. Empty for a
+	/// type that is no number.
+	public func numberRoles(ofCoreType type: TypeID) -> [TypeID] {
+		// An enumeration tells of no role, though its values are numbers;
+		// `Bool` is one.
+		if types.isSubtype(type, of: .bool) {
+			return []
+		}
+		let enumeration = classSupport.enumerationType
+		if enumeration != .null, types.isSubtype(type, of: enumeration) {
+			return []
+		}
+		var wanted: [String] = []
+		if types.isSubtype(type, of: .rat) || types.isSubtype(type, of: .fatRat) {
+			wanted = ["Rational", "Real", "Numeric"]
+		} else if types.isSubtype(type, of: .int) || types.isSubtype(type, of: .num) {
+			wanted = ["Real", "Numeric"]
+		} else if types.isSubtype(type, of: .complex) {
+			wanted = ["Numeric"]
+		}
+		var found: [TypeID] = []
+		for name in wanted {
+			if let role = findType(named: name), builtinRoles[role.raw] != nil {
+				found.append(role)
+			}
+		}
+		return found
 	}
 
 	mutating func defineBuiltinRoles() {
 		let roles: [(String, BuiltinRole)] = [
 			("Numeric", .numeric), ("Real", .real), ("Stringy", .stringy),
 			("Positional", .positional), ("Associative", .associative), ("Callable", .callable),
-			("Iterable", .iterable),
+			("Iterable", .iterable), ("Rational", .rational),
 		]
 		for (name, role) in roles {
 			guard let type = try? defineType(name: name, parents: [.any]) else {

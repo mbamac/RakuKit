@@ -1,72 +1,11 @@
-# Everything that needs Complex (stage 29) is skipped. Blocks at column 0 that hold few statements but many assertions (loops),
-# and the subtest statements (a subtest does not end with a semicolon on its first
-# line, so skip cannot cover it) are hidden in an embedded comment with curly
-# brackets and replaced by skip with the real number of assertions. Emit joins its
-# text with the next line; the closing '}' of the comment is emitted in front of
-# the next construct, followed by an embedded comment that carries the reason.
-@@7 {
-#?rakukit skip 'stage 29: Complex (val of a complex string, ComplexStr)'
-@@8 {
-#?rakukit skip 'stage 29: Complex (val of a complex string, ComplexStr)'
-@@9 {
-#?rakukit emit skip('stage 29: ComplexStr in qw[]', 10); #`{block 9:
-@@10 {
-#?rakukit emit }#`('stage 29: end of the skipped block')
-#?rakukit emit skip('stage 29: ComplexStr in qqww[]', 10); #`{block 10:
-@@11 {
-#?rakukit emit }#`('stage 29: end of the skipped block')
-#?rakukit emit skip('stage 29: ComplexStr in qw:v[]', 15); #`{block 11:
-@@12 {
-#?rakukit emit }#`('stage 29: end of the skipped block')
-#?rakukit emit skip('stage 29: ComplexStr in qqww:v[]', 15); #`{block 12:
-@@13 {
-#?rakukit emit }#`('stage 29: end of the skipped block')
-#?rakukit emit skip('stage 29: ComplexStr in a word list', 1); #`{block 13:
-@@14 {
-#?rakukit emit }#`('stage 29: end of the skipped block')
-#?rakukit emit skip('stage 29: ComplexStr in a word list', 1); #`{block 14:
-@@15 {
-#?rakukit emit }#`('stage 29: end of the skipped block')
-@@ subtest 'U+2212 parses correctly in compound literals' => {
-#?rakukit emit skip('stage 29: Complex literals', 1); #`{subtest 1:
-@@ subtest 'eqv with allomorphs' => {
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
-#?rakukit emit skip('stage 29: Complex', 1); #`{subtest 2:
-@@ subtest 'cmp with allomorphs' => {
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
-#?rakukit emit skip('stage 29: Complex', 1); #`{subtest 3:
-@@ subtest 'test eqv for weird allomorphs' => {
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
-#?rakukit emit skip('stage 29: ComplexStr', 1); #`{subtest 4:
-@@ subtest '.ACCEPTS' => {
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
-#?rakukit emit skip('stage 29: Complex', 1); #`{subtest 5:
-@@17 {
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
-@@ subtest '.succ on allomorphs' => {
-#?rakukit emit skip('stage 29: Complex', 1); #`{subtest 6:
-@@ subtest '.pred on allomorphs' => {
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
-#?rakukit emit skip('stage 29: Complex', 1); #`{subtest 7:
-@@ subtest '.Numeric on :U allomorphs and Numeric type objects' => {
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
-#?rakukit emit skip('stage 29: Complex', 1); #`{subtest 8:
-@@ subtest '.Real on :U allomorphs and Numeric type objects' => {
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
-#?rakukit emit skip('stage 29: Complex', 1); #`{subtest 9:
-@@ subtest '.Real on :D allomorphs' => {
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
-#?rakukit emit skip('stage 29: Complex', 1); #`{subtest 10:
-@@ subtest '.Bool on allomorphs' => {
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
-#?rakukit emit skip('stage 29: Complex', 1); #`{subtest 11:
-@@ group-of 4 => '.comb on allomorphs uses Str variant' => {
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
-#?rakukit emit skip('stage 29: Complex', 1); #`{subtest 12:
+# Two statements are replaced by skip: the last subtest is hidden in an embedded
+# comment with curly brackets (a subtest does not end with a semicolon on its
+# first line, so skip cannot cover it). Emit joins its text with the next line;
+# the closing '}' of the comment is emitted in front of the next construct,
+# followed by an embedded comment that carries the reason.
 @@ isa-ok Str($*USER), Str, 'No leaking of guts types when coercing allomorph to Str';
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
 #?rakukit emit skip('stage 36: coercion Str(...); stage 51: $*USER', 1); #
 @@ subtest '.substr-rw allomorphs' => {
-#?rakukit emit skip('stage 29: Complex; stage 43: substr-rw', 1); #`{subtest 13:
+#?rakukit emit skip('stage 43: substr-rw', 1); #`{
 @@ # vim: expandtab shiftwidth=4
-#?rakukit emit }#`('stage 29: end of the skipped subtest')
+#?rakukit emit }#`('stage 43: end of the skipped subtest')

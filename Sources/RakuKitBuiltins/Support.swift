@@ -148,6 +148,29 @@ enum Support {
 		return "(\(short))"
 	}
 
+	/// The failure of a method that was given more positional arguments
+	/// than the one form it has takes.
+	static func tooManyPositionals(_ runtime: inout Runtime, expected: Int, got: Int) -> Raise {
+		runtime.raise(.adHoc, "Too many positionals passed; expected \(expected) argument\(expected == 1 ? "" : "s") but got \(got)")
+	}
+
+	/// The failure of an argument that a parameter of a built-in routine
+	/// does not accept.
+	///
+	/// - Parameters:
+	///   - parameter: The name of the parameter.
+	///   - expected: The name of its type.
+	///   - got: The argument as the message shows it.
+	static func bindingFailure(_ runtime: inout Runtime, parameter: String, expected: String, got: String) -> Raise {
+		let fields = [
+			FaultField("symbol", .string(parameter)), FaultField("operation", .string("binding")),
+			FaultField("expected", .type(expected)),
+		]
+		return runtime.raise(
+			.typeCheckBindingParameter, "Type check failed in binding to parameter '\(parameter)'; expected \(expected) but got \(got)",
+			fields: fields)
+	}
+
 	/// The failure of a method that needs a defined invocant and was called
 	/// on a type object (`Int.Num`).
 	///
@@ -159,7 +182,8 @@ enum Support {
 	static func typeObjectInvocant(_ runtime: inout Runtime, _ method: String, _ expected: String, _ invocant: Value) -> Raise {
 		let got = runtime.typeName(of: invocant)
 		let text = "Invocant of method '\(method)' must be an object instance of type '\(expected)', not a type object of type '\(got)'.  Did you forget a '.new'?"
-		return runtime.raise(.invalidConcreteness, wrapWords(text))
+		let fields = [FaultField("expected", .string(expected)), FaultField("got", .string(got))]
+		return runtime.raise(.invalidConcreteness, wrapWords(text), fields: fields)
 	}
 
 	/// The failure of a method none of whose forms takes what it was called

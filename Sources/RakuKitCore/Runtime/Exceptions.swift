@@ -572,12 +572,16 @@ extension Runtime {
 
 	/// The number the text of a literal gives: an `Int` for digits, a `Rat`
 	/// for digits with a point, a `Num` for a text with an exponent and for
-	/// `Inf`, `∞` and `NaN`, each with an optional sign. Underscores
+	/// `Inf`, `∞` and `NaN`, each with an optional sign, and a `Complex`
+	/// for two such parts with an `i` behind the second. Underscores
 	/// between digits are left out. A text that is none of these stays a
 	/// `Str`. Nothing is run: an exception is being made.
 	///
 	/// - Returns: The value; not rooted.
 	public mutating func literalNumber(_ text: String) -> Value {
+		if let complex = Runtime.complexLiteral(text) {
+			return makeComplex(complex)
+		}
 		var body = Substring(text.filter { $0 != "_" })
 		var negative = false
 		if let sign = body.first, sign == "-" || sign == "+" || sign == "\u{2212}" {

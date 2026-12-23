@@ -1,21 +1,6 @@
-# Complex numbers (stage 29): the imaginary postfix and its hyper form.
-@@ is 4i, Complex.new(0, 4), 'postfix:<i> still works';
-#?rakukit skip 'stage 29: Complex (imaginary postfix)'
-@@ is 4\i, Complex.new(0, 4), 'postfix:<i> still works (2)';
-#?rakukit skip 'stage 29: Complex (imaginary postfix)'
-@@ is (2,3)»i, (Complex.new(0, 2), Complex.new(0, 3)),
-#?rakukit skip 'stage 29: Complex (hyper imaginary postfix)'
-@@ is (2,3)>>i, (Complex.new(0, 2), Complex.new(0, 3)),
-#?rakukit skip 'stage 29: Complex (hyper imaginary postfix)'
 # Hyper method call on the nested array: .Supply is not in the library yet.
 @@ is [[2, 3], [4, [5, 6]]]».Supply.elems, 2, ".Supply is nodal";
 #?rakukit skip 'stage 54: Supply'
-# The hyper postfix as a routine: the declaration is not a test, so emit turns it
-# into a line comment, and the two assertions that use it are skipped.
-@@ my &post = &postfix:<»i>;
-#?rakukit emit #
-@@ is post((2,3,4)).gist, '(0+2i 0+3i 0+4i)', "Hyper postfix can autogen with &";
-#?rakukit 2 skip 'stage 29: Complex (hyper imaginary postfix as a routine)'
 # Method call variants of the hyper operator (&, $var, ::, ?, + and *). The method
 # lookup through the metaobject is not there yet (stage 35): emit turns the
 # declaration into a comment, and the assertions that use the variable are skipped.

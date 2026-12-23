@@ -399,6 +399,9 @@ extension Parser {
 			return contextualized
 		}
 		guard var variable = lexer.scanVariable() else {
+			if lexer.peek(1) == ":" && lexer.peek(2) == ":" && lexer.peek(3) == "(" {
+				return try parseIndirectVariable(start: start)
+			}
 			if lexer.peek(1) == "\\" && start + 2 >= lexer.source.count {
 				// A sigil alone, and a backslash with nothing left to hide:
 				// neither a variable nor anything that could follow one.
@@ -451,6 +454,25 @@ extension Parser {
 		}
 		let expression = try variableReference(variable)
 		return TermResult(expression: expression, isItemTarget: variable.sigil == .scalar)
+	}
+
+	/// Parses a sigil with two colons and an expression in parentheses
+	/// after it, as in `&::($name)`: whatever goes by the sigil and the
+	/// name the expression gives, looked up when the code runs. The cursor
+	/// is on the sigil at `start`.
+	///
+	/// The term is a call of the routine behind `::( … )` with the sigil
+	/// as a second argument, so no node of its own is needed.
+	@inline(never)
+	mutating func parseIndirectVariable(start: Int) throws -> TermResult {
+		let sigil = String(lexer.peek())
+		lexer.position = start + 3
+		var arguments = try parseParenthesizedArguments()
+		let range = SourceRange(start, lexer.position)
+		let marker = Expr(kind: .string(sigil), range: SourceRange(start, start + 1))
+		arguments.arguments.append(.positional(marker))
+		let call = Call(name: Name(Parser.indirectLookupRoutineName), nameRange: range, arguments: arguments)
+		return TermResult(expression: Expr(kind: .call(call), range: range))
 	}
 
 	/// Parses a variable with a sigil in front of it, as in `@$x` and
@@ -1065,7 +1087,12 @@ extension Parser {
 		if let version = try parseVersionLiteral(word) {
 			return version
 		}
-		if let number = Parser.namedNumbers[word.text], !CharacterClass.isOne(next, of: "(\\"),
+		if Parser.constantWords.contains(word.text), let constant = try parseConstantWord(word.text, range: range) {
+			return constant
+		}
+		// A backslash after the word hides space in front of what follows
+		// the number (`Inf\i`), unless that is a parenthesis.
+		if let number = Parser.namedNumbers[word.text], try argumentListStart(after: end) == nil,
 			environment.classify(Name(word.text)) == .unknown
 		{
 			// A number that has a name instead of digits.
@@ -1290,6 +1317,99 @@ extension Parser {
 				return TermResult(expression: Expr(kind: .call(call), range: range))
 			}
 			return try parseListOperatorCall(name: name, nameRange: range)
+		}
+	}
+
+	/// The words that stand for a number wherever a term is expected, and
+	/// `rand`, which has a check of its own.
+	static let constantWords: Set<String> = ["pi", "π", "tau", "τ", "e", "𝑒", "i", "rand"]
+
+	/// The real numbers among `constantWords`.
+	static let namedConstants: [String: Double] = [
+		"pi": .pi, "π": .pi, "tau": 2 * .pi, "τ": 2 * .pi,
+		"e": 2.718281828459045, "𝑒": 2.718281828459045,
+	]
+
+	/// Reads one of the words of `constantWords` as the number it stands
+	/// for; the cursor is on the word and `range` covers it.
+	///
+	/// The word is a value, not a routine: nothing after it is its
+	/// argument, so `pi + 3` is a sum and `pi 3` two terms in a row. A
+	/// name the program declares without a sigil, a type, a label or a
+	/// term of that name takes the word over. A routine of that name does
+	/// not: it is reached only by a call with parentheses.
+	///
+	/// Kept out of `parseIdentifierTerm`, whose stack frame is there once
+	/// for every level of nested terms: what is done here would make that
+	/// frame larger and the deepest nesting that fits smaller.
+	///
+	/// - Returns: The number, or nil (with the cursor unmoved) when the
+	///   word means something else here.
+	/// - Throws: ``SyntaxError`` of class `X::Obsolete` for `rand` written
+	///   with arguments, and of class `X::Undeclared` for `pi`, `tau` or
+	///   `e` called with parentheses when the program has no such routine.
+	@inline(never)
+	mutating func parseConstantWord(_ text: String, range: SourceRange) throws -> TermResult? {
+		let end = range.upperBound
+		if text == "rand" {
+			try refuseRandArguments(after: end)
+			return nil
+		}
+		if let entry = operators.entry(.term, text), entry.isDeclaredInProgram {
+			// A term of that name the program declares is asked first.
+			lexer.position = end
+			return TermResult(expression: termExpression(entry, range: range))
+		}
+		let kind = environment.classify(Name(text))
+		guard kind == .unknown || kind == .routine else {
+			return nil
+		}
+		if try argumentListStart(after: end) != nil {
+			if kind == .unknown && (text == "pi" || text == "tau" || text == "e") {
+				// These three are known words, so the complaint is about
+				// the word and not about a routine nobody declared.
+				throw makeError(.undeclared(what: "Variable", symbol: text), at: range.lowerBound)
+			}
+			// A call: of the routine the program declares, or of none.
+			return nil
+		}
+		lexer.position = end
+		guard let number = Parser.namedConstants[text] else {
+			// `i`: the imaginary unit, the same node as `1i`.
+			let unit = NumericLiteral.integer(IntegerLiteral(digits: "1", radix: 10))
+			return TermResult(expression: Expr(kind: .imaginary(unit), range: range))
+		}
+		let literal = FloatingLiteral(text: text, value: number)
+		return TermResult(expression: Expr(kind: .floating(literal), range: range))
+	}
+
+	/// Refuses `rand` written the way other languages call it; `end` is
+	/// where the word ends.
+	///
+	/// A digit or a `$` after the word, in parentheses or not, is the
+	/// upper bound other languages pass; empty parentheses are a call
+	/// without one. Whatever the program declares under the name, these
+	/// forms are refused. Anything else leaves the word a term.
+	/// - Throws: ``SyntaxError`` of class `X::Obsolete`.
+	func refuseRandArguments(after end: Int) throws {
+		var index = end
+		if lexer.scalar(at: index) == "(" {
+			index += 1
+		}
+		while index < lexer.source.count, CharacterClass.isHorizontalWhitespace(lexer.scalar(at: index)) {
+			index += 1
+		}
+		if index < lexer.source.count {
+			let next = lexer.scalar(at: index)
+			if next == "$" || CharacterClass.isDigit(next) {
+				throw makeError(
+					.obsolete(
+						old: "rand(N)", replacement: "N.rand for Num or (^N).pick for Int result", when: "in Raku"),
+					at: end)
+			}
+		}
+		if lexer.scalar(at: end) == "(" && lexer.scalar(at: end + 1) == ")" {
+			throw makeError(.obsolete(old: "rand()", replacement: "rand", when: "in Raku"), at: end)
 		}
 	}
 

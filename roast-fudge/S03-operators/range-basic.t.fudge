@@ -1,4 +1,0 @@
-@@ throws-like          '* .. 42i',  X::Range::InvalidArg, got => 42i;
-#?rakukit skip 'stage 29: Complex (imaginary literals)'
-@@ throws-like          '42i .. *',  X::Range::InvalidArg, got => 42i;
-#?rakukit skip 'stage 29: Complex (imaginary literals)'

@@ -44,6 +44,45 @@ struct RakuFormProgramTests {
 	}
 }
 
+private let tokenGrammar = "my grammar G { token TOP { <a> <b>? }; token a { a }; token b { b } }; "
+
+@Suite("Programs: .raku of a match")
+struct MatchRakuFormProgramTests {
+	static let cases: [OutputCase] = [
+		OutputCase("say ('abc' ~~ /b/).raku; say ('abc' ~~ /z/).raku", #"Match.new(:orig("abc"), :from(1), :pos(2))"# + "\nNil\n"),
+		OutputCase("say ('abc' ~~ /(b)(c)/).raku", #"Match.new(:orig("abc"), :from(1), :pos(3), :list((Match.new(:orig("abc"), :from(1), :pos(2)), Match.new(:orig("abc"), :from(2), :pos(3)))))"# + "\n"),
+		OutputCase("say ('abc' ~~ /$<x>=b/).raku", #"Match.new(:orig("abc"), :from(1), :pos(2), :hash(Map.new((:x(Match.new(:orig("abc"), :from(1), :pos(2)))))))"# + "\n"),
+		OutputCase("say ('abc' ~~ /$<x>=[b] (c)/).raku", #"Match.new(:orig("abc"), :from(1), :pos(3), :list((Match.new(:orig("abc"), :from(2), :pos(3)),)), :hash(Map.new((:x(Match.new(:orig("abc"), :from(1), :pos(2)))))))"# + "\n"),
+		OutputCase("say ('abab' ~~ /(ab)+/).raku", #"Match.new(:orig("abab"), :from(0), :pos(4), :list(([Match.new(:orig("abab"), :from(0), :pos(2)), Match.new(:orig("abab"), :from(2), :pos(4))],)))"# + "\n"),
+		// A group that did not match stands in front of one that did.
+		OutputCase("say ('b' ~~ /(a)?(b)/).raku; say ('b' ~~ /(a)*(b)/).raku", #"Match.new(:orig("b"), :from(0), :pos(1), :list((Mu, Match.new(:orig("b"), :from(0), :pos(1)))))"# + "\n" + #"Match.new(:orig("b"), :from(0), :pos(1), :list(([], Match.new(:orig("b"), :from(0), :pos(1)))))"# + "\n"),
+		OutputCase("say ('abc' ~~ /b { make 42 }/).raku; say ('abc' ~~ /b { make 'x' }/).raku", #"Match.new(:orig("abc"), :from(1), :pos(2), :made(42))"# + "\n" + #"Match.new(:orig("abc"), :from(1), :pos(2), :made("x"))"# + "\n"),
+		OutputCase(#"say ('a"b\\c' ~~ /b/).raku; say ("a\nb" ~~ /b/).raku"#, #"Match.new(:orig("a\"b\\c"), :from(2), :pos(3))"# + "\n" + #"Match.new(:orig("a\nb"), :from(2), :pos(3))"# + "\n"),
+		// The class of the object is shown as Match, also in a grammar.
+		OutputCase(tokenGrammar + "say G.parse('ab').raku; say G.parse('b').raku", #"Match.new(:orig("ab"), :from(0), :pos(2), :hash(Map.new((:a(Match.new(:orig("ab"), :from(0), :pos(1))),:b(Match.new(:orig("ab"), :from(1), :pos(2)))))))"# + "\nNil\n"),
+		OutputCase("my grammar G { token TOP { <a>+ }; token a { a } }; say G.parse('aa').raku", #"Match.new(:orig("aa"), :from(0), :pos(2), :hash(Map.new((:a([Match.new(:orig("aa"), :from(0), :pos(1)), Match.new(:orig("aa"), :from(1), :pos(2))])))))"# + "\n"),
+	]
+
+	@Test("raku gives the constructor of a match with its captures", arguments: MatchRakuFormProgramTests.cases)
+	func printed(_ testCase: OutputCase) throws {
+		try expectPrinted(testCase)
+	}
+}
+
+@Suite("Programs: the remainder with Inf and NaN")
+struct InfiniteRemainderProgramTests {
+	static let cases: [OutputCase] = [
+		OutputCase("say Inf % 2; say NaN % 2; say Inf % 2e0; say -Inf % 2e0; say Inf % Inf", "NaN\nNaN\nNaN\nNaN\nNaN\n"),
+		OutputCase("say 5 % Inf; say 5e0 % Inf; say -5e0 % Inf; say 5e0 % -Inf; say 0e0 % Inf; say 5e0 % NaN", "NaN\nNaN\nNaN\nNaN\nNaN\nNaN\n"),
+		OutputCase("my $x = Inf; say $x % 2; my $y = 7; $y %= Inf; say $y.raku; say 5.5 % Inf; say (2**70) % Inf", "NaN\nNaN\nNaN\nNaN\n"),
+	]
+
+	@Test("% with an infinity or NaN gives NaN", arguments: InfiniteRemainderProgramTests.cases)
+	func printed(_ testCase: OutputCase) throws {
+		try expectPrinted(testCase)
+	}
+}
+
 @Suite("Programs: eqv of pairs, hashes, lists and buffers")
 struct EqvProgramTests {
 	static let cases: [OutputCase] = [

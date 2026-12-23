@@ -1,0 +1,7 @@
+1..6
+ok 1 - approximately
+ok 2 - real and complex
+not ok 3 - not
+ok 4 - not equal
+not ok 5 - identity
+ok 6 - nil

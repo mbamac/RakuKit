@@ -1,8 +1,8 @@
 // Small forms of the types of the core that the library gives late: the
 // routine forms `rotate`, `pick`, `roll`, `pair`, `kv` and `pairs`, `.of`
 // of a positional object, `.return`, `.return-rw` and `.Stringy` of any
-// value, `.is-prime`, the constructors of `Nil` and `HyperWhatever`, the
-// routine that looks a type up by its name at run time (`::("Int")`),
+// value, the constructors of `Nil` and `HyperWhatever`, the routine that
+// looks a type or a routine up by its name at run time (`::("Int")`),
 // `.clone` of a pair, what `Bool` answers as an enumeration (`.key`,
 // `.value`, `.enums`, `Bool.pick`, `Bool.roll`, `Bool.new`), and the type
 // `Macro`.
@@ -45,8 +45,6 @@ enum LateForms {
 		runtime.addMethod("return", to: .mu, muReturn)
 		runtime.addMethod("return-rw", to: .mu, muReturn)
 		runtime.addMethod("Stringy", to: .mu, muStringy)
-		runtime.addMethod("is-prime", to: .cool, coolIsPrime)
-		runtime.registerRoutine("is-prime", coolIsPrime)
 		runtime.addMethod("new", to: .nilType, nilNew)
 		if let hyper = runtime.findType(named: "HyperWhatever") {
 			runtime.addMethod("new", to: hyper, cannotNew)
@@ -138,20 +136,37 @@ enum LateForms {
 	}
 
 	// See `indirectLookupRoutineName`. A name that is no type is an error.
+	// The second argument is the sigil of `&::(…)` and its like; of those
+	// only a built-in routine can be found at run time.
 	static func indirectLookup(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try Support.expect(1, arguments, indirectLookupRoutineName, &runtime)
+		guard arguments.count == 1 || arguments.count == 2 else {
+			throw runtime.fail(.wrongArgumentCount, "\(indirectLookupRoutineName) takes 1 or 2 arguments, but got \(arguments.count)")
+		}
 		var name = try runtime.stringify(arguments[0])
 		if name.hasPrefix("::") {
 			name.removeFirst(2)
 		}
+		if arguments.count == 2 {
+			let sigil = try runtime.stringify(arguments[1])
+			guard sigil == "&" else {
+				throw runtime.raise(.notYetImplemented, "A variable looked up by name at run time is not yet implemented. Sorry.")
+			}
+			if name.hasPrefix("&") {
+				name.removeFirst()
+			}
+			guard let routine = runtime.routineValue(named: name) else {
+				throw noSuchSymbol(&runtime, "&" + name)
+			}
+			return routine
+		}
 		guard let type = runtime.findType(named: name) else {
-			throw runtime.raise(
-				.noSuchSymbol,
-				"No such symbol '\(name)'",
-				fields: [FaultField("symbol", .string(name))]
-			)
+			throw noSuchSymbol(&runtime, name)
 		}
 		return .object(runtime.types.typeObject(of: type))
+	}
+
+	static func noSuchSymbol(_ runtime: inout Runtime, _ name: String) -> Raise {
+		runtime.raise(.noSuchSymbol, "No such symbol '\(name)'", fields: [FaultField("symbol", .string(name))])
 	}
 
 	// MARK: Methods
@@ -181,92 +196,6 @@ enum LateForms {
 			throw runtime.junctionRefused(invocant)
 		}
 		return try runtime.callMethod(runtime.symbols.intern("Str"), on: invocant)
-	}
-
-	// `.is-prime` and `is-prime(…)`: whether the number is a prime. A
-	// value that is not a whole number is not one; text is read as a
-	// number first.
-	static func coolIsPrime(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try Support.expect(1, arguments, "is-prime", &runtime)
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		let number = runtime.heap.keep(try runtime.numify(runtime.heap.decont(arguments[0])))
-		var whole = number
-		if number.isNum {
-			guard number.numValue.isFinite, number.numValue == number.numValue.rounded(),
-				abs(number.numValue) < 9.2e18
-			else {
-				return .bool(false)
-			}
-			whole = .int(Int64(number.numValue))
-		} else if runtime.heap.isRational(number) {
-			let parts = runtime.rationalParts(of: number)
-			guard parts.denominator == .int(1) else {
-				return .bool(false)
-			}
-			whole = parts.numerator
-		}
-		let plain = runtime.heap.plainInt(whole)
-		guard plain.isInt else {
-			if runtime.heap.isBigInt(plain) && runtime.intSign(plain) < 0 {
-				return .bool(false)
-			}
-			throw runtime.raise(.notYetImplemented, "is-prime of an integer this wide not yet implemented. Sorry.")
-		}
-		return .bool(isPrime(plain.intValue))
-	}
-
-	// Whether a native integer is a prime: Miller-Rabin with the bases
-	// that decide it for every 64-bit number.
-	static func isPrime(_ value: Int64) -> Bool {
-		if value < 2 {
-			return false
-		}
-		let n = UInt64(value)
-		for small: UInt64 in [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
-			if n % small == 0 {
-				return n == small
-			}
-		}
-		var odd = n - 1
-		var shifts = 0
-		while odd % 2 == 0 {
-			odd /= 2
-			shifts += 1
-		}
-		func multiply(_ a: UInt64, _ b: UInt64) -> UInt64 {
-			let product = a.multipliedFullWidth(by: b)
-			return n.dividingFullWidth((product.high, product.low)).remainder
-		}
-		func power(_ base: UInt64, _ exponent: UInt64) -> UInt64 {
-			var result: UInt64 = 1
-			var base = base % n
-			var exponent = exponent
-			while exponent > 0 {
-				if exponent & 1 == 1 {
-					result = multiply(result, base)
-				}
-				base = multiply(base, base)
-				exponent >>= 1
-			}
-			return result
-		}
-		witnesses: for base: UInt64 in [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
-			var x = power(base, odd)
-			if x == 1 || x == n - 1 {
-				continue
-			}
-			var round = 1
-			while round < shifts {
-				x = multiply(x, x)
-				if x == n - 1 {
-					continue witnesses
-				}
-				round += 1
-			}
-			return false
-		}
-		return true
 	}
 
 	// MARK: Bool as an enumeration

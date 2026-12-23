@@ -1,0 +1,9 @@
+# Failed test 'Nil is not Any'
+# at 117-is-deeply-nil.t line 4
+# expected: Any
+#      got: Nil
+# Failed test 'Any is not Nil'
+# at 117-is-deeply-nil.t line 5
+# expected: Nil
+#      got: Any
+# You failed 2 tests of 4

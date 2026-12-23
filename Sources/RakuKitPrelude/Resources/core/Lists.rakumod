@@ -954,6 +954,18 @@ class RakuKit::Core::FatRat {
 	}
 }
 
+# Of a text that is also a number, the number decides: a fraction and a
+# complex number have parts, which the methods of `Str` would hide.
+class RakuKit::Core::RatStr {
+	method Capture() {
+		Capture.new(hash => { numerator => self.numerator, denominator => self.denominator })
+	}
+}
+
+class RakuKit::Core::ComplexStr {
+	method Capture() { Capture.new(hash => { re => self.re, im => self.im }) }
+}
+
 class RakuKit::Core::Range {
 	method Capture() {
 		Capture.new(hash => {

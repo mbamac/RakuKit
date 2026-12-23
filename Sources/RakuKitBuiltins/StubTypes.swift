@@ -21,8 +21,6 @@ enum StubTypes {
 		("Distribution", "Distribution"),
 		("Distribution::Path", "Distribution::Path"),
 		("Proc::Async", "Proc::Async"),
-		("Complex", "Complex"),
-		("ComplexStr", "ComplexStr"),
 		("Supply", "Supply"),
 		("Channel", "Channel"),
 		("PseudoStash", "PseudoStash"),
