@@ -56,6 +56,8 @@ private let kindCases: [ValueKindCase] = [
 	ValueKindCase(name: "object", value: .object(ObjRef(index: 5)), kind: .object, tag: .object, holdsReference: true),
 	ValueKindCase(name: "container", value: .container(ObjRef(index: 5)), kind: .container, tag: .container, holdsReference: true),
 	ValueKindCase(name: "nativeStr", value: .nativeStr(ObjRef(index: 5)), kind: .nativeStr, tag: .nativeStr, holdsReference: true),
+	// A reference to a `Proxy` is a container.
+	ValueKindCase(name: "proxy", value: .proxy(ObjRef(index: 5)), kind: .container, tag: .proxy, holdsReference: true),
 ]
 
 @Suite("Value")
@@ -174,7 +176,7 @@ struct ValueTests {
 	@Test(arguments: [UInt32(0), 1, 2, 1000, UInt32.max - 1, UInt32.max])
 	func referencesRoundTrip(index: UInt32) {
 		let ref = ObjRef(index: index)
-		for value in [Value.object(ref), Value.container(ref), Value.nativeStr(ref)] {
+		for value in [Value.object(ref), Value.container(ref), Value.proxy(ref), Value.nativeStr(ref)] {
 			#expect(value.ref == ref)
 			#expect(value.ref.index == index)
 			#expect(value.rawPayload == UInt64(index))
@@ -214,7 +216,7 @@ struct ValueTests {
 	@Test func tagRawValues() {
 		let expected: [(Value.Tag, UInt8)] = [
 			(.absent, 0), (.int, 1), (.num, 2), (.bool, 3), (.nativeInt, 4), (.nativeUInt, 5), (.nativeNum, 6),
-			(.object, 8), (.container, 9), (.nativeStr, 10), (.invalid, 0xFF),
+			(.object, 8), (.nativeStr, 10), (.container, 12), (.proxy, 13), (.invalid, 0xFF),
 		]
 		for (tag, raw) in expected {
 			#expect(tag.rawValue == raw)
@@ -222,24 +224,36 @@ struct ValueTests {
 	}
 
 	@Test func tagsWithTheReferenceBitAreExactlyTheReferenceTags() {
-		let tags: [Value.Tag] = [.absent, .int, .num, .bool, .nativeInt, .nativeUInt, .nativeNum, .object, .container, .nativeStr]
+		let tags: [Value.Tag] = [.absent, .int, .num, .bool, .nativeInt, .nativeUInt, .nativeNum, .object, .container, .nativeStr, .proxy]
 		var withBit: [Value.Tag] = []
 		for tag in tags where tag.rawValue & 8 != 0 {
 			withBit.append(tag)
 		}
-		#expect(withBit == [.object, .container, .nativeStr])
+		#expect(withBit == [.object, .container, .nativeStr, .proxy])
 	}
 
 	@Test func bitPatternsNoConstructorMakesAreInvalid() {
-		let patterns: [UInt64] = [7, 11, 0x100, 0x0000_0001_0000_0009, 0xA5A5_A5A5_A5A5_A5A5, UInt64.max]
+		let patterns: [UInt64] = [7, 14, 0x100, UInt64(Value.Tag.container.rawValue) | 0x1_0000_0000, 0xA5A5_A5A5_A5A5_A5A5, UInt64.max]
 		for pattern in patterns {
 			let value = rawValue(tagWord: pattern, payload: 1)
 			#expect(value.tag == .invalid, "tag word \(pattern)")
-			#expect(kinds(of: value).isEmpty, "tag word \(pattern)")
+			// The test for a container is one comparison, so what it says
+			// about such a word is not defined; no other kind answers true.
+			#expect(kinds(of: value).filter { $0 != .container }.isEmpty, "tag word \(pattern)")
 			// Garbage read from a freed cell must never be followed as a
 			// reference, even when bit 3 happens to be set.
 			#expect(!value.holdsReference, "tag word \(pattern)")
 		}
+	}
+
+	// Two numbers between the reference tags stand for nothing. They are no
+	// kind of value; the test of `holdsReference` is one range and does not
+	// leave them out.
+	@Test(arguments: [UInt64(9), 11])
+	func theNumbersBetweenTheReferenceTagsAreInvalid(pattern: UInt64) {
+		let value = rawValue(tagWord: pattern, payload: 1)
+		#expect(value.tag == .invalid)
+		#expect(kinds(of: value).isEmpty)
 	}
 
 	@Test func poisonedMemoryReadsAsInvalid() {

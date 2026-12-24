@@ -449,6 +449,7 @@ extension Runtime {
 		hasher.combine(Int(junctionSupport.methodDriver?.raw ?? UInt32.max))
 		hasher.combine(warningSupport.mark.raw)
 		hasher.combine(warningSupport.caller.raw)
+		hasher.combine(Int(deferralSupport.calleeDriver?.raw ?? UInt32.max))
 		// The automata of regexes are made again from the method tables
 		// whenever they are asked for; only the counter of places is
 		// state.

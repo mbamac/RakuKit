@@ -623,6 +623,7 @@ extension Runtime {
 		running.pointee.hasYielded = false
 		running.pointee.yieldPasses = false
 		running.pointee.passesTake = said & SeqFlags.passesTake != 0
+		running.pointee.consumer = consumer
 		do {
 			try execute(running)
 		} catch {
@@ -630,11 +631,13 @@ extension Runtime {
 			// each after its leave actions, and the consumer gets the
 			// failure, which no loop of the consumer has looked at yet.
 			abandonFrames(running, to: 0)
+			running.pointee.consumer = nil
 			task = consumer
 			finishProducer(producer)
 			pendingSearchedFloor = -1
 			throw Raise()
 		}
+		running.pointee.consumer = nil
 		task = consumer
 		if running.pointee.hasYielded {
 			producer.state = .suspended

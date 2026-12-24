@@ -77,11 +77,7 @@ struct ReturnContainerProgramTests {
 		PrintedCase(#"my @a = 1,2; sub f($i) is rw { return-rw @a[$i] }; f(1) = 9; say @a"#, "[1 9]\n"),
 	]
 
-	@Test(
-		"the container that was returned can be assigned to",
-		.disabled("the routine return-rw is not there yet"),
-		arguments: ReturnContainerProgramTests.cases
-	)
+	@Test("the container that was returned can be assigned to", arguments: ReturnContainerProgramTests.cases)
 	func returned(_ testCase: PrintedCase) throws {
 		try expectListProgram(testCase)
 	}

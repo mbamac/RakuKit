@@ -1,0 +1,19 @@
+# The read-write candidate inside a capture subsignature needs candidates sorted
+# by their subsignatures (stage 64).
+~~ is $x, 100, 'variable was modified';
+#?rakukit todo 'stage 64: multi sorting by subsignature'
+~~ is $rw_call, 1, 'read-write multi was called';
+#?rakukit todo 'stage 64: multi sorting by subsignature'
+# A proto of an operator that takes over the metaoperator is stage 33.
+~~ is ([+] 1,2,3), 12, "[+] overloaded by proto definition";
+#?rakukit todo 'stage 33: operator protos'
+~~ is $tracker, 'IntAny', 'called in the right order';
+#?rakukit todo 'stage 64: multi sorting by subsignature'
+~~ is $tracker, 'IntAnyInt', 'called in the right order';
+#?rakukit todo 'stage 64: multi sorting by subsignature'
+~~ is $tracker, 'IntAny4', 'called in the right order';
+#?rakukit todo 'stage 64: multi sorting by subsignature'
+~~ is $tracker, 'IntAny4Int', 'called in the right order';
+#?rakukit todo 'stage 64: multi sorting by subsignature'
+~~ is rt64922([1,2]), 2, 'optional parameter does not break type-based candidate sorting';
+#?rakukit todo 'stage 64: multi sorting by subsignature'

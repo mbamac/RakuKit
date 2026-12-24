@@ -30,7 +30,22 @@ extension ExceptionName {
 enum CoreParameterSupport {
 	// See `Runtime.stubExceptionRoutineName`.
 	static func stubException(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		runtime.makeException(.stubCode, message: "Stub code executed")
+		guard arguments.count > 0 else {
+			return runtime.makeException(.stubCode, message: "Stub code executed")
+		}
+		// The term was told what to say: the text of whatever it was
+		// given, an exception's being its message.
+		let given = runtime.heap.decont(arguments[0])
+		let text: String
+		if runtime.heap.isDefined(given), runtime.types.isSubtype(runtime.heap.typeID(of: given), of: .exception) {
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let message = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("message"), on: given))
+			text = try runtime.stringify(message)
+		} else {
+			text = try runtime.stringify(given)
+		}
+		return runtime.makeException(.stubCode, message: text)
 	}
 
 	// How many values the enumeration a type object stands for has, as a

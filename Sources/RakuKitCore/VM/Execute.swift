@@ -208,6 +208,9 @@ extension Runtime {
 			if info.pointee.signatureFlags & SignatureFlags.quick.rawValue != 0
 				&& argumentCount >= Int(info.pointee.requiredParameterCount) && argumentCount <= most
 				&& base + Int(info.pointee.entry.registerCount) <= task.pointee.registerCapacity
+				// While some routine is wrapped, the general way below
+				// asks whether this one is.
+				&& deferralSupport.wrappedCount == 0
 			{
 				let registers = task.pointee.registers
 				let table = info.pointee.quickParameters
@@ -503,7 +506,23 @@ extension Runtime {
 					regs[a] = .object(frames[task.pointee.frameCount - 1].callee)
 
 				case .decont:
-					regs[a] = heap.decont(regs[Instruction.b(word)])
+					let held = regs[Instruction.b(word)]
+					// The plain container first: nothing a proxy needs
+					// lies on its way.
+					if held.isPlainContainer {
+						regs[a] = heap.field(held.ref, ScalarLayout.value)
+					} else if held.isProxy {
+						// The content is what the code of the proxy says
+						// now.
+						regs[a] = try fetchProxy(held.ref)
+					} else {
+						regs[a] = held
+					}
+
+				case .handOut:
+					if regs[a].isProxy {
+						_ = try fetchProxy(regs[a].ref)
+					}
 
 				case .newScalar:
 					let descriptor = consts[Instruction.wide(word)]
@@ -826,7 +845,9 @@ extension Runtime {
 						// not decide: not a positional object, an index
 						// outside it, an element never assigned.
 						let element = heap.plainSlot(target.ref, index.intValue)
-						if !element.isAbsent {
+						// Neither absent nor a proxy, in one test: a proxy
+						// is asked on its way out, below.
+						if element.isPlainlyPresent {
 							regs[a] = element
 							continue
 						}
@@ -834,7 +855,7 @@ extension Runtime {
 					// The word goes along: it says whether the element is
 					// read to be assigned to, which only an object whose
 					// class answers the subscript itself cares about.
-					regs[a] = try CoreLists.atPos(&self, target, index, instruction: word)
+					regs[a] = try handOut(CoreLists.atPos(&self, target, index, instruction: word))
 
 				case .regex:
 					// The regex loop runs this instruction and the regex

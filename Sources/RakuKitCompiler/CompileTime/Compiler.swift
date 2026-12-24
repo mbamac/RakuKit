@@ -223,6 +223,9 @@ public enum Compiler {
 			// The unit has been read: what waits for that moment runs
 			// now, before any code of the unit exists.
 			do {
+				// A class that was announced and never defined ends the
+				// compilation before anything else runs.
+				try environment.checkAnnouncedTypes()
 				try environment.runCheckPhasers()
 			} catch let error as SyntaxError {
 				throw ParseFailure(panic: error, sorrows: [], worries: worries)

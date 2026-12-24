@@ -356,6 +356,18 @@ extension Runtime {
 			}
 			switch word & ~LocalizedKind.untilSuccess {
 			case LocalizedKind.scalar:
+				if target.isProxy {
+					// The one container whose content is not its own to
+					// put back: the code of the proxy is given the value
+					// it gave before. That code runs and may fail; a
+					// failure here has nobody to go to.
+					do {
+						try storeProxy(target.ref, saved)
+					} catch {
+						clearPendingFailure()
+					}
+					continue
+				}
 				// Not an assignment: the container held this value before.
 				heap.setField(target.ref, ScalarLayout.value, saved)
 			case LocalizedKind.collection:

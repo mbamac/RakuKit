@@ -291,6 +291,14 @@ extension CodeGenerator {
 				return false
 			}
 			routine = Runtime.itemFormRoutineName
+		} else if case .variable(let variable) = subject.kind, variable.sigil == .scalar, !isBoxed(variable.text),
+			keptArgumentParameters.isEmpty || !keepsArgument(variable.text)
+		{
+			// A variable written with `$` is a `Scalar` also where the
+			// code keeps its value without a container (a parameter). One
+			// bound with `:=`, and a parameter declared `is raw` or
+			// `is rw`, is whatever it was bound to.
+			routine = Runtime.scalarVariableObjectRoutineName
 		}
 		guard let native = runtime.findRoutine(routine) else {
 			return false

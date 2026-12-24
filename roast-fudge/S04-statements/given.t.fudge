@@ -6,6 +6,3 @@
 @@2 is($passed, 1,'when Type {}');
 #?rakukit emit }}}#`('end of the skipped assertions')
 #?rakukit skip 'stage 36: is rw trait on an attribute'
-# The yada statement ... is stage 32 (stubs); block 18.
-@@18 {
-#?rakukit skip 'stage 32: yada statement ...'

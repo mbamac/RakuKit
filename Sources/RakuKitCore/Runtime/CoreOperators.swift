@@ -759,6 +759,11 @@ enum CoreOperators {
 				"Cannot resolve caller \(routine)(\(operand)); the following candidates\nmatch the type but require mutable arguments:\n    (Mu:D $a is rw)"
 			)
 		}
+		if target.isProxy {
+			// The step starts from what the proxy says now; the store at
+			// its end goes to the code of the proxy.
+			_ = try runtime.fetchProxy(target.ref)
+		}
 		// A natively typed variable is not a plain scalar to the inline
 		// path of the instruction, which sends it here; its content is
 		// always a number of its kind, so the step is done in place. An

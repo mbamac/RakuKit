@@ -8,7 +8,7 @@ RakuKit is an interpreter of the Raku language written in Swift: a library for e
 ## Project status
 
 > [!IMPORTANT]
-> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–31 are done (as of 2026-12-24). The library version is 0.1.0, and the API may still change.
+> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–32 are done (as of 2026-12-24). The library version is 0.1.0, and the API may still change.
 
 Done so far:
 
@@ -22,14 +22,14 @@ Done so far:
 - **Arrays**: slices and subscript adverbs, `splice`, autovivification of nested containers, typed, packed native, shaped and multi-dimensional arrays.
 - **Hashes**: slices and subscript adverbs, `Map`, object hashes, iteration (`keys`, `values`, `kv`, `pairs`, `antipairs`, `invert`), `push` and `append`.
 
-Signatures (stage 31) are the latest addition: all 34 Roast files of the stage pass.
+The latest addition is stage 32, multi-dispatch and routine modifiers: redispatch (`callsame`, `nextsame`, `callwith`, `nextwith`, `samewith`), `.wrap`, `Proxy`, `return-rw`, `callframe` and `.assuming`; all 29 Roast files of the stage pass.
 
-Next: multi-dispatch in full, classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
+Next: classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
 
-Tests at the end of stage 31 (2026-12-24, debug build):
+Tests in the closing run of stage 32 (2026-12-24, debug build):
 
-- **Roast**: all 518 files of the passing list (`spectest.rakukit`, including 4 stress files) pass, 47548 assertions. Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
-- **Swift tests**: 5095 run, no failures, 75 known-issue reports (under `xcodebuild`: 9 skipped, 18 expected failures). The collector stress mode passes on the test suites changed in this stage, on the core tests and on the sanity programs.
+- **Roast**: all 547 files of the passing list (`spectest.rakukit`, including 4 stress files) pass, 48493 assertions. Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
+- **Swift tests**: 5236 run, no failures, 54 known-issue reports (under `xcodebuild`: 8 skipped, 23 expected failures). The collector stress mode passes on the test suites of this stage, on the core tests and on the sanity programs.
 
 ## The `rakuswift` tool
 

@@ -84,9 +84,13 @@ enum SignatureIntrospection {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		var passed = Value.absent
-		if arguments.count == 2, Captures.isCapture(runtime, runtime.heap.decont(arguments[1])) {
-			passed = runtime.heap.keep(runtime.heap.decont(arguments[1]))
-		} else {
+		if arguments.count == 2 {
+			let given = runtime.heap.decont(arguments[1])
+			if Captures.isCapture(&runtime, given) {
+				passed = runtime.heap.keep(given)
+			}
+		}
+		if passed.isAbsent {
 			var positional: [Value] = []
 			var index = 1
 			while index < arguments.count {
@@ -95,10 +99,20 @@ enum SignatureIntrospection {
 			}
 			passed = runtime.heap.keep(Captures.make(&runtime, positional: positional, named: []))
 		}
-		var candidates = [invocant]
+		var candidates = runtime.candidateValues(of: invocant)
 		if runtime.heap.isDispatcher(invocant) {
-			let declared = runtime.candidates(of: invocant)
-			candidates = runtime.candidateGroups(of: invocant).flatMap { $0 }.map { declared[$0] }
+			// Those a call would try, in that order; their conditions are
+			// asked below.
+			let list = Captures.positional(runtime, passed)
+			var positional: [Value] = []
+			var index = 0
+			while index < runtime.heap.listCount(list.ref) {
+				let slot = runtime.heap.listSlot(list.ref, Int64(index))
+				positional.append(slot.isAbsent ? runtime.listValue(list.ref, index) : slot)
+				index += 1
+			}
+			let named = Captures.entries(runtime, of: Captures.named(runtime, passed))
+			candidates = try runtime.acceptingCandidates(of: invocant, positional, named: named)
 		}
 		let signatureName = runtime.symbols.intern("signature")
 		let acceptsName = runtime.symbols.intern("ACCEPTS")

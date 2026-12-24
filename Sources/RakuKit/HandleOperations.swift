@@ -441,7 +441,8 @@ extension InterpreterCore {
 				}
 				return result
 			}
-			let method = runtime.symbols.intern("pairs")
+			// Read only: a set that can change gives plain pairs.
+			let method = runtime.pairsReader(of: target)
 			let given = try runtime.callMethod(method, on: target)
 			let answer = runtime.heap.keep(runtime.heap.decont(given))
 			guard let list = try walked(answer, &runtime) else {

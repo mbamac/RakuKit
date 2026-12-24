@@ -224,11 +224,14 @@ extension Expr {
 			if let scope = routine.scope {
 				head.append(scope.rawValue)
 			}
+			if routine.detachedName != nil {
+				head.append("anon")
+			}
 			if routine.multiplicity != .single {
 				head.append(routine.multiplicity.rawValue)
 			}
 			head.append("sub")
-			if let name = routine.name {
+			if let name = routine.name ?? routine.detachedName {
 				head.append(name.text)
 			}
 			var parts: [String] = []
@@ -342,11 +345,14 @@ extension Expr {
 			if let scope = method.scope {
 				head.append(scope.rawValue)
 			}
+			if method.detachedName != nil {
+				head.append("anon")
+			}
 			if method.multiplicity != .single {
 				head.append(method.multiplicity.rawValue)
 			}
 			head.append(method.keyword.rawValue)
-			if let name = method.name {
+			if let name = method.name ?? method.detachedName {
 				head.append(name)
 			}
 			var parts: [String] = []
@@ -525,6 +531,9 @@ extension Expr {
 				binding.scope.rawValue, [binding.signature.treeDescription, "(:= \(binding.value.treeDescription))"])
 		case .signatureLiteral(let literal):
 			return "(signature \(literal.signature.treeDescription))"
+		case .stubWithMessage(let stub, let message):
+			// `(!!! "text")`: the term and what it is told to say.
+			return "(\(stub.rawValue) \(message.treeDescription))"
 		case .stub(let stub):
 			return "(stub \(stub.rawValue))"
 		case .imaginary(let literal):

@@ -256,6 +256,12 @@ public struct CodeBuilder {
 	/// candidates that take a call equally well, it is the one called.
 	public var isDefaultCandidate = false
 
+	/// True for a `multi` candidate: code a dispatcher enters after it
+	/// has looked at the types of the arguments. When the signature is
+	/// not bound, a call that names the candidate itself goes the long
+	/// way, where its types are checked.
+	public var isChosenByTypes = false
+
 	/// What the declaration of the routine says about it beyond its
 	/// signature: the traits that change nothing in a call. They are kept
 	/// in the code object, where ``Heap/marks(ofCode:)`` reads them.
@@ -1199,6 +1205,15 @@ public struct CodeBuilder {
 		append(.control, sub: ControlOpcode.dispatch.rawValue, a: base.index, b: arguments.index)
 	}
 
+	/// Emits the entry of the routine a call goes on to; see
+	/// ``ControlOpcode/deferredEntry``.
+	///
+	/// - Parameter base: The register that receives the result; registers
+	///   above it are overwritten by the call.
+	public mutating func emitDeferredEntry(_ base: Register) {
+		append(.control, sub: ControlOpcode.deferredEntry.rawValue, a: base.index)
+	}
+
 	/// Emits a jump taken when a register holds a value: when the argument
 	/// of the parameter that lives in it was passed.
 	public mutating func emitJumpIfPresent(_ a: Register, to label: Label) {
@@ -1363,7 +1378,7 @@ public struct CodeBuilder {
 				case .leaveTo?, .endLeave?:
 					// Names no register.
 					reach = 0
-				case .jumpIfPresent?, .jumpIfSunk?, .endHandler?, .leaveReturn?, nil:
+				case .jumpIfPresent?, .jumpIfSunk?, .endHandler?, .leaveReturn?, .deferredEntry?, nil:
 					break
 				}
 			}
@@ -1640,6 +1655,9 @@ public struct CodeBuilder {
 		if isDefaultCandidate {
 			flags.insert(.isDefault)
 		}
+		if isChosenByTypes && !bindsSignature {
+			flags.insert(.typesUnchecked)
+		}
 		if parameters.contains(where: { $0.isConstrained }) {
 			flags.insert(.constrained)
 		}
@@ -1702,8 +1720,10 @@ public struct CodeBuilder {
 				bits |= ParameterBinding.wantsContainer
 			}
 			// A capture without a name is still made when a signature
-			// behind it takes it apart.
-			if parameter.kind == .capture && (!parameter.name.isEmpty || parameter.subSignature >= 0) {
+			// behind it takes it apart, or a condition looks at it.
+			if parameter.kind == .capture
+				&& (!parameter.name.isEmpty || parameter.subSignature >= 0 || parameter.constraint >= 0 || parameter.isConstrained)
+			{
 				bits |= ParameterBinding.keepsCapture
 			}
 			if parameter.kind == .slurpyPositional {
@@ -1769,7 +1789,9 @@ public struct CodeBuilder {
 				registerCount: Int32(registerCount),
 				// A signature that is bound stores a count no call passes,
 				// which sends every call the long way.
-				parameterCount: bindsSignature ? -1 : Int32(parameterCount)
+				// So does a `multi` candidate, which checks nothing
+				// itself.
+				parameterCount: bindsSignature || isChosenByTypes ? -1 : Int32(parameterCount)
 			),
 			instructionCount: Int32(wordCount),
 			requiredParameterCount: Int32(requiredCount),

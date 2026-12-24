@@ -67,11 +67,30 @@ enum CallRecordLayout {
 	static let dispatcher = 3
 	// In the record a constrained `multi` candidate holds: a cell of bytes,
 	// the rest of the plan of the call behind that candidate (see
-	// `Runtime.planRemainder`). Absent in the record of a `proto`, whose
+	// `Runtime.candidatesBehind`). Absent in the record of a `proto`, whose
 	// `{*}` chooses among all the candidates.
 	static let remaining = 4
+	// The routine the frame that holds the record is a call of, when the
+	// call has somewhere to go on to: a candidate a dispatcher chose, a
+	// method, a routine entered by a call that went on from another.
+	// Absent in the record of a `proto`, and in that of code called by
+	// itself: such a frame is no place to go on from.
+	static let callee = 5
+	// The wrappers of the routine as they were when the call started, a
+	// list, and how many of them the call still has in front of the
+	// routine itself; -1 when the routine has been reached. Absent for a
+	// routine nobody wrapped.
+	static let wrappers = 6
+	static let wrapNext = 7
+	// Where in the order of the invocant's classes the search for the
+	// next method goes on: an index, -1 when there is none left, absent
+	// while nobody has asked (the place is then found by the routine).
+	static let methodNext = 8
+	// The record of the call this one is a step of, when it is one: what
+	// is left there is what follows when nothing is left here.
+	static let outer = 9
 
-	static let fieldCount = 5
+	static let fieldCount = 10
 }
 
 /// Field indices of the failure of a type check, after the fields of every
@@ -522,6 +541,12 @@ extension Runtime {
 		// The dispatcher, when what runs is a candidate it chose: a
 		// constrained candidate keeps the rest of the plan.
 		var chooser = chosenBy
+		if deferralSupport.wrappedCount != 0 && entersWrappers(target, previous: previous) {
+			// A wrapped routine, or a wrapped dispatcher: its wrappers
+			// come first.
+			return try enterWrapped(
+				task, target, arguments, base: base, resultSlot: resultSlot, returnPC: returnPC, chooser: chosenBy, previous: previous)
+		}
 		if !heap.isInvocable(target) {
 			guard heap.isDispatcher(target) else {
 				throw notCallable(target)
@@ -535,6 +560,11 @@ extension Runtime {
 				chooser = target
 			}
 			target = .object(chosen.callee)
+			if !chosen.runsProto && deferralSupport.wrappedCount != 0 && entersWrappers(target, previous: previous) {
+				// A wrapped candidate.
+				return try enterWrapped(
+					task, target, arguments, base: base, resultSlot: resultSlot, returnPC: returnPC, chooser: chooser, previous: previous)
+			}
 		}
 		let code = heap.codeObject(of: target.ref)
 		let info = heap.codePayload(code)
@@ -545,6 +575,13 @@ extension Runtime {
 			// The number of positional arguments is judged first, as in a
 			// signature that is bound.
 			try checkArgumentCount(target.ref, arguments.positionalCount)
+			// Asked about the dispatcher first: a candidate it chose
+			// goes past with that one comparison.
+			if chooser.isAbsent, previous.isAbsent, info.pointee.signatureFlags & SignatureFlags.typesUnchecked.rawValue != 0 {
+				// A `multi` candidate called as a value: no dispatcher
+				// has looked at the types of the arguments.
+				try checkUnchosenCandidate(code, arguments)
+			}
 			if arguments.namedCount > 0 && info.pointee.signatureFlags & SignatureFlags.ignoresNamed.rawValue == 0 {
 				throw unexpectedNamedArgument(arguments, 0)
 			}
@@ -586,7 +623,7 @@ extension Runtime {
 			slot += 1
 		}
 		let bound = heap.scopedRootPointer(first)
-		try bindSignature(code, arguments, into: bound, dispatcher: dispatcher, chooser: chooser, previous: previous)
+		try bindSignature(code, arguments, into: bound, dispatcher: dispatcher, chooser: chooser, previous: previous, callee: target)
 		slot = 0
 		while slot < slots {
 			registers[base + slot] = bound[slot]
@@ -646,13 +683,18 @@ extension Runtime {
 	// parameters from left to right (a type that does not fit, a required
 	// named argument that is missing), then named arguments nobody asked
 	// for.
+	//
+	// `callee` is the routine the frame is going to be a call of, when the
+	// binding is that of a call: the record of the call names it where the
+	// call has somewhere to go on to (`Redispatch.swift`).
 	mutating func bindSignature(
 		_ code: ObjRef,
 		_ arguments: CallArguments,
 		into bound: UnsafeMutablePointer<Value>?,
 		dispatcher: Value,
 		chooser: Value,
-		previous: Value
+		previous: Value,
+		callee: Value = Value(tagWord: Value.absentTag, payload: 0)
 	) throws(Raise) {
 		// The parameters are read as plain numbers, from the table of the
 		// code object: nothing is copied and nothing is counted on the way.
@@ -714,10 +756,25 @@ extension Runtime {
 				} else if kind == ParameterInfo.Kind.slurpyNamed.rawValue {
 					bound[slot] = slurpNamed(arguments, declaredBy: info, slot: slot)
 				} else if kind == ParameterInfo.Kind.arguments.rawValue {
-					if chooser.isObject || previous.isObject {
-						bound[slot] = makeCandidateRecord(arguments, of: code, chooser: chooser, previous: previous)
+					if !dispatcher.isObject && (chooser.isObject || previous.isObject) {
+						bound[slot] = makeCandidateRecord(arguments, of: code, callee: callee, chooser: chooser, previous: previous)
 					} else {
-						bound[slot] = makeCallRecord(arguments, dispatcher: dispatcher)
+						let record = makeCallRecord(arguments, dispatcher: dispatcher)
+						if dispatcher.isObject && previous.isObject {
+							// A `proto` that is a step of another call:
+							// what is left of that call follows its
+							// candidates.
+							heap.setField(record.ref, CallRecordLayout.outer, previous)
+						}
+						if !dispatcher.isObject && callee.isObject && info.pointee.closureType.raw != 0
+							&& types.isSubtype(info.pointee.closureType, of: .method)
+						{
+							// A method always has somewhere to go on to:
+							// the classes behind the one that declares it.
+							// Nothing was allocated since the record was.
+							heap.setField(record.ref, CallRecordLayout.callee, callee)
+						}
+						bound[slot] = record
 					}
 				} else if parameter.pointee.flags & ParameterBinding.keepsCapture != 0 {
 					// `|c`: what no parameter in front of it took.
@@ -2073,33 +2130,67 @@ extension Runtime {
 	// The record a constrained `multi` candidate is given: the arguments of
 	// the call, the dispatcher, and the rest of the plan behind the
 	// candidate. `chooser` is the dispatcher that has just chosen the
-	// candidate, whose plan is then made once more to find what follows
-	// it; `previous` is the record of the candidate that declined the call
-	// and handed it on, whose rest has been taken up by one.
-	mutating func makeCandidateRecord(_ arguments: CallArguments, of code: ObjRef, chooser: Value, previous: Value) -> Value {
+	// candidate, whose candidates are then walked once more to find what
+	// follows it; `previous` is the record of the candidate that declined
+	// the call and handed it on, or of the call that went on to this one,
+	// whose rest has been taken up by one. `callee` is the candidate, the
+	// routine the record says its frame is a call of.
+	//
+	// The rest is every candidate behind this one that takes the
+	// arguments, not only those a candidate that declines hands the call
+	// on to: a candidate that takes the call can still go on to the ones
+	// behind it (`callsame`).
+	//
+	// With both, the candidate was chosen by a dispatcher that is itself a
+	// step of another call (a `multi` used as a wrapper, the `proto` a
+	// wrapper went on to): what is left of that call follows the
+	// candidates, as `outer`. A `previous` that holds wrappers is a step
+	// through the wrappers of a routine (`Wrapping.swift`): the record of
+	// a wrapper is that step itself, and the record of the routine, once
+	// the wrappers are behind, is what the routine would have had.
+	mutating func makeCandidateRecord(_ arguments: CallArguments, of code: ObjRef, callee: Value, chooser: Value, previous: Value) -> Value {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
-		var dispatcher = chooser
-		var rest: [UInt8] = []
-		if previous.isObject {
-			dispatcher = heap.field(previous.ref, CallRecordLayout.dispatcher)
-			let numbers = planIndices(heap.field(previous.ref, CallRecordLayout.remaining).ref)
-			for number in numbers.dropFirst() {
+		let record = heap.keep(makeCallRecord(arguments, dispatcher: .absent))
+		heap.setField(record.ref, CallRecordLayout.callee, callee)
+		if chooser.isObject {
+			heap.setField(record.ref, CallRecordLayout.dispatcher, chooser)
+			let cell = heap.makeBytes(candidatesBehind(code, of: chooser.ref, arguments))
+			heap.setField(record.ref, CallRecordLayout.remaining, .object(cell))
+			if previous.isObject {
+				heap.setField(record.ref, CallRecordLayout.outer, previous)
+			}
+			return record
+		}
+		// `previous` alone.
+		let steps = heap.field(previous.ref, CallRecordLayout.wrappers).isObject
+		let remaining = heap.field(previous.ref, CallRecordLayout.remaining)
+		heap.setField(record.ref, CallRecordLayout.dispatcher, heap.field(previous.ref, CallRecordLayout.dispatcher))
+		heap.setField(record.ref, CallRecordLayout.outer, heap.field(previous.ref, CallRecordLayout.outer))
+		if steps {
+			// The candidates left are those behind the wrapped routine,
+			// which is not among them.
+			heap.setField(record.ref, CallRecordLayout.remaining, remaining)
+			heap.setField(record.ref, CallRecordLayout.methodNext, heap.field(previous.ref, CallRecordLayout.methodNext))
+			let left = heap.field(previous.ref, CallRecordLayout.wrapNext)
+			if left.isInt && left.intValue >= 0 {
+				// A wrapper: its frame is a step of the call of the
+				// routine it wraps.
+				heap.setField(record.ref, CallRecordLayout.callee, heap.field(previous.ref, CallRecordLayout.callee))
+				heap.setField(record.ref, CallRecordLayout.wrappers, heap.field(previous.ref, CallRecordLayout.wrappers))
+				heap.setField(record.ref, CallRecordLayout.wrapNext, left)
+			}
+			return record
+		}
+		if remaining.isObject {
+			// The first of the candidates left is this one.
+			var rest: [UInt8] = []
+			for number in planIndices(remaining.ref).dropFirst() {
 				withUnsafeBytes(of: number) { rest.append(contentsOf: $0) }
 			}
-		} else {
-			let plan = buildPlan(chooser.ref, arguments)
-			let all = heap.field(chooser.ref, DispatcherLayout.candidates).ref
-			var own = -1
-			for index in plan.candidates where heap.codeObject(of: heap.listSlot(all, Int64(index)).ref) == code {
-				own = index
-				break
-			}
-			rest = planRemainder(plan, after: own)
+			let cell = heap.makeBytes(rest)
+			heap.setField(record.ref, CallRecordLayout.remaining, .object(cell))
 		}
-		let record = heap.keep(makeCallRecord(arguments, dispatcher: dispatcher))
-		let cell = heap.makeBytes(rest)
-		heap.setField(record.ref, CallRecordLayout.remaining, .object(cell))
 		return record
 	}
 
@@ -2128,7 +2219,11 @@ extension Runtime {
 
 	@inline(never)
 	mutating func noDispatcher(_ name: String) -> Raise {
-		raise(.noDispatcher, "\(name) is not in the dynamic scope of a dispatcher")
+		raise(
+			.noDispatcher,
+			"\(name) is not in the dynamic scope of a dispatcher",
+			fields: [FaultField("redispatcher", .string(name))]
+		)
 	}
 
 	// MARK: Control instructions
@@ -2201,6 +2296,9 @@ extension Runtime {
 			let site = record.constants[Instruction.wide(word)]
 			return try callWith(task, base: (regs - task.pointee.registers) + a + 1, site: site.ref, returnPC: pc)
 
+		case .deferredEntry:
+			return try enterDeferred(task, pc, result: a)
+
 		case .dispatch:
 			let record = regs[Instruction.b(word)]
 			let running = task.pointee.frames[task.pointee.frameCount - 1].callee
@@ -2239,7 +2337,7 @@ extension Runtime {
 				resultSlot: base - 1,
 				returnPC: pc,
 				chosenBy: .object(dispatcher),
-				previous: .absent
+				previous: heap.field(record.ref, CallRecordLayout.outer)
 			)
 
 		case .returnFrom:
@@ -2519,6 +2617,27 @@ extension Runtime {
 	// ends a routine that made no token for it. The frames above that one
 	// are given up on the way and none is added, so the number means the
 	// same frame until the return arrives.
+	// Tells whether a frame of a task that waits for a value of the
+	// producer `task` runs for, directly or through other producers,
+	// holds the token of a routine.
+	func heldByConsumer(_ token: Value, of task: UnsafeMutablePointer<VMTask>) -> Bool {
+		guard token.isContainer else {
+			return false
+		}
+		var waiting = task.pointee.consumer
+		while let current = waiting {
+			var depth = current.pointee.frameCount - 1
+			while depth >= 0 {
+				if frameHolds(token, current, at: depth) {
+					return true
+				}
+				depth -= 1
+			}
+			waiting = current.pointee.consumer
+		}
+		return false
+	}
+
 	func frameHolds(_ token: Value, _ task: UnsafeMutablePointer<VMTask>, at depth: Int) -> Bool {
 		if token.isInt {
 			return Int(token.intValue) == depth
@@ -2593,7 +2712,7 @@ extension Runtime {
 				depth -= 1
 			}
 		}
-		if target < 0 {
+		if target < 0 && !heldByConsumer(token, of: task) {
 			throw raise(
 				.controlFlowReturn,
 				"Attempt to return outside of immediately-enclosing Routine (i.e. `return` execution is outside the dynamic scope of the Routine where `return` was used)",
@@ -2602,8 +2721,11 @@ extension Runtime {
 		}
 		// A frame a running leave action was called above does not end
 		// before the action has: such a return travels like one that aims
-		// below the loop, and gets as far as the action.
-		if target >= floor && target > leaveBarrier(task, floor: floor) {
+		// below the loop, and gets as far as the action. So does a return
+		// out of a producer (a block of a lazy `map`, a `gather`) whose
+		// routine waits in the task that asked for the value: the
+		// producer ends, and the return goes on where that task stands.
+		if target >= 0 && target >= floor && target > leaveBarrier(task, floor: floor) {
 			return try completeReturn(task, to: target, value, floor: floor, pc)
 		}
 		// The token and the value travel in the slot of the pending

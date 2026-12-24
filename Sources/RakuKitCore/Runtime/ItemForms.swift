@@ -91,13 +91,46 @@ extension Runtime {
 	}
 }
 
+extension Runtime {
+	/// The name of the routine behind `.VAR` of a variable written with
+	/// the sigil `$`: one argument, what the variable stands for. Such a
+	/// variable is a `Scalar` to a program also where the code keeps its
+	/// value without a container (a parameter): the answer is then a
+	/// read-only `Scalar` that holds the value, made for the asking.
+	/// Anything else answers as ``variableObjectRoutineName`` does. No
+	/// program can write the name.
+	public static let scalarVariableObjectRoutineName = "variable object of a scalar"
+}
+
 enum CoreItemForms {
+	// See `Runtime.scalarVariableObjectRoutineName`.
+	static func scalarVariableObject(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, Runtime.scalarVariableObjectRoutineName, &runtime)
+		let value = arguments[0]
+		guard !value.isContainer else {
+			return try variableObject(&runtime, arguments)
+		}
+		// The argument lies in a register of the caller.
+		let container = runtime.makeScalar(descriptor: runtime.core.itemDescriptor)
+		runtime.heap.setField(container.ref, ScalarLayout.value, value)
+		return .object(container.ref)
+	}
+
 	// See `Runtime.variableObjectRoutineName`.
 	static func variableObject(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(1, arguments, Runtime.variableObjectRoutineName, &runtime)
 		let value = arguments[0]
 		guard value.isContainer else {
 			return value
+		}
+		if value.isPlainContainer {
+			// The cell of a variable that is bound to a `Proxy`: the
+			// variable is the proxy. No other container holds one as its
+			// content.
+			let held = runtime.heap.field(value.ref, ScalarLayout.value)
+			if held.isProxy {
+				return .object(held.ref)
+			}
 		}
 		if let element = runtime.packedReferenceTarget(value.ref) {
 			// The stand-in of an element of an array of a native type is

@@ -65,6 +65,31 @@ enum TextForms {
 	// `Mu.gist`: the name in parentheses for a type object. A defined object
 	// of a type without its own `gist` shows as a constructor call; without
 	// attributes that call has no arguments.
+	// Installed after the other built-ins, so that the native functions
+	// registered before keep their numbers.
+	static func installRoutine(into runtime: inout Runtime) {
+		runtime.registerRoutine("gist", gistRoutine)
+	}
+
+	// `gist(VALUE)`: the method of the value. With no value or several,
+	// that of the list of them.
+	static func gistRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let method = runtime.symbols.intern("gist")
+		if arguments.count == 1 {
+			return try runtime.callMethod(method, on: arguments[0])
+		}
+		var values: [Value] = []
+		var index = 0
+		while index < arguments.count {
+			values.append(arguments[index])
+			index += 1
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let list = runtime.heap.keep(runtime.makeList(values))
+		return try runtime.callMethod(method, on: list)
+	}
+
 	static func muGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {

@@ -97,7 +97,7 @@ struct BytecodeTests {
 
 	@Test func everyOpcodeHasExactlyOneOperandShape() {
 		let groups: [(OperandShape, [Opcode])] = [
-			(.register, [.loadNil, .loadCurrentCode, .ret]),
+			(.register, [.loadNil, .loadCurrentCode, .ret, .handOut]),
 			(.registerPair, [.move, .decont, .assign, .neg, .preInc, .preDec, .postInc, .postDec, .toBool, .not]),
 			(.registerTriple, [.add, .sub, .mul, .mod, .concat, .numEq, .numNe, .numLt, .numLe, .numGt, .numGe, .atPos]),
 			(.registerPairImmediate, [.addImm, .mulImm, .modImm, .item]),
@@ -322,6 +322,7 @@ struct BytecodeTests {
 		builder.emitLoadBool(t3, false)
 		builder.emit(.loadNil, t3)
 		builder.emit(.loadCurrentCode, t3)
+		builder.emit(.handOut, t3)
 		builder.emit(.decont, t4, p0)
 		builder.emit(.newScalar, t4, descriptor)
 		builder.emit(.assign, t4, p1)
@@ -368,6 +369,7 @@ struct BytecodeTests {
 		builder.emitEndHandler(p0)
 		builder.emitEndLeave()
 		builder.emitDefinedness(t2, of: p0)
+		builder.emitDeferredEntry(t0)
 		// The nested code of a closure is a constant of the enclosing code, a
 		// value that exists before the enclosing code is finished.
 		var nested = CodeBuilder(name: "nested", parameterCount: 0)
@@ -397,6 +399,7 @@ struct BytecodeTests {
 			"loadBool r5, false",
 			"loadNil r5",
 			"loadCurrentCode r5",
+			"handOut r5",
 			"decont r6, r0",
 			"newScalar r6, k3 (<ContainerDescriptor>)",
 			"assign r6, r1",
@@ -453,6 +456,7 @@ struct BytecodeTests {
 			"endHandler r0, r0",
 			"endLeave r0, r0",
 			"definedness r4, r0",
+			"deferredEntry r2, r0",
 			"closure r2, k7 (<Code>)",
 			"loadCapture r2, 0",
 			"newArray r2, k3 (<ContainerDescriptor>)",

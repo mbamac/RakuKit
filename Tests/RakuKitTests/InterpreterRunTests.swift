@@ -38,7 +38,8 @@ struct SourceNameTests {
 	func lineOfTheCall() throws {
 		let host = try CollectedInterpreter()
 		let value = try host.interpreter.evaluate("sub f { callframe(1).line() }\n\nf()", sourceName: "n")
-		#expect(value.int == 3)
+		// The line of a frame is a string.
+		#expect(value.string == "3")
 	}
 }
 

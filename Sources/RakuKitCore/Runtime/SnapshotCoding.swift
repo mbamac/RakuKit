@@ -819,6 +819,7 @@ extension RuntimeTables {
 		writer.root(junctionSupport.methodDriver)
 		writer.plain(warningMark)
 		writer.plain(warningCaller)
+		writer.root(deferralDriver)
 	}
 
 	static func decode(_ reader: inout SnapshotReader) throws(SnapshotCodingFailure) -> RuntimeTables {
@@ -961,6 +962,7 @@ extension RuntimeTables {
 		junctionSupport.methodDriver = try reader.root()
 		let warningMark = try reader.plain(RootIndex.self)
 		let warningCaller = try reader.plain(RootIndex.self)
+		let deferralDriver = try reader.root()
 		return RuntimeTables(
 			core: core,
 			operatorValues: operatorValues,
@@ -992,7 +994,8 @@ extension RuntimeTables {
 			compileTimeExceptionRoot: compileTimeExceptionRoot,
 			junctionSupport: junctionSupport,
 			warningMark: warningMark,
-			warningCaller: warningCaller
+			warningCaller: warningCaller,
+			deferralDriver: deferralDriver
 		)
 	}
 }

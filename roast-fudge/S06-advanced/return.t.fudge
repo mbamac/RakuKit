@@ -1,0 +1,2 @@
+# return from a parameter default passes.
+~~ is-deeply sub foo($x = return 42) { 70 }(), 42,

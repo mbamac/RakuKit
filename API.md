@@ -159,6 +159,8 @@ Reads of simple values are strict, without conversion: each returns `nil` unless
 
 Reads do not throw errors.
 
+The type of a read follows the Raku type: for example, `callframe(N).line` in a program is a `Str`, so the host reads it with `string`, not `int`.
+
 ### Calling
 
 - `call(_ arguments: RakuValue..., named: [String: RakuValue] = [:]) throws -> RakuValue` and `call(with: [RakuValue], named:)` — calls the value as code, `$value(…)`. The result comes back without a container and is not checked: a `Failure` comes back as a handle (`isDefined == false`, `typeName == "Failure"`), it is not thrown. `@discardableResult`.

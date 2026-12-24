@@ -246,7 +246,7 @@ enum TypeAndEquivalence {
 		if Paths.isPath(runtime, a) && Paths.isPath(runtime, b) {
 			return Paths.equivalent(runtime, a, b)
 		}
-		if Captures.isCapture(runtime, a) && Captures.isCapture(runtime, b) {
+		if Captures.isCapture(&runtime, a) && Captures.isCapture(&runtime, b) {
 			return try Captures.equivalent(&runtime, a, b)
 		}
 		if Versions.isVersion(runtime, a) && Versions.isVersion(runtime, b) {

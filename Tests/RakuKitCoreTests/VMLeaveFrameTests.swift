@@ -580,7 +580,7 @@ struct VMLeaveActionBehaviourTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func aReturnToARoutineBelowTheScopeIsIgnoredAndTheNextActionsRun(mode: HeapMode) throws {
+	func aReturnToARoutineBelowTheScopeEndsItAndTheNextActionsRun(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
 		let log = CallLog()
 		let say = registerLog(&runtime, log)
@@ -593,9 +593,10 @@ struct VMLeaveActionBehaviourTests {
 		let outcome = runCodeKeepingResult(&runtime, owner)
 		let result = try ownerResult(&runtime, outcome)
 		let errorIsException = runtime.isException(result.error)
-		// The routine went on to its end, so its own value came out of it.
-		#expect(log.texts == ["a", "b", "after scope"])
-		#expect(result.value == .int(5))
+		// The return of the action ends the routine: what stands behind the
+		// scope does not run, and the value of the `return` comes out.
+		#expect(log.texts == ["a", "b"])
+		#expect(result.value == .int(99))
 		#expect(!errorIsException)
 	}
 
@@ -1093,7 +1094,8 @@ struct VMLeaveSurroundingsTests {
 		let errorIsException = runtime.isException(result.error)
 		// Level 1 is the code the action is called through; 2 is the frame
 		// that is left, at the jump; 3 is the code that called that frame.
-		#expect(log.numbers == [42, 7])
+		// The line of a frame is a string.
+		#expect(log.texts == ["42", "7"])
 		#expect(!errorIsException)
 	}
 }

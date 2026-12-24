@@ -1,0 +1,2 @@
+# nextcallee through candidates that unpack passes.
+~~ is def_unpack([1,2,3]), 'nc1:nc2:2,8,18',

@@ -712,8 +712,11 @@ struct RoutineListingTests {
 		let lines = try disassembly(of: "multi f($a) { 1 }; multi f($a, $b) { 2 }")
 		#expect(lines.count(of: "closure") == 2, "\(lines)")
 		// One call makes the dispatcher, one adds each candidate, and one
-		// hands the name to the runtime so that the next unit sees it.
-		#expect(lines.count(of: "callNative") == 4, "\(lines)")
+		// hands the name to the runtime so that the next unit sees it. The
+		// value of a `multi` declaration where it stands is its candidate,
+		// not the set: one call each asks for it.
+		#expect(lines.count(of: "callNative") == 6, "\(lines)")
+		#expect(lines.filter { $0.hasSuffix("candidate as declared") }.count == 2, "\(lines)")
 		#expect(lines.filter { $0.hasSuffix("add-candidate") }.count == 2, "\(lines)")
 		#expect(lines.filter { $0.hasSuffix("export-routine") }.count == 1, "\(lines)")
 	}

@@ -256,7 +256,7 @@ enum CoreLists {
 			// An object whose class answers the subscript itself.
 			let receiver = runtime.heap.decont(target)
 			let forStore = instruction & Instruction.storeMark != 0
-			if !runtime.heap.isList(receiver),
+			if runtime.classMayAnswer(receiver, positional: true),
 				let found = try runtime.elementThroughMethod(receiver, index, positional: true, forStore: forStore)
 			{
 				return found

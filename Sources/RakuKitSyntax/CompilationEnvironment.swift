@@ -104,6 +104,28 @@ public protocol CompilationEnvironment: AnyObject {
 	/// - Parameter declaration: The routine; its name is never nil.
 	func routineCompleted(_ declaration: RoutineDeclaration)
 
+	/// Tells the environment that a class, a grammar or a role declared
+	/// with a name has been read to its end.
+	///
+	/// The name was declared before the body (``declare(_:)``); this call
+	/// hands over the whole node once the scope of the body is closed, the
+	/// uses of attributes in it have been checked, and the scope the
+	/// declaration stands in is the current one again. The parser calls
+	/// it before it reads on, so code that runs while the rest of the text
+	/// is read may use the type from then on. The node is in the syntax
+	/// tree as well, at its place. A class or a role without a name is not
+	/// announced.
+	///
+	/// A type whose body only says that it is still to be written
+	/// (``CompletedType/isStub``) is announced like any other. A later
+	/// declaration of the same name in the same scope then defines it and
+	/// is no redeclaration, which ``declare(_:)`` for that later one has
+	/// to allow; a stub that nothing defines by the end of the unit is
+	/// for the environment to report.
+	/// - Parameter declaration: The class, grammar or role.
+	/// - Throws: An error when the type cannot be taken as it is.
+	func typeCompleted(_ declaration: CompletedType) throws
+
 	/// Finds a character by its Unicode name, as written in `\c[…]`.
 	/// - Parameter name: The name as written, without the surrounding space;
 	///   letter case and the amount of space between its words do not matter.
@@ -193,7 +215,58 @@ public struct EnclosingObject: Equatable, Sendable {
 	}
 }
 
+/// A class, a grammar or a role that has been read to its end, as
+/// ``CompilationEnvironment/typeCompleted(_:)`` hands it over.
+public enum CompletedType: Equatable, Sendable {
+	/// A class or, with ``ClassDeclaration/isGrammar``, a grammar.
+	case classDeclaration(ClassDeclaration)
+	/// A role.
+	case roleDeclaration(RoleDeclaration)
+
+	/// The name of the type, as declared.
+	public var name: Name {
+		switch self {
+		case .classDeclaration(let declaration): return declaration.name
+		case .roleDeclaration(let declaration): return declaration.name
+		}
+	}
+
+	/// The source covered by the name.
+	public var nameRange: SourceRange {
+		switch self {
+		case .classDeclaration(let declaration): return declaration.nameRange
+		case .roleDeclaration(let declaration): return declaration.nameRange
+		}
+	}
+
+	/// The body of the type.
+	public var body: Block {
+		switch self {
+		case .classDeclaration(let declaration): return declaration.body
+		case .roleDeclaration(let declaration): return declaration.body
+		}
+	}
+
+	/// True when the body is one of the terms `...`, `!!!` and `???`
+	/// alone, without a text and without anything else: the type is only
+	/// announced, and a later declaration of its name defines it.
+	public var isStub: Bool {
+		let statements = body.statements
+		guard statements.count == 1, case .expression(let expression) = statements[0].kind,
+			case .stub = expression.kind
+		else {
+			return false
+		}
+		return true
+	}
+}
+
 extension CompilationEnvironment {
+	/// Does nothing: an environment that runs no code while it reads and
+	/// keeps no list of types has no use for the declaration.
+	public func typeCompleted(_ declaration: CompletedType) throws {
+	}
+
 	/// Nothing: text is taken to stand on its own.
 	public func enclosingObject() -> EnclosingObject? {
 		return nil

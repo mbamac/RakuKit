@@ -1,0 +1,10 @@
+# The three wrap subtests pass.
+~~ {
+~~2 {
+# Without a marker to use it, the test count set for this block would be taken by
+# the "sub (|args)" line inside it and fudge would warn. A closing brace in
+# column 0 clears the count, so a statement that does nothing and ends in one is
+# emitted (emit joins its text with the next line, hence the semicolon).
+#?rakukit emit #`('fudge: clear the unused block test count') if False {
+#?rakukit emit };
+~~3 {

@@ -182,7 +182,6 @@ struct TrigonometryClassProgramTests {
 		ErrorCase("say 1; exp('0')", "X::TypeCheck::Argument", "will never work"),
 		ErrorCase("say 1; cis(Str)", "X::TypeCheck::Argument", "will never work"),
 		ErrorCase("say 1; cis('0')", "X::TypeCheck::Argument", "will never work"),
-		ErrorCase("say 1; my str $x; exp($x)", "X::TypeCheck::Argument", "will never work"),
 		ErrorCase("class U { }; say 1; exp(U)", "X::TypeCheck::Argument", "will never work"),
 		ErrorCase("say 1; cis(Complex)", "X::TypeCheck::Argument", "will never work"),
 	]
@@ -198,11 +197,24 @@ struct TrigonometryClassProgramTests {
 	func neverWorks(_ errorCase: ErrorCase) throws {
 		let host = try CollectedInterpreter()
 		let result = host.run(errorCase.source)
-		withKnownIssue("the description of a built-in routine has no parameter types, so the call is refused only when it runs") {
-			#expect(
-				result.error?.typeName.hasPrefix(errorCase.typeName) == true,
-				"\(errorCase.source.debugDescription): \(String(describing: result.error))")
-			#expect(result.error?.message.contains(errorCase.fragment) == true, "\(errorCase.source.debugDescription)")
+		#expect(
+			result.error?.typeName.hasPrefix(errorCase.typeName) == true,
+			"\(errorCase.source.debugDescription): \(String(describing: result.error))")
+		#expect(result.error?.message.contains(errorCase.fragment) == true, "\(errorCase.source.debugDescription)")
+		#expect(result.printed.isEmpty, "\(errorCase.source.debugDescription)")
+	}
+
+	static let nativeArgumentCases: [ErrorCase] = [
+		ErrorCase("say 1; my str $x; exp($x)", "X::TypeCheck::Argument", "will never work")
+	]
+
+	@Test("a native string is refused while compiling", arguments: TrigonometryClassProgramTests.nativeArgumentCases)
+	func nativeArgument(_ errorCase: ErrorCase) throws {
+		let host = try CollectedInterpreter()
+		let result = host.run(errorCase.source)
+		#expect(result.error != nil, "\(errorCase.source.debugDescription)")
+		withKnownIssue("the type of a native variable is not used by the check of a built-in call") {
+			#expect(result.error?.typeName.hasPrefix(errorCase.typeName) == true, "\(errorCase.source.debugDescription)")
 			#expect(result.printed.isEmpty, "\(errorCase.source.debugDescription)")
 		}
 	}

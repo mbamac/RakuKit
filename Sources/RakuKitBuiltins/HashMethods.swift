@@ -229,7 +229,8 @@ enum HashMethods {
 	// makes one with the same types of keys and values, and nothing else
 	// of the hash.
 	//
-	// A type derived from one of the two cannot be made this way yet; it
+	// A class derived from one of the two, without attributes of its own,
+	// gets a new object of the class with the same pairs; any other type
 	// gets the answer the constructor of every other type gives.
 	static func mapNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
@@ -245,8 +246,13 @@ enum HashMethods {
 			if let made = try runtime.makeObjectHash(ofType: type, holding: arguments, from: 1) {
 				return try store(&runtime, named, into: made)
 			}
-			_ = try runtime.makeInstance(of: type)
-			throw runtime.raise(.notYetImplemented, "The default constructor of \(runtime.types.name(of: type)) not yet implemented. Sorry.")
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let made = runtime.heap.keep(try runtime.makeInstance(of: type))
+			guard runtime.heap.isHash(made) else {
+				throw runtime.raise(.notYetImplemented, "The default constructor of \(runtime.types.name(of: type)) not yet implemented. Sorry.")
+			}
+			return try fill(&runtime, made, from: arguments, mutable: runtime.types.isSubtype(type, of: .hash))
 		}
 		if type == .hash, let typed = runtime.typedContainerObject(of: invocant) {
 			// The type of the values is not part of the type the object
@@ -257,6 +263,34 @@ enum HashMethods {
 			return try newMap(&runtime, arguments)
 		}
 		return try buildHash(&runtime, arguments, from: 1, named: arguments.count == 1)
+	}
+
+	// Puts into a new, rooted hash of a derived class what `Hash.new`, or
+	// `Map.new` for one that cannot be changed, would hold for the same
+	// arguments, and gives the hash.
+	static func fill(
+		_ runtime: inout Runtime, _ made: Value, from arguments: Arguments, mutable: Bool
+	) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let built: Value
+		if mutable {
+			built = try buildHash(&runtime, arguments, from: 1, named: arguments.count == 1)
+		} else {
+			built = try newMap(&runtime, arguments)
+		}
+		let source = runtime.heap.keep(built)
+		var entry = 0
+		while entry < runtime.heap.hashEntryCount(source.ref) {
+			let key = runtime.heap.hashEntryKey(source.ref, entry)
+			if !key.isAbsent {
+				// The slot stays in the hash just built, which is rooted.
+				let slot = runtime.heap.hashEntrySlot(source.ref, entry)
+				runtime.hashBind(made.ref, key: runtime.heap.string(of: key), slot)
+			}
+			entry += 1
+		}
+		return made
 	}
 
 	// `Map.new(…)`. A pair or a hash gives its value as it holds it: a

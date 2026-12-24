@@ -55,6 +55,9 @@ extension Compiler {
 		// the methods that walk with them.
 		"core::Iterators",
 		"core::Lists",
+		// Priming (`.assuming`) walks the parameters of a routine with the
+		// methods of lists.
+		"core::Priming",
 		"core::Sets",
 		// After the sets: grouping into a bag or a mix extends their types.
 		"core::Grouping",

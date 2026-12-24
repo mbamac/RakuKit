@@ -98,11 +98,19 @@ extension CodeGenerator {
 			for declared in environment.declarations(in: current) where !seen.contains(declared.name) {
 				seen.insert(declared.name)
 				// A name with the separator in it cannot be told from two.
-				guard !declared.name.contains(CodeGenerator.contextNameSeparator), let location = locate(declared.name) else {
+				guard !declared.name.contains(CodeGenerator.contextNameSeparator) else {
 					continue
 				}
-				names.append(declared.name)
-				locations.append(location)
+				if let location = locate(declared.name) {
+					names.append(declared.name)
+					locations.append(location)
+				} else if let routine = try compileTimeRoutineLocation(declared.name, &runtime) {
+					// Code that runs while the program is read: a routine
+					// of the program read so far is one a text compiled
+					// from here can call.
+					names.append(declared.name)
+					locations.append(routine)
+				}
 			}
 			scope = environment.parent(of: current)
 		}

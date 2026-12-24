@@ -19,21 +19,27 @@ struct SignatureKnownGapProgramTests {
 	]
 
 	@Test("a call of a built-in routine with a type it never takes does not compile", arguments: SignatureKnownGapProgramTests.builtinTypeCases)
-	func builtinType(_ testCase: RaisedCase) {
-		withKnownIssue("the types of the arguments of a built-in routine are checked only when the call runs") {
-			try expectRaised(testCase)
-		}
+	func builtinType(_ testCase: RaisedCase) throws {
+		try expectRaised(testCase)
+	}
+
+	static let returnRwCases: [PrintedCase] = [
+		PrintedCase(#"sub f(--> 5) { return-rw 3 }; say f()"#, "3\n")
+	]
+
+	@Test("return-rw in a routine with a value after the arrow", arguments: SignatureKnownGapProgramTests.returnRwCases)
+	func returnRw(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let controlCases: [PrintedCase] = [
-		PrintedCase(#"sub f(--> 5) { return-rw 3 }; say f()"#, "3\n"),
 		PrintedCase(#"say &callsame.signature.raku"#, ":()\n"),
 		PrintedCase(#"say &proceed.signature.raku"#, ":( --> Nil)\n"),
 	]
 
-	@Test("return-rw, callsame and proceed", arguments: SignatureKnownGapProgramTests.controlCases)
+	@Test("the signatures of callsame and proceed", arguments: SignatureKnownGapProgramTests.controlCases)
 	func control(_ testCase: PrintedCase) {
-		withKnownIssue("return-rw, callsame and proceed are not there yet") {
+		withKnownIssue("callsame and proceed do not describe their parameters yet") {
 			try expectListProgram(testCase)
 		}
 	}

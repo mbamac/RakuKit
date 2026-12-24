@@ -32,6 +32,225 @@ enum CodeIntrospection {
 		runtime.addMethod("raku", to: .routine, codeRaku)
 	}
 
+	// Installed after the other built-ins, so that the native functions
+	// registered before keep their numbers.
+	static func installCandidates(into runtime: inout Runtime) {
+		runtime.addMethod("candidates", to: .code, codeCandidates)
+		runtime.addMethod("is_dispatcher", to: .code, codeIsDispatcher)
+		runtime.addMethod("multi", to: .routine, routineIsMulti)
+		runtime.addMethod("dispatcher", to: .routine, routineDispatcher)
+		let marks: [(name: String, mark: RoutineMarks)] = [("rw", .returnsContainer), ("yada", .stub)]
+		for entry in marks {
+			let (name, mark) = entry
+			runtime.addMethod(name, to: .routine) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+				try routineHas(&runtime, arguments, name, mark)
+			}
+		}
+		runtime.addMethod("callwith", to: .routine, routineCallWith)
+		runtime.addMethod("line", to: .code, codeLine)
+		runtime.addMethod("file", to: .code, codeFile)
+		runtime.addMethod("new", to: .callFrame, frameNew)
+		runtime.addMethod("annotations", to: .callFrame, frameAnnotations)
+		runtime.addMethod("inline", to: .callFrame, frameInline)
+		runtime.addMethod("gist", to: .callFrame, frameGist)
+		runtime.addMethod("raku", to: .callFrame, frameRaku)
+	}
+
+	// MARK: Where code was declared
+
+	// `.line`: the line code was declared on; `Nil` when it is not known.
+	static func codeLine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard let location = try declaration(&runtime, arguments, "line") else {
+			return runtime.nilValue
+		}
+		return .int(Int64(location.line))
+	}
+
+	// `.file`: the name of the source code was declared in.
+	static func codeFile(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard let location = try declaration(&runtime, arguments, "file") else {
+			return runtime.nilValue
+		}
+		return runtime.heap.makeStr(location.file)
+	}
+
+	static func declaration(
+		_ runtime: inout Runtime, _ arguments: Arguments, _ method: String
+	) throws(Raise) -> (file: String, line: Int)? {
+		try Support.expect(1, arguments, method, &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, method, "Code", invocant)
+		}
+		return runtime.codeLocation(of: invocant)
+	}
+
+	// MARK: Call frames
+
+	// What a `CallFrame` says of the place of the call: the name of the
+	// source and the line, both as text.
+	static func framePlace(
+		_ runtime: inout Runtime, _ arguments: Arguments, _ method: String
+	) throws(Raise) -> (file: String, line: String) {
+		try Support.expect(1, arguments, method, &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		guard runtime.heap.isInstance(invocant) else {
+			throw Support.typeObjectInvocant(&runtime, method, "CallFrame", invocant)
+		}
+		let file = try runtime.stringify(runtime.heap.field(invocant.ref, CallFrameLayout.file))
+		let number = runtime.heap.field(invocant.ref, CallFrameLayout.line)
+		// A frame whose line is not known says 0.
+		var line = "0"
+		if number != runtime.nilValue {
+			line = try runtime.stringify(number)
+		}
+		return (file, line)
+	}
+
+	// `CallFrame.new(LEVEL)`: what `callframe(LEVEL)` gives.
+	static func frameNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count <= 2, let routine = runtime.findRoutine("callframe") else {
+			try Support.expect(2, arguments, "new", &runtime)
+			return runtime.nilValue
+		}
+		let level = arguments.count == 2 ? arguments[1] : Value.int(0)
+		return try runtime.callNative(routine, [level])
+	}
+
+	// `.annotations`: a `Map` with the keys `file` and `line`.
+	static func frameAnnotations(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let place = try framePlace(&runtime, arguments, "annotations")
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let pairs = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		for (name, text) in [("file", place.file), ("line", place.line)] {
+			let key = runtime.heap.keep(runtime.heap.makeStr(name))
+			let value = runtime.heap.keep(runtime.heap.makeStr(text))
+			runtime.listPush(pairs, runtime.makePair(key: key, value: value))
+		}
+		let type = Value.object(runtime.types.typeObject(of: .map))
+		return try runtime.callNative(runtime.bindingIntrinsics.containerOfType, [type, pairs])
+	}
+
+	// `.inline`: no frame here belongs to code that was put into its
+	// caller.
+	static func frameInline(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		_ = try framePlace(&runtime, arguments, "inline")
+		return .bool(false)
+	}
+
+	// `.gist`: the place of the call.
+	static func frameGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let value = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, value) {
+			return runtime.heap.makeStr(Support.typeObjectGist(runtime, value))
+		}
+		let place = try framePlace(&runtime, arguments, "gist")
+		return runtime.heap.makeStr("\(place.file) at line \(place.line)")
+	}
+
+	// `.raku`: the call of `new` with the annotations of the frame.
+	static func frameRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let value = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, value) {
+			return try StringMethods.muRaku(&runtime, arguments)
+		}
+		let place = try framePlace(&runtime, arguments, "raku")
+		return runtime.heap.makeStr(
+			"CallFrame.new(annotations => {:file(\(StringMethods.quoted(place.file))), :line(\"\(place.line)\")})")
+	}
+
+	// MARK: Routines
+
+	// `.rw`, whether a routine gives its result in its container, and
+	// `.yada`, whether its body is a stub. A routine with several
+	// candidates is neither, whatever its candidates are.
+	static func routineHas(
+		_ runtime: inout Runtime, _ arguments: Arguments, _ method: String, _ mark: RoutineMarks
+	) throws(Raise) -> Value {
+		try Support.expect(1, arguments, method, &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, method, "Routine", invocant)
+		}
+		if runtime.heap.isDispatcher(invocant) {
+			return .bool(false)
+		}
+		let marks = runtime.marks(ofCallable: invocant)
+		return .bool(marks.contains(mark))
+	}
+
+	// `.callwith(…)`: a call of the routine with these arguments.
+	static func routineCallWith(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, "callwith", "Routine", invocant)
+		}
+		// Read before anything is called, which would hide them.
+		let named = HashMethods.namedArguments(runtime, arguments)
+		var positional: [Value] = []
+		var index = 1
+		while index < arguments.count {
+			positional.append(arguments[index])
+			index += 1
+		}
+		return try runtime.call(invocant, positional, named: named)
+	}
+
+	// MARK: Candidates
+
+	// `.candidates`: the candidates of a routine with several, in the order
+	// of their declaration, and of any other code that code alone.
+	static func codeCandidates(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "candidates", &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, "candidates", "Code", invocant)
+		}
+		let candidates = runtime.candidateValues(of: invocant)
+		return runtime.makeList(candidates)
+	}
+
+	// `.is_dispatcher`: whether a call of the routine has candidates to
+	// choose from.
+	static func codeIsDispatcher(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "is_dispatcher", &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, "is_dispatcher", "Code", invocant)
+		}
+		if runtime.heap.isDispatcher(invocant) {
+			return .bool(true)
+		}
+		let candidates = runtime.candidateValues(of: invocant)
+		return .bool(candidates.count > 1)
+	}
+
+	// `.multi`: whether the routine is a candidate of a routine with
+	// several.
+	static func routineIsMulti(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let owner = try ownerOfCandidate(&runtime, arguments, "multi")
+		return .bool(owner != nil)
+	}
+
+	// `.dispatcher`: the routine a candidate belongs to; the type object
+	// `Mu` for any other routine.
+	static func routineDispatcher(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let owner = try ownerOfCandidate(&runtime, arguments, "dispatcher") {
+			return owner
+		}
+		return .object(runtime.types.typeObject(of: .mu))
+	}
+
+	static func ownerOfCandidate(_ runtime: inout Runtime, _ arguments: Arguments, _ method: String) throws(Raise) -> Value? {
+		try Support.expect(1, arguments, method, &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, method, "Routine", invocant)
+		}
+		return runtime.dispatcher(ofCandidate: invocant)
+	}
+
 	// MARK: Text
 
 	// `.raku` of a block or a routine: how it is declared, with its
@@ -64,9 +283,15 @@ enum CodeIntrospection {
 			// their `proto`; so it is with a routine written in Swift.
 			return runtime.heap.makeStr("proto \(word) \(name) (\(parameters)) {*}")
 		}
-		let identity = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("WHICH"), on: invocant))
-		let text = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("Str"), on: identity))
-		let body = "{ #`(\(try runtime.stringify(text))) ... }"
+		let body: String
+		if runtime.marks(ofCallable: invocant).contains(.stub) {
+			// Nothing to tell one stub from another by.
+			body = "{ ... }"
+		} else {
+			let identity = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("WHICH"), on: invocant))
+			let text = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("Str"), on: identity))
+			body = "{ #`(\(try runtime.stringify(text))) ... }"
+		}
 		if kind == "Block" {
 			return runtime.heap.makeStr("-> \(parameters) \(body)")
 		}

@@ -291,7 +291,12 @@ enum SubscriptAdverbs {
 		// One element: its answer alone; nothing at all is the empty list.
 		let count = runtime.heap.listCount(results.ref)
 		if count == 1 {
-			return runtime.heap.listSlot(results.ref, 0)
+			let slot = runtime.heap.listSlot(results.ref, 0)
+			if slot.isProxy {
+				// Asking it runs code, which the slot has to live through.
+				runtime.heap.protect(slot)
+			}
+			return try runtime.handOut(slot)
 		}
 		return results
 	}
@@ -396,7 +401,10 @@ enum SubscriptAdverbs {
 	// The element at an index or key, as a subscript without adverbs gives
 	// it: the container of an element that can be assigned.
 	static func element(_ runtime: inout Runtime, _ target: Value, _ key: Value, positional: Bool) throws(Raise) -> Value {
-		try runtime.elements(of: target, at: key, positional: positional)
+		// The container goes to the caller as it is; one that runs code
+		// when it is read is asked first.
+		let found = try runtime.elements(of: target, at: key, positional: positional)
+		return try runtime.handOut(found)
 	}
 
 	// What one element gives under the adverbs, appended to `results`.

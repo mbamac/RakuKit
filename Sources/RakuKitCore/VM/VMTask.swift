@@ -260,6 +260,11 @@ struct VMTask: ~Copyable {
 	// with is not for the sequence of its producer: whoever asked that
 	// sequence for a value throws the `take` again where it stands.
 	var yieldPasses = false
+	// For the task of a producer, while it runs: the task whose code
+	// asked for the value and waits for it. What looks for something on
+	// the stack of calls (the record a call goes on from) goes on there
+	// when this task has it not. Nil while the task does not run.
+	var consumer: UnsafeMutablePointer<VMTask>? = nil
 
 	deinit {
 		munmap(UnsafeMutableRawPointer(registers), registerByteCount)

@@ -190,7 +190,75 @@ public struct RoleIntrinsics: BitwiseCopyable, Sendable {
 	public static let mixinInitializerName = "!mixin-init"
 }
 
+extension Runtime {
+	/// The name of the routine behind `does` and `but` with a value on the
+	/// right that may be no role: the object, the value, and whether the
+	/// object itself changes. It answers with the object that has the
+	/// value mixed in, and with nothing when the value is a role, which
+	/// the caller then mixes in the way roles are. No program can write
+	/// the name.
+	public static let valueMixinRoutineName = "mix in a value"
+
+	/// Mixes a value that is no role into an object: the object becomes
+	/// one of a class of its own, derived from its type, whose one method
+	/// is named like the type of the value and gives the value
+	/// (`5 but "five"` answers `.Str` with `"five"`).
+	///
+	/// - Parameters:
+	///   - object: The object; a container is replaced by its content.
+	///   - value: The value; a container is replaced by its content.
+	///   - inPlace: True for `does`, false for `but`; see
+	///     ``applyMixin(_:type:inPlace:)``.
+	/// - Returns: The object with the value mixed in; not rooted when it
+	///   is a copy.
+	/// - Throws: ``Raise`` in the cases of ``applyMixin(_:type:inPlace:)``.
+	public mutating func mixInValue(_ object: Value, value: Value, inPlace: Bool) throws(Raise) -> Value {
+		let subject = heap.decont(object)
+		let mixed = heap.decont(value)
+		let base = heap.typeID(of: subject)
+		guard base != .null else {
+			throw fail(.invalidOperand, "A value is mixed into nothing")
+		}
+		let name = typeName(of: mixed)
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(object)
+		heap.protect(mixed)
+		let made = try defineUnnamedType(name: "\(types.name(of: base))+{<anon>}", parents: [base])
+		makeClass(of: made)
+		types.classInfo(made)?.pointee.mixinBase = base
+		// The method: it takes its invocant and gives the value, which
+		// its code keeps alive.
+		var builder = CodeBuilder(name: name, parameterCount: 1)
+		builder.closureType = .method
+		let result = builder.newRegisters(1)
+		let pooled = builder.constant(rooted: mixed)
+		builder.emit(.loadConst, result, pooled)
+		builder.emit(.ret, result)
+		let code: ObjRef
+		do {
+			code = try builder.finish(&self)
+		} catch {
+			throw fail(.invalidOperand, "The method of a value that is mixed in cannot be assembled")
+		}
+		heap.protect(.object(code))
+		let method = heap.keep(makeClosure(of: code))
+		try addCodeMethod(name, to: made, method)
+		composeClass(made)
+		return try applyMixin(object, type: made, inPlace: inPlace)
+	}
+}
+
 enum CoreRoles {
+	// See `Runtime.valueMixinRoutineName`.
+	static func mixInValue(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(3, arguments, Runtime.valueMixinRoutineName, &runtime)
+		if roleArgument(&runtime, arguments[1]) != nil {
+			return .absent
+		}
+		return try runtime.mixInValue(arguments[0], value: arguments[1], inPlace: arguments[2] == .bool(true))
+	}
+
 	// The role an argument stands for: the type of a type object that is
 	// a role.
 	static func roleArgument(_ runtime: inout Runtime, _ argument: Value) -> TypeID? {
@@ -1339,6 +1407,36 @@ extension Runtime {
 				throw raise(.doesTypeObject, "Cannot use 'does' operator on a type object \(types.name(of: header.typeID)).")
 			}
 			return .object(types.typeObject(of: type))
+		}
+		if header.payloadKind == .closure {
+			// A closure is code by what it holds, not by its type: one
+			// with a role mixed in is called as before, and its methods
+			// are looked up on the mixin first. A closure has no slots
+			// for the attributes of a role.
+			guard types.slotCount(of: type) == 0 else {
+				throw raise(
+					.notYetImplemented,
+					"Mixing a role with attributes into code of type \(types.name(of: header.typeID)) not yet implemented. Sorry."
+				)
+			}
+			if inPlace {
+				heap.headerPointer(Int(subject.ref.index)).pointee.typeID = type
+				return subject
+			}
+			// The original is rooted by the caller.
+			let copy = heap.allocate(
+				type: type,
+				fieldCount: Int(header.fieldCount),
+				payloadBytes: MemoryLayout<CodeEntry>.stride,
+				payloadKind: .closure
+			)
+			heap.payloadPointer(copy).copyMemory(from: heap.payloadPointer(subject.ref), byteCount: MemoryLayout<CodeEntry>.stride)
+			var field = 0
+			while field < Int(header.fieldCount) {
+				heap.setField(copy, field, heap.field(subject.ref, field))
+				field += 1
+			}
+			return .object(copy)
 		}
 		guard header.payloadKind == .null, let info = types.classInfo(type), info.pointee.isInstantiable else {
 			throw raise(.notYetImplemented, "Mixing a role into a value of type \(types.name(of: header.typeID)) not yet implemented. Sorry.")

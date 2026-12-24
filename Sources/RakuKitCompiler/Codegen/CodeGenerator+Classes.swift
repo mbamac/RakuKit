@@ -43,7 +43,7 @@ extension CodeGenerator {
 		// refine a class. The attributes last: one may be typed with a
 		// subset, whose base may in turn be a class of the unit.
 		try declareRoles(statements, &runtime)
-		let declarations = TreeSurvey.classes(in: statements)
+		let declarations = definingClasses(TreeSurvey.classes(in: statements))
 		var declared: [(type: TypeID, fullName: String)] = []
 		declared.reserveCapacity(declarations.count)
 		for declaration in declarations {
@@ -122,6 +122,61 @@ extension CodeGenerator {
 				try declareAttribute(attribute, of: made.type, named: made.fullName, scope: declaration.body.scope, &runtime)
 			}
 		}
+	}
+
+	// The classes of a unit that are types of their own, in the order
+	// they are declared in the runtime. A declaration that only announces
+	// a class (`class C { ... }`) is none: the declaration of the same
+	// name in the same scope that defines the class takes its place in
+	// the order, so that what stands between the two can name the class
+	// as a parent or as a type.
+	@inline(never)
+	func definingClasses(_ written: [ClassDeclaration]) -> [ClassDeclaration] {
+		var hasAnnouncement = false
+		for declaration in written where environment.isAnnouncedType(at: declaration.nameRange.lowerBound) {
+			hasAnnouncement = true
+		}
+		guard hasAnnouncement else {
+			return written
+		}
+		var result: [ClassDeclaration] = []
+		var moved: Set<Int> = []
+		for (index, declaration) in written.enumerated() {
+			let position = declaration.nameRange.lowerBound
+			if moved.contains(position) {
+				continue
+			}
+			guard environment.isAnnouncedType(at: position) else {
+				result.append(declaration)
+				continue
+			}
+			let outer = environment.parent(of: declaration.body.scope)
+			for later in written[(index + 1)...] {
+				let place = later.nameRange.lowerBound
+				if later.name.text == declaration.name.text, !moved.contains(place), !environment.isAnnouncedType(at: place),
+					environment.parent(of: later.body.scope) == outer
+				{
+					moved.insert(place)
+					result.append(later)
+					break
+				}
+			}
+		}
+		return result
+	}
+
+	// A declaration that only announces a type, where it stands: nothing
+	// runs, and the value is the type object of the type another
+	// declaration of the name in the same scope defines, or `Nil` when
+	// that scope has none.
+	@inline(never)
+	mutating func emitAnnouncedType(_ name: String, around body: ScopeID, into target: Register, _ runtime: borrowing Runtime) throws {
+		if let outer = environment.parent(of: body), let type = environment.declaredClass(named: name, from: outer) {
+			let pooled = builder.constant(typeObject: type)
+			builder.emit(.loadConst, target, pooled)
+			return
+		}
+		builder.emit(.loadNil, target)
 	}
 
 	func coreSigil(_ sigil: Sigil) -> ParameterInfo.Sigil {
@@ -335,6 +390,11 @@ extension CodeGenerator {
 			return
 		}
 		let position = declaration.nameRange.lowerBound
+		if environment.isAnnouncedType(at: position) {
+			// Only announced here: the declaration that defines the class
+			// gives it everything.
+			return
+		}
 		guard let type = classTypes[position] else {
 			throw notYetImplemented("A class declared in code that runs while the program is read", at: position)
 		}
@@ -589,7 +649,7 @@ extension CodeGenerator {
 		}
 		return try compileFunction(
 			kind: .routine,
-			name: declaration.name ?? "",
+			name: declaration.name ?? declaration.detachedName ?? "",
 			body: declaration.body,
 			signature: declaration.signature,
 			closureType: .method,
@@ -736,6 +796,10 @@ extension CodeGenerator {
 	// and the value is the type object.
 	mutating func emitClassDeclaration(_ declaration: ClassDeclaration, into target: Register, _ runtime: inout Runtime) throws {
 		let position = declaration.nameRange.lowerBound
+		if environment.isAnnouncedType(at: position) {
+			try emitAnnouncedType(declaration.name.text, around: declaration.body.scope, into: target, runtime)
+			return
+		}
 		// Nothing has entered the scope around the declaration in the usual
 		// way when this is still to do.
 		try preEnterClass(declaration, &runtime)

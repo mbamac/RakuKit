@@ -90,8 +90,14 @@ enum CoreCallables {
 		let dispatcher = runtime.heap.keep(runtime.makeDispatcher(name: name))
 		if arguments.count == 2 {
 			let outer = runtime.heap.decont(arguments[1])
+			if !runtime.heap.isDispatcher(outer), runtime.heap.isInvocable(outer) {
+				// A routine of the library with one body, or a native
+				// function: the candidates of the program add to it.
+				try runtime.startFromBuiltin(outer, dispatcher)
+				return dispatcher
+			}
 			guard runtime.heap.isDispatcher(outer) else {
-				throw runtime.fail(.invalidOperand, "new-dispatcher can only start from another dispatcher")
+				throw runtime.fail(.invalidOperand, "new-dispatcher can only start from another dispatcher or a routine")
 			}
 			let inherited = runtime.heap.field(outer.ref, DispatcherLayout.candidates).ref
 			var index = 0
@@ -102,6 +108,7 @@ enum CoreCallables {
 			// What follows is declared in the inner scope, and hides a
 			// candidate of the outer one that has the same signature.
 			runtime.heap.setField(dispatcher.ref, DispatcherLayout.inherited, .int(Int64(index)))
+			runtime.inheritBuiltin(from: outer.ref, to: dispatcher.ref)
 		} else if let builtin = runtime.operatorValue(named: name) {
 			// Candidates a program declares for an operator of the
 			// library add to what the operator does already: the routine

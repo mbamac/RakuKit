@@ -333,7 +333,9 @@ enum CoreVariables {
 		if runtime.classSupport.subscriptMethodCount != 0 {
 			// An object whose class answers the question itself.
 			let receiver = runtime.heap.decont(arguments[0])
-			if !runtime.heap.isList(receiver), let answer = try runtime.existsThroughMethod(receiver, arguments[1], positional: true) {
+			if runtime.classMayAnswer(receiver, positional: true),
+				let answer = try runtime.existsThroughMethod(receiver, arguments[1], positional: true)
+			{
 				return .bool(answer)
 			}
 		}
@@ -383,7 +385,9 @@ enum CoreVariables {
 		if runtime.classSupport.subscriptMethodCount != 0 {
 			// An object whose class answers the question itself.
 			let receiver = runtime.heap.decont(arguments[0])
-			if !runtime.heap.isHash(receiver), let answer = try runtime.existsThroughMethod(receiver, arguments[1], positional: false) {
+			if runtime.classMayAnswer(receiver, positional: false),
+				let answer = try runtime.existsThroughMethod(receiver, arguments[1], positional: false)
+			{
 				return .bool(answer)
 			}
 		}
@@ -1014,6 +1018,38 @@ extension Runtime {
 	/// one.
 	public func signature(ofRoutine native: NativeID) -> RoutineSignature? {
 		routineSignatures[native]
+	}
+
+	/// Says which calls a built-in routine takes, one description per
+	/// candidate: what the candidates of the routine as a value are made
+	/// of, what a `multi` of a program under the same name is sorted
+	/// among, and what a call written with arguments of known types is
+	/// checked against while a program is compiled.
+	///
+	/// The candidates are kept apart from what the routine takes as a
+	/// whole (``declareSignature(of:_:)``): a routine nobody described as
+	/// a whole takes the first candidate for that, and a description of
+	/// the whole given later stands.
+	///
+	/// - Parameters:
+	///   - name: The name the routine is registered under.
+	///   - candidates: The descriptions, in the order of declaration; at
+	///     least one.
+	///   - isComplete: Whether the candidates are everything the routine
+	///     takes. Only then is a call none of them accepts refused, while
+	///     a program is compiled and when it runs; otherwise such a call
+	///     goes to the native function as if nothing were described.
+	public mutating func describeRoutine(_ name: String, candidates: [RoutineSignature], isComplete: Bool = false) {
+		guard let native = findRoutine(name) else {
+			preconditionFailure("routine \(name) is given candidates before it is registered")
+		}
+		guard let first = candidates.first else {
+			preconditionFailure("routine \(name) is described without a candidate")
+		}
+		routineCandidates[native] = RoutineCandidates(signatures: candidates, isComplete: isComplete)
+		if routineSignatures[native] == nil {
+			routineSignatures[native] = first
+		}
 	}
 
 	// What is bound to an element of a hash whose values are held to a

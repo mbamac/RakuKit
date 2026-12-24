@@ -215,7 +215,7 @@ extension CodeGenerator {
 		// A method takes its invocant in front of what its signature says,
 		// and the body of a role the class it is composed into.
 		let offset = isMethod || takesClass ? 1 : 0
-		let onlyStar = role == .proto && isOnlyStar(body)
+		let onlyStar = role == .proto && isOnlyStar(body) && !protoHasToRun(signature, runtime)
 		// The body of a `proto` reaches the candidates through a record of
 		// the arguments, kept in a parameter of its own after the written
 		// ones. A candidate with a parameter that is constrained by more
@@ -231,20 +231,43 @@ extension CodeGenerator {
 			}
 		}
 		let recordsArguments = (role == .proto && !onlyStar) || recordsDispatch
+		// Code in which a word that goes on to the next routine in line is
+		// written, at whatever depth, keeps the record of its call too:
+		// the word looks for it on the stack of calls. A block without a
+		// signature keeps none; a word in it goes on from the code around
+		// the block's call.
+		let keepsRecord = !recordsArguments && !takesTopic && !takesClass && role != .proto
+			&& (kind == .routine || kind == .block)
+			&& TreeSurvey.mentionsRedispatch(body.statements)
 		var parameterCount = 0
 		if takesTopic {
 			parameterCount = 1
 		} else if kind == .routine || kind == .block, let signature {
 			parameterCount = signature.parameters.count
 		}
-		if recordsArguments {
+		if recordsArguments || keepsRecord {
 			parameterCount += 1
 		}
 		parameterCount += offset
 
 		beginFunction(kind: kind, name: name, parameterCount: parameterCount, closureType: closureType, at: position)
 		defer { endFunction() }
+		if role == .candidate, kind == .routine, !isMethod, !name.isEmpty {
+			// A candidate holds the dispatcher of its name, whether or
+			// not its body names it: that is how the candidate is asked
+			// which dispatcher it belongs to.
+			_ = locate("&" + name)
+		}
 		builder.marks = marks.union(CodeGenerator.loopPhaserMarks(of: body.statements))
+		if kind == .routine {
+			// What a routine says of itself when asked (`.rw`, `.yada`).
+			if returnsRaw {
+				builder.marks.insert(.returnsContainer)
+			}
+			if CodeGenerator.isStubBody(body) {
+				builder.marks.insert(.stub)
+			}
+		}
 		if let written = signature?.returnType, written.arguments == nil, written.native == nil,
 			let declared = typeID(named: written.name.text, runtime)
 		{
@@ -321,10 +344,29 @@ extension CodeGenerator {
 				isCandidate: role == .candidate,
 				recordsArguments: recordsArguments,
 				recordsDispatch: recordsDispatch,
+				keepsRecord: keepsRecord,
 				offset: offset,
 				bindsInvocant: bindsInvocant,
 				&runtime
 			)
+			if listsLexicals {
+				// A unit that asks for the frames of calls: the parameters
+				// are variables of the frame too, in scope for all of it.
+				for (index, parameter) in written.parameters.enumerated() {
+					if let variable = parameter.variable, !CodeGenerator.isDynamicName(variable.text) {
+						let listed = runtime.symbols.intern(Runtime.lexicalOnlyMark + variable.text)
+						builder.addDynamicVariable(listed, in: Register(index + offset))
+					}
+				}
+			}
+			if kind == .routine && TreeSurvey.asksForRoutine(body.statements) {
+				try emitRunningRoutine(
+					scope: body.scope,
+					record: recordsArguments || keepsRecord ? Register(written.parameters.count + offset) : nil,
+					at: position,
+					&runtime
+				)
+			}
 			// A placeholder variable is known under its name with the
 			// twigil as well.
 			if !body.placeholders.isEmpty {
@@ -506,9 +548,24 @@ extension CodeGenerator {
 	//
 	// `declarations` are the named routines of the scope
 	// (`TreeSurvey.ScopeSurvey.routines`).
-	mutating func emitRoutines(of scope: ScopeID, _ declarations: [RoutineDeclaration], at position: Int, _ runtime: inout Runtime) throws {
-		if declarations.isEmpty {
+	mutating func emitRoutines(of scope: ScopeID, _ written: [RoutineDeclaration], at position: Int, _ runtime: inout Runtime) throws {
+		if written.isEmpty {
 			return
+		}
+		// A routine declared again after a stub of its name: the last
+		// declaration is the routine, from the entry of the scope on.
+		var lastSingle: [String: Int] = [:]
+		for (index, declaration) in written.enumerated() where declaration.multiplicity == .single {
+			if let name = declaration.name?.text {
+				lastSingle[name] = index
+			}
+		}
+		var declarations: [RoutineDeclaration] = []
+		for (index, declaration) in written.enumerated() {
+			if declaration.multiplicity == .single, let name = declaration.name?.text, lastSingle[name] != index {
+				continue
+			}
+			declarations.append(declaration)
 		}
 		var homes: [String: Register] = [:]
 		// Known before any body is compiled: a call in one routine of the
@@ -538,7 +595,10 @@ extension CodeGenerator {
 			let pooled = builder.constant(string: name)
 			builder.emit(.loadConst, window, pooled)
 			var argumentCount = 1
-			if outerRoutineIsMulti(name, outside: scope) {
+			// A `proto` declared here starts a set of its own: the
+			// candidates further out are out of sight.
+			let startsAnew = (byName[name] ?? []).contains { $0.multiplicity == .proto }
+			if !startsAnew, outerRoutineIsMulti(name, outside: scope) {
 				// The candidates declared here add to the ones visible
 				// from outside, for this scope only. The name is looked up
 				// as the code around this scope sees it.
@@ -549,6 +609,11 @@ extension CodeGenerator {
 					emitLoad(outer, into: window.advanced(by: 1))
 					argumentCount = 2
 				}
+			} else if let library = libraryRoutine(joinedBy: name, declaredIn: scope, byName[name] ?? [], &runtime) {
+				// The candidates add to a routine of the library.
+				let held = builder.constant(rooted: library)
+				builder.emit(.loadConst, window.advanced(by: 1), held)
+				argumentCount = 2
 			}
 			builder.emitCallNative(runtime.intrinsics.newDispatcher, window, argumentCount: argumentCount)
 			builder.emit(.move, home, window)
@@ -593,6 +658,35 @@ extension CodeGenerator {
 			builder.emitCallNative(native, window, argumentCount: 2)
 			release(to: mark)
 		}
+		try emitGlobalRoutines(of: scope, declarations, homes, at: position, &runtime)
+	}
+
+	// A routine declared with `our` in a block that belongs to no package
+	// is one of the package `GLOBAL`: it goes into the variable of that
+	// package, which is what `our &name` in another block reads. The
+	// routines of the outermost scope of a unit and those of a package
+	// have their own ways (`export-routine`, `emitPackageRoutines`).
+	@inline(never)
+	mutating func emitGlobalRoutines(
+		of scope: ScopeID, _ declarations: [RoutineDeclaration], _ homes: [String: Register], at position: Int, _ runtime: inout Runtime
+	) throws {
+		guard environment.parent(of: scope) != nil, packagePrefix(of: scope).isEmpty else {
+			return
+		}
+		var stored: Set<String> = []
+		for declaration in declarations where declaration.scope == .our {
+			guard let name = declaration.name?.text, !stored.contains(name), let home = homes[name] else {
+				continue
+			}
+			stored.insert(name)
+			let container = runtime.globalVariable("&" + name)
+			let mark = nextRegister
+			let holder = try allocate(at: position)
+			let pooled = builder.constant(rooted: container)
+			builder.emit(.loadConst, holder, pooled)
+			builder.emit(.assign, holder, home)
+			release(to: mark)
+		}
 	}
 
 	mutating func compileRoutine(_ declaration: RoutineDeclaration, _ runtime: inout Runtime) throws -> CompiledFunction {
@@ -607,7 +701,7 @@ extension CodeGenerator {
 		}
 		return try compileFunction(
 			kind: .routine,
-			name: declaration.name?.text ?? "",
+			name: declaration.name?.text ?? declaration.detachedName?.text ?? "",
 			body: declaration.body,
 			signature: declaration.signature,
 			closureType: .sub,
@@ -723,6 +817,11 @@ extension CodeGenerator {
 	// here.
 	mutating func emitRoutineValue(_ declaration: RoutineDeclaration, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		if let name = declaration.name?.text {
+			if declaration.multiplicity == .multi {
+				// The candidate, not the set it was added to.
+				try emitDeclaredCandidate(declaration, named: name, at: position, into: target, &runtime)
+				return
+			}
 			guard let location = locate("&" + name) else {
 				throw internalError("Routine '\(name)' has no storage", at: position)
 			}
@@ -1353,6 +1452,9 @@ extension CodeGenerator {
 		if try emitWordCall(call, at: position, into: target, &runtime) {
 			return
 		}
+		if try emitRedispatchCall(call, at: position, into: target, &runtime) {
+			return
+		}
 		if try emitCoreRoutineCall(call, at: position, into: target, &runtime) {
 			return
 		}
@@ -1653,6 +1755,7 @@ extension CodeGenerator {
 				at: position
 			)
 		}
+		try checkBuiltinCandidates(of: name, native, arguments, at: position, runtime)
 	}
 
 	// Tells whether the function being generated, a block, stands in a

@@ -75,10 +75,13 @@ extension Value {
 		case nativeUInt = 5
 		/// A native floating-point number.
 		case nativeNum = 6
+		/// A reference to a `Proxy` used as the container it is; reading
+		/// the content anew means asking the code of the `Proxy`.
+		case proxy = 13
 		/// A reference to a heap object used as a value.
 		case object = 8
 		/// A reference to a container; reading the content needs `decont`.
-		case container = 9
+		case container = 12
 		/// A native string: a reference to a string object.
 		case nativeStr = 10
 		/// Not a value. No constructor produces it; it shows up when memory
@@ -94,8 +97,12 @@ extension Value {
 	@inlinable @inline(__always) static var nativeUIntTag: UInt64 { 5 }
 	@inlinable @inline(__always) static var nativeNumTag: UInt64 { 6 }
 	@inlinable @inline(__always) static var objectTag: UInt64 { 8 }
-	@inlinable @inline(__always) static var containerTag: UInt64 { 9 }
+	// The two tags of containers are the two largest of all, so that one
+	// comparison tells a container from everything else.
+	@inlinable @inline(__always) static var containerTag: UInt64 { 12 }
 	@inlinable @inline(__always) static var nativeStrTag: UInt64 { 10 }
+	// A container too: a `Proxy` held as one.
+	@inlinable @inline(__always) static var proxyTag: UInt64 { 13 }
 	@inlinable @inline(__always) static var referenceBit: UInt64 { 8 }
 
 	/// The kind of the value; ``Tag/invalid`` for a bit pattern that no
@@ -154,6 +161,12 @@ extension Value {
 		Value(tagWord: containerTag, payload: UInt64(ref.index))
 	}
 
+	/// A reference to a `Proxy` as the container it is.
+	@inlinable @inline(__always)
+	public static func proxy(_ ref: ObjRef) -> Value {
+		Value(tagWord: proxyTag, payload: UInt64(ref.index))
+	}
+
 	/// A native signed integer.
 	@inlinable @inline(__always)
 	public static func nativeInt(_ value: Int64) -> Value {
@@ -204,7 +217,26 @@ extension Value {
 
 	/// True for a reference to a container.
 	@inlinable @inline(__always)
-	public var isContainer: Bool { tagWord == Value.containerTag }
+	public var isContainer: Bool { tagWord >= Value.containerTag }
+
+	/// True for a reference to a container whose content is in the
+	/// container itself: any container but a `Proxy`.
+	@inlinable @inline(__always)
+	public var isPlainContainer: Bool { tagWord == Value.containerTag }
+
+	/// True for a reference to a `Proxy` as a container: its content is
+	/// what its code gave the last time it was asked, and reading it
+	/// anew means asking that code.
+	@inlinable @inline(__always)
+	public var isProxy: Bool { tagWord == Value.proxyTag }
+
+	/// True for every value but ``absent`` and a reference to a `Proxy`:
+	/// what an instruction that reads an element hands on without a
+	/// second look. One comparison: absent wraps around to the largest
+	/// number, and the tag of a proxy is the largest tag.
+	@inlinable @inline(__always)
+	public var isPlainlyPresent: Bool { tagWord &- 1 < Value.proxyTag &- 1 }
+	// 12, the tag of a plain container, passes: 11 is below 12.
 
 	/// True for a native signed integer.
 	@inlinable @inline(__always)
@@ -225,9 +257,10 @@ extension Value {
 	/// True when the payload is an ``ObjRef`` the collector has to follow.
 	@inlinable @inline(__always)
 	public var holdsReference: Bool {
-		// Only the three reference tags (8, 9, 10) pass both tests; the upper
-		// bound keeps garbage read from a freed object from being followed.
-		(tagWord & Value.referenceBit) != 0 && tagWord <= Value.nativeStrTag
+		// The reference tags (8, 10, 12 and 13) pass both tests, and so do 9
+		// and 11, which no constructor makes. The upper bound keeps garbage
+		// read from a freed object from being followed.
+		(tagWord & Value.referenceBit) != 0 && tagWord <= Value.proxyTag
 	}
 
 	/// True when both values are small `Int`s; the test of the arithmetic

@@ -1,0 +1,2 @@
+# A native "is rw" parameter picks its candidate; the assertion passes.
+~~ is x(my int $x = 42), 1, 'rw native container hits correct candidate';

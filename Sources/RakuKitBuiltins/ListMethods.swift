@@ -435,12 +435,16 @@ enum ListMethods {
 		guard runtime.heap.isList(invocant) else {
 			return .int(1)
 		}
-		if runtime.reach(of: invocant) >= .lazy {
-			// Lazy elements still to come have no number.
-			throw runtime.asFailure(runtime.lazyListRefused(".elems"))
+		// Only a list with a part still to come is asked about it: the
+		// questions cost a copy of the runtime each.
+		if runtime.heap.field(invocant.ref, ListLayout.pending).isObject {
+			if runtime.reach(of: invocant) >= .lazy {
+				// Lazy elements still to come have no number.
+				throw runtime.asFailure(runtime.lazyListRefused(".elems"))
+			}
+			// Those of a list nobody called lazy are computed to be counted.
+			try runtime.refuseLazy(invocant, ".elems")
 		}
-		// Those of a list nobody called lazy are computed to be counted.
-		try runtime.refuseLazy(invocant, ".elems")
 		if runtime.heap.isShaped(invocant) {
 			// The size of the first dimension.
 			return .int(Int64(runtime.elementCount(of: invocant.ref)))

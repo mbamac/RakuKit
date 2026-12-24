@@ -120,6 +120,10 @@ public func installBuiltins(into runtime: inout Runtime) {
 	ComplexNumbers.install(into: &runtime)
 	ComplexForms.install(into: &runtime)
 	SignatureIntrospection.install(into: &runtime)
+	ListFormatting.installRoutine(into: &runtime)
+	TextForms.installRoutine(into: &runtime)
+	CodeIntrospection.installCandidates(into: &runtime)
+	Captures.installViews(into: &runtime)
 	// After every routine it describes is registered; it registers none.
 	RoutineDescriptions.install(into: &runtime)
 }

@@ -1,5 +1,6 @@
 // `.fmt` of a list, a `Seq` and a `Range`: each element formatted by one
-// printf-style format, the results joined by a separator. The format knows
+// printf-style format, the results joined by a separator; and the routine
+// `sprintf`, one format with a directive for each value. The format knows
 // the directives of integers (`%d %i %u %o %x %X %b %B %c`), of text (`%s`)
 // and of floating point numbers (`%f %F %e %E %g %G`) with their flags,
 // width and precision; `%%` is a percent sign.
@@ -14,6 +15,57 @@ enum ListFormatting {
 		for type in [TypeID.list, .seq, .range] {
 			runtime.addMethod("fmt", to: type, fmt)
 		}
+	}
+
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installRoutine(into runtime: inout Runtime) {
+		runtime.registerRoutine("sprintf", sprintfRoutine)
+	}
+
+	// `sprintf(FORMAT, …)`: the values, the lists among them flattened,
+	// each in the place of its directive.
+	static func sprintfRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count > 0 else {
+			throw runtime.fail(.wrongArgumentCount, "sprintf takes at least 1 argument, but got 0")
+		}
+		if runtime.isJunction(arguments[0]) {
+			throw runtime.junctionRefused(arguments[0])
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let format = try runtime.stringify(arguments[0])
+		try Support.keepSequences(&runtime, arguments, from: 1)
+		let source = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		var index = 1
+		while index < arguments.count {
+			let argument = arguments[index]
+			if !argument.isContainer, try TypeAndEquivalence.isLazyValue(&runtime, argument) {
+				throw runtime.raise(
+					ExceptionName("X::Cannot::Lazy"),
+					"Cannot sprintf a lazy list",
+					fields: [FaultField("action", .string("sprintf"))]
+				)
+			}
+			try ListMethods.flatten(&runtime, argument, into: source)
+			index += 1
+		}
+		let count = runtime.heap.listCount(source.ref)
+		let pieces = try parse(&runtime, format, supplied: count)
+		var result = ""
+		var next = 0
+		for piece in pieces {
+			switch piece {
+			case .text(let text):
+				result += text
+			case .directive(let directive):
+				// The value stays in the list, which keeps it alive.
+				let value = runtime.listValue(source.ref, next)
+				result += try formatted(&runtime, value, directive)
+				next += 1
+			}
+		}
+		return runtime.heap.makeStr(result)
 	}
 
 	// `.fmt(format = '%s', separator = ' ')`.
@@ -80,8 +132,9 @@ enum ListFormatting {
 		case directive(Directive)
 	}
 
-	// The pieces of a format, which takes exactly one value.
-	static func parse(_ runtime: inout Runtime, _ format: String) throws(Raise) -> [Piece] {
+	// The pieces of a format, which has one directive for each of the
+	// `supplied` values.
+	static func parse(_ runtime: inout Runtime, _ format: String, supplied: Int = 1) throws(Raise) -> [Piece] {
 		let characters = Array(format)
 		var pieces: [Piece] = []
 		var text = ""
@@ -159,10 +212,11 @@ enum ListFormatting {
 		if !text.isEmpty {
 			pieces.append(.text(text))
 		}
-		if directives != 1 {
+		if directives != supplied {
 			throw runtime.raise(
 				.adHoc,
-				"Your printf-style directives specify \(directives) argument\(directives == 1 ? "" : "s"), but 1 argument was supplied"
+				"Your printf-style directives specify \(directives) argument\(directives == 1 ? "" : "s"), but "
+					+ "\(supplied) argument\(supplied == 1 ? " was" : "s were") supplied"
 			)
 		}
 		return pieces

@@ -204,21 +204,30 @@ struct CallFrameCase: Sendable, CustomTestStringConvertible {
 struct CallFrameSemanticsTests {
 	static let cases: [CallFrameCase] = [
 		// 1 is the place the running routine was called from.
-		CallFrameCase("sub f { callframe(1).line }\n1;\nf()", 3),
-		CallFrameCase("sub f { callframe(1).line }\nmy $r = f();\n$r", 2),
+		CallFrameCase("sub f { callframe(1).line }\n1;\nf()", "3"),
+		CallFrameCase("sub f { callframe(1).line }\nmy $r = f();\n$r", "2"),
 		CallFrameCase("sub f { callframe(1).file }\nf()", "./sub/f.t"),
 		// 2 is the place the caller of the running routine was called from.
-		CallFrameCase("sub inner { callframe(2).line }\nsub outer { inner() }\n1;\nouter()", 4),
-		CallFrameCase("sub inner { callframe(1).line }\nsub outer {\n1;\ninner() }\nouter()", 4),
+		CallFrameCase("sub inner { callframe(2).line }\nsub outer { inner() }\n1;\nouter()", "4"),
+		CallFrameCase("sub inner { callframe(1).line }\nsub outer {\n1;\ninner() }\nouter()", "4"),
 		CallFrameCase("sub inner { callframe(2).file }\nsub outer { inner() }\nouter()", "./sub/f.t"),
 		// The choice of a multi candidate is not a frame.
-		CallFrameCase("multi f(Int $a) { callframe(1).line }\nmulti f(Str $a) { 0 }\n1;\nf(5)", 4),
+		CallFrameCase("multi f(Int $a) { callframe(1).line }\nmulti f(Str $a) { 0 }\n1;\nf(5)", "4"),
 		// The body of a loop runs in the frame around it.
-		CallFrameCase("sub f { callframe(1).line }\nmy $r;\nfor 1, 2 {\n$r = f()\n}\n$r", 4),
-		CallFrameCase("sub f { callframe(1).line }\nmy $r;\nmy $i = 0;\nwhile $i < 2 {\n$r = f();\n$i++\n}\n$r", 5),
+		CallFrameCase("sub f { callframe(1).line }\nmy $r;\nfor 1, 2 {\n$r = f()\n}\n$r", "4"),
+		CallFrameCase("sub f { callframe(1).line }\nmy $r;\nmy $i = 0;\nwhile $i < 2 {\n$r = f();\n$i++\n}\n$r", "5"),
 		// No frame that far up.
-		CallFrameCase("sub f { callframe(99) }\nf()", .nilValue),
+		CallFrameCase("sub f { callframe(99).WHAT }\nf()", .type("Failure")),
 	]
+
+	@Test("a level outside the stack gives a Failure that says so", arguments: HeapMode.allCases)
+	func outsideTheStack(_ mode: HeapMode) throws {
+		// In sink context the Failure throws what it holds.
+		let result = try runEnding(["callframe(99);\n1"], mode)
+		let fault = try #require(result.run.fault, "\(result.run.summary)")
+		#expect(fault.typeName == "X::AdHoc", "\(result.run.summary)")
+		#expect(fault.message == "No callframe at level 99", "\(result.run.summary)")
+	}
 
 	@Test("callframe names the place a routine was called from: its line and the name of the source", arguments: HeapMode.allCases, CallFrameSemanticsTests.cases)
 	func place(_ mode: HeapMode, _ testCase: CallFrameCase) throws {
@@ -231,14 +240,13 @@ struct CallFrameSemanticsTests {
 		let result = try runEnding(["sub f { callframe(1).file }\nf()"], mode)
 		#expect(result.run.value == "-e", "\(result.run.summary)")
 		let line = try runEnding(["sub f { callframe(1).line }\n\nf()"], mode)
-		#expect(line.run.value == 3, "\(line.run.summary)")
+		#expect(line.run.value == "3", "\(line.run.summary)")
 	}
 
-	@Test("the frame of the running routine itself is not available yet", arguments: HeapMode.allCases)
+	@Test("the frame of the running routine itself is a CallFrame", arguments: HeapMode.allCases)
 	func levelZero(_ mode: HeapMode) throws {
-		let result = try runEnding(["sub f { callframe(0) }\nf()"], mode)
-		let fault = try #require(result.run.fault, "\(result.run.summary)")
-		#expect(fault.typeName == "X::NYI", "\(result.run.summary)")
+		let result = try runEnding(["sub f { callframe(0).WHAT }\nf()"], mode)
+		#expect(result.run.value == .type("CallFrame"), "\(result.run.summary)")
 	}
 
 	@Test("callframe is a CallFrame", arguments: HeapMode.allCases)
@@ -254,7 +262,7 @@ struct CallFrameSemanticsTests {
 struct ModuleSemanticsTests {
 	static let table: [String: String] = [
 		"M": "our sub hello { 'hi' }\nsub hidden { 'h' }",
-		"Pick": "our multi sub pick(Int $a) { 'int' }\nour multi sub pick(Str $a) { 'str' }",
+		"Pick": "our proto sub pick(|) {*}\nour multi sub pick(Int $a) { 'int' }\nour multi sub pick(Str $a) { 'str' }",
 		"Counter": "my $count = 0;\nour sub bump { $count++; $count }\nsay 'loaded'",
 		"Ender": "END { say 'module end' }",
 		"Broken": "my $x = ;",

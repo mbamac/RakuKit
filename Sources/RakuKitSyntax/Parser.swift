@@ -251,6 +251,10 @@ public struct Parser {
 		/// written; nil without one. A `return` in the scope may then not
 		/// name a value.
 		var returnValueText: String? = nil
+		/// The routines declared by name directly in the scope, each with
+		/// what its first declaration was; a `proto` after candidates
+		/// makes the name one that has its `proto`.
+		var routines: [String: RoutineMultiplicity] = [:]
 		/// The scope is a block that takes no arguments wherever it runs,
 		/// so a placeholder variable in it has nothing to stand for.
 		var refusesPlaceholders = false
@@ -769,25 +773,63 @@ public struct Parser {
 		return label
 	}
 
+	/// Parses a statement without its labels; the cursor is where it starts.
+	///
+	/// The function is on the stack through every nested statement, so
+	/// it only tells the forms apart: braces, a keyword, an expression.
+	/// Each is read by a function of its own that is never inlined; they
+	/// are `mutating` also where they change nothing, so that no copy of
+	/// the parser is made for them.
 	mutating func parseUnlabeledStatement() throws -> Statement {
 		let start = lexer.position
-		// `{*}` is a term of its own, not a block that holds a star.
-		if lexer.peek() == "{" && !lexer.matches("{*}") {
-			// Braces at the start of a statement are a block that runs where
-			// it stands, unless they compose a hash or the statement goes
-			// on: then they are the first term of an expression.
-			let (block, facts) = try parseBlockWithFacts()
-			let continues = try blockContinuesAsExpression()
-			if !continues && !bracesAreValues && !composesHash(block, facts: facts) {
-				return try parseStatementModifiers(after: Statement(kind: .block(block), range: block.range))
-			}
-			var expression = blockValue(block, facts: facts)
-			if continues {
-				expression = try parseExpression(leading: TermResult(expression: expression))
-			}
-			return try parseStatementModifiers(
-				after: Statement(kind: .expression(expression), range: expression.range))
+		let next = lexer.peek()
+		if next == "{", let braces = try parseBraceStatement() {
+			return braces
 		}
+		if CharacterClass.isIdentifierStart(next), let keyword = try parseKeywordStatement(start: start) {
+			return keyword
+		}
+		let expression = try parseExpression()
+		return try parseExpressionModifiers(after: expression)
+	}
+
+	/// Reads the modifiers after an expression that is a statement.
+	@inline(never)
+	mutating func parseExpressionModifiers(after expression: Expr) throws -> Statement {
+		return try parseStatementModifiers(after: Statement(kind: .expression(expression), range: expression.range))
+	}
+
+	/// Parses braces at the start of a statement: a block that runs
+	/// where it stands, unless they compose a hash or the statement goes
+	/// on; then they are the first term of an expression. The cursor is
+	/// on the opening brace.
+	/// - Returns: The statement, or nil (with the cursor unmoved) for
+	///   `{*}`, which is a term of its own and no block that holds a star.
+	@inline(never)
+	mutating func parseBraceStatement() throws -> Statement? {
+		if lexer.matches("{*}") {
+			return nil
+		}
+		let (block, facts) = try parseBlockWithFacts()
+		let continues = try blockContinuesAsExpression()
+		if !continues && !bracesAreValues && !composesHash(block, facts: facts) {
+			return try parseStatementModifiers(after: Statement(kind: .block(block), range: block.range))
+		}
+		var expression = blockValue(block, facts: facts)
+		if continues {
+			expression = try parseExpression(leading: TermResult(expression: expression))
+		}
+		return try parseStatementModifiers(
+			after: Statement(kind: .expression(expression), range: expression.range))
+	}
+
+	/// Parses a statement that starts with a keyword: a loop, a
+	/// condition, `use`, a handler and the like. The cursor is on a word
+	/// at `start`.
+	/// - Returns: The statement, or nil (with the cursor unmoved) when
+	///   the word is no such keyword here and starts an expression.
+	@inline(never)
+	mutating func parseKeywordStatement(start: Int) throws -> Statement? {
 		// A word that only looks like the keyword of a condition or a loop
 		// is left for the expression parser.
 		var keyword: IdentifierToken? = nil
@@ -847,25 +889,31 @@ public struct Parser {
 		}
 		if let word = lexer.peekIdentifier(), Parser.conditionKeywords.contains(word.text) {
 			if lexer.scalar(at: word.end) == "(" {
-				// Read as a routine call, which is never what was meant.
-				let sorrow = makeError(.keywordAsFunction(word: word.text, needParens: false), at: word.end)
-				sorrows.append(sorrow)
-				let expression = try parseExpression()
-				var probe = lexer
-				try probe.skipWhitespace()
-				if probe.peek() == "{" {
-					throw makeError(
-						.adHoc(payload: "Unexpected block in infix position (two terms in a row)"), at: lexer.position)
-				}
-				return Statement(kind: .expression(expression), range: expression.range)
+				return try parseKeywordCalledLikeRoutine(word)
 			}
 			if keyword != nil && (word.text == "if" || word.text == "unless") {
 				lexer.position = word.end
 				return try parseConditional(keyword: word.text, start: start)
 			}
 		}
+		return nil
+	}
+
+	/// Parses the keyword of a condition with a parenthesis directly
+	/// after it: read as a routine call, which is never what was meant.
+	/// The cursor is on the word.
+	@inline(never)
+	mutating func parseKeywordCalledLikeRoutine(_ word: IdentifierToken) throws -> Statement {
+		let sorrow = makeError(.keywordAsFunction(word: word.text, needParens: false), at: word.end)
+		sorrows.append(sorrow)
 		let expression = try parseExpression()
-		return try parseStatementModifiers(after: Statement(kind: .expression(expression), range: expression.range))
+		var probe = lexer
+		try probe.skipWhitespace()
+		if probe.peek() == "{" {
+			throw makeError(
+				.adHoc(payload: "Unexpected block in infix position (two terms in a row)"), at: lexer.position)
+		}
+		return Statement(kind: .expression(expression), range: expression.range)
 	}
 
 	// MARK: Statement modifiers
@@ -1138,6 +1186,31 @@ public struct Parser {
 	///   of the cursor (the condition of the statement, what a loop goes
 	///   through), not a keyword.
 	mutating func parsePointyBlock(afterExpression: Bool = true) throws -> PointyBlock {
+		// On the stack while the body is parsed, so it keeps one
+		// reference to the parameters; they are read by a function of
+		// their own.
+		guard let head = try parsePointyHead(afterExpression: afterExpression) else {
+			return PointyBlock(signature: nil, body: try parseBlock())
+		}
+		let body = try parseBraces(scope: head.value.scope)
+		closeScope()
+		return PointyBlock(signature: head.value.signature, body: body)
+	}
+
+	/// What stands in front of the body of a block with an arrow.
+	struct PointyHead {
+		/// The scope of the parameters and the body, which is open.
+		var scope: ScopeID
+		var signature: Signature
+	}
+
+	/// Parses the arrow and the parameters in front of a block; the
+	/// cursor is just past what the block follows and ends up on the
+	/// opening brace.
+	/// - Returns: The parameters, with the scope of the block open, or
+	///   nil for a block without an arrow.
+	@inline(never)
+	mutating func parsePointyHead(afterExpression: Bool) throws -> Boxed<PointyHead>? {
 		let end = lexer.position
 		try lexer.skipWhitespace()
 		// `<->` is the arrow of a block that may write to what it is given.
@@ -1154,7 +1227,7 @@ public struct Parser {
 				}
 				throw makeError(.missing(what: "block"), at: end)
 			}
-			return PointyBlock(signature: nil, body: try parseBlock())
+			return nil
 		}
 		if afterExpression && !isReadWrite && lexer.position == end {
 			// An arrow glued to the expression is no start of a block.
@@ -1227,9 +1300,7 @@ public struct Parser {
 		if let multiInvocantCount {
 			signature.multiInvocantCount = multiInvocantCount
 		}
-		let body = try parseBraces(scope: scope)
-		closeScope()
-		return PointyBlock(signature: signature, body: body)
+		return Boxed(PointyHead(scope: scope, signature: signature))
 	}
 
 	// MARK: Handlers, when and default

@@ -80,6 +80,16 @@ public struct MultiPlan: Sendable, Equatable {
 	// In the bytes a call record keeps of a plan: what follows are the
 	// candidates of an ambiguity.
 	static let ambiguityMark: Int32 = -2
+	// In the sorted order of the candidates: the candidate stands here as
+	// one that takes arguments its coercions have nothing left to do
+	// with.
+	static let coercedMark: Int32 = 1 << 30
+	// The traits of a candidate the sorted order keeps beside it: it can
+	// decline a call, and it has to be bound to know that it takes one.
+	static let declines: UInt8 = 1
+	static let isBound: UInt8 = 2
+	// And: a positional parameter of it coerces its argument.
+	static let coerces: UInt8 = 4
 }
 
 extension Heap {
@@ -216,15 +226,26 @@ extension Runtime {
 	///
 	/// - Parameter dispatcher: The dispatcher, in rooted memory; the order
 	///   is computed, and remembered, if no call has needed it yet.
+	///
+	/// A candidate with a coercing parameter stands in two groups: where
+	/// the type its coercion ends in puts it, and where the type the
+	/// coercion starts from does.
 	public mutating func candidateGroups(of dispatcher: Value) -> [[Int]] {
-		let cell = candidateOrder(dispatcher.ref)
+		orderItems(of: dispatcher.ref).map { group in group.map { Int($0 & ~MultiPlan.coercedMark) } }
+	}
+
+	// The sorted order as a call walks it: groups of items, each the
+	// index of a candidate, with `MultiPlan.coercedMark` where the
+	// candidate stands as one whose coercions have nothing to do.
+	mutating func orderItems(of dispatcher: ObjRef) -> [[Int32]] {
+		let cell = candidateOrder(dispatcher)
 		let memory = heap.payloadPointer(cell)
 		let count = Int(memory.load(as: Int32.self))
-		var groups: [[Int]] = []
-		var group: [Int] = []
+		var groups: [[Int32]] = []
+		var group: [Int32] = []
 		var position = 0
 		while position < count {
-			let item = Int(memory.load(fromByteOffset: 4 + 4 * position, as: Int32.self))
+			let item = memory.load(fromByteOffset: 4 + 4 * position, as: Int32.self)
 			if item < 0 {
 				groups.append(group)
 				group = []
@@ -234,6 +255,37 @@ extension Runtime {
 			position += 1
 		}
 		return groups
+	}
+
+	// The candidates of one group of the sorted order that take a call,
+	// as indices, without those in `taken`: a candidate that stands in
+	// two groups is looked at where the call reaches it first.
+	//
+	// A candidate with a coercing parameter takes an argument of the type
+	// the coercion ends in or of the type it starts from, and no other
+	// (`Int(Str)` takes no `Rat`); where it stands marked, only one of the
+	// end type. `traits` are the bytes `candidateTraits` gives.
+	mutating func fitting(
+		_ group: [Int32], of candidates: ObjRef, _ call: CallArguments, without taken: [Int], _ traits: UnsafeRawPointer
+	) -> [Int] {
+		var result: [Int] = []
+		for item in group {
+			let index = Int(item & ~MultiPlan.coercedMark)
+			if taken.contains(index) || result.contains(index) {
+				continue
+			}
+			let candidate = heap.listSlot(candidates, Int64(index)).ref
+			guard accepts(candidate, call) else {
+				continue
+			}
+			if traits.load(fromByteOffset: index, as: UInt8.self) & MultiPlan.coerces != 0,
+				!arrivesCoerced(candidate, call, orFromSource: item & MultiPlan.coercedMark == 0)
+			{
+				continue
+			}
+			result.append(index)
+		}
+		return result
 	}
 
 	/// Chooses the candidate a call with the given arguments would run,
@@ -404,6 +456,64 @@ extension Runtime {
 		return flags.contains(.nativeInt) || flags.contains(.nativeNum) || flags.contains(.nativeStr)
 	}
 
+	// The kind of native variable an argument is: 0 for none, 1 for an
+	// integer with a sign, 2 for one without, 3 for a number, 4 for a
+	// string.
+	@inline(__always)
+	mutating func nativeFamily(ofArgument argument: Value) -> UInt8 {
+		guard argument.isContainer, heap.typeID(of: argument) == .scalar else {
+			return 0
+		}
+		let descriptor = heap.field(argument.ref, ScalarLayout.descriptor).ref
+		if descriptor == core.vivifyDescriptor {
+			// The stand-in for an element of an array: of the kind of
+			// the elements when the array is one of a native type. It
+			// goes on as it is, so that a parameter that keeps its
+			// argument writes into the array.
+			return nativeFamily(ofElementStandIn: argument.ref)
+		}
+		let flags = DescriptorFlags(rawValue: heap.aux(of: descriptor))
+		if flags.contains(.nativeInt) {
+			return flags.contains(.nativeUnsigned) ? 2 : 1
+		}
+		if flags.contains(.nativeNum) {
+			return 3
+		}
+		return flags.contains(.nativeStr) ? 4 : 0
+	}
+
+	// The same for the stand-in of an element (`VivifierLayout`): the kind
+	// of the elements of the array it stands in, 0 when that is no array
+	// of a native type.
+	@inline(never)
+	mutating func nativeFamily(ofElementStandIn container: ObjRef) -> UInt8 {
+		guard Int(heap.header(of: container).fieldCount) > VivifierLayout.array else {
+			return 0
+		}
+		let array = heap.field(container, VivifierLayout.array)
+		guard heap.isPacked(array) else {
+			return 0
+		}
+		return Runtime.nativeFamily(packedElement(of: array.ref).rawValue)
+	}
+
+	// The same for the native type of a parameter, by its raw number.
+	static func nativeFamily(_ raw: UInt8) -> UInt8 {
+		guard let native = ParameterInfo.Native(rawValue: raw) else {
+			return 0
+		}
+		switch native.kind {
+		case .int:
+			return native.isUnsigned ? 2 : 1
+		case .num:
+			return 3
+		case .str:
+			return 4
+		default:
+			return 0
+		}
+	}
+
 	// The candidate for a call. The dispatcher and the arguments are rooted
 	// by the caller.
 	mutating func chooseCandidate(_ dispatcher: ObjRef, _ call: CallArguments) throws(Raise) -> ObjRef {
@@ -552,9 +662,27 @@ extension Runtime {
 			}
 			let bits = parameter.pointee.flags
 			// A candidate does not unbox: a native parameter takes a
-			// native variable and nothing else.
-			if parameter.pointee.native != ParameterInfo.Native.none.rawValue && !isNativeContainer(argument) {
+			// native variable of its own kind and nothing else. Integers
+			// with and without a sign are two kinds; the sizes of one
+			// kind are not told apart. What an array parameter of a
+			// native type takes was asked above.
+			if parameter.pointee.native != ParameterInfo.Native.none.rawValue
+				&& parameter.pointee.sigil == ParameterInfo.Sigil.scalar.rawValue
+				&& nativeFamily(ofArgument: argument) != Runtime.nativeFamily(parameter.pointee.native)
+			{
 				return false
+			}
+			// An array parameter of a native type takes an array whose
+			// elements are of that kind and no other: one that does not
+			// fit is no candidate, instead of a failed binding later.
+			if parameter.pointee.native != ParameterInfo.Native.none.rawValue
+				&& parameter.pointee.sigil == ParameterInfo.Sigil.array.rawValue
+			{
+				guard heap.isPacked(value),
+					Runtime.nativeFamily(packedElement(of: value.ref).rawValue) == Runtime.nativeFamily(parameter.pointee.native)
+				else {
+					return false
+				}
 			}
 			if bits & ParameterBinding.wantsContainer != 0 && !argument.isContainer {
 				return false
@@ -646,28 +774,19 @@ extension Runtime {
 	mutating func buildPlan(_ dispatcher: ObjRef, _ call: CallArguments) -> MultiPlan {
 		var plan = MultiPlan()
 		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
-		for group in candidateGroups(of: .object(dispatcher)) {
+		// Whether a candidate can decline, or has to be bound, was found
+		// out when the candidates were sorted.
+		let traits = candidateTraits(dispatcher)
+		for group in orderItems(of: dispatcher) {
 			if !plan.ambiguous.isEmpty {
 				// Behind an ambiguity only what the failure lists.
-				for index in group {
-					let candidate = heap.listSlot(candidates, Int64(index)).ref
-					if accepts(candidate, call) {
-						plan.ambiguous.append(index)
-					}
-				}
+				plan.ambiguous.append(contentsOf: self.fitting(group, of: candidates, call, without: plan.ambiguous, traits))
 				continue
 			}
-			var fitting: [Int] = []
+			var fitting = self.fitting(group, of: candidates, call, without: plan.candidates, traits)
 			var needsBinding = false
-			for index in group {
-				let candidate = heap.listSlot(candidates, Int64(index)).ref
-				if accepts(candidate, call) {
-					fitting.append(index)
-					let flags = signatureFlags(ofCandidate: candidate)
-					if flags.contains(.named) || flags.contains(.constrained) {
-						needsBinding = true
-					}
-				}
+			for index in fitting where traits.load(fromByteOffset: index, as: UInt8.self) & MultiPlan.isBound != 0 {
+				needsBinding = true
 			}
 			if fitting.isEmpty {
 				continue
@@ -677,7 +796,7 @@ extension Runtime {
 				// decline is where the plan ends.
 				for index in fitting {
 					plan.candidates.append(index)
-					if !signatureFlags(ofCandidate: heap.listSlot(candidates, Int64(index)).ref).contains(.constrained) {
+					if traits.load(fromByteOffset: index, as: UInt8.self) & MultiPlan.declines == 0 {
 						plan.isCacheable = plan.candidates.count == 1 && call.namedCount == 0
 						return plan
 					}
@@ -706,6 +825,11 @@ extension Runtime {
 				plan.isCacheable = plan.candidates.count == 1 && call.namedCount == 0
 				return plan
 			}
+			if tieIsLeftToBuiltin(dispatcher, fitting) {
+				// What is described of a built-in routine does not tell
+				// these apart: the routine itself takes the call.
+				continue
+			}
 			plan.ambiguous = fitting
 		}
 		return plan
@@ -722,27 +846,182 @@ extension Runtime {
 		throw noMatchingCandidate(dispatcher, call)
 	}
 
-	// The rest of a plan behind one of its candidates, as the bytes a call
-	// record keeps: the indices of the candidates still to try, and, when
-	// the plan ends in an ambiguity, the mark and the candidates of that.
-	func planRemainder(_ plan: MultiPlan, after candidate: Int) -> [UInt8] {
-		var numbers: [Int32] = []
-		if let position = plan.candidates.firstIndex(of: candidate) {
-			for index in plan.candidates[(position + 1)...] {
-				numbers.append(Int32(index))
+	// Every candidate behind one of them that takes the arguments of a
+	// call by number, type and name, in the order a call walks them, as
+	// the bytes a call record keeps. This is the plan of the call carried
+	// on past the candidate at which a call ends: the groups in order, and
+	// in a group the candidates in the order they were declared. Of
+	// several candidates of a group none of which has to be bound, the
+	// only one declared `is default`, or the only one of exactly the
+	// call's arity, stands for the group; where that settles nothing, the
+	// mark of an ambiguity comes in front of them, once, and everything
+	// behind it follows as it is. A candidate that declines its call fails
+	// at the mark; a call that goes on of its own accord passes it.
+	//
+	// `own` is the code of the candidate; without it among the candidates
+	// that take the call, nothing is behind it. The dispatcher and the
+	// arguments are rooted by the caller.
+	mutating func candidatesBehind(_ own: ObjRef, of dispatcher: ObjRef, _ call: CallArguments) -> [UInt8] {
+		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
+		let numbers = walkOrder(of: dispatcher, call)
+		var position = -1
+		for (place, number) in numbers.enumerated() where number >= 0 {
+			if heap.codeObject(of: heap.listSlot(candidates, Int64(number)).ref) == own {
+				position = place
+				break
 			}
 		}
-		if !plan.ambiguous.isEmpty {
-			numbers.append(MultiPlan.ambiguityMark)
-			for index in plan.ambiguous {
-				numbers.append(Int32(index))
-			}
+		guard position >= 0 else {
+			return []
 		}
 		var bytes: [UInt8] = []
-		for number in numbers {
+		for number in numbers[(position + 1)...] {
 			withUnsafeBytes(of: number) { bytes.append(contentsOf: $0) }
 		}
 		return bytes
+	}
+
+	// The candidates that take the arguments of a call by number, type
+	// and name, in the order a call walks them, with the mark of an
+	// ambiguity where one stands; see `candidatesBehind`.
+	mutating func walkOrder(of dispatcher: ObjRef, _ call: CallArguments) -> [Int32] {
+		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
+		var numbers: [Int32] = []
+		var marked = false
+		var taken: [Int] = []
+		let traits = candidateTraits(dispatcher)
+		for group in orderItems(of: dispatcher) {
+			var fitting = self.fitting(group, of: candidates, call, without: taken, traits)
+			taken.append(contentsOf: fitting)
+			var needsBinding = false
+			for index in fitting where traits.load(fromByteOffset: index, as: UInt8.self) & MultiPlan.isBound != 0 {
+				needsBinding = true
+			}
+			if fitting.isEmpty {
+				continue
+			}
+			if !marked && !needsBinding && fitting.count > 1 {
+				var defaults: [Int] = []
+				for index in fitting where signatureFlags(ofCandidate: heap.listSlot(candidates, Int64(index)).ref).contains(.isDefault) {
+					defaults.append(index)
+				}
+				if defaults.count == 1 {
+					fitting = defaults
+				} else {
+					var exact: [Int] = []
+					for index in defaults.isEmpty ? fitting : defaults where hasExactArity(heap.listSlot(candidates, Int64(index)).ref, call.positionalCount) {
+						exact.append(index)
+					}
+					if exact.count == 1 {
+						fitting = exact
+					}
+				}
+				if fitting.count > 1 {
+					if tieIsLeftToBuiltin(dispatcher, fitting) {
+						continue
+					}
+					numbers.append(MultiPlan.ambiguityMark)
+					marked = true
+				}
+			}
+			for index in fitting {
+				numbers.append(Int32(index))
+			}
+		}
+		return numbers
+	}
+
+	// MARK: What a routine is made of
+
+	/// The candidates of a routine in the order they were declared: of a
+	/// dispatcher its candidates, of a built-in routine that was described
+	/// with candidates one value for each, of anything else that can be
+	/// called the routine itself.
+	///
+	/// - Parameter routine: A closure, a code object or a dispatcher; a
+	///   container is replaced by its content.
+	/// - Returns: The candidates; empty for a value that cannot be called.
+	///   They are held by the routine, or kept by the runtime, and stay
+	///   alive as long as the routine does.
+	public mutating func candidateValues(of routine: Value) -> [Value] {
+		let value = heap.decont(routine)
+		if heap.isDispatcher(value) {
+			return shownCandidates(of: value)
+		}
+		guard heap.isInvocable(value) else {
+			return []
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(value)
+		if let described = describedDispatcher(ofCallable: value) {
+			return shownCandidates(of: described)
+		}
+		return [value]
+	}
+
+	/// The candidates of a routine that take a call by the number, the
+	/// types and the names of its arguments, in the order a call would try
+	/// them, without running anything. Conditions on parameters are not
+	/// looked at.
+	///
+	/// - Parameters:
+	///   - routine: A closure, a code object or a dispatcher; a container
+	///     is replaced by its content.
+	///   - arguments: The positional arguments of the call.
+	///   - named: The arguments passed by name.
+	/// - Returns: The candidates; for a routine that is no dispatcher, the
+	///   routine itself when its signature takes the call.
+	/// - Throws: ``Raise`` when `routine` cannot be called.
+	public mutating func acceptingCandidates(
+		of routine: Value,
+		_ arguments: [Value],
+		named: [(name: String, value: Value)] = []
+	) throws(Raise) -> [Value] {
+		let target = heap.decont(routine)
+		guard heap.isDispatcher(target) || heap.isInvocable(target) else {
+			throw notCallable(target)
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let first = heap.protect(target)
+		for argument in arguments {
+			heap.protect(argument)
+		}
+		for argument in named {
+			heap.protect(argument.value)
+		}
+		let names = UnsafeMutablePointer<UInt32>.allocate(capacity: max(named.count, 1))
+		defer { names.deallocate() }
+		for (index, argument) in named.enumerated() {
+			names[index] = symbols.intern(argument.name).id
+		}
+		let base = UnsafePointer(heap.scopedRootPointer(first)) + 1
+		let call = CallArguments(
+			positional: base,
+			positionalCount: arguments.count,
+			names: UnsafePointer(names),
+			named: base + arguments.count,
+			namedCount: named.count
+		)
+		// A built-in routine with described candidates answers through
+		// the dispatcher made of them, which the runtime keeps.
+		var chooser = target
+		if !heap.isDispatcher(target), let described = describedDispatcher(ofCallable: target) {
+			chooser = described
+		}
+		guard heap.isDispatcher(chooser) else {
+			return accepts(target.ref, call) ? [target] : []
+		}
+		let all = candidates(of: chooser)
+		// The native function behind described candidates is not one of
+		// them.
+		let hidden = heap.field(chooser.ref, DispatcherLayout.described).isObject ? fallbackIndex(of: chooser.ref) : -1
+		var result: [Value] = []
+		for number in walkOrder(of: chooser.ref, call) where number >= 0 && Int(number) != hidden {
+			result.append(all[Int(number)])
+		}
+		return result
 	}
 
 	// The candidate a constrained candidate that declines its call hands
@@ -774,21 +1053,53 @@ extension Runtime {
 		}
 		var items: [Int32] = []
 		for group in sortCandidates(dispatcher) {
-			for index in group {
-				items.append(Int32(index))
-			}
+			items.append(contentsOf: group)
 			items.append(-1)
+		}
+		// What a call asks of every candidate that fits, found out once:
+		// one byte per candidate, in declaration order, behind the items.
+		// Bit 0: the candidate can decline a call; bit 1: it has to be
+		// bound to know that it takes one.
+		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
+		var traits: [UInt8] = []
+		var index = 0
+		while index < heap.listCount(candidates) {
+			let candidate = heap.listSlot(candidates, Int64(index)).ref
+			var bits: UInt8 = 0
+			if canDecline(candidate) {
+				bits |= MultiPlan.declines
+			}
+			if needsBinding(candidate) {
+				bits |= MultiPlan.isBound
+			}
+			if coercesPositional(candidate) {
+				bits |= MultiPlan.coerces
+			}
+			traits.append(bits)
+			index += 1
 		}
 		// The dispatcher is rooted by the caller; the order is plain data
 		// until it is stored.
-		let cell = heap.allocate(type: .storage, payloadBytes: 4 * (items.count + 1))
+		let cell = heap.allocate(type: .storage, payloadBytes: 4 * (items.count + 1) + traits.count)
 		let memory = heap.payloadPointer(cell)
 		memory.storeBytes(of: Int32(items.count), as: Int32.self)
 		for (position, item) in items.enumerated() {
 			memory.storeBytes(of: item, toByteOffset: 4 + 4 * position, as: Int32.self)
 		}
+		for (position, bits) in traits.enumerated() {
+			memory.storeBytes(of: bits, toByteOffset: 4 + 4 * items.count + position, as: UInt8.self)
+		}
 		heap.setField(dispatcher, DispatcherLayout.order, .object(cell))
 		return cell
+	}
+
+	// The bytes of the candidates' traits in the cell of the sorted
+	// order, one per candidate; see `candidateOrder`. Valid while the
+	// dispatcher keeps the cell: until a candidate is added.
+	@inline(__always)
+	mutating func candidateTraits(_ dispatcher: ObjRef) -> UnsafeRawPointer {
+		let memory = heap.payloadPointer(candidateOrder(dispatcher))
+		return UnsafeRawPointer(memory) + 4 + 4 * Int(memory.load(as: Int32.self))
 	}
 
 	// What the order of the candidates looks at in one signature.
@@ -818,11 +1129,110 @@ extension Runtime {
 		var needsBinding: Bool
 	}
 
-	func candidateShape(_ candidate: ObjRef) -> CandidateShape {
+	// Tells whether what constrains a parameter is a coercion and nothing
+	// else (`Int() $x`): the candidate takes every value of the type the
+	// coercion starts from, and cannot decline one.
+	mutating func onlyCoerces(_ parameter: ParameterInfo) -> Bool {
+		guard coercion(of: parameter) != nil else {
+			return false
+		}
+		return parameter.constraint < 0 && !parameter.isLiteral && !parameter.hasShape && !parameter.shown.contains(" where ")
+	}
+
+	// The coercion a scalar parameter is written with (`Int() $x`,
+	// `Int(Str) $x`): the type it ends in and the type it starts from,
+	// each as the one type of the hierarchy that stands for it in the
+	// order of the candidates. The description of the parameter keeps the
+	// coercion in its text alone; nil for a parameter that takes its
+	// argument as it is.
+	mutating func coercion(of parameter: ParameterInfo) -> (target: TypeID, source: TypeID)? {
+		guard !coercionRecords.isEmpty, parameter.isConstrained, parameter.sigil == .scalar,
+			let type = coercionType(ofParameter: parameter), let record = coercionRecords[type.raw], record.source != .null
+		else {
+			return nil
+		}
+		return (bindingType(of: record.target) ?? record.target, bindingType(of: record.source) ?? record.source)
+	}
+
+	// Tells whether a candidate can decline a call it accepts by number,
+	// type and name: some parameter of it is constrained by more than a
+	// coercion. Declared `mutating` so that it is handed no copy of the
+	// runtime.
+	mutating func canDecline(_ candidate: ObjRef) -> Bool {
+		let info = heap.codePayload(heap.codeObject(of: candidate))
+		guard SignatureFlags(rawValue: info.pointee.signatureFlags).contains(.constrained) else {
+			return false
+		}
+		for parameter in info.pointee.owner.parameters where parameter.isConstrained {
+			if !onlyCoerces(parameter) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Tells whether a candidate has to be bound to know that it takes a
+	// call: a named parameter, or one that can decline.
+	mutating func needsBinding(_ candidate: ObjRef) -> Bool {
+		signatureFlags(ofCandidate: candidate).contains(.named) || canDecline(candidate)
+	}
+
+	// Tells whether a candidate has a positional parameter with a coercion
+	// that takes part in the order: such a candidate is sorted twice, see
+	// `sortCandidates`.
+	mutating func coercesPositional(_ candidate: ObjRef) -> Bool {
+		guard !coercionRecords.isEmpty else {
+			return false
+		}
+		let info = heap.codePayload(heap.codeObject(of: candidate))
+		let parameters = Array(info.pointee.owner.parameters.prefix(Int(info.pointee.positionalCount)))
+		for parameter in parameters where parameter.isMultiInvocant {
+			if coercion(of: parameter) != nil {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Tells whether every argument of a call that goes to a coercing
+	// parameter of a candidate is of the type the coercion ends in
+	// already: the call is one the candidate takes as if the parameter
+	// were of that type.
+	//
+	// With `orFromSource`, an argument of the type the coercion starts
+	// from passes as well: what the candidate takes at all.
+	mutating func arrivesCoerced(_ candidate: ObjRef, _ call: CallArguments, orFromSource: Bool) -> Bool {
+		let info = heap.codePayload(heap.codeObject(of: candidate))
+		var position = 0
+		let parameters = Array(info.pointee.owner.parameters.prefix(Int(info.pointee.positionalCount)))
+		for parameter in parameters {
+			defer { position += 1 }
+			guard position < call.positionalCount, parameter.isMultiInvocant, let record = coercion(of: parameter) else {
+				continue
+			}
+			let type = heap.typeID(of: heap.decont(call.positional[position]))
+			if typeConforms(type, to: record.target) {
+				continue
+			}
+			if orFromSource && (record.source == .mu || typeConforms(type, to: record.source)) {
+				continue
+			}
+			return false
+		}
+		return true
+	}
+
+	// `asSource` reads a coercing parameter as one of the type the
+	// coercion starts from; without it, as one of the type it ends in.
+	mutating func candidateShape(_ candidate: ObjRef, asSource: Bool = true) -> CandidateShape {
 		let code = heap.codeObject(of: candidate)
 		let info = heap.codePayload(code)
 		let flags = SignatureFlags(rawValue: info.pointee.signatureFlags)
 		var positional: [CandidateShape.Position] = []
+		var declines = false
+		for parameter in info.pointee.owner.parameters where parameter.isConstrained && !onlyCoerces(parameter) {
+			declines = true
+		}
 		for parameter in info.pointee.owner.parameters.prefix(Int(info.pointee.positionalCount)) {
 			guard parameter.isMultiInvocant else {
 				// Behind `;;`: the parameter orders nothing, whatever it
@@ -830,13 +1240,19 @@ extension Runtime {
 				positional.append(CandidateShape.Position(type: .mu, isNative: false, isConstrained: false, isRW: false, isOpenInvocant: false))
 				continue
 			}
+			var type = parameter.sigil == .scalar ? parameter.type : sigilRole(parameter.sigil.rawValue)
+			if let record = coercion(of: parameter) {
+				// A coercion is ordered as a type a value can have:
+				// the one it starts from, or the one it ends in.
+				type = asSource ? record.source : record.target
+			}
 			positional.append(CandidateShape.Position(
-				type: parameter.sigil == .scalar ? parameter.type : sigilRole(parameter.sigil.rawValue),
+				type: type,
 				isNative: parameter.native != .none,
 				// A parameter that looks into its argument (`Int @a`,
 				// `&f:(Int)`) takes less than its sigil says, like one
-				// with a condition.
-				isConstrained: parameter.isConstrained || parameter.checksElements
+				// with a condition. A coercion alone is no condition.
+				isConstrained: (parameter.isConstrained && !onlyCoerces(parameter)) || parameter.checksElements
 					|| (parameter.sigil == .code && parameter.subSignature >= 0),
 				isRW: parameter.isRW,
 				isOpenInvocant: parameter.isInvocant && parameter.type == .mu
@@ -846,7 +1262,7 @@ extension Runtime {
 			positions: positional,
 			required: Int(info.pointee.requiredParameterCount),
 			takesRest: flags.contains(.slurpyPositional) || flags.contains(.capture),
-			needsBinding: flags.contains(.named) || flags.contains(.constrained)
+			needsBinding: flags.contains(.named) || (flags.contains(.constrained) && declines)
 		)
 	}
 
@@ -924,45 +1340,71 @@ extension Runtime {
 	// Sorts the candidates into groups. A group is everything not yet
 	// placed that has nothing narrower left unplaced; within a group the
 	// candidates keep the order they were declared in.
-	func sortCandidates(_ dispatcher: ObjRef) -> [[Int]] {
+	//
+	// The candidate of last resort takes no part: it is a group of its
+	// own behind every other.
+	//
+	// A candidate with a coercing positional parameter (`Int() $x`) is
+	// sorted twice, as two candidates would be: once as taking the type
+	// the coercion ends in, marked with `MultiPlan.coercedMark`, and once
+	// as taking the type it starts from. A call reaches it at the first
+	// place only with arguments that are of the end type already.
+	//
+	// Returns the groups as items: the index of a candidate, with the
+	// mark or without.
+	mutating func sortCandidates(_ dispatcher: ObjRef) -> [[Int32]] {
 		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
-		let total = heap.listCount(candidates)
+		let last = fallbackIndex(of: dispatcher)
+		var items: [Int32] = []
 		var shapes: [CandidateShape] = []
 		var index = 0
-		while index < total {
-			shapes.append(candidateShape(heap.listSlot(candidates, Int64(index)).ref))
-			index += 1
+		while index < heap.listCount(candidates) {
+			defer { index += 1 }
+			if index == last {
+				continue
+			}
+			let candidate = heap.listSlot(candidates, Int64(index)).ref
+			if coercesPositional(candidate) {
+				items.append(Int32(index) | MultiPlan.coercedMark)
+				shapes.append(candidateShape(candidate, asSource: false))
+			}
+			items.append(Int32(index))
+			shapes.append(candidateShape(candidate))
 		}
 
+		let total = items.count
 		var placed = [Bool](repeating: false, count: total)
 		var placedCount = 0
-		var groups: [[Int]] = []
+		var groups: [[Int32]] = []
 		while placedCount < total {
 			var group: [Int] = []
-			for candidate in 0..<total where !placed[candidate] {
+			for entry in 0..<total where !placed[entry] {
 				var blocked = false
-				for other in 0..<total where !placed[other] && other != candidate {
-					if isNarrower(shapes[other], than: shapes[candidate]) {
+				for other in 0..<total where !placed[other] && other != entry {
+					if isNarrower(shapes[other], than: shapes[entry]) {
 						blocked = true
 						break
 					}
 				}
 				if !blocked {
-					group.append(candidate)
+					group.append(entry)
 				}
 			}
 			// "Narrower" has no cycles, so a group is never empty; the
 			// test only keeps a mistake here from looping for ever.
 			if group.isEmpty {
-				for candidate in 0..<total where !placed[candidate] {
-					group.append(candidate)
+				for entry in 0..<total where !placed[entry] {
+					group.append(entry)
 				}
 			}
-			for candidate in group {
-				placed[candidate] = true
+			for entry in group {
+				placed[entry] = true
 			}
 			placedCount += group.count
-			groups.append(group)
+			groups.append(group.map { items[$0] })
+		}
+		if last >= 0 {
+			groups.append([Int32(last)])
 		}
 		return groups
 	}

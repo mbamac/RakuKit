@@ -6,11 +6,3 @@
 #?rakukit emit skip('stage 52: Date', 3); #`[[
 @@ }
 #?rakukit emit ]]#`('stage 52: end of the skipped Date assertions');
-# Writing through .values needs Proxy (stage 32). The statement would end the
-# whole file, so it is hidden with a line comment (emit joins its text with the
-# anchor line), and the assertion that expects an emptied hash is skipped. The
-# assertions after it do not depend on the content of the hash.
-@@ %qh.values.map({ $_ = 0 });
-#?rakukit emit #`('stage 32: Proxy') #
-@@ is-deeply %qh.elems, 0, 'did all keys get removed';
-#?rakukit skip 'stage 32: Proxy'

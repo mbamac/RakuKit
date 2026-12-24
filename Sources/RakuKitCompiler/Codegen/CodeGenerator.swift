@@ -248,6 +248,23 @@ struct CodeGenerator {
 	// variable with one of these names can be kept in a cell; a unit that
 	// binds nothing never looks further.
 	var boundNames: Set<String> = []
+	// The parameters written with `$` and declared `is raw` or `is rw`,
+	// by the scope that declares them: each stands for the container that
+	// was passed, somebody else's, and is handed on like a variable bound
+	// with `:=`. A unit without such a parameter never looks further.
+	var keptArgumentParameters: [ScopeID: Set<String>] = [:]
+	// Whether a variable bound with `:=`, and a name without a sigil, is
+	// handed on through the instruction that asks a container which runs
+	// code when it is read (a `Proxy`) for what it holds now. False until
+	// a unit is generated, and in the units of the core library.
+	var handsContainersOut = false
+	// True while a variable is loaded whose container is read by the very
+	// next instruction (`emitValue`): that read asks such a container
+	// itself, so the load does not.
+	var containerIsReadNext = false
+	// Whether the unit asks for the frames of calls: its code then lists
+	// every variable it declares, so that a frame can tell which it has.
+	var listsLexicals = false
 	// The variables kept in a cell, by the scope that declares them, for
 	// every scope entered and not yet left in any function being generated.
 	// See `isBoxed`.
@@ -661,8 +678,32 @@ struct CodeGenerator {
 	// container, its array, or, for a variable bound to a value, the value.
 	mutating func emitLoadVariable(_ name: String, _ location: Location, into target: Register) {
 		emitLoad(location, into: target)
+		let handsOut = handsContainersOut && !containerIsReadNext
+		containerIsReadNext = false
+		guard handsOut || isBoxed(name) else {
+			return
+		}
 		if isBoxed(name) {
 			builder.emit(.decont, target, target)
+			if handsOut {
+				// What the variable is bound to goes on as it is, also to
+				// code that reads containers by itself.
+				builder.emit(.handOut, target)
+			}
+		} else if handsContainersOut, let first = name.unicodeScalars.first,
+			first != "$" && first != "@" && first != "%" && first != "&", !name.contains(" "), name != CodeGenerator.selfName
+		{
+			// A name without a sigil stands for whatever it was bound
+			// to, a container of somebody else included.
+			builder.emit(.handOut, target)
+		} else if name == "$_" {
+			// The topic is whatever it was given: the element of a loop,
+			// the value of a `given`, as they are.
+			builder.emit(.handOut, target)
+		} else if handsContainersOut, !keptArgumentParameters.isEmpty, keepsArgument(name) {
+			// So does a parameter that keeps the container it was
+			// passed.
+			builder.emit(.handOut, target)
 		}
 	}
 
@@ -953,13 +994,23 @@ struct CodeGenerator {
 	//
 	// `declaredDynamic` says that the variable was declared `is dynamic`:
 	// it is found under its plain name (`$CALLER::x`, `$DYNAMIC::x`).
+	//
+	// In a unit that asks for the frames of calls (`callframe`), every
+	// other variable is listed as well, under its name with a mark in
+	// front that no lookup of a dynamic variable ever asks for
+	// (`Runtime.lexicalOnlyMark`): a frame can then say which variables it
+	// has, and nothing else finds them.
 	mutating func noteDynamicVariable(_ name: String, _ register: Register, isBoxed: Bool, declaredDynamic: Bool = false, scope: ScopeID, _ runtime: inout Runtime) {
-		guard CodeGenerator.isDynamicName(name) || declaredDynamic else {
-			return
+		var listed = name
+		if !(CodeGenerator.isDynamicName(name) || declaredDynamic) {
+			guard listsLexicals else {
+				return
+			}
+			listed = Runtime.lexicalOnlyMark + name
 		}
 		let start = builder.newLabel()
 		builder.bind(start)
-		dynamicScopes[scope, default: []].append((name: runtime.symbols.intern(name), register: register, start: start, isBoxed: isBoxed))
+		dynamicScopes[scope, default: []].append((name: runtime.symbols.intern(listed), register: register, start: start, isBoxed: isBoxed))
 	}
 
 	// The packages around a scope as the prefix of the names of their
@@ -1218,6 +1269,8 @@ struct CodeGenerator {
 		try declareClasses(program.statements, &runtime)
 		try declareEnums(program.statements, &runtime)
 		boundNames = TreeSurvey.boundVariables(in: program.statements)
+		handsContainersOut = !extendsCoreTypes
+		listsLexicals = TreeSurvey.asksForCallFrames(program.statements)
 		leaveIsUsed = TreeSurvey.calls("leave", in: program.statements)
 		scopesAreLeft = TreeSurvey.leavesScopes(program.statements)
 		loopPhasersAreUsed = scopesAreLeft && TreeSurvey.usesLoopPhasers(program.statements)
@@ -1348,6 +1401,7 @@ struct CodeGenerator {
 			}
 		}
 		boundNames = TreeSurvey.boundVariables(in: statements)
+		handsContainersOut = !extendsCoreTypes
 		leaveIsUsed = TreeSurvey.calls("leave", in: statements)
 		scopesAreLeft = TreeSurvey.leavesScopes(statements)
 		loopPhasersAreUsed = scopesAreLeft && TreeSurvey.usesLoopPhasers(statements)

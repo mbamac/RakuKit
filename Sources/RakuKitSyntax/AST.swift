@@ -911,6 +911,11 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// `...`, `!!!` and `???`. Running the term fails, dies or warns, each
 	/// with the same exception that says the code is a stub.
 	case stub(StubKind)
+	/// One of the terms of ``stub(_:)`` told what to say, as in
+	/// `!!! "not yet"` and `...("later")`: the term fails, dies or warns
+	/// the same way, and the text of its exception is the value of the
+	/// expression, the first argument written after the term.
+	case stubWithMessage(StubKind, Expr)
 }
 
 /// The terms that stand for code still to be written, by what running
@@ -2739,6 +2744,19 @@ public struct MethodDeclaration: Equatable, Sendable {
 	/// value and the trait is seldom written, so it is kept out of line.
 	private var deprecationStorage: [DeprecationTrait] = []
 
+	/// The name of a method declared after `anon`, as in
+	/// `anon method m { … }`: the method answers with it when asked for
+	/// its name, and neither a class nor the scope gets a method of that
+	/// name. ``name`` is nil then, as for a method written without a name.
+	public var detachedName: String? {
+		get { return detachedNameStorage.first }
+		set { detachedNameStorage = newValue.map { [$0] } ?? [] }
+	}
+
+	/// Holds ``detachedName``: empty or one element, out of line for the
+	/// reason ``deprecation`` is.
+	private var detachedNameStorage: [String] = []
+
 	/// True when `is default` is written after the signature: among `multi`
 	/// candidates that fit a call equally well, this one is chosen.
 	public var isDefault: Bool {
@@ -2998,6 +3016,20 @@ public struct RoutineDeclaration: Equatable, Sendable {
 	/// Holds ``deprecation``: empty or one element. The node is copied by
 	/// value and the trait is seldom written, so it is kept out of line.
 	private var deprecationStorage: [DeprecationTrait] = []
+
+	/// The name of a routine declared after `anon`, as in
+	/// `anon sub f { … }`: the routine answers with it when asked for its
+	/// name, and the scope it stands in gets no routine of that name.
+	/// ``name`` is nil then, as for a routine written without a name, and
+	/// the declaration is a value like such a routine.
+	public var detachedName: Name? {
+		get { return detachedNameParts.isEmpty ? nil : Name(parts: detachedNameParts) }
+		set { detachedNameParts = newValue?.parts ?? [] }
+	}
+
+	/// Holds ``detachedName``: its parts, empty without one. Kept out of
+	/// line for the reason ``deprecation`` is.
+	private var detachedNameParts: [String] = []
 
 	/// How the routine groups its operands when it is applied to a list of
 	/// more than it takes at once, as a reduction does: what `is assoc<…>`

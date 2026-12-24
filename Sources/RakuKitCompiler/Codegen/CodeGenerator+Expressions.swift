@@ -147,7 +147,16 @@ extension CodeGenerator {
 			try emitDimensionSubscript(expression, .value, into: target, &runtime)
 			return
 		}
+		if case .variable(let variable) = expression.kind, variable.sigil == .scalar,
+			let second = variable.text.unicodeScalars.dropFirst().first, second == "_" || second.properties.isAlphabetic
+		{
+			// A plain variable with `$`: the instruction emitted below
+			// reads what it stands for, a container that runs code
+			// included, so its load need not ask first.
+			containerIsReadNext = true
+		}
 		try emitExpression(expression, into: target, &runtime)
+		containerIsReadNext = false
 		if mayYieldContainer(expression) {
 			markElementValue(expression, in: target)
 			builder.emit(.decont, target, target)
@@ -213,7 +222,8 @@ extension CodeGenerator {
 			try emitRoleExpression(expression, into: target, &runtime)
 		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup,
 			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .localized,
-			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary, .dimensionSubscript, .stub:
+			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary, .dimensionSubscript, .stub,
+			.stubWithMessage:
 			try emitLaterExpression(expression, into: target, &runtime)
 		}
 		if tryDepth > 0 || environment.usesFatal {
@@ -406,6 +416,10 @@ extension CodeGenerator {
 			try emitTermDeclaration(declaration, at: position, into: target, &runtime)
 
 		case .term(let symbol):
+			if symbol == Parser.enclosingRoutineTerm || symbol == Parser.enclosingBlockTerm {
+				try emitEnclosingCodeTerm(symbol, at: position, into: target, &runtime)
+				break
+			}
 			if symbol == "**" {
 				// The two stars as a value: the one instance of its
 				// type, which the runtime keeps alive.
@@ -704,10 +718,23 @@ extension CodeGenerator {
 		if call.name == "lazy", try emitLazyLoop(call, at: position, into: target, &runtime) {
 			return true
 		}
-		if (call.name == "VAR" || call.name == "raku" || call.name == "perl") && call.arguments.arguments.isEmpty,
-			try emitContainerMethod(call, into: target, &runtime)
-		{
-			return true
+		if (call.name == "VAR" || call.name == "raku" || call.name == "perl") && call.arguments.arguments.isEmpty {
+			if call.name == "VAR" {
+				switch call.invocant.kind {
+				case .variable, .termName:
+					// `.VAR` asks about the container and never for what
+					// it holds: the load of the name runs no code of a
+					// container that has some.
+					containerIsReadNext = true
+				default:
+					break
+				}
+			}
+			let done = try emitContainerMethod(call, into: target, &runtime)
+			containerIsReadNext = false
+			if done {
+				return true
+			}
 		}
 		if call.name == "new", try emitKeyTypedHashConstruction(call, at: position, into: target, &runtime) {
 			return true

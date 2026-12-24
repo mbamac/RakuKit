@@ -494,6 +494,12 @@ extension CodeGenerator {
 		emitLoad(location, into: target)
 		// A name a `use` brought in is its value, which reads as itself.
 		builder.emit(.decont, target, target)
+		if handsContainersOut && !containerIsReadNext {
+			// What the name was bound to goes on as it is, also to code
+			// that reads containers by itself.
+			builder.emit(.handOut, target)
+		}
+		containerIsReadNext = false
 	}
 
 	// A parameter written without a sigil keeps its argument as it was

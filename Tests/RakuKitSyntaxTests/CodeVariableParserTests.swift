@@ -124,10 +124,20 @@ struct OperatorNameParserTests {
 	}
 
 	@Test("forms of the name that cannot be known when the text is read are not implemented yet", arguments: [
-		"&infix:['+']", "&infix:<<$op>>", "&infix:«$op»", "my &infix:<+> = { }", "&nope:<+>", "&x:<y>",
+		"&infix:['+']", "&infix:<<$op>>", "&infix:«$op»", "&nope:<+>", "&x:<y>",
 	])
 	func notImplemented(code: String) {
 		let rejected = failure(of: code, declared: syntaxVariables)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a variable with the name of an operator declares that operator to the end of its block")
+	func declaredOperator() throws {
+		let known = try tree("my &infix:<+> = { }", declared: syntaxVariables)
+		#expect(known == "(my &infix:<+> (= (hash)))", "\(known)")
+		let inside = try tree("{ my &infix:<@@> = -> $a, $b { 5 }; 1 @@ 2 }", declared: syntaxVariables)
+		#expect(inside.contains("(infix @@ (int 1) (int 2))"), "\(inside)")
+		let after = failure(of: "{ my &infix:<@@> = -> $a, $b { 5 }; }; 1 @@ 2", declared: syntaxVariables)
+		#expect(after?.primary.kind == .confused(reason: "Two terms in a row"))
 	}
 }

@@ -1746,15 +1746,89 @@ extension Runtime {
 		return nil
 	}
 
+	// A leave action ended by a `return`, which is pending. When the
+	// unwinding is the return of a frame and the `return` is one of the
+	// routine that frame is a call of, the routine returns what the
+	// action said in place of what it was returning: the value replaces
+	// the one that waits in the slot of the result. A `return` of a
+	// routine whose frame lies further out replaces the return under way
+	// with its own. One of a frame that is being given up has nowhere to
+	// go.
+	//
+	// When the unwinding only leaves scopes of a frame (the end of a
+	// block, of a turn of a loop, of the body of the routine) and the
+	// `return` is one of the routine that frame is a call of, the scopes
+	// are being left for good: the unwinding becomes the return of the
+	// frame, which leaves every scope that is still open and then ends.
+	mutating func adoptLeaveReturn(_ unwinding: UnsafeMutablePointer<Unwinding>) {
+		let cell = heap.permanentRoot(core.pendingException)
+		guard cell.isObject, Int(heap.header(of: cell.ref).fieldCount) == 2 else {
+			return
+		}
+		var depth = Int(unwinding.pointee.count)
+		if unwinding.pointee.kind == .leaveScopes {
+			// Every frame stays while scopes are left: the frame is the
+			// last of them.
+			depth -= 1
+		} else if unwinding.pointee.kind != .frameReturn {
+			return
+		}
+		guard depth >= 0, depth < task.pointee.frameCount else {
+			return
+		}
+		let token = heap.field(cell.ref, 0)
+		let nearest = depth
+		if !frameHolds(token, task, at: depth) {
+			// A `return` of a routine further out, whose frame the loop
+			// can end: it goes further than what is under way, so it takes
+			// that over. A frame a leave action of another unwinding was
+			// called above stays until that action has ended, and so does
+			// one below the frame the loop was entered for.
+			var lowest = Int(unwinding.pointee.floor)
+			let index = unwinding - task.pointee.unwindings
+			if index > 0 {
+				lowest = max(lowest, Int(task.pointee.unwindings[index - 1].actionDepth) + 1)
+			}
+			depth -= 1
+			while depth >= lowest && !frameHolds(token, task, at: depth) {
+				depth -= 1
+			}
+			guard depth >= lowest else {
+				return
+			}
+		}
+		let record = task.pointee.frames[depth]
+		task.pointee.registers[Int(record.resultSlot)] = heap.field(cell.ref, 1)
+		if depth != nearest {
+			// The frames between go as any frame a return gives up.
+			unwinding.pointee.kind = .frameReturn
+			unwinding.pointee.count = Int32(depth)
+			unwinding.pointee.dropping = 1
+			unwinding.pointee.leavesFinal = 0
+			unwinding.pointee.keeping = -1
+		} else if unwinding.pointee.kind == .leaveScopes {
+			unwinding.pointee.kind = .frameReturn
+			unwinding.pointee.count = Int32(depth)
+			unwinding.pointee.dropping = 1
+			unwinding.pointee.leavesFinal = 0
+			unwinding.pointee.keeping = -1
+		}
+	}
+
 	// Notes in an unwinding how one of its leave actions ended, when it
 	// ended by what is pending, and forgets that: an `exit` is remembered
-	// as one, an exception is counted and the first one kept, and a
-	// `return` or a `.resume`, neither of which has anywhere to go from a
-	// scope that is ending, is dropped.
+	// as one, an exception is counted and the first one kept, a `return`
+	// of the routine that is returning replaces its result
+	// (`adoptLeaveReturn`), and any other `return` and a `.resume`,
+	// neither of which has anywhere to go from a scope that is ending, is
+	// dropped.
 	mutating func noteLeaveActionOutcome(_ unwinding: UnsafeMutablePointer<Unwinding>) {
 		if takeExit() {
 			unwinding.pointee.exited = 1
 		} else if returning || resuming {
+			if returning {
+				adoptLeaveReturn(unwinding)
+			}
 			clearPendingFailure()
 		} else if unwinding.pointee.actionIsPost != 0 && unwinding.pointee.byException != 0 {
 			// A check that fails while an exception ends its scope says
@@ -1804,6 +1878,11 @@ extension Runtime {
 		if takeExit() {
 			carriedExit = 1
 		} else if returning || resuming {
+			if returning && task.pointee.unwindingCount > 0 {
+				// The unwinding the action belongs to is the topmost
+				// record until the one made below.
+				adoptLeaveReturn(task.pointee.unwindings + (task.pointee.unwindingCount - 1))
+			}
 			clearPendingFailure()
 		} else if let exception = takeException() {
 			carried = exception

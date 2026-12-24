@@ -440,12 +440,12 @@ extension CodeGenerator {
 		if let written = parameter.type, written.native != nil {
 			info.native = coreNative(written)
 		}
-		if parameter.type == nil, !parameter.isLiteral, let first = parameter.constraints.first,
+		if parameter.type == nil, let first = parameter.constraints.first,
 			case .termName(let name) = first.expression.kind, name.text == "True" || name.text == "False",
 			let bool = runtime.findType(named: "Bool")
 		{
-			// A truth value written in front of the variable: the
-			// parameter has the type of the value.
+			// A truth value written in front of the variable, or in its
+			// place: the parameter has the type of the value.
 			info.type = bool
 			info.absentType = bool
 		}
@@ -569,7 +569,7 @@ extension CodeGenerator {
 		if parameter.type != nil && !typesAreChecked {
 			return false
 		}
-		if parameter.type == nil, !parameter.isLiteral, let first = parameter.constraints.first,
+		if parameter.type == nil, let first = parameter.constraints.first,
 			case .termName = first.expression.kind, !typesAreChecked
 		{
 			// A value in front of the variable may give the parameter
@@ -600,7 +600,9 @@ extension CodeGenerator {
 	//
 	// `isCandidate` says that the function is only ever entered through a
 	// dispatcher, which has checked the types. `recordsArguments` adds the
-	// hidden parameter a `proto` with a body dispatches on.
+	// hidden parameter a `proto` with a body dispatches on; `keepsRecord`
+	// adds the same parameter to code that only keeps the record of its
+	// call for a word that goes on to the next routine in line.
 	mutating func emitSignature(
 		_ signature: Signature,
 		scope: ScopeID,
@@ -608,6 +610,7 @@ extension CodeGenerator {
 		isCandidate: Bool,
 		recordsArguments: Bool,
 		recordsDispatch: Bool = false,
+		keepsRecord: Bool = false,
 		offset: Int = 0,
 		bindsInvocant: Bool = false,
 		_ runtime: inout Runtime
@@ -617,7 +620,7 @@ extension CodeGenerator {
 		// parameters follow it. `bindsInvocant` says that the invocant
 		// asks for more than a call checks on its short way in.
 		try refuseUnsupportedForms(of: signature)
-		var binds = recordsArguments || bindsInvocant
+		var binds = recordsArguments || keepsRecord || bindsInvocant
 		// The signatures written behind parameters, each as a constant of
 		// this code: the description of the parameter names it, and the
 		// code below takes the argument apart by it.
@@ -690,19 +693,23 @@ extension CodeGenerator {
 				binds = true
 			}
 		}
-		if recordsArguments {
+		if recordsArguments || keepsRecord {
 			var record = ParameterInfo()
 			record.kind = .arguments
 			builder.declareParameter(signature.parameters.count + offset, record)
 			// The record of a `proto` is what its `{*}` dispatches on;
 			// that of a constrained candidate is used by the checks of
-			// its conditions alone.
-			if !recordsDispatch {
+			// its conditions alone, and one that is only kept by nothing
+			// the code itself emits.
+			if recordsArguments && !recordsDispatch {
 				argumentsRegister = Register(signature.parameters.count + offset)
 			}
 		}
 		let dispatchRecord = recordsDispatch ? Register(signature.parameters.count + offset) : nil
 		builder.bindsSignature = binds
+		// A candidate that binds nothing leaves its types to the
+		// dispatcher; called as a value, it has them checked.
+		builder.isChosenByTypes = isCandidate
 
 		for (position, parameter) in signature.parameters.enumerated() {
 			try emitBoundParameter(
@@ -857,6 +864,12 @@ extension CodeGenerator {
 			try emitAttributiveParameter(variable, register, at: position, &runtime)
 		} else if let variable = parameter.variable {
 			variableRegisters[scope]?[variable.text] = register
+			if variable.sigil == .scalar, parameter.traits.contains(.rw) || parameter.traits.contains(.raw) {
+				// The parameter is the container that was passed: where
+				// it goes on as it is, one that runs code when it is
+				// read is asked for what it holds now.
+				keptArgumentParameters[scope, default: []].insert(variable.text)
+			}
 			try emitParameterCell(parameter, variable, register, scope: scope, &runtime)
 			if let written = parameter.type, coreNative(written) == .int {
 				// Only the full word: what a smaller type or one without
@@ -887,11 +900,33 @@ extension CodeGenerator {
 				if isCandidate {
 					try emitCandidateUnpackCheck(parameter, unpacked, descriptor: pooled, record: dispatchRecord, &runtime)
 				}
+				// A condition inside the signature that fails in a
+				// candidate hands the call on, like one of the
+				// candidate's own parameters.
 				try emitUnpackedSignature(
 					inner, descriptor: pooled, of: unpacked, scope: scope, ofBlock: ofBlock,
-					owner: parameter.variable?.text ?? parameter.sigilless?.name ?? "", depth: subSignatureDepth + 1, &runtime)
+					owner: parameter.variable?.text ?? parameter.sigilless?.name ?? "", depth: subSignatureDepth + 1,
+					record: dispatchRecord, &runtime)
 			}
 		}
+	}
+
+	// Tells whether a name is that of a parameter written with `$` that
+	// keeps the container it was passed (`is raw`, `is rw`): the nearest
+	// declaration of the name, in the function being generated or in one
+	// around it, is such a parameter.
+	func keepsArgument(_ name: String) -> Bool {
+		if let scope = CodeGenerator.declaringScope(name, scopeChain, variableRegisters) {
+			return keptArgumentParameters[scope]?.contains(name) ?? false
+		}
+		var level = enclosing.count - 1
+		while level >= 0 {
+			if let scope = CodeGenerator.declaringScope(name, enclosing[level].scopeChain, enclosing[level].variableRegisters) {
+				return keptArgumentParameters[scope]?.contains(name) ?? false
+			}
+			level -= 1
+		}
+		return false
 	}
 
 	// The default value of a parameter, computed when no argument came.
@@ -1529,9 +1564,14 @@ extension CodeGenerator {
 		ofBlock: Bool,
 		owner: String = "",
 		depth: Int = 1,
+		record: Register? = nil,
 		_ runtime: inout Runtime
 	) throws {
 		let position = signature.range.lowerBound
+		// `record` is the record of the call of a `multi` candidate the
+		// signature stands in: a condition of a parameter that fails
+		// hands the call on through it.
+		//
 		// The native takes four arguments, the last the name of the
 		// parameter the signature stands behind, and fills one register
 		// per parameter. `depth` is how many signatures behind
@@ -1553,7 +1593,7 @@ extension CodeGenerator {
 				scope: scope,
 				ofBlock: ofBlock,
 				isCandidate: false,
-				dispatchRecord: nil,
+				dispatchRecord: record,
 				descriptor: nil,
 				subSignatureDepth: depth,
 				&runtime
@@ -2312,6 +2352,10 @@ extension CodeGenerator {
 		// Candidates declared further out take part in the dispatch too,
 		// and they are not known here.
 		if candidates.isEmpty || outerRoutineIsMulti(name, outside: declaring) {
+			return
+		}
+		// So does the routine of the library the candidates add to.
+		if joinsLibraryRoutine(name, declaredIn: declaring, declarations, runtime) {
 			return
 		}
 		for candidate in candidates

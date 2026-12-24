@@ -87,6 +87,8 @@ extension CodeGenerator {
 			try emitDimensionSubscript(expression, .element, into: target, &runtime)
 		case .stub(let kind):
 			try emitStub(kind, at: position, into: target, &runtime)
+		case .stubWithMessage(let kind, let message):
+			try emitStubWithMessage(kind, message, at: position, into: target, &runtime)
 		default:
 			throw internalError("Not an expression of this kind", at: position)
 		}
@@ -112,7 +114,8 @@ extension CodeGenerator {
 			let text = builder.constant(string: "Stub code executed")
 			builder.emit(.loadConst, window, text)
 			builder.emitCallNative(warn, window, argumentCount: 1)
-			builder.emit(.loadNil, target)
+			// What a warning that was let go on answers with.
+			builder.emitLoadInt(target, 0)
 			release(to: mark)
 		case .die:
 			guard let die = runtime.findRoutine("die") else {
@@ -127,6 +130,58 @@ extension CodeGenerator {
 				throw notYetImplemented("The term '\(kind.rawValue)'", at: position)
 			}
 			builder.emitCallNative(maker, window, argumentCount: 0)
+			let inRoutine = functionKind == .routine || (functionKind != .unit && isNestedInRoutine())
+				|| (isEvaluatedText && locateRoutineVariable(CodeGenerator.returnTokenName) != nil)
+			guard inRoutine, let failure = runtime.findRoutine(Runtime.failRoutineName) else {
+				builder.emitCallNative(die, window, argumentCount: 1)
+				builder.emit(.move, target, window)
+				release(to: mark)
+				return
+			}
+			builder.emitLoadInt(window.advanced(by: 1), Int64(source.line(at: position)))
+			builder.emitCallNative(failure, window, argumentCount: 2)
+			builder.emit(.move, target, window)
+			release(to: mark)
+			try emitReturnOfValue(at: position, into: target, &runtime)
+		}
+	}
+
+	// One of those terms told what to say (`!!! "not yet"`): the same,
+	// with the value of the expression as the text of the exception, or
+	// of the warning. The warning leaves 0 behind, which is what a warning
+	// that was let go on answers with.
+	@inline(never)
+	mutating func emitStubWithMessage(
+		_ kind: StubKind, _ message: Expr, at position: Int, into target: Register, _ runtime: inout Runtime
+	) throws {
+		guard let maker = runtime.findRoutine(Runtime.stubExceptionRoutineName) else {
+			throw notYetImplemented("The term '\(kind.rawValue)'", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		try emitValue(message, into: window, &runtime)
+		setLine(position)
+		switch kind {
+		case .warn:
+			guard let warn = runtime.findRoutine("warn") else {
+				throw notYetImplemented("The term '\(kind.rawValue)'", at: position)
+			}
+			builder.emitCallNative(warn, window, argumentCount: 1)
+			builder.emitLoadInt(target, 0)
+			release(to: mark)
+		case .die:
+			guard let die = runtime.findRoutine("die") else {
+				throw notYetImplemented("The term '\(kind.rawValue)'", at: position)
+			}
+			builder.emitCallNative(maker, window, argumentCount: 1)
+			builder.emitCallNative(die, window, argumentCount: 1)
+			builder.emit(.move, target, window)
+			release(to: mark)
+		case .fail:
+			guard let die = runtime.findRoutine("die") else {
+				throw notYetImplemented("The term '\(kind.rawValue)'", at: position)
+			}
+			builder.emitCallNative(maker, window, argumentCount: 1)
 			let inRoutine = functionKind == .routine || (functionKind != .unit && isNestedInRoutine())
 				|| (isEvaluatedText && locateRoutineVariable(CodeGenerator.returnTokenName) != nil)
 			guard inRoutine, let failure = runtime.findRoutine(Runtime.failRoutineName) else {

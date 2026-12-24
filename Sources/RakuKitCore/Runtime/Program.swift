@@ -21,13 +21,26 @@ public enum CallFrameLayout {
 	@inlinable @inline(__always)
 	public static var file: Int { 0 }
 
-	/// The line of the call, an `Int`; `Nil` when unknown.
+	/// The line of the call, an `Int`; `Nil` when unknown. The method
+	/// `line` gives it as a `Str`.
 	@inlinable @inline(__always)
 	public static var line: Int { 1 }
 
+	/// The code the frame is a call of: a routine or a block. Absent in a
+	/// frame object that stands for a place alone.
+	@inlinable @inline(__always)
+	public static var code: Int { 2 }
+
+	/// The variables of the frame a program can ask for by name
+	/// (``Runtime/callFrame(level:line:)`` says which), a `Map` from the
+	/// name with its sigil to the variable. Absent in a frame object that
+	/// stands for a place alone.
+	@inlinable @inline(__always)
+	public static var my: Int { 3 }
+
 	/// Number of fields.
 	@inlinable @inline(__always)
-	public static var fieldCount: Int { 2 }
+	public static var fieldCount: Int { 4 }
 }
 
 enum CoreProgram {
@@ -69,31 +82,62 @@ enum CoreProgram {
 	static func callframe(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		var level = 0
 		if arguments.count > 0 {
-			let number = try runtime.numify(arguments[0])
-			guard number.isInt else {
-				throw runtime.raise(.adHoc, "The level of a call frame has to be a small Int, not \(runtime.typeName(of: number))")
-			}
-			level = Int(number.intValue)
+			level = try frameLevel(&runtime, arguments[0])
 		}
-		guard level >= 1 else {
-			// The running frame does not write its position down between
-			// instructions, so its own line is not known here.
-			throw runtime.raise(.notYetImplemented, "callframe for the running frame itself not yet implemented. Sorry.")
+		// The running frame does not write its position down between
+		// instructions: its own line is known only to a call written with
+		// the name, which hands it over (`callframeAt`).
+		return try runtime.callFrame(level: level, line: nil)
+	}
+
+	// `callframe` written by name: the compiler puts the line of the call
+	// in front of the arguments, which is the line of the running frame.
+	static func callframeAt(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count >= 1, arguments[0].isInt else {
+			throw runtime.fail(.invalidOperand, "\(Runtime.callFrameRoutineName) needs a line")
 		}
-		guard let location = runtime.callerLocation(level) else {
-			return runtime.nilValue
+		var level = 0
+		if arguments.count > 1 {
+			level = try frameLevel(&runtime, arguments[1])
 		}
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		let file = runtime.heap.keep(runtime.heap.makeStr(location.file))
-		let frame = runtime.heap.allocate(type: .callFrame, fieldCount: CallFrameLayout.fieldCount)
-		runtime.heap.setField(frame, CallFrameLayout.file, file)
-		if let line = location.line {
-			runtime.heap.setField(frame, CallFrameLayout.line, .int(Int64(line)))
-		} else {
-			runtime.heap.setField(frame, CallFrameLayout.line, runtime.nilValue)
+		return try runtime.callFrame(level: level, line: Int(arguments[0].intValue))
+	}
+
+	// The level `callframe` was given: an `Int`, as its parameter says.
+	// Anything else is refused the way a parameter refuses an argument of
+	// the wrong type; nothing is turned into a number.
+	@inline(never)
+	static func frameLevel(_ runtime: inout Runtime, _ argument: Value) throws(Raise) -> Int {
+		let value = runtime.heap.decont(argument)
+		if value.isInt {
+			return Int(value.intValue)
 		}
-		return .object(frame)
+		if value.isBool {
+			return value.boolValue ? 1 : 0
+		}
+		if runtime.heap.isBigInt(value) {
+			throw runtime.raise(.adHoc, "The level of a call frame has to be a small Int, not \(runtime.typeName(of: value))")
+		}
+		let shown = runtime.describeAsWritten(value, expected: .int)
+		throw runtime.raiseTypeCheck(
+			.typeCheckBindingParameter,
+			"Type check failed in binding to parameter '$level'; " + Runtime.wrapWords("expected Int but got \(shown)"),
+			expected: .int,
+			got: value,
+			symbol: "$level"
+		)
+	}
+
+	// `.code` of a `CallFrame`.
+	static func callFrameCode(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let code = callFrameField(&runtime, arguments, CallFrameLayout.code)
+		return code.isAbsent ? runtime.nilValue : code
+	}
+
+	// `.my` of a `CallFrame`.
+	static func callFrameMy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let variables = callFrameField(&runtime, arguments, CallFrameLayout.my)
+		return variables.isAbsent ? runtime.nilValue : variables
 	}
 
 	// `callframe-of-assertion`: where the test that is being reported was
@@ -134,8 +178,13 @@ enum CoreProgram {
 		callFrameField(&runtime, arguments, CallFrameLayout.file)
 	}
 
+	// `.line` of a `CallFrame`: the number as a `Str`.
 	static func callFrameLine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		callFrameField(&runtime, arguments, CallFrameLayout.line)
+		let line = callFrameField(&runtime, arguments, CallFrameLayout.line)
+		guard line.isInt else {
+			return line.isAbsent ? runtime.nilValue : line
+		}
+		return runtime.heap.makeStr(String(line.intValue))
 	}
 
 	// `note`: what `say` writes, on the standard error of the program.
@@ -242,6 +291,137 @@ extension Runtime {
 	/// source it is written in. The place of the call it notes is
 	/// ``callerLocation(_:)`` at level 1.
 	public static let deprecatedCallRoutineName = "deprecated call"
+
+	/// The name the routine behind a `callframe` written by name is
+	/// registered under: the line of the call, then the arguments of
+	/// `callframe`. No program can write the name.
+	public static let callFrameRoutineName = "callframe at a line"
+
+	/// What stands in front of the name of a variable that code lists
+	/// only so that a frame can tell which variables it has
+	/// (``callFrame(level:line:)``): no lookup of a dynamic variable asks
+	/// for a name that starts with it.
+	public static let lexicalOnlyMark = "\u{1}"
+
+	/// A `CallFrame` for a frame of the stack of calls.
+	///
+	/// Level 0 is the frame of the code that asks, level 1 the frame that
+	/// called it, and so on. Only routines and blocks used as values have
+	/// frames: a block that runs where it stands is not counted.
+	///
+	/// The object says where the frame stands (`file`, `line`), which
+	/// code it is a call of (`code`), and which of its variables a
+	/// program can ask for by name (`my`): the variables declared
+	/// `is dynamic` and the ones with the twigil `*`, each as the variable
+	/// itself, so a store reaches it.
+	///
+	/// - Parameters:
+	///   - level: How many frames up from the running one.
+	///   - line: The line the running frame stands at, for level 0, where
+	///     nothing else knows it; `nil` when the caller does not know it
+	///     either.
+	/// - Returns: The object, not rooted.
+	/// - Throws: ``Raise`` that becomes a `Failure` (``asFailure(_:)``)
+	///   without a frame that far up, and for a negative level.
+	public mutating func callFrame(level: Int, line: Int?) throws(Raise) -> Value {
+		let top = task.pointee.frameCount - 1
+		let index = top - level
+		guard level >= 0, index >= 0 else {
+			// No frame that far up: a failure, which reads as false.
+			throw asFailure(raise(.adHoc, "No callframe at level \(level)"))
+		}
+		let record = task.pointee.frames[index]
+		let code = heap.codeObject(of: record.callee)
+		var place = line
+		if level > 0 {
+			// A frame waits in the call that made the frame above it,
+			// which keeps the address to return to; a frame entered from
+			// native code keeps none.
+			place = nil
+			if let returnPC = task.pointee.frames[index + 1].returnPC {
+				let start = UnsafePointer(heap.codePayload(code).pointee.entry.instructions)
+				place = heap.line(ofInstruction: (returnPC - start) - 1, in: code)
+			}
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let file = heap.keep(heap.makeStr(heap.sourceName(ofCode: code)))
+		let frame = heap.keep(.object(heap.allocate(type: .callFrame, fieldCount: CallFrameLayout.fieldCount)))
+		heap.setField(frame.ref, CallFrameLayout.file, file)
+		if let place {
+			heap.setField(frame.ref, CallFrameLayout.line, .int(Int64(place)))
+		} else {
+			heap.setField(frame.ref, CallFrameLayout.line, nilValue)
+		}
+		// The code of the frame as a program sees code: a closure. Code
+		// that was called bare (the unit, a block run in place of a call)
+		// is given one, of the type its closures have, when it captures
+		// nothing.
+		var running = Value.object(record.callee)
+		if !heap.isClosure(running), heap.captureCount(of: code) == 0 {
+			running = makeClosure(of: code)
+		}
+		heap.setField(frame.ref, CallFrameLayout.code, running)
+		// The variables a caller further up can see by name are the ones
+		// the code declares for that: each is bound into the map as the
+		// variable it is.
+		let variables = heap.keep(makeHash(type: .map))
+		heap.setField(frame.ref, CallFrameLayout.my, variables)
+		let info = heap.codePayload(code)
+		// Where the frame stands, as an instruction of its code; -1 for
+		// the running frame, whose position nobody wrote down.
+		var at = -1
+		if level > 0, let returnPC = task.pointee.frames[index + 1].returnPC {
+			at = (returnPC - UnsafePointer(info.pointee.entry.instructions)) - 1
+		}
+		var entry = 0
+		while entry < Int(info.pointee.dynamicCount) {
+			let declared = info.pointee.dynamics[entry]
+			entry += 1
+			if at >= 0 && declared.isAlways == 0 && (at < Int(declared.start) || at >= Int(declared.end)) {
+				continue
+			}
+			var variable = task.pointee.registers[Int(record.base) + Int(declared.register)]
+			if declared.isBoxed != 0 && variable.isContainer {
+				variable = heap.field(variable.ref, ScalarLayout.value)
+			}
+			if variable.isAbsent {
+				// Not in scope yet, or never entered.
+				continue
+			}
+			var name = symbols.name(of: Symbol(id: declared.name))
+			if name.hasPrefix(Runtime.lexicalOnlyMark) {
+				// Not a dynamic variable: the frame says what it holds,
+				// and nobody stores into it from outside.
+				name.removeFirst(Runtime.lexicalOnlyMark.count)
+				variable = heap.decont(variable)
+			}
+			if hashFind(variables.ref, name).isAbsent {
+				// The variables of an inner scope are listed first.
+				hashBind(variables.ref, key: name, variable)
+			}
+		}
+		return frame
+	}
+
+	/// Where code was declared: the name of its source and the line its
+	/// first instruction stands for.
+	///
+	/// - Parameter code: A closure or a code object; a container is
+	///   replaced by its content.
+	/// - Returns: `nil` for a value that is no code, and for code that
+	///   has no line (code the runtime assembled itself).
+	public func codeLocation(of code: Value) -> (file: String, line: Int)? {
+		let value = heap.decont(code)
+		guard heap.isInvocable(value) else {
+			return nil
+		}
+		let object = heap.codeObject(of: value.ref)
+		guard let line = heap.line(ofInstruction: 0, in: object) else {
+			return nil
+		}
+		return (file: heap.sourceName(ofCode: object), line: line)
+	}
 
 	/// Where the frame `level` calls above the running one waits: the name
 	/// of the source of its code and the line of the call it is in.

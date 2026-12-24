@@ -643,15 +643,16 @@ struct MultiSelectionTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func theRestOfAPlanEndsWithTheCandidateThatCannotDecline(mode: HeapMode) throws {
+	func theRestOfAPlanHoldsEveryCandidateBehind(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
-		// Narrowest first: the condition, then Int, and Any is not reached.
+		// Narrowest first: the condition, then Int, then Any. All of those
+		// behind the running one take the call, so all of them are left.
 		let dispatcher = try makeSpecDispatcher(&runtime, [.init([.p(wide)]), .init([.p(int)]), .init([.c(int)])], recordingFrom: [2])
 		let candidates = runtime.candidates(of: dispatcher)
 		let outcome = runCodeKeepingResult(&runtime, dispatcher, [.int(1)])
 		let record = try #require(outcome.returned)
 		let remaining = runtime.remainingCandidates(ofCallRecord: record)
-		#expect(remaining == [candidates[1]])
+		#expect(remaining == [candidates[1], candidates[0]])
 	}
 
 	@Test(arguments: HeapMode.allCases)

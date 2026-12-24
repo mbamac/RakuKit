@@ -239,6 +239,8 @@ extension CodeGenerator {
 			return name.text
 		case .termName(let name) where name.text == "Nil":
 			return name.text
+		case .termName(let name) where name.text == "True" || name.text == "False":
+			return valueText(value) ?? name.text
 		default:
 			return "Code.new"
 		}

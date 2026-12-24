@@ -123,7 +123,10 @@ enum SubscriptMethods {
 		}
 		switch operation {
 		case .at:
-			return try runtime.elements(of: target, at: key, positional: positional)
+			// The container goes to the caller as it is; one that runs code
+			// when it is read is asked first.
+			let found = try runtime.elements(of: target, at: key, positional: positional)
+			return try runtime.handOut(found)
 		case .exists:
 			return .bool(try runtime.elementExists(target, at: key, positional: positional))
 		case .assign:

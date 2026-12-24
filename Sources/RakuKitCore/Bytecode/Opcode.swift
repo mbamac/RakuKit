@@ -120,13 +120,21 @@ public enum ControlOpcode: UInt8, CaseIterable, Sendable {
 	/// (``jumpIfPresent`` tells), and the code that follows calls the
 	/// method.
 	case definedness
+	/// enters the routine a call goes on to: the running closure holds, as
+	/// what it captured, the routine, what is left to go on to after it,
+	/// the record of the arguments to pass (absent for the arguments the
+	/// closure itself was called with) and an invocant to put in front of
+	/// them (absent for none); `r[a] =` the result. Registers above `a` do
+	/// not survive. Only the code the runtime makes for a call that goes
+	/// on holds it. `b` is not used.
+	case deferredEntry
 
 	/// How the instruction uses its operands.
 	public var shape: ControlOperandShape {
 		switch self {
 		case .callWith:
 			return .registerConstant
-		case .returnFrom, .dispatch, .endHandler, .leaveReturn, .endLeave, .definedness:
+		case .returnFrom, .dispatch, .endHandler, .leaveReturn, .endLeave, .definedness, .deferredEntry:
 			return .registerPair
 		case .jumpIfPresent, .leaveTo, .jumpIfSunk:
 			return .registerJump
@@ -364,13 +372,23 @@ public enum Opcode: UInt8, CaseIterable, Sendable {
 	///
 	/// One opcode for the whole set, for the reason given at ``regex``.
 	case control
+
+	// MARK: Containers that run code
+
+	/// asks `r[a]` for its content when it is a `Proxy` held as a
+	/// container, so that code which reads containers by itself reads what
+	/// the proxy says now; `r[a]` is left as it is. Any other value costs
+	/// one test of its tag. Emitted where a variable that may stand for a
+	/// container of somebody else (one bound with `:=`, a parameter that
+	/// takes its argument as it is) is handed on.
+	case handOut
 }
 
 extension Opcode {
 	/// How the instruction uses its operands.
 	public var shape: OperandShape {
 		switch self {
-		case .loadNil, .loadCurrentCode, .ret:
+		case .loadNil, .loadCurrentCode, .ret, .handOut:
 			return .register
 		case .move, .decont, .assign, .neg, .preInc, .preDec, .postInc, .postDec, .toBool, .not:
 			return .registerPair

@@ -1,5 +1,0 @@
-# The yada term ... is stage 32 (stubs).
-@@ lives-ok { try ... }, '... failure does not escape try (statement form)';
-#?rakukit skip 'stage 32: yada term ...'
-@@ lives-ok { try { ... } }, '... failure does not escape try (block form)';
-#?rakukit skip 'stage 32: yada term ...'

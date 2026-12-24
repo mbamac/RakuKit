@@ -17,15 +17,24 @@ extension Parser {
 		guard let word = lexer.peekIdentifier() else {
 			if CharacterClass.isOne(lexer.peek(), of: "({") {
 				// A routine without a name; the declaration says why that will not do.
+				if multiplicity == .single {
+					try requireNameAfterOnly(routineType: "routine")
+				}
 				return try parseRoutineDeclaration(start: start, scope: scope, multiplicity: multiplicity)
 			}
-			throw makeError(.malformed(what: multiplicity.rawValue), at: keywordEnd)
+			throw makeError(.malformed(what: multiplicity == .single ? "only" : multiplicity.rawValue), at: keywordEnd)
 		}
 		if isKeywordEnd(at: word.end) {
 			if word.text == "sub" {
 				lexer.position = word.end
+				if multiplicity == .single {
+					try requireNameAfterOnly(routineType: "routine")
+				}
 			} else if let keyword = MethodKeyword(rawValue: word.text) {
 				lexer.position = word.end
+				if multiplicity == .single {
+					try requireNameAfterOnly(routineType: "method")
+				}
 				return try parseMethodDeclaration(start: start, keyword: keyword, scope: scope, multiplicity: multiplicity)
 			} else if let declarator = RegexDeclarator(rawValue: word.text), multiplicity == .proto, scope == nil,
 				isRegexMethodHome
@@ -47,17 +56,75 @@ extension Parser {
 	///   - multiplicity: Whether `multi` or `proto` introduced the routine.
 	///   - returnType: The type written between the declarator and `sub`,
 	///     as in `our Int sub f { … }`: the type of what the routine returns.
+	///   - isDetached: `anon` stands in front: the name is the routine's
+	///     own and is not declared.
 	mutating func parseRoutineDeclaration(
 		start: Int,
 		scope: DeclarationScope?,
 		multiplicity: RoutineMultiplicity,
-		returnType: TypeConstraint? = nil
+		returnType: TypeConstraint? = nil,
+		isDetached: Bool = false
 	) throws -> TermResult {
+		// On the stack while the body is parsed, so it keeps one
+		// reference to what stands in front of the body; the head is read
+		// and the node is built by functions of their own.
+		let head = try parseRoutineHead(
+			start: start, scope: scope, multiplicity: multiplicity, returnType: returnType, isDetached: isDetached)
+		let body: Block
+		if multiplicity == .proto, let dispatch = try parseDispatchBody(scope: head.value.scope) {
+			body = dispatch
+		} else {
+			body = try parseBraces(scope: head.value.scope)
+		}
+		return try finishRoutineDeclaration(head, body: body, start: start, scope: scope, multiplicity: multiplicity)
+	}
+
+	/// A value kept out of line: a function that is on the stack through
+	/// every nested block holds one reference instead of the value.
+	final class Boxed<Value> {
+		let value: Value
+
+		init(_ value: Value) {
+			self.value = value
+		}
+	}
+
+	/// What stands in front of the body of a routine.
+	struct RoutineHead {
+		var name: Name?
+		var nameRange: SourceRange?
+		/// The name written after `anon`.
+		var detachedName: Name?
+		/// The scope of the parameters and the body, which is open.
+		var scope: ScopeID
+		var signature: Signature?
+		/// A type stands between the declarator and `sub`.
+		var hasTypeInFront: Bool
+		var returnType: TypeConstraint?
+		var associativity: Associativity?
+		var traits: RoutineTraits
+		var export: ExportTrait?
+		var deprecation: DeprecationTrait?
+	}
+
+	/// Parses a routine from its name to the brace that opens its body:
+	/// the name, which is declared, the signature and the traits. The
+	/// cursor is just past `sub` and ends up on the brace; the scope of
+	/// the routine is open then.
+	@inline(never)
+	mutating func parseRoutineHead(
+		start: Int,
+		scope: DeclarationScope?,
+		multiplicity: RoutineMultiplicity,
+		returnType: TypeConstraint?,
+		isDetached: Bool
+	) throws -> Boxed<RoutineHead> {
 		var headEnd = lexer.position
 		try lexer.skipWhitespace()
 
 		var name: Name? = nil
 		var nameRange: SourceRange? = nil
+		var detachedName: Name? = nil
 		var declaredOperator: DeclaredOperator? = nil
 		if let word = lexer.peekIdentifier() {
 			var nameEnd = word.end
@@ -90,13 +157,22 @@ extension Parser {
 			lexer.position = nameEnd
 			headEnd = nameEnd
 			try lexer.skipWhitespace()
-			// Declared before the signature and the body are read: the
-			// routine may call itself. A `proto` shares its name with the
-			// candidates, so it is declared the way they are.
-			let symbol = RoutineSymbol(
-				name: routineName, nameRange: range, scope: scope ?? .my,
-				multiplicity: multiplicity == .single ? .single : .multi)
-			try declare(.routine(symbol))
+			if isDetached {
+				// After `anon` the routine knows its name and the scope
+				// does not: nothing is declared, and nothing is in the way.
+				detachedName = routineName
+				name = nil
+				nameRange = nil
+			} else {
+				try noteRoutineName(routineName.text, multiplicity: multiplicity, scope: scope, range: range)
+				// Declared before the signature and the body are read: the
+				// routine may call itself. A `proto` shares its name with the
+				// candidates, so it is declared the way they are.
+				let symbol = RoutineSymbol(
+					name: routineName, nameRange: range, scope: scope ?? .my,
+					multiplicity: multiplicity == .single ? .single : .multi)
+				try declare(.routine(symbol))
+			}
 		} else if multiplicity != .single {
 			throw makeError(
 				.custom(
@@ -146,12 +222,33 @@ extension Parser {
 			}
 			throw makeError(.missing(what: "block"), at: headEnd)
 		}
-		let body: Block
-		if multiplicity == .proto, let dispatch = try parseDispatchBody(scope: routineScope) {
-			body = dispatch
-		} else {
-			body = try parseBraces(scope: routineScope)
-		}
+		return Boxed(
+			RoutineHead(
+				name: name, nameRange: nameRange, detachedName: detachedName, scope: routineScope, signature: signature,
+				hasTypeInFront: hasTypeInFront, returnType: returnType, associativity: associativity, traits: traits,
+				export: export, deprecation: deprecation))
+	}
+
+	/// Closes the scope of a routine whose body has been read and builds
+	/// the node of the declaration; the cursor is just past the body.
+	@inline(never)
+	mutating func finishRoutineDeclaration(
+		_ head: Boxed<RoutineHead>,
+		body: Block,
+		start: Int,
+		scope: DeclarationScope?,
+		multiplicity: RoutineMultiplicity
+	) throws -> TermResult {
+		let name = head.value.name
+		let nameRange = head.value.nameRange
+		let detachedName = head.value.detachedName
+		var signature = head.value.signature
+		let hasTypeInFront = head.value.hasTypeInFront
+		var returnType = head.value.returnType
+		let associativity = head.value.associativity
+		let traits = head.value.traits
+		let export = head.value.export
+		let deprecation = head.value.deprecation
 		let usesCallerContext = callerContextUses.removeLast()
 		closeScope()
 
@@ -200,11 +297,124 @@ extension Parser {
 			declaration.deprecation = deprecation
 		}
 		declaration.associativity = associativity
+		declaration.detachedName = detachedName
 		if name != nil {
 			environment.routineCompleted(declaration)
 		}
 		let range = SourceRange(start, lexer.position)
 		return TermResult(expression: Expr(kind: .routine(declaration), range: range))
+	}
+
+	/// Parses a routine or a method after `anon`, as in
+	/// `anon sub f { … }` and `anon method m { … }`: it has its name and
+	/// the scope has not, so the declaration is a value and nothing else.
+	/// The cursor is on `anon`.
+	///
+	/// A `multi` candidate cannot stand alone like that. Everything else
+	/// `anon` may stand in front of is not handled.
+	/// - Parameter keywordEnd: The offset just past `anon`.
+	/// - Returns: The declaration, or nil (with the cursor unmoved) when
+	///   neither `sub`, `method`, `submethod` nor `multi` follows.
+	@inline(never)
+	mutating func parseDetachedDeclaration(start: Int, keywordEnd: Int) throws -> TermResult? {
+		var probe = lexer
+		probe.position = keywordEnd
+		try probe.skipWhitespace()
+		guard let word = probe.peekIdentifier(), isKeywordEnd(at: word.end) else {
+			return nil
+		}
+		if word.text == "sub" {
+			lexer.position = word.end
+			return try parseRoutineDeclaration(start: start, scope: nil, multiplicity: .single, isDetached: true)
+		}
+		if let keyword = MethodKeyword(rawValue: word.text) {
+			lexer.position = word.end
+			return try parseMethodDeclaration(
+				start: start, keyword: keyword, scope: nil, multiplicity: .single, isDetached: true)
+		}
+		if word.text == "multi" {
+			throw makeError(
+				.custom(
+					typeName: "X::Declaration::Scope::Multi",
+					fields: [
+						SyntaxError.Field("scope", .string("anon")),
+						SyntaxError.Field("declaration", .string("multi")),
+					],
+					message: "Cannot use 'anon' with individual multi candidates. "
+						+ "Please declare an anon-scoped proto instead"),
+				at: probe.position)
+		}
+		return nil
+	}
+
+	/// The error for `only` in front of a routine or a method without a
+	/// name, which claims no name alone; the cursor is just past the
+	/// keyword that follows `only`, or past `only` itself. Nothing is
+	/// thrown, and the cursor stays, when a name follows.
+	/// - Parameter routineType: What is declared, as the error names it.
+	@inline(never)
+	func requireNameAfterOnly(routineType: String) throws {
+		var probe = lexer
+		try probe.skipWhitespace()
+		guard probe.peekIdentifier() == nil else {
+			return
+		}
+		throw makeError(
+			.custom(
+				typeName: "X::Anon::Multi",
+				fields: [
+					SyntaxError.Field("multiness", .string("only")),
+					SyntaxError.Field("routine-type", .string(routineType)),
+				],
+				message: "An anonymous \(routineType) may not take a only declarator"),
+			at: probe.position)
+	}
+
+	/// Notes the name of a routine in the scope it is declared in, and
+	/// refuses the declarations that only the routines and variables seen
+	/// so far in that scope tell from good ones; the cursor is not moved.
+	///
+	/// - A variable `&name` of the scope is in the way of the first
+	///   routine of that name, whatever kind of routine it is.
+	/// - A name has one `proto` in a scope.
+	/// - A `multi` candidate declared with `our` needs a routine of its
+	///   name in the scope already: the package gets the `proto`, and a
+	///   candidate alone has none to give.
+	/// - Parameters:
+	///   - scope: The declarator in front of the routine, if any.
+	///   - range: The source covered by the name.
+	@inline(never)
+	mutating func noteRoutineName(
+		_ name: String,
+		multiplicity: RoutineMultiplicity,
+		scope: DeclarationScope?,
+		range: SourceRange
+	) throws {
+		let known = scopeFacts[scopeFacts.count - 1].routines[name]
+		let isTaken = known == nil && scopeFacts[scopeFacts.count - 1].variables.contains("&" + name)
+		if isTaken || (known == .proto && multiplicity == .proto) {
+			throw makeError(
+				.custom(
+					typeName: "X::Redeclaration",
+					fields: [SyntaxError.Field("symbol", .string(name))],
+					message: "Redeclaration of routine '\(name)'. Did you mean to declare a multi-sub?"),
+				at: range.upperBound)
+		}
+		if known == nil, multiplicity == .multi, let scope, scope != .my {
+			throw makeError(
+				.custom(
+					typeName: "X::Declaration::Scope::Multi",
+					fields: [
+						SyntaxError.Field("scope", .string(scope.rawValue)),
+						SyntaxError.Field("declaration", .string("multi")),
+					],
+					message: "Cannot use '\(scope.rawValue)' with individual multi candidates. "
+						+ "Please declare an \(scope.rawValue)-scoped proto instead"),
+				at: range.lowerBound)
+		}
+		if known == nil || multiplicity == .proto {
+			scopeFacts[scopeFacts.count - 1].routines[name] = multiplicity
+		}
 	}
 
 	/// Parses the traits between the head of a routine or a method and its
@@ -1546,9 +1756,13 @@ extension Parser {
 			// value stands for the whole parameter: no variable follows.
 			throw makeError(.malformed(what: "parameter"), at: parts.isValue ? lexer.position : parts.start)
 		}
-		guard let scanned = lexer.scanVariable() else {
+		guard var scanned = lexer.scanVariable() else {
 			try parseAnonymousTarget(sigil, &parameter)
 			return
+		}
+		if sigil == .code, let named = try operatorVariable(scanned, addsOperator: false) {
+			// `&infix:<+>`: the parameter is what the operator calls in the routine.
+			scanned = named
 		}
 		if let twigil = scanned.twigil, twigil != .dynamic {
 			try acceptParameterTwigil(scanned)
@@ -1733,11 +1947,18 @@ extension Parser {
 		if (next == "(" || next == "[") && parameter.kind != .capture {
 			// A signature in the place of the variable takes the argument
 			// apart; in square brackets it asks for a list to take apart.
-			if isSlurpy {
-				throw notYetImplemented("Signatures nested in a parameter that collects arguments", at: lexer.position)
-			}
 			if parts.isValue {
 				throw makeError(.malformed(what: "parameter"), at: lexer.position)
+			}
+			if isSlurpy {
+				// `*[$a, *@rest]`: square brackets directly after the mark
+				// say what `*@ [$a, *@rest]` says, an array without a name
+				// that is taken apart. Parentheses there mean something
+				// else, which is not handled.
+				guard next == "[" else {
+					throw notYetImplemented("Signatures nested in a parameter that collects arguments", at: lexer.position)
+				}
+				parameter.anonymousSigil = .array
 			}
 			parameter.subSignatureInBrackets = next == "["
 			parameter.subSignature = try parseSubSignature(inBrackets: next == "[")
@@ -1871,12 +2092,19 @@ extension Parser {
 			}
 			return
 		}
-		if attached == "[" {
+		// `|c($a, $b)`: the name of the whole argument list has no sizes
+		// to give, so a bracket directly behind it opens the signature
+		// that takes the list apart, as it does after space.
+		let unpacksAttached = parameter.kind == .capture && parameter.sigilless != nil
+			&& (attached == "(" || attached == "[")
+		if unpacksAttached {
+			// Nothing to skip: the signature starts here.
+		} else if attached == "[" {
 			parameter.shape = try parseParameterShape()
 		} else if attached == "(" || attached == "{" || attached == "<" {
 			try refuseAttachedBracket(attached, of: parameter)
 		}
-		guard CharacterClass.isWhitespace(lexer.peek()) || lexer.peek() == "\\" else {
+		guard unpacksAttached || CharacterClass.isWhitespace(lexer.peek()) || lexer.peek() == "\\" else {
 			if CharacterClass.isOne(lexer.peek(), of: "([") {
 				throw notYetImplemented("Signatures nested in a parameter", at: lexer.position)
 			}

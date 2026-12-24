@@ -28,6 +28,64 @@ extension Parser {
 	/// directly may be declared anywhere in the body; they are checked when
 	/// the body closes.
 	mutating func parseClassDeclaration(start: Int, scope: DeclarationScope?, isGrammar: Bool = false) throws -> TermResult {
+		// On the stack while the body is parsed, so it keeps one
+		// reference to what stands in front of the body; the head is read
+		// and the node is built by functions of their own.
+		let head = try parseClassHead(scope: scope, isGrammar: isGrammar)
+		let body = try parseBraces(scope: head.value.bodyScope)
+		return try finishClassDeclaration(head, body: body, start: start, isGrammar: isGrammar)
+	}
+
+	/// What stands in front of the body of a class.
+	struct ClassHead {
+		/// The declarator, or nil for a class without a name.
+		var scope: DeclarationScope?
+		var name: Name
+		var nameRange: SourceRange
+		var isAnonymous: Bool
+		var parents: [TypeConstraint]
+		var roles: [TypeConstraint]
+		var export: ExportTrait?
+		var deprecation: DeprecationTrait?
+		/// The scope of the body, which is open.
+		var bodyScope: ScopeID
+	}
+
+	/// Closes the scope of a class whose body has been read, checks the
+	/// attributes its methods use, and builds the node of the
+	/// declaration; the cursor is just past the body.
+	@inline(never)
+	mutating func finishClassDeclaration(
+		_ head: Boxed<ClassHead>,
+		body: Block,
+		start: Int,
+		isGrammar: Bool
+	) throws -> TermResult {
+		regexMethodHomes.removeLast()
+		let context = classContexts.removeLast()
+		closeScope()
+		try checkAttributeUses(of: context)
+
+		var declaration = ClassDeclaration(
+			scope: head.value.scope, name: head.value.name, nameRange: head.value.nameRange,
+			parents: head.value.parents, roles: head.value.roles, body: body, isGrammar: isGrammar,
+			export: head.value.export)
+		if let deprecation = head.value.deprecation {
+			declaration.deprecation = deprecation
+		}
+		if !head.value.isAnonymous {
+			try environment.typeCompleted(.classDeclaration(declaration))
+		}
+		let kind: ExprKind = head.value.isAnonymous ? .anonymousClass(declaration) : .classDeclaration(declaration)
+		return TermResult(expression: Expr(kind: kind, range: SourceRange(start, lexer.position)))
+	}
+
+	/// Parses a class from its name to the brace that opens its body:
+	/// the name, which is declared, the parents, the roles and the
+	/// traits. The cursor is just past the keyword and ends up on the
+	/// brace; the scope of the body is open then.
+	@inline(never)
+	mutating func parseClassHead(scope: DeclarationScope?, isGrammar: Bool) throws -> Boxed<ClassHead> {
 		let keywordEnd = lexer.position
 		try lexer.skipWhitespace()
 		let nameStart = lexer.position
@@ -173,20 +231,10 @@ extension Parser {
 		let bodyScope = openScope(.classBody(name))
 		classContexts.append(ClassContext(name: name, composedRoles: roles.map { $0.name.text }))
 		regexMethodHomes.append(scopeFacts.count)
-		let body = try parseBraces(scope: bodyScope)
-		regexMethodHomes.removeLast()
-		let context = classContexts.removeLast()
-		closeScope()
-		try checkAttributeUses(of: context)
-
-		var declaration = ClassDeclaration(
-			scope: scope, name: name, nameRange: nameRange, parents: parents, roles: roles, body: body,
-			isGrammar: isGrammar, export: export)
-		if let deprecation {
-			declaration.deprecation = deprecation
-		}
-		let kind: ExprKind = isAnonymous ? .anonymousClass(declaration) : .classDeclaration(declaration)
-		return TermResult(expression: Expr(kind: kind, range: SourceRange(start, lexer.position)))
+		return Boxed(
+			ClassHead(
+				scope: scope, name: name, nameRange: nameRange, isAnonymous: isAnonymous, parents: parents, roles: roles,
+				export: export, deprecation: deprecation, bodyScope: bodyScope))
 	}
 
 	/// The attributes the roles of the given names bring along, or nil
@@ -399,6 +447,9 @@ extension Parser {
 		let declaration = RoleDeclaration(
 			scope: scope, name: name, nameRange: nameRange, signature: signature, roles: roles, body: body,
 			export: export)
+		if !isAnonymous {
+			try environment.typeCompleted(.roleDeclaration(declaration))
+		}
 		return TermResult(
 			expression: Expr(kind: .roleDeclaration(declaration), range: SourceRange(start, lexer.position)))
 	}
@@ -520,6 +571,9 @@ extension Parser {
 			throw notYetImplemented("Declaring several attributes at once", at: lexer.position)
 		}
 		var type: TypeConstraint? = nil
+		if let method = try parseHasScopedMethod(start: start, returnType: nil) {
+			return method
+		}
 		if CharacterClass.isIdentifierStart(lexer.peek()) {
 			// The name of the type ends at space or goes on with its
 			// arguments in square brackets, as in `has Array[Int] $.a`.
@@ -529,6 +583,10 @@ extension Parser {
 				throw notYetImplemented("Attribute declarations of this form", at: lexer.position)
 			}
 			type = try parseTypeConstraint()
+			try lexer.skipWhitespace()
+			if let method = try parseHasScopedMethod(start: start, returnType: type) {
+				return method
+			}
 		}
 		guard Sigil(scalar: lexer.peek()) != nil else {
 			throw makeError(.malformed(what: "has"), at: keywordEnd)
@@ -642,6 +700,42 @@ extension Parser {
 			acceptsPostfix: false)
 	}
 
+	/// Parses a method written after `has`, which is the declarator a
+	/// method has anyway, as in `has method m() { … }`; a type between the
+	/// two is the type of what the method returns, as in
+	/// `has Str method m() { … }`. The cursor is where the keyword of the
+	/// method would stand.
+	/// - Returns: The method, or nil (with the cursor unmoved) when no
+	///   such keyword stands there.
+	@inline(never)
+	mutating func parseHasScopedMethod(start: Int, returnType: TypeConstraint?) throws -> TermResult? {
+		guard let word = lexer.peekIdentifier(), let keyword = MethodKeyword(rawValue: word.text),
+			isKeywordEnd(at: word.end)
+		else {
+			return nil
+		}
+		lexer.position = word.end
+		return try parseMethodDeclaration(
+			start: start, keyword: keyword, scope: nil, multiplicity: .single, returnType: returnType)
+	}
+
+	/// Puts the return type written in front of the keyword of a method
+	/// where `-->` in its signature would put it. The type is said once:
+	/// a signature that names one as well declares it again. A method
+	/// without a signature of its own is not handled.
+	/// - Parameter name: The method as the error names it.
+	@inline(never)
+	func setReturnType(inFront type: TypeConstraint, ofMethod signature: inout Signature?, named name: String) throws {
+		guard let written = signature else {
+			throw notYetImplemented(
+				"A return type in front of a method without a signature of its own", at: type.range.lowerBound)
+		}
+		if written.returnType != nil || written.returnValue != nil {
+			throw returnTypeRedeclared(of: name, previous: type.text, at: type.range.lowerBound)
+		}
+		signature?.returnType = type
+	}
+
 	/// Puts the return type a trait of a method gives where `-->` in its
 	/// signature would put it. A method without a signature of its own,
 	/// and one whose signature names a return type already, are not
@@ -744,12 +838,87 @@ extension Parser {
 	///   - keyword: The keyword that was read.
 	///   - scope: The declarator in front of the method, if any.
 	///   - multiplicity: Whether `multi` or `proto` introduced the method.
+	///   - typeInFront: The type written between the declarator and the
+	///     keyword, as in `has Str method m() { … }`: the type of what the
+	///     method returns.
+	///   - isDetached: `anon` stands in front: the name is the method's
+	///     own and is not declared.
 	mutating func parseMethodDeclaration(
 		start: Int,
 		keyword: MethodKeyword,
 		scope: DeclarationScope?,
-		multiplicity: RoutineMultiplicity
+		multiplicity: RoutineMultiplicity,
+		returnType typeInFront: TypeConstraint? = nil,
+		isDetached: Bool = false
 	) throws -> TermResult {
+		// On the stack while the body is parsed, so it keeps one
+		// reference to what stands in front of the body; the head is read
+		// and the node is built by functions of their own.
+		let head = try parseMethodHead(
+			start: start, keyword: keyword, scope: scope, multiplicity: multiplicity, returnType: typeInFront,
+			isDetached: isDetached)
+		let body: Block
+		if multiplicity == .proto, let dispatch = try parseDispatchBody(scope: head.value.scope) {
+			body = dispatch
+		} else {
+			body = try parseBraces(scope: head.value.scope)
+		}
+		return finishMethodDeclaration(
+			head, body: body, start: start, keyword: keyword, scope: scope, multiplicity: multiplicity)
+	}
+
+	/// What stands in front of the body of a method.
+	struct MethodHead {
+		var name: String?
+		var nameRange: SourceRange?
+		/// The name written after `anon`.
+		var detachedName: String?
+		/// The scope of the invocant, the parameters and the body, which is open.
+		var scope: ScopeID
+		var signature: Signature?
+		var traits: RoutineTraits
+		var deprecation: DeprecationTrait?
+	}
+
+	/// Closes the scope of a method whose body has been read and builds
+	/// the node of the declaration; the cursor is just past the body.
+	@inline(never)
+	mutating func finishMethodDeclaration(
+		_ head: Boxed<MethodHead>,
+		body: Block,
+		start: Int,
+		keyword: MethodKeyword,
+		scope: DeclarationScope?,
+		multiplicity: RoutineMultiplicity
+	) -> TermResult {
+		let usesCallerContext = callerContextUses.removeLast()
+		selfDepth -= 1
+		closeScope()
+
+		var declaration = MethodDeclaration(
+			keyword: keyword, scope: scope, multiplicity: multiplicity, name: head.value.name,
+			nameRange: head.value.nameRange, signature: head.value.signature, body: body, traits: head.value.traits,
+			usesCallerContext: usesCallerContext)
+		if let deprecation = head.value.deprecation {
+			declaration.deprecation = deprecation
+		}
+		declaration.detachedName = head.value.detachedName
+		return TermResult(expression: Expr(kind: .method(declaration), range: SourceRange(start, lexer.position)))
+	}
+
+	/// Parses a method from its name to the brace that opens its body:
+	/// the name, the signature and the traits. The cursor is just past
+	/// the keyword and ends up on the brace; the scope of the method is
+	/// open then.
+	@inline(never)
+	mutating func parseMethodHead(
+		start: Int,
+		keyword: MethodKeyword,
+		scope: DeclarationScope?,
+		multiplicity: RoutineMultiplicity,
+		returnType typeInFront: TypeConstraint?,
+		isDetached: Bool
+	) throws -> Boxed<MethodHead> {
 		var headEnd = lexer.position
 		try lexer.skipWhitespace()
 		if lexer.peek() == "!" && CharacterClass.isIdentifierStart(lexer.peek(1)) {
@@ -761,6 +930,7 @@ extension Parser {
 
 		var name: String? = nil
 		var nameRange: SourceRange? = nil
+		var detachedName: String? = nil
 		if let word = lexer.peekIdentifier() {
 			// Any word names a method, also one that is a keyword elsewhere.
 			var nameEnd = word.end
@@ -789,7 +959,13 @@ extension Parser {
 			lexer.position = nameEnd
 			headEnd = nameEnd
 			try lexer.skipWhitespace()
-			if let scope {
+			if isDetached {
+				// After `anon` the method knows its name; no class and no
+				// scope gets it.
+				detachedName = methodName
+				name = nil
+				nameRange = nil
+			} else if let scope {
 				// With a declarator the method is a routine of the block:
 				// it is called by its name, with the invocant as an argument.
 				let symbol = RoutineSymbol(
@@ -829,15 +1005,21 @@ extension Parser {
 			try lexer.skipWhitespace()
 		}
 		let traitsStart = lexer.position
-		var returnType: TypeConstraint? = nil
+		var returnType: TypeConstraint? = typeInFront
 		var associativity: Associativity? = nil
 		let (traits, export, deprecation) = try parseRoutineTraits(
-			unsupported: "Traits on methods", returnType: &returnType, associativity: &associativity)
+			unsupported: "Traits on methods", returnType: &returnType, associativity: &associativity,
+			routineName: name ?? "")
 		if associativity != nil {
 			// A method is never applied to a list of operands.
 			throw notYetImplemented("Traits on methods", at: traitsStart)
 		}
-		if returnType != nil {
+		if typeInFront != nil {
+			applyParametersPragma(to: &returnType)
+			if let returnType {
+				try setReturnType(inFront: returnType, ofMethod: &signature, named: name ?? "")
+			}
+		} else if returnType != nil {
 			try setReturnType(returnType, ofMethod: &signature)
 		}
 		if let export, export.tags != [ExportTrait.defaultTag] {
@@ -846,22 +1028,9 @@ extension Parser {
 		guard lexer.peek() == "{" else {
 			throw makeError(.missing(what: "block"), at: headEnd)
 		}
-		let body: Block
-		if multiplicity == .proto, let dispatch = try parseDispatchBody(scope: methodScope) {
-			body = dispatch
-		} else {
-			body = try parseBraces(scope: methodScope)
-		}
-		let usesCallerContext = callerContextUses.removeLast()
-		selfDepth -= 1
-		closeScope()
-
-		var declaration = MethodDeclaration(
-			keyword: keyword, scope: scope, multiplicity: multiplicity, name: name, nameRange: nameRange,
-			signature: signature, body: body, traits: traits, usesCallerContext: usesCallerContext)
-		if let deprecation {
-			declaration.deprecation = deprecation
-		}
-		return TermResult(expression: Expr(kind: .method(declaration), range: SourceRange(start, lexer.position)))
+		return Boxed(
+			MethodHead(
+				name: name, nameRange: nameRange, detachedName: detachedName, scope: methodScope, signature: signature,
+				traits: traits, deprecation: deprecation))
 	}
 }

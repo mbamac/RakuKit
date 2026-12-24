@@ -161,6 +161,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// entry.
 	var completedRoutines: [Int: [String: RoutineDeclaration]] = [:]
 	var repeatedRoutines: [Int: Set<String>] = [:]
+	// The names, by scope, whose routine read last is only a stub (its
+	// whole body is `...`, `!!!` or `???`): such a routine may be declared
+	// again, and the new declaration takes its place.
+	var stubRoutines: [Int: Set<String>] = [:]
 	// The routines among them such code has called: a container that
 	// holds the closure made for that code, kept alive by one of the
 	// roots above.
@@ -173,6 +177,20 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// block, by name: the scope each was declared in. Such a class is
 	// known by its name wherever the unit names it afterwards.
 	var packageTypeScopes: [String: Int] = [:]
+	// The names of types, by scope, whose declaration read last only
+	// announces the type (its whole body is `...`, `!!!` or `???`): such
+	// a name may be declared again in the scope.
+	var announcedTypeNames: [Int: Set<String>] = [:]
+	// The declarations that only announce a type and stand for no type of
+	// their own, by where the name stands: every such class or grammar,
+	// and a role once a later declaration of its name has defined it.
+	var announcedTypes: Set<Int> = []
+	// The classes and grammars announced and not defined so far, in
+	// source order: the name as written and where it stands.
+	var undefinedTypes: [(name: String, position: Int)] = []
+	// The roles announced and not defined so far, by name: where the
+	// names of the announcements stand.
+	var announcedRoles: [String: [Int]] = [:]
 
 	/// Warnings about declarations, in source order.
 	public private(set) var worries: [SyntaxError] = []
@@ -315,6 +333,11 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				if existing == .multi && symbol.multiplicity == .multi {
 					return
 				}
+				if existing == .single && symbol.multiplicity == .single && stubRoutines[current]?.contains(name) == true {
+					// The routine so far only said that it was still to be
+					// written: this one is it.
+					return
+				}
 				throw redeclaration(
 					"Redeclaration of routine '\(name)'. Did you mean to declare a multi-sub?",
 					symbol: name,
@@ -335,6 +358,12 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		case .type(let symbol):
 			let name = symbol.name.text
 			if scopes[current].classNames.contains(name) {
+				if announcedTypeNames[current]?.contains(name) == true, !scopes[current].roleNames.contains(name) {
+					// The class so far was only announced: this
+					// declaration is the class, or announces it once more.
+					typeDeclarationScopes[symbol.nameRange.lowerBound] = current
+					return
+				}
 				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
 			}
 			scopes[current].classNames.insert(name)
@@ -841,6 +870,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		"variables": .definedness(.variables),
 		"parameters": .definedness(.parameters),
 		"isms": .accepted,
+		// Every routine can be wrapped and no unit is compiled ahead of
+		// its run, with or without these.
+		"soft": .accepted,
+		"precompilation": .accepted,
 	]
 
 	// The modules whose `use` lets the scope compile texts while the
@@ -1258,7 +1291,23 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	/// Keeps a routine that has been read to its end, for code that runs
 	/// while the rest of the unit is read and calls it.
 	public func routineCompleted(_ declaration: RoutineDeclaration) {
-		guard runtime != nil, let name = declaration.name?.text else {
+		guard let name = declaration.name?.text else {
+			return
+		}
+		let replacesStub = declaration.multiplicity == .single && stubRoutines[current]?.contains(name) == true
+		if declaration.multiplicity == .single && CompilerEnvironment.isStub(declaration) {
+			stubRoutines[current, default: []].insert(name)
+		} else {
+			stubRoutines[current]?.remove(name)
+		}
+		guard runtime != nil else {
+			return
+		}
+		if replacesStub {
+			// Code that runs while the rest is read calls the new routine
+			// from here on; what ran before has called the stub.
+			completedRoutines[current, default: [:]][name] = declaration
+			compileTimeRoutines[current]?[name] = nil
 			return
 		}
 		if declaration.multiplicity != .single || completedRoutines[current]?[name] != nil
@@ -1272,6 +1321,88 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			return
 		}
 		completedRoutines[current, default: [:]][name] = declaration
+	}
+
+	/// Takes a class, a grammar or a role that has been read to its end.
+	///
+	/// A declaration whose whole body is `...`, `!!!` or `???` only
+	/// announces the type: its name may be declared again in the scope,
+	/// and the declaration stands for no type of its own. A class or a
+	/// grammar that is announced has to be defined before the unit ends
+	/// (``checkAnnouncedTypes()``), in whatever scope, under the name as
+	/// it was written; a role does not.
+	public func typeCompleted(_ declaration: CompletedType) throws {
+		let name = declaration.name.text
+		let position = declaration.nameRange.lowerBound
+		var isRole = false
+		if case .roleDeclaration = declaration {
+			isRole = true
+		}
+		if declaration.isStub {
+			announcedTypeNames[current, default: []].insert(name)
+			if isRole {
+				announcedRoles[name, default: []].append(position)
+			} else {
+				announcedTypes.insert(position)
+				undefinedTypes.append((name: name, position: position))
+			}
+			return
+		}
+		announcedTypeNames[current]?.remove(name)
+		undefinedTypes.removeAll { $0.name == name }
+		if let earlier = announcedRoles.removeValue(forKey: name), isRole {
+			// The announcements are no candidates of the role.
+			announcedTypes.formUnion(earlier)
+		}
+	}
+
+	/// Tells whether a declaration of a class, a grammar or a role only
+	/// announces a type that another declaration defines, or should have:
+	/// the generator makes no type for it and runs no body.
+	///
+	/// - Parameter position: Where the name stands in the declaration.
+	public func isAnnouncedType(at position: Int) -> Bool {
+		announcedTypes.contains(position)
+	}
+
+	/// Fails when a class or a grammar was announced and never defined.
+	/// The compilation driver calls this once, when the whole unit has
+	/// been read.
+	///
+	/// - Throws: ``SyntaxError`` of class `X::Package::Stubbed`, at the
+	///   first such announcement, naming them all.
+	public func checkAnnouncedTypes() throws {
+		guard let first = undefinedTypes.first else {
+			return
+		}
+		var names: [String] = []
+		for entry in undefinedTypes where !names.contains(entry.name) {
+			names.append(entry.name)
+		}
+		throw SyntaxError(
+			.custom(
+				typeName: "X::Package::Stubbed",
+				fields: [SyntaxError.Field("packages", .string(names.joined(separator: " ")))],
+				message: "The following packages were stubbed but not defined:\n    " + names.joined(separator: "\n    ")
+			),
+			at: first.position,
+			in: source
+		)
+	}
+
+	/// Tells whether a routine only says that it is still to be written:
+	/// its whole body is one of the terms `...`, `!!!` and `???`, with or
+	/// without a text.
+	static func isStub(_ declaration: RoutineDeclaration) -> Bool {
+		guard declaration.body.statements.count == 1, case .expression(let expression) = declaration.body.statements[0].kind else {
+			return false
+		}
+		switch expression.kind {
+		case .stub, .stubWithMessage:
+			return true
+		default:
+			return false
+		}
 	}
 
 	/// The routine a name means for code that runs while the unit is
@@ -2049,6 +2180,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		compileTimeEndPhasers = []
 		compileTimeRoutines = [:]
 		completedRoutines = [:]
+		stubRoutines = [:]
 		var index = 0
 		while index < scopes.count {
 			scopes[index].compileTimeStorage = [:]

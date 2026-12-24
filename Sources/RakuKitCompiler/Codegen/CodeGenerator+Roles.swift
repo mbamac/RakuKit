@@ -46,6 +46,11 @@ extension CodeGenerator {
 	mutating func declareRoles(_ statements: [Statement], _ runtime: inout Runtime) throws {
 		for declaration in TreeSurvey.roles(in: statements) {
 			let position = declaration.nameRange.lowerBound
+			if environment.isAnnouncedType(at: position) {
+				// Only announces a role a later declaration defines: no
+				// candidate of it.
+				continue
+			}
 			guard let outer = environment.parent(of: declaration.body.scope) else {
 				throw internalError("The role '\(declaration.name.text)' stands in no scope", at: position)
 			}
@@ -300,6 +305,9 @@ extension CodeGenerator {
 			return
 		}
 		let position = declaration.nameRange.lowerBound
+		if environment.isAnnouncedType(at: position) {
+			return
+		}
 		guard let type = roleTypes[position] else {
 			throw notYetImplemented("A role declared in code that runs while the program is read", at: position)
 		}
@@ -670,7 +678,10 @@ extension CodeGenerator {
 	// is passed as a native variable holds it, in a container of the
 	// native type: a `multi` candidate with an `int` parameter takes a
 	// native argument and nothing else, and what the arithmetic leaves in
-	// its register does not say that it is one.
+	// its register does not say that it is one. An element of an array of
+	// a native type needs nothing here: it is passed as the stand-in that
+	// stores into the array, which the choice of a candidate knows as a
+	// native argument of the kind of the array.
 	@inline(never)
 	mutating func emitNativeArgument(_ expression: Expr, _ register: Register) throws {
 		if case .variable = expression.kind {
@@ -1081,11 +1092,69 @@ extension CodeGenerator {
 		return (roles: roles, initial: initial)
 	}
 
+	// Tells whether the right side of `does` or `but` is to be tried as a
+	// value that is no role: true for one written out (a number, a
+	// string, a truth value), which never is a role; false for the result
+	// of a method call or the content of a variable, which may be either;
+	// nil for everything else, which is taken for a role as written.
+	static func valueMixinOperand(_ right: Expr) -> Bool? {
+		switch right.kind {
+		case .integer, .decimal, .floating, .string, .interpolated:
+			return true
+		case .termName(let name):
+			return name.text == "True" || name.text == "False" ? true : nil
+		case .methodCall, .variable:
+			return false
+		default:
+			return nil
+		}
+	}
+
+	// The value on the right of `does` or `but` mixed in as a value: the
+	// runtime makes the object a class of its own with one method, named
+	// like the type of the value, that gives the value. It answers with
+	// nothing when the value is a role; the jump to `done` is then not
+	// taken.
+	@inline(never)
+	mutating func emitValueMixin(
+		_ left: Expr, _ right: Expr, inPlace: Bool, _ native: NativeID, done: Label, at position: Int, into target: Register,
+		_ runtime: inout Runtime
+	) throws {
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		try emitExpression(left, into: window, &runtime)
+		try emitValue(right, into: window.advanced(by: 1), &runtime)
+		builder.emitLoadBool(window.advanced(by: 2), inPlace)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 3)
+		builder.emit(.move, target, window)
+		release(to: mark)
+		builder.emitJumpIfPresent(target, to: done)
+	}
+
 	// `value does Role` and `value but Role`. The class of the mixin is
 	// made, or found, when the code runs; the roles are composed into it
 	// the first time; the value is given the class, in place for `does`
 	// and as a copy for `but`; and what the roles brought is initialized.
 	mutating func emitMixin(_ left: Expr, _ right: Expr, inPlace: Bool, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		// A value on the right that is, or may be, no role is mixed in as
+		// a value; when it turns out to be a role after all, the code
+		// below takes over.
+		var mixed: Label?
+		if let certain = CodeGenerator.valueMixinOperand(right), let native = runtime.findRoutine(Runtime.valueMixinRoutineName) {
+			let done = builder.newLabel()
+			try emitValueMixin(left, right, inPlace: inPlace, native, done: done, at: position, into: target, &runtime)
+			if certain {
+				builder.bind(done)
+				return
+			}
+			mixed = done
+		}
+		defer {
+			if let mixed {
+				builder.bind(mixed)
+			}
+		}
 		let operands = try mixinOperands(right, runtime)
 		let count = operands.roles.count
 		let mark = nextRegister
@@ -1420,6 +1489,10 @@ extension CodeGenerator {
 	// the entry of the scope around it; the value is its type object.
 	mutating func emitRoleDeclaration(_ declaration: RoleDeclaration, into target: Register, _ runtime: inout Runtime) throws {
 		let position = declaration.nameRange.lowerBound
+		if environment.isAnnouncedType(at: position) {
+			try emitAnnouncedType(declaration.name.text, around: declaration.body.scope, into: target, runtime)
+			return
+		}
 		try preEnterRole(declaration, &runtime)
 		guard let type = roleTypes[position] else {
 			throw internalError("The role '\(declaration.name.text)' was not declared", at: position)

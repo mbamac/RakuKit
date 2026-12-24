@@ -25,7 +25,6 @@ enum StubTypes {
 		("Channel", "Channel"),
 		("PseudoStash", "PseudoStash"),
 		("Uni", "Uni"),
-		("Proxy", "Proxy"),
 		// The class of `$*RAKU`.
 		("Raku", "Raku"),
 		// What a trait on a variable is given.

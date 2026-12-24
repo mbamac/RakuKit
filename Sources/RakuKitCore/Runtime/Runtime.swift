@@ -299,6 +299,15 @@ public struct Runtime: ~Copyable {
 	/// or at its first use. The last field, so that it moves nothing the
 	/// loop reads.
 	public var random = RandomSource()
+	/// What a call that goes on to the next routine in line needs; see
+	/// ``DeferralSupport``. Behind every field the loop reads, like the
+	/// one in front of it.
+	var deferralSupport = DeferralSupport()
+	/// The candidates the built-in routines were described with, by
+	/// native function; see ``RoutineCandidates``. Filled while the
+	/// library is installed, and read only where a program asks for the
+	/// candidates of a routine or declares a `multi` under its name.
+	var routineCandidates: [NativeID: RoutineCandidates] = [:]
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.
@@ -479,6 +488,17 @@ public struct Runtime: ~Copyable {
 		// routine calls for its parameters, and the one of code that is
 		// still to be written.
 		installCoreParameterSupport()
+		// Behind those, and with no type: the routines of a call that
+		// goes on to the next routine in line, and the code it goes
+		// through.
+		installCoreRedispatch()
+		// One type behind every other of a new runtime, the handle of a
+		// wrapper, and the native functions of wrapping behind all others.
+		installCoreWrapping()
+		// And one more type, `Proxy`, with its constructor.
+		installCoreProxies()
+		// The routine a `multi` declaration in an expression is read by.
+		installCoreBuiltinCandidates()
 	}
 
 	deinit {
@@ -1013,6 +1033,12 @@ public struct Runtime: ~Copyable {
 			// named without the form a value is shown in.
 			let shown = target == nilValue ? "Nil value" : describeForMessage(target)
 			throw fail(.readOnlyAssignment, "Cannot modify an immutable \(shown)")
+		}
+		if target.isProxy {
+			// The code of the proxy is told; what a container on the
+			// right holds is what is stored.
+			try storeProxy(target.ref, value)
+			return
 		}
 		let container = target.ref
 		var descriptor = heap.field(container, ScalarLayout.descriptor).ref

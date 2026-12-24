@@ -198,10 +198,8 @@ struct TrigonometryProgramTests {
 	]
 
 	@Test("a multi of the program beside a built-in routine", arguments: TrigonometryProgramTests.multiGapCases)
-	func multiGap(_ testCase: PrintedCase) {
-		withKnownIssue("a multi of the program hides the built-in routine of the same name") {
-			try expectListProgram(testCase)
-		}
+	func multiGap(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let arityCases: [PrintedCase] = [

@@ -213,7 +213,8 @@ struct CoreTypesTests {
 	func coreTypesExistUnderTheirFixedNumbers(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
 		let count = runtime.types.count
-		#expect(count == startingTypeCount)
+		// Later types of the core may stand behind those listed here.
+		#expect(count >= startingTypeCount)
 		for testCase in coreTypeCases {
 			let name = runtime.types.name(of: testCase.id)
 			let valid = runtime.types.isValid(testCase.id)
@@ -425,6 +426,7 @@ struct CoreTypesTests {
 
 	@Test func userTypeGetsTheNextNumberAndAnUndefinedTypeObject() throws {
 		var runtime = try makeRuntime(.plain)
+		let before = runtime.types.count
 		let id = try runtime.defineType(name: "Point", parents: [.cool])
 		let mro = runtime.types.mro(of: id)
 		let name = runtime.types.name(of: id)
@@ -432,12 +434,12 @@ struct CoreTypesTests {
 		let defined = runtime.heap.isDefined(.object(ref))
 		let count = runtime.types.count
 		let subtype = runtime.types.isSubtype(id, of: .any)
-		#expect(id.raw == UInt32(startingTypeCount + 1))
+		#expect(id.raw == UInt32(before + 1))
 		#expect(name == "Point")
 		#expect(mro == [id, .cool, .any, .mu])
 		#expect(!ref.isNull)
 		#expect(!defined)
-		#expect(count == startingTypeCount + 1)
+		#expect(count == before + 1)
 		#expect(subtype)
 	}
 
@@ -486,6 +488,7 @@ struct CoreTypesTests {
 	@Test(arguments: HeapMode.allCases)
 	func manyTypesSurviveCollections(mode: HeapMode) throws {
 		var runtime = try makeRuntime(mode)
+		let before = runtime.types.count
 		var ids: [TypeID] = []
 		for index in 0..<100 {
 			let id = try runtime.defineType(name: "T\(index)", parents: [.any])
@@ -498,7 +501,7 @@ struct CoreTypesTests {
 		}
 		let count = runtime.types.count
 		#expect(allAlive)
-		#expect(count == startingTypeCount + 100)
+		#expect(count == before + 100)
 	}
 
 	// MARK: Methods
@@ -1097,9 +1100,10 @@ struct CoreTypesTests {
 		let secondName = second.symbols.intern("onlyInFirst")
 		let secondMethod = second.findMethod(secondName, on: .int(1))
 		let firstMethod = first.findMethod(name, on: .int(1))
-		#expect(localType.raw == UInt32(startingTypeCount + 1))
-		#expect(firstCount == startingTypeCount + 1)
-		#expect(secondCount == startingTypeCount)
+		// The second runtime has the types every runtime starts with.
+		#expect(localType.raw == UInt32(secondCount + 1))
+		#expect(firstCount == secondCount + 1)
+		#expect(secondCount >= startingTypeCount)
 		#expect(secondSymbol == nil)
 		#expect(!secondMethod.isPresent)
 		#expect(firstMethod.isPresent)

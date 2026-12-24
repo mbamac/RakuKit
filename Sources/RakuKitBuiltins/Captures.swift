@@ -38,8 +38,15 @@ enum Captures {
 	}
 
 	/// Tells whether a value is a `Capture` that is not a type object.
-	static func isCapture(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
-		runtime.isCapture(value)
+	static func isCapture(_ runtime: inout Runtime, _ value: Value) -> Bool {
+		// Asked here and not of the runtime, whose question costs a copy
+		// of the whole of it.
+		guard value.isObject, !runtime.heap.header(of: value.ref).isTypeObject, !runtime.heap.isList(value) else {
+			return false
+		}
+		let capture = runtime.captureType()
+		let type = runtime.heap.typeID(of: value)
+		return runtime.types.isSubtype(type, of: capture)
 	}
 
 	/// Makes a `Capture` of the arguments given.
@@ -109,7 +116,7 @@ enum Captures {
 	// The invocant of a method that needs an instance.
 	static func invocant(_ runtime: inout Runtime, _ arguments: Arguments, _ method: String) throws(Raise) -> Value {
 		let value = runtime.heap.decont(arguments[0])
-		guard isCapture(runtime, value) else {
+		guard isCapture(&runtime, value) else {
 			throw Support.typeObjectInvocant(&runtime, method, typeName, value)
 		}
 		return value
@@ -215,7 +222,7 @@ enum Captures {
 	// `.Bool`: whether there is an argument of either kind.
 	static func captureBool(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let value = runtime.heap.decont(arguments[0])
-		guard isCapture(runtime, value) else {
+		guard isCapture(&runtime, value) else {
 			return .bool(false)
 		}
 		return .bool(runtime.heap.listCount(positional(runtime, value).ref) > 0 || runtime.heap.hashCount(named(runtime, value).ref) > 0)
@@ -226,7 +233,7 @@ enum Captures {
 	// order of the keys; all separated by spaces.
 	static func captureStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let value = runtime.heap.decont(arguments[0])
-		guard isCapture(runtime, value) else {
+		guard isCapture(&runtime, value) else {
 			return try TextForms.undefinedStr(&runtime, value)
 		}
 		let scope = runtime.heap.openScope()
@@ -246,7 +253,7 @@ enum Captures {
 	// `.gist`: what `.raku` gives; `(Capture)` for the type object.
 	static func captureGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let value = runtime.heap.decont(arguments[0])
-		guard isCapture(runtime, value) else {
+		guard isCapture(&runtime, value) else {
 			return runtime.heap.makeStr(Support.typeObjectGist(runtime, value))
 		}
 		return try captureRaku(&runtime, arguments)
@@ -258,7 +265,7 @@ enum Captures {
 	// `new`.
 	static func captureRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let value = runtime.heap.decont(arguments[0])
-		guard isCapture(runtime, value) else {
+		guard isCapture(&runtime, value) else {
 			return runtime.heap.makeStr(runtime.typeName(of: value))
 		}
 		let scope = runtime.heap.openScope()
@@ -360,6 +367,72 @@ enum Captures {
 			runtime.addMethod("Capture", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 				try accessorCapture(&runtime, arguments, names)
 			}
+		}
+	}
+
+	// Installed after the other built-ins, so that the native functions
+	// registered before keep their numbers.
+	static func installViews(into runtime: inout Runtime) {
+		let type = runtime.captureType()
+		let views: [(name: String, view: View)] = [("keys", .keys), ("values", .values), ("kv", .keysAndValues), ("pairs", .pairs)]
+		for entry in views {
+			let (name, view) = entry
+			runtime.addMethod(name, to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+				try captureView(&runtime, arguments, name, view)
+			}
+		}
+	}
+
+	// What a view of a capture gives of each argument.
+	enum View {
+		case keys
+		case values
+		case keysAndValues
+		case pairs
+	}
+
+	// `.keys`, `.values`, `.kv` and `.pairs` of a capture: the positional
+	// arguments under their positions, then the named ones under their
+	// names, as a `Seq`. The type object is one value under the position 0.
+	static func captureView(
+		_ runtime: inout Runtime, _ arguments: Arguments, _ method: String, _ view: View
+	) throws(Raise) -> Value {
+		try Support.expect(1, arguments, method, &runtime)
+		let value = runtime.heap.decont(arguments[0])
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(value)
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		if !isCapture(&runtime, value) {
+			add(value, under: .int(0), view, to: result, &runtime)
+			return runtime.makeSeq(of: result)
+		}
+		let list = positional(runtime, value)
+		var index = 0
+		while index < runtime.heap.listCount(list.ref) {
+			add(runtime.heap.decont(runtime.listValue(list.ref, index)), under: .int(Int64(index)), view, to: result, &runtime)
+			index += 1
+		}
+		for entry in entries(runtime, of: named(runtime, value)) {
+			let name = runtime.heap.keep(runtime.heap.makeStr(entry.name))
+			add(entry.value, under: name, view, to: result, &runtime)
+		}
+		return runtime.makeSeq(of: result)
+	}
+
+	// Puts what a view gives of one argument at the end of a rooted list.
+	// The argument and its key lie in rooted memory.
+	private static func add(_ value: Value, under key: Value, _ view: View, to result: Value, _ runtime: inout Runtime) {
+		switch view {
+		case .keys:
+			runtime.listPush(result, key)
+		case .values:
+			runtime.listPush(result, value)
+		case .keysAndValues:
+			runtime.listPush(result, key)
+			runtime.listPush(result, value)
+		case .pairs:
+			runtime.listPush(result, runtime.makePair(key: key, value: value))
 		}
 	}
 

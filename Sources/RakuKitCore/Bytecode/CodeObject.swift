@@ -362,12 +362,17 @@ struct SignatureFlags: OptionSet, BitwiseCopyable {
 	// A `multi` candidate declared `is default`.
 	static let isDefault = SignatureFlags(rawValue: 1 << 9)
 	// What the declaration of the routine says about it beyond its
-	// signature; see `RoutineMarks`. The eleven bits lie together, in the
-	// order of the marks: four flags, the three bits of the
-	// associativity, the three flags of the loop phasers, and the flag of
-	// an associativity that was looked up.
+	// signature; see `RoutineMarks`. The thirteen bits lie together, in
+	// the order of the marks: four flags, the three bits of the
+	// associativity, the three flags of the loop phasers, the flag of an
+	// associativity that was looked up, and the flags of a routine that
+	// hands out containers and of one that is only a stub.
 	static let marksShift: UInt32 = 10
-	static let marks = SignatureFlags(rawValue: 0b111_1111_1111 << 10)
+	static let marks = SignatureFlags(rawValue: 0b1_1111_1111_1111 << 10)
+	// A `multi` candidate whose signature is not bound: the dispatcher
+	// that chooses it has looked at the types of the arguments, and a
+	// call that reaches it any other way has them checked first.
+	static let typesUnchecked = SignatureFlags(rawValue: 1 << 23)
 }
 
 /// What the declaration of a routine says about the routine beyond its
@@ -392,6 +397,13 @@ public struct RoutineMarks: OptionSet, BitwiseCopyable, Sendable, Hashable {
 	public static let usesCallerContext = RoutineMarks(rawValue: 1 << 2)
 	/// The routine is exported by the module it stands in.
 	public static let exported = RoutineMarks(rawValue: 1 << 3)
+	/// The routine hands out what it returns with the container it sits
+	/// in: it was declared `is rw` or `is raw`.
+	public static let returnsContainer = RoutineMarks(rawValue: 1 << 11)
+	/// The routine only says that it is still to be written: its whole
+	/// body is one of the terms `...`, `!!!` and `???`, with or without a
+	/// text.
+	public static let stub = RoutineMarks(rawValue: 1 << 12)
 }
 
 /// The kinds of exceptions a handler can ask for, as a set.

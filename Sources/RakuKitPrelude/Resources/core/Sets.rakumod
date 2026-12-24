@@ -67,6 +67,24 @@ my $qh-empty-mix;
 # holds itself is not written for ever.
 my %qh-rendering;
 
+# What a view of a mutable container hands out for the weight of one
+# element: it reads as the weight the element had when the view was made or
+# last written to, and an assignment gives the element the new weight (which
+# removes it when the weight is zero).
+my sub qh-alias($container, $element, $weight) is raw {
+	my $held = $weight;
+	Proxy.new(
+		FETCH => -> $ { $held },
+		STORE => -> $, $value {
+			my $new = $value // 0;
+			# A mix keeps a number whatever it is given.
+			$new = +$new if $container.rank == 2 && !($new ~~ Real);
+			$container.qh-store($element, $new);
+			my $now = $container.qh-weight($element);
+			$held = $container.rank == 0 ?? $now != 0 !! $now;
+		});
+}
+
 # Every kind of container does this role, through `Setty`, `Baggy` or
 # `Mixy` below, which say its rank: 0 a set, 1 a bag, 2 a mix. A class
 # that does one of those without saying whether it can be changed cannot.
@@ -220,7 +238,7 @@ role QuantHash {
 	# arguments, each with its weight (`True` for a set).
 	method Capture() {
 		my %hash;
-		for self.pairs -> $pair {
+		for self.qh-plain-pairs -> $pair {
 			%hash{$pair.key} = $pair.value;
 		}
 		Capture.new(hash => %hash)
@@ -257,27 +275,52 @@ role QuantHash {
 	# The weights of an immutable set are all `True` and known in number,
 	# so the iterator over them tells how many are left (`count-only`).
 	# The views of a container that can change do not tell.
+	# The values, pairs and keys with values of a mutable container can be
+	# written to (`qh-alias`); those of an immutable one are plain values.
 	method values() {
 		if self.defined && self.rank == 0 && !self.mutable {
 			return (True xx %!entries.elems).List.Seq;
 		}
+		if self.defined && self.mutable {
+			# `map` would give the values without their containers.
+			return gather for self.qh-entries -> $entry {
+				take-rw qh-alias(self, $entry.key, self.rank == 0 ?? True !! $entry.value);
+			}
+		}
 		self.qh-entries.map({ self.rank == 0 ?? True !! .value })
 	}
 	method pairs() {
-		self.qh-entries.map({ .key => (self.rank == 0 ?? True !! .value) })
+		if self.defined && self.mutable {
+			return self.qh-entries.map({
+				.key => qh-alias(self, .key, self.rank == 0 ?? True !! .value)
+			});
+		}
+		self.qh-plain-pairs
 	}
 	method kv() {
+		if self.defined && self.mutable {
+			return gather for self.qh-entries -> $entry {
+				take $entry.key;
+				take-rw qh-alias(self, $entry.key, self.rank == 0 ?? True !! $entry.value);
+			}
+		}
 		self.qh-entries.map({ |(.key, (self.rank == 0 ?? True !! .value)) })
 	}
-	method antipairs() { self.pairs.map({ .antipair }) }
-	method invert() { self.pairs.map({ .antipair }) }
+	# The pairs for reading only, which the methods that hand out no alias
+	# use.
+	method qh-plain-pairs() {
+		self.qh-entries.map({ .key => (self.rank == 0 ?? True !! .value) })
+	}
+	method antipairs() { self.qh-plain-pairs.map({ .antipair }) }
+	method invert() { self.qh-plain-pairs.map({ .antipair }) }
 	# Each element as many times as its weight.
 	method kxxv() {
 		fail ".kxxv is not supported on a {self.^name}" if self.rank == 2;
 		self.qh-entries.map({ |(.key xx (self.rank == 0 ?? 1 !! .value)) })
 	}
 	# What a container gives to the methods of lists is its pairs, element
-	# to weight (`True` for a set), as for `for`-less iteration.
+	# to weight (`True` for a set), as for `for`-less iteration; those of a
+	# mutable one can be written to as `pairs` can.
 	method list() { self.pairs.list }
 	method Seq() { self.pairs }
 	method iterator() { self.pairs.iterator }
@@ -288,7 +331,7 @@ role QuantHash {
 	method hash() {
 		return Hash.new unless self.defined;
 		my %result := (self.rank == 0 ?? Hash[Bool, Mu] !! (self.rank == 1 ?? Hash[UInt, Mu] !! Hash[Real, Mu])).new;
-		for self.pairs -> $pair {
+		for self.qh-plain-pairs -> $pair {
 			%result{$pair.key} = $pair.value;
 		}
 		%result
@@ -296,7 +339,7 @@ role QuantHash {
 	method Hash() {
 		my %result{Mu};
 		if self.defined {
-			for self.pairs -> $pair {
+			for self.qh-plain-pairs -> $pair {
 				%result{$pair.key} = $pair.value;
 			}
 		}
@@ -325,7 +368,7 @@ role QuantHash {
 		}
 		my $first = $format.substr(0, @starts[1]);
 		my $second = $format.substr(@starts[1]);
-		self.pairs.map({ (.key,).fmt($first) ~ (.value,).fmt($second) }).join($separator)
+		self.qh-plain-pairs.map({ (.key,).fmt($first) ~ (.value,).fmt($second) }).join($separator)
 	}
 	# The adverbs go on as they were given: one that was not given is not
 	# passed as an undefined one.
@@ -335,8 +378,10 @@ role QuantHash {
 	method first(Mu $matcher = Mu, *%adverbs) {
 		self.pairs.first($matcher, |%adverbs)
 	}
+	# Only a set sorts its pairs with their aliases.
 	method sort($code?) {
-		$code.defined ?? self.pairs.sort($code) !! self.pairs.sort
+		my \pairs = self.rank == 0 ?? self.pairs !! self.qh-plain-pairs;
+		$code.defined ?? pairs.sort($code) !! pairs.sort
 	}
 
 	# The entries chance works with, each with its weight as a number: only
@@ -417,7 +462,7 @@ role QuantHash {
 	# `pickpairs`: whole entries, each with the same chance. Without a
 	# count one `Pair`.
 	method pickpairs($count?) {
-		my @pairs = self.pairs;
+		my @pairs = self.qh-plain-pairs;
 		if !$count.defined {
 			return @pairs ?? @pairs.pick !! Nil;
 		}

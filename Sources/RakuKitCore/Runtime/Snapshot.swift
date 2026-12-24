@@ -158,6 +158,7 @@ struct RuntimeTables {
 	var junctionSupport: JunctionSupport
 	var warningMark: RootIndex
 	var warningCaller: RootIndex
+	var deferralDriver: RootIndex?
 }
 
 /// Where the cells of two heaps first differ; see
@@ -227,6 +228,12 @@ extension Runtime {
 		}
 		if !warningSupport.running.isEmpty {
 			return .notAtRest(field: "warningSupport")
+		}
+		if deferralSupport.wrappedCount != 0 {
+			// A wrapped routine is not what a runtime starts with: the
+			// wrappers of a built-in one stand in the table of native
+			// functions, which no snapshot carries.
+			return .notAtRest(field: "deferralSupport")
 		}
 		if intWorkspace.current != 0 || intWorkspace.used != 0 {
 			return .notAtRest(field: "intWorkspace")
@@ -316,7 +323,8 @@ extension Runtime {
 				compileTimeExceptionRoot: compileTimeExceptionRoot,
 				junctionSupport: junctionSupport,
 				warningMark: warningSupport.mark,
-				warningCaller: warningSupport.caller
+				warningCaller: warningSupport.caller,
+				deferralDriver: deferralSupport.calleeDriver
 			)
 		)
 	}
@@ -411,6 +419,7 @@ extension Runtime {
 		warningSupport = WarningSupport()
 		warningSupport.mark = tables.warningMark
 		warningSupport.caller = tables.warningCaller
+		deferralSupport.calleeDriver = tables.deferralDriver
 	}
 
 	// MARK: Diagnostics
@@ -550,5 +559,7 @@ extension Runtime {
 		("warningSupport", .snapshot),
 		("infixAssociativity", .host),
 		("random", .transient),
+		("deferralSupport", .snapshot),
+		("routineCandidates", .baseline),
 	]
 }

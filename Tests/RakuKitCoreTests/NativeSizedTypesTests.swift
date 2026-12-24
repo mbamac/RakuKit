@@ -163,7 +163,7 @@ struct NativeSizedTypesTests {
 
 	// MARK: Names
 
-	@Test("the native types are defined as types of their own behind the others, each under the type of its values", arguments: HeapMode.allCases)
+	@Test("the native types are defined as types of their own in a row, each under the type of its values", arguments: HeapMode.allCases)
 	func typesAreDefined(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
 		let names = Runtime.nativeTypeNames.map(\.name)
@@ -171,11 +171,15 @@ struct NativeSizedTypesTests {
 			"int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
 			"byte", "num", "num32", "num64", "str",
 		])
-		let last = runtime.types.count
+		// The first of them stands behind the types with fixed numbers; the
+		// others follow it, wherever later types of the core are defined.
+		let firstFound = runtime.findType(named: names[0])
+		let first = try #require(firstFound)
+		#expect(first.raw > 35)
 		for (index, entry) in Runtime.nativeTypeNames.enumerated() {
 			let found = runtime.findType(named: entry.name)
 			let id = try #require(found, "\(entry.name)")
-			#expect(id.raw == UInt32(last - Runtime.nativeTypeNames.count + 1 + index), "\(entry.name)")
+			#expect(id.raw == first.raw + UInt32(index), "\(entry.name)")
 			let parents = runtime.types.parents(of: id)
 			let name = runtime.types.name(of: id)
 			#expect(parents == [entry.parent], "\(entry.name)")

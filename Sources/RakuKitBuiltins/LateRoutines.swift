@@ -76,19 +76,29 @@ enum LateRoutines {
 				return try ShapedForms.new(&runtime, arguments, descriptor, sizes)
 			}
 		}
-		guard type == .list || type == .slip || type == .array else {
-			let entry = runtime.types.findMethod(runtime.symbols.intern("new"), in: .mu)
-			return try runtime.invoke(entry, arguments)
-		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
+		// An empty list or array of a class derived from one of them, one
+		// without attributes of its own, which is then filled as its parent
+		// is.
+		var made = Value.absent
+		if type != .list && type != .slip && type != .array {
+			if runtime.types.isClass(type), runtime.types.slotCount(of: type) == 0, runtime.types.isSubtype(type, of: .list) {
+				made = runtime.heap.keep(try runtime.makeInstance(of: type))
+			}
+			guard !made.isAbsent, runtime.heap.isList(made) else {
+				let entry = runtime.types.findMethod(runtime.symbols.intern("new"), in: .mu)
+				return try runtime.invoke(entry, arguments)
+			}
+		}
+		let isArray = runtime.types.isSubtype(type, of: .array)
 		var elements: [Value] = []
 		var index = 1
 		while index < arguments.count {
-			elements.append(type == .array ? runtime.heap.decont(arguments[index]) : arguments[index])
+			elements.append(isArray ? runtime.heap.decont(arguments[index]) : arguments[index])
 			index += 1
 		}
-		guard type == .array else {
+		guard isArray else {
 			return runtime.makeList(elements, type: type)
 		}
 		if arguments.count == 2 && !arguments[1].isContainer {
@@ -107,7 +117,7 @@ enum LateRoutines {
 				}
 			}
 		}
-		let array = runtime.heap.keep(runtime.makeArray())
+		let array = made.isAbsent ? runtime.heap.keep(runtime.makeArray()) : made
 		for element in elements {
 			try runtime.arrayPush(array, element)
 		}

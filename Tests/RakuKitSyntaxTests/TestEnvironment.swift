@@ -112,8 +112,11 @@ final class TestEnvironment: CompilationEnvironment {
 		case .type(let symbol):
 			// The prefix keeps types apart from everything else; a second
 			// type of the name in the same scope is a redeclaration.
+			// A stub of the name is in nobody's way: the declaration after it
+			// defines the type, or stubs it again.
 			let key = "type:" + symbol.name.text
-			if scopes[scopes.count - 1].contains(key) {
+			let stubKey = "stub:" + symbol.name.text
+			if scopes[scopes.count - 1].contains(key) && scopes[scopes.count - 1].remove(stubKey) == nil {
 				throw SyntaxError(
 					.custom(
 						typeName: "X::Redeclaration",
@@ -217,6 +220,17 @@ final class TestEnvironment: CompilationEnvironment {
 
 	func routineCompleted(_ declaration: RoutineDeclaration) {
 		completedRoutines.append(declaration)
+	}
+
+	/// The classes, grammars and roles the parser announced as read to their end, in order.
+	private(set) var completedTypes: [CompletedType] = []
+
+	func typeCompleted(_ declaration: CompletedType) throws {
+		completedTypes.append(declaration)
+		// The scope the type was declared in is the current one again.
+		if declaration.isStub {
+			scopes[scopes.count - 1].insert("stub:" + declaration.name.text)
+		}
 	}
 
 	func use(_ statement: UseStatement) throws {

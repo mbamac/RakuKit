@@ -92,11 +92,30 @@ extension Runtime {
 
 	// MARK: Classes that answer a subscript
 
+	// Tells whether a subscript of `receiver`, outside of a container, may
+	// be one its class answers with a method of its own: anything that is
+	// no array (no hash, for a key) by what it holds, and an array or a
+	// hash of a class a program declared (`class B is Array`). The arrays
+	// and hashes of the built-in types never ask a class. Only asked
+	// where some class has such a method at all.
+	@inline(never)
+	mutating func classMayAnswer(_ receiver: Value, positional: Bool) -> Bool {
+		guard positional ? heap.isList(receiver) : heap.isHash(receiver) else {
+			return true
+		}
+		return receiver.isObject && types.isClass(heap.typeID(of: receiver))
+	}
+
 	// Tells whether a value, outside of a container, is an object or a
 	// type object of a class that has the method `name` written in the
 	// language.
 	func hasSubscriptMethod(_ name: Symbol, _ receiver: Value) -> Bool {
 		guard classSupport.subscriptMethodCount != 0, receiver.isObject else {
+			return false
+		}
+		if receiver.ref == deferralSupport.bypassedReceiver {
+			// The method of the class has gone on to the built-in one
+			// (`callsame`), which must not come back to it.
 			return false
 		}
 		let type = heap.typeID(of: receiver)
@@ -186,6 +205,12 @@ extension Runtime {
 		if forStore, hasSubscriptMethod(writer, receiver) {
 			let place = heap.keep(try subscriptArgument(key, of: receiver, positional: positional))
 			return subscriptProxy(of: receiver, at: place, holding: .object(core.anyObject), positional: positional)
+		}
+		if forStore, positional ? heap.isList(receiver) : heap.isHash(receiver) {
+			// An array or a hash of a class that reads through a method
+			// of its own and stores like any other: the element to store
+			// into is its own.
+			return nil
 		}
 		guard hasSubscriptMethod(reader, receiver) else {
 			return nil

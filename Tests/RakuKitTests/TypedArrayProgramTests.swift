@@ -177,7 +177,8 @@ struct TypedArrayKnownGapProgramTests {
 	static let cases: [PrintedCase] = [
 		// A typed hash of a package cannot be declared
 		PrintedCase(#"our Int %h = a => 1; say %h.^name; say %h<a>"#, "Hash[Int]\n1\n"),
-		// `callsame` is not there for a method `AT-POS` of a subclass of Array
+		// A method `AT-POS` of a subclass of Array is not asked by a subscript
+		// of an array declared `is` that class
 		PrintedCase(#"my @l; class A is Array { method AT-POS(|c) { @l.push("AT" ~ c.raku); callsame } }; my @a is A = [1, 2], [3, 4]; say @a[1;0]; say @l"#, "3\n[AT\\(1, 0) AT\\(1)]\n"),
 	]
 

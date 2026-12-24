@@ -641,6 +641,11 @@ extension Runtime {
 			// A grammar: its instances are matches.
 			firstSlot = MatchLayout.fieldCount
 		}
+		if deferralSupport.proxyType != .null && types.isSubtype(type, of: deferralSupport.proxyType) {
+			// A `Proxy`: what makes it a container lies in front of the
+			// attributes.
+			firstSlot = ProxyLayout.fieldCount
+		}
 		types.makeClass(type, firstSlot: firstSlot, isInstantiable: instantiable)
 	}
 
@@ -1019,7 +1024,8 @@ extension Runtime {
 		let place = try attributeSlot(object, owner, index)
 		let content = heap.field(place.holder, place.slot)
 		if !content.isAbsent {
-			return content
+			// An attribute bound to a `Proxy` says what it holds now.
+			return try handOut(content)
 		}
 		return vivifyAttribute(place.holder, slot: place.slot, owner, index)
 	}
@@ -1031,6 +1037,10 @@ extension Runtime {
 		let place = try attributeSlot(object, owner, index)
 		let content = heap.field(place.holder, place.slot)
 		if !content.isAbsent {
+			if content.isProxy {
+				// The slot of the object roots it.
+				return try fetchProxy(content.ref)
+			}
 			return heap.decont(content)
 		}
 		if let info = types.classInfo(owner) {
@@ -1140,6 +1150,17 @@ extension Runtime {
 	/// - Throws: ``Raise`` for a type whose values this cannot make.
 	public mutating func makeInstance(of type: TypeID) throws(Raise) -> Value {
 		if let info = types.classInfo(type) {
+			if !info.pointee.isInstantiable && types.slotCount(of: type) == 0 {
+				// A class without attributes of its own that inherits from
+				// an array or a hash: an empty one of the class, which is
+				// an array or a hash by what it holds.
+				if types.isSubtype(type, of: .list) {
+					return makeEmptyList(type: type)
+				}
+				if types.isSubtype(type, of: .map) {
+					return makeHash(type: type)
+				}
+			}
 			guard info.pointee.isInstantiable else {
 				throw raise(
 					.notYetImplemented,

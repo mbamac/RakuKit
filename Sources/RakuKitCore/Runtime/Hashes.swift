@@ -196,7 +196,34 @@ enum CoreHashes {
 	/// is the target of an assignment written straight to the subscript,
 	/// which only an object whose class answers the subscript itself
 	/// cares about (`Runtime.elementThroughMethod`).
+	///
+	/// The common case is decided here, with nothing called that is not
+	/// inlined: a `Hash` of exactly that type that keeps its keys as text,
+	/// a key that is a `Str` of exactly that type, and an element that is
+	/// there in a plain container. No class answers for such a hash, the
+	/// text of such a key is the key, and such an element is the result
+	/// for a read and for a store alike. Everything else is left to
+	/// `atKeyInFull`.
 	static func atKey(_ runtime: inout Runtime, _ target: Value, _ key: Value, forStore: Bool = false) throws(Raise) -> Value {
+		let held = runtime.heap.decont(target)
+		let name = runtime.heap.decont(key)
+		if name.isObject, runtime.heap.isHash(held), runtime.heap.isStr(name) {
+			let header = runtime.heap.header(of: held.ref)
+			if header.typeID == .hash, Int(header.fieldCount) != HashLayout.objectFieldCount,
+				runtime.heap.header(of: name.ref).typeID == .str
+			{
+				let slot = runtime.hashFindInPlace(held.ref, runtime.heap.string(of: name))
+				if slot.isPlainContainer {
+					return slot
+				}
+			}
+		}
+		return try atKeyInFull(&runtime, target, key, forStore: forStore)
+	}
+
+	// `target{key}` for everything the short way above does not decide.
+	@inline(never)
+	static func atKeyInFull(_ runtime: inout Runtime, _ target: Value, _ key: Value, forStore: Bool) throws(Raise) -> Value {
 		if key.isObject && runtime.heap.isDefined(key)
 			&& (runtime.isRange(key) || runtime.isSeq(key) || runtime.heap.typeID(of: key) == .whatever)
 		{
@@ -233,7 +260,11 @@ enum CoreHashes {
 				// mix; it holds an empty one from here on.
 				receiver = made
 			}
-			if !runtime.heap.isHash(receiver),
+			// The plain hash first, by what it holds and its type: only a
+			// hash of another type can be one of a class a program
+			// declared, and only that is asked out of line.
+			if !runtime.heap.isHash(receiver)
+				|| (runtime.heap.typeID(of: receiver) != .hash && runtime.classMayAnswer(receiver, positional: false)),
 				let found = try runtime.elementThroughMethod(receiver, key, positional: false, forStore: forStore)
 			{
 				return found
@@ -244,7 +275,7 @@ enum CoreHashes {
 		let text = try runtime.hashKey(key, in: target)
 		let object = runtime.heap.decont(target)
 		if runtime.heap.isHash(object) {
-			let slot = runtime.hashFind(object.ref, text)
+			let slot = runtime.hashFindInPlace(object.ref, text)
 			if !slot.isAbsent {
 				if forStore, !slot.isContainer {
 					if runtime.isImmutableMap(object.ref) {
@@ -261,6 +292,12 @@ enum CoreHashes {
 						// value is.
 						throw runtime.raise(.adHoc, "Cannot assign to an immutable value")
 					}
+				}
+				// An element bound to a `Proxy` says what it holds now;
+				// for anything else this is one test of a tag, and the
+				// asking stays out of line.
+				if slot.isProxy {
+					return try askedProxy(&runtime, slot)
 				}
 				return slot
 			}
@@ -284,7 +321,9 @@ enum CoreHashes {
 			if object == runtime.nilValue {
 				return object
 			}
-			if runtime.hasNoSubscript(object) {
+			// The type object `Mu` has no subscript at all
+			// (`Runtime.hasNoSubscript`, asked here in place).
+			if object.isObject, runtime.heap.header(of: object.ref).isTypeObject, runtime.heap.typeID(of: object) == .mu {
 				throw runtime.subscriptRefused(object, key, positional: false)
 			}
 			if target.isContainer {
@@ -299,7 +338,7 @@ enum CoreHashes {
 			// The named arguments of a capture; a name it lacks is `Nil`.
 			let named = runtime.heap.field(object.ref, CaptureObjectLayout.named)
 			if runtime.heap.isHash(named) {
-				let slot = runtime.hashFind(named.ref, text)
+				let slot = runtime.hashFindInPlace(named.ref, text)
 				if !slot.isAbsent {
 					return slot
 				}
@@ -317,6 +356,14 @@ enum CoreHashes {
 		}
 		// The result of the subscript, thrown once somebody uses it.
 		throw runtime.asFailure(runtime.noAssociativeIndexing(object))
+	}
+
+	// A proxy found as an element, after it was asked what it holds now.
+	// The slot of the hash roots it.
+	@inline(never)
+	static func askedProxy(_ runtime: inout Runtime, _ proxy: Value) throws(Raise) -> Value {
+		_ = try runtime.fetchProxy(proxy.ref)
+		return proxy
 	}
 
 	static func atKeyIntrinsic(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -500,7 +547,8 @@ enum CoreHashes {
 		guard runtime.heap.isPair(invocant) else {
 			return runtime.nilValue
 		}
-		return runtime.heap.pairValue(invocant.ref)
+		// A pair that holds a `Proxy` hands out what the proxy says now.
+		return try runtime.handOut(runtime.heap.pairValue(invocant.ref))
 	}
 }
 
@@ -760,6 +808,39 @@ extension Runtime {
 			return .absent
 		}
 		return heap.hashEntrySlot(hash, entry)
+	}
+
+	// What `hashFind` gives, for code that holds the runtime for writing:
+	// called from there, a method that does not change the runtime is
+	// handed a copy of the whole structure, and this one reads the tables
+	// where they are. The walk is the one of `hashLocate`.
+	@inline(__always)
+	mutating func hashFindInPlace(_ hash: ObjRef, _ key: String) -> Value {
+		let index = heap.field(hash, HashLayout.index)
+		guard index.isObject else {
+			return .absent
+		}
+		let code = key.hashValue
+		let table = index.ref
+		let mask = Int(heap.header(of: table).fieldCount) - 1
+		let entries = heap.field(hash, HashLayout.entries).ref
+		var probe = code & mask
+		while true {
+			let slot = heap.field(table, probe)
+			if slot.isAbsent {
+				return .absent
+			}
+			let base = (Int(slot.intValue) - 1) * HashLayout.entryStride
+			if heap.field(entries, base + 2).intValue == Int64(code) {
+				// The entry of a removed key keeps its place in the index
+				// and has no key.
+				let stored = heap.field(entries, base)
+				if !stored.isAbsent && heap.string(of: stored) == key {
+					return heap.field(entries, base + 1)
+				}
+			}
+			probe = (probe + 1) & mask
+		}
 	}
 
 	/// Puts a slot under a key, as it is: a container becomes the element
@@ -1034,7 +1115,7 @@ extension Runtime {
 		} else if isAssociativeObject(whole) {
 			// An associative object of its own kind (a `Bag`, a `Set`)
 			// gives its pairs.
-			let pairs = heap.keep(try reify(try callMethod(symbols.intern("pairs"), on: whole)))
+			let pairs = heap.keep(try reify(try callMethod(pairsReader(of: whole), on: whole)))
 			let count = heap.isList(pairs) ? heap.listCount(pairs.ref) : 0
 			elements = heap.keep(makeEmptyList(type: .list, capacity: count))
 			var index = 0

@@ -1,0 +1,2 @@
+# An inner multi hides the outer one of the same signature; the assertion passes.
+~~ lives-ok({ baz() }, 'inner multi conflicts with outer one');

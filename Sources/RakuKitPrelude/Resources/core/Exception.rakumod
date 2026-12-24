@@ -407,6 +407,9 @@ class X::Dynamic::NotFound is Exception {
 # `temp` or `let` on a value without a container; `localizer` is the word.
 class X::Localizer::NoContainer is Exception {
 	has $.localizer;
+	method message() {
+		given-message(self) // "Can only use '$.localizer' on a container"
+	}
 }
 
 # A hash initializer with a key and no value. `found` counts the places of
@@ -638,19 +641,38 @@ class X::Multi::Ambiguous is Exception {
 
 class X::NoDispatcher is Exception {
 	has $.redispatcher;
+	method message() {
+		given-message(self) // "$.redispatcher is not in the dynamic scope of a dispatcher"
+	}
+}
+
+# `unwrap` with something that is no handle of a wrapper still in place.
+class X::Routine::Unwrap is Exception {
+	method message() {
+		given-message(self) // 'Cannot unwrap routine: invalid wrap handle'
+	}
 }
 
 # Code that only says it is still to be written was run, or an exception
 # without a text was asked for one.
 class X::StubCode is Exception {
+	has $.message;
 	method message() {
-		given-message(self) // 'Stub code executed'
+		$!message // given-message(self) // 'Stub code executed'
 	}
+}
+
+# A package declared with `...` and never defined; `packages` lists them.
+class X::Package::Stubbed is Exception does X::Comp {
+	has $.packages;
 }
 
 class X::Anon::Multi is Exception does X::Comp {
 	has $.multiness;
 	has $.routine-type = "routine";
+	method message() {
+		given-message(self) // "An anonymous $.routine-type may not take a $.multiness declarator"
+	}
 }
 
 class X::NYI is Exception {
@@ -854,6 +876,13 @@ class X::Declaration::OurScopeInRole is Exception does X::Comp {
 class X::Declaration::Scope is Exception does X::Comp {
 	has $.scope;
 	has $.declaration;
+}
+
+# `our multi` and the like.
+class X::Declaration::Scope::Multi is X::Declaration::Scope {
+	method message() {
+		given-message(self) // "Cannot use '$.scope' with individual multi candidates. Please declare an {$.scope}-scoped proto instead"
+	}
 }
 
 class X::Composition::NotComposable is Exception does X::Comp {

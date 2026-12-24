@@ -733,6 +733,82 @@ enum TreeSurvey {
 		return found
 	}
 
+	/// The words that go on to the next routine in line.
+	static let redispatchWords: Set<String> = ["callsame", "callwith", "nextsame", "nextwith", "nextcallee", "lastcall", "samewith"]
+
+	/// Tells whether one of the words that go on to the next routine in
+	/// line is written anywhere in the statements, in whatever scope or
+	/// nested function, as a call or as a value (`&callsame`). The word
+	/// finds the call it goes on from on the stack of calls, so a function
+	/// has to keep the record of its call when anything nested in it may
+	/// ask.
+	static func mentionsRedispatch(_ statements: [Statement]) -> Bool {
+		var found = false
+		visit(statements, reach: .unit) { expression in
+			switch expression.kind {
+			case .call(let call):
+				if redispatchWords.contains(call.name.text) {
+					found = true
+				}
+			case .variable(let variable):
+				if variable.sigil == .code, redispatchWords.contains(variable.name) {
+					found = true
+				}
+			default:
+				break
+			}
+		}
+		return found
+	}
+
+	/// Tells whether the statements ask for the frames of calls anywhere,
+	/// in whatever scope or nested function: `callframe`, as a call or a
+	/// term, or the type `CallFrame`.
+	static func asksForCallFrames(_ statements: [Statement]) -> Bool {
+		var found = false
+		visit(statements, reach: .unit) { expression in
+			switch expression.kind {
+			case .call(let call):
+				if call.name.text == "callframe" {
+					found = true
+				}
+			case .term(let symbol):
+				if symbol == "callframe" {
+					found = true
+				}
+			case .typeName(let name):
+				if name.text == "CallFrame" {
+					found = true
+				}
+			default:
+				break
+			}
+		}
+		return found
+	}
+
+	/// Tells whether the statements, or a block nested in them that
+	/// belongs to the same routine, ask for the routine they are written
+	/// in: `&?ROUTINE`, or `samewith`, which calls it again.
+	static func asksForRoutine(_ statements: [Statement]) -> Bool {
+		var found = false
+		visit(statements, reach: .routine) { expression in
+			switch expression.kind {
+			case .call(let call):
+				if call.name.text == "samewith" {
+					found = true
+				}
+			case .term(let symbol):
+				if symbol == Parser.enclosingRoutineTerm {
+					found = true
+				}
+			default:
+				break
+			}
+		}
+		return found
+	}
+
 	/// The names, with sigil, of the lexical variables the statements name
 	/// anywhere, in whatever scope or nested function, whether they use or
 	/// declare them.
@@ -791,8 +867,12 @@ enum TreeSurvey {
 		func count(_ reach: Reach) -> Int {
 			var found = 0
 			visit(statements, reach: reach) { expression in
-				// `fail` returns too: the failure it makes.
-				if case .call(let call) = expression.kind, call.name.text == "return" || call.name.text == "fail" {
+				// `fail` returns too: the failure it makes. So do the
+				// words that go on to the next routine for good.
+				if case .call(let call) = expression.kind,
+					call.name.text == "return" || call.name.text == "fail" || call.name.text == "nextsame"
+						|| call.name.text == "nextwith" || call.name.text == "return-rw"
+				{
 					found += 1
 				}
 				// So does the method: `$x.return`, `$x.return-rw`.
@@ -1062,6 +1142,8 @@ enum TreeSurvey {
 		switch expression.kind {
 		case .integer, .decimal, .floating, .imaginary, .string, .variable, .typeName, .termName, .term, .wordList, .label, .stub:
 			break
+		case .stubWithMessage(_, let message):
+			visit(message, reach: reach, body, each: each)
 		case .interpolated(let segments):
 			for segment in segments {
 				switch segment {

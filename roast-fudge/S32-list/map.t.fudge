@@ -1,10 +1,6 @@
-# Priming a built-in routine value (&sprintf.assuming) is stage 32; the block
-# (1 assertion) is replaced by one skip. The marker goes before the comment line
-# that precedes the block.
-@@ # https://github.com/Raku/old-issue-tracker/issues/4249
-#?rakukit skip 'stage 32: .assuming on a built-in routine value'
 # The s/// substitution inside the block is stage 40; the block (1 assertion) is
-# replaced by one skip.
+# replaced by one skip. The marker goes before the comment line that precedes
+# the block.
 @@ # https://github.com/Raku/old-issue-tracker/issues/3050
 #?rakukit skip 'stage 40: s/// substitution'
 # The LAST phaser in a block handed to map does not run when the sequence is

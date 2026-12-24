@@ -483,9 +483,23 @@ public enum DispatcherLayout {
 	@inlinable @inline(__always)
 	public static var inherited: Int { 5 }
 
+	/// The candidate of last resort: one of the candidates, tried behind
+	/// every other and left out of their order; absent when there is
+	/// none. It is the routine of the library the candidates of a program
+	/// were added to.
+	@inlinable @inline(__always)
+	public static var fallback: Int { 6 }
+
+	/// The dispatcher made of the description of a built-in routine, in
+	/// a dispatcher that started from it and in that dispatcher itself: a
+	/// tie among its candidates alone is left to the candidate of last
+	/// resort. Absent otherwise.
+	@inlinable @inline(__always)
+	public static var described: Int { 7 }
+
 	/// Number of fields.
 	@inlinable @inline(__always)
-	public static var fieldCount: Int { 6 }
+	public static var fieldCount: Int { 8 }
 }
 
 /// References to the objects the runtime needs at hand.

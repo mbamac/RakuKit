@@ -1205,7 +1205,7 @@ my sub hyper-unary(&op, Mu \value) {
 my sub hyper-unary-weights(&op, Mu \value) {
 	my @keys;
 	my @values;
-	for value.pairs -> $pair {
+	for value.qh-plain-pairs -> $pair {
 		my $weight = $pair.value;
 		@keys.push($pair.key);
 		@values.push(op($weight));
@@ -2256,16 +2256,6 @@ class RakuKit::Core::Any {
 	}
 }
 
-# The methods of code.
-class RakuKit::Core::Code {
-	# The code with the first arguments, positional and named, fixed: the
-	# code it gives takes the rest.
-	method assuming(|first) {
-		my $code = self;
-		-> |rest { $code(|first, |rest) }
-	}
-}
-
 # `values>>.name(arguments)`: the method called on every leaf of the
 # values, where a list, an array, a sequence or a range is walked into and
 # a hash is walked by its values. The result has the shape of the input: a
@@ -2323,7 +2313,7 @@ my sub hyper-nodal(Mu \object, Str $name, |arguments) {
 my sub hyper-weights(\object, Str $name, |arguments) {
 	my @keys;
 	my @values;
-	for object.pairs -> $pair {
+	for object.qh-plain-pairs -> $pair {
 		@keys.push($pair.key);
 		@values.push(hyper-leaf($pair.value, $name, |arguments));
 	}

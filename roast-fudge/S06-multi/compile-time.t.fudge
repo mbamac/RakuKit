@@ -1,0 +1,5 @@
+# Both assertions run in a BEGIN block of the module and use the classes of the
+# same unit, which exist only after parsing. The module is not loaded (emit joins
+# its text with the anchor line) and its two assertions are skipped.
+@@ use compile-time;
+#?rakukit emit skip('debt: BEGIN that uses the classes of its unit', 2); #

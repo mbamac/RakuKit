@@ -86,6 +86,12 @@ extension Runtime {
 		}
 		coercionRecords[type.raw] = record
 		coercionIndex[record] = type
+		// Matched against, the type takes what a place typed with it
+		// takes. The function was registered when the runtime was set
+		// up; only the entry of the type is new.
+		if let native = findRoutine(Runtime.coercionTypeAcceptsRoutineName) {
+			types.addMethod(.nativeFunction(native), named: symbols.intern("ACCEPTS"), to: type)
+		}
 		return type
 	}
 
@@ -266,7 +272,11 @@ extension Runtime {
 					Runtime.wrapWords(
 						"Parameter must be an object instance of type '\(targetName)', not a type object of type 'Nil'. Did you forget a '.new'?"))
 			}
-			if subject != nilValue, actual != .any {
+			// A class of the program that says itself how it becomes the
+			// target is asked, type object or not.
+			let asksClass = types.classInfo(heap.typeID(of: subject)) != nil
+				&& findMethod(symbols.intern(targetName), on: subject).kind == .code
+			if subject != nilValue, actual != .any, !asksClass {
 				// One whole sentence for each article.
 				let first = targetName.unicodeScalars.first.map { String($0) } ?? ""
 				if ["A", "E", "I", "O", "U"].contains(first) {
@@ -509,7 +519,25 @@ extension ExceptionName {
 	public static let parameterRW = ExceptionName("X::Parameter::RW")
 }
 
+extension Runtime {
+	/// The name of the routine that is the method `ACCEPTS` of every type
+	/// that narrows or coerces: the type, then the value matched against
+	/// it. Registered behind every other routine.
+	public static let coercionTypeAcceptsRoutineName = "coercion type accepts"
+}
+
 enum CoreCoercionTypes {
+	// See `Runtime.coercionTypeAcceptsRoutineName`: a value of the target
+	// defined as asked, or one the source takes. Nothing is coerced.
+	static func typeAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, "ACCEPTS", &runtime)
+		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		guard runtime.isCoercionType(type) else {
+			return .bool(false)
+		}
+		return .bool(try runtime.coercionAccepts(arguments[1], type))
+	}
+
 	// See `Runtime.writableArgumentRoutineName`. The arguments lie in the
 	// registers of the caller, which roots them.
 	static func writableArgument(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {

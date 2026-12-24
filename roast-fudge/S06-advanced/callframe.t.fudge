@@ -1,0 +1,2 @@
+# .inline of a call frame passes.
+~~ nok callframe().inline, 'explicitly entered block (.inline)';

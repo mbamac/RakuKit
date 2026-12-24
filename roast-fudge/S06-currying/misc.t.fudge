@@ -1,0 +1,13 @@
+# Priming signatures with type captures and priming an empty signature pass.
+~~ is-primed-sig(sub (::T $a, Array[T] $b, Array[Int] :$c) { }, :(Array[Int] $b, Array[Int] :$c), 1);
+~~ is-primed-sig(sub (::T $a, Array[T] $b, Array[Int] :$c) { }, :(Array[Int] :$c), 1, $(Array[Int].new));
+~~ is-primed-sig(sub (::T $a, Array[Array[T]] $b, Array[Array[Int]] :$c) { }, :(Array[Array[Int]] $b, Array[Array[Int]] :$c), 1);
+~~ is-primed-sig(sub (::T $a, Array[Positional[T]] $b, Array[Positional[Int]] :$c) { }, :(Array[Positional[Int]] $b, Array[Positional[Int]] :$c), 1);
+~~ is-primed-sig(sub () { }, :(), *);
+# The parametric role Associative[T] is stage 37; the signature ends the whole
+# file. The declaration is hidden with a line comment (emit joins its text with
+# the anchor line) and the assertion that calls it is skipped.
+@@ sub bar2(::T $a, Associative[T] $h) { "$a:$h<a b>" }
+#?rakukit emit #`('stage 37: Associative[T]') #
+@@ is bar2(42, my Int % = :666a, :137b), "42:666 137",
+#?rakukit skip 'stage 37: Associative[T]'

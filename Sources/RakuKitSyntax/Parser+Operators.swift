@@ -75,6 +75,43 @@ extension Parser {
 		return DeclaredOperator(name: name, end: written.end, category: category, symbol: written.symbol, isNew: isNew)
 	}
 
+	/// Reads the symbol after a variable that is declared under the name
+	/// of an operator, as in `my &infix:<@@> = …` and the parameter
+	/// `&infix:<@@>`; the cursor is just past the word of the category and
+	/// ends up past the closing bracket.
+	///
+	/// The variable holds the code of the operator: a use of the operator
+	/// in the scope of the variable calls what the variable holds, since
+	/// the call looks for the routine under this very name.
+	/// - Parameters:
+	///   - variable: The variable as scanned: the sigil and the word.
+	///   - addsOperator: The declaration makes the operator known from
+	///     here to the end of the block, the way a routine of that name
+	///     does. A parameter does not: it only gives other code to an
+	///     operator the text around it already has.
+	/// - Returns: The variable under the name of the routine, or nil (with
+	///   the cursor unmoved) when the word is no category of operators or
+	///   no symbol in brackets follows it.
+	@inline(never)
+	mutating func operatorVariable(_ variable: Variable, addsOperator: Bool) throws -> Variable? {
+		guard let named = operatorRoutineName(after: variable) else {
+			return nil
+		}
+		let start = variable.range.lowerBound
+		var name = named.name
+		var end = named.end
+		if addsOperator {
+			let word = IdentifierToken(text: variable.name, end: variable.range.upperBound)
+			guard let declared = try declareOperator(named: word) else {
+				return nil
+			}
+			name = declared.name
+			end = declared.end
+		}
+		lexer.position = end
+		return Variable(sigil: .code, name: name, range: SourceRange(start, end))
+	}
+
 	/// Parses the traits that say how a declared operator binds, and the
 	/// space after them: `is tighter(…)`, `is looser(…)` and `is equiv(…)`
 	/// with an operator named as a routine in the parentheses, and
@@ -277,6 +314,124 @@ extension Parser {
 		}
 		let arguments = ArgumentList(arguments: [], range: SourceRange(range.upperBound, range.upperBound))
 		return Expr(kind: .call(Call(name: Name(entry.routineName), nameRange: range, arguments: arguments)), range: range)
+	}
+
+	/// The one-character spelling of the term `...`.
+	static let ellipsis: Unicode.Scalar = "\u{2026}"
+
+	/// Parses a term of the operator table that is spelled with symbols,
+	/// such as `*` and `!!!`; the cursor is at `start`.
+	///
+	/// The ellipsis in one character is the term `...` in every respect.
+	/// It is not in the table, where the same character is an infix
+	/// operator already and a term would only be a second spelling.
+	/// - Returns: The term, or nil (with the cursor unmoved) when no such
+	///   symbol stands there.
+	@inline(never)
+	mutating func parseTableTerm(start: Int) throws -> TermResult? {
+		guard let match = operators.longestMatch(.term, in: lexer.scalars, at: start) else {
+			guard lexer.peek() == Parser.ellipsis else {
+				return nil
+			}
+			lexer.advance()
+			if let withMessage = try parseStubMessage(.fail, start: start) {
+				return withMessage
+			}
+			return TermResult(expression: Expr(kind: .stub(.fail), range: SourceRange(start, lexer.position)))
+		}
+		lexer.advance(match.length)
+		if match.entry.symbol == "**" {
+			// The expression around the two stars is looked over once more when it is complete.
+			sawHyperWhatever = true
+		}
+		if !match.entry.isDeclaredInProgram, let stub = StubKind(rawValue: match.entry.symbol),
+			let withMessage = try parseStubMessage(stub, start: start)
+		{
+			return withMessage
+		}
+		return TermResult(expression: termExpression(match.entry, range: SourceRange(start, lexer.position)))
+	}
+
+	/// True when the word at `index` is an infix operator and nothing
+	/// more: an operator spelled as a word, such as `X` and `xx`, with no
+	/// longer word around it and no `::` after it. In `X::AdHoc.new` the
+	/// letter starts the name of a type.
+	@inline(never)
+	mutating func wordIsInfix(at index: Int) -> Bool {
+		guard let match = infixOperator(at: index), let wordEnd = lexer.identifierEnd(from: index) else {
+			return false
+		}
+		if index + match.length < wordEnd {
+			return false
+		}
+		return !(lexer.scalar(at: wordEnd) == ":" && lexer.scalar(at: wordEnd + 1) == ":")
+	}
+
+	/// Parses what one of the terms `...`, `!!!` and `???` is told to say,
+	/// as in `!!! "not yet"`; the cursor is just past the term.
+	///
+	/// The term takes arguments like a routine called without parentheses,
+	/// or in parentheses directly behind it, and the first of them is the
+	/// text; the others are read and dropped.
+	///
+	/// Only what plainly starts a value is taken for an argument: a
+	/// string, a number, a variable, a pair with a colon, parentheses, and
+	/// a word that is neither an operator nor the keyword of a statement
+	/// modifier.
+	/// - Returns: The term with its text, or nil (with the cursor unmoved)
+	///   when the term stands alone.
+	@inline(never)
+	mutating func parseStubMessage(_ kind: StubKind, start: Int) throws -> TermResult? {
+		let end = lexer.position
+		var probe = lexer
+		let hasSpace = CharacterClass.isWhitespace(probe.peek())
+		if hasSpace {
+			try probe.skipWhitespace()
+		}
+		let next = probe.peek()
+		let after = probe.peek(1)
+		var takesArguments = next == "("
+		if hasSpace && !takesArguments {
+			if next == "'" || next == "\"" || CharacterClass.isDigit(next) {
+				takesArguments = true
+			} else if Sigil(scalar: next) != nil {
+				takesArguments = CharacterClass.isIdentifierStart(after) || after == "*"
+			} else if next == ":" {
+				takesArguments = CharacterClass.isIdentifierStart(after) || after == "!"
+			} else if CharacterClass.isIdentifierStart(next) {
+				lexer.position = probe.position
+				takesArguments = !isAtListEnd() && !wordIsInfix(at: probe.position)
+				lexer.position = end
+			}
+		}
+		guard takesArguments else {
+			return nil
+		}
+		let arguments: [Argument]
+		var acceptsPostfix = false
+		if !hasSpace {
+			arguments = try parseParenthesizedArguments(pairsAreValues: true).arguments
+			acceptsPostfix = true
+		} else {
+			lexer.position = probe.position
+			let expression = try parseExpression(tighterThan: .listPrefix)
+			arguments = try self.arguments(from: expression, pairsAreValues: true)
+		}
+		var message: Expr? = nil
+		for argument in arguments {
+			if case .positional(let value) = argument {
+				message = value
+				break
+			}
+		}
+		let range = SourceRange(start, lexer.position)
+		let symbolRange = SourceRange(start, end)
+		guard let message else {
+			// Empty parentheses say nothing: the term as it is alone.
+			return TermResult(expression: Expr(kind: .stub(kind), range: symbolRange), acceptsPostfix: acceptsPostfix)
+		}
+		return TermResult(
+			expression: Expr(kind: .stubWithMessage(kind, message), range: range), acceptsPostfix: acceptsPostfix)
 	}
 
 	/// Parses delimiters a program has declared around an expression; the
@@ -505,6 +660,42 @@ extension Parser {
 		var arguments = ArgumentList(arguments: [], range: SourceRange(lexer.position, lexer.position))
 		if lexer.peek() == "(" {
 			arguments = try parseParenthesizedArguments()
+		}
+		return .codeCall(callee: callee, arguments: arguments, range: SourceRange(dotStart, lexer.position))
+	}
+
+	/// Parses code held by a variable and called like a method, with the
+	/// term in front of the dot as its first argument, as in `21.$m()`,
+	/// `$x.$m` and `$x.$m: 1, 2`. The cursor is on the dot.
+	///
+	/// The arguments follow the way they follow the name of a method: in
+	/// parentheses directly after the variable, or after a colon and space.
+	/// - Returns: The call, or nil (with the cursor unmoved) when no
+	///   variable follows the dot.
+	@inline(never)
+	mutating func parseVariableCodeCall(dotStart: Int) throws -> PostfixOperation? {
+		lexer.advance()
+		guard let variable = lexer.scanVariable(), variable.sigil == .scalar else {
+			lexer.position = dotStart
+			return nil
+		}
+		let callee = try variableReference(variable)
+		var arguments = ArgumentList(arguments: [], range: SourceRange(lexer.position, lexer.position))
+		if lexer.hidesWhitespace(at: lexer.position) {
+			// Hidden whitespace may stand between the variable and its arguments.
+			var probe = lexer
+			try probe.skipWhitespace()
+			if probe.peek() == "(" {
+				lexer.position = probe.position
+			}
+		}
+		if lexer.peek() == "(" {
+			arguments = try parseParenthesizedArguments()
+		} else if lexer.peek() == ":" && (CharacterClass.isWhitespace(lexer.peek(1)) || lexer.peek(1) == "{") {
+			lexer.advance()
+			try lexer.skipWhitespace()
+			let expression = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
+			arguments = ArgumentList(arguments: try self.arguments(from: expression), range: expression.range)
 		}
 		return .codeCall(callee: callee, arguments: arguments, range: SourceRange(dotStart, lexer.position))
 	}
