@@ -52,10 +52,10 @@ enum LateForms {
 		// The routines that change an array need the array; `elems` takes
 		// the one value.
 		for name in ["pop", "shift", "elems"] {
-			runtime.declareSignature(of: name, RoutineSignature("($, *%)", required: 1, most: 1))
+			runtime.declareSignature(of: name, RoutineSignature(.value, .named))
 		}
 		for name in ["push", "append", "unshift", "prepend", "splice"] {
-			runtime.declareSignature(of: name, RoutineSignature("($, |)", required: 1, most: nil))
+			runtime.declareSignature(of: name, RoutineSignature(.value, .rest))
 		}
 		runtime.addMethod("clone", to: .pair, ObjectForms.pairClone)
 		runtime.addMethod("key", to: .bool, boolKey)

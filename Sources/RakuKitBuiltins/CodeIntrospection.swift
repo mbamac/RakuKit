@@ -39,7 +39,9 @@ enum CodeIntrospection {
 	// form of their own (`WhateverCode`, a regex) keep it.
 	static func codeRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
-		let kind = runtime.typeName(of: invocant)
+		// Without the roles mixed in: code that declares what it returns is
+		// a `Sub+{Callable[Int]}`.
+		let kind = String(runtime.typeName(of: invocant).prefix(while: { $0 != "+" }))
 		guard !Support.isTypeObject(runtime, invocant), ["Block", "Sub", "Method", "Submethod"].contains(kind),
 			runtime.heap.isInvocable(invocant) || runtime.heap.isDispatcher(invocant)
 		else {
@@ -47,9 +49,6 @@ enum CodeIntrospection {
 		}
 		let name = nameOfCode(&runtime, invocant)
 		let word = kind.lowercased()
-		if runtime.heap.isDispatcher(invocant) {
-			return runtime.heap.makeStr("proto \(word) \(name) (|) {*}")
-		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		// The signature as `.signature.raku` writes it, `:(…)`.
@@ -60,15 +59,15 @@ enum CodeIntrospection {
 		if parameters.hasPrefix(":(") && parameters.hasSuffix(")") {
 			parameters = String(parameters.dropFirst(2).dropLast())
 		}
+		if runtime.heap.isDispatcher(invocant) || isBuiltin(&runtime, invocant, named: name) {
+			// Several candidates stand behind it, and what is declared is
+			// their `proto`; so it is with a routine written in Swift.
+			return runtime.heap.makeStr("proto \(word) \(name) (\(parameters)) {*}")
+		}
 		let identity = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("WHICH"), on: invocant))
 		let text = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("Str"), on: identity))
 		let body = "{ #`(\(try runtime.stringify(text))) ... }"
 		if kind == "Block" {
-			// A block without a signature takes the topic around it when
-			// it is given none.
-			if parameters == "$_" && positionalCounts(runtime, invocant)?.arity == 0 {
-				return runtime.heap.makeStr("-> ;; $_? is raw = OUTER::<$_> \(body)")
-			}
 			return runtime.heap.makeStr("-> \(parameters) \(body)")
 		}
 		var declared = word
@@ -79,6 +78,21 @@ enum CodeIntrospection {
 			declared += " (\(parameters))"
 		}
 		return runtime.heap.makeStr("\(declared) \(body)")
+	}
+
+	// Whether code is the value of a built-in routine: the one the runtime
+	// keeps for the routine of that name. What stands behind `return` and
+	// `fail` is registered under names of its own, and only once a program
+	// has asked for one of the two as a value.
+	static func isBuiltin(_ runtime: inout Runtime, _ callable: Value, named name: String) -> Bool {
+		if name == "return" || name == "fail" {
+			let registered = name == "return" ? Runtime.returnValueRoutineName : Runtime.failValueRoutineName
+			return runtime.findRoutine(registered) != nil && runtime.controlRoutineValue(named: name) == callable
+		}
+		guard !name.isEmpty, runtime.heap.isClosure(callable), runtime.findRoutine(name) != nil else {
+			return false
+		}
+		return runtime.routineValue(named: name) == callable
 	}
 
 	// The name of a routine given as a value; empty for code without one.
@@ -125,6 +139,14 @@ enum CodeIntrospection {
 	struct PositionalCounts {
 		var arity: Int
 		var count: Int?
+
+		// What `.count` answers: `Inf` when there is no limit.
+		var countValue: Value {
+			guard let count else {
+				return .num(.infinity)
+			}
+			return .int(Int64(count))
+		}
 	}
 
 	// The counts of a closure, a code object or a dispatcher of `multi`
@@ -195,11 +217,7 @@ enum CodeIntrospection {
 	// `.count`: the most positional arguments the code takes, `Inf` when
 	// a parameter collects the rest.
 	static func codeCount(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let counts = try invocantCounts(&runtime, arguments, "count")
-		guard let count = counts.count else {
-			return .num(.infinity)
-		}
-		return .int(Int64(count))
+		try invocantCounts(&runtime, arguments, "count").countValue
 	}
 
 	// `.arity`: the fewest positional arguments the code takes.

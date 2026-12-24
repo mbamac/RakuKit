@@ -1,10 +1,3 @@
-# The whole subtest uses signature unpacking in for loops (stage 31). It is
-# hidden by an embedded comment with doubled brackets; emit joins its text with
-# the anchor line.
-@@ subtest "given/when with explicit conditions" => {
-#?rakukit emit skip('stage 31: signature unpacking -> (:key($condition), :value(@tests)) and -> ($match, \topic)', 1); #`{{
-@@ # given + objects
-#?rakukit emit }}#`('end of the skipped subtest')
 # The is rw trait on an attribute is stage 36. Six assertions after the class
 # line are hidden by an embedded comment with tripled brackets (the region has
 # "}}"), the last one is skipped by itself.

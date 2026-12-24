@@ -171,7 +171,46 @@ extension CodeGenerator {
 		let position = body.range.lowerBound
 		// The placeholder variables of a block or a routine without a
 		// signature are its parameters.
-		let signature = signature ?? body.implicitSignature
+		if isMethod, signature == nil,
+			let placeholder = body.placeholders.first(where: {
+				$0.written.twigil == .positionalPlaceholder || $0.written.twigil == .namedPlaceholder
+					|| $0.written.text == CodeGenerator.restPlaceholderName
+			})
+		{
+			// A method has an invocant in front of what it takes, which
+			// no placeholder says: the parameters have to be written out.
+			// Only `%_` is a method's without being written: every method
+			// takes the named arguments nobody asked for.
+			let spelled = placeholder.parameter.variable?.text ?? placeholder.written.text
+			let message = "Placeholder variables (eg. \(placeholder.written.text)) cannot be used in a method.\n"
+				+ "Please specify an explicit signature, like method m (\(spelled)) { ... }"
+			// The class is the plain one, not the one of the errors that
+			// arise while compiling.
+			throw SyntaxError(
+				.custom(
+					typeName: "X::AdHoc", fields: [SyntaxError.Field("payload", .string(message))],
+					message: message),
+				at: placeholder.written.range.lowerBound,
+				in: source
+			)
+		}
+		// The parameters placeholder variables stand for take any value,
+		// like those of a block, whatever kind of code they are in.
+		let takesPlaceholders = signature == nil && !body.placeholders.isEmpty
+		var signature = signature ?? body.implicitSignature
+		if isMethod, let written = signature, !written.parameters.contains(where: { $0.collectsNamed }),
+			let named = body.placeholders.first(where: { $0.written.text == CodeGenerator.namedRestPlaceholderName }),
+			!written.parameters.contains(where: { $0 == named.parameter })
+		{
+			// `%_` in the body of a method with a signature: the hash of
+			// the named arguments no parameter asked for, which the method
+			// takes without saying so. It is a parameter behind the
+			// written ones.
+			signature?.parameters.append(named.parameter)
+		}
+		if let signature {
+			try refuseUnsupportedForms(of: signature)
+		}
 		let takesTopic = kind == .block && signature == nil
 		// A method takes its invocant in front of what its signature says,
 		// and the body of a role the class it is composed into.
@@ -212,10 +251,22 @@ extension CodeGenerator {
 			// What the code says it returns, for whoever asks it (`.of`).
 			builder.returnType = declared
 		}
+		if let written = signature?.returnType,
+			written.definedness != nil || written.coercionSource != nil || written.arguments != nil || written.native != nil
+				|| isCoerced(written, runtime)
+		{
+			// A type that says more than its name is shown as it is
+			// written.
+			builder.signatureNotes.returnShown = CodeGenerator.typeText(written)
+		}
+		if let value = signature?.returnValue {
+			CodeGenerator.noteReturnValue(value, in: source, &builder)
+		}
 		if kind == .routine {
 			// What a `return` in the routine, or in a block nested in it,
-			// checks its value against.
+			// checks its value against, or returns in place of one.
 			returnTypes.append(signature?.returnType)
+			returnValues.append(signature?.returnValue)
 			// A routine declared `is raw` hands out what it returns as it
 			// is: a variable stays the variable. One declared `is rw`
 			// does so only with what its body ends in; its `return`
@@ -226,6 +277,7 @@ extension CodeGenerator {
 		defer {
 			if kind == .routine {
 				returnTypes.removeLast()
+				returnValues.removeLast()
 				rawReturns.removeLast()
 			}
 		}
@@ -234,7 +286,10 @@ extension CodeGenerator {
 		if takesTopic {
 			var placed: [String: Register] = [:]
 			builder.optionalParameterCount = 1
-			builder.declareParameter(0, name: "$_")
+			// The topic as a parameter: it takes any value as it comes.
+			// Only the description says so; the way into the block is
+			// the one of a parameter declared by its name alone.
+			builder.declareParameter(0, CodeGenerator.topicParameterInfo())
 			if environment.usesOuter("$_", in: body.scope), let outerTopic = locateRoutineVariable("$_") {
 				// The block has a topic of its own: its argument, or, when
 				// it is called without one, the topic of the code around
@@ -262,7 +317,7 @@ extension CodeGenerator {
 			try emitSignature(
 				written,
 				scope: body.scope,
-				ofBlock: kind == .block,
+				ofBlock: kind == .block || takesPlaceholders,
 				isCandidate: role == .candidate,
 				recordsArguments: recordsArguments,
 				recordsDispatch: recordsDispatch,
@@ -321,9 +376,31 @@ extension CodeGenerator {
 		builder.emit(.loadNil, result)
 		// The body of a `gather` gives its value to nobody: its last
 		// statement is one nobody reads, like those in front of it.
-		valueIsUnread = bodyIsUnread
+		// So does the body of code that says what it returns whatever its
+		// body does (`--> 42`): the value is computed when the body is
+		// done, with the variables of the body still in place.
+		valueIsUnread = bodyIsUnread || signature?.returnValue != nil
+		// Code whose handler block has dealt with an exception gives
+		// `Nil`, also when it says what it returns: the way out of the
+		// handler goes past the value. Nothing is added to any other way
+		// out. A body with leave actions keeps the value (the jump would
+		// leave their range).
+		var handled: Label?
+		if signature?.returnValue != nil, !TreeSurvey.handlers(in: body.statements).isEmpty,
+			!scopesAreLeft || TreeSurvey.leavingNeeds(of: body.statements).isEmpty
+		{
+			let label = builder.newLabel()
+			handled = label
+			handlerCaughtTarget = label
+		}
 		try emitScopeBody(body.statements, into: result, &runtime)
 		valueIsUnread = false
+		if let value = signature?.returnValue {
+			try emitReturnValue(value, into: result, &runtime)
+		}
+		if let handled {
+			builder.bind(handled)
+		}
 		leaveScope()
 		// A routine gives back a value, not one of its variables; a list
 		// it held as one item stays one item on the way out. A block gives
@@ -337,6 +414,11 @@ extension CodeGenerator {
 			if !returnsRaw {
 				builder.emit(.item, result, result, immediate: 1)
 			}
+		} else if kind == .block, let returnType = signature?.returnType {
+			// A block that says of which type its value is
+			// (`-> --> Int { … }`) has it checked where the block ends;
+			// the value goes out as it is, like that of any block.
+			try emitReturnTypeCheck(result, returnType, at: position, &runtime)
 		} else if kind != .block {
 			builder.emit(.decont, result, result)
 		}
@@ -344,6 +426,36 @@ extension CodeGenerator {
 		let code = try builder.finish(&runtime)
 		runtime.heap.protect(.object(code))
 		return CompiledFunction(code: code, captureNames: captureNames)
+	}
+
+	// The value code returns whatever its body does (`--> 42`,
+	// `--> $result`), computed where the code ends: a constant gives
+	// itself, a variable what it holds then.
+	@inline(never)
+	mutating func emitReturnValue(_ value: ReturnValue, into target: Register, _ runtime: inout Runtime) throws {
+		setLine(value.range.lowerBound)
+		try emitExpression(value.expression, into: target, &runtime)
+	}
+
+	// What code that always returns one value says of itself: the text of
+	// the value as its signature shows it, and, for a whole number or a
+	// string written out, the value as a constant and its type as the
+	// type returned.
+	static func noteReturnValue(_ value: ReturnValue, in source: Source, _ builder: inout CodeBuilder) {
+		builder.signatureNotes.returnsValue = true
+		builder.signatureNotes.returnShown = CodeGenerator.valueText(value.expression) ?? source.text(in: value.range)
+		switch value.expression.kind {
+		case .integer(let literal):
+			if let number = literal.value {
+				builder.signatureNotes.returnConstraint = Int32(builder.constant(int: Int64(number)).index)
+				builder.returnType = .int
+			}
+		case .string(let text):
+			builder.signatureNotes.returnConstraint = Int32(builder.constant(string: text).index)
+			builder.returnType = .str
+		default:
+			break
+		}
 	}
 
 	// Makes a closure of a compiled function in a register. The captures
@@ -1169,6 +1281,57 @@ extension CodeGenerator {
 	// through `&name` must not take over.
 	static let wordsWithoutRoutineValue: Set<String> = ["return", "next", "last", "redo", "die", "fail", "EVAL"]
 
+	// The placeholder variables that stand for the arguments nobody asked
+	// for: the positional ones and the named ones.
+	static let restPlaceholderName = "@_"
+	static let namedRestPlaceholderName = "%_"
+
+	// The words among those that are built-in routines all the same, which
+	// a call by name only reaches when it cannot be a jump or needs no
+	// routine: as values they are the routines.
+	static let wordsWithRoutine: Set<String> = ["next", "last", "redo", "die"]
+
+	// One of the words a call by name gives a meaning of its own, as a
+	// value (`my &r = &return; f(&next)`): the built-in routine for the
+	// words that have one, and for `return` and `fail` code of the runtime
+	// that ends the nearest routine on the stack of calls. Nil for every
+	// other name.
+	@inline(never)
+	func controlWordValue(named name: String, _ runtime: inout Runtime) -> Value? {
+		if CodeGenerator.wordsWithRoutine.contains(name) {
+			return runtime.routineValue(named: name)
+		}
+		// The runtime registers what stands behind these two when they are
+		// first asked for, which the units it starts with must not cause:
+		// their state is kept and brought back without it.
+		if (name == "return" || name == "fail") && !extendsCoreTypes {
+			return runtime.controlRoutineValue(named: name)
+		}
+		return nil
+	}
+
+	// The failure of `&name` where nothing gives the name a value: a word
+	// that has no routine to stand for it yet, or a routine nobody
+	// declared.
+	@inline(never)
+	func routineWithoutValue(_ name: String, at position: Int) -> SyntaxError {
+		if CodeGenerator.wordsWithoutRoutineValue.contains(name) {
+			return notYetImplemented("The routine '\(name)' as a value", at: position)
+		}
+		return undeclaredName(name, hasArguments: true, at: position)
+	}
+
+	// The topic of a block without a signature, described as the
+	// parameter it is: it takes any value, as it comes, and may be left
+	// out.
+	static func topicParameterInfo() -> ParameterInfo {
+		var info = ParameterInfo(name: "$_", type: .mu)
+		info.absentType = .mu
+		info.isRaw = true
+		info.isMultiInvocant = false
+		return info
+	}
+
 	// A call of a routine by name. A routine of the program hides a
 	// built-in of the same name; `return` and a `die` without arguments
 	// are not calls at all.
@@ -1335,6 +1498,9 @@ extension CodeGenerator {
 			}
 			throw undeclaredName(name, hasArguments: !call.arguments.arguments.isEmpty, at: call.nameRange.lowerBound)
 		}
+		if name == "return", try emitReturnOfFlattened(call, at: position, into: target, &runtime) {
+			return
+		}
 		let arguments = try positionalArguments(call.arguments)
 		if name == "return" {
 			try emitReturn(arguments, at: position, into: target, &runtime)
@@ -1354,6 +1520,33 @@ extension CodeGenerator {
 		}
 		try checkBuiltinCall(of: name, native, arguments, at: position, runtime)
 		try emitRoutineCall(native, arguments, at: position, into: target, &runtime)
+	}
+
+	// `return |a, $b, |c`: a `return` with an argument flattened into its
+	// list. The list is made by the list constructor, called with the
+	// arguments as any call passes them, the flattened ones giving their
+	// elements; the routine returns that list. Returns false, having
+	// emitted nothing, for a `return` without such an argument and for
+	// one with an argument passed by name.
+	@inline(never)
+	mutating func emitReturnOfFlattened(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		var flattens = false
+		for argument in call.arguments.arguments {
+			switch argument {
+			case .positional:
+				break
+			case .named:
+				return false
+			case .flattened:
+				flattens = true
+			}
+		}
+		guard flattens, let list = runtime.findRoutine("infix:<,>") else {
+			return false
+		}
+		try emitCall(.native(list), call.arguments, at: position, into: target, &runtime)
+		try emitReturnOfValue(at: position, into: target, &runtime)
+		return true
 	}
 
 	// A call of a built-in routine with an argument passed by name or
@@ -1497,7 +1690,11 @@ extension CodeGenerator {
 	//
 	// Where no routine is around, the `return` fails when it is reached.
 	mutating func emitReturn(_ arguments: [Expr], at position: Int, into target: Register, _ runtime: inout Runtime) throws {
-		if arguments.isEmpty {
+		if arguments.isEmpty, let written = returnValues.last, let value = written {
+			// A routine that says what it returns: a `return` without a
+			// value gives that.
+			try emitReturnValue(value, into: target, &runtime)
+		} else if arguments.isEmpty {
 			builder.emit(.loadNil, target)
 		} else if arguments.count == 1 {
 			try emitExpression(arguments[0], into: target, &runtime)

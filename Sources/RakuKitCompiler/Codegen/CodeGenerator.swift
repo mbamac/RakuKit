@@ -459,6 +459,10 @@ struct CodeGenerator {
 	// it returns as it is, a container included (`is raw`), innermost
 	// last. Alongside `returnTypes`.
 	var rawReturns: [Bool] = []
+	// The value each routine around the code being generated always
+	// returns (`--> 42`), innermost last; nil for a routine that wrote
+	// none. Alongside `returnTypes`.
+	var returnValues: [ReturnValue?] = []
 	// The types the variables that are bound somewhere were declared
 	// with, by the scope that declares them: a binding checks what it
 	// binds against the type.
@@ -895,6 +899,21 @@ struct CodeGenerator {
 				builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
 				release(to: mark)
 				noteDynamicVariable(variable.name, register, isBoxed: true, declaredDynamic: dynamicNames.contains(variable.name), scope: scope, &runtime)
+			}
+		}
+		// A type parameter declared in the scope by a signature that is
+		// bound among its statements (`my (::T $x, T $y) := …`) is a name
+		// to the end of the scope: it has a register from the entry on,
+		// which holds `Mu` until the binding says what the type is. One
+		// the prologue of a function or the binding of a block placed is
+		// there already.
+		for name in environment.typeCaptures(in: scope) {
+			let key = CodeGenerator.typeCaptureName(name)
+			if registers[key] == nil {
+				let home = try allocate(at: position)
+				let unknown = builder.constant(typeObject: .mu)
+				builder.emit(.loadConst, home, unknown)
+				registers[key] = home
 			}
 		}
 		// What the blocks written in the scope keep from one run to the

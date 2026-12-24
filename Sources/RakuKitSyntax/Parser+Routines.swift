@@ -118,11 +118,12 @@ extension Parser {
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
 		}
+		let hasTypeInFront = returnType != nil
 		var returnType = returnType
 		var associativity: Associativity? = nil
 		let (traits, export, deprecation) = try parseRoutineTraits(
 			unsupported: "Traits on routines", returnType: &returnType, associativity: &associativity,
-			operator: declaredOperator)
+			operator: declaredOperator, routineName: name?.text ?? "")
 		guard lexer.peek() == "{" else {
 			if lexer.peek() == ";" {
 				// A semicolon in place of the body would make the rest of
@@ -154,19 +155,38 @@ extension Parser {
 		let usesCallerContext = callerContextUses.removeLast()
 		closeScope()
 
+		applyParametersPragma(to: &returnType)
 		if let returnType {
 			// The type in front of `sub` says what `-->` in the signature
 			// says, so that is where the tree keeps it.
+			// `Nil` is no type a value could be of: it is the value itself.
+			let nilValue: ReturnValue? = returnType.name.parts == ["Nil"] && returnType.definedness == nil
+				? ReturnValue(expression: Expr(kind: .typeName(returnType.name), range: returnType.range), range: returnType.range)
+				: nil
 			if var written = signature {
-				if written.returnType != nil {
-					throw notYetImplemented("Two return types of one routine", at: returnType.range.lowerBound)
+				if written.returnType != nil || written.returnValue != nil {
+					// The type written first is the one the error names.
+					var previous = returnType.text
+					if !hasTypeInFront {
+						let range = written.returnType?.range ?? written.returnValue?.range ?? returnType.range
+						previous = lexer.source.text(in: range.lowerBound..<range.upperBound)
+					}
+					throw returnTypeRedeclared(of: name?.text ?? "", previous: previous, at: returnType.range.lowerBound)
 				}
-				written.returnType = returnType
+				if let nilValue {
+					written.returnValue = nilValue
+				} else {
+					written.returnType = returnType
+				}
 				signature = written
 			} else if body.placeholders.isEmpty {
 				// Without a signature and without placeholder variables
 				// the routine takes no arguments.
-				signature = Signature(parameters: [], returnType: returnType, range: returnType.range)
+				var made = Signature(parameters: [], returnType: nilValue == nil ? returnType : nil, range: returnType.range)
+				if let nilValue {
+					made.returnValue = nilValue
+				}
+				signature = made
 			} else {
 				throw notYetImplemented(
 					"A return type in front of a routine with placeholder variables", at: returnType.range.lowerBound)
@@ -209,7 +229,8 @@ extension Parser {
 		unsupported feature: String,
 		returnType: inout TypeConstraint?,
 		associativity: inout Associativity?,
-		operator declared: DeclaredOperator? = nil
+		operator declared: DeclaredOperator? = nil,
+		routineName: String = ""
 	) throws -> (traits: RoutineTraits, export: ExportTrait?, deprecation: DeprecationTrait?) {
 		var traits: RoutineTraits = []
 		var export: ExportTrait? = nil
@@ -229,10 +250,11 @@ extension Parser {
 				guard isTypeName(typeName), let type = try parseTypeConstraint() else {
 					throw invalidTypeName(typeName, at: typeEnd)
 				}
-				if returnType != nil {
-					throw notYetImplemented("Two return types of one routine", at: type.range.lowerBound)
+				if let previous = returnType {
+					throw returnTypeRedeclared(of: routineName, previous: previous.text, at: type.range.lowerBound)
 				}
 				returnType = type
+				applyParametersPragma(to: &returnType)
 				continue
 			}
 			if word.text == "is", let written = probe.peekIdentifier(), written.text == Parser.deprecationTraitWord {
@@ -271,6 +293,25 @@ extension Parser {
 			try lexer.skipWhitespace()
 		}
 		return (traits, export, deprecation)
+	}
+
+	/// The error for a routine that says twice what it gives back.
+	/// - Parameters:
+	///   - name: The name of the routine; empty without one.
+	///   - previous: The type or the value said first, as written.
+	@inline(never)
+	func returnTypeRedeclared(of name: String, previous: String, at position: Int) -> SyntaxError {
+		let postfix = "(previous return type was \(previous))"
+		return makeError(
+			.custom(
+				typeName: "X::Redeclaration",
+				fields: [
+					SyntaxError.Field("symbol", .string(name)),
+					SyntaxError.Field("postfix", .string(postfix)),
+					SyntaxError.Field("what", .string("return type for")),
+				],
+				message: "Redeclaration of return type for '\(name)' \(postfix)."),
+			at: position)
 	}
 
 	/// Parses a trait that says how a routine binds its operands, and the
@@ -490,6 +531,7 @@ extension Parser {
 			throw makeError(.missing(what: "block"), at: end)
 		}
 		hasDeclaredPackage = true
+		declaredPackageKeywords[name.text] = keyword
 		let packageScope = openScope(.package(name))
 		let body = try parseBraces(scope: packageScope)
 		closeScope()
@@ -528,7 +570,13 @@ extension Parser {
 	/// Positional parameters come first, the required ones in front of the
 	/// optional ones; after a parameter that collects arguments or is passed
 	/// by name, no positional parameter may follow.
-	func checkOrder(of parameter: Parameter, zone: inout ParameterZone) throws {
+	///
+	/// A parameter written like one that collects arguments but with a
+	/// scalar variable (`*$f`) takes one argument and stands among the
+	/// required positional ones. A name may be given to one parameter
+	/// passed by name only.
+	/// - Parameter earlier: The parameters of the signature in front of this one.
+	func checkOrder(of parameter: Parameter, zone: inout ParameterZone, after earlier: [Parameter] = []) throws {
 		switch parameter.kind {
 		case .positional:
 			if parameter.isOptional {
@@ -540,10 +588,48 @@ extension Parser {
 			} else if zone != .required {
 				throw wrongOrder(parameter, misplaced: "required", after: zone)
 			}
-		case .named:
+		case .named(let names):
+			if !earlier.isEmpty || names.count > 1 {
+				try checkNameClash(of: parameter, named: names, after: earlier)
+			}
 			zone = .named
-		case .slurpy, .capture:
+		case .slurpy:
+			if parameter.variable?.sigil == .scalar {
+				if zone != .required {
+					throw wrongOrder(parameter, misplaced: "required", after: zone)
+				}
+			} else {
+				zone = .variadic
+			}
+		case .capture:
 			zone = .variadic
+		}
+	}
+
+	/// Checks that none of the names a parameter is passed under is taken
+	/// already, by a parameter in front of it or by itself. A parameter
+	/// passed by name that has no name counts as named with nothing.
+	/// - Parameters:
+	///   - names: The names of the parameter.
+	///   - earlier: The parameters of the signature in front of it.
+	@inline(never)
+	func checkNameClash(of parameter: Parameter, named names: [String], after earlier: [Parameter]) throws {
+		var taken: [String] = []
+		for other in earlier {
+			if case .named(let otherNames) = other.kind {
+				taken += otherNames.isEmpty ? [""] : otherNames
+			}
+		}
+		for name in names.isEmpty ? [""] : names {
+			if taken.contains(name) {
+				throw makeError(
+					.custom(
+						typeName: "X::Signature::NameClash",
+						fields: [SyntaxError.Field("name", .string(name))],
+						message: "Name \(name) used for more than one named parameter"),
+					at: parameter.range.upperBound)
+			}
+			taken.append(name)
 		}
 	}
 
@@ -596,7 +682,8 @@ extension Parser {
 		}
 		var parameters: [Parameter] = []
 		var invocant: Parameter? = nil
-		var returnType: TypeConstraint? = nil
+		var returns: ReturnSpecification? = nil
+		var multiInvocantCount: Int? = nil
 		// A colon that stands where no invocant can be; reported once the
 		// parameters have been read, where the list of them ends.
 		var misplacedMarker: SyntaxError.Kind? = nil
@@ -604,19 +691,28 @@ extension Parser {
 		var zone = ParameterZone.required
 		while true {
 			try lexer.skipWhitespace()
-			if lexer.peek() == closing {
+			let first = lexer.peek()
+			if first == closing {
 				break
 			}
-			if lexer.matches("-->") {
-				returnType = try parseReturnType(closing: closing)
+			if first == "-" && lexer.matches("-->") {
+				returns = try parseReturnSpecification(closing: closing)
 				break
+			}
+			if first == ";" {
+				// In front of every parameter, or after a comma.
+				try parseParameterSemicolons(after: parameters.count, into: &multiInvocantCount)
+				continue
 			}
 			let isFirst = parameters.isEmpty && invocant == nil
-			let (parameter, hasInvocantMarker) = try parseParameter(
-				asInvocant: ofMethod && isFirst, allowsTypeCapture: ofRole)
+			if first == "," && isFirst {
+				// A comma with no parameter in front of it ends the signature.
+				throw makeError(.missing(what: "block"), at: lexer.position)
+			}
+			let (parameter, hasInvocantMarker) = try parseParameter(asInvocant: ofMethod && isFirst)
 			// The invocant counts for the order like any parameter: an
 			// optional or named one refuses what follows it.
-			try checkOrder(of: parameter, zone: &zone)
+			try checkOrder(of: parameter, zone: &zone, after: parameters)
 			if hasInvocantMarker {
 				if misplacedMarker == nil && !ofMethod && !isLiteral {
 					misplacedMarker = invocantNotAllowed
@@ -646,44 +742,229 @@ extension Parser {
 			if next == closing {
 				break
 			}
-			if lexer.matches("-->") {
-				returnType = try parseReturnType(closing: closing)
+			if next == "-" && lexer.matches("-->") {
+				returns = try parseReturnSpecification(closing: closing)
 				break
 			}
 			if next == ";" {
-				throw notYetImplemented("Signatures with several parts", at: lexer.position)
+				try parseParameterSemicolons(after: parameters.count, into: &multiInvocantCount)
+				continue
 			}
-			// Without a parenthesis to close it, the signature ends where a block was expected.
-			throw makeError(.missing(what: "block"), at: parameterEnd)
+			if lexer.isAtEnd || next == "{" {
+				// Without a parenthesis to close it, the signature ends where a block was expected.
+				throw makeError(.missing(what: "block"), at: parameterEnd)
+			}
+			// Something that is no part of the parameter and no separator.
+			throw makeError(.malformed(what: "parameter"), at: lexer.position)
 		}
 		if let misplacedMarker {
 			throw makeError(misplacedMarker, at: lastParameterEnd)
 		}
 		lexer.advance()
-		return Signature(
-			parameters: parameters, invocant: invocant, returnType: returnType, range: SourceRange(start, lexer.position))
+		var signature = Signature(
+			parameters: parameters, invocant: invocant, returnType: returns?.type, range: SourceRange(start, lexer.position))
+		if let value = returns?.value {
+			signature.returnValue = value
+			if !isLiteral {
+				noteReturnValue(value)
+			}
+		}
+		if let multiInvocantCount {
+			signature.multiInvocantCount = multiInvocantCount
+		}
+		return signature
 	}
 
-	/// Parses the arrow at the end of a signature and the type after it;
-	/// the cursor is on the arrow and is left on the bracket that closes
-	/// the signature.
+	/// Reads the semicolons between two parameters; the cursor is on the
+	/// first one. One separates the parameters like a comma. Two say that
+	/// the parameters behind them take no part in choosing among the
+	/// candidates of a `multi`, which a signature says once.
+	/// - Parameters:
+	///   - count: How many parameters, the invocant not counted, stand in front.
+	///   - multiInvocantCount: Set to `count` for two semicolons.
+	@inline(never)
+	mutating func parseParameterSemicolons(after count: Int, into multiInvocantCount: inout Int?) throws {
+		guard lexer.peek(1) == ";" else {
+			lexer.advance()
+			return
+		}
+		if multiInvocantCount != nil {
+			throw makeError(.adHoc(payload: "Can only specify ';;' once in a signature"), at: lexer.position)
+		}
+		multiInvocantCount = count
+		lexer.advance(2)
+	}
+
+	/// What follows `-->` in a signature: a type or a value, and the
+	/// offset just past it.
+	struct ReturnSpecification {
+		var type: TypeConstraint? = nil
+		var value: ReturnValue? = nil
+		var end = 0
+	}
+
+	/// Parses the arrow at the end of a signature and the type or the
+	/// value after it; the cursor is on the arrow and is left on the
+	/// bracket that closes the signature.
 	///
-	/// Only the name of a type is handled, with what may be written after
-	/// it; a value in its place is not.
-	mutating func parseReturnType(closing: Unicode.Scalar) throws -> TypeConstraint {
+	/// The name of a type, with what may be written after it, says what
+	/// the routine has to give back. Anything else is the value it gives
+	/// back: `Nil`, a name that stands for a value, a literal without a
+	/// sign, or a variable.
+	/// - Parameter closing: What ends the signature: its closing bracket,
+	///   or the opening brace of the block for parameters after an arrow.
+	@inline(never)
+	mutating func parseReturnSpecification(closing: Unicode.Scalar) throws -> ReturnSpecification {
 		let arrow = lexer.position
 		if subSignatureDepth > 0 {
 			throw notYetImplemented("Return types in a signature nested in a parameter", at: arrow)
 		}
 		lexer.advance(3)
 		try lexer.skipWhitespace()
-		guard let type = try parseTypeConstraint() else {
-			throw notYetImplemented("Return values in signatures that are not the name of a type", at: arrow)
+		var result = ReturnSpecification()
+		var isType = false
+		if let (name, nameEnd) = peekQualifiedName(), name.text != "Nil" {
+			isType = isTypeName(name)
+			if !isType && !namesValue(name) {
+				// A word that is neither a type nor a value.
+				throw makeError(.undeclared(what: "Type", symbol: name.text), at: nameEnd)
+			}
+		}
+		if isType {
+			var type = try parseTypeConstraint()
+			applyParametersPragma(to: &type)
+			result.type = type
+			result.end = type?.range.upperBound ?? lexer.position
+		} else if lexer.matches("::?") {
+			let type = try parseCompileTimeType()
+			result.type = type
+			result.end = type.range.upperBound
+		} else {
+			let value = try parseReturnValue()
+			result.value = value
+			result.end = value.range.upperBound
+			try lexer.skipWhitespace()
 		}
 		guard lexer.peek() == closing else {
-			throw makeError(.malformed(what: "return value"), at: lexer.position)
+			// A second arrow is no value at all; anything else is more
+			// signature behind what ends it.
+			let what = lexer.matches("-->")
+				? "return value" : "return value (return constraints only allowed at the end of the signature)"
+			throw makeError(.malformed(what: what), at: lexer.position)
 		}
-		return type
+		return result
+	}
+
+	/// The names of values that every program has, whatever it declares.
+	static let valueWords: Set<String> = ["True", "False", "Empty"]
+
+	/// True for a name that stands for a value where it is written: a
+	/// constant, a value of an enumeration, or a number written as a word.
+	func namesValue(_ name: Name) -> Bool {
+		let kind = environment.classify(name)
+		if kind == .term {
+			return true
+		}
+		guard name.parts.count == 1, kind == .unknown || kind == .routine else {
+			return false
+		}
+		let word = name.parts[0]
+		return Parser.namedNumbers[word] != nil || Parser.constantWords.contains(word) || Parser.valueWords.contains(word)
+	}
+
+	/// Parses the value after `-->` in a signature; the cursor is on its
+	/// first character.
+	///
+	/// A variable is declared here, in the scope of the routine the
+	/// signature belongs to. Any other value is one term of the kinds
+	/// ``ReturnValue/expression`` lists.
+	@inline(never)
+	mutating func parseReturnValue() throws -> ReturnValue {
+		let start = lexer.position
+		if lexer.peek() == "$" {
+			guard let variable = lexer.scanVariable(), variable.twigil == nil, !variable.isQualified,
+				CharacterClass.isIdentifierStart(lexer.scalar(at: start + 1))
+			else {
+				throw makeError(.malformed(what: "return value"), at: start)
+			}
+			try declare(.variable(scope: .my, variable: variable))
+			return ReturnValue(
+				expression: Expr(kind: .variable(variable), range: variable.range), variable: variable, range: variable.range)
+		}
+		if let (name, nameEnd) = peekQualifiedName() {
+			// A name is read here and not as a term: after it comes the end
+			// of the signature, never an argument.
+			var kind: ExprKind? = nil
+			if name.text == "Nil" {
+				kind = .typeName(name)
+			} else if environment.classify(name) == .term || (name.parts.count == 1 && Parser.valueWords.contains(name.parts[0])) {
+				kind = .termName(name)
+			}
+			if let kind {
+				lexer.position = nameEnd
+				let range = SourceRange(start, nameEnd)
+				return ReturnValue(expression: Expr(kind: kind, range: range), range: range)
+			}
+		}
+		guard let expression = try parseTerm()?.expression else {
+			throw makeError(.malformed(what: "return value"), at: start)
+		}
+		switch expression.kind {
+		case .integer, .decimal, .floating, .string, .imaginary, .termName, .typeName:
+			break
+		case .wordList(let list) where list.number != nil:
+			break
+		default:
+			throw makeError(.malformed(what: "return value"), at: start)
+		}
+		return ReturnValue(expression: expression, range: expression.range)
+	}
+
+	/// Remembers that the scope of the signature just read gives back a
+	/// value its signature names, so that a `return` with a value of its
+	/// own can be refused where it is written.
+	mutating func noteReturnValue(_ value: ReturnValue) {
+		var text = lexer.source.text(in: value.range.lowerBound..<value.range.upperBound)
+		if case .string(let content) = value.expression.kind {
+			text = "\"" + content + "\""
+		}
+		scopeFacts[scopeFacts.count - 1].returnValueText = text
+		openReturnValues += 1
+	}
+
+	/// Refuses the arguments of a `return` that stands in a routine or a
+	/// block whose signature names the value given back; called only
+	/// while such a scope is open.
+	///
+	/// The `return` belongs to the innermost routine, method or block
+	/// with parameters of its own around it.
+	/// - Parameter position: Where the `return` is written.
+	@inline(never)
+	func refuseReturnArguments(at position: Int) throws {
+		for facts in scopeFacts.reversed() {
+			guard let kind = facts.kind else {
+				return
+			}
+			var takesReturn = false
+			switch kind {
+			case .routine, .method:
+				takesReturn = true
+			case .block:
+				takesReturn = facts.hasSignature
+			default:
+				break
+			}
+			guard takesReturn else {
+				continue
+			}
+			if let text = facts.returnValueText {
+				throw makeError(
+					.adHoc(
+						payload: "No return arguments allowed when return value \(text) is already specified in the signature"),
+					at: position)
+			}
+			return
+		}
 	}
 
 	/// The error for a colon after a parameter in a signature that does not belong to a method.
@@ -712,10 +993,19 @@ extension Parser {
 			return nil
 		}
 		if asParameter {
+			// The error names the parameter, which stands behind the second type.
+			var probe = lexer
+			probe.position = end
+			var parameter: String? = nil
+			if (try? probe.skipWhitespace()) != nil, let variable = probe.scanVariable() {
+				parameter = variable.text
+			}
+			let subject = parameter.map { "Parameter \($0)" } ?? "A parameter"
 			return makeError(
 				.custom(
-					typeName: "X::Parameter::MultipleTypeConstraints", fields: [],
-					message: "A parameter may only have one prefix type constraint"),
+					typeName: "X::Parameter::MultipleTypeConstraints",
+					fields: parameter.map { [SyntaxError.Field("parameter", .string($0))] } ?? [],
+					message: "\(subject) may only have one prefix type constraint"),
 				at: end)
 		}
 		return makeError(
@@ -723,6 +1013,89 @@ extension Parser {
 				typeName: "X::Comp::NYI", fields: [SyntaxError.Field("feature", .string("Multiple prefix constraints"))],
 				message: "Multiple prefix constraints not yet implemented. Sorry."),
 			at: end)
+	}
+
+	/// The names of types of the language that a mistyped name is compared with.
+	static let commonTypeNames = [
+		"Any", "Array", "Associative", "Bag", "Block", "Bool", "Callable", "Capture", "Code", "Complex", "Cool",
+		"Date", "DateTime", "Duration", "Exception", "Failure", "FatRat", "Hash", "Instant", "Int", "Iterable",
+		"Junction", "List", "Map", "Match", "Method", "Mix", "Mu", "Nil", "Num", "Numeric", "Pair", "Positional",
+		"Range", "Rat", "Real", "Routine", "Seq", "Set", "Signature", "Slip", "Str", "Stringy", "Sub", "UInt",
+		"Version", "Whatever", "int", "num", "str",
+	]
+
+	/// The types a name that stands for none may have been meant to be:
+	/// those of ``commonTypeNames`` the program can name that differ from
+	/// it by letter case alone, or by two neighbouring letters that changed
+	/// places. The nearest ones only, in the order of the list.
+	func typeNameSuggestions(for name: String) -> [String] {
+		let written = Array(name.unicodeScalars)
+		var nearest: [String] = []
+		var best = 2
+		for candidate in Parser.commonTypeNames {
+			var distance = 2
+			if candidate.lowercased() == name.lowercased() {
+				distance = 0
+			} else if Parser.differsBySwap(written, Array(candidate.unicodeScalars)) {
+				distance = 1
+			}
+			guard distance < 2, distance <= best, environment.classify(Name(candidate)) == .type || NativeType(rawValue: candidate) != nil
+			else {
+				continue
+			}
+			if distance < best {
+				nearest = []
+				best = distance
+			}
+			nearest.append(candidate)
+		}
+		return nearest
+	}
+
+	/// True when one text becomes the other by two neighbouring letters
+	/// changing places.
+	static func differsBySwap(_ left: [Unicode.Scalar], _ right: [Unicode.Scalar]) -> Bool {
+		guard left.count == right.count else {
+			return false
+		}
+		var index = 0
+		while index < left.count && left[index] == right[index] {
+			index += 1
+		}
+		guard index + 1 < left.count, left[index] == right[index + 1], left[index + 1] == right[index] else {
+			return false
+		}
+		return Array(left[(index + 2)...]) == Array(right[(index + 2)...])
+	}
+
+	/// The error for a name in the place of a type that stands for none.
+	/// A module or a package the program has declared is named as what it
+	/// is: it exists, but nothing can be of it.
+	@inline(never)
+	func invalidParameterType(_ name: String, at position: Int) -> SyntaxError {
+		guard let keyword = declaredPackageKeywords[name] else {
+			let suggestions = typeNameSuggestions(for: name)
+			if suggestions.isEmpty {
+				return makeError(.invalidParameterType(typename: name), at: position)
+			}
+			let hint = suggestions.count == 1
+				? "Did you mean '\(suggestions[0])'?"
+				: "Did you mean one of these: " + suggestions.map { "'\($0)'" }.joined(separator: ", ") + "?"
+			return makeError(
+				.custom(
+					typeName: "X::Parameter::InvalidType",
+					fields: [SyntaxError.Field("typename", .string(name))],
+					message: "Invalid typename '\(name)' in parameter declaration. \(hint)"),
+				at: position)
+		}
+		let kind = keyword == .module ? "Module" : "Package"
+		return makeError(
+			.custom(
+				typeName: "X::Parameter::BadType",
+				fields: [SyntaxError.Field("type", .type(name))],
+				message: SyntaxError.Kind.wrapped(
+					"\(kind) '\(name)' is insufficiently type-like to qualify a parameter. Did you mean 'class'?")),
+			at: position)
 	}
 
 	/// Parses the type in front of a parameter or a declared variable, when
@@ -775,7 +1148,7 @@ extension Parser {
 			end = smileyEnd
 		}
 		guard isTypeName(name) else {
-			throw makeError(.invalidParameterType(typename: lexer.source.text(in: start..<nameEnd)), at: start)
+			throw invalidParameterType(lexer.source.text(in: start..<nameEnd), at: start)
 		}
 		var coercionSource: TypeConstraint? = nil
 		if lexer.scalar(at: end) == "(" {
@@ -902,247 +1275,706 @@ extension Parser {
 	///
 	/// Two more forms stand in the place of the type and the variable: a
 	/// literal value (`0`, `-1.5`, `'a'`), which only an equal argument of
-	/// its type fits, and, for a role, `::T`, which names the type of the
-	/// argument. Conditions after `where` follow the traits.
-	/// - Parameters:
-	///   - asInvocant: The parameter stands where a method takes its
-	///     invocant: when the colon follows, the variable is declared as the
-	///     invocant instead of as a parameter.
-	///   - allowsTypeCapture: The parameter belongs to a role.
+	/// its type fits, and `::T`, which names the type of the argument.
+	/// Conditions after `where` follow the traits.
+	///
+	/// The parts are read by one function each, so that the frame of this
+	/// one, which stays on the stack through every nested signature and
+	/// every default value, holds the node and little else.
+	/// - Parameter asInvocant: The parameter stands where a method takes
+	///   its invocant: when the colon follows, the variable is declared as
+	///   the invocant instead of as a parameter.
 	/// - Returns: The parameter, and whether the invocant colon followed it.
-	mutating func parseParameter(
-		asInvocant: Bool = false,
-		allowsTypeCapture: Bool = false
-	) throws -> (parameter: Parameter, hasInvocantMarker: Bool) {
+	mutating func parseParameter(asInvocant: Bool = false) throws -> (parameter: Parameter, hasInvocantMarker: Bool) {
 		let start = lexer.position
-		var type: TypeConstraint? = nil
-		var typeCapture: TypeCapture? = nil
-		// Empty, or the one condition of a parameter written as a named value.
-		var valueCondition: [WhereClause] = []
-		if lexer.matches("::") {
-			guard allowsTypeCapture, let captureEnd = lexer.identifierEnd(from: start + 2) else {
-				throw notYetImplemented("Type captures and compile-time types in signatures", at: start)
-			}
-			let captured = Name(lexer.source.text(in: (start + 2)..<captureEnd))
-			let capture = TypeCapture(name: captured, range: SourceRange(start, captureEnd))
-			lexer.position = captureEnd
-			// Declared at once: the rest of the signature may name the type.
-			try declare(.typeCapture(capture))
-			typeCapture = capture
-			// A variable may follow; anything else ends the parameter here.
-			var probe = lexer
-			try probe.skipWhitespace()
-			if Sigil(scalar: probe.peek()) != nil {
-				lexer.position = probe.position
-			}
-		} else if let value = try parseValueParameter() {
-			valueCondition = [value]
-		} else {
-			type = try parseTypeConstraint()
-			if type != nil && lexer.matches("::") {
-				throw notYetImplemented("Type captures after a type", at: lexer.position)
-			}
-			if type != nil, CharacterClass.isIdentifierStart(lexer.peek()),
-				let refusal = secondTypeConstraintError(asParameter: true)
-			{
-				throw refusal
-			}
+		var parameter = Parameter(kind: .positional, type: nil, variable: nil, range: SourceRange(start, start))
+		var parts = ParameterParts(start: start)
+		let first = lexer.peek()
+		if CharacterClass.isIdentifierStart(first) || first == ":" {
+			try parseParameterType(&parameter, &parts)
 		}
+		try parseParameterKind(&parameter, &parts)
+		try parseParameterTarget(&parameter, &parts)
+		try parseParameterMark(&parameter, &parts)
+		let after = lexer.peek()
+		if after != "," && after != ")" {
+			// Most parameters end here; the rest of the forms need
+			// something between the variable and the comma.
+			try parseParameterUnpacking(&parameter, &parts)
+			try parseParameterTraits(&parameter, &parts)
+			try parseParameterConditions(&parameter, &parts)
+			try parseParameterEnd(&parameter, &parts, asInvocant: asInvocant)
+		} else {
+			try declareParameterName(variable: parameter.variable, sigilless: parameter.sigilless, asInvocant: false)
+			parameter.range = SourceRange(start, lexer.position)
+		}
+		try finishParameter(&parameter, parts)
+		return (parameter, parts.hasInvocantMarker)
+	}
 
-		var kind = ParameterKind.positional
+	/// What is known of a parameter while its parts are read, beyond what
+	/// the node holds.
+	struct ParameterParts {
+		/// Where the parameter starts.
+		let start: Int
+		/// The names written as `:name( … )`, in source order.
 		var names: [String] = []
-		// Parentheses of the form `:name( … )` that still have to be closed.
+		/// Parentheses of the form `:name( … )` that still have to be closed.
 		var openNames = 0
-		// The variable names the argument itself, as in `:$y`.
+		/// The variable names the argument itself, as in `:$y`.
 		var variableGivesName = false
-		// The name written after `|`.
-		var capturedList: SigillessName? = nil
+		/// The parameter is the name of a value, which is its one condition so far.
+		var isValue = false
+		/// A type is written in front of the parameter.
+		var hasWrittenType = false
+		/// The name of the parameter has gone to the environment.
+		var isDeclared = false
+		/// The parameter is never missing: it takes neither a mark nor a
+		/// default value.
+		var collectsArguments = false
+		/// The colon of an invocant follows the parameter.
+		var hasInvocantMarker = false
+	}
+
+	/// Parses what stands in front of the variable of a parameter and
+	/// starts with a word or with two colons: a type, the name of a value,
+	/// or the name the parameter gives to the type of its argument, with
+	/// or without a type beside it. The cursor is on the first character
+	/// and ends up where the rest of the parameter starts.
+	@inline(never)
+	mutating func parseParameterType(_ parameter: inout Parameter, _ parts: inout ParameterParts) throws {
+		if lexer.peek() == ":" {
+			guard lexer.peek(1) == ":" else {
+				return
+			}
+			try parseTypeCapture(&parameter)
+			if parameter.type == nil, CharacterClass.isIdentifierStart(lexer.peek()) {
+				// `::T T $a`, `::T Int $a`: a type after the name.
+				parameter.type = try parseTypeConstraint()
+				parts.hasWrittenType = true
+			}
+			return
+		}
+		if let value = try parseValueParameter() {
+			parameter.constraints = [value]
+			parts.isValue = true
+			return
+		}
+		if numberWordFollows() {
+			// A number written as a word is a literal, read with the others.
+			return
+		}
+		parameter.type = try parseTypeConstraint()
+		guard parameter.type != nil else {
+			return
+		}
+		parts.hasWrittenType = true
+		if lexer.peek() == ":" && lexer.peek(1) == ":" {
+			// `Int ::T $a`: the name after the type.
+			try parseTypeCapture(&parameter)
+		} else if CharacterClass.isIdentifierStart(lexer.peek()), let refusal = secondTypeConstraintError(asParameter: true) {
+			throw refusal
+		}
+	}
+
+	/// True when one of the numbers that are written as a word stands at
+	/// the cursor (`Inf`, `NaN`, `pi`, `π`, `tau`, `τ`, `e`, `𝑒`) and the
+	/// program has given the word no other meaning.
+	func numberWordFollows() -> Bool {
+		guard let word = lexer.peekIdentifier(),
+			Parser.namedNumbers[word.text] != nil || Parser.namedConstants[word.text] != nil
+		else {
+			return false
+		}
+		let kind = environment.classify(Name(word.text))
+		return kind == .unknown || kind == .routine
+	}
+
+	/// Parses the name a parameter gives to the type of its argument, or
+	/// the type that stands for the class around the signature; the
+	/// cursor is on the two colons. Space after the name is skipped when
+	/// more of the parameter follows it.
+	///
+	/// The name is declared at once: the rest of the signature may use it
+	/// as a type. One signature captures a name once.
+	@inline(never)
+	mutating func parseTypeCapture(_ parameter: inout Parameter) throws {
+		let start = lexer.position
+		if lexer.peek(2) == "?" {
+			parameter.type = try parseCompileTimeType()
+			return
+		}
+		guard let captureEnd = lexer.identifierEnd(from: start + 2) else {
+			throw notYetImplemented("Type captures and compile-time types in signatures", at: start)
+		}
+		let text = lexer.source.text(in: (start + 2)..<captureEnd)
+		if scopeFacts[scopeFacts.count - 1].typeCaptures.contains(text) {
+			throw makeError(
+				.custom(
+					typeName: "X::Redeclaration",
+					fields: [
+						SyntaxError.Field("symbol", .string(text)),
+						SyntaxError.Field("postfix", .string("")),
+						SyntaxError.Field("what", .string("symbol")),
+					],
+					message: "Redeclaration of symbol '\(text)'."),
+				at: captureEnd)
+		}
+		let capture = TypeCapture(name: Name(text), range: SourceRange(start, captureEnd))
+		lexer.position = captureEnd
+		try declare(.typeCapture(capture))
+		scopeFacts[scopeFacts.count - 1].typeCaptures.append(text)
+		parameter.typeCapture = capture
+		// A variable or a type may follow; anything else ends the parameter here.
+		var probe = lexer
+		try probe.skipWhitespace()
+		let next = probe.peek()
+		// `::T :$n`, `::T :n($x)`: behind a space a colon in front of a name
+		// starts a named parameter. Any other colon marks the invocant.
+		let startsNamed = next == ":" && probe.position > captureEnd
+			&& (Sigil(scalar: probe.peek(1)) != nil || CharacterClass.isIdentifierStart(probe.peek(1)))
+		if startsNamed || Sigil(scalar: next) != nil || CharacterClass.isIdentifierStart(next)
+			|| CharacterClass.isOne(next, of: "\\*+|")
+		{
+			lexer.position = probe.position
+		}
+	}
+
+	/// Parses `::?CLASS` in the place of the type of a parameter: the
+	/// class around the signature, or for a signature in a role the class
+	/// the role is added to. The cursor is on the two colons; space after
+	/// the name is skipped.
+	/// - Returns: A type whose name is the text as written, `::?CLASS`.
+	@inline(never)
+	mutating func parseCompileTimeType() throws -> TypeConstraint {
+		let start = lexer.position
+		let written = "::?CLASS"
+		let length = written.unicodeScalars.count
+		guard lexer.matches(written), !CharacterClass.isWord(lexer.peek(length)) else {
+			throw notYetImplemented("Type captures and compile-time types in signatures", at: start)
+		}
+		var range = SourceRange(start, start + length)
+		// Outside of every class the name stands for nothing; the term reports it.
+		_ = try compileTimeTypeReference("CLASS", written: written, range: range)
+		lexer.advance(length)
+		// A colon and one of the three letters say whether the value has
+		// to be defined; a colon alone marks the invocant and is left.
+		var definedness: TypeDefinedness? = nil
+		if lexer.peek() == ":", let written = TypeDefinedness(rawValue: String(lexer.peek(1))),
+			!CharacterClass.isWord(lexer.peek(2))
+		{
+			definedness = written
+			lexer.advance(2)
+			range = SourceRange(start, lexer.position)
+		}
+		try lexer.skipWhitespace()
+		return TypeConstraint(name: Name(written), definedness: definedness, range: range)
+	}
+
+	/// Parses what tells how a parameter receives its argument: `*`, `**`
+	/// or `+` for the rest of the arguments, `|` and an optional name for
+	/// all of them as one value, a colon for a name, with the names written
+	/// as `:name(`. The cursor is left on the variable.
+	mutating func parseParameterKind(_ parameter: inout Parameter, _ parts: inout ParameterParts) throws {
 		switch lexer.peek() {
 		case "*":
 			if lexer.peek(1) == "*" {
-				kind = .slurpy(.unflattening)
+				parameter.kind = .slurpy(.unflattening)
 				lexer.advance(2)
 			} else {
-				kind = .slurpy(.flattening)
+				parameter.kind = .slurpy(.flattening)
 				lexer.advance()
 			}
-		case "+" where !CharacterClass.isDigit(lexer.peek(1)):
-			// A plus sign directly in front of a digit starts a literal.
-			kind = .slurpy(.singleArgument)
+		case "+" where !signedLiteralFollows():
+			// A plus sign directly in front of a number starts a literal.
+			parameter.kind = .slurpy(.singleArgument)
 			lexer.advance()
 		case "|":
-			kind = .capture
+			parameter.kind = .capture
 			lexer.advance()
 			if let nameEnd = lexer.identifierEnd(from: lexer.position) {
 				// The name stands for the whole argument list, like a name
 				// written without a sigil.
-				capturedList = SigillessName(
+				parameter.sigilless = SigillessName(
 					name: lexer.source.text(in: lexer.position..<nameEnd), range: SourceRange(lexer.position, nameEnd))
 				lexer.position = nameEnd
-				var probe = lexer
-				try probe.skipWhitespace()
-				if CharacterClass.isOne(probe.peek(), of: "([") {
-					throw notYetImplemented("Signatures nested in a capture parameter", at: probe.position)
-				}
 			}
 		case ":" where Sigil(scalar: lexer.peek(1)) != nil || CharacterClass.isIdentifierStart(lexer.peek(1)):
 			while lexer.peek() == ":" {
 				lexer.advance()
 				guard let word = lexer.peekIdentifier(), lexer.scalar(at: word.end) == "(" else {
-					variableGivesName = true
+					parts.variableGivesName = true
 					break
 				}
-				names.append(word.text)
-				openNames += 1
+				parts.names.append(word.text)
+				parts.openNames += 1
 				lexer.position = word.end + 1
 				try lexer.skipWhitespace()
 			}
-			kind = .named(names)
+			parameter.kind = .named(parts.names)
 		default:
 			break
 		}
+	}
 
+	/// True when a sign stands at the cursor with a number directly after
+	/// it: digits, a character that is a number alone, `Inf` or `NaN`.
+	func signedLiteralFollows() -> Bool {
+		let sign = lexer.peek()
+		guard sign == "-" || sign == "+" || sign == "\u{2212}" else {
+			return false
+		}
+		let next = lexer.peek(1)
+		if CharacterClass.isDigit(next) || next == "∞" || CharacterClass.numeralValue(next) != nil {
+			return true
+		}
+		guard let end = lexer.identifierEnd(from: lexer.position + 1) else {
+			return false
+		}
+		return Parser.namedNumbers[lexer.source.text(in: (lexer.position + 1)..<end)] != nil
+	}
+
+	/// Parses what a parameter binds its argument to: a variable, a sigil
+	/// alone, or one of the rarer forms. The cursor is where it starts.
+	mutating func parseParameterTarget(_ parameter: inout Parameter, _ parts: inout ParameterParts) throws {
+		guard let sigil = Sigil(scalar: lexer.peek()) else {
+			try parseUnusualTarget(&parameter, &parts)
+			return
+		}
+		if parameter.kind == .capture || parts.isValue {
+			// The whole argument list has a name without a sigil, and a
+			// value stands for the whole parameter: no variable follows.
+			throw makeError(.malformed(what: "parameter"), at: parts.isValue ? lexer.position : parts.start)
+		}
+		guard let scanned = lexer.scanVariable() else {
+			try parseAnonymousTarget(sigil, &parameter)
+			return
+		}
+		if let twigil = scanned.twigil, twigil != .dynamic {
+			try acceptParameterTwigil(scanned)
+		} else {
+			try requireSupported(scanned, as: .parameter)
+		}
+		parameter.variable = scanned
+		if scanned.sigil == .code && lexer.peek() == ":" && lexer.peek(1) == "(" {
+			// `&f:(Int --> Bool)`: what the routine passed has to accept.
+			lexer.advance()
+			try parseCodeSignature(&parameter, named: scanned.text)
+		}
+	}
+
+	/// Parses the signature after a parameter with the sigil `&`, which
+	/// says what the routine passed has to accept; the cursor is on the
+	/// opening parenthesis, just past the colon.
+	///
+	/// What the routine gives back is said once: by the type in front of
+	/// the parameter or after the arrow in the signature, not by both.
+	/// - Parameter name: The parameter as the error names it.
+	@inline(never)
+	mutating func parseCodeSignature(_ parameter: inout Parameter, named name: String) throws {
+		let open = lexer.position
+		let literal = try parseSignatureLiteral()
+		if let type = parameter.type, literal.signature.returnType != nil || literal.signature.returnValue != nil {
+			let postfix = "(previous return type was \(type.text))"
+			throw makeError(
+				.custom(
+					typeName: "X::Redeclaration",
+					fields: [
+						SyntaxError.Field("symbol", .string(name)),
+						SyntaxError.Field("postfix", .string(postfix)),
+						SyntaxError.Field("what", .string("return type for")),
+					],
+					message: "Redeclaration of return type for '\(name)' \(postfix)."),
+				at: open)
+		}
+		parameter.codeSignature = literal
+	}
+
+	/// Checks a parameter written with a twigil other than `*`.
+	///
+	/// `!` and `.` name an attribute of the invocant, so they need a
+	/// method around them; the attribute behind `!` is checked like any
+	/// other use of it, when the class closes. The twigils of placeholder
+	/// variables and the remaining ones do not belong in a signature.
+	@inline(never)
+	mutating func acceptParameterTwigil(_ variable: Variable) throws {
+		let start = variable.range.lowerBound
+		let text = variable.text
+		switch variable.twigil {
+		case .attribute:
+			_ = try attributeReference(variable)
+		case .accessor:
+			guard selfDepth > 0 else {
+				throw noSelfError(variable)
+			}
+			if readsConstructorSignature {
+				// The object is not complete yet, so no method of its
+				// class can be called on it.
+				throw makeError(
+					.custom(
+						typeName: "X::Syntax::VirtualCall",
+						fields: [SyntaxError.Field("call", .string(text))],
+						message: "Virtual method call \(text) may not be used on partially constructed object "
+							+ "(maybe you mean \(variable.sigil.rawValue)!\(variable.name) for direct attribute access here?)"),
+					at: start)
+			}
+		case .positionalPlaceholder, .namedPlaceholder:
+			let isNamed = variable.twigil == .namedPlaceholder
+			let plain = variable.sigil.rawValue + variable.name
+			let right = isNamed ? ":" + plain : plain
+			let kind = isNamed ? "Named" : "Positional"
+			throw makeError(
+				.custom(
+					typeName: "X::Parameter::Placeholder",
+					fields: [
+						SyntaxError.Field("type", .string(isNamed ? "named" : "positional")),
+						SyntaxError.Field("parameter", .string(text)),
+						SyntaxError.Field("right", .string(right)),
+					],
+					message: SyntaxError.Kind.wrapped(
+						"\(kind) placeholder variables like '\(text)' are not allowed in signatures. "
+							+ "Did you mean: '\(right)' ?")),
+				at: start)
+		default:
+			let twigil = variable.twigil?.rawValue ?? ""
+			throw makeError(
+				.custom(
+					typeName: "X::Parameter::Twigil",
+					fields: [
+						SyntaxError.Field("parameter", .string(text)),
+						SyntaxError.Field("twigil", .string(twigil)),
+					],
+					message: SyntaxError.Kind.wrapped(
+						"Parameters with a '\(twigil)' twigil, like '\(text)', are not allowed in signatures.")),
+				at: start)
+		}
+	}
+
+	/// Parses a parameter written as a sigil alone, which has no name;
+	/// after a colon it is one passed by name that no name reaches. The
+	/// cursor is on the sigil.
+	///
+	/// A signature after `&:` says what the routine passed has to accept.
+	@inline(never)
+	mutating func parseAnonymousTarget(_ sigil: Sigil, _ parameter: inout Parameter) throws {
+		if let error = numericVariableError(what: "parameter") {
+			throw error
+		}
+		let after = lexer.peek(1)
+		if sigil == .code && after == ":" && lexer.peek(2) == "(" {
+			parameter.anonymousSigil = sigil
+			lexer.advance(2)
+			try parseCodeSignature(&parameter, named: sigil.rawValue)
+			return
+		}
+		var endsThere = CharacterClass.isWhitespace(after) || CharacterClass.isOne(after, of: ",)]?!;[")
+		if after == ":" {
+			// The colon of an invocant, not the start of something longer.
+			let further = lexer.peek(2)
+			endsThere = !(CharacterClass.isOne(further, of: ":=(") || CharacterClass.isIdentifierStart(further)
+				|| Sigil(scalar: further) != nil)
+		}
+		if !endsThere {
+			if sigil == .hash && (after == "{" || after == "<") {
+				// What would say something about the keys of the hash.
+				parameter.anonymousSigil = sigil
+				lexer.advance()
+				try refuseAttachedBracket(after, of: parameter)
+			}
+			throw notYetImplemented("Parameters of this form", at: lexer.position)
+		}
+		parameter.anonymousSigil = sigil
+		lexer.advance()
+	}
+
+	/// Parses what stands in the place of a variable and starts with no
+	/// sigil: a name without one, a nested signature, a literal; or
+	/// nothing, where the parameter needs no variable. The cursor is
+	/// where the variable would start.
+	@inline(never)
+	mutating func parseUnusualTarget(_ parameter: inout Parameter, _ parts: inout ParameterParts) throws {
 		let next = lexer.peek()
-		var variable: Variable? = nil
-		var sigilless: SigillessName? = capturedList
-		var subSignature: Signature? = nil
-		var subSignatureInBrackets = false
-		var anonymousSigil: Sigil? = nil
-		var codeSignature: SignatureLiteral? = nil
-		var constraints: [WhereClause] = []
-		var isLiteral = false
+		var isSlurpy = false
+		if case .slurpy = parameter.kind {
+			isSlurpy = true
+		}
 		if next == "\\" {
-			// A name without a sigil stands for the argument itself. Only a
-			// plain positional parameter is written this way.
+			// A name without a sigil stands for the argument itself, as it
+			// was passed. A backslash alone takes the argument and names
+			// nothing.
 			let nameStart = lexer.position + 1
-			guard let nameEnd = lexer.identifierEnd(from: nameStart) else {
+			guard parameter.kind == .positional || isSlurpy || parts.openNames > 0, !parts.isValue else {
+				if parameter.kind == .capture || parts.isValue {
+					throw makeError(.malformed(what: "parameter"), at: lexer.position)
+				}
+				throw notYetImplemented("Parameters without a sigil that are passed by name", at: parts.start)
+			}
+			if let nameEnd = lexer.identifierEnd(from: nameStart) {
+				parameter.sigilless = SigillessName(
+					name: lexer.source.text(in: nameStart..<nameEnd), range: SourceRange(nameStart, nameEnd))
+				lexer.position = nameEnd
+				return
+			}
+			let after = lexer.scalar(at: nameStart)
+			guard CharacterClass.isWhitespace(after) || CharacterClass.isOne(after, of: ",)]:;=") else {
 				throw makeError(.malformed(what: "parameter"), at: lexer.position)
 			}
-			guard kind == .positional else {
-				throw notYetImplemented("Parameters without a sigil that are passed by name or collect arguments", at: start)
-			}
-			sigilless = SigillessName(
-				name: lexer.source.text(in: nameStart..<nameEnd), range: SourceRange(nameStart, nameEnd))
+			parameter.sigilless = SigillessName(name: "", range: SourceRange(nameStart, nameStart))
+			lexer.position = nameStart
+			return
+		}
+		if case .slurpy(.singleArgument) = parameter.kind, let nameEnd = lexer.identifierEnd(from: lexer.position) {
+			// `+a`: after the plus sign the name needs no backslash.
+			parameter.sigilless = SigillessName(
+				name: lexer.source.text(in: lexer.position..<nameEnd), range: SourceRange(lexer.position, nameEnd))
 			lexer.position = nameEnd
-		} else if (next == "(" || next == "[") && kind != .capture {
+			return
+		}
+		if (next == "(" || next == "[") && parameter.kind != .capture {
 			// A signature in the place of the variable takes the argument
 			// apart; in square brackets it asks for a list to take apart.
-			if case .slurpy = kind {
+			if isSlurpy {
 				throw notYetImplemented("Signatures nested in a parameter that collects arguments", at: lexer.position)
 			}
-			subSignatureInBrackets = next == "["
-			subSignature = try parseSubSignature(inBrackets: subSignatureInBrackets)
-		} else if let sigil = Sigil(scalar: next) {
-			if let scanned = lexer.scanVariable() {
-				try requireSupported(scanned, as: .parameter)
-				variable = scanned
-				if scanned.sigil == .code && lexer.peek() == ":" && lexer.peek(1) == "(" {
-					// `&f:(Int --> Bool)`: what the routine passed has to accept.
-					lexer.advance()
-					codeSignature = try parseSignatureLiteral()
-				}
-			} else {
-				// A sigil alone is a parameter without a name; after a colon
-				// it is one passed by name that no name reaches.
-				let after = lexer.peek(1)
-				let endsThere = CharacterClass.isWhitespace(after) || CharacterClass.isOne(after, of: ",)]?!")
-				if let error = numericVariableError(what: "parameter") {
-					throw error
-				}
-				if !endsThere {
-					throw notYetImplemented("Parameters of this form", at: lexer.position)
-				}
-				anonymousSigil = sigil
-				lexer.advance()
+			if parts.isValue {
+				throw makeError(.malformed(what: "parameter"), at: lexer.position)
 			}
-		} else if kind == .capture {
+			parameter.subSignatureInBrackets = next == "["
+			parameter.subSignature = try parseSubSignature(inBrackets: next == "[")
+			return
+		}
+		if parameter.kind == .capture {
 			// The capture needs no variable.
-		} else if kind != .positional {
-			if openNames > 0 && CharacterClass.isIdentifierStart(next) {
+			return
+		}
+		if parameter.kind != .positional {
+			if parts.openNames > 0 && CharacterClass.isIdentifierStart(next) {
 				throw notYetImplemented("Parameters of this form", at: lexer.position)
 			}
+			if isSlurpy && CharacterClass.isIdentifierStart(next) {
+				// `*a`: the star ends the signature where a block was expected.
+				throw makeError(.missing(what: "block"), at: lexer.position)
+			}
+			if parts.variableGivesName, let word = lexer.peekIdentifier() {
+				// `:D $x`: a colon and a word with no parenthesis is read
+				// as a type the parameter would be passed by name with.
+				throw makeError(.invalidParameterType(typename: word.text), at: lexer.position)
+			}
 			throw makeError(.malformed(what: "parameter"), at: lexer.position)
-		} else if !valueCondition.isEmpty {
+		}
+		if parts.isValue {
 			// The value is the condition of the parameter, like a literal;
 			// what type it has is only known when the program runs.
-			constraints += valueCondition
-			isLiteral = true
-		} else if startsLiteralParameter() {
-			if type != nil {
+			parameter.isLiteral = true
+			try parseVariableAfterValue(&parameter)
+			return
+		}
+		if startsLiteralParameter() {
+			if parameter.type != nil {
 				throw makeError(
 					.custom(
 						typeName: "X::Parameter::MultipleTypeConstraints", fields: [],
 						message: "A parameter may only have one prefix type constraint"),
-					at: start)
+					at: parts.start)
 			}
-			if typeCapture != nil {
+			if parameter.typeCapture != nil {
 				throw makeError(.malformed(what: "parameter"), at: lexer.position)
 			}
 			// The literal is the first condition of the parameter, and its type the type.
 			let scope = openScope(.constraint)
 			let literal = try parseLiteralParameter()
 			closeScope()
-			type = TypeConstraint(name: Name(literal.typeName), range: literal.expression.range)
-			constraints.append(WhereClause(expression: literal.expression, scope: scope))
-			isLiteral = true
-		} else if type == nil && typeCapture == nil {
+			parameter.type = TypeConstraint(name: Name(literal.typeName), range: literal.expression.range)
+			parameter.constraints.append(WhereClause(expression: literal.expression, scope: scope))
+			parameter.isLiteral = true
+			try parseVariableAfterValue(&parameter)
+			return
+		}
+		if parameter.type == nil && parameter.typeCapture == nil {
 			throw makeError(.malformed(what: "parameter"), at: lexer.position)
 		}
-		if kind == .capture && variable != nil {
-			throw makeError(.malformed(what: "parameter"), at: start)
-		}
-		if !valueCondition.isEmpty && !isLiteral {
-			// A value stands for the whole parameter; nothing follows it.
-			throw makeError(.malformed(what: "parameter"), at: lexer.position)
-		}
-		if variableGivesName, let variable {
-			names.append(variable.name)
-			kind = .named(names)
-		}
-		for _ in 0..<openNames {
-			try lexer.skipWhitespace()
-			guard lexer.peek() == ")" else {
-				throw makeError(.malformed(what: "parameter"), at: lexer.position)
-			}
-			lexer.advance()
-		}
+	}
 
-		// A parameter that collects arguments is never missing: it takes
-		// neither a mark nor a default value.
-		var collectsArguments = kind == .capture
-		if case .slurpy = kind {
-			collectsArguments = true
+	/// Reads the variable written after space behind a literal or the name
+	/// of a value, as in `3 $a` and `True $x`; the cursor is just past
+	/// the value and stays there when no variable follows.
+	///
+	/// The value is then the first condition of an ordinary parameter:
+	/// `3 $a` says what `Int $a where 3` says. Behind the name of a value
+	/// the parameter has no type, since what the name stands for is only
+	/// known when the program runs.
+	@inline(never)
+	mutating func parseVariableAfterValue(_ parameter: inout Parameter) throws {
+		guard CharacterClass.isWhitespace(lexer.peek()) else {
+			return
 		}
-		var mark: ParameterMark? = nil
-		if let written = ParameterMark(rawValue: String(lexer.peek())) {
-			if collectsArguments || isLiteral {
+		var probe = lexer
+		try probe.skipWhitespace()
+		guard Sigil(scalar: probe.peek()) != nil, let variable = probe.scanVariable(), variable.twigil == nil else {
+			return
+		}
+		lexer.position = probe.position
+		try requireSupported(variable, as: .parameter)
+		parameter.variable = variable
+		parameter.isLiteral = false
+	}
+
+	/// Closes the parentheses of the names a parameter is passed under and
+	/// reads the mark after the parameter, `?` or `!`; the cursor is just
+	/// past the variable.
+	mutating func parseParameterMark(_ parameter: inout Parameter, _ parts: inout ParameterParts) throws {
+		switch parameter.kind {
+		case .positional:
+			break
+		case .named:
+			if parts.variableGivesName, let variable = parameter.variable {
+				parts.names.append(variable.name)
+				parameter.kind = .named(parts.names)
+			}
+			for _ in 0..<parts.openNames {
+				try lexer.skipWhitespace()
+				guard lexer.peek() == ")" else {
+					throw makeError(.malformed(what: "parameter"), at: lexer.position)
+				}
+				lexer.advance()
+			}
+		case .slurpy, .capture:
+			parts.collectsArguments = true
+		}
+		let next = lexer.peek()
+		if next == "?" || next == "!" {
+			if parts.collectsArguments || parameter.isLiteral {
 				throw makeError(.malformed(what: "parameter"), at: lexer.position)
 			}
-			mark = written
+			parameter.mark = next == "?" ? .optional : .required
 			lexer.advance()
 		}
-		// The variable is declared before a condition is read, which may
-		// name the parameter it belongs to, and before a nested signature.
-		var isDeclared = false
-		if subSignature == nil && (variable != nil || anonymousSigil != nil) && !collectsArguments {
-			// A signature after the variable takes apart what the variable holds.
-			var probe = lexer
-			try probe.skipWhitespace()
-			if probe.peek() == "(" || probe.peek() == "[" {
-				// Declared first, so the names come in the order they are
-				// written; that leaves no way to make it the invocant.
-				try declareParameterName(variable: variable, sigilless: nil, asInvocant: false)
-				isDeclared = variable != nil
-				lexer.position = probe.position
-				subSignatureInBrackets = probe.peek() == "["
-				subSignature = try parseSubSignature(inBrackets: subSignatureInBrackets)
+	}
+
+	/// Parses the brackets after the variable of a parameter. Directly
+	/// behind it they give the sizes the argument has to have; after
+	/// space they hold a signature that takes apart what the variable
+	/// holds. The cursor is just past the variable and its mark.
+	///
+	/// The variable is declared before a nested signature is read, so the
+	/// names come in the order they are written; that leaves no way to
+	/// make it the invocant.
+	@inline(never)
+	mutating func parseParameterUnpacking(_ parameter: inout Parameter, _ parts: inout ParameterParts) throws {
+		let attached = lexer.peek()
+		// The whole argument list is taken apart with or without a name.
+		let hasName = parameter.variable != nil || parameter.anonymousSigil != nil || parameter.sigilless != nil
+			|| parameter.kind == .capture
+		guard hasName, parameter.subSignature == nil else {
+			if attached == "(" || attached == "[" {
+				throw notYetImplemented("Signatures nested in a parameter", at: lexer.position)
 			}
+			return
 		}
+		if attached == "[" {
+			parameter.shape = try parseParameterShape()
+		} else if attached == "(" || attached == "{" || attached == "<" {
+			try refuseAttachedBracket(attached, of: parameter)
+		}
+		guard CharacterClass.isWhitespace(lexer.peek()) || lexer.peek() == "\\" else {
+			if CharacterClass.isOne(lexer.peek(), of: "([") {
+				throw notYetImplemented("Signatures nested in a parameter", at: lexer.position)
+			}
+			return
+		}
+		var probe = lexer
+		try probe.skipWhitespace()
+		let open = probe.peek()
+		guard open == "(" || open == "[" else {
+			return
+		}
+		guard parameter.variable != nil || parameter.anonymousSigil != nil || parameter.kind == .capture else {
+			// A name without a sigil takes no signature after it.
+			throw notYetImplemented("Signatures nested in a parameter", at: probe.position)
+		}
+		let name = parameter.kind == .capture ? parameter.sigilless : nil
+		try declareParameterName(variable: parameter.variable, sigilless: name, asInvocant: false)
+		parts.isDeclared = parameter.variable != nil || name != nil
+		lexer.position = probe.position
+		parameter.subSignatureInBrackets = open == "["
+		parameter.subSignature = try parseSubSignature(inBrackets: open == "[")
 		if CharacterClass.isOne(lexer.peek(), of: "([") {
 			throw notYetImplemented("Signatures nested in a parameter", at: lexer.position)
 		}
+	}
 
-		var traits: [ParameterTrait] = []
+	/// Parses the sizes in square brackets directly after the variable of
+	/// a parameter; the cursor is on the opening bracket.
+	///
+	/// The sizes are expressions, cut at commas and at semicolons. They
+	/// are read before the variable is declared, so its name in them is
+	/// that of a variable around; the parameters in front are visible.
+	@inline(never)
+	mutating func parseParameterShape() throws -> [Expr] {
+		let open = lexer.position
+		let line = lexer.source.line(at: open)
+		lexer.advance()
+		try lexer.skipWhitespace()
+		let outerStopper = expressionStopper
+		expressionStopper = nil
+		var dimensions: [Expr] = []
+		while lexer.peek() != "]" && !lexer.isAtEnd {
+			let expression = try parseExpression()
+			if case .listInfix(let reference, let members) = expression.kind, reference.symbol == "," {
+				dimensions += members
+			} else {
+				dimensions.append(expression)
+			}
+			try lexer.skipWhitespace()
+			guard lexer.peek() == ";" else {
+				break
+			}
+			lexer.advance()
+			try lexer.skipWhitespace()
+		}
+		expressionStopper = outerStopper
+		guard lexer.peek() == "]" else {
+			throw makeError(.failGoal(dba: "shape definition", goal: "']'", lineReal: line), at: lexer.position)
+		}
+		if dimensions.isEmpty {
+			// Brackets with nothing in them say nothing about the argument.
+			throw makeError(.malformed(what: "parameter"), at: open)
+		}
+		lexer.advance()
+		return dimensions
+	}
+
+	/// The error for the type of the keys of a hash where none can be
+	/// written, in a parameter and in a list of variables.
+	static let unsupportedShape = SyntaxError.Kind.adHoc(
+		payload: "Shape declaration is not yet implemented; please use whitespace if you meant something else")
+
+	/// The error for a bracket directly after the variable of a parameter
+	/// that gives no sizes: parentheses, which are kept free, and the
+	/// braces or angle brackets after a hash, which would say something
+	/// about its keys. Any other bracket is left for what follows the
+	/// parameter.
+	@inline(never)
+	func refuseAttachedBracket(_ bracket: Unicode.Scalar, of parameter: Parameter) throws {
+		if bracket == "(" {
+			throw makeError(
+				.adHoc(
+					payload: "Shape declaration with () is reserved;\n"
+						+ "  please use whitespace if you meant a subsignature for unpacking,\n"
+						+ "  or use the :() form if you meant to add signature info to the function's type"),
+				at: lexer.position)
+		}
+		if (parameter.variable?.sigil ?? parameter.anonymousSigil) == .hash {
+			throw makeError(Parser.unsupportedShape, at: lexer.position)
+		}
+	}
+
+	/// Parses the traits of a parameter, each written as `is` and a word;
+	/// the cursor is just past what was read of the parameter so far.
+	///
+	/// `is required` says what the mark `!` says and leaves no trait.
+	@inline(never)
+	mutating func parseParameterTraits(_ parameter: inout Parameter, _ parts: inout ParameterParts) throws {
 		while true {
 			var probe = lexer
 			try probe.skipWhitespace()
@@ -1160,16 +1992,54 @@ extension Parser {
 			guard word.text == "is", let traitWord = probe.peekIdentifier(),
 				let trait = ParameterTrait(rawValue: traitWord.text)
 			else {
+				if word.text == "is", let traitWord = probe.peekIdentifier(), traitWord.text == "required",
+					!parts.collectsArguments
+				{
+					parameter.mark = .required
+					lexer.position = traitWord.end
+					continue
+				}
 				if word.text == "is", let error = try secondContainerTypeError(firstTypeAt: probe.position, traitStart: traitStart) {
 					throw error
 				}
+				if word.text == "is", let traitWord = probe.peekIdentifier(),
+					!Parser.unsupportedParameterTraits.contains(traitWord.text), !isTypeName(Name(traitWord.text))
+				{
+					throw unknownParameterTrait(traitWord.text, at: traitWord.end)
+				}
 				throw notYetImplemented("Traits on parameters", at: traitStart)
 			}
-			traits.append(trait)
+			parameter.traits.append(trait)
 			lexer.position = traitWord.end
 		}
+	}
 
-		// Conditions.
+	/// The words after `is` that are traits of a parameter in the language
+	/// and are not handled.
+	static let unsupportedParameterTraits: Set<String> = ["item"]
+
+	/// The error for a word after `is` that is no trait of a parameter.
+	@inline(never)
+	func unknownParameterTrait(_ word: String, at position: Int) -> SyntaxError {
+		return makeError(
+			.custom(
+				typeName: "X::Comp::Trait::Unknown",
+				fields: [
+					SyntaxError.Field("type", .string("is")),
+					SyntaxError.Field("subtype", .string(word)),
+					SyntaxError.Field("declaring", .string("a parameter")),
+				],
+				message: "Can't use unknown trait 'is' -> '\(word)' in a parameter declaration."),
+			at: position)
+	}
+
+	/// Parses the conditions of a parameter, each after `where`; the
+	/// cursor is just past what was read of the parameter so far.
+	///
+	/// The variable is declared before the first condition is read: a
+	/// condition may name the parameter it belongs to.
+	@inline(never)
+	mutating func parseParameterConditions(_ parameter: inout Parameter, _ parts: inout ParameterParts) throws {
 		var hasWhere = false
 		while true {
 			var probe = lexer
@@ -1177,9 +2047,9 @@ extension Parser {
 			guard let word = probe.peekIdentifier(), word.text == "where", isKeywordEnd(at: word.end) else {
 				break
 			}
-			if !isDeclared {
-				try declareParameterName(variable: variable, sigilless: sigilless, asInvocant: false)
-				isDeclared = variable != nil || sigilless != nil
+			if !parts.isDeclared {
+				try declareParameterName(variable: parameter.variable, sigilless: parameter.sigilless, asInvocant: false)
+				parts.isDeclared = parameter.variable != nil || parameter.sigilless != nil
 			}
 			hasWhere = true
 			lexer.position = word.end
@@ -1187,13 +2057,31 @@ extension Parser {
 			if isAtListEnd() || lexer.peek() == "," {
 				throw makeError(.malformed(what: "parameter"), at: probe.position)
 			}
-			constraints.append(try parseWhereClause(tighterThan: .itemAssignment))
+			// The arrow in front of what the routine gives back ends the condition.
+			let outerStopper = expressionStopper
+			expressionStopper = .returnArrow
+			parameter.constraints.append(try parseWhereClause(tighterThan: .itemAssignment))
+			expressionStopper = outerStopper
+		}
+		if hasWhere, parameter.subSignature == nil, parameter.variable != nil || parameter.anonymousSigil != nil,
+			CharacterClass.isWhitespace(lexer.peek())
+		{
+			// A signature that takes the argument apart may stand behind
+			// the conditions as well as in front of them.
+			var probe = lexer
+			try probe.skipWhitespace()
+			let open = probe.peek()
+			if open == "(" || open == "[" {
+				lexer.position = probe.position
+				parameter.subSignatureInBrackets = open == "["
+				parameter.subSignature = try parseSubSignature(inBrackets: open == "[")
+			}
 		}
 		if hasWhere {
 			// Only a default value may follow a condition.
 			var after = lexer
 			try after.skipWhitespace()
-			var isMisplaced = ParameterMark(rawValue: String(lexer.peek())) != nil
+			var isMisplaced = lexer.peek() == "?" || lexer.peek() == "!"
 			if let word = after.peekIdentifier(), Parser.traitKeywords.contains(word.text),
 				CharacterClass.isWhitespace(lexer.scalar(at: word.end))
 			{
@@ -1203,108 +2091,232 @@ extension Parser {
 				throw makeError(.malformed(what: "parameter"), at: lexer.position)
 			}
 		}
+	}
 
+	/// Reads what ends a parameter: the colon that makes it the invocant,
+	/// which is consumed, or a default value. The cursor is just past what
+	/// was read of the parameter so far.
+	///
+	/// The name is declared before the default value is read: the
+	/// expression may name the parameter itself, and those in front of it.
+	/// - Parameter asInvocant: See ``parseParameter(asInvocant:)``.
+	@inline(never)
+	mutating func parseParameterEnd(_ parameter: inout Parameter, _ parts: inout ParameterParts, asInvocant: Bool) throws {
 		var probe = lexer
 		try probe.skipWhitespace()
 		// A single colon after the parameter; `::` and `:=` are something else.
 		let hasInvocantMarker = probe.peek() == ":" && !CharacterClass.isOne(probe.peek(1), of: ":=")
 		let parameterEnd = lexer.position
+		parts.hasInvocantMarker = hasInvocantMarker
 
-		// Declared before the default value is read: the expression may name
-		// the parameter itself, and those in front of it.
-		if !isDeclared {
+		if !parts.isDeclared {
 			// An invocant without a sigil is declared like any parameter
 			// without one: only a variable has a declaration of its own
 			// for the invocant, and the signature says which parameter it is.
 			try declareParameterName(
-				variable: variable, sigilless: sigilless, asInvocant: asInvocant && hasInvocantMarker)
+				variable: parameter.variable, sigilless: parameter.sigilless, asInvocant: asInvocant && hasInvocantMarker)
 		} else if asInvocant && hasInvocantMarker {
 			// The variable went to the environment as a parameter
 			// before the colon could be seen.
-			throw notYetImplemented("Conditions on the invocant", at: start)
+			throw notYetImplemented("Conditions on the invocant", at: parts.start)
 		}
 
-		var defaultValue: Expr? = nil
 		if hasInvocantMarker {
 			lexer.position = probe.position + 1
 		} else if probe.peek() == "=" && !CharacterClass.isOne(probe.peek(1), of: "=>") {
-			var refused: String? = nil
-			if mark == .required {
-				refused = "required"
-			} else if collectsArguments {
-				refused = "slurpy"
-			}
-			if let refused {
-				let name = variable?.text
-				let subject = name.map { "\(refused) parameter \($0)" } ?? "anonymous \(refused) parameter"
-				throw makeError(
-					.custom(
-						typeName: "X::Parameter::Default",
-						fields: [
-							SyntaxError.Field("how", .string(refused)),
-							SyntaxError.Field("parameter", name.map { .string($0) } ?? .undefined),
-						],
-						message: "Cannot put default on \(subject)"),
-					at: probe.position)
-			}
-			let valueStart = probe.position + 1
-			lexer.position = valueStart
-			// One value: a comma after it starts the next parameter.
-			let value = try parseExpression(tighterThan: Precedence.itemAssignment.looser, afterInfix: true)
-			defaultValue = value
-
-			// A trait belongs in front of the default value.
-			var after = lexer
-			try after.skipWhitespace()
-			if let word = after.peekIdentifier(), Parser.traitKeywords.contains(word.text),
-				CharacterClass.isWhitespace(lexer.scalar(at: word.end))
-			{
-				let modifierStart = after.position
-				after.position = word.end
-				try after.skipWhitespace()
-				let modifierEnd = after.peekIdentifier()?.end ?? word.end
-				let modifier = lexer.source.text(in: modifierStart..<modifierEnd)
-				let written = lexer.source.text(in: value.range.lowerBound..<value.range.upperBound)
-				let kindOfModifier = word.text == "where" ? "post constraint" : "trait"
-				throw makeError(
-					.custom(
-						typeName: "X::Parameter::AfterDefault",
-						fields: [
-							SyntaxError.Field("type", .string(kindOfModifier)),
-							SyntaxError.Field("modifier", .string(modifier)),
-							SyntaxError.Field("default", .string(written)),
-						],
-						message: SyntaxError.Kind.wrapped(
-							"The \(kindOfModifier) '\(modifier)' came after the default value. "
-								+ "Did you mean: ...\(modifier) = \(written) ?")),
-					at: modifierEnd)
-			}
+			try parseParameterDefault(&parameter, parts, equalsAt: probe.position)
 		}
+		parameter.range = SourceRange(parts.start, hasInvocantMarker ? parameterEnd : lexer.position)
+	}
 
-		var isOptional = false
-		switch kind {
+	/// Parses the default value of a parameter.
+	/// - Parameter equals: Where the `=` in front of the value stands.
+	@inline(never)
+	mutating func parseParameterDefault(_ parameter: inout Parameter, _ parts: ParameterParts, equalsAt equals: Int) throws {
+		var refused: String? = nil
+		if parameter.mark == .required {
+			refused = "required"
+		} else if parts.collectsArguments {
+			refused = "slurpy"
+		}
+		if let refused {
+			let name = parameter.variable?.text ?? parameter.sigilless?.name
+			let subject = name.map { "\(refused) parameter \($0)" } ?? "anonymous \(refused) parameter"
+			throw makeError(
+				.custom(
+					typeName: "X::Parameter::Default",
+					fields: [
+						SyntaxError.Field("how", .string(refused)),
+						SyntaxError.Field("parameter", name.map { .string($0) } ?? .undefined),
+					],
+					message: "Cannot put default on \(subject)"),
+				at: equals)
+		}
+		lexer.position = equals + 1
+		// One value: a comma after it starts the next parameter, and so
+		// does the arrow in front of what the routine gives back.
+		let outerStopper = expressionStopper
+		expressionStopper = .returnArrow
+		let value = try parseExpression(tighterThan: Precedence.itemAssignment.looser, afterInfix: true)
+		expressionStopper = outerStopper
+		parameter.defaultValue = value
+
+		// A trait belongs in front of the default value.
+		var after = lexer
+		try after.skipWhitespace()
+		if let word = after.peekIdentifier(), Parser.traitKeywords.contains(word.text),
+			CharacterClass.isWhitespace(lexer.scalar(at: word.end))
+		{
+			let modifierStart = after.position
+			after.position = word.end
+			try after.skipWhitespace()
+			var modifierEnd = after.peekIdentifier()?.end ?? word.end
+			if word.text == "where" {
+				// The whole condition is shown; when it cannot be read,
+				// the keyword alone has to do.
+				lexer.position = after.position
+				if (try? parseWhereClause(tighterThan: .itemAssignment)) != nil {
+					modifierEnd = lexer.position
+					while modifierEnd > modifierStart && CharacterClass.isWhitespace(lexer.scalar(at: modifierEnd - 1)) {
+						modifierEnd -= 1
+					}
+				}
+			}
+			let modifier = lexer.source.text(in: modifierStart..<modifierEnd)
+			let written = lexer.source.text(in: value.range.lowerBound..<value.range.upperBound)
+			let kindOfModifier = word.text == "where" ? "post constraint" : "trait"
+			throw makeError(
+				.custom(
+					typeName: "X::Parameter::AfterDefault",
+					fields: [
+						SyntaxError.Field("type", .string(kindOfModifier)),
+						SyntaxError.Field("modifier", .string(modifier)),
+						SyntaxError.Field("default", .string(written)),
+					],
+					message: SyntaxError.Kind.wrapped(
+						"The \(kindOfModifier) '\(modifier)' came after the default value. "
+							+ "Did you mean: ...\(modifier) = \(written) ?")),
+				at: modifierEnd)
+		}
+		if let type = parameter.type, parts.hasWrittenType, parameter.variable?.sigil == .scalar {
+			try checkLiteralDefault(value, against: type)
+		}
+	}
+
+	/// Completes a parameter once all of it is read: whether a call may
+	/// leave it out, the checks that need the whole of it, and what a
+	/// pragma says about its type.
+	mutating func finishParameter(_ parameter: inout Parameter, _ parts: ParameterParts) throws {
+		switch parameter.kind {
 		case .positional:
-			isOptional = mark == .optional || defaultValue != nil
+			parameter.isOptional = parameter.mark == .optional || parameter.defaultValue != nil
 		case .named:
-			isOptional = mark != .required
-		case .slurpy, .capture:
+			parameter.isOptional = parameter.mark != .required
+		case .slurpy:
+			if parameter.type != nil && parts.hasWrittenType {
+				throw typedSlurpyError(parameter, at: parts.start)
+			}
+		case .capture:
 			break
 		}
-		if traits.contains(.rw) {
-			try checkReadWrite(variable: variable, isOptional: isOptional)
+		if !parameter.traits.isEmpty && parameter.traits.contains(.rw) {
+			try checkReadWrite(parameter)
 		}
-		if let variable, !traits.contains(.rw), !traits.contains(.copy) {
+		if let variable = parameter.variable, variable.twigil != .attribute, variable.twigil != .accessor,
+			parameter.traits.isEmpty || (!parameter.traits.contains(.rw) && !parameter.traits.contains(.copy))
+		{
 			// What a signature bound stays bound: `:=` on it is refused.
 			scopeFacts[scopeFacts.count - 1].signatureBound.insert(variable.text)
 		}
-		let end = hasInvocantMarker ? parameterEnd : lexer.position
-		let parameter = Parameter(
-			kind: kind, type: type, variable: variable, mark: mark, isOptional: isOptional,
-			defaultValue: defaultValue, traits: traits, constraints: constraints, isLiteral: isLiteral,
-			typeCapture: typeCapture, sigilless: sigilless, subSignature: subSignature,
-			subSignatureInBrackets: subSignatureInBrackets, anonymousSigil: anonymousSigil,
-			codeSignature: codeSignature, range: SourceRange(start, end))
-		return (parameter, hasInvocantMarker)
+		if parts.hasWrittenType && !parts.hasInvocantMarker {
+			applyParametersPragma(to: &parameter.type)
+		}
+	}
+
+	/// The error for a type in front of a parameter that collects arguments.
+	@inline(never)
+	func typedSlurpyError(_ parameter: Parameter, at position: Int) -> SyntaxError {
+		let kind = parameter.collectsNamed ? "named" : "positional"
+		return makeError(
+			.custom(
+				typeName: "X::Parameter::TypedSlurpy",
+				fields: [SyntaxError.Field("kind", .string(kind))],
+				message: "Slurpy \(kind) parameters with type constraints are not supported"),
+			at: position)
+	}
+
+	/// Writes what `use parameters` says into a type that says nothing
+	/// itself about the value being defined: the type of a parameter, and
+	/// the type of what a routine gives back. A native type is left alone,
+	/// since its values are always defined.
+	func applyParametersPragma(to type: inout TypeConstraint?) {
+		guard let written = type, written.definedness == nil, written.native == nil,
+			let wanted = environment.defaultDefinedness(of: .parameters), wanted != .any
+		else {
+			return
+		}
+		type?.definedness = wanted
+	}
+
+	/// The core types whose values a literal can be told apart from when
+	/// the program is read: none of them accepts a literal of another.
+	static let literalValueTypes: Set<String> = ["Int", "Str", "Num", "Rat", "Bool", "Complex", "int", "str"]
+
+	/// The type of objects behind each native type of ``literalValueTypes``.
+	static let objectTypeNames = ["int": "Int", "str": "Str"]
+
+	/// Refuses a default value that is a literal of a type the parameter
+	/// never accepts, as in `Int $x = "a"`.
+	///
+	/// Only what is certain from the text is judged: a plain literal
+	/// against one of the types of ``literalValueTypes``, written without
+	/// a coercion. Everything else waits until the program runs.
+	@inline(never)
+	func checkLiteralDefault(_ value: Expr, against type: TypeConstraint) throws {
+		guard type.coercionSource == nil, type.arguments == nil, type.name.parts.count == 1,
+			Parser.literalValueTypes.contains(type.name.parts[0])
+		else {
+			return
+		}
+		let literalType: String
+		let got: SyntaxError.FieldValue
+		var shown = lexer.source.text(in: value.range.lowerBound..<value.range.upperBound)
+		switch value.kind {
+		case .integer:
+			literalType = "Int"
+			got = .number(shown)
+		case .decimal(let literal):
+			literalType = "Rat"
+			got = .number(shown)
+			// A fraction of nothing but zeros is not shown.
+			if literal.fractionDigits.allSatisfy({ $0 == "0" }) {
+				shown = literal.integerDigits
+			}
+		case .floating:
+			literalType = "Num"
+			got = .number(shown)
+		case .string(let text):
+			literalType = "Str"
+			got = .string(text)
+			shown = text
+		default:
+			return
+		}
+		// A native type takes what the type of objects of its kind takes.
+		let expected = Parser.objectTypeNames[type.name.parts[0]] ?? type.name.parts[0]
+		if literalType == expected {
+			return
+		}
+		throw makeError(
+			.custom(
+				typeName: "X::Parameter::Default::TypeCheck",
+				fields: [
+					SyntaxError.Field("what", .string("parameter")),
+					SyntaxError.Field("got", got),
+					SyntaxError.Field("expected", .type(expected)),
+				],
+				message: "Default value '\(shown)' will never bind to a parameter of type \(expected)"),
+			at: value.range.upperBound)
 	}
 
 	/// Looks for a second type after `is` on a variable of a declared list,
@@ -1357,12 +2369,16 @@ extension Parser {
 		// those of a nested signature, with the declarator of the list.
 		let isNested = subSignatureDepth > 0 || signatureDeclarationScope != nil
 		if let variable {
+			if variable.twigil == .attribute || variable.twigil == .accessor {
+				// The argument goes to the invocant; the routine gets no variable.
+				return
+			}
 			if isNested {
 				try declare(.variable(scope: signatureDeclarationScope ?? .my, variable: variable))
 			} else {
 				try declare(asInvocant ? .invocant(variable) : .parameter(variable))
 			}
-		} else if let sigilless {
+		} else if let sigilless, !sigilless.name.isEmpty {
 			let symbol = TermSymbol(
 				name: sigilless.name, nameRange: sigilless.range, scope: .my, role: isNested ? .lexical : .parameter)
 			try declare(.term(symbol))
@@ -1389,6 +2405,13 @@ extension Parser {
 	mutating func parseSignatureTerm() throws -> TermResult {
 		let start = lexer.position
 		lexer.advance()
+		if signatureLiteralIsExpression(from: lexer.position) {
+			// Words in angle brackets where a parameter would start: the
+			// parentheses hold a value, and the colon changes nothing.
+			var term = try parseParenthesizedTerm()
+			term.expression.range = SourceRange(start, lexer.position)
+			return term
+		}
 		let literal = try parseSignatureLiteral()
 		return TermResult(expression: Expr(kind: .signatureLiteral(literal), range: SourceRange(start, lexer.position)))
 	}
@@ -1442,6 +2465,17 @@ extension Parser {
 		guard environment.classify(name) == .term else {
 			return nil
 		}
+		if name.parts.count == 1 && (name.parts[0] == "True" || name.parts[0] == "False") {
+			// The argument is matched against the value, and a match
+			// against a boolean asks nothing of the argument.
+			let outcome = name.parts[0] == "True" ? "succeed" : "fail"
+			let worry = makeError(
+				.adHoc(
+					payload: "Literal values in signatures are smartmatched against and smartmatch with `\(name.parts[0])` "
+						+ "will always \(outcome). Use the `where` clause instead."),
+				at: start)
+			worries.append(worry)
+		}
 		let scope = openScope(.constraint)
 		lexer.position = end
 		closeScope()
@@ -1451,16 +2485,94 @@ extension Parser {
 	/// True when a literal value that can stand for a parameter starts at
 	/// the cursor: a number, with or without a sign directly in front of
 	/// it, or a quoted string.
+	///
+	/// A number may also be a character that is one alone (`½`, `∞`), one
+	/// of the numbers written as a word, or a rational or complex number
+	/// in angle brackets; the first two take a sign as digits do.
 	func startsLiteralParameter() -> Bool {
 		let next = lexer.peek()
-		if CharacterClass.isDigit(next) || next == "'" || next == "\"" {
+		if CharacterClass.isDigit(next) || next == "'" || next == "\"" || next == "<" {
 			return true
 		}
-		return (next == "-" || next == "+" || next == "\u{2212}") && CharacterClass.isDigit(lexer.peek(1))
+		if next == "∞" || CharacterClass.numeralValue(next) != nil {
+			return true
+		}
+		if CharacterClass.isIdentifierStart(next) {
+			return numberWordFollows()
+		}
+		return signedLiteralFollows()
+	}
+
+	/// Tells whether the parentheses after a colon hold an expression and
+	/// no signature: one of their elements starts with words in angle
+	/// brackets that are no parameter. Only a lone word written as a
+	/// fraction or as a complex number is one; any other such list makes
+	/// the whole a value in parentheses with a colon in front of it.
+	///
+	/// The text is only looked at, before anything of it is read as a
+	/// signature, so nothing gets declared for nothing.
+	/// - Parameter open: Where the opening parenthesis stands.
+	func signatureLiteralIsExpression(from open: Int) -> Bool {
+		var index = open + 1
+		var depth = 1
+		var atElementStart = true
+		let count = lexer.source.count
+		while index < count {
+			let scalar = lexer.scalar(at: index)
+			if CharacterClass.isWhitespace(scalar) {
+				index += 1
+				continue
+			}
+			if atElementStart && depth == 1 && scalar == "<" && lexer.scalar(at: index + 1) != "<" {
+				var close = index + 1
+				while close < count && lexer.scalar(at: close) != ">" && !CharacterClass.isVerticalWhitespace(lexer.scalar(at: close)) {
+					close += 1
+				}
+				guard close < count, lexer.scalar(at: close) == ">" else {
+					return false
+				}
+				let content = lexer.source.text(in: (index + 1)..<close)
+				let words = content.split(whereSeparator: { $0.isWhitespace })
+				let touches = !CharacterClass.isWhitespace(lexer.scalar(at: index + 1))
+					&& !CharacterClass.isWhitespace(lexer.scalar(at: close - 1))
+				guard words.count == 1, touches, Parser.wordNumber(String(words[0])) != nil else {
+					return true
+				}
+				index = close + 1
+				atElementStart = false
+				continue
+			}
+			atElementStart = false
+			switch scalar {
+			case "(", "[", "{":
+				depth += 1
+			case ")", "]", "}":
+				depth -= 1
+				if depth == 0 {
+					return false
+				}
+			case ",":
+				atElementStart = depth == 1
+			case "'", "\"":
+				// A quoted text may hold any of the characters counted here.
+				index += 1
+				while index < count && lexer.scalar(at: index) != scalar {
+					if lexer.scalar(at: index) == "\\" {
+						index += 1
+					}
+					index += 1
+				}
+			default:
+				break
+			}
+			index += 1
+		}
+		return false
 	}
 
 	/// Parses a literal value written in the place of a parameter; the cursor is on its first character.
 	/// - Returns: The value, and the name of the type its kind of literal has.
+	@inline(never)
 	mutating func parseLiteralParameter() throws -> (expression: Expr, typeName: String) {
 		let start = lexer.position
 		var sign = lexer.peek()
@@ -1472,13 +2584,27 @@ extension Parser {
 			lexer.advance()
 		}
 		let term: TermResult?
-		switch lexer.peek() {
+		let next = lexer.peek()
+		switch next {
 		case "'":
 			term = try parseSingleQuoted()
 		case "\"":
 			term = try parseDoubleQuoted()
+		case "<" where sign != "-" && sign != "+":
+			term = try parseWordList()
 		default:
-			term = try parseNumberTerm()
+			if CharacterClass.isDigit(next) {
+				term = try parseNumberTerm()
+			} else if let word = lexer.peekIdentifier(),
+				let number = Parser.namedNumbers[word.text] ?? Parser.namedConstants[word.text]
+			{
+				// A number that has a name instead of digits.
+				lexer.position = word.end
+				let literal = FloatingLiteral(text: word.text, value: number)
+				term = TermResult(expression: Expr(kind: .floating(literal), range: SourceRange(start, word.end)))
+			} else {
+				term = try parseNumeralTerm()
+			}
 		}
 		guard var expression = term?.expression else {
 			throw makeError(.malformed(what: "parameter"), at: start)
@@ -1493,6 +2619,14 @@ extension Parser {
 			typeName = "Num"
 		case .string where sign != "-" && sign != "+":
 			typeName = "Str"
+		case .wordList(let list) where list.number == .rational:
+			typeName = "Rat"
+		case .wordList(let list) where list.number == .complex:
+			typeName = "Complex"
+		case .wordList:
+			// Any other words in angle brackets are no parameter: the
+			// signature ends in front of them, where a block was expected.
+			throw makeError(.missing(what: "block"), at: start)
 		default:
 			// A string that interpolates has no value until the program runs.
 			throw notYetImplemented("Literal parameters of this form", at: start)
@@ -1514,12 +2648,29 @@ extension Parser {
 	/// A parameter the call may leave out has no container to give when it
 	/// is left out; that is recorded and the parse goes on, so every such
 	/// parameter of a program is reported.
-	mutating func checkReadWrite(variable: Variable?, isOptional: Bool) throws {
+	///
+	/// A routine, a name without a sigil and the whole argument list have
+	/// no container of the caller to hand over either.
+	@inline(never)
+	mutating func checkReadWrite(_ parameter: Parameter) throws {
+		let variable = parameter.variable
+		let isOptional = parameter.isOptional
+		// What the parameter is called when it is no scalar.
+		var refused: String? = nil
+		var message = ""
 		if let variable, variable.sigil == .array || variable.sigil == .hash {
-			let sigil = variable.sigil.rawValue
-			let name = variable.text
-			let message = "For parameter '\(name)', '\(sigil)' sigil containers don't need 'is rw' to be writable\n"
-				+ "Can only use 'is rw' on a scalar ('$' sigil) parameter, not '\(name)'"
+			refused = variable.text
+			message = "For parameter '\(variable.text)', '\(variable.sigil.rawValue)' sigil containers "
+				+ "don't need 'is rw' to be writable\n"
+		} else if let variable, variable.sigil == .code {
+			refused = variable.text
+		} else if variable == nil, let sigil = parameter.anonymousSigil, sigil != .scalar {
+			refused = sigil.rawValue
+		} else if let sigilless = parameter.sigilless {
+			refused = sigilless.name
+		}
+		if let refused {
+			message += "Can only use 'is rw' on a scalar ('$' sigil) parameter, not '\(refused)'"
 			throw makeError(
 				.custom(
 					typeName: "X::AdHoc", fields: [SyntaxError.Field("payload", .string(message))],

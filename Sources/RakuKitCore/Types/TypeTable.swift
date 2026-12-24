@@ -378,6 +378,18 @@ public struct TypeTable: ~Copyable {
 		return result
 	}
 
+	// The method resolution order of a type where it lies, for a caller
+	// that walks it on a path taken often: no array is made. The pointer
+	// holds until the next type is defined or changed. Both fields are
+	// read at their places, for the reason given in `isSubtype`.
+	@inline(__always)
+	func linearization(of type: TypeID) -> (members: UnsafeMutablePointer<TypeID>, count: Int) {
+		let entry = UnsafeRawPointer(storage.pointee.records + Int(type.raw))
+		let members = entry.load(fromByteOffset: storage.pointee.mroOffset, as: UnsafeMutablePointer<TypeID>.self)
+		let count = entry.load(fromByteOffset: storage.pointee.mroCountOffset, as: Int.self)
+		return (members, count)
+	}
+
 	/// The type object of a type: its undefined instance.
 	public func typeObject(of type: TypeID) -> ObjRef {
 		// Read at its place, for the reason given in `isSubtype`.

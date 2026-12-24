@@ -266,6 +266,9 @@ extension Parser {
 	/// else a call of the routine behind it.
 	func termExpression(_ entry: OperatorEntry, range: SourceRange) -> Expr {
 		guard entry.isDeclaredInProgram else {
+			if let stub = StubKind(rawValue: entry.symbol) {
+				return Expr(kind: .stub(stub), range: range)
+			}
 			return Expr(kind: .term(entry.symbol), range: range)
 		}
 		let name = Name(entry.routineName)
@@ -294,7 +297,7 @@ extension Parser {
 		let line = lexer.source.line(at: start)
 		lexer.advance(match.length)
 		let outerStopper = expressionStopper
-		expressionStopper = stopper
+		expressionStopper = .scalar(stopper)
 		try lexer.skipWhitespace()
 		var statements: [Statement] = []
 		if !lexer.matches(closing) {

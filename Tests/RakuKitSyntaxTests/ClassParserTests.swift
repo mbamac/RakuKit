@@ -504,10 +504,18 @@ struct MethodParserTests {
 
 	@Test("forms of methods outside the supported subset are not yet implemented", arguments: [
 		"class A { method !p() { } }", "class A { method ^m($o) { } }",
-		"class A { method m(::?CLASS:D: $x) { } }", "class A { method m { self!p } }",
+		"class A { method m { self!p } }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("the class around a method names the type of its invocant", arguments: [
+		"class A { method m(::?CLASS:D: $x) { } }", "class A { method m(::?CLASS:U $c: $x) { } }",
+		"role R { method m(::?CLASS:D: $x) { } }",
+	])
+	func surroundingClassAsInvocantType(code: String) throws {
+		#expect(try tree(code).contains("::?CLASS"), "parsing \(code)")
 	}
 
 	// The language compiles a call of the result of a method call that has a

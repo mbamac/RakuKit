@@ -12,7 +12,7 @@ enum TypeAndEquivalence {
 	static func install(into runtime: inout Runtime) {
 		runtime.registerRoutine("infix:<eqv>", infixEquivalent)
 		runtime.registerRoutine("defined", routineDefined)
-		runtime.declareSignature(of: "defined", RoutineSignature("(Mu, *%)", required: 1, most: 1))
+		runtime.declareSignature(of: "defined", RoutineSignature(.anything, .named))
 		runtime.addMethod("isa", to: .mu, muIsa)
 		// A defined invocant of `Mu` is accepted only by being the same
 		// thing; the types with their own idea of a match override it.
@@ -263,6 +263,15 @@ enum TypeAndEquivalence {
 		}
 		if ValueIdentity.identical(&runtime, a, b) {
 			return true
+		}
+		// Signatures and parameters: what they ask of a call.
+		if a.isObject && b.isObject && runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) {
+			if runtime.isSignature(a) {
+				return runtime.signature(a, isEquivalentTo: b)
+			}
+			if runtime.isParameter(a) {
+				return runtime.parameter(a, isEquivalentTo: b)
+			}
 		}
 		// Two instances of one class are equivalent when their `.raku`
 		// forms are the same text.

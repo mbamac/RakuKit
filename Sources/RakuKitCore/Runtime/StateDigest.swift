@@ -101,6 +101,42 @@ struct StateHasher {
 		}
 	}
 
+	// Every field of a parameter's description, in the order they are
+	// declared in.
+	mutating func combine(_ parameter: ParameterInfo) {
+		combine(parameter.name)
+		combine(parameter.type.raw)
+		combine(UInt64(parameter.kind.rawValue))
+		combine(UInt64(parameter.sigil.rawValue))
+		combine(parameter.isOptional)
+		combine(parameter.hasDefault)
+		combine(parameter.names.count)
+		for name in parameter.names {
+			combine(name.id)
+		}
+		combine(parameter.absentType.raw)
+		combine(UInt64(parameter.native.rawValue))
+		combine(parameter.isDynamic)
+		combine(parameter.shown)
+		combine(UInt64(parameter.definedness.rawValue))
+		combine(parameter.isInvocant)
+		combine(parameter.isConstrained)
+		combine(parameter.isLiteral)
+		combine(parameter.isRW)
+		combine(UInt64(parameter.slurp.rawValue))
+		combine(Int(parameter.subSignature))
+		combine(parameter.isCopy)
+		combine(parameter.isRaw)
+		combine(UInt64(parameter.twigil))
+		combine(parameter.isMultiInvocant)
+		combine(parameter.typeCaptureNames)
+		combine(Int(parameter.defaultCode))
+		combine(Int(parameter.constraint))
+		combine(parameter.checksElements)
+		combine(parameter.keepsArgument)
+		combine(parameter.hasShape)
+	}
+
 	mutating func combine(_ entry: MethodEntry) {
 		combine(UInt64(entry.kind.rawValue))
 		combine(entry.native.raw)
@@ -339,6 +375,10 @@ extension Runtime {
 			hasher.combine(signature.shown)
 			hasher.combine(signature.required)
 			hasher.combine(signature.most ?? -1)
+			hasher.combine(signature.parameters.count)
+			for parameter in signature.parameters {
+				hasher.combine(parameter)
+			}
 		}
 		hasher.combine(builtinRoles.count)
 		for key in builtinRoles.keys.sorted() {

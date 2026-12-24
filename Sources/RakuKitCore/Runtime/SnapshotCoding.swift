@@ -753,6 +753,10 @@ extension RuntimeTables {
 			writer.int(signature.required)
 			writer.flag(signature.most != nil)
 			writer.int(signature.most ?? 0)
+			writer.int(signature.parameters.count)
+			for parameter in signature.parameters {
+				writer.parameter(parameter)
+			}
 		}
 		writer.int(builtinRoles.count)
 		for (type, role) in builtinRoles {
@@ -850,7 +854,14 @@ extension RuntimeTables {
 			let required = try reader.int()
 			let isLimited = try reader.flag()
 			let most = try reader.int()
-			routineSignatures[native] = RoutineSignature(shown, required: required, most: isLimited ? most : nil)
+			let parameterTotal = try reader.length()
+			var parameters: [ParameterInfo] = []
+			var read = 0
+			while read < parameterTotal {
+				parameters.append(try reader.parameter())
+				read += 1
+			}
+			routineSignatures[native] = RoutineSignature(shown, required: required, most: isLimited ? most : nil, parameters: parameters)
 			index += 1
 		}
 		var builtinRoles: [UInt32: BuiltinRole] = [:]
@@ -1008,6 +1019,42 @@ extension SnapshotWriter {
 		flag(parameter.isRW)
 		plain(parameter.slurp.rawValue)
 		plain(parameter.subSignature)
+		// What nearly no parameter says: one byte stands for all of it
+		// when every field is as a parameter starts out. The reader
+		// leaves the fields as `ParameterInfo` makes them.
+		let saysMore = parameter.isCopy || parameter.isRaw || parameter.twigil != 0 || !parameter.isMultiInvocant
+			|| !parameter.typeCaptureNames.isEmpty || parameter.defaultCode != -1 || parameter.constraint != -1
+			|| parameter.checksElements || parameter.keepsArgument || parameter.hasShape
+		flag(saysMore)
+		guard saysMore else {
+			return
+		}
+		flag(parameter.isCopy)
+		flag(parameter.isRaw)
+		plain(parameter.twigil)
+		flag(parameter.isMultiInvocant)
+		int(parameter.typeCaptureNames.count)
+		for name in parameter.typeCaptureNames {
+			text(name)
+		}
+		plain(parameter.defaultCode)
+		plain(parameter.constraint)
+		flag(parameter.checksElements)
+		flag(parameter.keepsArgument)
+		flag(parameter.hasShape)
+	}
+
+	mutating func signatureNotes(_ notes: SignatureNotes) {
+		// One byte for code that notes nothing, which is most code.
+		let saysMore = notes != SignatureNotes()
+		flag(saysMore)
+		guard saysMore else {
+			return
+		}
+		plain(notes.multiInvocantCount)
+		plain(notes.returnConstraint)
+		flag(notes.returnsValue)
+		text(notes.returnShown)
 	}
 
 	// The code behind a code object: the numbers of its payload, what its
@@ -1031,6 +1078,7 @@ extension SnapshotWriter {
 		text(owner.name)
 		text(owner.sourceName)
 		plain(owner.returnType)
+		signatureNotes(owner.signatureNotes)
 		list(owner.lines)
 		int(owner.parameters.count)
 		var nameCount = 0
@@ -1071,6 +1119,25 @@ extension SnapshotReader {
 		parameter.isRW = try flag()
 		let slurp = ParameterInfo.Slurp(rawValue: try plain(UInt8.self))
 		parameter.subSignature = try plain(Int32.self)
+		// See the writer: the fields below are written only for a
+		// parameter that has one of them set.
+		if try flag() {
+			parameter.isCopy = try flag()
+			parameter.isRaw = try flag()
+			parameter.twigil = try plain(UInt8.self)
+			parameter.isMultiInvocant = try flag()
+			let captureCount = try length()
+			var captured = 0
+			while captured < captureCount {
+				parameter.typeCaptureNames.append(try text())
+				captured += 1
+			}
+			parameter.defaultCode = try plain(Int32.self)
+			parameter.constraint = try plain(Int32.self)
+			parameter.checksElements = try flag()
+			parameter.keepsArgument = try flag()
+			parameter.hasShape = try flag()
+		}
 		guard let kind, let sigil, let native, let definedness, let slurp else {
 			throw SnapshotCodingFailure()
 		}
@@ -1080,6 +1147,18 @@ extension SnapshotReader {
 		parameter.definedness = definedness
 		parameter.slurp = slurp
 		return parameter
+	}
+
+	mutating func signatureNotes() throws(SnapshotCodingFailure) -> SignatureNotes {
+		var notes = SignatureNotes()
+		guard try flag() else {
+			return notes
+		}
+		notes.multiInvocantCount = try plain(Int32.self)
+		notes.returnConstraint = try plain(Int32.self)
+		notes.returnsValue = try flag()
+		notes.returnShown = try text()
+		return notes
 	}
 
 	// Makes the payload of a code object of what `SnapshotWriter.code`
@@ -1107,6 +1186,7 @@ extension SnapshotReader {
 		let name = try text()
 		let sourceName = try text()
 		let returnType = try plain(TypeID.self)
+		let signatureNotes = try self.signatureNotes()
 		let lines = try list(UInt32.self)
 		let parameterTotal = try length()
 		var parameters: [ParameterInfo] = []
@@ -1153,7 +1233,8 @@ extension SnapshotReader {
 			captureSources: captureSources,
 			handlers: handlers,
 			leaves: leaves,
-			returnType: returnType
+			returnType: returnType,
+			signatureNotes: signatureNotes
 		)
 		return CodePayload(
 			entry: CodeEntry(

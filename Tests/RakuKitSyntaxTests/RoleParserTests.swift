@@ -151,7 +151,7 @@ struct RoleDeclarationParserTests {
 	}
 
 	@Test("forms of roles outside the supported subset are not yet implemented", arguments: [
-		"role R is Int { }", "role R:ver<1> { }", "role R is Int { }", "role R[Int ::T] { }",
+		"role R is Int { }", "role R:ver<1> { }", "role R is Int { }",
 		"role A { }; role R does A:D { }",
 	])
 	func notYetImplemented(code: String) {

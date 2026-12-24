@@ -211,6 +211,53 @@ public struct ParameterInfo: Sendable, Equatable {
 	/// `[$a, $b]`) it is what the argument is taken apart into, which the
 	/// code of the callee does (``BindingIntrinsics/bindSignature``).
 	public var subSignature: Int32 = -1
+	/// Whether the parameter is declared `is copy`. Nothing in a call
+	/// reads this: the copy is made by the code of the callee.
+	public var isCopy = false
+	/// Whether the parameter is declared `is raw`, or is written without
+	/// a sigil, which binds the argument as it is too.
+	public var isRaw = false
+	/// The twigil of the parameter's variable as the number of its
+	/// character (`*`, `!`, `.`); 0 for none.
+	public var twigil: UInt8 = 0
+	/// Whether the choice among `multi` candidates looks at the
+	/// parameter: false for one written behind `;;`.
+	public var isMultiInvocant = true
+	/// The names the parameter gives to the type of its argument
+	/// (`::T`), without the colons.
+	public var typeCaptureNames: [String] = []
+	/// The code that computes the default value, as the index of a
+	/// constant of the code object the parameter belongs to; -1 for none.
+	/// The code of the callee computes the value in line; the constant is
+	/// what a program gets that asks the parameter for its default.
+	public var defaultCode: Int32 = -1
+	/// What the parameter takes beyond its type, as the index of a
+	/// constant; -1 for none. The constant is the value of a parameter
+	/// written as a literal, or code of one argument that answers for the
+	/// conditions written after `where`. The check itself is code of the
+	/// callee; the constant is what a program gets that asks the parameter
+	/// for its constraints, and what two signatures written as literals
+	/// are compared by.
+	public var constraint: Int32 = -1
+	/// Whether a parameter with `@`, `%` or `&` is written with a type
+	/// (`Int @a`, `Int %h`, `Int &f`): the binding then asks what the
+	/// argument is held to, never what it holds. An array or a hash has
+	/// to be one whose elements are held to ``type`` or a narrower type;
+	/// one that takes anything does not do, whatever is in it. Code has
+	/// to say that it returns ``type`` or a narrower type.
+	///
+	/// Code passed to a parameter with a signature behind it (`&f:(Int)`,
+	/// ``subSignature``) has to take what that signature takes, whether
+	/// this is set or not.
+	public var checksElements = false
+	/// Whether a parameter that collects positional arguments keeps what
+	/// it was given instead of making an array of its own (`+a`,
+	/// `*@a is raw`).
+	public var keepsArgument = false
+	/// Whether the parameter is written with a shape (`@a[3]`). The check
+	/// of the shape is a condition like one written after `where`, and
+	/// code of the callee.
+	public var hasShape = false
 
 	/// Describes a required positional parameter.
 	public init(name: String = "", type: TypeID = .any) {
@@ -248,6 +295,22 @@ struct ParameterBinding: BitwiseCopyable {
 	// many they are.
 	var nameStart: UInt32
 	var nameCount: UInt32
+	// What the eight bits of `flags` have no room for; see the constants
+	// below. Read only on the ways a call takes for a parameter with `@`,
+	// `%` or `&` and for one that collects.
+	var more: UInt16 = 0
+	// Keeps the entry a whole number of words of 32 bits.
+	var reserved: UInt16 = 0
+
+	// Bits of `more`. Bit 0: the binding asks what the argument is held
+	// to, see `ParameterInfo.checksElements`. Bit 1: a collecting
+	// parameter keeps what it was given. Bit 2: code passed to the
+	// parameter has to take what the signature behind it takes.
+	static let checksElements: UInt16 = 1
+	static let keepsArgument: UInt16 = 2
+	static let checksSignature: UInt16 = 4
+	// Either of the two that make the binding look past the sigil.
+	static let looksInside: UInt16 = 5
 
 	static let optional: UInt8 = 1
 	static let hasDefault: UInt8 = 2
@@ -625,6 +688,31 @@ public struct DynamicInfo: BitwiseCopyable, Sendable, Equatable {
 	public var isAlways: UInt8
 }
 
+/// What a signature says as a whole beyond its parameters and the type it
+/// returns. Nothing in a call reads it: it serves the order of `multi`
+/// candidates and a program that asks code about itself.
+public struct SignatureNotes: Sendable, Equatable {
+	/// How many of the parameters, counted from the first, the choice
+	/// among `multi` candidates looks at: those written in front of `;;`.
+	/// -1 for a signature without `;;`, where all of them count.
+	public var multiInvocantCount: Int32 = -1
+	/// What is written after `-->` when a type number does not say it
+	/// all, as the index of a constant of the code object; -1 for none.
+	/// The constant is the type object as it was written (a type that
+	/// asks for an instance, a subset, a coercion), or the value the code
+	/// always returns.
+	public var returnConstraint: Int32 = -1
+	/// Whether the constant of ``returnConstraint`` is a value the code
+	/// returns and no type.
+	public var returnsValue = false
+	/// The text after `-->` as the signature shows it; empty when the
+	/// name of the return type says it.
+	public var returnShown = ""
+
+	/// Notes that say nothing.
+	public init() {}
+}
+
 // Owns the instruction buffer and the data nobody reads while running. A
 // class, so that the buffers are freed exactly when the payload of the code
 // object is deinitialized; the loop never touches it.
@@ -647,6 +735,8 @@ final class CodeOwner {
 	let quickParameters: UnsafeMutablePointer<UInt32>
 	let bindings: UnsafeMutablePointer<ParameterBinding>
 	let bindingNames: UnsafeMutablePointer<UInt32>
+	// What the signature says as a whole that no call reads.
+	let signatureNotes: SignatureNotes
 
 	init(
 		bindings: UnsafeMutablePointer<ParameterBinding>,
@@ -662,9 +752,11 @@ final class CodeOwner {
 		captureSources: UnsafeMutablePointer<UInt32>,
 		handlers: UnsafeMutablePointer<HandlerInfo>,
 		leaves: UnsafeMutablePointer<LeaveInfo>,
-		returnType: TypeID
+		returnType: TypeID,
+		signatureNotes: SignatureNotes
 	) {
 		self.returnType = returnType
+		self.signatureNotes = signatureNotes
 		self.instructions = instructions
 		self.instructionCount = instructionCount
 		self.name = name
@@ -990,6 +1082,12 @@ extension Heap {
 	/// `returns Str`, `of Str`); `Mu` for code that declares none.
 	public func returnType(ofCode code: ObjRef) -> TypeID {
 		codePayload(code).pointee.owner.returnType
+	}
+
+	/// What the signature of a code object says as a whole beyond its
+	/// parameters; see ``SignatureNotes``.
+	public func signatureNotes(ofCode code: ObjRef) -> SignatureNotes {
+		codePayload(code).pointee.owner.signatureNotes
 	}
 
 	/// The source line recorded for an instruction of the code object.

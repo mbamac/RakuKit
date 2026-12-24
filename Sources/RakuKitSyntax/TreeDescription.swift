@@ -525,6 +525,8 @@ extension Expr {
 				binding.scope.rawValue, [binding.signature.treeDescription, "(:= \(binding.value.treeDescription))"])
 		case .signatureLiteral(let literal):
 			return "(signature \(literal.signature.treeDescription))"
+		case .stub(let stub):
+			return "(stub \(stub.rawValue))"
 		case .imaginary(let literal):
 			// `(imaginary (int 2))`: the literal in front of the `i`.
 			let part: ExprKind
@@ -563,6 +565,12 @@ extension Signature {
 		for parameter in parameters {
 			listed.append(("param", parameter))
 		}
+		if multiInvocantCount == 0 {
+			// `;;` in front of every parameter.
+			parts.append(";;")
+		}
+		// How many parameters, the invocant not counted, are shown so far.
+		var shown = 0
 		for (head, parameter) in listed {
 			var words = [head]
 			if let type = parameter.type {
@@ -593,6 +601,10 @@ extension Signature {
 				name = sigil.rawValue
 			}
 			words.append(prefix + name + (parameter.mark?.rawValue ?? ""))
+			if !parameter.shape.isEmpty {
+				// The sizes directly after the variable: `(shape (int 4) (term *))`.
+				words.append(TreeText.list("shape", parameter.shape.map { $0.treeDescription }))
+			}
 			if let nested = parameter.subSignature {
 				// A signature in square brackets shows as `(unpack-list (sig …))`.
 				words.append(parameter.subSignatureInBrackets ? "(unpack-list \(nested.treeDescription))" : nested.treeDescription)
@@ -610,10 +622,21 @@ extension Signature {
 				words.append("(= \(defaultValue.treeDescription))")
 			}
 			parts.append("(\(words.joined(separator: " ")))")
+			if head == "param", let count = multiInvocantCount, count == shown + 1 {
+				// `;;` shows where it stands, between the parameters.
+				parts.append(";;")
+			}
+			if head == "param" {
+				shown += 1
+			}
 		}
-		// The type after the arrow comes last: `(returns Int:D)`.
+		// The type after the arrow comes last: `(returns Int:D)`; a value
+		// in its place shows as `(returns-value (int 2))`.
 		if let returnType {
 			parts.append("(returns \(returnType.text))")
+		}
+		if let returnValue {
+			parts.append("(returns-value \(returnValue.expression.treeDescription))")
 		}
 		return TreeText.list("sig", parts)
 	}

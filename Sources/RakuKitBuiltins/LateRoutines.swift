@@ -223,13 +223,20 @@ enum LateRoutines {
 		return name
 	}
 
-	// `.of` and `.returns` of code: the type of what it returns. Code
-	// objects do not record a type declared with `-->` yet, so the answer
-	// is `Mu`, the type of code that declares none.
+	// `.of` and `.returns` of code: the type of what it returns, as it was
+	// declared or given later; `Mu` for code that says nothing.
 	static func codeOf(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		// What the code was declared to return, or was given later; `Mu`
-		// for code that says nothing.
-		runtime.returnType(of: arguments[0])
+		let content = runtime.heap.decont(arguments[0])
+		if runtime.heap.isClosure(content) {
+			let code = runtime.heap.code(of: content.ref)
+			let notes = runtime.heap.signatureNotes(ofCode: code)
+			if notes.returnConstraint >= 0 && !notes.returnsValue {
+				// A type that asks for more than its name says
+				// (`--> Str:D`): the very object that is written so.
+				return runtime.heap.field(code, Int(notes.returnConstraint))
+			}
+		}
+		return runtime.returnType(of: content)
 	}
 
 	// MARK: Sequences of iterators

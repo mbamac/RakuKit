@@ -132,8 +132,13 @@ enum Support {
 		try warn(&runtime, text)
 	}
 
-	/// The warning for a type object used as a number.
+	/// The warning for a type object used as a number. `Nil` stands for no
+	/// value at all, and is not named as the type of one.
 	static func warnUndefinedNumeric(_ runtime: inout Runtime, _ value: Value) throws(Raise) {
+		if isNil(runtime, runtime.heap.decont(value)) {
+			try warn(&runtime, "Use of Nil in numeric context")
+			return
+		}
 		let text = "Use of uninitialized value of type \(runtime.typeName(of: value)) in numeric context"
 		try warn(&runtime, text)
 	}
@@ -224,6 +229,12 @@ enum Support {
 	///   - invocant: The type object.
 	static func typeObjectInvocant(_ runtime: inout Runtime, _ method: String, _ expected: String, _ invocant: Value) -> Raise {
 		let got = runtime.typeName(of: invocant)
+		// A method is declared for a type, never for a subset of one: a
+		// subset named here stands for the type it refines.
+		var expected = expected
+		if let named = runtime.findType(named: expected), let nominal = runtime.bindingType(of: named), nominal != named {
+			expected = runtime.types.name(of: nominal)
+		}
 		let text = "Invocant of method '\(method)' must be an object instance of type '\(expected)', not a type object of type '\(got)'.  Did you forget a '.new'?"
 		let fields = [FaultField("expected", .string(expected)), FaultField("got", .string(got))]
 		return runtime.raise(.invalidConcreteness, wrapWords(text), fields: fields)

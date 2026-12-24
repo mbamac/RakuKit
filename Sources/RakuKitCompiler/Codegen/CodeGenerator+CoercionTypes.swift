@@ -137,7 +137,13 @@ extension CodeGenerator {
 	// the call, or, in a `multi` candidate, which then has the record of
 	// its call in `record`, hands the call on to the next candidate.
 	@inline(never)
-	mutating func emitParameterCoercion(_ parameter: Parameter, _ register: Register, record: Register?, _ runtime: inout Runtime) throws {
+	//
+	// `refusingJunctions` says that the parameter is one of a routine, at
+	// its start, and takes one value: a junction passed for it is handed
+	// back to be taken apart before anything is converted.
+	mutating func emitParameterCoercion(
+		_ parameter: Parameter, _ register: Register, record: Register?, refusingJunctions: Bool = false, _ runtime: inout Runtime
+	) throws {
 		guard let coercion = try coercionType(of: parameter.type, &runtime) else {
 			return
 		}
@@ -149,14 +155,29 @@ extension CodeGenerator {
 			break
 		}
 		guard (parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar) == .scalar, !parameter.subSignatureInBrackets else {
-			throw notYetImplemented("A coercion type on a parameter that is no scalar", at: position)
+			// In front of `@`, `%` or `&` the type is that of the
+			// elements, which the binding asked the argument about:
+			// nothing is converted.
+			return
 		}
 		guard let native = runtime.findRoutine(Runtime.coerceArgumentRoutineName) else {
 			throw notYetImplemented("Coercion types", at: position)
 		}
+		if refusingJunctions {
+			try emitJunctionRefusal(register, at: position)
+		}
 		let passed = builder.newLabel()
 		let mark = nextRegister
 		let window = try allocate(4, at: position)
+		// A role as the target is stood in for by its class, which the
+		// conversion asks: the class is made, and the role composed into
+		// it, before the first argument is converted.
+		let target = runtime.types.subsetBase(of: runtime.coercionTarget(of: coercion))
+		if runtime.types.isRole(target) {
+			let role = builder.constant(typeObject: target)
+			builder.emit(.loadConst, window, role)
+			try emitPunIfRole(window, at: position, &runtime)
+		}
 		builder.emit(.move, window, register)
 		let typeObject = builder.constant(typeObject: coercion)
 		builder.emit(.loadConst, window.advanced(by: 1), typeObject)
@@ -173,9 +194,18 @@ extension CodeGenerator {
 		let name = builder.constant(string: parameter.variable?.text ?? parameter.sigilless?.name ?? "<anon>")
 		builder.emit(.loadConst, window.advanced(by: 1), name)
 		builder.emit(.move, window.advanced(by: 2), register)
-		let expected = builder.constant(string: parameter.type?.text ?? "")
-		builder.emit(.loadConst, window.advanced(by: 3), expected)
-		builder.emitCallNative(runtime.roleIntrinsics.constraintFailed, window, argumentCount: 4)
+		if parameter.type?.coercionSource != nil, let refused = runtime.findRoutine(Runtime.coercionRefusedRoutineName) {
+			// The failure of an argument of the wrong type, which names
+			// the coercion as the runtime does.
+			builder.emit(.loadConst, window.advanced(by: 3), typeObject)
+			builder.emitCallNative(refused, window, argumentCount: 4)
+		} else {
+			// A subset of a type that narrows or coerces: the failure of
+			// a condition, under the name of the subset.
+			let expected = builder.constant(string: parameter.type?.coercionSource != nil ? (parameter.type?.text ?? "") : (parameter.type?.name.text ?? ""))
+			builder.emit(.loadConst, window.advanced(by: 3), expected)
+			builder.emitCallNative(runtime.roleIntrinsics.constraintFailed, window, argumentCount: 4)
+		}
 		if let record {
 			// The native has found another candidate to try: it runs in
 			// a frame above this one, and what it returns is what this
@@ -273,11 +303,75 @@ extension CodeGenerator {
 
 	// MARK: Variables
 
+	// The late type a variable is declared with (`my T $y` under a type
+	// parameter `T`, `my ::?CLASS $c` in a role), told by the scope alone:
+	// a declaration stands in the scope that knows the name.
+	func declaredLateType(_ type: TypeConstraint) -> LateType? {
+		guard type.native == nil, type.arguments == nil else {
+			return nil
+		}
+		let name = type.name.text
+		if name == CodeGenerator.composingClassTypeName {
+			return currentClass == nil ? .composingClass : nil
+		}
+		return environment.isTypeCapture(named: name, from: lexicalScope) ? .capture(name) : nil
+	}
+
+	// Tells a container in a register the type it was declared with,
+	// when that type is known only now. For a type the generator knows
+	// nothing is emitted.
+	@inline(never)
+	mutating func emitLateContainerType(_ type: TypeConstraint?, of container: Register, at position: Int, _ runtime: inout Runtime) throws {
+		guard let type, let late = declaredLateType(type), let native = runtime.findRoutine(Runtime.typedVariableRoutineName) else {
+			return
+		}
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		builder.emit(.move, window, container)
+		try emitLateType(late, written: type, into: window.advanced(by: 1))
+		var definedness: Int64 = 0
+		switch type.definedness {
+		case .defined?:
+			definedness = 1
+		case .undefined?:
+			definedness = 2
+		case .any?, nil:
+			break
+		}
+		builder.emitLoadInt(window.advanced(by: 2), definedness)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 3)
+		release(to: mark)
+	}
+
+	// `my T $y`, `my T @a` where `T` is known only when the code runs: the
+	// container, made when the scope was entered, is told its type where
+	// the declaration stands, in front of the initializer. Returns whether
+	// the declaration is such a one.
+	@inline(never)
+	mutating func emitLateVariableType(_ declaration: VariableDeclaration, at position: Int, _ runtime: inout Runtime) throws -> Bool {
+		guard let type = declaration.type, declaredLateType(type) != nil, let location = locate(declaration.variable.text) else {
+			return false
+		}
+		let mark = nextRegister
+		let holder = try allocate(at: position)
+		emitLoadVariable(declaration.variable.text, location, into: holder)
+		try emitLateContainerType(type, of: holder, at: position, &runtime)
+		release(to: mark)
+		return true
+	}
+
 	// The constraint of the containers of a variable declared with a type,
 	// and the type whose type object they start with: for a coercion the
 	// target, since that is what the variable holds.
 	@inline(never)
 	mutating func declaredVariableTypes(_ type: TypeConstraint, _ runtime: inout Runtime) throws -> (constraint: TypeID, initial: TypeID) {
+		if declaredLateType(type) != nil {
+			// Known only when the code runs: the container starts out
+			// taking anything, and is told its type where the declaration
+			// stands (`emitLateVariableType`).
+			return (constraint: .mu, initial: .any)
+		}
 		if type.arguments != nil {
 			let made = try writtenContainerType(type, &runtime)
 			return (constraint: made, initial: made)
@@ -305,7 +399,7 @@ extension CodeGenerator {
 		guard let arguments = type.arguments, type.native == nil, type.coercionSource == nil,
 			let base = typeID(named: type.name.text, runtime),
 			base == .array || base == .hash || runtime.takesKeyType(base) || runtime.isNativeArrayBase(base)
-				|| runtime.takesElementType(base),
+				|| runtime.takesElementType(base) || runtime.takesReturnType(base),
 			arguments.list.arguments.count == 1, case .positional(let written) = arguments.list.arguments[0]
 		else {
 			throw notYetImplemented("The type '\(type.text)'", at: position)
@@ -342,6 +436,11 @@ extension CodeGenerator {
 			// `Positional[Int]`: what is positional with elements of the
 			// type.
 			return try runtime.parameterizedPositionalType(base, element: found)
+		}
+		if runtime.takesReturnType(base) {
+			// `Callable[Int]`: code that says it returns the type; kept
+			// in the same table.
+			return try runtime.parameterizedPositionalType(base, element: found, definedness: definedness)
 		}
 		if base != .array, base != .hash {
 			// A set, a bag or a mix of keys of one type: a class of its

@@ -436,6 +436,15 @@ extension Heap {
 		hasher.combine(payload.owner.name)
 		hasher.combine(payload.owner.sourceName)
 		hasher.combine(payload.owner.returnType.raw)
+		let notes = payload.owner.signatureNotes
+		hasher.combine(Int(notes.multiInvocantCount))
+		hasher.combine(Int(notes.returnConstraint))
+		hasher.combine(notes.returnsValue)
+		hasher.combine(notes.returnShown)
+		hasher.combine(payload.owner.parameters.count)
+		for parameter in payload.owner.parameters {
+			hasher.combine(parameter)
+		}
 		hasher.combineWords(UnsafeRawPointer(payload.entry.instructions), count: Int(payload.instructionCount))
 		for line in payload.owner.lines {
 			hasher.combine(line)

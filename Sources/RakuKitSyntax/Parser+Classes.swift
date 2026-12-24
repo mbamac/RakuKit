@@ -651,7 +651,7 @@ extension Parser {
 		guard let type else {
 			return
 		}
-		guard signature != nil, signature?.returnType == nil else {
+		guard signature != nil, signature?.returnType == nil, signature?.returnValue == nil else {
 			throw notYetImplemented(
 				"A return type given by a trait of a method without a signature of its own",
 				at: type.range.lowerBound)
@@ -822,7 +822,9 @@ extension Parser {
 		callerContextUses.append(false)
 		var signature: Signature? = nil
 		if lexer.peek() == "(" {
+			readsConstructorSignature = keyword == .submethod && name == "BUILD"
 			signature = try parseSignature(ofMethod: true)
+			readsConstructorSignature = false
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
 		}

@@ -148,7 +148,7 @@ enum CharacterMethods {
 		runtime.registerRoutine("index", indexRoutine)
 		runtime.registerRoutine("rindex", rindexRoutine)
 		runtime.registerRoutine("indices", indicesRoutine)
-		let shape = RoutineSignature("($, $, $?, *%)", required: 2, most: 3)
+		let shape = RoutineSignature(.value, .value, .optional, .named)
 		runtime.declareSignature(of: "index", shape)
 		runtime.declareSignature(of: "rindex", shape)
 		runtime.declareSignature(of: "indices", shape)

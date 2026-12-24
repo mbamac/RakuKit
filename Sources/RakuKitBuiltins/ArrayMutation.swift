@@ -52,7 +52,7 @@ enum ArrayMutation {
 	// registered before keep their numbers.
 	static func installComposers(into runtime: inout Runtime) {
 		runtime.registerRoutine("circumfix:<[ ]>", arrayComposer)
-		runtime.declareSignature(of: "circumfix:<[ ]>", RoutineSignature("(Mu $?, *%)", required: 0, most: 1))
+		runtime.declareSignature(of: "circumfix:<[ ]>", RoutineSignature(.optionalAnything, .named))
 		runtime.registerRoutine("circumfix:<{ }>", hashComposer)
 	}
 

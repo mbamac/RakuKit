@@ -392,7 +392,7 @@ struct RoutineErrorTests {
 
 	@Test("signatures and traits outside the supported subset are not yet implemented", arguments: [
 		"sub f(\"a$x\") { }",
-		"sub f(::T $a) { }", "module { }",
+		"module { }",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)

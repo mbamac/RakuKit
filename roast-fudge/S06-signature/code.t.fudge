@@ -1,0 +1,2 @@
+# A parameter defaulting to its own name works.
+~~ lives-ok { foo },

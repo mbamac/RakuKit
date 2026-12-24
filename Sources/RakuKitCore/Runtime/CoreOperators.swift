@@ -651,7 +651,26 @@ enum CoreOperators {
 	}
 
 	/// `~` on any two operands.
+	///
+	/// Two strings are joined in line; everything else, which may call a
+	/// method, is one call of a function that hands back a value. The
+	/// callers, the loop of the interpreter among them, then hold no text
+	/// across a call and call nothing whose way of being called depends
+	/// on the order in which the optimizer reaches them.
+	@inline(__always)
 	static func concat(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Value {
+		let left = runtime.heap.decont(lhs)
+		let right = runtime.heap.decont(rhs)
+		if runtime.heap.isStr(left), runtime.heap.isStr(right) {
+			// Both texts are copied out before the allocation.
+			return runtime.heap.makeStr(runtime.heap.string(of: left) + runtime.heap.string(of: right))
+		}
+		return try concatAny(&runtime, lhs, rhs)
+	}
+
+	// `~` on operands that are not both strings.
+	@inline(never)
+	static func concatAny(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Value {
 		// Both texts are copied out as Swift strings, so nothing on the heap
 		// has to survive between the two coercions and the allocation.
 		let left: String

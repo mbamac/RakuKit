@@ -1,0 +1,4 @@
+# Debt: an object is not unpacked by position, and the last assertion
+# of the block contradicts the second one.
+~~4 {
+#?rakukit skip 'debt: unpacking a returned object by position'

@@ -103,12 +103,20 @@ public struct RoutineSignature: Sendable, Equatable {
 	public var required: Int
 	/// The most positional arguments it takes; `nil` for no limit.
 	public var most: Int?
+	/// The parameters one by one, in the order of the signature, for a
+	/// routine that says more than how many arguments it takes; empty
+	/// when it does not. They are what the signature of the routine as a
+	/// value is made of (``Runtime/makeSignatureDescriptor(name:parameters:returnType:)``),
+	/// and what a call written with arguments of known types is checked
+	/// against while a program is compiled.
+	public var parameters: [ParameterInfo]
 
 	/// Describes the parameters of a built-in routine.
-	public init(_ shown: String, required: Int, most: Int?) {
+	public init(_ shown: String, required: Int, most: Int?, parameters: [ParameterInfo] = []) {
 		self.shown = shown
 		self.required = required
 		self.most = most
+		self.parameters = parameters
 	}
 }
 

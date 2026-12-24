@@ -163,8 +163,25 @@ enum CoreCaptures {
 		runtime.heap.makeStr(definiteText(&runtime, arguments[0]))
 	}
 
+	// The short name of the type, behind the last `::`, in parentheses.
 	static func definiteGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		runtime.heap.makeStr("(" + definiteText(&runtime, arguments[0]) + ")")
+		let text = definiteText(&runtime, arguments[0])
+		// The smiley is behind a single colon; the packages in front of
+		// the name end in two.
+		let scalars = Array(text.unicodeScalars)
+		var start = 0
+		var index = 0
+		while index + 1 < scalars.count {
+			if scalars[index] == ":" && scalars[index + 1] == ":" {
+				start = index + 2
+				index += 2
+			} else {
+				index += 1
+			}
+		}
+		var short = ""
+		short.unicodeScalars.append(contentsOf: scalars[start...])
+		return runtime.heap.makeStr("(" + short + ")")
 	}
 
 	// `is default(value)` on a variable. Two arguments: the variable as it
@@ -194,40 +211,124 @@ enum CoreCaptures {
 	}
 
 	// The check of what a routine gives back against the type written
-	// after `-->`. Four arguments: the value, the type object, what the
-	// type says about being defined (0 nothing, 1 an instance, 2 a type
-	// object) and the type as written. `Nil` and a failure pass whatever
-	// the type; the value is given back as it came.
+	// after `-->`. Four arguments: the value; the type, as a type object
+	// or as what a type parameter holds; what the type says about being
+	// defined (0 nothing, 1 an instance, 2 a type object, 3 for a native
+	// type, whose values are the plain ones of the type) and the type as
+	// written, or `Nil` for a type known only now. `Nil` and a failure
+	// pass whatever the type. What comes back is what the routine gives:
+	// the value as it came, or what a coercion made of it.
 	static func returnTypeCheck(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(4, arguments, "return-type-check", &runtime)
 		let value = runtime.heap.decont(arguments[0])
 		if value == runtime.nilValue || runtime.isFailure(value) {
 			return arguments[0]
 		}
-		let wanted = runtime.heap.typeID(of: runtime.heap.decont(arguments[1]))
 		let definedness = runtime.heap.decont(arguments[2])
-		let type = runtime.heap.typeID(of: value)
-		var fits = wanted == .mu || type == wanted || (type != .null && runtime.typeConforms(type, to: wanted))
-		if !fits && wanted != .null && runtime.containerElementType(of: wanted) != nil {
-			// `Array[T]`, `Positional[T]`: no object has such a type as
-			// its own; an array with elements of the type is one.
-			fits = runtime.isTypedContainer(value, of: wanted)
+		var asked = definedness.isInt ? definedness.intValue : 0
+		// The common case first, before anything is asked of the tables
+		// of types: an instance whose own type is the one written, with
+		// nothing said about being defined. No instance has a subset or
+		// a type that narrows or coerces as its own type, so such a type
+		// never ends here.
+		let plain = runtime.heap.decont(arguments[1])
+		if asked == 0, plain.isObject, runtime.heap.header(of: plain.ref).isTypeObject,
+			runtime.heap.typeID(of: value) == runtime.heap.typeID(of: plain),
+			!value.isObject || !runtime.heap.header(of: value.ref).isTypeObject
+		{
+			return arguments[0]
 		}
-		if fits && definedness.isInt && definedness.intValue != 0 {
-			fits = runtime.heap.isDefined(value) == (definedness.intValue == 1)
+		let parts = CoreLateTypes.parts(&runtime, arguments[1])
+		var wanted = parts.type
+		if asked >= 4, wanted != .null {
+			// A coercion into a type known only now (`--> T:D()`): the
+			// type that coerces into it from anything, made here; what
+			// it asks about being defined is part of it.
+			asked -= 4
+			var narrowed = parts.definedness
+			if asked == 1 {
+				narrowed = .defined
+			} else if asked == 2 {
+				narrowed = .undefined
+			}
+			wanted = runtime.coercionType(target: wanted, definedness: narrowed, source: .any)
+			asked = 0
+		}
+		let type = runtime.heap.typeID(of: value)
+		if asked == 3 {
+			// A value of the type the native one keeps, and an instance.
+			if type != .null && runtime.heap.isDefined(value) && (type == wanted || runtime.typeConforms(type, to: wanted)) {
+				return arguments[0]
+			}
+			let kind = wanted == .int ? "integer" : wanted == .num ? "number" : "string"
+			throw runtime.raise(.adHoc, "This type cannot unbox to a native \(kind): P6opaque, \(runtime.typeName(of: value))")
+		}
+		var wantsDefined = parts.definedness
+		if asked == 1 {
+			wantsDefined = .defined
+		} else if asked == 2 {
+			wantsDefined = .undefined
+		}
+		var fits = false
+		if wanted != .null, wantsDefined != .any, runtime.coercionSource(of: wanted) == .null,
+			!runtime.fitsDefinedness(value, wantsDefined)
+		{
+			// Not defined the way the type asks: no condition of a subset
+			// is asked about such a value.
+		} else if wanted != .null && (runtime.isCoercionType(wanted) || runtime.types.isSubset(wanted)) {
+			// A type that narrows or coerces, or a subset: the functions
+			// of those types answer, and run what the type runs. The
+			// arguments lie in registers of the caller.
+			let made = try runtime.coerced(arguments[0], through: wanted)
+			if !made.isAbsent {
+				if runtime.isFailure(made) {
+					return made
+				}
+				let target = runtime.coercionTarget(of: wanted)
+				if made != value, target != wanted, runtime.types.isSubset(target) {
+					// What the coercion made is of the type the subset
+					// refines; the conditions of the subset are still to
+					// be met.
+					let scope = runtime.heap.openScope()
+					defer { runtime.heap.closeScope(scope) }
+					let kept = runtime.heap.keep(made)
+					if try !runtime.meetsConditions(kept, of: target) {
+						let method = runtime.types.name(of: runtime.types.subsetBase(of: target))
+						throw runtime.impossibleCoercion(
+							from: type, to: target, "method \(method) returned an instance of \(runtime.typeName(of: kept))")
+					}
+				}
+				if runtime.fitsDefinedness(made, wantsDefined) {
+					return made == value ? arguments[0] : made
+				}
+			}
+		} else {
+			fits = wanted == .mu || type == wanted || (type != .null && runtime.typeConforms(type, to: wanted))
+			if !fits && wanted != .null && runtime.containerElementType(of: wanted) != nil {
+				// `Array[T]`, `Positional[T]`: no object has such a type as
+				// its own; an array with elements of the type is one.
+				fits = runtime.isTypedContainer(value, of: wanted)
+			}
+			if fits && wantsDefined != .any {
+				fits = runtime.heap.isDefined(value) == (wantsDefined == .defined)
+			}
 		}
 		if fits {
 			return arguments[0]
 		}
-		let written = try runtime.stringify(arguments[3])
+		let text = runtime.heap.decont(arguments[3])
+		let written = runtime.heap.isStr(text) ? runtime.heap.string(of: text) : CoreLateTypes.text(&runtime, arguments[1])
 		var shown = runtime.describeAsWritten(value)
+		var told = "expected \(written) but got \(shown)"
 		if wanted != .null, runtime.containerElementType(of: wanted) != nil, runtime.listElementType(value) == nil {
-			// An array that only happens to hold the right values.
+			// An array that only happens to hold the right values. The
+			// longer sentence is broken into lines at its spaces.
 			shown += ". You have to pass an explicitly typed array, not one that just might happen to contain elements of the correct type."
+			told = Runtime.wrapWords("expected \(written) but got \(shown)")
 		}
 		throw runtime.raiseTypeCheck(
 			ExceptionName("X::TypeCheck::Return"),
-			"Type check failed for return value; expected \(written) but got \(shown)",
+			"Type check failed for return value; \(told)",
 			expected: wanted == .null ? nil : wanted,
 			got: arguments[0]
 		)
@@ -334,7 +435,227 @@ enum CoreCaptures {
 	}
 }
 
+// Types that are known only when the code runs: what a type parameter of a
+// signature stands for (`::T`), and the class a role is composed into
+// (`::?CLASS`). Such a type is a value in a register, a type object or what
+// `Type:D` gives, and the places typed with it ask the routines here.
+//
+// The helpers take the runtime `inout`: a method that only reads it would
+// be handed a copy of the whole structure.
+enum CoreLateTypes {
+	// The bits of the third argument of `typedParameter`.
+	static let wantsDefined: Int64 = 1
+	static let wantsUndefined: Int64 = 2
+	static let coerces: Int64 = 4
+	static let asksElements: Int64 = 8
+
+	// What a type kept as a value stands for: the type, and what it asks
+	// about a value being defined.
+	static func parts(_ runtime: inout Runtime, _ typeValue: Value) -> (type: TypeID, definedness: ParameterInfo.Definedness) {
+		let content = runtime.heap.decont(typeValue)
+		if content.isObject, runtime.classSupport.definiteType != .null,
+			runtime.heap.typeID(of: content) == runtime.classSupport.definiteType,
+			!runtime.heap.header(of: content.ref).isTypeObject
+		{
+			let type = runtime.heap.typeID(of: runtime.heap.field(content.ref, DefiniteTypeLayout.type))
+			let wantsDefined = runtime.heap.field(content.ref, DefiniteTypeLayout.wantsDefined).intValue != 0
+			return (type, wantsDefined ? .defined : .undefined)
+		}
+		return (runtime.heap.typeID(of: content), .any)
+	}
+
+	// The type as a message names it: `Int`, `Int:D`, `Int(Str)`.
+	static func text(_ runtime: inout Runtime, _ typeValue: Value) -> String {
+		let found = parts(&runtime, typeValue)
+		var name = found.type == .null ? "<absent>" : runtime.types.name(of: found.type)
+		switch found.definedness {
+		case .any:
+			break
+		case .defined:
+			name += ":D"
+		case .undefined:
+			name += ":U"
+		}
+		return name
+	}
+
+	// Tells whether a value is the record of the call a `multi` candidate
+	// was given, with candidates left to try.
+	static func isOpenRecord(_ runtime: inout Runtime, _ record: Value) -> Bool {
+		record.isObject && runtime.heap.typeID(of: record) == .storage
+			&& Int(runtime.heap.header(of: record.ref).fieldCount) == CallRecordLayout.fieldCount
+			&& runtime.heap.isDispatcher(runtime.heap.field(record.ref, CallRecordLayout.dispatcher))
+			&& runtime.heap.field(record.ref, CallRecordLayout.remaining).isObject
+	}
+
+	// See `Runtime.typedParameterRoutineName`. The arguments lie in the
+	// registers of the caller, which roots them.
+	static func typedParameter(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(7, arguments, Runtime.typedParameterRoutineName, &runtime)
+		let written = parts(&runtime, arguments[1])
+		guard written.type != .null else {
+			throw runtime.fail(.invalidOperand, "\(Runtime.typedParameterRoutineName) needs a type")
+		}
+		let mode = runtime.heap.decont(arguments[2])
+		let bits = mode.isInt ? mode.intValue : 0
+		var definedness = written.definedness
+		if bits & wantsDefined != 0 {
+			definedness = .defined
+		} else if bits & wantsUndefined != 0 {
+			definedness = .undefined
+		}
+		let value = runtime.heap.decont(arguments[0])
+		let name = runtime.heap.isStr(arguments[3]) ? runtime.heap.string(of: arguments[3]) : ""
+		var wanted = written.type
+		var taken = Value.absent
+		if bits & asksElements != 0 {
+			// An array is asked what its elements are held to; anything
+			// else the sigil took is not asked here.
+			if runtime.heap.isList(value), runtime.heap.isDefined(value) {
+				if let held = runtime.listElementType(value) {
+					let element = parts(&runtime, held).type
+					if element == wanted || runtime.typeConforms(element, to: wanted) {
+						taken = arguments[0]
+					}
+				}
+			} else {
+				taken = arguments[0]
+			}
+		} else if bits & coerces != 0 {
+			var source = TypeID.any
+			let from = runtime.heap.decont(arguments[4])
+			if from != runtime.nilValue {
+				let found = parts(&runtime, from)
+				source = found.type
+				if found.definedness != .any {
+					source = runtime.coercionType(target: found.type, definedness: found.definedness, source: .null)
+				}
+			}
+			wanted = runtime.coercionType(target: written.type, definedness: definedness, source: source)
+			taken = try runtime.coerced(arguments[0], through: wanted)
+		} else if try runtime.belongs(value, to: wanted) {
+			if !runtime.fitsDefinedness(value, definedness) {
+				let routine = runtime.heap.isStr(arguments[6]) ? runtime.heap.string(of: arguments[6]) : ""
+				throw concretenessFailure(&runtime, parameter: name, routine: routine, wanted, definedness, value)
+			}
+			taken = arguments[0]
+		}
+		if !taken.isAbsent {
+			return taken
+		}
+		if isOpenRecord(&runtime, arguments[5]) {
+			// The candidate does not take the call: the code that called
+			// dispatches on. Fails when no candidate is left.
+			_ = try runtime.nextCandidate(ofRecord: arguments[5].ref)
+			return .absent
+		}
+		var expected = runtime.types.name(of: wanted)
+		if bits & coerces == 0, definedness != .any {
+			expected += definedness == .defined ? ":D" : ":U"
+		}
+		if bits & asksElements != 0 {
+			expected = (runtime.heap.isHash(value) ? "Associative[" : "Positional[") + expected + "]"
+		}
+		throw runtime.bindingTypeFailure(name, expected: expected, type: wanted, value)
+	}
+
+	// The failure of an argument of the right type that is a type object
+	// where the parameter asks for an instance, or the other way round.
+	// One whole sentence for each case, broken into lines afterwards.
+	static func concretenessFailure(
+		_ runtime: inout Runtime, parameter: String, routine: String, _ type: TypeID, _ definedness: ParameterInfo.Definedness, _ value: Value
+	) -> Raise {
+		let wanted = runtime.types.name(of: type)
+		let got = runtime.typeName(of: value)
+		let sentence: String
+		if definedness == .defined {
+			sentence = "Parameter '\(parameter)' of routine '\(routine)' must be an object instance of type '\(wanted)', not a type object of type '\(got)'. Did you forget a '.new'?"
+		} else {
+			sentence = "Parameter '\(parameter)' of routine '\(routine)' must be a type object of type '\(wanted)', not an object instance of type '\(got)'. Did you forget a 'multi'?"
+		}
+		let exception = runtime.defineExceptionType(.invalidConcreteness)
+		if runtime.types.classInfo(exception) != nil {
+			// A class declared in the language says both by the names of
+			// the types, as strings.
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let expected = runtime.heap.keep(runtime.heap.makeStr(wanted))
+			let passed = runtime.heap.keep(runtime.heap.makeStr(got))
+			let made = runtime.heap.keep(
+				runtime.makeException(
+					.invalidConcreteness, message: Runtime.wrapWords(sentence), fields: [(name: "expected", value: expected), (name: "got", value: passed)]))
+			return runtime.raise(exception: made)
+		}
+		return runtime.raiseTypeCheck(.invalidConcreteness, Runtime.wrapWords(sentence), expected: type, got: value)
+	}
+
+	// See `Runtime.typedVariableRoutineName`. The arguments lie in the
+	// registers of the caller, which roots them.
+	static func typedVariable(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(3, arguments, Runtime.typedVariableRoutineName, &runtime)
+		let written = parts(&runtime, arguments[1])
+		guard written.type != .null else {
+			throw runtime.fail(.invalidOperand, "\(Runtime.typedVariableRoutineName) needs a type")
+		}
+		let mode = runtime.heap.decont(arguments[2])
+		let bits = mode.isInt ? mode.intValue : 0
+		var definedness = written.definedness
+		if bits & wantsDefined != 0 {
+			definedness = .defined
+		} else if bits & wantsUndefined != 0 {
+			definedness = .undefined
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let target = arguments[0]
+		// What the variable starts with, and goes back to: the type
+		// object of the type a value has in the end.
+		let initial = Value.object(runtime.types.typeObject(of: runtime.coercionTarget(of: runtime.types.subsetBase(of: written.type))))
+		if target.isContainer {
+			let old = runtime.heap.field(target.ref, ScalarLayout.descriptor).ref
+			let name = runtime.heap.string(of: runtime.heap.field(old, DescriptorLayout.name))
+			let descriptor = runtime.makeDescriptor(constraint: written.type, defaultValue: initial, name: name, definedness: definedness)
+			runtime.heap.setField(target.ref, ScalarLayout.descriptor, .object(descriptor))
+			runtime.heap.setField(target.ref, ScalarLayout.value, initial)
+			return target
+		}
+		if runtime.heap.isArray(target) && runtime.heap.isDefined(target) {
+			let old = runtime.elementDescriptor(target.ref)
+			let name = runtime.heap.string(of: runtime.heap.field(old, DescriptorLayout.name))
+			let descriptor = runtime.makeDescriptor(constraint: written.type, defaultValue: initial, name: name, definedness: definedness)
+			runtime.heap.setField(target.ref, ListLayout.descriptor, .object(descriptor))
+			return target
+		}
+		if runtime.heap.isHash(target) && runtime.heap.isDefined(target) {
+			let old = runtime.hashElementDescriptor(target.ref)
+			let name = runtime.heap.string(of: runtime.heap.field(old, DescriptorLayout.name))
+			let descriptor = runtime.makeDescriptor(constraint: written.type, defaultValue: initial, name: name, definedness: definedness)
+			runtime.heap.setField(target.ref, HashLayout.descriptor, .object(descriptor))
+			return target
+		}
+		throw runtime.raise(.adHoc, "Cannot give a type to \(runtime.describeForMessage(target))")
+	}
+}
+
 extension Runtime {
+	/// The name of the routine that checks an argument against a type
+	/// known only when the code runs. Seven arguments: the argument as it
+	/// came; the type, as a type parameter holds it; a number (1 for
+	/// `:D`, 2 for `:U`, 4 added for a coercion, 8 for a type written in
+	/// front of `@` or `%`, which is asked of the elements); the name of
+	/// the parameter; the type a coercion takes values of, or `Nil`; the
+	/// record of the call of a `multi` candidate, or `Nil`; the name of
+	/// the routine. It returns what the parameter holds, or nothing when
+	/// the call was handed on to another candidate.
+	public static let typedParameterRoutineName = "typed parameter"
+
+	/// The name of the routine that gives a variable a type known only
+	/// when the code runs (`my T $x`). Three arguments: the variable as it
+	/// is (the container of a scalar, an array or a hash); the type; 1 for
+	/// `:D`, 2 for `:U`, 0 otherwise. A scalar starts over with the type
+	/// object of the type.
+	public static let typedVariableRoutineName = "typed variable"
+
 	/// The name of the type of argument lists kept as values.
 	public static let captureTypeName = "Capture"
 
@@ -413,12 +734,43 @@ extension Runtime {
 
 	// A type narrowed to instances or to type objects, as a value.
 	// `type` has to be reachable from a root: the allocation can collect.
+	//
+	// There is one such value for each type and each of the two ways of
+	// narrowing it, so that `Int:D` written twice is the same object. It
+	// is kept in a variable of the runtime under a name no program can
+	// write, which is what keeps it alive and takes it into a saved
+	// state.
 	mutating func makeDefiniteType(_ type: Value, wantsDefined: Bool) -> Value {
 		let made = definiteTypeType()
+		var cell = Value.absent
+		if type.isObject, heap.header(of: type.ref).isTypeObject {
+			let key = "$\(Runtime.definiteTypeName) \(heap.typeID(of: type).raw)\(wantsDefined ? ":D" : ":U")"
+			cell = globalVariable(key)
+			let kept = heap.decont(cell)
+			if kept.isObject, heap.typeID(of: kept) == made, !heap.header(of: kept.ref).isTypeObject {
+				return kept
+			}
+		}
+		// The variable is held by the runtime, the type by the caller.
 		let object = heap.allocate(type: made, fieldCount: DefiniteTypeLayout.fieldCount)
 		heap.setField(object, DefiniteTypeLayout.type, type)
 		heap.setField(object, DefiniteTypeLayout.wantsDefined, .int(wantsDefined ? 1 : 0))
+		if cell.isContainer {
+			heap.setField(cell.ref, ScalarLayout.value, .object(object))
+		}
 		return .object(object)
+	}
+
+	/// The value `Type:D` or `Type:U` stands for where it is written as
+	/// a value: the one object there is for the type and the way it is
+	/// narrowed.
+	///
+	/// - Parameters:
+	///   - type: The type that is narrowed.
+	///   - wantsDefined: `true` for `:D`, `false` for `:U`.
+	/// - Returns: The value; it is kept alive by the runtime.
+	public mutating func definiteTypeValue(of type: TypeID, wantsDefined: Bool) -> Value {
+		makeDefiniteType(.object(types.typeObject(of: type)), wantsDefined: wantsDefined)
 	}
 
 	/// Tells whether a value is a `Capture` that is not a type object.
@@ -447,7 +799,13 @@ extension Runtime {
 
 	// What a parameter written `|c` holds: the positional arguments from
 	// `start` on and the named arguments no parameter asked for.
-	mutating func makeCapture(of arguments: CallArguments, from start: Int, declaredBy info: UnsafeMutablePointer<CodePayload>) -> Value {
+	//
+	// `slot` is the number of the parameter itself: only the named
+	// parameters in front of it have taken their arguments away, so one
+	// written behind it leaves its argument in the capture as well.
+	mutating func makeCapture(
+		of arguments: CallArguments, from start: Int, declaredBy info: UnsafeMutablePointer<CodePayload>, before slot: Int = Int.max
+	) -> Value {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let list = heap.keep(makeEmptyList(type: .list, capacity: max(arguments.positionalCount - start, 0)))
@@ -464,7 +822,7 @@ extension Runtime {
 		if let names = arguments.names, let named = arguments.named {
 			index = 0
 			while index < arguments.namedCount {
-				if !isDeclaredName(arguments, index, info) {
+				if !isDeclaredName(arguments, index, info, before: slot) {
 					// A name passed twice keeps the argument passed last.
 					hashBind(hash.ref, key: symbols.name(of: Symbol(id: names[index])), named[index])
 				}

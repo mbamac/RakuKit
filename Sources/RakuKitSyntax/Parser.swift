@@ -110,7 +110,31 @@ public struct Parser {
 	/// A character that ends the expression being parsed where an infix
 	/// operator could start with it: the `>` that closes `<name: args>` in
 	/// a regex. Inside parentheses and braces it does not count.
-	var expressionStopper: Unicode.Scalar? = nil
+	var expressionStopper: ExpressionStopper? = nil
+
+	/// What ends an expression although an operator could go on with it.
+	enum ExpressionStopper: Equatable {
+		/// A character that closes what the expression stands in.
+		case scalar(Unicode.Scalar)
+		/// The arrow in front of what a signature gives back: after a
+		/// default value or a condition, `-->` is neither a decrement and
+		/// a comparison nor a subtraction.
+		case returnArrow
+	}
+
+	/// True when the expression being parsed ends at `position` because
+	/// of ``expressionStopper``.
+	func expressionStops(at position: Int) -> Bool {
+		switch expressionStopper {
+		case nil:
+			return false
+		case .scalar(let stopper):
+			return lexer.scalar(at: position) == stopper
+		case .returnArrow:
+			return lexer.scalar(at: position) == "-" && lexer.scalar(at: position + 1) == "-"
+				&& lexer.scalar(at: position + 2) == ">"
+		}
+	}
 
 	/// True once a package, a class or a role has been declared, with a
 	/// block or for the rest of the file: after that, no package can take
@@ -125,6 +149,27 @@ public struct Parser {
 
 	/// How many signatures nested in a parameter enclose the cursor.
 	var subSignatureDepth = 0
+
+	/// The modules and packages declared with a block so far, by name,
+	/// with the keyword of each: a name among them is no type, and the
+	/// error for it in the place of one says what it is instead.
+	var declaredPackageKeywords: [String: PackageKeyword] = [:]
+
+	/// Set in front of a block that is run where it stands with nothing
+	/// handed to it, so that it cannot get placeholder parameters: the
+	/// block in a quoted text, and `when` and `default` in a `CATCH` or
+	/// `CONTROL` block. The block that opens next takes the flag down.
+	var nextBlockTakesNoPlaceholders = false
+
+	/// True while the signature of `submethod BUILD` is read: the object
+	/// it gets is still being built, so a parameter cannot stand for a
+	/// call of one of its methods (`$.x`).
+	var readsConstructorSignature = false
+
+	/// How many open scopes have a signature that names the value given
+	/// back (`--> 5`). Only above zero does a `return` have to be checked
+	/// for arguments.
+	var openReturnValues = 0
 
 	/// The declarator of the list of variables being read as a signature
 	/// (`my (…) := …`); nil anywhere else. The parameters read meanwhile
@@ -194,6 +239,21 @@ public struct Parser {
 		/// The attributes declared directly in the scope (the body of a
 		/// class or a role) without a twigil, each as sigil and name.
 		var attributeAliases: Set<String> = []
+		/// The names the parameters of the scope give to the types of
+		/// their arguments (`::T`), in source order.
+		var typeCaptures: [String] = []
+		/// The variables without a twigil used directly in the scope
+		/// while it could still get placeholder parameters, each as it is
+		/// written: a placeholder of such a name would change what the
+		/// name meant further up.
+		var usedVariables: Set<String> = []
+		/// The value the signature of the scope names after `-->`, as
+		/// written; nil without one. A `return` in the scope may then not
+		/// name a value.
+		var returnValueText: String? = nil
+		/// The scope is a block that takes no arguments wherever it runs,
+		/// so a placeholder variable in it has nothing to stand for.
+		var refusesPlaceholders = false
 	}
 
 	/// True when the name, written with its sigil, stands at this point
@@ -359,6 +419,9 @@ public struct Parser {
 		if scopeFacts.count > 1 {
 			let closed = scopeFacts.removeLast()
 			openAttributeAliases -= closed.attributeAliases.count
+			if closed.returnValueText != nil {
+				openReturnValues -= 1
+			}
 			return closed
 		}
 		return ScopeFacts()
@@ -1110,26 +1173,24 @@ public struct Parser {
 		var signatureEnd = signatureStart
 		var parameters: [Parameter] = []
 		var zone = ParameterZone.required
-		var returnType: TypeConstraint? = nil
+		var returns: ReturnSpecification? = nil
+		var multiInvocantCount: Int? = nil
 		while lexer.peek() != "{" {
 			if lexer.isAtEnd {
 				throw makeError(.missing(what: "block"), at: signatureEnd)
 			}
-			if lexer.matches("-->") {
-				// The type of what the block gives back ends the parameters.
-				let arrow = lexer.position
-				lexer.advance(3)
-				try lexer.skipWhitespace()
-				guard let type = try parseTypeConstraint() else {
-					throw notYetImplemented("Return values in signatures that are not the name of a type", at: arrow)
-				}
-				returnType = type
+			if lexer.peek() == "-" && lexer.matches("-->") {
+				// What the block gives back ends the parameters.
+				let specification = try parseReturnSpecification(closing: "{")
+				signatureEnd = specification.end
+				returns = specification
+				break
+			}
+			if lexer.peek() == ";" {
+				try parseParameterSemicolons(after: parameters.count, into: &multiInvocantCount)
 				signatureEnd = lexer.position
 				try lexer.skipWhitespace()
-				guard lexer.peek() == "{" else {
-					throw makeError(.malformed(what: "return value"), at: signatureEnd)
-				}
-				break
+				continue
 			}
 			let parsed = try parseParameter()
 			var parameter = parsed.0
@@ -1142,7 +1203,7 @@ public struct Parser {
 				// parameter that may be left out has no container to get.
 				parameter.traits = [.rw]
 			}
-			try checkOrder(of: parameter, zone: &zone)
+			try checkOrder(of: parameter, zone: &zone, after: parameters)
 			parameters.append(parameter)
 			signatureEnd = lexer.position
 			if hasInvocantMarker {
@@ -1153,12 +1214,19 @@ public struct Parser {
 			if lexer.peek() == "," {
 				lexer.advance()
 				try lexer.skipWhitespace()
-			} else if lexer.peek() != "{" && !lexer.matches("-->") {
+			} else if lexer.peek() != "{" && lexer.peek() != ";" && !lexer.matches("-->") {
 				throw makeError(.missing(what: "block"), at: signatureEnd)
 			}
 		}
-		let signature = Signature(
-			parameters: parameters, returnType: returnType, range: SourceRange(signatureStart, signatureEnd))
+		var signature = Signature(
+			parameters: parameters, returnType: returns?.type, range: SourceRange(signatureStart, signatureEnd))
+		if let value = returns?.value {
+			signature.returnValue = value
+			noteReturnValue(value)
+		}
+		if let multiInvocantCount {
+			signature.multiInvocantCount = multiInvocantCount
+		}
 		let body = try parseBraces(scope: scope)
 		closeScope()
 		return PointyBlock(signature: signature, body: body)
@@ -1225,6 +1293,10 @@ public struct Parser {
 		try lexer.skipWhitespace()
 		guard lexer.peek() == "{" else {
 			throw makeError(.missing(what: "block"), at: keywordEnd)
+		}
+		if scopeFacts[scopeFacts.count - 1].kind == .handler {
+			// What a handler falls back on is run by the handler itself.
+			nextBlockTakesNoPlaceholders = true
 		}
 		let body = try parseBlock()
 		let statement = WhenStatement(condition: nil, body: body, keywordRange: SourceRange(start, keywordEnd))
@@ -1523,6 +1595,10 @@ public struct Parser {
 	/// in that scope; the cursor is on the opening brace.
 	mutating func parseBlockWithFacts() throws -> (block: Block, facts: ScopeFacts) {
 		let scope = openScope(.block)
+		if nextBlockTakesNoPlaceholders {
+			scopeFacts[scopeFacts.count - 1].refusesPlaceholders = true
+			nextBlockTakesNoPlaceholders = false
+		}
 		let block = try parseBraces(scope: scope)
 		let facts = closeScope()
 		return (block, facts)

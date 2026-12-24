@@ -142,6 +142,81 @@ extension Runtime {
 		return made
 	}
 
+	// MARK: `Callable[T]`
+
+	/// Tells whether a type takes the type code returns as an argument:
+	/// the built-in role `Callable`.
+	public func takesReturnType(_ type: TypeID) -> Bool {
+		builtinRoles[type.raw] == .callable
+	}
+
+	// The type `Callable[T]` was made with; nil for every other type.
+	func callableArgument(of type: TypeID) -> TypeID? {
+		guard let returned = containerElementTypes[type.raw], let base = types.parents(of: type).first,
+			builtinRoles[base.raw] == .callable
+		else {
+			return nil
+		}
+		return returned
+	}
+
+	// Whether a type passes for `Callable[T]`: it is the type of code
+	// that says it returns a type that is `T` or passes for it, narrowed
+	// to instances or to type objects when `T` is. Code that says nothing
+	// of what it returns passes for no `Callable[T]`.
+	func conformsToCallable(_ type: TypeID, _ asked: TypeID, _ wantsDefinedness: ParameterInfo.Definedness) -> Bool {
+		for member in types.mro(of: type) {
+			guard let held = callableArgument(of: member) else {
+				continue
+			}
+			let holds = containerElementDefinedness[member.raw] ?? .any
+			if wantsDefinedness != .any && holds != wantsDefinedness {
+				continue
+			}
+			if held == asked || types.isSubtype(held, of: asked) || (builtinRoles[asked.raw] != nil && typeConforms(held, to: asked)) {
+				return true
+			}
+		}
+		return false
+	}
+
+	/// The type of the code of one kind that says it returns a type: a
+	/// type below the kind (`Sub`, `Method`, `Block`) and below
+	/// `Callable[T]`, named after both (`Sub+{Callable[Int]}`), the same
+	/// one every time. Code that declares what it returns is of it, so
+	/// that the type tables answer what the code passes for.
+	///
+	/// - Parameters:
+	///   - base: The kind of the code.
+	///   - returned: The type the code says it returns; a type narrowed
+	///     to instances or to type objects gives `Callable[T:D]` or
+	///     `Callable[T:U]`.
+	/// - Returns: The type; `base` when the runtime has no `Callable`.
+	/// - Throws: ``Raise`` when the type cannot be defined.
+	public mutating func callableMixinType(_ base: TypeID, returns returned: TypeID) throws(Raise) -> TypeID {
+		guard let callable = findType(named: "Callable"), takesReturnType(callable) else {
+			return base
+		}
+		var element = returned
+		var definedness = ParameterInfo.Definedness.any
+		if isCoercionType(returned), coercionSource(of: returned) == .null {
+			element = coercionTarget(of: returned)
+			definedness = coercionDefinedness(of: returned)
+		}
+		let role = try parameterizedPositionalType(callable, element: element, definedness: definedness)
+		// The table of `Array[T]` and `Positional[T]`: the two bits above
+		// the argument hold a value no definedness has, which tells these
+		// entries from theirs.
+		let key = UInt64(base.raw) << 34 | UInt64(3) << 32 | UInt64(role.raw)
+		if let made = containerParameterizations[key] {
+			return made
+		}
+		let name = "\(types.name(of: base))+{\(types.name(of: role))}"
+		let made = try defineUnnamedType(name: name, parents: [base, role])
+		containerParameterizations[key] = made
+		return made
+	}
+
 	// The type of elements `Positional[T]` was made with; nil for every
 	// other type.
 	func positionalArgument(of type: TypeID) -> TypeID? {
@@ -180,6 +255,10 @@ extension Runtime {
 	// answered no.
 	@inline(never)
 	func conformsToPositional(_ type: TypeID, _ wanted: TypeID) -> Bool {
+		if let returned = callableArgument(of: wanted) {
+			// `Callable[T]`: asked of what the code says it returns.
+			return conformsToCallable(type, returned, containerElementDefinedness[wanted.raw] ?? .any)
+		}
 		guard var asked = positionalArgument(of: wanted), var held = declaredElementType(ofType: type) else {
 			return false
 		}
@@ -409,6 +488,13 @@ extension Runtime {
 	/// name; a runtime without it has no such classes.
 	public static let keyedRoleName = "QuantHash"
 
+	/// The name of the class of the prelude whose methods a class made
+	/// with a type of keys runs in place of the ones it inherits: each
+	/// checks a key against the type, or has the type make it, and then
+	/// does what the inherited method does. See
+	/// ``parameterizedKeyedType(_:key:)``.
+	public static let keyTypedMethodsTypeName = "RakuKit::KeyTyped"
+
 	/// Tells whether a type is a class that takes the type of its keys as
 	/// an argument (`Bag[Str]`): a class that does the role named
 	/// ``keyedRoleName``.
@@ -438,6 +524,34 @@ extension Runtime {
 		let name = "\(types.name(of: base))[\(types.name(of: key))]"
 		let made = try defineUnnamedType(name: name, parents: [base])
 		makeClass(of: made)
+		// The methods that check a key before they use it belong to the
+		// class with a type of keys alone: the prelude keeps them in a
+		// class of their own, and the class made here gets each one its
+		// base has a method of the same name for. The base runs none of
+		// them. A runtime without the prelude has no such class.
+		//
+		// Only a method the base has from the class at the bottom, the
+		// one below which no class holds elements under keys, is
+		// replaced: a class of the program that inherits from such a
+		// class and writes the method itself keeps its own.
+		if let template = findType(named: Runtime.keyTypedMethodsTypeName), template != base,
+			let role = findType(named: Runtime.keyedRoleName)
+		{
+			for method in types.ownMethodNames(of: template) {
+				let own = types.findMethod(method, in: template)
+				let inherited = types.findMethod(method, in: base)
+				guard own.kind == .code, own.owner == template, inherited.isPresent else {
+					continue
+				}
+				var isOverridden = false
+				for parent in types.parents(of: inherited.owner) where types.isSubtype(parent, of: role) {
+					isOverridden = true
+				}
+				if !isOverridden {
+					types.addMethod(own, named: method, to: made)
+				}
+			}
+		}
 		types.classesChanged()
 		containerElementTypes[made.raw] = key
 		containerParameterizations[entry] = made
@@ -499,11 +613,90 @@ enum CoreParameterizedContainers {
 		return .object(runtime.types.typeObject(of: key))
 	}
 
+	// `Callable[Int].of`: the type the code is said to return, narrowed
+	// as it was written; `Mu` for `Callable` itself. Code asked the same
+	// answers with what it says it returns.
+	static func callableOf(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		let type = runtime.heap.typeID(of: invocant)
+		if type != .null, let returned = runtime.callableArgument(of: type) {
+			switch runtime.containerElementDefinedness[type.raw] ?? .any {
+			case .any:
+				return .object(runtime.types.typeObject(of: returned))
+			case .defined:
+				return runtime.definiteTypeValue(of: returned, wantsDefined: true)
+			case .undefined:
+				return runtime.definiteTypeValue(of: returned, wantsDefined: false)
+			}
+		}
+		return runtime.returnType(of: invocant)
+	}
+
 	// See `Runtime.checkKeyRoutineName`.
 	static func checkKey(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, Runtime.checkKeyRoutineName, &runtime)
-		guard let wanted = runtime.keyType(of: arguments[0]), wanted != .mu else {
+		// Every read of an element comes through here, and nearly every
+		// container is of a class made with no type: that case leaves
+		// before anything is copied or allocated.
+		guard let wanted = keyTypeInPlace(&runtime, arguments[0]), wanted != .mu else {
 			return arguments[1]
+		}
+		return try checkTypedKey(&runtime, arguments, wanted)
+	}
+
+	// What `Runtime.keyType(of:)` answers, asked of the runtime where it
+	// is: a method that only reads the runtime is handed a copy of the
+	// whole structure, and the linearization as an array is allocated
+	// for every question.
+	@inline(__always)
+	static func keyTypeInPlace(_ runtime: inout Runtime, _ value: Value) -> TypeID? {
+		if runtime.containerElementTypes.isEmpty {
+			// No type was ever written with an argument.
+			return nil
+		}
+		let type = runtime.heap.typeID(of: runtime.heap.decont(value))
+		guard type != .null, type != .array, type != .hash else {
+			return nil
+		}
+		let order = runtime.types.linearization(of: type)
+		var index = 0
+		while index < order.count {
+			let member = order.members[index]
+			index += 1
+			guard let key = runtime.containerElementTypes[member.raw], let base = runtime.types.parents(of: member).first else {
+				continue
+			}
+			// `Array[T]` and `Hash[T]` are in the same table.
+			if base != TypeID.array && base != TypeID.hash {
+				return key
+			}
+		}
+		return nil
+	}
+
+	// The check of a key against the type the class of its container
+	// was made with.
+	@inline(never)
+	static func checkTypedKey(_ runtime: inout Runtime, _ arguments: Arguments, _ wanted: TypeID) throws(Raise) -> Value {
+		if runtime.coercionSource(of: wanted) != .null {
+			// A type that coerces: the key is what the type makes of the
+			// argument, which is what comes back. A failed coercion is
+			// thrown here, where the key would have been used.
+			let made: Value
+			do {
+				made = try runtime.coerced(arguments[1], through: wanted)
+			} catch {
+				// A conversion that fails softly would come back from
+				// this call as a `Failure`; a key has no place for one.
+				throw runtime.asThrown(error)
+			}
+			if !made.isAbsent {
+				if runtime.isFailure(made) {
+					throw runtime.raise(failure: made)
+				}
+				return made
+			}
+			throw runtime.plainBindingTypeFailure(expected: wanted, runtime.heap.decont(arguments[1]))
 		}
 		// The key lies in the register of the call while a condition of
 		// the type runs.

@@ -867,8 +867,8 @@ extension Parser {
 	///   from a term, such a form is no operator.
 	func infixOperator(at position: Int, reportingRefusals: Bool = false) -> InfixMatch? {
 		let first = lexer.scalar(at: position)
-		if let stopper = expressionStopper, first == stopper {
-			// The character closes what the expression stands in.
+		if expressionStopper != nil, expressionStops(at: position) {
+			// What stands here closes what the expression stands in.
 			return nil
 		}
 		if Parser.opensMetaoperator(first, lexer.scalar(at: position + 1)) {
@@ -1047,7 +1047,10 @@ extension Parser {
 				rebound = (name.text, "Types cannot be rebound", true)
 			}
 		case .signatureLiteral:
-			throw notYetImplemented("Binding to a signature that is written as a value", at: start)
+			// The variables the signature names are bound where the
+			// binding stands; whether each of them exists there, and
+			// whether the value fits, shows when the program runs.
+			return
 		default:
 			break
 		}

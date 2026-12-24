@@ -115,6 +115,7 @@ enum NumericOperators {
 	}
 
 	static func absoluteNumber(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try NumberFunctions.refuseFailureType(&runtime, runtime.heap.decont(arguments[0]))
 		let value = try runtime.numifyAny(arguments[0])
 		if runtime.heap.isInteger(value) {
 			let magnitude = runtime.intAbsolute(value)

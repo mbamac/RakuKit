@@ -1760,7 +1760,7 @@ extension Parser {
 				lexer.advance()
 				try lexer.skipWhitespace()
 				let outerStopper = expressionStopper
-				expressionStopper = ">"
+				expressionStopper = .scalar(">")
 				let expression = try parseExpression(tighterThan: .listPrefix)
 				expressionStopper = outerStopper
 				try lexer.skipWhitespace()

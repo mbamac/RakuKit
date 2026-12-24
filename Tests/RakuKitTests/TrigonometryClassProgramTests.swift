@@ -151,10 +151,8 @@ struct TrigonometryClassProgramTests {
 	]
 
 	@Test("exp and the logarithms on the type object of Numeric", arguments: TrigonometryClassProgramTests.methodErrorGapCases)
-	func methodErrorGap(_ testCase: PrintedCase) {
-		withKnownIssue("the methods of exp and the logarithms do not tell a type object of a role apart") {
-			try expectListProgram(testCase)
-		}
+	func methodErrorGap(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let routineErrorCases: [PrintedCase] = [

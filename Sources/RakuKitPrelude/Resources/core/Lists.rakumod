@@ -890,19 +890,24 @@ sub FLAT-LAZY(\source) {
 # attributes, by name; what has no attributes of its own (numbers, text,
 # code, `*`) cannot be taken apart.
 class RakuKit::Core::Mu {
+	# Each attribute is asked of its accessor once, and what the accessor
+	# hands out is kept as it is: an attribute that can be assigned to from
+	# outside stays that variable. A type object is asked the same way: an
+	# accessor written in the class answers, one that reads the attribute
+	# fails as it does anywhere. `Nil` has no attributes.
 	method Capture() {
 		my %hash;
-		if self.defined {
+		unless !self.defined && self.^name eq 'Nil' {
 			for self.^attributes -> $attr {
 				if $attr.has_accessor {
 					my $name = $attr.name.substr(2);
 					unless %hash{$name}:exists {
-						%hash{$name} = self."$name"();
+						%hash{$name} := self."$name"();
 					}
 				}
 			}
 		}
-		Capture.new(hash => %hash)
+		Capture.new(hash => %hash, :as-given)
 	}
 }
 

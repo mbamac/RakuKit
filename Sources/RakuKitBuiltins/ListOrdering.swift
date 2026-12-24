@@ -12,17 +12,17 @@ enum ListOrdering {
 		runtime.addMethod("reverse", to: .any, anyReverse)
 		runtime.addMethod("join", to: .any, anyJoin)
 		runtime.registerRoutine("join", joinRoutine)
-		runtime.declareSignature(of: "join", RoutineSignature("($?, |)", required: 0, most: nil))
+		runtime.declareSignature(of: "join", RoutineSignature(.optional, .rest))
 	}
 
 	// Installed after everything else, so that the native functions
 	// registered before keep their numbers.
 	static func installRoutineForms(into runtime: inout Runtime) {
 		runtime.registerRoutine("head", headRoutine)
-		runtime.declareSignature(of: "head", RoutineSignature("(Mu, |)", required: 1, most: nil))
+		runtime.declareSignature(of: "head", RoutineSignature(.anything, .rest))
 		runtime.registerRoutine("reverse", reverseRoutine)
 		runtime.registerRoutine("tail", tailRoutine)
-		runtime.declareSignature(of: "tail", RoutineSignature("(Mu, |)", required: 1, most: nil))
+		runtime.declareSignature(of: "tail", RoutineSignature(.anything, .rest))
 	}
 
 	// MARK: Routines

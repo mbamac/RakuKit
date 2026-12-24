@@ -8,10 +8,9 @@
 // bound, which is what the stress mode is there to check: an argument that
 // is a `Seq` is produced in the middle of binding.
 //
-// Expected values come from running the language with the reference
-// programs kept outside the repository. Where this program differs from the
-// language on purpose (`+@a` of one `Seq` is an `Array`, a procedure that
-// returns a `Seq` kept in a variable is run), no case is listed.
+// Expected values come from running the language. Where this program differs
+// from it on purpose (a procedure that returns a `Seq` kept in a variable is
+// run), no case is listed.
 
 import RakuKitCompiler
 import RakuKitCore
@@ -75,9 +74,10 @@ struct SlurpySemanticsTests {
 		ValueCase("sub f(+@a) { @a }; f(1..3)", .array([1, 2, 3])),
 		ValueCase("sub f(+@a) { @a }; f()", .array([])),
 		ValueCase("sub f(+@a) { @a }; f(5)", .array([5])),
-		// A Seq as the one argument is produced to its end
-		ValueCase("sub f(+@a) { @a }; f(gather { take 1; take 2 })", .array([1, 2])),
-		ValueCase("sub f(+@a) { @a }; f(gather { take 1; take (2, 3); take 4 })", .array([1, .list([2, 3]), 4])),
+		// A Seq as the one argument is produced to its end, and stays a
+		// list; expected values come from running the language
+		ValueCase("sub f(+@a) { @a }; f(gather { take 1; take 2 })", .list([1, 2])),
+		ValueCase("sub f(+@a) { @a }; f(gather { take 1; take (2, 3); take 4 })", .list([1, .list([2, 3]), 4])),
 		// **@a: every argument is one element
 		ValueCase("sub f(**@a) { @a }; f((1,2),3)", .array([.list([1, 2]), 3])),
 		ValueCase("sub f(**@a) { @a }; f((1,2))", .array([.list([1, 2])])),
@@ -106,7 +106,7 @@ struct SlurpySemanticsTests {
 	@Test("a Seq passed as the one argument is produced once, whatever the order of its work and the body's", arguments: HeapMode.allCases)
 	func seqIsProducedOnce(_ mode: HeapMode) throws {
 		let run = try runProgram("sub f(+@a) { probe(0); @a }; f(gather { probe(1); take 1; probe(2); take 2 })", mode)
-		#expect(run.value == .array([1, 2]), "\(run.summary)")
+		#expect(run.value == .list([1, 2]), "\(run.summary)")
 		#expect(run.probes.sorted { "\($0)" < "\($1)" } == [0, 1, 2], "\(run.probes)")
 	}
 

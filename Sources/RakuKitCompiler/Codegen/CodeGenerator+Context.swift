@@ -353,6 +353,10 @@ extension CodeGenerator {
 			return environment.declaringScope(of: "&" + name, from: lexicalScope) != nil
 		case .methodCall, .invocation, .indirectMethodCall, .infix, .prefix:
 			return true
+		case .listInfix(let reference, _):
+			// An operator that gives a sequence (`1, { … } ... *`): left
+			// unread it is run for what its producer does.
+			return CodeGenerator.sequenceInfixes.contains(reference.canonicalSymbol)
 		case .statementPrefix(let prefix):
 			return prefix.keyword == .gather
 		case .binding:
@@ -365,6 +369,48 @@ extension CodeGenerator {
 			// or adverbs that do not go together, with a failure. A plain
 			// subscript as a statement does nothing and is not looked at.
 			return !subscripted.adverbs.isEmpty
+		default:
+			return false
+		}
+	}
+
+	// The list operators whose result is a sequence made on demand.
+	static let sequenceInfixes: Set<String> = ["...", "...^", "^...", "^...^"]
+
+	// Tells whether a statement is a sequence operator among whose
+	// operands a block is written that ends a loop (`1, { …; last } ... *`):
+	// a sequence that may have no end of its own and still ends, by its
+	// code.
+	static func sequenceEndsByCode(_ statement: Statement) -> Bool {
+		if case .modified(let modified) = statement.kind, modified.loop == nil {
+			return sequenceEndsByCode(modified.body)
+		}
+		guard case .expression(let expression) = statement.kind, case .listInfix(let reference, let operands) = expression.kind,
+			sequenceInfixes.contains(reference.canonicalSymbol)
+		else {
+			return false
+		}
+		for operand in operands where holdsEndingBlock(operand) {
+			return true
+		}
+		return false
+	}
+
+	// Tells whether an operand of a list operator is, or lists, a block
+	// with a `last` in it.
+	static func holdsEndingBlock(_ expression: Expr) -> Bool {
+		switch expression.kind {
+		case .block(let block):
+			return TreeSurvey.calls("last", in: block.statements)
+		case .arrowBlock(let arrow):
+			return TreeSurvey.calls("last", in: arrow.body.statements)
+		case .listInfix(_, let operands):
+			for operand in operands where holdsEndingBlock(operand) {
+				return true
+			}
+			return false
+		case .infix(_, let left, let right):
+			return holdsEndingBlock(left) || holdsEndingBlock(right)
 		default:
 			return false
 		}
@@ -427,6 +473,19 @@ extension CodeGenerator {
 		}
 		guard let sink = runtime.findRoutine(Runtime.sinkRoutineName) else {
 			return
+		}
+		if CodeGenerator.sequenceEndsByCode(statement), let marker = runtime.findRoutine(Runtime.lazyLikeRoutineName) {
+			// A sequence without an end is not run when nobody reads it,
+			// unless the code that makes its values is what the statement
+			// was written for and can end it: the sequence is told so.
+			setLine(position)
+			let mark = nextRegister
+			let window = try allocate(3, at: position)
+			builder.emit(.move, window, value)
+			builder.emit(.move, window.advanced(by: 1), value)
+			builder.emitLoadBool(window.advanced(by: 2), true)
+			builder.emitCallNative(marker, window, argumentCount: 3)
+			release(to: mark)
 		}
 		let read = builder.newLabel()
 		builder.emitJumpIfSunk(value, to: read)

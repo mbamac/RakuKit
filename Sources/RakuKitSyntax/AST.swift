@@ -907,6 +907,21 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// `1e3i`: the complex number with no real part and the literal as its
 	/// imaginary part.
 	case imaginary(NumericLiteral)
+	/// One of the three terms that stand for code still to be written:
+	/// `...`, `!!!` and `???`. Running the term fails, dies or warns, each
+	/// with the same exception that says the code is a stub.
+	case stub(StubKind)
+}
+
+/// The terms that stand for code still to be written, by what running
+/// one of them does.
+public enum StubKind: String, Equatable, Sendable {
+	/// `...`: gives a failure back to the caller.
+	case fail = "..."
+	/// `!!!`: throws.
+	case die = "!!!"
+	/// `???`: warns and goes on.
+	case warn = "???"
 }
 
 /// Variables declared with a signature in the place of their list and
@@ -1067,6 +1082,92 @@ public struct ConstantDeclaration: Equatable, Sendable {
 		self.target = target
 		self.initializer = initializer
 		self.export = export
+	}
+}
+
+extension ConstantDeclaration {
+	/// What the initializer is when it is one literal and nothing else;
+	/// nil for every other initializer.
+	public var literal: ConstantLiteral? {
+		switch initializer {
+		case .assign(let value), .bind(let value):
+			return ConstantLiteral(value)
+		}
+	}
+}
+
+/// What is known of a constant from its text alone, when its initializer
+/// is a single literal: a whole number, a decimal number, a number with
+/// an exponent, a quoted text without interpolation, or `True` or `False`.
+///
+/// The value itself is computed when the program runs; this says ahead of
+/// that what type it will be of and how it is shown, which is enough to
+/// refuse a use the value can never fit.
+public struct ConstantLiteral: Equatable, Sendable {
+	/// The kinds of literal.
+	public enum Kind: String, Equatable, Sendable {
+		/// A whole number, of type `Int`.
+		case integer
+		/// A number with a decimal point, of type `Rat`.
+		case decimal
+		/// A number with an exponent or one written as a word, of type `Num`.
+		case floating
+		/// A text, of type `Str`.
+		case string
+		/// `True` or `False`, of type `Bool`.
+		case boolean
+	}
+
+	/// The kind of literal.
+	public var kind: Kind
+	/// The value as a diagnostic shows it: the digits of a whole number
+	/// in decimal, a decimal number without the zeros that end its
+	/// fraction, a number with an exponent as written, the characters of
+	/// a text without its quotes, `True` or `False`.
+	public var shown: String
+
+	/// The name of the type of the value.
+	public var typeName: String {
+		switch kind {
+		case .integer: return "Int"
+		case .decimal: return "Rat"
+		case .floating: return "Num"
+		case .string: return "Str"
+		case .boolean: return "Bool"
+		}
+	}
+
+	/// Creates a description.
+	public init(kind: Kind, shown: String) {
+		self.kind = kind
+		self.shown = shown
+	}
+
+	/// Describes an expression that is one literal; nil for any other
+	/// expression, a literal with a sign in front of it included.
+	public init?(_ expression: Expr) {
+		switch expression.kind {
+		case .integer(let literal):
+			guard literal.radix == 10 else {
+				return nil
+			}
+			self.init(kind: .integer, shown: literal.digits)
+		case .decimal(let literal):
+			var fraction = Substring(literal.fractionDigits)
+			while fraction.last == "0" {
+				fraction = fraction.dropLast()
+			}
+			let shown = fraction.isEmpty ? literal.integerDigits : literal.integerDigits + "." + String(fraction)
+			self.init(kind: .decimal, shown: shown)
+		case .floating(let literal):
+			self.init(kind: .floating, shown: literal.text)
+		case .string(let text):
+			self.init(kind: .string, shown: text)
+		case .termName(let name) where name.parts == ["True"] || name.parts == ["False"]:
+			self.init(kind: .boolean, shown: name.parts[0])
+		default:
+			return nil
+		}
 	}
 }
 
@@ -1719,6 +1820,14 @@ public struct CompoundAssignment: Equatable, Sendable {
 /// compiler that knew nothing of it would store a value where the program
 /// asked for an alias. The right side is always a single value, whatever the
 /// sigil of the target.
+///
+/// A target that is a signature written as a value
+/// (``ExprKind/signatureLiteral(_:)``, as in `:($a, $b) := @list`) binds
+/// the right side to that signature the way ``SignatureBinding`` does, but
+/// declares nothing: each variable the signature names is the variable of
+/// that name visible where the binding stands, not the parameter the
+/// literal declared in its own scope, and a name that stands for no
+/// variable there is an error when the program runs.
 public struct Binding: Equatable, Sendable {
 	/// The left side.
 	public var target: Expr
@@ -3015,14 +3124,71 @@ public struct Signature: Equatable, Sendable {
 	/// when none is written.
 	public var returnType: TypeConstraint? {
 		get {
-			return returnTypeStorage.first
+			return rareStorage.first?.returnType
 		}
 		set {
-			returnTypeStorage = newValue.map { [$0] } ?? []
+			setRareParts(returnType: newValue, returnValue: returnValue, multiInvocantCount: multiInvocantCount)
 		}
 	}
-	/// Holds ``returnType``: empty or one element.
-	private var returnTypeStorage: [TypeConstraint]
+	/// The value written after `-->` in the place of a type, as in
+	/// `(--> 2)`, `(--> Nil)`, `(--> "nine")` and `(--> $result)`: the
+	/// routine gives this value back whatever its last statement gives,
+	/// and `return` may not name a value of its own. Nil when the arrow is
+	/// followed by a type or not written; never set together with
+	/// ``returnType``.
+	public var returnValue: ReturnValue? {
+		get {
+			return rareStorage.first?.returnValue
+		}
+		set {
+			setRareParts(returnType: returnType, returnValue: newValue, multiInvocantCount: multiInvocantCount)
+		}
+	}
+	/// How many of ``parameters`` stand in front of `;;`, as in
+	/// `($a;; $b)`: only those take part in choosing among the candidates
+	/// of a `multi`. Zero for `(;; $a)`; nil when `;;` is not written. The
+	/// invocant is not counted. A single `;` between two parameters
+	/// separates them like a comma and leaves no trace.
+	public var multiInvocantCount: Int? {
+		get {
+			return rareStorage.first?.multiInvocantCount
+		}
+		set {
+			setRareParts(returnType: returnType, returnValue: returnValue, multiInvocantCount: newValue)
+		}
+	}
+	/// True when the invocant is written as nothing but a sigil and the
+	/// colon, as in `:($:)` and `method m($: $x)`: it says that there is
+	/// an invocant and nothing about it.
+	public var hasInvocantMarkerOnly: Bool {
+		guard let invocant = invocantStorage.first else {
+			return false
+		}
+		return invocant.anonymousSigil == .scalar && invocant.type == nil && invocant.typeCapture == nil
+			&& invocant.subSignature == nil && invocant.constraints.isEmpty && invocant.traits.isEmpty
+	}
+
+	/// The parts of a signature that few have, kept together and out of
+	/// line so that the node stays as small as without them.
+	private struct RareParts: Equatable, Sendable {
+		var returnType: TypeConstraint?
+		var returnValue: ReturnValue?
+		var multiInvocantCount: Int?
+	}
+
+	/// Holds ``returnType``, ``returnValue`` and ``multiInvocantCount``:
+	/// empty or one element.
+	private var rareStorage: [RareParts]
+
+	/// Stores the rare parts; nothing is stored when there are none, so
+	/// that two nodes without them compare equal.
+	private mutating func setRareParts(returnType: TypeConstraint?, returnValue: ReturnValue?, multiInvocantCount: Int?) {
+		if returnType == nil && returnValue == nil && multiInvocantCount == nil {
+			rareStorage = []
+		} else {
+			rareStorage = [RareParts(returnType: returnType, returnValue: returnValue, multiInvocantCount: multiInvocantCount)]
+		}
+	}
 
 	/// Creates a signature node.
 	public init(
@@ -3033,7 +3199,36 @@ public struct Signature: Equatable, Sendable {
 	) {
 		self.parameters = parameters
 		self.invocantStorage = invocant.map { [$0] } ?? []
-		self.returnTypeStorage = returnType.map { [$0] } ?? []
+		self.rareStorage = []
+		self.range = range
+		if returnType != nil {
+			setRareParts(returnType: returnType, returnValue: nil, multiInvocantCount: nil)
+		}
+	}
+}
+
+/// A value written after `-->` in a signature in the place of a type.
+public struct ReturnValue: Equatable, Sendable {
+	/// The value: one term. A literal (a number, a string without
+	/// interpolation, a rational or complex number in angle brackets), the
+	/// name of a constant or of a value of an enumeration, `Nil`, `Empty`,
+	/// `True` or `False`, one of the numbers that are written as a word,
+	/// or the variable of ``variable``.
+	public var expression: Expr
+	/// The variable written after the arrow, as in `(--> $result)`: it is
+	/// declared in the scope of the routine like a variable of its body
+	/// (``Declaration/variable(scope:variable:)`` with `my`), in front of
+	/// that body, and hides a variable of the same name around the
+	/// routine; what it holds when the routine ends is what the routine
+	/// gives back. Nil for every other value.
+	public var variable: Variable?
+	/// The source covered by the value.
+	public var range: SourceRange
+
+	/// Creates a return value node.
+	public init(expression: Expr, variable: Variable? = nil, range: SourceRange) {
+		self.expression = expression
+		self.variable = variable
 		self.range = range
 	}
 }
@@ -3331,7 +3526,10 @@ public struct SigillessName: Equatable, Sendable {
 /// The node says everything about the parameter that a call has to know.
 /// The variable carries the rest: its sigil tells what the argument has to
 /// be, and the twigil `*` makes the parameter a dynamic variable of the
-/// routine, which the routines it calls can see.
+/// routine, which the routines it calls can see. With the twigil `!` or
+/// `.` (`$!x`, `:$!x`, `$.x`), which only a method takes, the variable is
+/// no variable of the routine at all: the argument goes to the attribute of
+/// that name of the invocant, and nothing is declared.
 public struct Parameter: Equatable, Sendable {
 	/// How the parameter receives its argument.
 	public var kind: ParameterKind
@@ -3366,7 +3564,10 @@ public struct Parameter: Equatable, Sendable {
 	/// The name written after `::` in front of the variable or in place of
 	/// it, as in `::T` and `::T $x`: from here to the end of the scope the
 	/// name stands for the type of the argument, or for the argument itself
-	/// when that is a type object. Only the parameters of a role have one.
+	/// when that is a type object. Any signature takes one. A type may be
+	/// written beside it, on either side (`::T Int $a`, `Int ::T $a`),
+	/// and that type may be the captured name itself (`::T T $a`); it is
+	/// in ``type``. A name is captured once in a signature.
 	public var typeCapture: TypeCapture? {
 		get {
 			return typeCaptureStorage.first
@@ -3385,7 +3586,11 @@ public struct Parameter: Equatable, Sendable {
 	/// it is declared as ``Declaration/term(_:)``. A parameter of the kind
 	/// ``ParameterKind/capture`` is named the same way, without the
 	/// backslash (`|c`): the name then stands for the whole remaining
-	/// argument list as one value.
+	/// argument list as one value. A parameter that collects arguments
+	/// takes such a name too, with or without the backslash (`+a`, `*\a`).
+	/// A backslash with no name after it (`\`, `Int \`) gives a name that
+	/// is empty, with an empty range: the argument is taken as it is and
+	/// nothing is declared.
 	public var sigilless: SigillessName? {
 		get {
 			return sigillessStorage.first
@@ -3433,14 +3638,51 @@ public struct Parameter: Equatable, Sendable {
 	/// has to have a signature that accepts what this one accepts.
 	public var codeSignature: SignatureLiteral? {
 		get {
-			return codeSignatureStorage.first
+			return rareStorage.first?.codeSignature
 		}
 		set {
-			codeSignatureStorage = newValue.map { [$0] } ?? []
+			setRareParts(codeSignature: newValue, shape: shape)
 		}
 	}
-	/// Holds ``codeSignature``: empty or one element.
-	private var codeSignatureStorage: [SignatureLiteral]
+	/// The sizes written in square brackets directly after the variable,
+	/// the name without a sigil or the sigil alone, as in `@a[3]`,
+	/// `@a[4, 4]`, `@a[*]`, `@[4, *]` and `@a[$n]`: the argument has to be
+	/// an array declared with as many dimensions, and the size of each has
+	/// to match what is given. One expression for every dimension, in
+	/// source order, cut at commas and semicolons alike; a star
+	/// (``ExprKind/term(_:)``) accepts any size, and an array without
+	/// declared dimensions passes for one of a single dimension of any
+	/// size. The expressions see the parameters in front of this one.
+	/// Empty when no brackets are written. Brackets after space are no
+	/// shape: they hold ``subSignature``, which may follow a shape.
+	public var shape: [Expr] {
+		get {
+			return rareStorage.first?.shape ?? []
+		}
+		set {
+			setRareParts(codeSignature: codeSignature, shape: newValue)
+		}
+	}
+
+	/// The parts of a parameter that few have, kept together and out of
+	/// line so that the node stays as small as without them.
+	private struct RareParts: Equatable, Sendable {
+		var codeSignature: SignatureLiteral?
+		var shape: [Expr]
+	}
+
+	/// Holds ``codeSignature`` and ``shape``: empty or one element.
+	private var rareStorage: [RareParts]
+
+	/// Stores the rare parts; nothing is stored when there are none, so
+	/// that two nodes without them compare equal.
+	private mutating func setRareParts(codeSignature: SignatureLiteral?, shape: [Expr]) {
+		if codeSignature == nil && shape.isEmpty {
+			rareStorage = []
+		} else {
+			rareStorage = [RareParts(codeSignature: codeSignature, shape: shape)]
+		}
+	}
 	/// The source covered by the parameter.
 	public var range: SourceRange
 
@@ -3465,7 +3707,7 @@ public struct Parameter: Equatable, Sendable {
 	) {
 		self.subSignatureInBrackets = subSignatureInBrackets
 		self.anonymousSigil = anonymousSigil
-		self.codeSignatureStorage = codeSignature.map { [$0] } ?? []
+		self.rareStorage = []
 		self.kind = kind
 		self.type = type
 		self.variable = variable
@@ -3479,6 +3721,9 @@ public struct Parameter: Equatable, Sendable {
 		self.sigillessStorage = sigilless.map { [$0] } ?? []
 		self.subSignatureStorage = subSignature.map { [$0] } ?? []
 		self.range = range
+		if codeSignature != nil {
+			setRareParts(codeSignature: codeSignature, shape: [])
+		}
 	}
 
 	/// True for a parameter that takes all the named arguments no other

@@ -6,8 +6,7 @@
 # embedded comment closed on its own line, because emit joins its text with
 # the next line and a trailing line comment would swallow it.
 @@ plan 7 + 4 * ( @normal + @exception + @concurrent + @moar ) + 2*@definite;
-#?rakukit emit my %cut-names; %cut-names{$_} = True for <Parameter>; #`('stage 31: Parameter')
-#?rakukit emit %cut-names{$_} = True for <Operator OperatorProperties>; #`('stage 33: operator metadata types')
+#?rakukit emit my %cut-names; %cut-names{$_} = True for <Operator OperatorProperties>; #`('stage 33: operator metadata types')
 #?rakukit emit %cut-names{$_} = True for <Submethod>; #`('stage 35: Submethod')
 #?rakukit emit %cut-names{$_} = True for <Metamodel::Primitives>; #`('stage 37: Metamodel::Primitives')
 #?rakukit emit %cut-names{$_} = True for <Slang ScalarVAR>; #`('stage 38: Slang, ScalarVAR')

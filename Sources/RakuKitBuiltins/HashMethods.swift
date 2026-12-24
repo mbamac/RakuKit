@@ -225,7 +225,7 @@ enum HashMethods {
 	// `Map.new(…)` and `Hash.new(…)`: a new object of the invocant's type.
 	// The positional arguments are taken as `hash(…)` takes them; only
 	// when there are none, the arguments passed by name are the pairs. A
-	// `Map` holds its values without containers. Called on a hash, it
+	// `Map` holds its values as they came (`newMap`). Called on a hash, it
 	// makes one with the same types of keys and values, and nothing else
 	// of the hash.
 	//
@@ -253,23 +253,133 @@ enum HashMethods {
 			// has itself: the type that names it makes the new hash.
 			return try construct(&runtime, typed, arguments)
 		}
+		if type == .map {
+			return try newMap(&runtime, arguments)
+		}
+		return try buildHash(&runtime, arguments, from: 1, named: arguments.count == 1)
+	}
+
+	// `Map.new(…)`. A pair or a hash gives its value as it holds it: a
+	// value in a container stays that variable, so that the map and the
+	// variable see what is assigned to either, and a value without one
+	// cannot be assigned to. A key followed by its value is an argument
+	// like that of a collecting parameter: a value that came in a container
+	// gets one of its own.
+	static func newMap(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		// Read before anything is called, which would hide them.
+		let named = arguments.count == 1 ? namedArguments(runtime, arguments) : []
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let hash = runtime.heap.keep(try buildHash(&runtime, arguments, from: 1, named: arguments.count == 1))
-		guard type == .map else {
-			return hash
+		let elements = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		for argument in named {
+			let key = runtime.heap.keep(runtime.heap.makeStr(argument.name))
+			let pair = runtime.heap.keep(runtime.makePair(key: key, value: argument.value))
+			runtime.listPush(elements, pair)
 		}
-		let map = runtime.heap.keep(runtime.makeHash(type: .map))
-		var entry = 0
-		while entry < runtime.heap.hashEntryCount(hash.ref) {
-			let key = runtime.heap.hashEntryKey(hash.ref, entry)
-			if !key.isAbsent {
-				let slot = runtime.heap.hashEntrySlot(hash.ref, entry)
-				runtime.hashBind(map.ref, key: runtime.heap.string(of: key), runtime.heap.decont(slot))
+		var index = 1
+		while index < arguments.count {
+			var argument = arguments[index]
+			let content = runtime.heap.decont(argument)
+			if argument.isContainer && runtime.heap.isSlip(content) {
+				// A slip gives its elements in a container too.
+				argument = content
 			}
-			entry += 1
+			try gather(&runtime, argument, heldByArray: false, into: elements)
+			index += 1
 		}
-		return map
+		let pairs = runtime.heap.keep(try pairedUp(&runtime, elements))
+		let type = Value.object(runtime.types.typeObject(of: .map))
+		// The core fills a `Map` with the values as they are.
+		return try runtime.callNative(runtime.bindingIntrinsics.containerOfType, [type, pairs])
+	}
+
+	// Adds what an argument gives to a list, by the rule of a collecting
+	// parameter: a list, a sequence or a range outside of a container gives
+	// its elements, each by the same rule, and a hash its pairs. Whatever a
+	// container or an array holds is one element, and is added in a
+	// container. Both values lie in rooted memory.
+	static func gather(_ runtime: inout Runtime, _ argument: Value, heldByArray: Bool, into elements: Value) throws(Raise) {
+		if argument.isAbsent {
+			runtime.listPush(elements, runtime.nilValue)
+			return
+		}
+		if argument.isContainer {
+			runtime.listPush(elements, argument)
+			return
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		if heldByArray {
+			runtime.listPush(elements, runtime.heap.keep(try variable(&runtime, holding: argument)))
+			return
+		}
+		var list = argument
+		if runtime.isSeq(argument) || runtime.isRange(argument) {
+			try runtime.forceWhole(argument, "initialize", onto: "Hash")
+			list = runtime.heap.keep(try runtime.reify(argument))
+		} else if runtime.heap.isList(argument) {
+			try runtime.forceWhole(argument, "initialize", onto: "Hash")
+		} else if runtime.heap.isHash(argument) {
+			list = runtime.heap.keep(runtime.hashPairs(argument.ref))
+		} else {
+			runtime.listPush(elements, argument)
+			return
+		}
+		let holdsItems = runtime.heap.isArray(list)
+		var index = 0
+		// Counted on every turn: producing a sequence further in runs code,
+		// which can change the list.
+		while index < runtime.heap.listCount(list.ref) {
+			let turn = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(turn) }
+			let element = runtime.heap.keep(runtime.heap.elementValue(list.ref, Int64(index)))
+			try gather(&runtime, element, heldByArray: holdsItems, into: elements)
+			index += 1
+		}
+	}
+
+	// The elements of a list `gather` has filled as pairs: a pair is itself,
+	// any other element is a key followed by its value. A last key without
+	// a value is left as it is, for whoever fills the map to refuse. The
+	// list lies in rooted memory; the result is not rooted.
+	static func pairedUp(_ runtime: inout Runtime, _ elements: Value) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let count = runtime.heap.listCount(elements.ref)
+		let pairs = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: count))
+		var index = 0
+		while index < count {
+			let slot = runtime.heap.listSlot(elements.ref, Int64(index))
+			let element = runtime.heap.decont(slot)
+			if runtime.heap.isPair(element) {
+				runtime.listPush(pairs, element)
+				index += 1
+				continue
+			}
+			guard index + 1 < count else {
+				runtime.listPush(pairs, slot)
+				break
+			}
+			let turn = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(turn) }
+			var value = runtime.heap.listSlot(elements.ref, Int64(index + 1))
+			if value.isContainer {
+				value = runtime.heap.keep(try variable(&runtime, holding: runtime.heap.decont(value)))
+			}
+			let pair = runtime.heap.keep(runtime.makePair(key: element, value: value))
+			runtime.listPush(pairs, pair)
+			index += 2
+		}
+		return pairs
+	}
+
+	// A new container with a value that lies in rooted memory; not rooted.
+	static func variable(_ runtime: inout Runtime, holding value: Value) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let container = runtime.heap.keep(runtime.makeScalar(descriptor: runtime.core.defaultDescriptor))
+		try runtime.assign(value, to: container)
+		return container
 	}
 
 	// `new` of a type object, with the arguments `new` was called with on

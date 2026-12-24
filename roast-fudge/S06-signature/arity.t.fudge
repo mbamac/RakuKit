@@ -1,0 +1,3 @@
+# .assuming does not reduce the arity yet (priming is stage 32).
+@@ is &b.arity, 2, '.assuming(1) reduces arity by 1';
+#?rakukit todo 'stage 32: .assuming(1).arity'

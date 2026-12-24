@@ -350,11 +350,18 @@ struct CaptureAndTypeParserTests {
 		try expectParsed(testCase)
 	}
 
-	@Test("a type in front of sub is refused where the routine says its type or its parameters another way", arguments: [
-		"my Int sub f(--> Str) { }", "my Int sub f { $^a }",
+	@Test("a second return type of a routine is a redeclaration", arguments: [
+		"my Int sub f(--> Str) { }", "sub f(--> Int) returns Str { }",
 	])
-	func returnTypeInFrontRefused(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	func secondReturnType(code: String) {
+		let refused = failure(of: code)
+		#expect(refused?.typeName == "X::Redeclaration", "parsing \(code)")
+		#expect(refused?.message == "Redeclaration of return type for 'f' (previous return type was Int).", "parsing \(code)")
+	}
+
+	@Test("a type in front of sub is refused where the routine has placeholders")
+	func returnTypeInFrontOfPlaceholders() {
+		#expect(failure(of: "my Int sub f { $^a }")?.typeName == "X::NYI")
 	}
 
 	@Test("a routine with a type in front is announced to the environment with that type in its signature")
@@ -365,9 +372,9 @@ struct CaptureAndTypeParserTests {
 		#expect(environment.completedRoutines.first?.signature?.parameters.isEmpty == true)
 	}
 
-	@Test("a value after the arrow is not yet implemented", arguments: ["sub f(--> 42) { }"])
-	func returnTypeNotYetImplemented(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	@Test("a value after the arrow is kept as the value of the signature")
+	func returnValueAccepted() throws {
+		try expectParsed(TreeCase("sub f(--> 42) { }", "(sub f (sig (returns-value (int 42))) (block))"))
 	}
 
 	@Test("a type with a colon and a letter in a term is a definite type", arguments: [

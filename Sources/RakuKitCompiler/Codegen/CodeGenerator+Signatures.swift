@@ -23,117 +23,13 @@
 // before it chose them.
 //
 // This file also holds what the compiler itself concludes from signatures:
-// the text of a signature in messages, and the check of a call by name whose
-// arguments can never fit.
+// the check of a call by name whose arguments can never fit. How a parameter
+// is worded, in messages and as a value, is in `SignatureText.swift`.
 
 import RakuKitCore
 import RakuKitSyntax
 
 extension CodeGenerator {
-	// MARK: The text of a signature
-
-	// A parameter as messages show it.
-	//
-	// `asValue` gives the parameter as a signature that is a value writes
-	// it (`.raku`, `.gist`): a type that was written is shown unless it is
-	// `Mu`, and a parameter without a name shows its sigil (`Int $`).
-	// `impliedType` is the type such a text names for a parameter written
-	// without one: that of a signature behind a parameter of a routine.
-	func parameterGist(_ parameter: Parameter, asValue: Bool = false, impliedType: String? = nil) -> String {
-		var text = ""
-		if asValue {
-			if let type = parameter.type {
-				if type.text != "Mu" {
-					text = type.text + " "
-				}
-			} else if let impliedType {
-				switch parameter.kind {
-				case .positional, .named:
-					text = impliedType + " "
-				case .slurpy, .capture:
-					break
-				}
-			}
-		} else if let type = parameter.type, type.text != "Any" {
-			text = type.text + " "
-		}
-		// A parameter written as a sigil alone shows as that sigil.
-		var variable = parameter.variable?.text ?? parameter.anonymousSigil?.rawValue ?? ""
-		if let sigilless = parameter.sigilless {
-			variable = "\\" + sigilless.name
-		}
-		if asValue && variable.isEmpty && !parameter.isLiteral {
-			// Without a name: the sigil alone, that of an array for a
-			// signature in square brackets.
-			switch parameter.kind {
-			case .positional, .named:
-				variable = parameter.subSignatureInBrackets ? "@" : "$"
-			case .slurpy, .capture:
-				break
-			}
-		}
-		switch parameter.kind {
-		case .positional:
-			text += variable
-			if variable.isEmpty && parameter.type != nil {
-				// A parameter that is a type alone.
-				text = String(text.dropLast())
-			}
-			if parameter.isOptional && parameter.defaultValue == nil {
-				text += "?"
-			}
-		case .named(let names):
-			// `:$y` when the name is the variable's, `:y($z)` otherwise,
-			// one layer per name.
-			var inner = variable
-			if names.isEmpty {
-				// Passed by a name nobody can write: `:$`.
-				inner = ":" + (variable.isEmpty ? "$" : variable)
-			}
-			for (index, name) in names.reversed().enumerated() {
-				if index == 0 && String(variable.dropFirst()) == name {
-					inner = ":" + inner
-				} else {
-					inner = ":\(name)(\(inner))"
-				}
-			}
-			text += inner
-			if !parameter.isOptional {
-				text += "!"
-			}
-		case .slurpy(let slurpy):
-			text += slurpy.rawValue + variable
-		case .capture:
-			text += "|" + (parameter.sigilless?.name ?? "")
-		}
-		for trait in parameter.traits {
-			text += " is \(trait.rawValue)"
-		}
-		if let value = parameter.defaultValue {
-			switch value.kind {
-			case .integer, .decimal, .floating:
-				text += " = " + source.text(in: value.range)
-			case .string(let string):
-				text += " = \"\(string)\""
-			case .typeName(let name) where asValue:
-				text += " = " + name.text
-			default:
-				text += " = Code.new"
-			}
-		}
-		return text
-	}
-
-	// A signature as messages show it: `(Int $x, $y?)`. A routine declared
-	// without one takes nothing.
-	func signatureGist(_ signature: Signature?) -> String {
-		var parts: [String] = []
-		for parameter in signature?.parameters ?? [] {
-			parts.append(parameterGist(parameter))
-		}
-		return "(" + parts.joined(separator: ", ") + ")"
-	}
-
 	// MARK: Parameters as data
 
 	// The native type of the runtime a written type stands for: the one
@@ -163,8 +59,11 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
-	// The type a parameter asks for, when it names one.
-	func parameterType(_ parameter: Parameter, _ runtime: borrowing Runtime) throws -> TypeID? {
+	// The type a parameter asks for, when it names one. `isNotLate` says
+	// that the caller has asked `lateType` about the type already, and
+	// that it is none: the question walks the scopes and is not asked
+	// twice for one parameter.
+	func parameterType(_ parameter: Parameter, _ runtime: borrowing Runtime, isNotLate: Bool = false) throws -> TypeID? {
 		guard let constraint = parameter.type else {
 			return nil
 		}
@@ -179,12 +78,268 @@ extension CodeGenerator {
 				return .str
 			}
 		}
+		if constraint.name.text == CodeGenerator.composingClassTypeName, let type = currentClass {
+			// In a class the type is the class itself.
+			return type
+		}
+		if !isNotLate, lateType(constraint, runtime) != nil {
+			// Known only when the code runs: the binding takes what a
+			// parameter without a type takes, and the code of the callee
+			// asks the type it finds then.
+			return nil
+		}
 		// A subset stands for the type it refines wherever types are
 		// compared by name; its condition is checked by the code of the
 		// callee. So is a coercion whose target and source no single type
 		// covers: nil then, and the parameter takes what one without a
 		// type takes.
 		return try writtenBindingType(constraint, from: lexicalScope, runtime)
+	}
+
+	// MARK: Types known only when the code runs
+
+	// A type the generator cannot name: what a type parameter of a
+	// signature stands for (`::T $x`, then `T $y`), or the class a role is
+	// being composed into (`::?CLASS` in a role).
+	enum LateType {
+		case capture(String)
+		case composingClass
+	}
+
+	// The scope, known to no program, under which the registers of the
+	// type parameters of the function being generated are kept for as long
+	// as the function is generated: the check of what the function returns
+	// is emitted when the scope of its body is left already.
+	static let lateTypeScope = ScopeID(-(1 << 30))
+
+	// Tells whether a written type is one known only when the code runs,
+	// and which.
+	//
+	// A type parameter is told by the scope that declares it. While a
+	// signature is only looked at, before its scope is entered, a name
+	// the parser took for a type and nothing else knows is a type
+	// parameter of that very signature.
+	func lateType(_ constraint: TypeConstraint?, _ runtime: borrowing Runtime) -> LateType? {
+		guard let constraint, constraint.native == nil, constraint.arguments == nil else {
+			return nil
+		}
+		let name = constraint.name.text
+		if name == CodeGenerator.composingClassTypeName {
+			return currentClass == nil ? .composingClass : nil
+		}
+		if environment.isTypeCapture(named: name, from: lexicalScope) || typeID(named: name, runtime) == nil {
+			return .capture(name)
+		}
+		return nil
+	}
+
+	// Puts the type a late type stands for now into a register.
+	@inline(never)
+	mutating func emitLateType(_ late: LateType, written: TypeConstraint, into target: Register) throws {
+		let key: String
+		switch late {
+		case .capture(let name):
+			key = CodeGenerator.typeCaptureName(name)
+		case .composingClass:
+			key = CodeGenerator.composingClassName
+		}
+		if let location = locate(key) {
+			emitLoad(location, into: target)
+			return
+		}
+		if let register = variableRegisters[CodeGenerator.lateTypeScope]?[key] {
+			builder.emit(.move, target, register)
+			return
+		}
+		throw notYetImplemented("The type '\(written.name.text)'", at: written.range.lowerBound)
+	}
+
+	// Tells whether a parameter typed with a late type holds the type
+	// itself when no argument is passed: an optional one of one value
+	// without a default. The binding leaves its register empty, as it
+	// does for a parameter with a default, and the code of the callee
+	// fills it.
+	static func holdsLateTypeWhenAbsent(_ parameter: Parameter) -> Bool {
+		guard parameter.isOptional, parameter.defaultValue == nil, !collectsArguments(parameter), !parameter.subSignatureInBrackets,
+			!typesItselfByItsCapture(parameter)
+		else {
+			return false
+		}
+		return (parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar) == .scalar
+	}
+
+	// What a parameter of one value typed with a type that has arguments
+	// (`Array[Int] $a?`) holds when it is left out: the type object of
+	// that very type, which is made here when nobody has asked for it
+	// yet. A type that cannot be made this way leaves the description as
+	// it is.
+	@inline(never)
+	mutating func noteAbsentContainerType(of parameter: Parameter, _ info: inout ParameterInfo, _ runtime: inout Runtime) throws {
+		guard info.sigil == .scalar, let written = parameter.type, written.arguments != nil, written.native == nil,
+			written.coercionSource == nil, !CodeGenerator.collectsArguments(parameter)
+		else {
+			return
+		}
+		var bare = written
+		bare.definedness = nil
+		if let made = try? writtenContainerType(bare, &runtime) {
+			info.absentType = made
+		}
+	}
+
+	// The type of the runtime a coercion written in front of `@`, `%` or
+	// `&` stands for, when its target and its source are plain names of
+	// types, the source perhaps with `:D` or `:U`; nil for any other.
+	func elementCoercionType(_ written: TypeConstraint, _ runtime: inout Runtime) -> TypeID? {
+		guard let source = written.coercionSource, written.arguments == nil, source.arguments == nil, source.native == nil,
+			source.coercionSource == nil, let target = typeID(named: written.name.text, runtime),
+			var from = typeID(named: source.name.text, runtime)
+		else {
+			return nil
+		}
+		let narrowed = CodeGenerator.descriptorDefinedness(of: source)
+		if narrowed != .any {
+			from = runtime.coercionType(target: from, definedness: narrowed, source: .null)
+		}
+		return runtime.coercionType(target: target, definedness: CodeGenerator.descriptorDefinedness(of: written), source: from)
+	}
+
+	// The signature written behind a parameter with `&` (`&c:(Int)`) that
+	// the binding of a call holds the code passed to. Nil when the
+	// signature names a type known only when the code runs
+	// (`&fn:(T)`): what the binding would compare is not that type, so
+	// such code is taken as it comes, and a call of it fails where its
+	// own parameters do not take the arguments.
+	func checkedCodeSignature(of parameter: Parameter, _ runtime: borrowing Runtime) -> Signature? {
+		guard let signature = parameter.codeSignature?.signature else {
+			return nil
+		}
+		if lateType(signature.returnType, runtime) != nil {
+			return nil
+		}
+		for inner in signature.parameters where lateType(inner.type, runtime) != nil {
+			return nil
+		}
+		return signature
+	}
+
+	// Tells whether a parameter is typed with the very type parameter it
+	// declares (`::T T $a`): the type is taken from the argument, so the
+	// argument is of it and nothing is asked.
+	static func typesItselfByItsCapture(_ parameter: Parameter) -> Bool {
+		guard let capture = parameter.typeCapture, let type = parameter.type else {
+			return false
+		}
+		return type.native == nil && type.arguments == nil && type.name.text == capture.name.text
+	}
+
+	// What a type parameter stands for from here on: the type of what the
+	// parameter in `register` holds, or that value itself when it is a
+	// type. The register it is kept in is one of the function for good.
+	// `home` is a register the caller has set aside for it.
+	@inline(never)
+	mutating func emitCapturedType(_ capture: TypeCapture, of register: Register, scope: ScopeID, home: Register? = nil, _ runtime: inout Runtime) throws {
+		let position = capture.range.lowerBound
+		var type = Register(0)
+		if let home {
+			type = home
+		} else {
+			type = try allocate(at: position)
+		}
+		builder.emit(.decont, type, register)
+		builder.emitCallNative(runtime.classIntrinsics.what, type, argumentCount: 1)
+		let key = CodeGenerator.typeCaptureName(capture.name.text)
+		variableRegisters[scope, default: [:]][key] = type
+		variableRegisters[CodeGenerator.lateTypeScope, default: [:]][key] = type
+	}
+
+	// The check of a parameter typed with a late type, in the place of
+	// the check the binding of a call makes for a type it knows: the
+	// routine of the runtime is handed the argument and the type, and
+	// gives back what the parameter holds, which a coercion may have made.
+	// A `multi` candidate, which then has the record of its call in
+	// `record`, hands a call it does not take on to the next candidate.
+	@inline(never)
+	mutating func emitLateTypedParameter(_ parameter: Parameter, _ late: LateType, _ register: Register, record: Register?, _ runtime: inout Runtime) throws {
+		guard let written = parameter.type, !CodeGenerator.collectsArguments(parameter),
+			!CodeGenerator.typesItselfByItsCapture(parameter)
+		else {
+			return
+		}
+		let position = parameter.range.lowerBound
+		let sigil = parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar
+		if sigil == .code {
+			// What code says it returns is not asked of a type known only
+			// now.
+			return
+		}
+		guard let native = runtime.findRoutine(Runtime.typedParameterRoutineName) else {
+			throw notYetImplemented("The type '\(written.name.text)'", at: position)
+		}
+		let isScalar = sigil == .scalar && !parameter.subSignatureInBrackets
+		let mark = nextRegister
+		let window = try allocate(7, at: position)
+		let done = builder.newLabel()
+		if CodeGenerator.holdsLateTypeWhenAbsent(parameter) {
+			let present = builder.newLabel()
+			builder.emitJumpIfPresent(register, to: present)
+			try emitLateType(late, written: written, into: register)
+			builder.emitJump(to: done)
+			builder.bind(present)
+		}
+		builder.emit(.move, window, register)
+		try emitLateType(late, written: written, into: window.advanced(by: 1))
+		var mode: Int64 = 0
+		switch written.definedness {
+		case .defined?:
+			mode = 1
+		case .undefined?:
+			mode = 2
+		case .any?, nil:
+			break
+		}
+		if !isScalar {
+			mode |= 8
+		} else if written.coercionSource != nil {
+			mode |= 4
+		}
+		builder.emitLoadInt(window.advanced(by: 2), mode)
+		let name = builder.constant(string: parameter.variable?.text ?? parameter.sigilless?.name ?? "")
+		builder.emit(.loadConst, window.advanced(by: 3), name)
+		builder.emit(.loadNil, window.advanced(by: 4))
+		if isScalar, let source = written.coercionSource {
+			// The type the coercion takes values of, itself perhaps known
+			// only now.
+			if let lateSource = lateType(source, runtime) {
+				try emitLateType(lateSource, written: source, into: window.advanced(by: 4))
+			} else {
+				let found = try ensureWrittenType(source, from: lexicalScope, &runtime)
+				let pooled = builder.constant(typeObject: found)
+				builder.emit(.loadConst, window.advanced(by: 4), pooled)
+			}
+		}
+		if let record {
+			builder.emit(.move, window.advanced(by: 5), record)
+		} else {
+			builder.emit(.loadNil, window.advanced(by: 5))
+		}
+		let routine = builder.constant(string: functionName)
+		builder.emit(.loadConst, window.advanced(by: 6), routine)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 7)
+		if let record {
+			// Nothing came back: the native has found another candidate
+			// to try, which runs in a frame above this one, and what it
+			// returns is what this call returns.
+			let passed = builder.newLabel()
+			builder.emitJumpIfPresent(window, to: passed)
+			builder.emitDispatch(window, arguments: record)
+			builder.emit(.ret, window)
+			builder.bind(passed)
+		}
+		builder.emit(.move, register, window)
+		builder.bind(done)
+		release(to: mark)
 	}
 
 	// What a type constraint says about the value being defined, as the
@@ -200,24 +355,99 @@ extension CodeGenerator {
 		}
 	}
 
+	// Refuses what a signature can say as a whole that no code is
+	// generated for yet, so that none of it is passed over in silence.
+	// Every place that compiles a signature asks this first.
+	//
+	// `runsInPlace` is the signature of a block that runs in the frame
+	// around it, a loop's or a condition's: such a block returns nothing
+	// of its own, so what it says about a return value has no code yet.
+	func refuseUnsupportedForms(of signature: Signature, runsInPlace: Bool = false) throws {
+		if runsInPlace, let value = signature.returnValue {
+			throw notYetImplemented("A return value on a block that runs where it stands", at: value.range.lowerBound)
+		}
+	}
+
+	// The name the parser gives the type written `::?CLASS`.
+	static let composingClassTypeName = "::?CLASS"
+
+	// The same for one parameter. Every place that compiles a parameter
+	// asks this first.
+	//
+	// `asInvocant` is the parameter in front of the colon of a method,
+	// whose type may be the class the method stands in (`::?CLASS`).
+	func refuseUnsupportedForms(of parameter: Parameter, asInvocant: Bool = false) throws {
+		if let type = parameter.type, type.name.text == CodeGenerator.composingClassTypeName, !asInvocant,
+			currentClass == nil, pendingRole == nil
+		{
+			// Neither a class nor a role stands around the signature.
+			throw notYetImplemented("The type '\(type.name.text)' outside of a class and a role", at: type.range.lowerBound)
+		}
+	}
+
+	// Tells whether a parameter written with `*` in front of a scalar
+	// variable or of `$` alone is meant (`*$x`): it takes one argument by
+	// position and has to be passed, like a parameter written without the
+	// star.
+	static func isScalarStar(_ parameter: Parameter) -> Bool {
+		guard case .slurpy = parameter.kind, parameter.sigilless == nil else {
+			return false
+		}
+		return (parameter.variable?.sigil ?? parameter.anonymousSigil) == .scalar
+	}
+
+	// Tells whether the binding of a call makes what the parameter holds:
+	// a parameter that collects arguments, or takes them all as one value.
+	static func collectsArguments(_ parameter: Parameter) -> Bool {
+		switch parameter.kind {
+		case .slurpy:
+			return !isScalarStar(parameter)
+		case .capture:
+			return true
+		case .positional, .named:
+			return false
+		}
+	}
+
 	// What a call has to know about a parameter. The parameters of a block
 	// take `Mu` where those of a routine take `Any`.
-	func parameterInfo(_ parameter: Parameter, ofBlock: Bool, impliedType: String? = nil, _ runtime: inout Runtime) throws -> ParameterInfo {
+	func parameterInfo(_ parameter: Parameter, ofBlock: Bool, _ runtime: inout Runtime) throws -> ParameterInfo {
+		try refuseUnsupportedForms(of: parameter)
 		let position = parameter.range.lowerBound
 		var info = ParameterInfo(name: parameter.variable?.text ?? parameter.sigilless?.name ?? "", type: ofBlock ? .mu : .any)
 		if let twigil = parameter.variable?.twigil {
-			guard twigil == .dynamic else {
+			guard twigil == .dynamic || twigil == .attribute || twigil == .accessor else {
 				throw notYetImplemented("Parameters with the twigil '\(twigil.rawValue)'", at: position)
 			}
-			info.isDynamic = true
+			info.isDynamic = twigil == .dynamic
+			info.twigil = twigil.rawValue.utf8.first ?? 0
 		}
+		info.isCopy = parameter.traits.contains(.copy)
+		// A backslash alone names nothing that could be kept as it came.
+		info.isRaw = parameter.traits.contains(.raw) || !(parameter.sigilless?.name.isEmpty ?? true)
+		if let capture = parameter.typeCapture {
+			info.typeCaptureNames = [capture.name.text]
+		}
+		info.hasShape = !parameter.shape.isEmpty
 		info.absentType = info.type
-		if let type = try parameterType(parameter, runtime) {
+		// Asked once for the parameter: the answer is the same for
+		// every question below.
+		let isLate = parameter.type != nil && lateType(parameter.type, runtime) != nil
+		if !isLate, let type = try parameterType(parameter, runtime, isNotLate: true) {
 			info.type = type
 			info.absentType = type
 		}
 		if let written = parameter.type, written.native != nil {
 			info.native = coreNative(written)
+		}
+		if parameter.type == nil, !parameter.isLiteral, let first = parameter.constraints.first,
+			case .termName(let name) = first.expression.kind, name.text == "True" || name.text == "False",
+			let bool = runtime.findType(named: "Bool")
+		{
+			// A truth value written in front of the variable: the
+			// parameter has the type of the value.
+			info.type = bool
+			info.absentType = bool
 		}
 		info.definedness = definedness(of: parameter.type)
 		if let written = parameter.type, isCoerced(written, runtime) {
@@ -245,6 +475,31 @@ extension CodeGenerator {
 		case .code:
 			info.sigil = .code
 		}
+		if info.sigil == .code, !CodeGenerator.collectsArguments(parameter), let callable = runtime.findType(named: "Callable") {
+			// Left out, a parameter with `&` holds the type object of
+			// what it takes: `Callable`, or `Callable` of the type
+			// written in front of it.
+			info.absentType = callable
+			if let written = parameter.type, written.native == nil, written.arguments == nil, written.coercionSource == nil,
+				lateType(written, runtime) == nil, let returned = typeID(named: written.name.text, runtime),
+				let made = try? runtime.parameterizedPositionalType(callable, element: returned)
+			{
+				info.absentType = made
+			}
+		}
+		if info.sigil != .scalar, !parameter.subSignatureInBrackets, let written = parameter.type, written.native == nil,
+			!CodeGenerator.collectsArguments(parameter)
+		{
+			// A type in front of `@`, `%` or `&` is asked of what the
+			// argument is held to, or of what the code says it returns.
+			info.checksElements = true
+			if written.coercionSource != nil, lateType(written, runtime) == nil, let held = elementCoercionType(written, &runtime) {
+				// `Int() @x`: the elements are held to the coercion
+				// itself, as those of `Array[Int()]` are.
+				info.type = held
+				info.absentType = held
+			}
+		}
 		switch parameter.kind {
 		case .positional:
 			info.kind = .positional
@@ -253,12 +508,25 @@ extension CodeGenerator {
 			for name in names {
 				info.names.append(runtime.symbols.intern(name))
 			}
+			if names.isEmpty {
+				// A sigil alone after the colon: the argument passed
+				// under the empty name.
+				info.names.append(runtime.symbols.intern(""))
+			}
+		case .slurpy where CodeGenerator.isScalarStar(parameter):
+			info.kind = .positional
 		case .slurpy(let slurpy):
-			// Only an array collects arguments any other way than `*`.
-			guard slurpy == .flattening || (parameter.variable?.sigil ?? parameter.anonymousSigil) == .array else {
+			// Only an array, or a name without a sigil behind `+`,
+			// collects arguments any other way than `*`.
+			guard slurpy == .flattening || (parameter.variable?.sigil ?? parameter.anonymousSigil) == .array
+				|| parameter.sigilless != nil
+			else {
 				throw notYetImplemented("Parameters that collect arguments with '\(slurpy.rawValue)' into a variable that is no array", at: position)
 			}
 			info.kind = parameter.collectsNamed ? .slurpyNamed : .slurpyPositional
+			// A name without a sigil, and a parameter declared `is raw`,
+			// keep what was passed.
+			info.keepsArgument = info.kind == .slurpyPositional && (parameter.sigilless != nil || parameter.traits.contains(.raw))
 			switch slurpy {
 			case .flattening:
 				info.slurp = .flattening
@@ -273,12 +541,22 @@ extension CodeGenerator {
 		info.isOptional = parameter.isOptional
 		info.hasDefault = parameter.defaultValue != nil
 		// As the signature shows the parameter when it is a value.
-		info.shown = parameterGist(parameter, asValue: true, impliedType: impliedType)
+		info.shown = parameterGist(parameter)
 		// A type parameter takes anything and is only known when bound,
 		// which orders it like a parameter with a condition.
-		info.isConstrained = isConstrained(parameter, runtime) || parameter.typeCapture != nil
+		info.isConstrained = isConstrained(parameter, isLate: isLate, runtime) || parameter.typeCapture != nil
 		info.isRW = parameter.traits.contains(.rw)
 		info.isLiteral = parameter.isLiteral
+		if isLate {
+			// The code of the callee asks the type it finds when it runs,
+			// also about the argument being defined: the binding knows
+			// neither.
+			info.definedness = .any
+			info.isConstrained = true
+			if CodeGenerator.holdsLateTypeWhenAbsent(parameter) {
+				info.hasDefault = true
+			}
+		}
 		return info
 	}
 
@@ -289,6 +567,13 @@ extension CodeGenerator {
 			return false
 		}
 		if parameter.type != nil && !typesAreChecked {
+			return false
+		}
+		if parameter.type == nil, !parameter.isLiteral, let first = parameter.constraints.first,
+			case .termName = first.expression.kind, !typesAreChecked
+		{
+			// A value in front of the variable may give the parameter
+			// its type (`True $x`), which only the binding checks.
 			return false
 		}
 		// Whether the argument is defined is checked by the binding, and
@@ -331,15 +616,64 @@ extension CodeGenerator {
 		// function has declared, takes the first register, and the written
 		// parameters follow it. `bindsInvocant` says that the invocant
 		// asks for more than a call checks on its short way in.
+		try refuseUnsupportedForms(of: signature)
 		var binds = recordsArguments || bindsInvocant
 		// The signatures written behind parameters, each as a constant of
 		// this code: the description of the parameter names it, and the
 		// code below takes the argument apart by it.
 		var descriptors: [Int: Constant] = [:]
+		// The descriptions as declared, for what is added to them when
+		// the parameters are in place.
+		var infos: [ParameterInfo] = []
+		// The names of the scope exist for the types of the parameters
+		// and for the default values from here on: a type parameter is a
+		// name of the scope like any other. The scope itself is entered,
+		// with everything it declares, after the last parameter is in
+		// place.
+		scopeChain.append(scope)
+		if variableRegisters[scope] == nil {
+			variableRegisters[scope] = [:]
+		}
+		defer { scopeChain.removeLast() }
+		if let written = signature.returnType {
+			let noted = try writtenReturnType(written, &runtime)
+			if let type = noted.type {
+				builder.returnType = type
+			}
+			if !noted.shown.isEmpty {
+				builder.signatureNotes.returnShown = noted.shown
+			}
+			if let narrowed = narrowedReturnValue(written, &runtime) {
+				builder.signatureNotes.returnConstraint = Int32(builder.constant(rooted: narrowed).index)
+			}
+		}
+		try noteCallableType(&runtime)
+		if let front = signature.multiInvocantCount {
+			// The invocant, in its register in front of the written
+			// parameters, is always looked at.
+			builder.signatureNotes.multiInvocantCount = Int32(front + offset)
+		}
 		for (index, parameter) in signature.parameters.enumerated() {
 			var info = try parameterInfo(parameter, ofBlock: ofBlock, &runtime)
-			if let inner = parameter.subSignature ?? parameter.codeSignature?.signature {
-				let code = try compileSignatureDescriptor(inner, ofBlock: ofBlock, &runtime)
+			info.isMultiInvocant = index < (signature.multiInvocantCount ?? Int.max)
+			if index == 0, offset == 0, let invocant = signature.invocant, invocant == parameter {
+				// A signature written as a value, with a parameter in
+				// front of a colon: the first parameter is that one.
+				info.isInvocant = true
+			}
+			// A parameter typed with a subset is one with a condition:
+			// the others are not asked again what their type is.
+			let subset = info.isConstrained ? subsetType(of: parameter, runtime) : nil
+			try CodeGenerator.noteConstraint(of: parameter, subset: subset, whereType: conditionType(of: parameter, runtime), &info, &builder)
+			// The units the runtime starts with are asked for no default
+			// values, and are kept as small as they are.
+			if !extendsCoreTypes, let value = parameter.defaultValue, let code = try compileDefaultCode(value, &runtime) {
+				info.defaultCode = Int32(builder.constant(rooted: .object(code)).index)
+			}
+			if let inner = parameter.subSignature ?? checkedCodeSignature(of: parameter, runtime) {
+				// The signature code has to have is described like that of
+				// a block: a parameter without a type takes `Mu`.
+				let code = try compileSignatureDescriptor(inner, ofBlock: parameter.subSignature == nil ? true : ofBlock, &runtime)
 				let pooled = builder.constant(rooted: .object(code))
 				info.subSignature = Int32(pooled.index)
 				descriptors[index] = pooled
@@ -349,6 +683,8 @@ extension CodeGenerator {
 					info.isConstrained = true
 				}
 			}
+			try noteAbsentContainerType(of: parameter, &info, &runtime)
+			infos.append(info)
 			builder.declareParameter(index + offset, info)
 			if !isPlain(parameter, typesAreChecked: isCandidate) {
 				binds = true
@@ -368,14 +704,6 @@ extension CodeGenerator {
 		let dispatchRecord = recordsDispatch ? Register(signature.parameters.count + offset) : nil
 		builder.bindsSignature = binds
 
-		// The names of the scope exist for the default values from here
-		// on; the scope itself is entered, with everything it declares,
-		// after the last parameter is in place.
-		scopeChain.append(scope)
-		if variableRegisters[scope] == nil {
-			variableRegisters[scope] = [:]
-		}
-		defer { scopeChain.removeLast() }
 		for (position, parameter) in signature.parameters.enumerated() {
 			try emitBoundParameter(
 				parameter,
@@ -386,8 +714,34 @@ extension CodeGenerator {
 				dispatchRecord: dispatchRecord,
 				descriptor: descriptors[position],
 				startsRoutine: true,
+				described: DescribedParameter(type: infos[position].type, isConstrained: infos[position].isConstrained),
 				&runtime
 			)
+		}
+		// The default values and the conditions as code of their own, for
+		// a program that asks the parameters about them. Compiled with
+		// every parameter in place, since either may name the parameters
+		// in front of it; the code of the call above is not touched. The
+		// units the runtime starts with are asked for neither.
+		guard !extendsCoreTypes else {
+			return
+		}
+		for (index, parameter) in signature.parameters.enumerated() where index < infos.count {
+			var info = infos[index]
+			var changed = false
+			if info.defaultCode < 0, let value = parameter.defaultValue, CodeGenerator.canCompileTwice(value),
+				let code = compileValueCode(value, &runtime)
+			{
+				info.defaultCode = Int32(builder.constant(rooted: .object(code)).index)
+				changed = true
+			}
+			if info.constraint < 0, let code = compileConditionCode(parameter, &runtime) {
+				info.constraint = Int32(builder.constant(rooted: .object(code)).index)
+				changed = true
+			}
+			if changed {
+				builder.declareParameter(index + offset, info)
+			}
 		}
 	}
 
@@ -410,35 +764,58 @@ extension CodeGenerator {
 		dispatchRecord: Register?,
 		descriptor: Constant?,
 		startsRoutine: Bool = false,
+		subSignatureDepth: Int = 0,
+		described: DescribedParameter? = nil,
 		_ runtime: inout Runtime
 	) throws {
+		// `subSignatureDepth` counts the signatures behind parameters
+		// this parameter stands in: a failure to take its own apart says
+		// so once for each.
+		//
+		// `described` is what the description of this very parameter,
+		// made in the same scope, has found out. Each of its answers
+		// would otherwise be looked up again through the scopes and the
+		// table of types, several times for every parameter of a
+		// program.
 		let position = parameter.range.lowerBound
 		setLine(position)
+		// A parameter that asks for no more than the binding checks has
+		// no type known only when the code runs, and no conditions.
+		let isUnconstrained = described.map { !$0.isConstrained } ?? false
 		// At the start of a routine the argument may have come in
 		// unchecked: a parameter that takes one value looks for a
 		// junction itself.
 		var refusingJunctions = false
 		if startsRoutine {
-			refusingJunctions = try refusesJunction(parameter, ofBlock: ofBlock, runtime)
+			refusingJunctions = try refusesJunction(parameter, ofBlock: ofBlock, knownType: parameter.type == nil ? nil : described?.type, runtime)
 		}
 		if let value = parameter.defaultValue {
 			let present = builder.newLabel()
 			builder.emitJumpIfPresent(register, to: present)
 			let mark = nextRegister
 			let computed = try allocate(at: position)
-			try emitExpression(value, into: computed, &runtime)
+			try emitDefaultValue(value, of: parameter, scope: scope, ofBlock: ofBlock, into: computed, &runtime)
+			try emitDefaultTypeCheck(parameter, computed, &runtime)
 			builder.emit(.move, register, computed)
 			release(to: mark)
 			builder.bind(present)
 		}
-		if parameter.type != nil, isCoerced(parameter.type, runtime) {
-			try emitParameterCoercion(parameter, register, record: dispatchRecord, &runtime)
+		if !isUnconstrained, let late = lateType(parameter.type, runtime) {
+			try emitLateTypedParameter(parameter, late, register, record: dispatchRecord, &runtime)
+		} else if parameter.type != nil, isCoerced(parameter.type, runtime) {
+			try emitParameterCoercion(parameter, register, record: dispatchRecord, refusingJunctions: refusingJunctions, &runtime)
 		}
-		switch parameter.kind {
-		case .slurpy, .capture:
+		// The argument as it came, for the shape a parameter that holds
+		// a copy is written with: the copy has none.
+		var shaped: Register? = nil
+		if !parameter.shape.isEmpty, parameter.traits.contains(.copy) {
+			let kept = try allocate(at: position)
+			builder.emit(.decont, kept, register)
+			shaped = kept
+		}
+		if CodeGenerator.collectsArguments(parameter) {
 			// The binding has made what the parameter holds.
-			break
-		case .positional, .named:
+		} else {
 			if let written = parameter.type, written.native != nil, coreNative(written).isSized,
 				!parameter.traits.contains(.rw), !parameter.traits.contains(.raw)
 			{
@@ -448,7 +825,11 @@ extension CodeGenerator {
 			if parameter.sigilless == nil {
 				try emitParameterValue(parameter, from: register, into: register, scope: scope, refusingJunctions: refusingJunctions, &runtime)
 				if startsRoutine, parameter.traits.contains(.rw), !parameter.isOptional, parameter.defaultValue == nil,
-					let variable = parameter.variable, variable.sigil == .scalar
+					let variable = parameter.variable, variable.sigil == .scalar,
+					// What a coercion made is a value without a container,
+					// which the parameter then holds: only an assignment
+					// to it fails.
+					!isCoerced(parameter.type, runtime), isUnconstrained || lateType(parameter.type, runtime) == nil
 				{
 					// Only the parameter of a call: a loop hands its block
 					// whatever its source holds.
@@ -458,25 +839,23 @@ extension CodeGenerator {
 				try emitJunctionRefusal(register, at: position)
 			}
 		}
-		if let inner = parameter.subSignature {
-			// Taken apart before anything wraps the value.
-			var pooled = descriptor
-			if pooled == nil {
-				let code = try compileSignatureDescriptor(inner, ofBlock: ofBlock, &runtime)
-				pooled = builder.constant(rooted: .object(code))
-			}
-			if let pooled {
-				if isCandidate {
-					try emitCandidateUnpackCheck(parameter, register, descriptor: pooled, record: dispatchRecord, &runtime)
-				}
-				try emitUnpackedSignature(
-					inner, descriptor: pooled, of: register, scope: scope, ofBlock: ofBlock, owner: parameter.variable?.text ?? "", &runtime)
-			}
+		// What a signature behind the parameter takes apart, kept before
+		// anything wraps the value: the conditions of the parameter are
+		// asked first, whichever of the two is written first.
+		var unpacked: Register? = nil
+		if parameter.subSignature != nil {
+			let kept = try allocate(at: position)
+			builder.emit(.move, kept, register)
+			unpacked = kept
 		}
 		if let sigilless = parameter.sigilless {
 			try emitSigillessParameter(sigilless, register, scope: scope, &runtime)
 		}
-		if let variable = parameter.variable {
+		if let variable = parameter.variable, variable.twigil == .attribute || variable.twigil == .accessor {
+			// No variable of the routine: the argument is assigned to
+			// the attribute of the invocant.
+			try emitAttributiveParameter(variable, register, at: position, &runtime)
+		} else if let variable = parameter.variable {
 			variableRegisters[scope]?[variable.text] = register
 			try emitParameterCell(parameter, variable, register, scope: scope, &runtime)
 			if let written = parameter.type, coreNative(written) == .int {
@@ -492,16 +871,468 @@ extension CodeGenerator {
 		}
 		if let capture = parameter.typeCapture {
 			// The type the name stands for from here on: that of the
-			// argument. Only the body of a role has such names.
-			guard pendingRole?.body.scope == scope else {
-				throw notYetImplemented("A type parameter outside of the signature of a role", at: capture.range.lowerBound)
-			}
-			let type = try allocate(at: position)
-			builder.emit(.decont, type, register)
-			builder.emitCallNative(runtime.classIntrinsics.what, type, argumentCount: 1)
-			variableRegisters[scope]?[CodeGenerator.typeCaptureName(capture.name.text)] = type
+			// argument.
+			try emitCapturedType(capture, of: register, scope: scope, &runtime)
 		}
-		try emitConstraints(parameter, register, record: dispatchRecord, &runtime)
+		if !isUnconstrained {
+			try emitConstraints(parameter, register, record: dispatchRecord, shapeOf: shaped, &runtime)
+		}
+		if let inner = parameter.subSignature, let unpacked {
+			var pooled = descriptor
+			if pooled == nil {
+				let code = try compileSignatureDescriptor(inner, ofBlock: ofBlock, &runtime)
+				pooled = builder.constant(rooted: .object(code))
+			}
+			if let pooled {
+				if isCandidate {
+					try emitCandidateUnpackCheck(parameter, unpacked, descriptor: pooled, record: dispatchRecord, &runtime)
+				}
+				try emitUnpackedSignature(
+					inner, descriptor: pooled, of: unpacked, scope: scope, ofBlock: ofBlock,
+					owner: parameter.variable?.text ?? parameter.sigilless?.name ?? "", depth: subSignatureDepth + 1, &runtime)
+			}
+		}
+	}
+
+	// The default value of a parameter, computed when no argument came.
+	// While it is computed the name of the parameter stands for the
+	// parameter itself, which holds nothing yet: the type object of its
+	// type, as a variable never assigned to does (`$a = $a`,
+	// `&code = &code`). A variable of that name further out is not what
+	// the default sees.
+	@inline(never)
+	mutating func emitDefaultValue(_ value: Expr, of parameter: Parameter, scope: ScopeID, ofBlock: Bool, into computed: Register, _ runtime: inout Runtime) throws {
+		let position = parameter.range.lowerBound
+		guard let variable = parameter.variable, variable.twigil == nil, variable.sigil == .scalar || variable.sigil == .code,
+			!CodeGenerator.collectsArguments(parameter)
+		else {
+			try emitExpression(value, into: computed, &runtime)
+			return
+		}
+		if !CodeGenerator.namesVariable(value), CodeGenerator.canCompileTwice(value) {
+			// A default that names no variable, and runs no text that
+			// could, never sees the parameter: nothing is put in its
+			// place, and a call that leaves the argument out runs no
+			// instruction for it.
+			try emitExpression(value, into: computed, &runtime)
+			return
+		}
+		var type = try parameterType(parameter, runtime) ?? (ofBlock ? .mu : .any)
+		if variable.sigil == .code, parameter.type == nil {
+			type = runtime.findType(named: "Callable") ?? type
+		}
+		let mark = nextRegister
+		let own = try allocate(at: position)
+		let pooled = builder.constant(typeObject: type)
+		builder.emit(.loadConst, own, pooled)
+		let outer = variableRegisters[scope]?[variable.text]
+		variableRegisters[scope, default: [:]][variable.text] = own
+		defer {
+			variableRegisters[scope]?[variable.text] = outer
+		}
+		try emitExpression(value, into: computed, &runtime)
+		release(to: mark)
+	}
+
+	// A parameter written as an attribute (`method m($!x)`, `@!a`): what
+	// was bound is assigned to the attribute of the invocant, an array or
+	// a hash getting the elements. One written with a dot (`$.x`) takes
+	// its argument and sets nothing.
+	@inline(never)
+	mutating func emitAttributiveParameter(_ variable: Variable, _ register: Register, at position: Int, _ runtime: inout Runtime) throws {
+		guard variable.twigil == .attribute else {
+			return
+		}
+		guard variable.sigil != .code else {
+			throw notYetImplemented("Parameters that are an attribute with the sigil '&'", at: position)
+		}
+		let mark = nextRegister
+		let holder = try allocate(at: position)
+		try emitAttribute(variable, asValue: false, into: holder, &runtime)
+		builder.emit(.assign, holder, register)
+		release(to: mark)
+	}
+
+	// The check of a default value that was just computed against the
+	// type of its parameter, for a parameter of one value with a type
+	// the binding would have asked an argument for. A coercion type takes
+	// the value on to its own check.
+	@inline(never)
+	mutating func emitDefaultTypeCheck(_ parameter: Parameter, _ value: Register, _ runtime: inout Runtime) throws {
+		let position = parameter.range.lowerBound
+		guard let written = parameter.type, written.native == nil, !isCoerced(written, runtime),
+			(parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar) == .scalar, !parameter.subSignatureInBrackets,
+			let type = try parameterType(parameter, runtime), type != .mu, type != .any
+		else {
+			return
+		}
+		try refuseDefaultOfWrongType(parameter, expected: type, runtime)
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		builder.emit(.move, window, value)
+		let wanted = builder.constant(typeObject: type)
+		builder.emit(.loadConst, window.advanced(by: 1), wanted)
+		let name = builder.constant(string: parameter.variable?.text ?? parameter.sigilless?.name ?? "")
+		builder.emit(.loadConst, window.advanced(by: 2), name)
+		builder.emitCallNative(runtime.intrinsics.checkParameterType, window, argumentCount: 3)
+		release(to: mark)
+	}
+
+	// Refuses, while compiling, a default value that can be seen never to
+	// have the type of its parameter: the name of a type, `Nil`, `True` or
+	// `False`, and code written out (`sub { }`, a block). Literal numbers
+	// and strings are judged where the signature is read; any other
+	// expression is judged when it has been computed.
+	func refuseDefaultOfWrongType(_ parameter: Parameter, expected: TypeID, _ runtime: borrowing Runtime) throws {
+		guard let value = parameter.defaultValue else {
+			return
+		}
+		var got: TypeID? = nil
+		var shown = ""
+		switch value.kind {
+		case .typeName(let name), .termName(let name):
+			if name.text == "Nil" {
+				shown = "Nil"
+				got = runtime.findType(named: "Nil")
+				// Nothing takes it as a default but a parameter that
+				// takes anything.
+				if expected == .mu || got == nil {
+					return
+				}
+			} else if name.text == "True" || name.text == "False" {
+				shown = name.text
+				got = runtime.findType(named: "Bool")
+			} else if case .typeName = value.kind, let type = typeID(named: name.text, runtime) {
+				shown = "(\(name.text))"
+				got = type
+			} else if case .termName = value.kind, let literal = knownConstant(named: name.text, runtime) {
+				// A constant of the program whose value is written out.
+				shown = literal.shown
+				got = literal.type
+			}
+		case .integer, .string, .decimal, .floating:
+			// A literal against a type only the generator knows, a class
+			// of the program: the types of the language were judged where
+			// the signature was read.
+			switch value.kind {
+			case .integer:
+				got = .int
+			case .string:
+				got = .str
+			case .decimal:
+				got = .rat
+			default:
+				got = .num
+			}
+			shown = source.text(in: value.range)
+			if case .string(let text) = value.kind {
+				shown = text
+			}
+		case .routine:
+			shown = "sub { }"
+			got = runtime.findType(named: "Sub")
+		case .block, .arrowBlock:
+			shown = "-> { }"
+			got = runtime.findType(named: "Block")
+		default:
+			break
+		}
+		guard let got else {
+			return
+		}
+		if shown != "Nil" && (got == expected || runtime.typeConforms(got, to: expected)) {
+			return
+		}
+		let wanted = runtime.types.name(of: expected)
+		throw SyntaxError(
+			.custom(
+				typeName: "X::Parameter::Default::TypeCheck",
+				fields: [
+					SyntaxError.Field("what", .string("parameter")),
+					SyntaxError.Field("got", .type(runtime.types.name(of: got))),
+					SyntaxError.Field("expected", .type(wanted)),
+				],
+				message: "Default value '\(shown)' will never bind to a parameter of type \(wanted)"),
+			at: value.range.upperBound,
+			in: source
+		)
+	}
+
+	// What a constant of the program is known to be while the unit is
+	// compiled: the type and the text of an initializer that is one
+	// literal, as the environment noted it where the constant was
+	// declared. Nil for every other constant and every other name; the
+	// value itself is computed only when the program runs.
+	func knownConstant(named name: String, _ runtime: borrowing Runtime) -> (type: TypeID, shown: String)? {
+		guard let literal = environment.constantLiteral(named: name, from: lexicalScope),
+			let type = runtime.findType(named: literal.typeName)
+		else {
+			return nil
+		}
+		return (type, literal.shown)
+	}
+
+	// The type a parameter's only condition names (`where Int`); nil for
+	// every other parameter.
+	func conditionType(of parameter: Parameter, _ runtime: borrowing Runtime) -> TypeID? {
+		guard parameter.constraints.count == 1, case .typeName(let name) = parameter.constraints[0].expression.kind else {
+			return nil
+		}
+		return typeID(named: name.text, runtime)
+	}
+
+	// Code without parameters that returns what a default value written
+	// as a whole number, a string, a floating-point number or the name of
+	// a type gives: what a program gets that asks the parameter for its
+	// default. It is a code object of its own with no tie to the routine,
+	// so making it changes nothing in the code of the routine. Nil for
+	// any other default value, which has no such code yet.
+	@inline(never)
+	mutating func compileDefaultCode(_ value: Expr, _ runtime: inout Runtime) throws -> ObjRef? {
+		var thunk = CodeBuilder(name: "", parameterCount: 0)
+		thunk.closureType = builder.closureType
+		thunk.sourceName = source.name
+		thunk.currentLine = builder.currentLine
+		let result = thunk.newRegister()
+		switch value.kind {
+		case .integer(let literal):
+			guard let number = literal.value else {
+				return nil
+			}
+			thunk.emitLoadInt(result, Int64(number))
+		case .string(let text):
+			let pooled = thunk.constant(string: text)
+			thunk.emit(.loadConst, result, pooled)
+		case .floating(let literal):
+			let pooled = thunk.constant(num: literal.value)
+			thunk.emit(.loadConst, result, pooled)
+		case .typeName(let name):
+			guard let type = typeID(named: name.text, runtime) else {
+				return nil
+			}
+			let pooled = thunk.constant(typeObject: type)
+			thunk.emit(.loadConst, result, pooled)
+		default:
+			return nil
+		}
+		thunk.emit(.ret, result)
+		let code = try thunk.finish(&runtime)
+		runtime.heap.protect(.object(code))
+		return code
+	}
+
+	// What a parameter's description says the parameter takes beyond its
+	// type, as a constant of the code that carries the signature: the
+	// value of a parameter written as a whole number or a string, or the
+	// type object of the subset it is typed with. A condition written
+	// after `where` has no constant yet.
+	//
+	// A parameter that has no subset and one condition that is the name
+	// of a type (`where Int`) gets the type object of that type, which
+	// answers for the condition as the condition itself does.
+	// `whereType` is that type, found by `conditionType(of:_:)`.
+	static func noteConstraint(
+		of parameter: Parameter, subset: TypeID?, whereType: TypeID?, _ info: inout ParameterInfo, _ builder: inout CodeBuilder
+	) throws {
+		if !parameter.isLiteral, subset == nil, let whereType {
+			info.constraint = Int32(builder.constant(typeObject: whereType).index)
+			return
+		}
+		if parameter.isLiteral, let first = parameter.constraints.first {
+			if let pooled = literalConstant(first.expression, negative: false, &builder) {
+				info.constraint = Int32(pooled.index)
+			}
+			return
+		}
+		if let subset {
+			info.constraint = Int32(builder.constant(typeObject: subset).index)
+		}
+	}
+
+	// The value of a parameter written as a literal, as a constant of the
+	// code that carries the signature: a whole number of any length, a
+	// number with a fraction, a floating-point number, an imaginary one,
+	// a string, `True` or `False`, each also behind a sign. Nil for a
+	// literal of another form, which has no constant.
+	static func literalConstant(_ expression: Expr, negative: Bool, _ builder: inout CodeBuilder) -> Constant? {
+		// The digits of a literal as numbers; nil for a digit of another
+		// script, which only the generator of expressions reads.
+		func digits(_ text: String, radix: Int) -> [UInt8]? {
+			var values: [UInt8] = []
+			for scalar in text.unicodeScalars {
+				let value: UInt32
+				switch scalar.value {
+				case 0x30...0x39:
+					value = scalar.value - 0x30
+				case 0x61...0x7A:
+					value = scalar.value - 0x61 + 10
+				case 0x41...0x5A:
+					value = scalar.value - 0x41 + 10
+				case 0x5F:
+					continue
+				default:
+					return nil
+				}
+				guard Int(value) < radix else {
+					return nil
+				}
+				values.append(UInt8(value))
+			}
+			return values.isEmpty ? nil : values
+		}
+		switch expression.kind {
+		case .integer(let literal):
+			if let number = literal.value, let small = Int64(exactly: number) {
+				return builder.constant(int: negative ? -small : small)
+			}
+			guard let values = digits(literal.digits, radix: literal.radix) else {
+				return nil
+			}
+			return builder.constant(integerDigits: values, radix: literal.radix, negative: negative)
+		case .decimal(let literal):
+			guard let whole = digits(literal.integerDigits.isEmpty ? "0" : literal.integerDigits, radix: 10) else {
+				return nil
+			}
+			let fraction = literal.fractionDigits.isEmpty ? [] : (digits(literal.fractionDigits, radix: 10) ?? [])
+			if !literal.fractionDigits.isEmpty && fraction.isEmpty {
+				return nil
+			}
+			let denominator: [UInt8] = [1] + [UInt8](repeating: 0, count: fraction.count)
+			return builder.constant(rationalNumerator: whole + fraction, denominator: denominator, negative: negative)
+		case .floating(let literal):
+			return builder.constant(num: negative ? -literal.value : literal.value)
+		case .imaginary(let literal):
+			var imaginary: Double
+			switch literal {
+			case .integer(let value):
+				guard let number = value.value else {
+					return nil
+				}
+				imaginary = Double(number)
+			case .floating(let value):
+				imaginary = value.value
+			case .decimal:
+				return nil
+			}
+			if negative {
+				imaginary = -imaginary
+			}
+			return builder.constant(complex: ComplexNumber(re: 0, im: imaginary))
+		case .string(let text):
+			return negative ? nil : builder.constant(string: text)
+		case .termName(let name), .typeName(let name):
+			if negative || (name.text != "True" && name.text != "False") {
+				return nil
+			}
+			return builder.constant(rooted: .bool(name.text == "True"))
+		case .prefix(let reference, let operand):
+			switch reference.canonicalSymbol {
+			case "-", "\u{2212}":
+				return literalConstant(operand, negative: !negative, &builder)
+			case "+":
+				return literalConstant(operand, negative: negative, &builder)
+			default:
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+
+	// MARK: The default and the condition of a parameter as code
+
+	// Tells whether an expression can be compiled a second time, as code
+	// of its own, next to where it is compiled for the call: it declares
+	// nothing and keeps nothing between runs. Literals, names, operators,
+	// calls, subscripts, composers and blocks made of such expressions
+	// are; a declaration of any kind, a statement that is no expression,
+	// a regex, a phaser and a statement prefix are not.
+	static func canCompileTwice(_ expression: Expr) -> Bool {
+		var fits = true
+		TreeSurvey.visit(
+			expression, reach: .unit,
+			{ inner in
+				switch inner.kind {
+				case .integer, .decimal, .floating, .string, .interpolated, .variable, .typeName, .termName, .term, .parentheses,
+					.prefix, .postfix, .infix, .listInfix, .chain, .ternary, .methodCall, .wordList, .arrayComposer, .block,
+					.subscripted, .dimensionSubscript, .invocation, .pair, .hashComposer, .arrowBlock, .objectHashComposer,
+					.indirectMethodCall, .selfReference, .attributeVariable, .metaMethodCall, .contextualizer, .parameterizedType,
+					.qualifiedMethodCall, .capture, .definiteType, .whateverCode, .whateverParameter, .imaginary:
+					break
+				case .call(let call):
+					// These two end, or compile, the code around them.
+					if call.name.text == "return" || call.name.text == "EVAL" {
+						fits = false
+					}
+				default:
+					fits = false
+				}
+			},
+			each: { statement in
+				if case .expression = statement.kind {
+					return
+				}
+				fits = false
+			})
+		return fits
+	}
+
+	// Tells whether an expression names a variable anywhere in it.
+	static func namesVariable(_ expression: Expr) -> Bool {
+		var found = false
+		TreeSurvey.visit(expression, reach: .unit) { inner in
+			switch inner.kind {
+			case .variable, .attributeVariable, .selfReference, .whateverParameter:
+				found = true
+			default:
+				break
+			}
+		}
+		return found
+	}
+
+	// Code without parameters that gives what an expression gives, as a
+	// code object of its own: what a program gets that asks a parameter
+	// for its default. It has no scope and no topic of its own; a name
+	// in it is one of the code around it, reached as a capture. Nobody
+	// makes a closure of it in the frame of the code around: the runtime
+	// makes one when the parameter is asked, with the variables of that
+	// frame empty.
+	//
+	// Nil when the expression does not compile this way; the parameter
+	// then has no such code, and the call is not touched.
+	@inline(never)
+	mutating func compileValueCode(_ value: Expr, _ runtime: inout Runtime) -> ObjRef? {
+		let position = value.range.lowerBound
+		beginFunction(kind: .block, name: "", parameterCount: 0, closureType: .block, at: position)
+		defer { endFunction() }
+		do {
+			let result = try allocate(at: position)
+			let statement = Statement(kind: .expression(value), range: value.range)
+			try emitDetachedEntry([statement], at: position, &runtime)
+			try emitExpression(value, into: result, &runtime)
+			builder.emit(.ret, result)
+			let made = try builder.finish(&runtime)
+			runtime.heap.protect(.object(made))
+			return made
+		} catch {
+			return nil
+		}
+	}
+
+	// The one condition of a parameter (`where { … }`, `where * > 0`) as
+	// code of one argument that says whether the value meets it: what a
+	// program gets that asks the parameter for its constraints. Nil for
+	// a parameter with a literal, a subset, several conditions or none,
+	// and for a condition that cannot be compiled a second time.
+	@inline(never)
+	mutating func compileConditionCode(_ parameter: Parameter, _ runtime: inout Runtime) -> ObjRef? {
+		guard !parameter.isLiteral, parameter.constraints.count == 1, subsetType(of: parameter, runtime) == nil,
+			conditionType(of: parameter, runtime) == nil, CodeGenerator.canCompileTwice(parameter.constraints[0].expression)
+		else {
+			return nil
+		}
+		return (try? compileRefinement(parameter.constraints[0], name: "", &runtime))?.code
 	}
 
 	// MARK: Signatures that stand alone
@@ -557,6 +1388,7 @@ extension CodeGenerator {
 		// Code written in a block inside the function is named as a block
 		// without a name is: the block has no frame of its own here, but
 		// it is the code the signature stands in.
+		try refuseUnsupportedForms(of: signature)
 		var siteName = enclosing.isEmpty ? source.name : functionName
 		if scopeChain.filter({ $0.rawValue >= 0 }).count > 1 {
 			siteName = "<anon>"
@@ -566,14 +1398,33 @@ extension CodeGenerator {
 		descriptor.sourceName = source.name
 		descriptor.currentLine = builder.currentLine
 		descriptor.bindsSignature = true
+		if let front = signature.multiInvocantCount {
+			descriptor.signatureNotes.multiInvocantCount = Int32(front)
+		}
 		for (index, parameter) in signature.parameters.enumerated() {
 			// Behind a parameter of a routine, a parameter written
 			// without a type shows the type it takes.
-			var info = try parameterInfo(parameter, ofBlock: ofBlock, impliedType: ofBlock ? nil : "Any", &runtime)
-			if let inner = parameter.subSignature ?? parameter.codeSignature?.signature {
-				let code = try compileSignatureDescriptor(inner, ofBlock: ofBlock, &runtime)
+			var info = try parameterInfo(parameter, ofBlock: ofBlock, &runtime)
+			info.isMultiInvocant = index < (signature.multiInvocantCount ?? Int.max)
+			try CodeGenerator.noteConstraint(
+				of: parameter, subset: subsetType(of: parameter, runtime), whereType: conditionType(of: parameter, runtime), &info,
+				&descriptor)
+			if !extendsCoreTypes, let value = parameter.defaultValue, let code = try compileDefaultCode(value, &runtime) {
+				info.defaultCode = Int32(descriptor.constant(rooted: .object(code)).index)
+			}
+			if !extendsCoreTypes, info.defaultCode < 0, let value = parameter.defaultValue, CodeGenerator.canCompileTwice(value),
+				!CodeGenerator.namesVariable(value), let code = compileValueCode(value, &runtime)
+			{
+				// Only a default that names no variable: the parameters
+				// of a signature nobody calls have no registers to be
+				// found in.
+				info.defaultCode = Int32(descriptor.constant(rooted: .object(code)).index)
+			}
+			if let inner = parameter.subSignature ?? checkedCodeSignature(of: parameter, runtime) {
+				let code = try compileSignatureDescriptor(inner, ofBlock: parameter.subSignature == nil ? true : ofBlock, &runtime)
 				info.subSignature = Int32(descriptor.constant(rooted: .object(code)).index)
 			}
+			try noteAbsentContainerType(of: parameter, &info, &runtime)
 			descriptor.declareParameter(index, info)
 		}
 		if let written = signature.returnType, written.arguments == nil, written.native == nil,
@@ -581,12 +1432,87 @@ extension CodeGenerator {
 		{
 			descriptor.returnType = declared
 		}
+		if let written = signature.returnType {
+			let noted = try writtenReturnType(written, &runtime)
+			if let type = noted.type {
+				descriptor.returnType = type
+			}
+			if !noted.shown.isEmpty {
+				descriptor.signatureNotes.returnShown = noted.shown
+			}
+			if let narrowed = narrowedReturnValue(written, &runtime) {
+				descriptor.signatureNotes.returnConstraint = Int32(descriptor.constant(rooted: narrowed).index)
+			}
+		}
+		if let value = signature.returnValue {
+			CodeGenerator.noteReturnValue(value, in: source, &descriptor)
+		}
 		let result = descriptor.newRegister()
 		descriptor.emit(.loadNil, result)
 		descriptor.emit(.ret, result)
 		let code = try descriptor.finish(&runtime)
 		runtime.heap.protect(.object(code))
 		return code
+	}
+
+	// A sub, a method or a block that says what it returns is code of a
+	// type of its own, below its kind and below `Callable` of the type
+	// returned (`Sub+{Callable[Int]}`): that is the type its closures
+	// have. The units the runtime starts with keep the plain kinds.
+	@inline(never)
+	mutating func noteCallableType(_ runtime: inout Runtime) throws {
+		let kind = builder.closureType
+		guard !extendsCoreTypes, builder.returnType != .mu, kind == .sub || kind == .method || kind == .block else {
+			return
+		}
+		// A type that cannot be made leaves the code what it was.
+		if let mixed = try? runtime.callableMixinType(kind, returns: builder.returnType) {
+			builder.closureType = mixed
+		}
+	}
+
+	// The value a return type written `Type:D` or `Type:U` stands for:
+	// the one object the runtime has for that, which is what a program
+	// gets that asks the code what it returns. Nil for every other way
+	// a return type is written.
+	func narrowedReturnValue(_ written: TypeConstraint, _ runtime: inout Runtime) -> Value? {
+		guard written.native == nil, written.arguments == nil, written.coercionSource == nil,
+			written.definedness == .defined || written.definedness == .undefined,
+			written.name.text != CodeGenerator.composingClassTypeName,
+			!environment.isTypeCapture(named: written.name.text, from: lexicalScope),
+			let type = typeID(named: written.name.text, runtime)
+		else {
+			return nil
+		}
+		return runtime.definiteTypeValue(of: type, wantsDefined: written.definedness == .defined)
+	}
+
+	// What code says about the type it returns when the name of a type
+	// does not say it all: the type as it is written, for whoever asks
+	// the code what it returns, and the text a signature shows. A type
+	// with `:D` or `:U`, a coercion and a type with arguments are types
+	// of their own; a native type and one known only when the code runs
+	// have the text alone. Nothing for a plain name.
+	@inline(never)
+	mutating func writtenReturnType(_ written: TypeConstraint, _ runtime: inout Runtime) throws -> (type: TypeID?, shown: String) {
+		let shown = CodeGenerator.typeText(written)
+		if written.native != nil || lateType(written, runtime) != nil {
+			return (nil, shown)
+		}
+		if written.name.text == CodeGenerator.composingClassTypeName {
+			// In a class: the class, under its own name.
+			return (currentClass, "")
+		}
+		if written.arguments != nil {
+			var bare = written
+			bare.definedness = nil
+			return (try? writtenContainerType(bare, &runtime), shown)
+		}
+		let narrows = written.definedness == .defined || written.definedness == .undefined
+		if narrows || written.coercionSource != nil {
+			return (try ensureWrittenType(written, from: lexicalScope, &runtime), shown)
+		}
+		return (nil, "")
 	}
 
 	// Takes the value in `value` apart by a signature and binds its
@@ -602,16 +1528,19 @@ extension CodeGenerator {
 		scope: ScopeID,
 		ofBlock: Bool,
 		owner: String = "",
+		depth: Int = 1,
 		_ runtime: inout Runtime
 	) throws {
 		let position = signature.range.lowerBound
 		// The native takes four arguments, the last the name of the
 		// parameter the signature stands behind, and fills one register
-		// per parameter.
+		// per parameter. `depth` is how many signatures behind
+		// parameters this one is nested in, itself included: the levels
+		// above the first go into the bits above the flag.
 		let row = try allocate(max(signature.parameters.count, 4), at: position)
 		builder.emit(.move, row, value)
 		builder.emit(.loadConst, row.advanced(by: 1), descriptor)
-		builder.emitLoadInt(row.advanced(by: 2), Runtime.bindingIsSubSignature)
+		builder.emitLoadInt(row.advanced(by: 2), Runtime.bindingIsSubSignature | Int64(max(depth - 1, 0)) << 8)
 		let name = builder.constant(string: owner)
 		builder.emit(.loadConst, row.advanced(by: 3), name)
 		setLine(position)
@@ -626,8 +1555,18 @@ extension CodeGenerator {
 				isCandidate: false,
 				dispatchRecord: nil,
 				descriptor: nil,
+				subSignatureDepth: depth,
 				&runtime
 			)
+			if parameter.traits.contains(.rw), !parameter.isOptional, parameter.defaultValue == nil, parameter.sigilless == nil,
+				let variable = parameter.variable, variable.sigil == .scalar, !CodeGenerator.collectsArguments(parameter),
+				!isCoerced(parameter.type, runtime), lateType(parameter.type, runtime) == nil
+			{
+				// What is taken apart hands over its elements as they
+				// are: one that is no variable is refused here, as an
+				// argument of a call is.
+				try emitWritableCheck(register, name: variable.text, at: parameter.range.lowerBound, &runtime)
+			}
 			if CodeGenerator.isReadonlyScalar(parameter) {
 				// The variable is no parameter the compiler knows as
 				// one: a read-only container makes an assignment to it
@@ -669,6 +1608,25 @@ extension CodeGenerator {
 		let code = try compileSignatureDescriptor(signature, ofBlock: true, &runtime)
 		let pooled = builder.constant(rooted: .object(code))
 		let mark = nextRegister
+		// What a type parameter of the signature stands for is kept in a
+		// register of this statement, which is given back with the others:
+		// the name is a type for the parameters behind it and no longer.
+		var passing: [String] = []
+		for name in CodeGenerator.typeCaptureNames(in: signature) {
+			let key = CodeGenerator.typeCaptureName(name)
+			if variableRegisters[lexicalScope]?[key] == nil {
+				let home = try allocate(at: position)
+				variableRegisters[lexicalScope, default: [:]][key] = home
+				passing.append(key)
+			}
+		}
+		let scopeOfNames = lexicalScope
+		defer {
+			for key in passing {
+				variableRegisters[scopeOfNames]?[key] = nil
+				variableRegisters[CodeGenerator.lateTypeScope]?[key] = nil
+			}
+		}
 		let row = try allocate(max(signature.parameters.count, 3), at: position)
 		try emitExpression(binding.value, into: row, &runtime)
 		builder.emit(.loadConst, row.advanced(by: 1), pooled)
@@ -683,6 +1641,21 @@ extension CodeGenerator {
 		builder.emitCallNative(runtime.bindingIntrinsics.makeSignature, row, argumentCount: 2)
 		builder.emit(.move, target, row)
 		release(to: mark)
+	}
+
+	// The names of the type parameters a signature declares, those of the
+	// signatures behind its parameters included.
+	static func typeCaptureNames(in signature: Signature) -> [String] {
+		var names: [String] = []
+		for parameter in signature.parameters {
+			if let capture = parameter.typeCapture {
+				names.append(capture.name.text)
+			}
+			if let inner = parameter.subSignature {
+				names += typeCaptureNames(in: inner)
+			}
+		}
+		return names
 	}
 
 	// Finishes one parameter of a signature bound where it is declared
@@ -705,7 +1678,9 @@ extension CodeGenerator {
 			release(to: mark)
 			builder.bind(present)
 		}
-		if parameter.type != nil, isCoerced(parameter.type, runtime) {
+		if let late = lateType(parameter.type, runtime) {
+			try emitLateTypedParameter(parameter, late, register, record: nil, &runtime)
+		} else if parameter.type != nil, isCoerced(parameter.type, runtime) {
 			try emitParameterCoercion(parameter, register, record: nil, &runtime)
 		}
 		switch parameter.kind {
@@ -716,6 +1691,11 @@ extension CodeGenerator {
 			if parameter.sigilless == nil {
 				try emitParameterValue(parameter, from: register, into: register, scope: scope, &runtime)
 			}
+		}
+		if let capture = parameter.typeCapture {
+			// Into the register the binding set aside for it.
+			let home = variableRegisters[scope]?[CodeGenerator.typeCaptureName(capture.name.text)]
+			try emitCapturedType(capture, of: register, scope: scope, home: home, &runtime)
 		}
 		if let inner = parameter.subSignature {
 			let code = try compileSignatureDescriptor(inner, ofBlock: true, &runtime)
@@ -733,7 +1713,12 @@ extension CodeGenerator {
 			}
 		}
 		if let name = parameter.variable?.text ?? parameter.sigilless?.name {
-			guard let location = locate(name), parameter.variable == nil || isBoxed(name) else {
+			guard let location = locate(name) else {
+				// A signature written as a value names variables that
+				// have to be there already.
+				throw SyntaxError(.adHoc(payload: "Lexical with name '\(name)' does not exist in this frame"), at: position, in: source)
+			}
+			guard parameter.variable == nil || isBoxed(name) else {
 				throw internalError("The variable '\(name)' of a signature that is bound has no cell", at: position)
 			}
 			if CodeGenerator.isReadonlyScalar(parameter) {
@@ -763,8 +1748,9 @@ extension CodeGenerator {
 		if let invocant = signature.invocant {
 			// No method stands behind the signature, so the parameter in
 			// front of the colon is the first positional one: that is the
-			// argument it takes when a capture is matched against it.
-			signature.invocant = nil
+			// argument it takes when a capture is matched against it. It
+			// stays named as the invocant, which is how the description
+			// of that first parameter comes to say so (`emitSignature`).
 			signature.parameters.insert(invocant, at: 0)
 		}
 		let function = try compileFunction(kind: .block, name: "", body: body, signature: signature, closureType: .block, &runtime)
@@ -907,9 +1893,20 @@ extension CodeGenerator {
 			}
 			if isCopy {
 				let type = try parameterType(parameter, runtime)
+				var held = type ?? .mu
+				var initial = type ?? .any
+				if parameter.type?.coercionSource != nil, lateType(parameter.type, runtime) == nil,
+					let coercion = try coercionType(of: parameter.type, &runtime)
+				{
+					// The copy is a variable of the coercion: what is
+					// assigned to it later is converted too, and `Nil`
+					// gives it the type object of the target back.
+					held = coercion
+					initial = coercion
+				}
 				var descriptor = builder.constant(
-					descriptorWithConstraint: type ?? .mu,
-					defaultType: type ?? .any,
+					descriptorWithConstraint: held,
+					defaultType: initial,
 					name: name
 				)
 				if let written = parameter.type, written.native != nil, coreNative(written).isSized {
@@ -935,7 +1932,13 @@ extension CodeGenerator {
 			if isCopy {
 				let mark = nextRegister
 				let fresh = try allocate(at: position)
-				let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: name)
+				// The copy is held to the type the parameter is written
+				// with, as the array or the hash passed was.
+				var held: TypeID? = nil
+				if let written = parameter.type, written.native == nil {
+					held = try parameterType(parameter, runtime)
+				}
+				let descriptor = builder.constant(descriptorWithConstraint: held ?? .mu, defaultType: held ?? .any, name: name)
 				if parameter.variable?.sigil == .array {
 					builder.emit(.newArray, fresh, descriptor)
 				} else {
@@ -968,14 +1971,28 @@ extension CodeGenerator {
 	// have. The parameters of a block take `Mu`, like the binding says.
 	// Every other parameter is bound by the general binding, which checks
 	// its type itself.
-	func refusesJunction(_ parameter: Parameter, ofBlock: Bool, _ runtime: borrowing Runtime) throws -> Bool {
+	//
+	// `knownType` is the type the description of the parameter holds,
+	// from a caller that has just made it for a parameter written with a
+	// type: for the parameters asked about here it is the type looked up
+	// below.
+	func refusesJunction(_ parameter: Parameter, ofBlock: Bool, knownType: TypeID? = nil, _ runtime: borrowing Runtime) throws -> Bool {
 		guard parameter.kind == .positional, parameter.type?.native == nil,
 			(parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar) == .scalar, !parameter.subSignatureInBrackets
 		else {
 			return false
 		}
-		let type = try parameterType(parameter, runtime) ?? (ofBlock ? .mu : .any)
+		let type = try knownType ?? parameterType(parameter, runtime) ?? (ofBlock ? .mu : .any)
 		return !runtime.takesJunction(type)
+	}
+
+	// What the description of a parameter (`parameterInfo`) has found
+	// out that the code which finishes the parameter asks again: the type
+	// the binding checks, and whether the parameter asks for more than
+	// the binding checks.
+	struct DescribedParameter {
+		var type: TypeID
+		var isConstrained: Bool
 	}
 
 	// A parameter the program binds with `:=` is kept in a cell, like any
@@ -1070,6 +2087,9 @@ extension CodeGenerator {
 	// ends the walk without a verdict.
 	func verdict(on arguments: [KnownArgument], against signature: Signature?, _ runtime: borrowing Runtime) -> CallVerdict {
 		var next = 0
+		// Set where an argument was taken without being judged: the call
+		// can still be told to have too many or too few of them.
+		var unjudged = false
 		for parameter in signature?.parameters ?? [] {
 			if parameter.collectsNamed {
 				continue
@@ -1092,6 +2112,11 @@ extension CodeGenerator {
 			let argument = arguments[next]
 			next += 1
 			let sigil = parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar
+			if parameter.subSignatureInBrackets, CodeGenerator.isPlainLiteral(argument) {
+				// What square brackets take apart is positional, which a
+				// number or a string written out never is.
+				return .never
+			}
 			if parameter.subSignature != nil || parameter.codeSignature != nil {
 				// What a signature behind the parameter takes is known
 				// only when the call runs.
@@ -1101,6 +2126,17 @@ extension CodeGenerator {
 				if sigil == .array && argument.type == nil {
 					continue
 				}
+				if sigil != .code {
+					if CodeGenerator.isPlainLiteral(argument) {
+						// A number or a string written out is neither an
+						// array nor a hash.
+						return .never
+					}
+					unjudged = true
+					continue
+				}
+				// What a parameter with `&` takes is told only when the
+				// call runs, the number of arguments included.
 				return .unknown
 			}
 			guard let constraint = parameter.type else {
@@ -1149,7 +2185,57 @@ extension CodeGenerator {
 				return .never
 			}
 		}
-		return next < arguments.count ? .never : .fits
+		if next < arguments.count {
+			return .never
+		}
+		return unjudged ? .unknown : .fits
+	}
+
+	// A signature as the choice among `multi` candidates looks at it: the
+	// parameters behind `;;` take an argument each and are asked nothing,
+	// since a candidate is chosen by those in front alone. What such a
+	// parameter refuses is found when the candidate is bound.
+	static func chosenBy(_ signature: Signature?) -> Signature? {
+		guard var judged = signature, let front = judged.multiInvocantCount else {
+			return signature
+		}
+		var index = max(front, 0)
+		while index < judged.parameters.count {
+			judged.parameters[index].type = nil
+			judged.parameters[index].constraints = []
+			judged.parameters[index].isLiteral = false
+			index += 1
+		}
+		return judged
+	}
+
+	// Tells whether a known argument is a number or a string written
+	// out: a value that is no array, no hash and no code whatever the
+	// program does.
+	static func isPlainLiteral(_ argument: KnownArgument) -> Bool {
+		guard let type = argument.type, !argument.isTypeObject else {
+			return false
+		}
+		return type == .int || type == .str || type == .rat || type == .num
+	}
+
+	// The signature a routine without one has by the placeholder
+	// variables of its body, when all of them are taken by position
+	// (`$^a`), and the way a message shows it: `(Mu $a, Mu $b)`. Nil when
+	// the body asks for anything else (`@_`, `%_`, `$:a`), which is not
+	// written down to be checked.
+	static func placeholderSignature(of body: Block) -> (signature: Signature, shown: String)? {
+		guard let signature = body.implicitSignature else {
+			return nil
+		}
+		var shown: [String] = []
+		for parameter in signature.parameters {
+			guard parameter.kind == .positional, let variable = parameter.variable, variable.sigil == .scalar else {
+				return nil
+			}
+			shown.append("Mu " + variable.text)
+		}
+		return (signature, "(" + shown.joined(separator: ", ") + ")")
 	}
 
 	func callNeverWorks(_ name: String, _ message: String, at position: Int) -> SyntaxError {
@@ -1191,8 +2277,15 @@ extension CodeGenerator {
 		if first.multiplicity == .single {
 			if first.signature == nil && !first.body.placeholders.isEmpty {
 				// The parameters of the routine are the placeholder
-				// variables of its body, `@_` and `%_` among them: what
-				// it takes is not written down here to be checked.
+				// variables of its body. Those taken by position are
+				// judged like written ones; with `@_` or `%_` among them,
+				// what the routine takes is not written down here to be
+				// checked.
+				if let implicit = CodeGenerator.placeholderSignature(of: first.body),
+					verdict(on: known, against: implicit.signature, runtime) == .never
+				{
+					throw callNeverWorks(name, "\(call) will never work with declared signature \(implicit.shown)", at: position)
+				}
 				return
 			}
 			if verdict(on: known, against: first.signature, runtime) == .never {
@@ -1202,7 +2295,9 @@ extension CodeGenerator {
 		}
 		var candidates: [RoutineDeclaration] = []
 		for declaration in declarations {
-			if declaration.signature == nil && !declaration.body.placeholders.isEmpty {
+			if declaration.signature == nil && !declaration.body.placeholders.isEmpty,
+				CodeGenerator.placeholderSignature(of: declaration.body) == nil
+			{
 				// As above: this one takes what its body asks for.
 				return
 			}
@@ -1219,7 +2314,10 @@ extension CodeGenerator {
 		if candidates.isEmpty || outerRoutineIsMulti(name, outside: declaring) {
 			return
 		}
-		for candidate in candidates where verdict(on: known, against: candidate.signature, runtime) != .never {
+		for candidate in candidates
+		where verdict(
+			on: known, against: CodeGenerator.chosenBy(candidate.signature ?? candidate.body.implicitSignature), runtime) != .never
+		{
 			return
 		}
 		var message = "\(call) will never work with any of these multi signatures:"
@@ -1269,6 +2367,8 @@ extension CodeGenerator {
 	// or `:U`, a signature of its own, or one that takes the rest.
 	func verdict(on arguments: [KnownArgument], againstCompiled parameters: [ParameterInfo], _ runtime: borrowing Runtime) -> CallVerdict {
 		var next = 0
+		// As in the verdict on a signature that is being read.
+		var unjudged = false
 		for parameter in parameters {
 			switch parameter.kind {
 			case .named, .slurpyNamed, .arguments:
@@ -1293,6 +2393,17 @@ extension CodeGenerator {
 				if parameter.sigil == .array && argument.type == nil {
 					continue
 				}
+				if parameter.sigil != .code {
+					if CodeGenerator.isPlainLiteral(argument) {
+						// A number or a string written out is neither an
+						// array nor a hash.
+						return .never
+					}
+					unjudged = true
+					continue
+				}
+				// What a parameter with `&` takes is told only when the
+				// call runs, the number of arguments included.
 				return .unknown
 			}
 			if parameter.native != .none || parameter.definedness != .any || runtime.isCoercionType(parameter.type) {
@@ -1309,6 +2420,9 @@ extension CodeGenerator {
 				return .never
 			}
 		}
-		return next < arguments.count ? .never : .fits
+		if next < arguments.count {
+			return .never
+		}
+		return unjudged ? .unknown : .fits
 	}
 }

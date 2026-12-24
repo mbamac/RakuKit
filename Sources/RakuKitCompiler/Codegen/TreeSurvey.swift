@@ -820,6 +820,11 @@ enum TreeSurvey {
 				if case .variable(let variable) = binding.target.kind {
 					names.insert(variable.text)
 				}
+				// A signature written as a value binds the variables of
+				// the names its parameters have.
+				if case .signatureLiteral(let literal) = binding.target.kind {
+					collectBoundVariables(of: literal.signature, into: &names)
+				}
 			case .declaration(let declaration):
 				if case .bind(_)? = declaration.initializer {
 					names.insert(declaration.variable.text)
@@ -1055,7 +1060,7 @@ enum TreeSurvey {
 	static func visit(_ expression: Expr, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void = { _ in }) {
 		body(expression)
 		switch expression.kind {
-		case .integer, .decimal, .floating, .imaginary, .string, .variable, .typeName, .termName, .term, .wordList, .label:
+		case .integer, .decimal, .floating, .imaginary, .string, .variable, .typeName, .termName, .term, .wordList, .label, .stub:
 			break
 		case .interpolated(let segments):
 			for segment in segments {

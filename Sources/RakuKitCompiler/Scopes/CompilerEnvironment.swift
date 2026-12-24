@@ -88,6 +88,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// The names among `classNames` that stand for a type known only
 		// when the code runs: the type parameters of a role.
 		var typeCaptures: Set<String> = []
+		// The constants declared in the scope with a value written out,
+		// by name: what kind of literal each is and how it is shown.
+		var constantLiterals: [String: ConstantLiteral] = [:]
 		// True when the scope has said that texts may be compiled while
 		// the program runs; see `allowsEval(from:)`.
 		var allowsEval = false
@@ -550,6 +553,17 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				at: place.position, in: place.source)
 		}
 		if let arguments = statement.arguments {
+			if case .pair(let pair) = arguments.kind, place.source.text(in: arguments.range).hasPrefix(":") {
+				// A word after a colon that says more than itself
+				// (`:!D`, `:D(5)`): no way to say `:D`, `:U` or `:_`,
+				// whatever the word is.
+				throw SyntaxError(
+					.custom(
+						typeName: "X::InvalidTypeSmiley",
+						fields: [SyntaxError.Field("name", .string(pair.key))],
+						message: "Invalid type smiley ':\(pair.key)' used, only ':D', ':U' and ':_' are allowed"),
+					at: arguments.range.lowerBound, in: place.source)
+			}
 			// Anything but a word after a colon.
 			var written = place.source.text(in: arguments.range)
 			if case .string(let text) = arguments.kind {
@@ -825,6 +839,8 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		"nqp": .unsupported,
 		"fatal": .fatal,
 		"variables": .definedness(.variables),
+		"parameters": .definedness(.parameters),
+		"isms": .accepted,
 	]
 
 	// The modules whose `use` lets the scope compile texts while the
@@ -1637,6 +1653,43 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	/// by several `multi` routines is listed once.
 	public func declarations(in scope: ScopeID) -> [DeclaredVariable] {
 		scopes[scope.rawValue].variables
+	}
+
+	/// Remembers, in the scope being read, that a constant just declared
+	/// there has a value written out as a literal.
+	public func constantDeclared(_ name: String, as literal: ConstantLiteral) {
+		scopes[current].constantLiterals[name] = literal
+	}
+
+	/// The literal a constant of a name was declared with, seen from a
+	/// scope: that of the nearest declaration of the name around, when
+	/// that declaration is such a constant. Any other declaration of the
+	/// name on the way hides the constant.
+	///
+	/// - Parameters:
+	///   - name: The name as written, a variable with its sigil.
+	///   - scope: The scope the name is used in.
+	public func constantLiteral(named name: String, from scope: ScopeID) -> ConstantLiteral? {
+		var next = scope.rawValue
+		while next >= 0 && next < scopes.count {
+			if let literal = scopes[next].constantLiterals[name] {
+				return literal
+			}
+			if indexOfVariable(name, in: next) != nil || scopes[next].terms.contains(name) || scopes[next].classNames.contains(name) {
+				return nil
+			}
+			next = scopes[next].parent
+		}
+		return nil
+	}
+
+	/// The type parameters declared in a scope (`::T`), by name, in the
+	/// order of the names: types the code finds out when it runs.
+	public func typeCaptures(in scope: ScopeID) -> [String] {
+		guard scope.rawValue >= 0, scope.rawValue < scopes.count else {
+			return []
+		}
+		return scopes[scope.rawValue].typeCaptures.sorted()
 	}
 
 	/// The routines a `use` statement brought into a scope: the name of

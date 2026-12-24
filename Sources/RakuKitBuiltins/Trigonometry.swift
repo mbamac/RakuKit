@@ -120,6 +120,9 @@ enum Trigonometry {
 			break
 		case .complex, .numeric, .other:
 			try Support.expectOne(upTo: 2, arguments, &runtime)
+			if arguments.count == 2 {
+				try refuseMu(&runtime, runtime.heap.decont(arguments[1]))
+			}
 			return try angle(&runtime, arguments)
 		}
 		if arguments.count > 2 {
@@ -138,6 +141,18 @@ enum Trigonometry {
 		}
 		let y = try NumberFunctions.realNumber(&runtime, invocant)
 		return .num(Darwin.atan2(y, x))
+	}
+
+	// Refuses what is no `Any` as the other coordinate of a value that is
+	// no number itself: the parameter takes anything else and asks for its
+	// number. A junction is left to the number it is asked for, which has
+	// the call made for each of its values.
+	private static func refuseMu(_ runtime: inout Runtime, _ value: Value) throws(Raise) {
+		if runtime.heap.isJunction(value) || runtime.types.isSubtype(runtime.heap.typeID(of: value), of: .any) {
+			return
+		}
+		let shown = "\(runtime.typeName(of: value)) (\(runtime.writtenForm(of: value)))"
+		throw Support.bindingFailure(&runtime, parameter: "$y", expected: "Any", got: shown)
 	}
 
 	// The angle for one or two arguments that are small integers, `Num`s or

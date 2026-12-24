@@ -153,11 +153,11 @@ extension CodeGenerator {
 	// `...`, `???` or `!!!` alone.
 	static func isStub(_ method: MethodDeclaration) -> Bool {
 		guard method.body.statements.count == 1, case .expression(let expression) = method.body.statements[0].kind,
-			case .term(let symbol) = expression.kind
+			case .stub = expression.kind
 		else {
 			return false
 		}
-		return symbol == "..." || symbol == "???" || symbol == "!!!"
+		return true
 	}
 
 	// The methods a role asks its class for, the roles it does included.
@@ -801,7 +801,9 @@ extension CodeGenerator {
 		// So does a class that takes the type of its keys (`Bag[Str]`),
 		// and the array of native elements (`array[int]`).
 		if let type = typeID(named: constraint.name.text, runtime), !runtime.types.isRole(type), type != .array, type != .hash,
-			!runtime.takesKeyType(type), !runtime.isNativeArrayBase(type), !runtime.takesElementType(type)
+			!runtime.takesKeyType(type), !runtime.isNativeArrayBase(type), !runtime.takesElementType(type),
+			// `Callable[T]`: code that says it returns the type.
+			!runtime.takesReturnType(type)
 		{
 			throw compileTimeError("X::NotParametric", "\(constraint.name.text) cannot be parameterized", at: position)
 		}
@@ -897,7 +899,7 @@ extension CodeGenerator {
 
 	// The methods of the metaobject that tell about the class standing in
 	// for a role when they are asked about the role.
-	static let metaMethodsOfPun: Set<String> = ["methods", "attributes", "can", "find_method", "mro", "parents"]
+	static let metaMethodsOfPun: Set<String> = ["methods", "attributes", "can", "find_method", "lookup", "mro", "parents"]
 
 	// The type object of the type written after `is` on a variable or an
 	// attribute with the sigil `@` or `%`: what `new` is called on to make
@@ -1197,15 +1199,31 @@ extension CodeGenerator {
 		else {
 			return nil
 		}
+		// In front of `@`, `%` or `&` the subset is the type of the
+		// elements, which the binding asks the argument about: its
+		// condition is not one on the array, the hash or the code.
+		let sigil = parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar
+		if sigil != .scalar, !parameter.subSignatureInBrackets, !CodeGenerator.collectsArguments(parameter) {
+			return nil
+		}
 		return type
 	}
 
 	// Tells whether a parameter asks for more than the binding of a call
 	// checks: the code of the callee then checks the rest.
 	func isConstrained(_ parameter: Parameter, _ runtime: borrowing Runtime) -> Bool {
-		hasConditions(parameter, runtime)
-			// A coercion may refuse what the binding let through.
+		isConstrained(parameter, isLate: lateType(parameter.type, runtime) != nil, runtime)
+	}
+
+	// The same for a caller that has asked already whether the type of
+	// the parameter is known only when the code runs.
+	func isConstrained(_ parameter: Parameter, isLate: Bool, _ runtime: borrowing Runtime) -> Bool {
+		// A type that is known only when the code runs may refuse what
+		// the binding let through.
+		isLate
+			// So may a coercion.
 			|| parameter.type?.coercionSource != nil
+			|| hasConditions(parameter, runtime)
 	}
 
 	// Tells whether a parameter asks more of its argument than a type and
@@ -1215,67 +1233,182 @@ extension CodeGenerator {
 	func hasConditions(_ parameter: Parameter, _ runtime: borrowing Runtime) -> Bool {
 		!parameter.constraints.isEmpty || parameter.isLiteral || parameter.type?.arguments != nil
 			|| subsetType(of: parameter, runtime) != nil
+			// A shape is a condition on the array passed.
+			|| !parameter.shape.isEmpty
+	}
+
+	// The check of the shape a parameter is written with (`@a[3]`,
+	// `@a[4, *]`, `@a[$n]`): the dimensions are computed where the
+	// parameter is bound, with the parameters in front of it in place,
+	// and the array passed is asked whether it has them.
+	@inline(never)
+	mutating func emitShapeCheck(_ parameter: Parameter, _ register: Register, ifNot failed: Label, _ runtime: inout Runtime) throws {
+		let position = parameter.range.lowerBound
+		guard let native = runtime.findRoutine(Runtime.shapeFitsRoutineName) else {
+			throw notYetImplemented("A shape on a parameter", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(parameter.shape.count + 1, at: position)
+		for (index, dimension) in parameter.shape.enumerated() {
+			try emitExpression(dimension, into: window.advanced(by: index + 1), &runtime)
+		}
+		builder.emit(.move, window, register)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: parameter.shape.count + 1)
+		builder.emitJump(.jumpIfFalse, window, to: failed)
+		release(to: mark)
 	}
 
 	// The checks of the conditions of a parameter whose value is in
 	// `register`. `record` is the register of the call record of a `multi`
 	// candidate, which then hands a call it does not take on to the next
 	// candidate; without it a failed condition fails the call.
-	mutating func emitConstraints(_ parameter: Parameter, _ register: Register, record: Register?, _ runtime: inout Runtime) throws {
-		guard isConstrained(parameter, runtime) else {
+	//
+	// `shapeOf` is the argument as it came, when what the parameter holds
+	// is a copy of it: the shape is asked of the argument.
+	mutating func emitConstraints(
+		_ parameter: Parameter, _ register: Register, record: Register?, shapeOf original: Register? = nil, _ runtime: inout Runtime
+	) throws {
+		// A coercion, and a type known only when the code runs, were
+		// asked where the argument was taken; what is left is here.
+		guard hasConditions(parameter, runtime) else {
 			return
 		}
 		let position = parameter.range.lowerBound
 		let failed = builder.newLabel()
+		// Where a type written with arguments does not take the value:
+		// the failure of an argument of the wrong type. The label is made
+		// only when something jumps to it.
+		var typeFailed: Label? = nil
+		let refusedType = runtime.findRoutine(Runtime.coercionRefusedRoutineName)
 		let passed = builder.newLabel()
 		let mark = nextRegister
 		let verdict = try allocate(at: position)
 		let operand = try allocate(at: position)
 		var expected: String?
 		if let constraint = parameter.type, constraint.arguments != nil {
+			// An optional parameter that holds nothing defined was left
+			// out, as far as can be told here, and holds a type object:
+			// that is not asked.
+			var unasked: Label? = nil
+			if parameter.isOptional, parameter.defaultValue == nil, !CodeGenerator.collectsArguments(parameter) {
+				let asked = builder.newLabel()
+				let skip = builder.newLabel()
+				builder.emitJump(.jumpIfDefined, register, to: asked)
+				builder.emitJump(to: skip)
+				builder.bind(asked)
+				unasked = skip
+			}
 			try emitParameterizedType(constraint, into: operand, &runtime)
 			try emitSmartmatch(negated: false, register, operand, at: position, into: verdict, &runtime)
-			builder.emitJump(.jumpIfFalse, verdict, to: failed)
+			if refusedType != nil {
+				typeFailed = builder.newLabel()
+			}
+			builder.emitJump(.jumpIfFalse, verdict, to: typeFailed ?? failed)
+			if let unasked {
+				builder.bind(unasked)
+			}
 			expected = constraint.text
 		} else if let subset = subsetType(of: parameter, runtime) {
 			try emitSubsetCheck(register, subset, ifNot: failed, at: position, &runtime)
 			expected = parameter.type?.name.text
 		}
+		if !parameter.shape.isEmpty {
+			try emitShapeCheck(parameter, original ?? register, ifNot: failed, &runtime)
+			expected = nil
+		}
+		// The topic of a condition is the value it is asked about, not
+		// the variable of a parameter that has one of its own: a
+		// condition cannot assign to it.
+		var topic = register
+		if !parameter.constraints.isEmpty,
+			parameter.traits.contains(.copy) || parameter.traits.contains(.rw) || parameter.traits.contains(.raw),
+			(parameter.variable?.sigil ?? .scalar) == .scalar
+		{
+			topic = try allocate(at: position)
+			builder.emit(.decont, topic, register)
+		}
+		// A parameter written as a value is told as that value.
+		var literal: String? = nil
+		if parameter.isLiteral, let first = parameter.constraints.first {
+			if case .string(let text) = first.expression.kind {
+				literal = "\"" + text + "\""
+			} else {
+				literal = source.text(in: first.expression.range)
+			}
+		}
 		for clause in parameter.constraints {
-			// The topic of a condition is the value it is asked about.
-			variableRegisters[clause.scope] = ["$_": register]
+			variableRegisters[clause.scope] = ["$_": topic]
 			let statement = Statement(kind: .expression(clause.expression), range: clause.expression.range)
 			try enterScope(clause.scope, [statement], at: clause.expression.range.lowerBound, &runtime)
-			try emitConditionVerdict(clause.expression, on: register, into: verdict, &runtime)
+			try emitConditionVerdict(clause.expression, on: topic, into: verdict, &runtime)
 			leaveScope()
 			builder.emitJump(.jumpIfFalse, verdict, to: failed)
 		}
 		builder.emitJump(to: passed)
 
 		builder.bind(failed)
-		let window = try allocate(4, at: position)
+		let window = try allocate(5, at: position)
 		if let record {
 			builder.emit(.move, window, record)
 		} else {
 			builder.emit(.loadNil, window)
 		}
-		let name = builder.constant(string: parameter.variable?.text ?? "<anon>")
+		let name = builder.constant(string: parameter.variable?.text ?? parameter.sigilless?.name ?? "<anon>")
 		builder.emit(.loadConst, window.advanced(by: 1), name)
 		builder.emit(.move, window.advanced(by: 2), register)
-		if let expected {
+		// What the failure says beyond the plain text: 1 for an optional
+		// parameter that was left out, 2 for a parameter written as a
+		// value.
+		builder.emitLoadInt(window.advanced(by: 4), 0)
+		if let literal, parameter.shape.isEmpty {
+			let text = builder.constant(string: literal)
+			builder.emit(.loadConst, window.advanced(by: 3), text)
+			builder.emitLoadInt(window.advanced(by: 4), 2)
+		} else if let expected {
 			let text = builder.constant(string: expected)
 			builder.emit(.loadConst, window.advanced(by: 3), text)
 		} else {
 			builder.emit(.loadNil, window.advanced(by: 3))
+			if parameter.isOptional, parameter.defaultValue == nil, !CodeGenerator.collectsArguments(parameter) {
+				// An optional parameter that holds nothing defined was
+				// left out, as far as can be told here.
+				let given = builder.newLabel()
+				builder.emitJump(.jumpIfDefined, register, to: given)
+				builder.emitLoadInt(window.advanced(by: 4), 1)
+				builder.bind(given)
+			}
 		}
 		setLine(position)
-		builder.emitCallNative(runtime.roleIntrinsics.constraintFailed, window, argumentCount: 4)
+		if let refused = runtime.findRoutine(Runtime.conditionRefusedRoutineName) {
+			builder.emitCallNative(refused, window, argumentCount: 5)
+		} else {
+			builder.emitCallNative(runtime.roleIntrinsics.constraintFailed, window, argumentCount: 4)
+		}
 		if let record {
 			// The native has found another candidate to try: it runs in
 			// a frame above this one, and what it returns is what this
 			// call returns.
 			builder.emitDispatch(window, arguments: record)
 			builder.emit(.ret, window)
+		}
+		if let typeFailed, let refusedType {
+			builder.bind(typeFailed)
+			if let record {
+				builder.emit(.move, window, record)
+			} else {
+				builder.emit(.loadNil, window)
+			}
+			builder.emit(.loadConst, window.advanced(by: 1), name)
+			builder.emit(.move, window.advanced(by: 2), register)
+			// The type as the code above made it.
+			builder.emit(.move, window.advanced(by: 3), operand)
+			setLine(position)
+			builder.emitCallNative(refusedType, window, argumentCount: 4)
+			if let record {
+				builder.emitDispatch(window, arguments: record)
+				builder.emit(.ret, window)
+			}
 		}
 		builder.bind(passed)
 		release(to: mark)

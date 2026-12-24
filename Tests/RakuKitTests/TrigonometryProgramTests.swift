@@ -188,10 +188,8 @@ struct TrigonometryProgramTests {
 	]
 
 	@Test("the signature of a built-in routine", arguments: TrigonometryProgramTests.signatureGapCases)
-	func signatureGap(_ testCase: PrintedCase) {
-		withKnownIssue("the signature of a built-in routine lacks the slurpy of named arguments and the optional positional") {
-			try expectListProgram(testCase)
-		}
+	func signatureGap(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	// A multi of the program joins the built-in routine.

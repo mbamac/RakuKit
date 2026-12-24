@@ -1,10 +1,12 @@
-# Slurpy parameters of a pointy block (-> *@a) are stage 31 (binder).
-@@16 {
-#?rakukit skip 'stage 31: slurpy parameter of a pointy block'
-# The whole subtest uses them as well. It is
-# hidden by an embedded comment with doubled brackets; emit joins its text with
-# the anchor line.
-@@ subtest 'slurpy parameters on block' => {
-#?rakukit emit skip('stage 31: slurpy parameters of a pointy block', 1); #`{{
-@@ # vim: expandtab shiftwidth=4
-#?rakukit emit }}#`('end of the skipped subtest')
+# A value mixed in with but (3 but False) is stage 37. The two assignments are
+# replaced so that the block compiles (emit joins its text with the anchor line,
+# the final line comment hides the original), and the assertions that need the
+# mixed-in value are skipped.
+@@ $b_val = 3 but False;
+#?rakukit emit #`('stage 37: but on a value') $b_val = False; #
+@@ is $got, (3, "yes"), 'else -> *@c { } binding previous elsif';
+#?rakukit skip 'stage 37: but on a value'
+@@ $a_val = 4 but False;
+#?rakukit emit #`('stage 37: but on a value') $a_val = False; #
+@@ is $got, (4, "yes"), 'else -> *@c { } binding previous if';
+#?rakukit skip 'stage 37: but on a value'

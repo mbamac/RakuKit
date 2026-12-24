@@ -1,0 +1,7 @@
+# The parameters pragma works; nothing is inherited.
+~~ {
+~~2 {
+~~3 {
+~~ dies-ok { sub a(Int $a) { $a }; a Int },  # change to throws-like if passes
+~~ dies-ok { sub a(--> Int) { Int }() },  # change to throws-like if passes
+~~ throws-like 'use parameters',        X::Pragma::MustOneOf,  :name<parameters>,

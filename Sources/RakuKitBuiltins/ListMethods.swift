@@ -901,7 +901,7 @@ enum ListMethods {
 	static func installLazyForms(into runtime: inout Runtime) {
 		runtime.addMethod("end", to: .any, anyEnd)
 		runtime.registerRoutine("end", anyEnd)
-		runtime.declareSignature(of: "end", RoutineSignature("($, *%)", required: 1, most: 1))
+		runtime.declareSignature(of: "end", RoutineSignature(.value, .named))
 	}
 
 	// `.end` and `end(…)`: the index of the last element, one less than

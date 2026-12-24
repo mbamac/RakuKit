@@ -599,13 +599,19 @@ struct NestedSignatureParserTests {
 		#expect(shown.contains("(param Pair anonymous (sig (param Int:D :key $plan)))"), "\(shown)")
 	}
 
-	@Test("a signature after a variable, with or without a space")
+	@Test("a signature after a variable and a space")
 	func afterVariable() throws {
-		for code in ["sub f($p (:$key)) { }", "sub f($p(:$key)) { }"] {
-			let parameter = try #require(try signature(code).parameters.first)
-			#expect(parameter.variable?.text == "$p", "parsing \(code)")
-			#expect(parameter.subSignature?.parameters.first?.variable?.text == "$key", "parsing \(code)")
-		}
+		let code = "sub f($p (:$key)) { }"
+		let parameter = try #require(try signature(code).parameters.first)
+		#expect(parameter.variable?.text == "$p", "parsing \(code)")
+		#expect(parameter.subSignature?.parameters.first?.variable?.text == "$key", "parsing \(code)")
+	}
+
+	@Test("parentheses attached to a variable are reserved")
+	func attachedToVariable() {
+		let rejected = failure(of: "sub f($p(:$key)) { }")
+		#expect(rejected?.typeName == "X::Comp::AdHoc")
+		#expect(rejected?.primary.message.hasPrefix("Shape declaration with () is reserved;") == true)
 	}
 
 	@Test("a named parameter without a variable takes a signature in double parentheses")

@@ -655,6 +655,7 @@ extension Parser {
 			case "{" where language.closure:
 				// The closing brace of the block ends no statement, even at the end of a line.
 				let outerMark = statementEndMark
+				nextBlockTakesNoPlaceholders = true
 				let block = try parseBlock()
 				statementEndMark = outerMark
 				interpolated = .block(block)

@@ -624,7 +624,11 @@ extension CodeGenerator {
 		info.isInvocant = true
 		var binds = false
 		if let invocant {
-			if let type = try parameterType(invocant, runtime) {
+			try refuseUnsupportedForms(of: invocant, asInvocant: true)
+			if invocant.type?.name.text == CodeGenerator.composingClassTypeName {
+				// The class the method stands in: the type the invocant
+				// has anyway.
+			} else if let type = try parameterType(invocant, runtime) {
 				info.type = type
 			}
 			info.definedness = definedness(of: invocant.type)
@@ -657,6 +661,10 @@ extension CodeGenerator {
 		// A method call passes the invocant without its container; a call
 		// of the method as a routine may not.
 		builder.emit(.decont, Register(0), Register(0))
+		if let capture = invocant?.typeCapture {
+			// `method m(::T: …)`: the type of the invocant, under a name.
+			try emitCapturedType(capture, of: Register(0), scope: scope, &runtime)
+		}
 		return binds
 	}
 

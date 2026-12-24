@@ -213,7 +213,7 @@ extension CodeGenerator {
 			try emitRoleExpression(expression, into: target, &runtime)
 		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup,
 			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .localized,
-			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary, .dimensionSubscript:
+			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary, .dimensionSubscript, .stub:
 			try emitLaterExpression(expression, into: target, &runtime)
 		}
 		if tryDepth > 0 || environment.usesFatal {
@@ -330,13 +330,18 @@ extension CodeGenerator {
 					builder.emit(.loadConst, target, pooled)
 					break
 				}
+				if variable.sigil == .code, let routine = controlWordValue(named: variable.name, &runtime) {
+					let pooled = builder.constant(rooted: routine)
+					builder.emit(.loadConst, target, pooled)
+					break
+				}
 				if variable.sigil == .code, let routine = builtinRoutineValue(named: variable.name, &runtime) {
 					let pooled = builder.constant(rooted: routine)
 					builder.emit(.loadConst, target, pooled)
 					break
 				}
 				if variable.sigil == .code {
-					throw notYetImplemented("The routine '\(variable.name)' as a value", at: position)
+					throw routineWithoutValue(variable.name, at: position)
 				}
 				throw internalError("Variable '\(variable.text)' has no storage", at: position)
 			}
@@ -865,6 +870,9 @@ extension CodeGenerator {
 			if let twigil = declaration.variable.twigil, twigil != .dynamic {
 				throw notYetImplemented("Variables with the twigil '\(twigil.rawValue)'", at: position)
 			}
+			// A type known only when the code runs (`my T $y`) is given to
+			// the container here, in front of the initializer.
+			_ = try emitLateVariableType(declaration, at: position, &runtime)
 			if let native = declaration.type?.native, let initializer = declaration.initializer {
 				try checkNativeInitializer(native, declaration.variable, initializer, at: position)
 				if let sized = declaration.type?.sizedNative {
@@ -1540,6 +1548,14 @@ extension CodeGenerator {
 		}
 		if case .dimensionSubscript(let node) = binding.target.kind {
 			try emitDimensionBinding(node, binding.value, at: position, into: target, &runtime)
+			return
+		}
+		if case .signatureLiteral(let literal) = binding.target.kind {
+			// `:($a, $b) := value`: the variables of that name around are
+			// bound as those of a signature declared where it is bound.
+			let declared = SignatureBinding(
+				scope: .my, signature: literal.signature, value: binding.value, operatorRange: binding.operatorRange)
+			try emitSignatureBinding(declared, at: position, into: target, &runtime)
 			return
 		}
 		guard case .variable(let variable) = binding.target.kind else {

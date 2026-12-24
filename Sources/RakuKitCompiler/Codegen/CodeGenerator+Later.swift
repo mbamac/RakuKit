@@ -85,8 +85,61 @@ extension CodeGenerator {
 			try emitImaginary(literal, range: expression.range, into: target, &runtime)
 		case .dimensionSubscript:
 			try emitDimensionSubscript(expression, .element, into: target, &runtime)
+		case .stub(let kind):
+			try emitStub(kind, at: position, into: target, &runtime)
 		default:
 			throw internalError("Not an expression of this kind", at: position)
+		}
+	}
+
+	// The three terms that stand for code still to be written. Each makes
+	// the exception that says so; `!!!` throws it, `...` fails with it
+	// (returned as a failure from the routine around, thrown where there
+	// is none), and `???` warns with its text and goes on.
+	@inline(never)
+	mutating func emitStub(_ kind: StubKind, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		guard let maker = runtime.findRoutine(Runtime.stubExceptionRoutineName) else {
+			throw notYetImplemented("The term '\(kind.rawValue)'", at: position)
+		}
+		setLine(position)
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		switch kind {
+		case .warn:
+			guard let warn = runtime.findRoutine("warn") else {
+				throw notYetImplemented("The term '\(kind.rawValue)'", at: position)
+			}
+			let text = builder.constant(string: "Stub code executed")
+			builder.emit(.loadConst, window, text)
+			builder.emitCallNative(warn, window, argumentCount: 1)
+			builder.emit(.loadNil, target)
+			release(to: mark)
+		case .die:
+			guard let die = runtime.findRoutine("die") else {
+				throw notYetImplemented("The term '\(kind.rawValue)'", at: position)
+			}
+			builder.emitCallNative(maker, window, argumentCount: 0)
+			builder.emitCallNative(die, window, argumentCount: 1)
+			builder.emit(.move, target, window)
+			release(to: mark)
+		case .fail:
+			guard let die = runtime.findRoutine("die") else {
+				throw notYetImplemented("The term '\(kind.rawValue)'", at: position)
+			}
+			builder.emitCallNative(maker, window, argumentCount: 0)
+			let inRoutine = functionKind == .routine || (functionKind != .unit && isNestedInRoutine())
+				|| (isEvaluatedText && locateRoutineVariable(CodeGenerator.returnTokenName) != nil)
+			guard inRoutine, let failure = runtime.findRoutine(Runtime.failRoutineName) else {
+				builder.emitCallNative(die, window, argumentCount: 1)
+				builder.emit(.move, target, window)
+				release(to: mark)
+				return
+			}
+			builder.emitLoadInt(window.advanced(by: 1), Int64(source.line(at: position)))
+			builder.emitCallNative(failure, window, argumentCount: 2)
+			builder.emit(.move, target, window)
+			release(to: mark)
+			try emitReturnOfValue(at: position, into: target, &runtime)
 		}
 	}
 
@@ -193,6 +246,7 @@ extension CodeGenerator {
 				}
 			}
 			builder.emit(.newScalar, target, descriptor)
+			try emitLateContainerType(type, of: target, at: position, &runtime)
 		case .array, .hash:
 			var descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: name)
 			if let type, type.native != nil {
@@ -217,6 +271,7 @@ extension CodeGenerator {
 				builder.emit(.loadConst, target, descriptor)
 				builder.emitCallNative(runtime.intrinsics.newHash, target, argumentCount: 1)
 			}
+			try emitLateContainerType(type, of: target, at: position, &runtime)
 		}
 	}
 
@@ -855,7 +910,10 @@ extension CodeGenerator {
 			// variable it is called with, and `* =:= $x` asks about it.
 			// What reads a star for its value takes it out of the
 			// container, as it does with a variable (`mayYieldContainer`).
-			builder.declareParameter(index, ParameterInfo(name: "", type: .mu))
+			// Each has the name a signature shows it under, and is raw.
+			var info = ParameterInfo(name: "_whatever_arg_\(index + 1)", type: .mu)
+			info.isRaw = true
+			builder.declareParameter(index, info)
 			index += 1
 		}
 		let result = try allocate(at: position)
@@ -1461,27 +1519,6 @@ extension CodeGenerator {
 		guard let native = runtime.findRoutine(Runtime.returnTypeCheckRoutineName) else {
 			return
 		}
-		// A return value is not coerced yet: said aloud, since checking it
-		// against the target alone would refuse what the type takes.
-		guard constraint.native == nil, !isCoerced(constraint, runtime) else {
-			throw notYetImplemented("The return type '\(constraint.text)'", at: constraint.range.lowerBound)
-		}
-		let type: TypeID
-		if constraint.arguments != nil {
-			// `Positional[Int]`, `Array[Str]`: what is positional, or an
-			// array, with elements of the type; the runtime asks the
-			// value what its elements are.
-			var bare = constraint
-			bare.definedness = nil
-			type = try writtenContainerType(bare, &runtime)
-		} else {
-			guard let found = typeID(named: constraint.name.text, runtime) else {
-				throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
-			}
-			// A subset stands for the type it refines, as it does for a
-			// parameter; its condition is not asked here.
-			type = runtime.types.subsetBase(of: found)
-		}
 		var definedness: Int64 = 0
 		switch constraint.definedness {
 		case .defined?:
@@ -1491,16 +1528,71 @@ extension CodeGenerator {
 		case .any?, nil:
 			break
 		}
+		// The type the runtime is handed: a type object the generator
+		// can name, or nil for one that lies in a register when the code
+		// runs.
+		var type: TypeID? = nil
+		let late = lateType(constraint, runtime)
+		if let kept = constraint.native {
+			// The values of a native type are those of the type it keeps,
+			// and nothing else passes.
+			switch kept {
+			case .int:
+				type = .int
+			case .num:
+				type = .num
+			case .str:
+				type = .str
+			}
+			definedness = 3
+		} else if constraint.arguments != nil {
+			// `Positional[Int]`, `Array[Str]`: what is positional, or an
+			// array, with elements of the type; the runtime asks the
+			// value what its elements are.
+			var bare = constraint
+			bare.definedness = nil
+			type = try writtenContainerType(bare, &runtime)
+		} else if constraint.name.text == CodeGenerator.composingClassTypeName, let found = currentClass {
+			// In a class the type is the class itself.
+			type = found
+		} else if late != nil {
+			type = nil
+		} else if constraint.coercionSource != nil {
+			// The type that coerces, which the runtime carries out. What
+			// the type asks about being defined is part of it.
+			type = try ensureWrittenType(constraint, from: lexicalScope, &runtime)
+			definedness = 0
+		} else {
+			guard let found = typeID(named: constraint.name.text, runtime) else {
+				throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
+			}
+			// A subset is asked with its condition; so is one of a type
+			// that narrows or coerces.
+			type = found
+		}
 		let mark = nextRegister
 		let window = try allocate(4, at: position)
 		builder.emit(.move, window, value)
-		let wanted = builder.constant(typeObject: type)
-		builder.emit(.loadConst, window.advanced(by: 1), wanted)
+		if let type {
+			let wanted = builder.constant(typeObject: type)
+			builder.emit(.loadConst, window.advanced(by: 1), wanted)
+			let written = builder.constant(string: constraint.text)
+			builder.emit(.loadConst, window.advanced(by: 3), written)
+		} else if let late {
+			try emitLateType(late, written: constraint, into: window.advanced(by: 1))
+			// The message names the type found then.
+			builder.emit(.loadNil, window.advanced(by: 3))
+			if constraint.coercionSource != nil {
+				// `--> T()`, `--> T:D()`: the runtime makes the coercion
+				// into the type it finds, from anything.
+				definedness += 4
+			}
+		}
 		builder.emitLoadInt(window.advanced(by: 2), definedness)
-		let written = builder.constant(string: constraint.text)
-		builder.emit(.loadConst, window.advanced(by: 3), written)
 		setLine(position)
 		builder.emitCallNative(native, window, argumentCount: 4)
+		// What the routine gives: the value, or what a coercion made.
+		builder.emit(.move, value, window)
 		release(to: mark)
 	}
 

@@ -119,4 +119,7 @@ public func installBuiltins(into runtime: inout Runtime) {
 	SleepAndRandom.installSeed(into: &runtime)
 	ComplexNumbers.install(into: &runtime)
 	ComplexForms.install(into: &runtime)
+	SignatureIntrospection.install(into: &runtime)
+	// After every routine it describes is registered; it registers none.
+	RoutineDescriptions.install(into: &runtime)
 }

@@ -13,9 +13,3 @@
 # The yada body ... is stage 32 (stubs).
 @@ my $b = -> $x { ... };
 #?rakukit emit my $b = -> $x { 1 }; #
-# Block.signature and the return type check of a pointy block (--> Int) are
-# stage 31 (signatures).
-@@ ok $b.signature.raku !~~ /Any/,
-#?rakukit skip 'stage 31: Block.signature'
-@@ throws-like '(-> --> Int { |(1,2,3) })()', X::TypeCheck::Return;
-#?rakukit todo 'stage 31: return type check of a pointy block'

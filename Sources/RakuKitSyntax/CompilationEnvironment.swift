@@ -142,6 +142,20 @@ public protocol CompilationEnvironment: AnyObject {
 	/// - Parameter kind: The kind of declaration.
 	/// - Returns: What the pragma in effect says, or nil without one.
 	func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness?
+
+	/// Tells the environment that the constant just declared in the
+	/// current scope has one literal as its initializer.
+	///
+	/// The parser calls this directly after ``declare(_:)`` for the
+	/// constant, with the scope the constant belongs to still current, and
+	/// only for a constant with a name. The node of the declaration says
+	/// the same (``ConstantDeclaration/literal``); this is for whoever
+	/// meets the name later, in a place where the node is out of reach.
+	/// - Parameters:
+	///   - name: The constant as a use of it is written: the bare name, or
+	///     the variable with its sigil.
+	///   - literal: The kind of the literal and how its value is shown.
+	func constantDeclared(_ name: String, as literal: ConstantLiteral)
 }
 
 /// The pragmas that give a type written without `:D`, `:U` or `:_` one of
@@ -188,6 +202,11 @@ extension CompilationEnvironment {
 	/// Nothing: an environment that keeps no pragmas leaves every type as written.
 	public func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness? {
 		return nil
+	}
+
+	/// Does nothing: an environment that judges no values ahead of the run
+	/// has no use for what a constant is.
+	public func constantDeclared(_ name: String, as literal: ConstantLiteral) {
 	}
 
 	/// Does nothing: an environment that runs no code while it reads has no use for the routine.

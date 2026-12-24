@@ -465,6 +465,42 @@ enum CoreRoles {
 		)
 	}
 
+	// See `Runtime.conditionRefusedRoutineName`. The arguments lie in the
+	// registers of the caller, which roots them.
+	static func conditionRefused(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(5, arguments, Runtime.conditionRefusedRoutineName, &runtime)
+		if CoreLateTypes.isOpenRecord(&runtime, arguments[0]) {
+			// Fails when the plan has nothing left; otherwise the code
+			// that called dispatches on.
+			_ = try runtime.nextCandidate(ofRecord: arguments[0].ref)
+			return .bool(true)
+		}
+		let name = runtime.heap.isStr(arguments[1]) ? runtime.heap.string(of: arguments[1]) : ""
+		let value = runtime.heap.decont(arguments[2])
+		let kind = arguments[4].isInt ? arguments[4].intValue : 0
+		var told: String
+		if kind == 2, runtime.heap.isStr(arguments[3]) {
+			// A parameter written as a value: both sides as a program
+			// writes them.
+			told = "expected \(runtime.heap.string(of: arguments[3])) but got \(runtime.writtenForm(of: value))"
+		} else {
+			let expected = runtime.heap.isStr(arguments[3]) ? runtime.heap.string(of: arguments[3]) : "anonymous constraint to be met"
+			told = "expected \(expected) but got \(runtime.describeAsWritten(value))"
+		}
+		if kind == 1 {
+			// The parameter is optional and got no argument. One whole
+			// pair of sentences, broken into lines afterwards.
+			told += "\n" + Runtime.wrapWords(
+				"The parameter is optional and was not passed an argument, so its implicit default value was checked against the constraint. Give the parameter a default value that satisfies the constraint, mark it as required, or make the constraint accept the implicit default.")
+		}
+		throw runtime.raiseTypeCheck(
+			.typeCheckBindingParameter,
+			"Constraint type check failed in binding to parameter '\(name)'; \(told)",
+			expected: nil,
+			got: value
+		)
+	}
+
 	static func setMemberRole(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "set-member-role", &runtime)
 		let type = try CoreClasses.typeArgument(&runtime, arguments[0], "set-member-role")
@@ -895,6 +931,14 @@ extension Runtime {
 			if arguments.count == 1, arguments[0].isObject, heap.header(of: arguments[0].ref).isTypeObject, takesKeyType(role) {
 				// `Bag[Str]`: a class that takes the type of its keys.
 				return try parameterizedKeyedType(role, key: heap.typeID(of: arguments[0]))
+			}
+			if arguments.count == 1, takesReturnType(role), arguments[0].isObject {
+				// `Callable[Int]`, `Callable[Int:D]`: code that says it
+				// returns the type.
+				let returned = CoreLateTypes.parts(&self, arguments[0])
+				if returned.type != .null, heap.header(of: arguments[0].ref).isTypeObject || returned.definedness != .any {
+					return try parameterizedPositionalType(role, element: returned.type, definedness: returned.definedness)
+				}
 			}
 			if arguments.count == 1, takesElementType(role), arguments[0].isObject, heap.header(of: arguments[0].ref).isTypeObject {
 				// `Positional[Int]`: what is positional with elements of

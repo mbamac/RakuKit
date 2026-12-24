@@ -43,7 +43,8 @@ public enum SignatureLayout {
 	@inlinable @inline(__always)
 	public static var code: Int { 0 }
 
-	/// An `Int` of flags; see ``Runtime/signatureIsRunnable``.
+	/// An `Int` of flags; see ``Runtime/signatureIsRunnable`` and
+	/// ``Runtime/signatureIsOfRoutine``.
 	@inlinable @inline(__always)
 	public static var flags: Int { 1 }
 
@@ -73,7 +74,8 @@ public struct BindingIntrinsics: Sendable {
 	/// Tells whether a value can be taken apart and bound to a signature,
 	/// without binding anything. Two arguments: the value and the
 	/// descriptor or a `Signature`. Returns a `Bool`. The conditions of
-	/// the parameters are not asked unless the signature is runnable.
+	/// the parameters are asked of a `Signature` alone; what they throw
+	/// is thrown on.
 	public var signatureTakes = NativeID(raw: 0)
 	/// Makes a `Signature`. Two arguments: the code that carries the
 	/// signature, a closure or a code object, and an `Int` of flags
@@ -159,6 +161,14 @@ enum CoreSignatures {
 		var suffix = ""
 		if inSubSignature {
 			suffix = " in sub-signature"
+			// A signature behind a parameter of a signature that itself
+			// stands behind one says so once for each level; the levels
+			// above the first are counted in the bits above the flag.
+			var deeper = Int(arguments[2].intValue >> 8)
+			while deeper > 0 {
+				suffix += " in sub-signature"
+				deeper -= 1
+			}
 			if arguments.count == 4, runtime.heap.isStr(arguments[3]) {
 				let owner = runtime.heap.string(of: arguments[3])
 				if !owner.isEmpty {
@@ -178,7 +188,7 @@ enum CoreSignatures {
 			do {
 				try runtime.bindSignature(code, call, into: nil, dispatcher: .absent, chooser: .absent, previous: .absent)
 			} catch {
-				runtime.noteSubSignature(suffix)
+				runtime.noteSubSignature(suffix, code, call)
 				throw error
 			}
 			return runtime.nilValue
@@ -195,7 +205,7 @@ enum CoreSignatures {
 		do {
 			try runtime.bindSignature(code, call, into: bound, dispatcher: .absent, chooser: .absent, previous: .absent)
 		} catch {
-			runtime.noteSubSignature(suffix)
+			runtime.noteSubSignature(suffix, code, call)
 			throw error
 		}
 		slot = 1
@@ -212,12 +222,12 @@ enum CoreSignatures {
 		try CoreOperators.expect(2, arguments, "signature-takes", &runtime)
 		let carrier = runtime.heap.decont(arguments[1])
 		if runtime.isSignature(carrier) {
-			return .bool(runtime.signature(carrier, takes: arguments[0]))
+			return .bool(try runtime.signature(carrier, takes: arguments[0]))
 		}
 		guard runtime.heap.isInvocable(carrier) else {
 			throw runtime.fail(.invalidOperand, "signature-takes needs the code that carries a signature")
 		}
-		return .bool(runtime.signatureCode(carrier, runnable: false, takes: arguments[0]))
+		return .bool(try runtime.signatureCode(carrier, runnable: false, asksConditions: false, takes: arguments[0]))
 	}
 
 	// See `BindingIntrinsics.candidateTakes`.
@@ -232,7 +242,7 @@ enum CoreSignatures {
 		// A value that stands for no arguments at all fails the call.
 		let unpacked = try runtime.unpackCall(of: arguments[0])
 		defer { unpacked.release() }
-		return .bool(runtime.binds(runtime.heap.codeObject(of: carrier.ref), runtime.callArguments(of: unpacked), depth: 0))
+		return .bool(try runtime.binds(carrier, runtime.callArguments(of: unpacked), asksConditions: false, depth: 0))
 	}
 
 	// See `BindingIntrinsics.containerOfType`.
@@ -463,15 +473,69 @@ enum CoreSignatures {
 		return runtime.makeSignature(of: carrier, flags: arguments[1].intValue)
 	}
 
-	// `code.signature`: the signature of a block or a routine.
+	// `code.signature`: the signature of a block or a routine. A routine
+	// with several candidates has that of its `proto`, and a built-in one
+	// that of its description. Where there is neither, the routine takes
+	// whatever it is called with, and its signature says so.
 	static func codeSignature(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
+		if runtime.heap.isDispatcher(invocant) {
+			let proto = runtime.heap.field(invocant.ref, DispatcherLayout.proto)
+			if runtime.heap.isInvocable(proto) {
+				return runtime.makeSignature(of: proto, flags: Runtime.signatureIsOfRoutine)
+			}
+			let name = runtime.heap.field(invocant.ref, DispatcherLayout.name)
+			return try openSignature(&runtime, name: runtime.heap.isStr(name) ? runtime.heap.string(of: name) : "")
+		}
 		guard runtime.heap.isInvocable(invocant) else {
-			// A type object, or code that chooses among candidates, which
-			// has no one signature.
+			// A type object.
 			return .object(runtime.types.typeObject(of: runtime.signatureType()))
 		}
-		return runtime.makeSignature(of: invocant, flags: 0)
+		if let native = builtinRoutine(runtime, invocant) {
+			let code = runtime.heap.codeObject(of: invocant.ref)
+			let name = runtime.heap.name(ofCode: code)
+			let takesAnything = runtime.heap.parameters(of: code).contains { $0.kind == .capture }
+			if let described = runtime.makeSignature(ofRoutine: native, name: name) {
+				runtime.heap.setField(described.ref, SignatureLayout.flags, .int(Runtime.signatureIsOfRoutine))
+				return described
+			}
+			if takesAnything {
+				return try openSignature(&runtime, name: name)
+			}
+		}
+		let type = runtime.heap.closureType(of: runtime.heap.codeObject(of: invocant.ref))
+		let isRoutine = runtime.types.isSubtype(type, of: .routine)
+		return runtime.makeSignature(of: invocant, flags: isRoutine ? Runtime.signatureIsOfRoutine : 0)
+	}
+
+	// The built-in routine a value stands for (`&say`, `&infix:<+>`): the
+	// runtime made the value for the routine and keeps it, and the code of
+	// the value has the name of the routine. Nil for any other code, a
+	// routine of the program with the name of a built-in one included.
+	static func builtinRoutine(_ runtime: borrowing Runtime, _ callable: Value) -> NativeID? {
+		let name = runtime.heap.name(ofCode: runtime.heap.codeObject(of: callable.ref))
+		guard !name.isEmpty, let native = runtime.findRoutine(name), let root = runtime.operatorValues[native.raw],
+			runtime.heap.permanentRoot(root) == callable
+		else {
+			return nil
+		}
+		return native
+	}
+
+	// The signature `(|)`, of a routine that says nothing about what it
+	// takes.
+	static func openSignature(_ runtime: inout Runtime, name: String) throws(Raise) -> Value {
+		var anything = ParameterInfo()
+		anything.kind = .capture
+		anything.isRaw = true
+		anything.shown = "|"
+		guard let code = runtime.makeSignatureDescriptor(name: name, parameters: [anything]) else {
+			throw runtime.fail(.invalidOperand, "The signature of '\(name)' cannot be made")
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let carrier = runtime.heap.keep(.object(code))
+		return runtime.makeSignature(of: carrier, flags: 0)
 	}
 
 	// `signature.ACCEPTS(topic)`. Another signature is taken when every
@@ -491,7 +555,7 @@ enum CoreSignatures {
 			let other = runtime.heap.codeObject(of: runtime.heap.field(topic.ref, SignatureLayout.code).ref)
 			return .bool(runtime.signature(other, fitsInto: own, depth: 0))
 		}
-		return .bool(runtime.signature(invocant, takes: arguments[1]))
+		return .bool(try runtime.signature(invocant, takes: arguments[1]))
 	}
 
 	// `.raku`, and `.Str`: `:(Int $a, :$b)`.
@@ -500,8 +564,7 @@ enum CoreSignatures {
 		guard runtime.isSignature(invocant) else {
 			return runtime.heap.makeStr(runtime.typeName(of: invocant))
 		}
-		let code = runtime.heap.codeObject(of: runtime.heap.field(invocant.ref, SignatureLayout.code).ref)
-		return runtime.heap.makeStr(":" + runtime.signatureText(ofCode: code, depth: 0))
+		return runtime.heap.makeStr(":" + runtime.signatureText(of: invocant, asGist: false))
 	}
 
 	// `.gist`: `(Int $a, :$b)`.
@@ -510,17 +573,26 @@ enum CoreSignatures {
 		guard runtime.isSignature(invocant) else {
 			return runtime.heap.makeStr("(" + runtime.typeName(of: invocant) + ")")
 		}
-		let code = runtime.heap.codeObject(of: runtime.heap.field(invocant.ref, SignatureLayout.code).ref)
-		return runtime.heap.makeStr(runtime.signatureText(ofCode: code, depth: 0))
+		return runtime.heap.makeStr(runtime.signatureText(of: invocant, asGist: true))
 	}
 
-	// `.returns`: the type written behind `-->`, `Mu` when none was.
+	// `.returns`: the type or the value written behind `-->`, `Mu` when
+	// none was.
 	static func signatureReturns(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		guard runtime.isSignature(invocant) else {
 			return .object(runtime.types.typeObject(of: .mu))
 		}
 		let code = runtime.heap.codeObject(of: runtime.heap.field(invocant.ref, SignatureLayout.code).ref)
+		let notes = runtime.heap.signatureNotes(ofCode: code)
+		if notes.returnConstraint >= 0 {
+			return runtime.heap.field(code, Int(notes.returnConstraint))
+		}
+		if notes.returnsValue && notes.returnShown == "Nil" {
+			// A value like a number behind the arrow, which has no
+			// constant: there is only one.
+			return runtime.nilValue
+		}
 		return .object(runtime.types.typeObject(of: runtime.heap.returnType(ofCode: code)))
 	}
 
@@ -535,6 +607,124 @@ enum CoreSignatures {
 	}
 }
 
+/// What the text of a parameter and its description say together. The
+/// compiler words a parameter as `Int $a is rw where { ... } = 3`
+/// (``ParameterInfo/shown``); the functions here find the parts again.
+public enum SignatureWords {
+	// Any condition, whatever it is.
+	static let condition = " where { ... }"
+	// The topic of a block without a signature: the value of the block
+	// around it when a call leaves it out.
+	static let implicitTopic = "$_? is raw = OUTER::<$_>"
+
+	// Where the condition or the default value starts in the text of a
+	// parameter that is no literal; the end when it has neither. Nothing
+	// in front of them has a space on both sides of these words.
+	static func startOfTail(_ shown: String) -> String.Index {
+		var index = shown.startIndex
+		while index < shown.endIndex {
+			if shown[index] == " " {
+				let rest = shown[index...]
+				if rest.hasPrefix(condition) || rest.hasPrefix(" = ") {
+					return index
+				}
+			}
+			index = shown.index(after: index)
+		}
+		return index
+	}
+
+	/// Tells whether a parameter has a condition that is code: one
+	/// written after `where`, or a shape. A literal and a subset are none.
+	public static func hasCondition(_ parameter: ParameterInfo) -> Bool {
+		if parameter.hasShape {
+			return true
+		}
+		guard parameter.isConstrained, !parameter.isLiteral else {
+			return false
+		}
+		return parameter.shown[startOfTail(parameter.shown)...].hasPrefix(condition)
+	}
+
+	/// Tells whether a parameter turns its argument into another type: one
+	/// of a single value whose type is written with the types it takes
+	/// behind it (`Int()`, `Int:D(Str)`). The description then has the
+	/// type a call checks as the type, and the one the parameter ends up
+	/// with as what it holds when left out. In front of `@`, `%` or `&`
+	/// such a type is that of the elements, and nothing is turned into it.
+	public static func isCoerced(_ parameter: ParameterInfo) -> Bool {
+		parameter.sigil == .scalar && !parameter.isLiteral && writtenType(parameter).hasSuffix(")")
+	}
+
+	/// The type with arguments a parameter of a single value is typed with
+	/// (`Array[Int] $a`); nil for any other parameter. The description has
+	/// the type without the arguments as the type, and the whole one as
+	/// what the parameter holds when left out.
+	public static func typeWithArguments(_ parameter: ParameterInfo) -> TypeID? {
+		guard parameter.sigil == .scalar, !parameter.isLiteral, parameter.absentType != parameter.type else {
+			return nil
+		}
+		// `Array[Int]:D` as well.
+		let written = writtenType(parameter)
+		guard written.hasSuffix("]") || written.hasSuffix("]:D") || written.hasSuffix("]:U") else {
+			return nil
+		}
+		return parameter.absentType
+	}
+
+	/// Tells whether a parameter binds its argument as it is: one declared
+	/// `is raw`, one written without a sigil, and a capture. A backslash
+	/// without a name is only another way to write `$`.
+	public static func isRaw(_ parameter: ParameterInfo) -> Bool {
+		if parameter.kind == .capture {
+			return true
+		}
+		guard parameter.isRaw, parameter.name.isEmpty, !parameter.shown.isEmpty else {
+			return parameter.isRaw
+		}
+		return parameter.shown[..<startOfTail(parameter.shown)].hasSuffix(" is raw")
+	}
+
+	// Tells whether a parameter takes one value of the type `Any` or `Mu`
+	// and asks nothing more of it by its type: whether the text of it
+	// names no type, and a signature may have to.
+	static func canNameItsType(_ parameter: ParameterInfo) -> Bool {
+		(parameter.type == .any || parameter.type == .mu) && (parameter.kind == .positional || parameter.kind == .named)
+			&& parameter.sigil == .scalar && parameter.definedness == .any && parameter.native == .none && !isCoerced(parameter)
+	}
+
+	// The type as it is written in front of a parameter that is no
+	// literal; empty when none is.
+	static func writtenType(_ parameter: ParameterInfo) -> String {
+		var rest = Substring(parameter.shown)
+		if let capture = parameter.typeCaptureNames.first, rest.hasPrefix("::" + capture + " ") {
+			rest = rest.dropFirst(capture.count + 3)
+		}
+		// The variable, or what stands in front of it, starts with a sign
+		// no name of a type starts with.
+		guard let first = rest.first, !["$", "@", "%", "&", ":", "*", "+", "|", "\\", " "].contains(first) else {
+			return ""
+		}
+		// Brackets hold the arguments of a type and may hold spaces.
+		var depth = 0
+		var index = rest.startIndex
+		while index < rest.endIndex {
+			switch rest[index] {
+			case "[", "(":
+				depth += 1
+			case "]", ")":
+				depth -= 1
+			case " " where depth == 0:
+				return String(rest[..<index])
+			default:
+				break
+			}
+			index = rest.index(after: index)
+		}
+		return ""
+	}
+}
+
 extension Runtime {
 	/// The name of the type of signatures as values.
 	public static let signatureTypeName = "Signature"
@@ -545,9 +735,14 @@ extension Runtime {
 	/// The flag of a `Signature` whose code is nothing but the signature:
 	/// calling it binds the arguments, computes the default values, asks
 	/// the conditions of the parameters and returns. Whether such a
-	/// signature takes a value is found out by calling the code; the
-	/// conditions of any other signature are not asked.
+	/// signature takes a value is found out by calling the code; of any
+	/// other signature only the conditions kept as constants are asked.
 	public static let signatureIsRunnable: Int64 = 1
+
+	/// The flag of a `Signature` a routine or a method was asked for. A
+	/// parameter written without a type takes `Any` there and `Mu` in any
+	/// other signature, and the text of a signature leaves out that type.
+	public static let signatureIsOfRoutine: Int64 = 2
 
 	/// The flag of ``BindingIntrinsics/bindSignature`` for a signature
 	/// written behind a parameter: the failure of a wrong number of
@@ -638,7 +833,7 @@ extension Runtime {
 	/// - Parameters:
 	///   - carrier: The code that carries the signature, a closure or a
 	///     code object, in rooted memory.
-	///   - flags: ``signatureIsRunnable`` or 0.
+	///   - flags: ``signatureIsRunnable``, ``signatureIsOfRoutine`` or 0.
 	/// - Returns: The signature; not rooted.
 	public mutating func makeSignature(of carrier: Value, flags: Int64) -> Value {
 		let type = signatureType()
@@ -849,10 +1044,40 @@ extension Runtime {
 	// Adds, to the words of a call's failure that is pending, where the
 	// signature stands; only the failures about arguments passed by name
 	// say so.
-	mutating func noteSubSignature(_ suffix: String) {
-		guard !suffix.isEmpty, let fault = pendingFault, fault.code == .exception,
-			fault.message.hasPrefix("Unexpected named argument") || fault.message.hasPrefix("Required named parameter")
-		else {
+	//
+	// What is taken apart hands its named parts over as arguments, so a
+	// missing one is told as an argument, and several nobody takes are
+	// told together, with their number, in the order they came in.
+	// `code` carries the signature and `call` is what was bound to it.
+	mutating func noteSubSignature(_ suffix: String, _ code: ObjRef, _ call: CallArguments) {
+		guard !suffix.isEmpty, let fault = pendingFault, fault.code == .exception else {
+			return
+		}
+		let required = "Required named parameter"
+		if fault.message.hasPrefix(required) {
+			pendingFault?.message = "Required named argument" + String(fault.message.dropFirst(required.count)) + suffix
+			return
+		}
+		guard fault.message.hasPrefix("Unexpected named argument") else {
+			return
+		}
+		var unexpected: [String] = []
+		if let names = call.names {
+			let info = heap.codePayload(code)
+			var index = 0
+			while index < call.namedCount {
+				if !isDeclaredName(call, index, info) {
+					let name = symbols.name(of: Symbol(id: names[index]))
+					if !unexpected.contains(name) {
+						unexpected.append(name)
+					}
+				}
+				index += 1
+			}
+		}
+		if unexpected.count > 1 {
+			// The two spaces behind the number are part of the text.
+			pendingFault?.message = "\(unexpected.count)  unexpected named arguments passed (\(unexpected.joined(separator: ",")))" + suffix
 			return
 		}
 		pendingFault?.message = fault.message + suffix
@@ -895,39 +1120,78 @@ extension Runtime {
 	// MARK: Whether a signature takes a value
 
 	// Tells whether a `Signature` takes the arguments a value stands for.
-	// Both lie in rooted memory. Nothing is thrown: whatever fails on the
-	// way, a value that cannot be taken apart included, is the answer
-	// "no".
-	mutating func signature(_ signature: Value, takes topic: Value) -> Bool {
+	// Both lie in rooted memory. Arguments that cannot be bound, a value
+	// that cannot be taken apart included, are the answer "no"; what the
+	// program throws while it is asked, in a condition or a coercion, is
+	// thrown on.
+	mutating func signature(_ signature: Value, takes topic: Value) throws(Raise) -> Bool {
 		let carrier = heap.field(signature.ref, SignatureLayout.code)
 		let flags = heap.field(signature.ref, SignatureLayout.flags)
 		let runnable = flags.isInt && flags.intValue & Runtime.signatureIsRunnable != 0
-		return signatureCode(carrier, runnable: runnable, takes: topic)
+		return try signatureCode(carrier, runnable: runnable, asksConditions: true, takes: topic)
 	}
 
 	// The same for the code that carries a signature, which the caller
-	// keeps alive. A runnable signature is called: the call binds, and the
-	// code asks the conditions. Any other is bound without a frame, and
-	// the signatures behind its parameters are tried on what the
-	// parameters were bound to.
-	mutating func signatureCode(_ carrier: Value, runnable: Bool, takes topic: Value) -> Bool {
+	// keeps alive. The arguments are bound without a frame, and the
+	// signatures behind the parameters are tried on what the parameters
+	// were bound to. A runnable signature is then called: its code asks
+	// the conditions. Those of any other are asked here, when
+	// `asksConditions` says so and the code keeps them as constants.
+	mutating func signatureCode(
+		_ carrier: Value, runnable: Bool, asksConditions: Bool, takes topic: Value
+	) throws(Raise) -> Bool {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		// Whatever is pending now is set aside: a question asked while a
-		// failure is on its way must not replace it.
+		// failure is on its way must not replace it, unless asking fails.
 		let suspended = suspendFailure()
 		let position = abandonedPC
-		defer {
-			abandonedPC = position
-			restoreFailure(suspended)
+		let verdict: Bool
+		do {
+			verdict = try asks(carrier, runnable: runnable, asksConditions: asksConditions, about: topic)
+		} catch {
+			guard answersNo else {
+				throw error
+			}
+			clearPendingFailure()
+			verdict = false
 		}
+		abandonedPC = position
+		restoreFailure(suspended)
+		return verdict
+	}
+
+	// Whether what is pending after a signature was asked about a value
+	// means that the signature does not take it: a condition that is not
+	// met and a value a type refuses, which fail as in any call, and what
+	// was to be a `Failure`, which is false. Anything else was thrown by
+	// the code of a condition or a coercion.
+	//
+	// A comparison with a string that is no number is false as well. The
+	// machine throws there at once, so it is told by the class of the
+	// exception alone, and a condition that throws one of that class
+	// itself counts as not met.
+	private var answersNo: Bool {
+		if failureIsPending {
+			return true
+		}
+		let thrown = pendingFault?.typeName ?? ""
+		return thrown.hasPrefix(ExceptionName.typeCheckBinding.name) || thrown.hasPrefix("X::Parameter::")
+			|| thrown == ExceptionName.strNumeric.name
+	}
+
+	// The question `signatureCode` asks, with nothing pending.
+	private mutating func asks(
+		_ carrier: Value, runnable: Bool, asksConditions: Bool, about topic: Value
+	) throws(Raise) -> Bool {
 		guard let unpacked = try? unpackCall(of: topic) else {
 			clearPendingFailure()
 			return false
 		}
 		defer { unpacked.release() }
-		if !runnable {
-			return binds(heap.codeObject(of: carrier.ref), callArguments(of: unpacked), depth: 0)
+		let fits = try binds(carrier, callArguments(of: unpacked), asksConditions: asksConditions && !runnable, depth: 0)
+		if !fits || !runnable {
+			return fits
 		}
 		var positional: [Value] = []
 		var index = 0
@@ -944,20 +1208,20 @@ extension Runtime {
 		}
 		// The lists keep the arguments alive until the call has rooted
 		// them itself.
-		guard (try? call(carrier, positional, named: named)) != nil else {
-			clearPendingFailure()
-			return false
-		}
+		_ = try call(carrier, positional, named: named)
 		return true
 	}
 
-	// Tells whether arguments can be bound to the signature of `code`,
-	// and, parameter by parameter, to the signatures written behind them.
-	// The arguments lie in rooted memory. Nothing is thrown.
-	mutating func binds(_ code: ObjRef, _ call: CallArguments, depth: Int) -> Bool {
+	// Tells whether arguments can be bound to the signature `carrier`, a
+	// closure or a code object, carries, and, parameter by parameter, to
+	// the signatures written behind them. Both lie in rooted memory. A
+	// failed binding is an answer; only a condition asked on the way
+	// throws.
+	mutating func binds(_ carrier: Value, _ call: CallArguments, asksConditions: Bool, depth: Int) throws(Raise) -> Bool {
 		if depth > Runtime.maximumSignatureDepth {
 			return false
 		}
+		let code = heap.codeObject(of: carrier.ref)
 		let slots = Int(heap.codePayload(code).pointee.slotCount)
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
@@ -987,8 +1251,31 @@ extension Runtime {
 		slot = 0
 		while slot < slots {
 			let parameter = heap.codePayload(code).pointee.owner.parameters[slot]
-			let argument = bound[slot]
+			var argument = bound[slot]
 			slot += 1
+			if asksConditions, !argument.isAbsent {
+				var asksCondition = parameter.constraint >= 0
+				if let coercion = coercionType(ofParameter: parameter) {
+					// The condition is asked of what the parameter ends up
+					// with, as in a call.
+					argument = heap.keep(try coercedOrFailure(argument, through: coercion))
+					if argument.isAbsent {
+						return false
+					}
+					if asksCondition {
+						// The coercion has asked the conditions of its own
+						// target.
+						let constant = heap.field(code, Int(parameter.constraint))
+						asksCondition = constant != .object(types.typeObject(of: coercionTarget(of: coercion)))
+					}
+				} else if let whole = SignatureWords.typeWithArguments(parameter), !(try belongs(argument, to: whole)) {
+					// The binding knows the type without its arguments.
+					return false
+				}
+				if asksCondition, !(try meetsCondition(argument, parameter, carriedBy: carrier)) {
+					return false
+				}
+			}
 			// Behind a parameter with `&` the signature is asked of the
 			// code passed, not bound; a parameter left out has nothing to
 			// take apart.
@@ -1000,13 +1287,73 @@ extension Runtime {
 				clearPendingFailure()
 				return false
 			}
-			let fits = binds(heap.codeObject(of: inner.ref), callArguments(of: unpacked), depth: depth + 1)
-			unpacked.release()
-			if !fits {
+			defer { unpacked.release() }
+			if !(try binds(inner, callArguments(of: unpacked), asksConditions: asksConditions, depth: depth + 1)) {
 				return false
 			}
 		}
 		return true
+	}
+
+	// What a type that coerces makes of a value, as a parameter of a call
+	// gets it: a conversion that fails without throwing leaves its
+	// `Failure` in the parameter. The value lies in rooted memory; the
+	// result does not.
+	@inline(never)
+	private mutating func coercedOrFailure(_ value: Value, through coercion: TypeID) throws(Raise) -> Value {
+		do {
+			return try coerced(value, through: coercion)
+		} catch {
+			guard let failure = takeFailure() else {
+				throw error
+			}
+			return failure
+		}
+	}
+
+	// Tells whether what a parameter was bound to meets the condition the
+	// description of the parameter names as a constant: the literal it is
+	// written as, the subset it is typed with, or the code after `where`.
+	// The value and the carrier of the signature lie in rooted memory.
+	//
+	// Code that reads a variable of the running routine, another parameter
+	// for one, cannot be asked without a call; it counts as met.
+	@inline(never)
+	mutating func meetsCondition(_ value: Value, _ parameter: ParameterInfo, carriedBy carrier: Value) throws(Raise) -> Bool {
+		let constant = heap.field(heap.codeObject(of: carrier.ref), Int(parameter.constraint))
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		if heap.isCode(constant) {
+			let count = Int(heap.codePayload(constant.ref).pointee.captureCount)
+			var index = 0
+			while index < count {
+				if heap.codePayload(constant.ref).pointee.captureSources[index] & CaptureSource.notRegister == 0 {
+					return true
+				}
+				index += 1
+			}
+			let condition = heap.keep(closure(ofConstant: constant.ref, carriedBy: carrier))
+			let verdict = heap.keep(try call(condition, [value]))
+			return try truth(of: verdict)
+		}
+		if constant.isObject, heap.header(of: constant.ref).isTypeObject {
+			// In front of `@`, `%` or `&` the type is one of the elements,
+			// which the binding has looked at.
+			guard parameter.sigil == .scalar else {
+				return true
+			}
+			return try belongs(value, to: heap.typeID(of: constant))
+		}
+		let content = heap.decont(value)
+		if isSameLiteral(constant, content) {
+			return true
+		}
+		let accepts = symbols.intern("ACCEPTS")
+		guard findMethod(accepts, on: constant).isPresent else {
+			return false
+		}
+		let verdict = heap.keep(try callMethod(accepts, on: constant, [content]))
+		return try truth(of: verdict)
 	}
 
 	// MARK: Whether a signature takes what another takes
@@ -1135,7 +1482,17 @@ extension Runtime {
 				return false
 			}
 		}
-		return heap.returnType(ofCode: own) == heap.returnType(ofCode: topic)
+		return returnsSame(own, topic)
+	}
+
+	// Tells whether two signatures say the same after their arrow.
+	func returnsSame(_ left: ObjRef, _ right: ObjRef) -> Bool {
+		guard heap.returnType(ofCode: left) == heap.returnType(ofCode: right) else {
+			return false
+		}
+		let leftNotes = heap.signatureNotes(ofCode: left)
+		let rightNotes = heap.signatureNotes(ofCode: right)
+		return leftNotes.returnsValue == rightNotes.returnsValue && leftNotes.returnShown == rightNotes.returnShown
 	}
 
 	// The names of a named parameter as keys: the numbers of their
@@ -1157,14 +1514,19 @@ extension Runtime {
 	// Tells whether every argument the parameter `other` takes is one
 	// `own` takes: the type of `own` is as wide or wider; `own` asks no
 	// more about the argument being defined or being a container; what
-	// `other` may leave out, `own` may too; every name of `other` is one
-	// of `own`; and a signature behind `own` takes what the one behind
-	// `other` takes. A condition on `own` is known only when a call runs,
-	// so such a parameter fits nothing.
+	// `other` may leave out, `own` may too; a parameter the choice among
+	// candidates looks at does not stand for one it passes over; every
+	// name of `other` is one of `own`; and a signature behind `own` takes
+	// what the one behind `other` takes. A condition on `own` is known
+	// only when a call runs, so such a parameter fits nothing.
 	func parameterFits(_ other: ParameterInfo, of topic: ObjRef, into own: ParameterInfo, of code: ObjRef, depth: Int) -> Bool {
 		if own.sigil == .scalar {
 			if other.sigil == .scalar {
-				if !(own.type == .mu || own.type == other.type || typeConforms(other.type, to: own.type)) {
+				// A coercion counts by the type it ends up with, on
+				// either side.
+				let wanted = SignatureWords.isCoerced(own) ? own.absentType : own.type
+				let given = SignatureWords.isCoerced(other) ? other.absentType : other.type
+				if !(wanted == .mu || wanted == given || typeConforms(given, to: wanted)) {
 					return false
 				}
 			} else if !(own.type == .mu || own.type == .any) {
@@ -1187,6 +1549,9 @@ extension Runtime {
 			return false
 		}
 		if other.isOptional && !own.isOptional {
+			return false
+		}
+		if own.isMultiInvocant && !other.isMultiInvocant {
 			return false
 		}
 		if own.kind == .slurpyPositional && other.kind == .slurpyPositional && other.slurp == .singleArgument && own.slurp != .singleArgument {
@@ -1217,8 +1582,241 @@ extension Runtime {
 				return false
 			}
 		}
-		if own.isConstrained {
+		if own.isConstrained || own.hasShape {
+			return conditionTakes(other, of: topic, into: own, of: code)
+		}
+		return true
+	}
+
+	// The last question of `parameterFits`, about a parameter that is
+	// marked as asking for more than its type. A condition takes nobody
+	// knows what; a parameter written as a literal takes the one value,
+	// and so does the other when it is written as the same; a subset
+	// takes what is held to the same subset. What is left of the reasons
+	// for the mark: a coercion and a captured type ask for nothing more,
+	// and a type with arguments has to be the same type.
+	@inline(never)
+	func conditionTakes(_ other: ParameterInfo, of topic: ObjRef, into own: ParameterInfo, of code: ObjRef) -> Bool {
+		if own.isLiteral {
+			return other.isLiteral && isSameLiteral(own, of: code, other, of: topic)
+		}
+		if SignatureWords.hasCondition(own) {
 			return false
+		}
+		if own.constraint >= 0 {
+			return !other.isLiteral && other.constraint >= 0
+				&& heap.field(code, Int(own.constraint)) == heap.field(topic, Int(other.constraint))
+		}
+		if SignatureWords.isCoerced(own) || !own.typeCaptureNames.isEmpty || own.subSignature >= 0 {
+			return true
+		}
+		return SignatureWords.writtenType(own) == SignatureWords.writtenType(other)
+	}
+
+	// Tells whether two parameters written as literals are written as the
+	// same value. Where a description has no constant with the value, its
+	// text says which one it is: a value is always worded the same way.
+	func isSameLiteral(_ left: ParameterInfo, of leftCode: ObjRef, _ right: ParameterInfo, of rightCode: ObjRef) -> Bool {
+		if left.constraint >= 0 && right.constraint >= 0 {
+			return isSameLiteral(heap.field(leftCode, Int(left.constraint)), heap.field(rightCode, Int(right.constraint)))
+		}
+		return left.type == right.type && !left.shown.isEmpty && left.shown == right.shown
+	}
+
+	// Tells whether two values of parameters written as literals are the
+	// same value of the same type: a small number or a truth value by its
+	// bits, a string by its text, a long integer, a fraction and a complex
+	// number by their parts, any other object only when it is the same.
+	func isSameLiteral(_ left: Value, _ right: Value) -> Bool {
+		if left == right {
+			return true
+		}
+		guard left.isObject, right.isObject, heap.typeID(of: left) == heap.typeID(of: right) else {
+			return false
+		}
+		if heap.isStr(left) && heap.isStr(right) {
+			return heap.string(of: left) == heap.string(of: right)
+		}
+		if heap.isBigInt(left) && heap.isBigInt(right) {
+			let first = heap.bigIntView(left)
+			let second = heap.bigIntView(right)
+			guard first.isNegative == second.isNegative, first.count == second.count else {
+				return false
+			}
+			var limb = 0
+			while limb < first.count {
+				if first.limbs[limb] != second.limbs[limb] {
+					return false
+				}
+				limb += 1
+			}
+			return true
+		}
+		if heap.isRational(left) && heap.isRational(right) {
+			return isSameLiteral(heap.numerator(of: left), heap.numerator(of: right))
+				&& isSameLiteral(heap.denominator(of: left), heap.denominator(of: right))
+		}
+		if heap.isComplex(left) && heap.isComplex(right) {
+			return heap.complexParts(of: left) == heap.complexParts(of: right)
+		}
+		return false
+	}
+
+	// MARK: Whether two signatures are the same
+
+	/// Tells whether two values of type `Signature` are equivalent
+	/// (`eqv`): their parameters are, the named ones in any order, and
+	/// they return the same.
+	///
+	/// - Parameters:
+	///   - left: A signature, outside of a container.
+	///   - right: Another one.
+	/// - Returns: Whether they are; false when one of the values is no
+	///   signature.
+	public func signature(_ left: Value, isEquivalentTo right: Value) -> Bool {
+		guard isSignature(left), isSignature(right) else {
+			return false
+		}
+		if left == right {
+			return true
+		}
+		return heap.typeID(of: left) == heap.typeID(of: right)
+			&& sameSignature(
+				heap.codeObject(of: heap.field(left.ref, SignatureLayout.code).ref),
+				heap.codeObject(of: heap.field(right.ref, SignatureLayout.code).ref), depth: 0)
+	}
+
+	/// Tells whether two values of type `Parameter` are equivalent
+	/// (`eqv`): they ask the same of an argument and do the same with it.
+	/// The name of the variable does not count, and neither does what a
+	/// default value is; a condition is equivalent to nothing.
+	///
+	/// - Parameters:
+	///   - left: A parameter, outside of a container.
+	///   - right: Another one.
+	/// - Returns: Whether they are; false when one of the values is no
+	///   parameter.
+	public func parameter(_ left: Value, isEquivalentTo right: Value) -> Bool {
+		guard let first = parameterDescription(of: left), let second = parameterDescription(of: right) else {
+			return false
+		}
+		return left == right
+			|| sameParameter(
+				first, of: heap.codeObject(of: heap.field(left.ref, ParameterLayout.code).ref),
+				second, of: heap.codeObject(of: heap.field(right.ref, ParameterLayout.code).ref), depth: 0)
+	}
+
+	/// Tells whether a `Parameter` takes every argument another one takes
+	/// (`topic ~~ own`).
+	///
+	/// - Parameters:
+	///   - topic: The parameter whose arguments are asked about, outside
+	///     of a container.
+	///   - own: The parameter that has to take them.
+	/// - Returns: Whether it does; false when one of the values is no
+	///   parameter.
+	public func parameter(_ topic: Value, fitsInto own: Value) -> Bool {
+		guard let other = parameterDescription(of: topic), let description = parameterDescription(of: own) else {
+			return false
+		}
+		return topic == own
+			|| parameterFits(
+				other, of: heap.codeObject(of: heap.field(topic.ref, ParameterLayout.code).ref),
+				into: description, of: heap.codeObject(of: heap.field(own.ref, ParameterLayout.code).ref), depth: 0)
+	}
+
+	// See `signature(_:isEquivalentTo:)`. Both are code objects.
+	func sameSignature(_ left: ObjRef, _ right: ObjRef, depth: Int) -> Bool {
+		guard depth <= Runtime.maximumSignatureDepth, returnsSame(left, right) else {
+			return false
+		}
+		let leftParameters = heap.parameters(of: left).filter { $0.kind != .arguments }
+		let rightParameters = heap.parameters(of: right).filter { $0.kind != .arguments }
+		guard leftParameters.count == rightParameters.count else {
+			return false
+		}
+		// The named parameters of the right side by the name they are
+		// known by, which is the innermost one.
+		var byName: [UInt32: ParameterInfo] = [:]
+		var others: [ParameterInfo] = []
+		for parameter in rightParameters {
+			if parameter.kind == .named {
+				byName[parameter.names.last?.id ?? UInt32.max] = parameter
+			} else {
+				others.append(parameter)
+			}
+		}
+		var next = 0
+		for parameter in leftParameters {
+			let other: ParameterInfo
+			if parameter.kind == .named {
+				guard let found = byName.removeValue(forKey: parameter.names.last?.id ?? UInt32.max) else {
+					return false
+				}
+				other = found
+			} else {
+				guard next < others.count else {
+					return false
+				}
+				other = others[next]
+				next += 1
+			}
+			if !sameParameter(parameter, of: left, other, of: right, depth: depth) {
+				return false
+			}
+		}
+		return true
+	}
+
+	// See `parameter(_:isEquivalentTo:)`. `left` and `right` are the code
+	// objects that carry the signatures.
+	func sameParameter(_ first: ParameterInfo, of left: ObjRef, _ second: ParameterInfo, of right: ObjRef, depth: Int) -> Bool {
+		guard first.kind == second.kind, first.sigil == second.sigil, first.type == second.type, first.native == second.native,
+			first.definedness == second.definedness, first.checksElements == second.checksElements,
+			first.isOptional == second.isOptional, first.hasDefault == second.hasDefault, first.isRW == second.isRW,
+			first.isCopy == second.isCopy, first.isInvocant == second.isInvocant, first.isMultiInvocant == second.isMultiInvocant,
+			first.isLiteral == second.isLiteral, first.typeCaptureNames.count == second.typeCaptureNames.count,
+			SignatureWords.isRaw(first) == SignatureWords.isRaw(second)
+		else {
+			return false
+		}
+		if first.kind == .slurpyPositional && first.slurp != second.slurp {
+			return false
+		}
+		if first.kind == .named && first.names.last != second.names.last {
+			return false
+		}
+		if SignatureWords.isCoerced(first) || SignatureWords.isCoerced(second) || first.isConstrained || second.isConstrained {
+			// The number of the type does not say all of a type that
+			// coerces or has arguments; its text does.
+			if !first.isLiteral && SignatureWords.writtenType(first) != SignatureWords.writtenType(second) {
+				return false
+			}
+		}
+		if first.isLiteral {
+			return isSameLiteral(first, of: left, second, of: right)
+		}
+		if SignatureWords.hasCondition(first) || SignatureWords.hasCondition(second) {
+			return false
+		}
+		if first.constraint >= 0 || second.constraint >= 0 {
+			// Two subsets.
+			guard first.constraint >= 0, second.constraint >= 0,
+				heap.field(left, Int(first.constraint)) == heap.field(right, Int(second.constraint))
+			else {
+				return false
+			}
+		}
+		if first.subSignature >= 0 || second.subSignature >= 0 {
+			guard first.subSignature >= 0, second.subSignature >= 0 else {
+				return false
+			}
+			let firstInner = heap.field(left, Int(first.subSignature))
+			let secondInner = heap.field(right, Int(second.subSignature))
+			guard heap.isInvocable(firstInner), heap.isInvocable(secondInner) else {
+				return false
+			}
+			return sameSignature(heap.codeObject(of: firstInner.ref), heap.codeObject(of: secondInner.ref), depth: depth + 1)
 		}
 		return true
 	}
@@ -1236,47 +1834,280 @@ extension Runtime {
 		guard heap.isInvocable(callable) else {
 			return nil
 		}
-		return signatureText(ofCode: heap.codeObject(of: callable.ref), depth: 0)
+		return signatureText(ofCode: heap.codeObject(of: callable.ref), depth: 0, asGist: true)
+	}
+
+	// The text of a value of type `Signature`, with the parentheses.
+	func signatureText(of signature: Value, asGist: Bool) -> String {
+		let flags = heap.field(signature.ref, SignatureLayout.flags)
+		let isOfRoutine = flags.isInt && flags.intValue & Runtime.signatureIsOfRoutine != 0
+		return signatureText(
+			ofCode: heap.codeObject(of: heap.field(signature.ref, SignatureLayout.code).ref),
+			depth: 0, leavesOut: isOfRoutine ? .any : .mu, asGist: asGist)
 	}
 
 	// A signature as it is written between its parentheses, with them:
-	// `(Int $a, :$b --> Str)`. A parameter that takes `Any` is written
-	// without its type; a signature behind a parameter follows it.
-	func signatureText(ofCode code: ObjRef, depth: Int) -> String {
+	// `(Int $a, :$b --> Str)`. The invocant of a method comes first, with
+	// a colon of its own in front of the one that ends it, and a method
+	// that takes any named argument says so at the end.
+	//
+	// `leavesOut` is the type a parameter is shown without: the one it
+	// takes when none is written, `Any` in a routine and `Mu` elsewhere;
+	// nil takes it from what the code is. Behind a parameter it is always
+	// `Mu`. `asGist` leaves out the sigil of a scalar without a name behind
+	// a type whose name ends in a letter or a digit: `(Int)`.
+	func signatureText(ofCode code: ObjRef, depth: Int, leavesOut: TypeID? = nil, asGist: Bool = false) -> String {
 		if depth > Runtime.maximumSignatureDepth {
 			return "(...)"
 		}
-		var parts: [String] = []
-		for parameter in heap.parameters(of: code) {
+		let common = leavesOut ?? (types.isSubtype(heap.closureType(of: code), of: .routine) ? .any : .mu)
+		let notes = heap.signatureNotes(ofCode: code)
+		var takesAnyNamed = SignatureFlags(rawValue: heap.codePayload(code).pointee.signatureFlags).contains(.ignoresNamed)
+		// The number of the first parameter behind `;;`, until that has
+		// been written; -1 for none. `;;` stands where the comma would,
+		// and in front of the first parameter when all of them follow it.
+		// Behind the last one it says nothing and is not shown.
+		var firstBehind = Int(notes.multiInvocantCount)
+		var separator = ""
+		var text = ""
+		for (slot, parameter) in heap.parameters(of: code).enumerated() {
 			if parameter.kind == .arguments {
 				// Not written in the signature.
 				continue
 			}
-			var text: String
-			if !parameter.shown.isEmpty {
-				text = parameter.shown
-			} else if parameter.type == .any || parameter.type == .mu {
-				text = parameter.name.isEmpty ? "$" : parameter.name
-			} else if parameter.name.isEmpty {
-				text = types.name(of: parameter.type) + " $"
-			} else {
-				text = "\(types.name(of: parameter.type)) \(parameter.name)"
+			if parameter.kind == .slurpyNamed || parameter.kind == .capture {
+				takesAnyNamed = false
 			}
-			if parameter.subSignature >= 0 {
-				let inner = heap.field(code, Int(parameter.subSignature))
-				if heap.isInvocable(inner) {
-					let written = signatureText(ofCode: heap.codeObject(of: inner.ref), depth: depth + 1)
-					text += parameter.sigil == .code ? ":" + written : " " + written
-				}
+			let isTopic = isImplicitTopic(parameter, of: code)
+			if isTopic || (firstBehind >= 0 && slot >= firstBehind) {
+				firstBehind = -1
+				separator = ";; "
 			}
-			parts.append(text)
+			text += separator
+			separator = ", "
+			if isTopic {
+				text += SignatureWords.implicitTopic
+				continue
+			}
+			var one = parameterText(parameter, of: code, leavesOut: common, depth: depth)
+			if asGist && one.hasSuffix(" $"), let last = one.dropLast(2).last, last.isLetter || last.isNumber || last == "_" {
+				one.removeLast(2)
+			}
+			text += one
+			if parameter.isInvocant {
+				text += ": "
+				separator = ""
+			}
 		}
-		var text = parts.joined(separator: ", ")
-		let returned = heap.returnType(ofCode: code)
-		if returned != .mu {
-			text += (text.isEmpty ? "--> " : " --> ") + types.name(of: returned)
+		if takesAnyNamed {
+			text += separator + "*%_"
+		}
+		if !notes.returnShown.isEmpty {
+			text += " --> " + notes.returnShown
+		} else {
+			let returned = heap.returnType(ofCode: code)
+			if returned != .mu {
+				text += " --> " + types.name(of: returned)
+			}
 		}
 		return "(" + text + ")"
+	}
+
+	/// The type a parameter that turns its argument into another type is
+	/// written with (`Int(Any)`, `Int:D(Str)`): what it ends up with, what
+	/// it asks about that being defined, and what it takes. The
+	/// description keeps these three apart, or in the text alone.
+	///
+	/// - Parameter parameter: The description of the parameter.
+	/// - Returns: The type; `nil` for a parameter that takes its argument
+	///   as it is, or one written with a name no type has here.
+	public mutating func coercionType(ofParameter parameter: ParameterInfo) -> TypeID? {
+		guard SignatureWords.isCoerced(parameter) else {
+			return nil
+		}
+		let written = SignatureWords.writtenType(parameter)
+		// A type parameter (`T()`) names no type here, and leaves the
+		// description with the type of a parameter written without one.
+		let isKnown = parameter.absentType != .any && parameter.absentType != .mu
+		guard let found = typeWritten(as: Substring(written), target: isKnown ? parameter.absentType : nil), isCoercionType(found) else {
+			return nil
+		}
+		return found
+	}
+
+	/// What `Callable[T]`, or a type below it, was made with, as a value:
+	/// the type `T`, or `T:D` as it stands for itself in a program.
+	///
+	/// - Parameter type: Any type.
+	/// - Returns: The value; `nil` for a type that is below no
+	///   `Callable[T]`.
+	public mutating func returnTypeValue(ofCallableType type: TypeID) -> Value? {
+		for member in types.mro(of: type) {
+			guard let returned = callableArgument(of: member) else {
+				continue
+			}
+			let definedness = containerElementDefinedness[member.raw] ?? .any
+			if definedness == .any {
+				return .object(types.typeObject(of: returned))
+			}
+			return definiteTypeValue(of: returned, wantsDefined: definedness == .defined)
+		}
+		return nil
+	}
+
+	// The type a text names: a name, `:D` or `:U` behind it, and in
+	// parentheses the type a coercion takes values of, written the same
+	// way. `target` is the type the name stands for when no type is found
+	// under it. Nil when a name on the way stands for no type.
+	private mutating func typeWritten(as text: Substring, target: TypeID? = nil) -> TypeID? {
+		var front = text
+		var source = TypeID.null
+		if front.last == ")", let open = front.firstIndex(of: "(") {
+			let inner = front[front.index(after: open)...].dropLast()
+			guard let found = typeWritten(as: inner) else {
+				return nil
+			}
+			source = found
+			front = front[..<open]
+		}
+		var definedness = ParameterInfo.Definedness.any
+		if front.hasSuffix(":D") {
+			definedness = .defined
+		} else if front.hasSuffix(":U") {
+			definedness = .undefined
+		}
+		if definedness != .any {
+			front = front.dropLast(2)
+		}
+		guard let named = findType(named: String(front)) ?? target else {
+			return nil
+		}
+		if source == .null && definedness == .any {
+			return named
+		}
+		return coercionType(target: named, definedness: definedness, source: source)
+	}
+
+	/// The text of a `Parameter` on its own: as a routine's signature
+	/// writes it, `Int $a = 3`.
+	///
+	/// - Parameter parameter: The value; a container is read first.
+	/// - Returns: The text, or `nil` when the value is no `Parameter`.
+	public func parameterText(of parameter: Value) -> String? {
+		guard let description = parameterDescription(of: parameter) else {
+			return nil
+		}
+		let code = heap.codeObject(of: heap.field(heap.decont(parameter).ref, ParameterLayout.code).ref)
+		if isImplicitTopic(description, of: code) {
+			return SignatureWords.implicitTopic
+		}
+		return parameterText(description, of: code, leavesOut: .any, depth: 0)
+	}
+
+	// The parameter of a block that says nothing of what it takes: its
+	// topic, which a call may leave out.
+	func isImplicitTopic(_ parameter: ParameterInfo, of code: ObjRef) -> Bool {
+		parameter.name == "$_" && parameter.shown.isEmpty && !heap.bindsSignature(of: code) && heap.requiredParameterCount(of: code) == 0
+	}
+
+	// A parameter as a signature that leaves out the type `leavesOut`
+	// writes it. The text the compiler has made lacks what only the
+	// description says: which of `Any` and `Mu` an untyped scalar takes,
+	// the type a subset narrows and that it has a condition, and the
+	// signature behind the parameter, which stands in front of the
+	// condition and the default value.
+	func parameterText(_ parameter: ParameterInfo, of code: ObjRef, leavesOut: TypeID, depth: Int) -> String {
+		if parameter.isLiteral && !parameter.shown.isEmpty {
+			return parameter.shown
+		}
+		let whole = parameter.shown.isEmpty ? plainText(of: parameter) : parameter.shown
+		let split = SignatureWords.startOfTail(whole)
+		var front = String(whole[..<split])
+		var tail = String(whole[split...])
+
+		// Behind a captured name comes the type, or its empty place.
+		let capture = parameter.typeCaptureNames.first.map { "::" + $0 + " " } ?? ""
+		if front.hasPrefix(capture) {
+			front.removeFirst(capture.count)
+		}
+		if parameter.sigil == .scalar, parameter.constraint >= 0 {
+			let held = heap.field(code, Int(parameter.constraint))
+			if held.isObject, heap.header(of: held.ref).isTypeObject, types.isSubset(heap.typeID(of: held)) {
+				front = baseNamed(front, insteadOf: types.name(of: heap.typeID(of: held)), parameter)
+				if tail.isEmpty || !tail.hasPrefix(SignatureWords.condition) {
+					tail = SignatureWords.condition + tail
+				}
+			}
+		}
+		if SignatureWords.canNameItsType(parameter), parameter.type != leavesOut {
+			let name = types.name(of: parameter.type)
+			front = front.hasPrefix(" ") ? name + front : name + " " + front
+		}
+		front = capture + front
+		if parameter.isInvocant, !parameter.shown.isEmpty {
+			// The invocant of a signature written as a value has a colon
+			// of its own, right behind the name.
+			var marks = ""
+			while let mark = [" is rw", " is copy", " is raw"].first(where: { front.hasSuffix($0) }) {
+				front.removeLast(mark.count)
+				marks = mark + marks
+			}
+			front += ":" + marks
+		}
+		if parameter.subSignature >= 0 {
+			let inner = heap.field(code, Int(parameter.subSignature))
+			if heap.isInvocable(inner) {
+				front += parameter.sigil == .code ? ":" : " "
+				front += signatureText(ofCode: heap.codeObject(of: inner.ref), depth: depth + 1, leavesOut: .mu)
+			}
+		}
+		return front + tail
+	}
+
+	// A parameter whose description has no text: the invocant of a method,
+	// and what compiled code declares without a signature. A type `Any` or
+	// `Mu` that asks for nothing more is left out.
+	private func plainText(of parameter: ParameterInfo) -> String {
+		if parameter.kind == .capture {
+			// The value a program gets for a built-in routine takes
+			// whatever it is called with.
+			return "|" + parameter.name
+		}
+		var text = ""
+		if !SignatureWords.canNameItsType(parameter) && (parameter.type != .any && parameter.type != .mu || parameter.definedness != .any) {
+			text = types.name(of: parameter.type)
+			switch parameter.definedness {
+			case .any:
+				break
+			case .defined:
+				text += ":D"
+			case .undefined:
+				text += ":U"
+			}
+			text += " "
+		}
+		if let first = parameter.name.unicodeScalars.first {
+			text += (["$", "@", "%", "&"].contains(first) ? "" : "\\") + parameter.name
+		} else {
+			text += "$"
+		}
+		return text + (parameter.isInvocant ? ":" : "")
+	}
+
+	// The front of a parameter's text with the type a subset narrows in
+	// the place of the name of the subset; the text as it is when that
+	// name does not stand there.
+	private func baseNamed(_ front: String, insteadOf subset: String, _ parameter: ParameterInfo) -> String {
+		guard front.hasPrefix(subset) else {
+			return front
+		}
+		let rest = front.dropFirst(subset.count)
+		if rest.first == " " {
+			let isPlain = parameter.type == .any || parameter.type == .mu
+			return isPlain ? String(rest.dropFirst()) : types.name(of: parameter.type) + rest
+		}
+		// `P:D $x`; anything else is another name that starts the same.
+		return rest.hasPrefix(":D ") || rest.hasPrefix(":U ") ? types.name(of: parameter.type) + rest : front
 	}
 
 	/// Installs the native functions that bind a value to a signature and

@@ -159,11 +159,23 @@ enum NumericFunctions {
 	// as 0, with a warning.
 	static func operand(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String) throws(Raise) -> Value {
 		let value = try argument(&runtime, arguments, name)
-		if Support.isTypeObject(runtime, value) {
-			try Support.warnUndefinedNumeric(&runtime, value)
+		if try countsAsZero(&runtime, value) {
 			return .int(0)
 		}
 		return try runtime.numify(value)
+	}
+
+	// Whether a value is a type object that counts as 0, about which the
+	// warning has been given then. A `Failure` carries the mark of a type
+	// object and is none: its number is its reason, thrown. The type
+	// `Failure` is refused.
+	static func countsAsZero(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Bool {
+		guard Support.isTypeObject(runtime, value), !runtime.isFailure(value) else {
+			return false
+		}
+		try NumberFunctions.refuseFailureType(&runtime, value)
+		try Support.warnUndefinedNumeric(&runtime, value)
+		return true
 	}
 
 	// MARK: Rounding
@@ -172,14 +184,15 @@ enum NumericFunctions {
 	// `Int`; an infinity and a NaN stay as they are; a `Complex` rounds
 	// both its parts.
 	static func rounded(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String, _ rule: FloatingPointRoundingRule) throws(Raise) -> Value {
-		try expectOne(&runtime, arguments)
+		if arguments.count > 1 {
+			try Support.expectOne(upTo: 1, arguments, &runtime)
+		}
 		let value = try argument(&runtime, arguments, name)
 		// `True.floor` is `True`.
 		if value.isBool {
 			return value
 		}
-		if Support.isTypeObject(runtime, value) {
-			try Support.warnUndefinedNumeric(&runtime, value)
+		if try countsAsZero(&runtime, value) {
 			return .int(0)
 		}
 		let scope = runtime.heap.openScope()
@@ -244,13 +257,6 @@ enum NumericFunctions {
 		return number
 	}
 
-	// A function of one argument refuses more.
-	static func expectOne(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) {
-		if arguments.count > 1 {
-			throw Support.tooManyPositionals(&runtime, expected: 1, got: arguments.count)
-		}
-	}
-
 	// The failure of rounding a fraction with the denominator 0. It names
 	// the method that does the work: `truncate` goes by `floor` or, below
 	// zero, by `ceiling`.
@@ -312,14 +318,13 @@ enum NumericFunctions {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let value = try argument(&runtime, arguments, "round")
-		let number: Value
-		if Support.isTypeObject(runtime, value) {
-			number = try operand(&runtime, arguments, "round")
-		} else {
+		var number = Value.int(0)
+		if !(try countsAsZero(&runtime, value)) {
 			number = runtime.heap.keep(try runtime.numifyAny(value))
 		}
 		let unit = runtime.heap.decont(arguments[1])
-		if Support.isTypeObject(runtime, unit) {
+		try NumberFunctions.refuseFailureType(&runtime, unit)
+		if Support.isTypeObject(runtime, unit) && !runtime.isFailure(unit) {
 			throw runtime.raise(.numericUninitialized, "Use of uninitialized value of type \(runtime.typeName(of: unit)) in numeric context")
 		}
 		let scale = runtime.heap.keep(try runtime.numify(unit))
@@ -378,8 +383,7 @@ enum NumericFunctions {
 	static func sign(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		if arguments.count == 1 {
 			let value = runtime.heap.decont(arguments[0])
-			if Support.isTypeObject(runtime, value) && !isNumberTypeObject(runtime, value) {
-				try Support.warnUndefinedNumeric(&runtime, value)
+			if !isNumberTypeObject(runtime, value), try countsAsZero(&runtime, value) {
 				return .int(0)
 			}
 		}

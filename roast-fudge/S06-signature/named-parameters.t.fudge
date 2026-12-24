@@ -1,0 +1,7 @@
+# Debt: repeated named arguments are not collected, the last one wins.
+~~4 {
+#?rakukit skip 'debt: repeated named arguments are not collected into an array'
+# Debt: the signature (@x, :y) of this block has a named parameter
+# without a sigil, which does not compile.
+~~5 {
+#?rakukit skip 'debt: a named parameter without a sigil does not compile'

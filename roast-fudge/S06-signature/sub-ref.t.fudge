@@ -1,0 +1,3 @@
+# Debt: a block using both $_ and @_ takes $_ from the outside.
+~~ is $topic, 2, '$_ got right value for code ref';
+#?rakukit 2 todo 'debt: a block with $_ and @_ does not bind the first argument to $_'

@@ -1,3 +1,0 @@
-# &return as a value (my &r = &return) is stage 31.
-@@3 {
-#?rakukit skip 'stage 31: &return as a value'

@@ -34,15 +34,16 @@ extension CodeGenerator {
 	// part of a statement and runs in the frame around it. Nil for a block
 	// that takes nothing (`-> { }`).
 	func arrowParameter(_ signature: Signature) throws -> Variable? {
+		try refuseUnsupportedForms(of: signature, runsInPlace: true)
 		guard let parameter = signature.parameters.first else {
 			return nil
 		}
 		guard signature.parameters.count == 1 else {
 			throw notYetImplemented("Blocks with more than one parameter", at: signature.parameters[1].range.lowerBound)
 		}
-		guard parameter.kind == .positional, !parameter.isOptional, parameter.defaultValue == nil,
-			parameter.traits.isEmpty, parameter.type == nil, let variable = parameter.variable
-		else {
+		// One rule for what a plain variable is, here and in `for`: nothing
+		// a parameter can be written with is passed over in silence.
+		guard isSinglePlainParameter(signature), let variable = parameter.variable else {
 			throw notYetImplemented("Parameters of a block other than one plain variable", at: parameter.range.lowerBound)
 		}
 		return variable
@@ -62,19 +63,139 @@ extension CodeGenerator {
 
 	// A block of a statement, run where it stands, with the value in
 	// `argument` as its parameter if it has one.
+	//
+	// One plain variable gets the value with one instruction. Any other
+	// signature is bound as that of a call is, with the value as the one
+	// positional argument; see `emitArrowBlockBinding`. A block that takes
+	// nothing is handed nothing.
 	mutating func emitArrowBlock(_ block: Block, signature: Signature?, argument: Register, into target: Register, _ runtime: inout Runtime) throws {
-		let mark = nextRegister
-		var placed: [String: Register] = [:]
 		// The placeholder variables of a block without an arrow are its
 		// signature.
-		if let signature = signature ?? block.implicitSignature, let variable = try arrowParameter(signature) {
-			let parameter = try allocate(at: variable.range.lowerBound)
-			emitArrowArgument(variable, from: argument, into: parameter)
-			placed[variable.text] = parameter
+		let written = signature ?? block.implicitSignature
+		if let written, !written.parameters.isEmpty, !isSinglePlainParameter(written) {
+			try emitArrowBlockBinding(block, written, argument: argument, into: target, &runtime)
+			return
+		}
+		let mark = nextRegister
+		var placed: [String: Register] = [:]
+		if let written {
+			try refuseUnsupportedForms(of: written)
+			if let variable = written.parameters.first?.variable {
+				let parameter = try allocate(at: variable.range.lowerBound)
+				emitArrowArgument(variable, from: argument, into: parameter)
+				placed[variable.text] = parameter
+			}
 		}
 		CodeGenerator.placeWrittenPlaceholders(of: block, in: &placed)
+		let outerBlockIsUnread = blockValueIsUnread
+		if let written {
+			blockValueIsUnread = !readsBodyValue(written, !outerBlockIsUnread)
+		}
 		try emitBlock(block, placing: placed, into: target, &runtime)
+		blockValueIsUnread = outerBlockIsUnread
+		if let written {
+			try emitInPlaceReturn(written, target, &runtime)
+		}
 		release(to: mark)
+	}
+
+	// A block of a statement whose signature is more than one plain
+	// variable (`if $x -> *@a`, `given $p -> (:$key, :$value)`,
+	// `with f() -> Int:D $n where * > 0`): the value is bound to the
+	// signature the way the one positional argument of a call is, in the
+	// running frame, and every parameter is finished as at the start of a
+	// routine. The registers of the parameters live as long as the block.
+	@inline(never)
+	mutating func emitArrowBlockBinding(_ block: Block, _ signature: Signature, argument: Register, into target: Register, _ runtime: inout Runtime) throws {
+		let position = signature.range.lowerBound
+		try refuseUnsupportedForms(of: signature)
+		// The signature is read as what stands in the block.
+		scopeChain.append(block.scope)
+		let code = try compileSignatureDescriptor(signature, ofBlock: true, &runtime)
+		scopeChain.removeLast()
+		let descriptor = builder.constant(rooted: .object(code))
+		let mark = nextRegister
+		let window = try allocate(max(signature.parameters.count, 3), at: position)
+		// One value: see `CoreControl.bindInPlace`.
+		builder.emitLoadInt(window.advanced(by: 1), -2)
+		builder.emit(.move, window.advanced(by: 2), argument)
+		let scope = block.scope
+		scopeChain.append(scope)
+		variableRegisters[scope] = [:]
+		try emitWholeBinding(signature, descriptor, window: window, argumentCount: 3, scope: scope, at: position, &runtime)
+		var placed = variableRegisters[scope] ?? [:]
+		CodeGenerator.placeWrittenPlaceholders(of: block, in: &placed)
+		scopeChain.removeLast()
+		let outerBlockIsUnread = blockValueIsUnread
+		blockValueIsUnread = !readsBodyValue(signature, !outerBlockIsUnread)
+		try emitBlock(block, placing: placed, into: target, &runtime)
+		blockValueIsUnread = outerBlockIsUnread
+		try emitInPlaceReturn(signature, target, &runtime)
+		release(to: mark)
+	}
+
+	// Binds the values in a window of registers to a signature as a whole
+	// and finishes its parameters, in the running frame. The caller has
+	// put the number that says how many values there are into the second
+	// register of the window and the values behind it; the window is at
+	// least as long as the signature has parameters, and afterwards
+	// register `i` of it is the home of parameter `i`. The parameters
+	// become names of `scope`, which the caller has made the innermost.
+	@inline(never)
+	mutating func emitWholeBinding(
+		_ signature: Signature,
+		_ descriptor: Constant,
+		window: Register,
+		argumentCount: Int,
+		scope: ScopeID,
+		at position: Int,
+		_ runtime: inout Runtime
+	) throws {
+		builder.emit(.loadConst, window, descriptor)
+		setLine(position)
+		builder.emitCallNative(runtime.intrinsics.checkParameterType, window, argumentCount: argumentCount)
+		for (index, parameter) in signature.parameters.enumerated() {
+			try emitBoundParameter(
+				parameter,
+				window.advanced(by: index),
+				scope: scope,
+				ofBlock: true,
+				isCandidate: false,
+				dispatchRecord: nil,
+				descriptor: nil,
+				startsRoutine: false,
+				&runtime
+			)
+		}
+	}
+
+	// Tells whether the value of the body of a block that runs where it
+	// stands is read. A block that says what it returns whatever its body
+	// does gives the value of its body to nobody; one that says of which
+	// type its value is has that value looked at, whoever reads it.
+	func readsBodyValue(_ signature: Signature, _ isRead: Bool) -> Bool {
+		if signature.returnValue != nil {
+			return false
+		}
+		return isRead || signature.returnType != nil
+	}
+
+	// What a block that runs where it stands does with its value when its
+	// signature says what it returns: a value written there takes the
+	// place of the value of the body, and a type written there is asked of
+	// it, as at the end of a routine. `value` holds the value of the body.
+	@inline(never)
+	mutating func emitInPlaceReturn(_ signature: Signature, _ value: Register, _ runtime: inout Runtime) throws {
+		if let returned = signature.returnValue {
+			if let variable = returned.variable {
+				// The variable belongs to the scope of the block, which
+				// has been left by now.
+				throw notYetImplemented("The variable '\(variable.text)' as the return value of a block that runs where it stands", at: returned.range.lowerBound)
+			}
+			try emitReturnValue(returned, into: value, &runtime)
+		} else if let type = signature.returnType {
+			try emitReturnTypeCheck(value, type, at: signature.range.lowerBound, &runtime)
+		}
 	}
 
 	// A placeholder variable is known in its block under the name it is
@@ -450,6 +571,8 @@ extension CodeGenerator {
 
 	// Tells whether the signature after an arrow is one variable and
 	// nothing else: the case a loop handles with one instruction per turn.
+	// Whatever else a parameter can be written with has to be asked here:
+	// this way passes over it without a word.
 	func isSinglePlainParameter(_ signature: Signature) -> Bool {
 		guard signature.parameters.count == 1, let parameter = signature.parameters.first else {
 			return false
@@ -457,6 +580,8 @@ extension CodeGenerator {
 		return parameter.kind == .positional && !parameter.isOptional && parameter.defaultValue == nil
 			&& parameter.traits.isEmpty && parameter.type == nil && parameter.variable != nil
 			&& parameter.variable?.twigil == nil
+			&& parameter.typeCapture == nil && parameter.constraints.isEmpty && parameter.shape.isEmpty
+			&& parameter.subSignature == nil && parameter.codeSignature == nil
 	}
 
 	// `for` with a block that takes several elements a turn, or whose
@@ -474,31 +599,56 @@ extension CodeGenerator {
 	// they were bound from: an `is copy` parameter gets a new copy of its
 	// element. A default value computed for a missing element is not
 	// computed again, and a parameter that collects keeps its array.
+	//
+	// What a parameter asks of its element is asked by the rules of a
+	// call, and by the code of a call: the type, the sigil and whether the
+	// value is defined by the row of the block's signature the binding of
+	// a call reads (`check-parameter-type`), everything else by what the
+	// start of a routine emits for a parameter (`emitBoundParameter`). A
+	// parameter that asks nothing costs a turn nothing. A signature with
+	// more than positional parameters is bound as a whole instead; see
+	// `emitForLoopBindingWhole`.
 	mutating func emitForLoopBinding(_ loop: ForLoop, _ signature: Signature, label: Value? = nil, collecting: Bool = false, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		try refuseUnsupportedForms(of: signature)
+		guard bindsTurnByRows(signature) else {
+			try emitForLoopBindingWhole(loop, signature, label: label, collecting: collecting, at: position, into: target, &runtime)
+			return
+		}
 		let parameters = signature.parameters
 		var required = 0
 		// The last parameter may collect: alone it takes the element of
 		// the turn by its rule, behind others it finds nothing left.
 		var taken = parameters.count
+		// Which parameters ask something of their element that the row of
+		// the signature answers, and the signature as the constant the
+		// check reads, made when one of them does.
+		var checked: [Bool] = []
+		var absentTypes: [TypeID] = []
+		// The signature is read as what stands in the block: the scope of
+		// the block is the innermost while it is.
+		scopeChain.append(loop.body.scope)
 		for (offset, parameter) in parameters.enumerated() {
-			if case .slurpy = parameter.kind, offset == parameters.count - 1, parameter.variable?.sigil == .array,
-				parameter.variable?.twigil == nil, parameter.type == nil
-			{
-				taken = max(parameters.count - 1, 1)
+			if case .slurpy = parameter.kind, !CodeGenerator.isScalarStar(parameter) {
+				if offset == parameters.count - 1 {
+					taken = max(parameters.count - 1, 1)
+				}
+				checked.append(false)
+				absentTypes.append(.mu)
 				continue
 			}
-			guard parameter.kind == .positional, parameter.variable?.twigil == nil else {
-				throw notYetImplemented("Parameters of a loop's block other than positional ones", at: parameter.range.lowerBound)
-			}
-			// The loop binds its parameters itself and checks no
-			// conditions; a coercion it applies to the element.
-			guard !hasConditions(parameter, runtime), parameter.typeCapture == nil else {
-				throw notYetImplemented("A condition on a parameter of a loop's block", at: parameter.range.lowerBound)
-			}
-			if !parameter.isOptional {
+			let info = try parameterInfo(parameter, ofBlock: true, &runtime)
+			checked.append(CodeGenerator.asksOfArgument(info) || parameter.codeSignature != nil)
+			absentTypes.append(info.absentType)
+			if !parameter.isOptional && parameter.defaultValue == nil {
 				required += 1
 			}
 		}
+		var rows: Constant?
+		if checked.contains(true) {
+			let code = try compileSignatureDescriptor(signature, ofBlock: true, &runtime)
+			rows = builder.constant(rooted: .object(code))
+		}
+		scopeChain.removeLast()
 		let mark = nextRegister
 		let values = try beginLoopValues(collecting, at: position, &runtime)
 		let list = try allocate(at: position)
@@ -537,7 +687,6 @@ extension CodeGenerator {
 		let slots = try rebinds ? allocate(parameters.count, at: position) : homes
 		let fetching = try rebinds ? allocate(at: position) : homes
 		let place = try allocate(at: position)
-		let element = try allocate(at: position)
 		let body = builder.newLabel()
 		let test = builder.newLabel()
 		let done = builder.newLabel()
@@ -572,12 +721,19 @@ extension CodeGenerator {
 		for (offset, parameter) in parameters.enumerated() {
 			let home = homes.advanced(by: offset)
 			let slot = slots.advanced(by: offset)
+			// The element is taken straight into the register of its
+			// parameter, and made there into what the parameter holds.
+			let element = home
 			var reuse: Label?
 			if rebinds {
 				reuse = builder.newLabel()
 			}
 			setLine(parameter.range.lowerBound)
-			if case .slurpy(let slurpy) = parameter.kind {
+			// The check of the element against the row of the parameter:
+			// behind every place that gives the parameter a value that has
+			// not been checked yet.
+			let row = checked[offset] ? rows : nil
+			if case .slurpy(let slurpy) = parameter.kind, !CodeGenerator.isScalarStar(parameter) {
 				// After a `redo` the array of the turn is kept as it is.
 				if let reuse {
 					builder.emitJump(.jumpIfFalse, fetching, to: reuse)
@@ -601,6 +757,7 @@ extension CodeGenerator {
 				builder.emit(.atPos, element, list, index)
 				builder.bind(fetched)
 				builder.addLoopHandler(from: fetch, to: fetched, target: done, categories: .last)
+				try emitRowCheck(element, row, offset, at: parameter.range.lowerBound, &runtime)
 			} else {
 				let present = builder.newLabel()
 				let missing = builder.newLabel()
@@ -611,10 +768,16 @@ extension CodeGenerator {
 				builder.bind(missing)
 				if let value = parameter.defaultValue {
 					try emitExpression(value, into: element, &runtime)
+					// A default value is held to what the parameter asks,
+					// like an element.
+					try emitRowCheck(element, row, offset, at: parameter.range.lowerBound, &runtime)
 				} else if parameter.isOptional {
-					let type = try parameterType(parameter, runtime) ?? .mu
-					let undefined = builder.constant(typeObject: type)
-					builder.emit(.loadConst, element, undefined)
+					try emitMissingElement(parameter, absentTypes[offset], into: element, &runtime)
+					if (parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar) == .scalar, !parameter.subSignatureInBrackets {
+						// The type object a parameter left out holds is
+						// refused by one that asks for an instance.
+						try emitRowCheck(element, row, offset, at: parameter.range.lowerBound, &runtime)
+					}
 				} else {
 					try emitWrongElementCount(fewest: required, most: taken, got: offset, at: parameter.range.lowerBound, &runtime)
 				}
@@ -623,6 +786,7 @@ extension CodeGenerator {
 				builder.emit(.atPos, element, list, place)
 				builder.bind(fetched)
 				builder.addLoopHandler(from: present, to: fetched, target: missing, categories: .last)
+				try emitRowCheck(element, row, offset, at: parameter.range.lowerBound, &runtime)
 				builder.bind(bind)
 			}
 			if let reuse {
@@ -633,43 +797,24 @@ extension CodeGenerator {
 				builder.emit(.move, element, slot)
 				builder.bind(ready)
 			}
-			if parameter.type != nil, isCoerced(parameter.type, runtime) {
-				// As at the start of a routine: the element is what the
-				// type makes of it.
-				try emitParameterCoercion(parameter, element, record: nil, &runtime)
-			}
-			// Every value is a `Mu`: a parameter that asks for no more is
-			// bound as one without a type.
-			if let type = try parameterType(parameter, runtime), type != .mu {
-				let inner = nextRegister
-				let window = try allocate(3, at: parameter.range.lowerBound)
-				builder.emit(.move, window, element)
-				let wanted = builder.constant(typeObject: type)
-				builder.emit(.loadConst, window.advanced(by: 1), wanted)
-				let name = builder.constant(string: parameter.variable?.text ?? parameter.sigilless?.name ?? "")
-				builder.emit(.loadConst, window.advanced(by: 2), name)
-				builder.emitCallNative(runtime.intrinsics.checkParameterType, window, argumentCount: 3)
-				release(to: inner)
-			}
-			if let sigilless = parameter.sigilless {
-				// A name without a sigil keeps the slot of the turn as it
-				// is, in a cell of its own for every turn.
-				builder.emit(.move, home, element)
-				try emitSigillessParameter(sigilless, home, scope: scope, &runtime)
-				continue
-			}
-			try emitParameterValue(parameter, from: element, into: home, scope: scope, &runtime)
-			if let inner = parameter.subSignature {
-				// The element of the turn is taken apart as an argument
-				// of a call is: bound to the signature as a whole, in
-				// registers that live as long as the loop.
-				let code = try compileSignatureDescriptor(inner, ofBlock: true, &runtime)
-				let pooled = builder.constant(rooted: .object(code))
-				try emitUnpackedSignature(inner, descriptor: pooled, of: home, scope: scope, ofBlock: true, &runtime)
-			}
-			if let variable = parameter.variable {
-				variableRegisters[scope]?[variable.text] = home
-			}
+			// From here on the parameter is one that has been bound: what
+			// it holds, what a signature behind it takes apart, its
+			// conditions and its name are those of a parameter at the
+			// start of a routine. The registers this takes live as long
+			// as the loop. The loop has seen to the default value itself.
+			var bound = parameter
+			bound.defaultValue = nil
+			try emitBoundParameter(
+				bound,
+				home,
+				scope: scope,
+				ofBlock: true,
+				isCandidate: false,
+				dispatchRecord: nil,
+				descriptor: nil,
+				startsRoutine: false,
+				&runtime
+			)
 		}
 		var placed = variableRegisters[scope] ?? [:]
 		CodeGenerator.placeWrittenPlaceholders(of: loop.body, in: &placed)
@@ -680,7 +825,217 @@ extension CodeGenerator {
 		builder.bind(again)
 		enterLoop(label: label, redo: rebind ?? again, next: step, last: done)
 		let scratch = try values?.advanced(by: 1) ?? allocate(at: position)
-		try emitLoopBody(loop.body, placing: placed, valueIsRead: values != nil, into: scratch, &runtime)
+		try emitLoopBody(loop.body, placing: placed, valueIsRead: readsBodyValue(signature, values != nil), into: scratch, &runtime)
+		try emitInPlaceReturn(signature, scratch, &runtime)
+		// A turn that ends early gives no value: `next` goes past this.
+		emitCollectTurn(values, at: position, &runtime)
+
+		builder.bind(step)
+		leaveLoop(from: again, to: step)
+		builder.emit(.addImm, index, index, immediate: taken)
+		builder.bind(test)
+		builder.emitJump(.jumpIfLt, index, count, to: body)
+		emitForRecount(list: list, count: count, index: index, body: body, &runtime)
+		builder.bind(done)
+		emitLoopValue(values, asSeq: false, at: position, into: target, &runtime)
+		release(to: mark)
+	}
+
+	// Tells whether the block of a loop takes its elements one parameter at
+	// a time: every parameter takes one element by position, and the last
+	// may collect what a turn hands it into a plain array. A parameter
+	// passed by name, one that takes the arguments as a whole, a hash that
+	// collects, and a collecting parameter that says more about itself make
+	// the signature one that is bound as a whole.
+	func bindsTurnByRows(_ signature: Signature) -> Bool {
+		let parameters = signature.parameters
+		for (offset, parameter) in parameters.enumerated() {
+			switch parameter.kind {
+			case .positional:
+				continue
+			case .slurpy:
+				if CodeGenerator.isScalarStar(parameter) {
+					continue
+				}
+				guard offset == parameters.count - 1, parameter.variable?.sigil == .array, parameter.variable?.twigil == nil,
+					parameter.type == nil, parameter.traits.isEmpty, parameter.constraints.isEmpty, parameter.subSignature == nil,
+					parameter.shape.isEmpty, parameter.sigilless == nil
+				else {
+					return false
+				}
+			case .named, .capture:
+				return false
+			}
+		}
+		return true
+	}
+
+	// Tells whether the row of a parameter asks anything of an argument:
+	// one that takes every value as it comes is bound without a check.
+	static func asksOfArgument(_ info: ParameterInfo) -> Bool {
+		info.type != .mu || info.definedness != .any || info.sigil != .scalar || info.native != .none || info.checksElements
+	}
+
+	// Checks the value in a register against one parameter of a signature
+	// the way the binding of a call checks an argument: `rows` is the code
+	// that carries the signature, a constant, and `index` the parameter.
+	// Without `rows` the parameter asks nothing, and nothing is emitted.
+	@inline(never)
+	mutating func emitRowCheck(_ value: Register, _ rows: Constant?, _ index: Int, at position: Int, _ runtime: inout Runtime) throws {
+		guard let rows else {
+			return
+		}
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		builder.emit(.move, window, value)
+		builder.emitLoadInt(window.advanced(by: 1), Int64(index))
+		builder.emit(.loadConst, window.advanced(by: 2), rows)
+		builder.emitCallNative(runtime.intrinsics.checkParameterType, window, argumentCount: 3)
+		release(to: mark)
+	}
+
+	// What a parameter of a loop's block that may be left out holds when
+	// the elements have run out: a new array or hash for `@` and `%`, as
+	// the binding of a call gives one, and the type object of the type the
+	// parameter holds without a value for any other.
+	@inline(never)
+	mutating func emitMissingElement(_ parameter: Parameter, _ absent: TypeID, into element: Register, _ runtime: inout Runtime) throws {
+		var sigil = parameter.variable?.sigil ?? parameter.anonymousSigil ?? .scalar
+		if parameter.subSignatureInBrackets, sigil == .scalar {
+			sigil = .array
+		}
+		switch sigil {
+		case .array:
+			let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: parameter.variable?.text ?? "")
+			builder.emit(.newArray, element, descriptor)
+		case .hash:
+			let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: parameter.variable?.text ?? "")
+			builder.emit(.loadConst, element, descriptor)
+			builder.emitCallNative(runtime.intrinsics.newHash, element, argumentCount: 1)
+		case .scalar, .code:
+			let undefined = builder.constant(typeObject: absent)
+			builder.emit(.loadConst, element, undefined)
+		}
+	}
+
+	// `for` with a block whose signature is more than positional
+	// parameters: one passed by name, one that takes the arguments as a
+	// whole (`|c`), a hash that collects, a collecting parameter with a
+	// trait, a condition or a signature behind it.
+	//
+	// The block still runs in the frame of the loop. A turn takes as many
+	// elements as the block has positional parameters, at least one, and
+	// binds them to the signature as the positional arguments of a call
+	// are bound, all at once (`CoreControl.bindInPlace`): too few elements
+	// at the end, or an element nobody takes, fail the way such a call
+	// fails. The code behind the binding finishes each parameter as the
+	// start of a routine does.
+	//
+	// The elements of the turn stay in registers of their own, with their
+	// number: a turn that starts again (`redo`) binds the same elements
+	// once more.
+	@inline(never)
+	mutating func emitForLoopBindingWhole(
+		_ loop: ForLoop,
+		_ signature: Signature,
+		label: Value?,
+		collecting: Bool,
+		at position: Int,
+		into target: Register,
+		_ runtime: inout Runtime
+	) throws {
+		let parameters = signature.parameters
+		var positional = 0
+		for parameter in parameters where parameter.kind == .positional || CodeGenerator.isScalarStar(parameter) {
+			positional += 1
+		}
+		let taken = max(positional, 1)
+		// The signature is read as what stands in the block.
+		scopeChain.append(loop.body.scope)
+		let code = try compileSignatureDescriptor(signature, ofBlock: true, &runtime)
+		scopeChain.removeLast()
+		let descriptor = builder.constant(rooted: .object(code))
+		let mark = nextRegister
+		let values = try beginLoopValues(collecting, at: position, &runtime)
+		let list = try allocate(at: position)
+		let count = try allocate(at: position)
+		let index = try allocate(at: position)
+		try emitExpression(loop.source, into: list, &runtime)
+		setLine(position)
+		builder.emitCallNative(runtime.intrinsics.forSource, list, argumentCount: 1)
+		builder.emit(.move, count, list)
+		builder.emitCallNative(runtime.intrinsics.forCount, count, argumentCount: 1)
+		builder.emitLoadInt(index, 0)
+
+		let elements = try allocate(taken, at: position)
+		// How many elements the turn has, as the binding is told: -1 minus
+		// their number.
+		let have = try allocate(at: position)
+		let place = try allocate(at: position)
+		// The code that carries the signature, the number, the elements;
+		// the homes of the parameters once they are bound.
+		let window = try allocate(max(parameters.count, taken + 2), at: position)
+		let body = builder.newLabel()
+		let test = builder.newLabel()
+		let done = builder.newLabel()
+		let binding = builder.newLabel()
+		builder.emitJump(to: test)
+		builder.bind(body)
+		// The test of the loop has made sure there is a first element,
+		// when the source has a count. A source that produces its values
+		// on demand says that there is none the way `last` does: for the
+		// first element of a turn the loop is over, for a later one the
+		// turn has the elements in front of it.
+		let fetch = builder.newLabel()
+		let fetched = builder.newLabel()
+		builder.bind(fetch)
+		builder.emit(.atPos, elements, list, index)
+		builder.bind(fetched)
+		builder.addLoopHandler(from: fetch, to: fetched, target: done, categories: .last)
+		var short: [(label: Label, count: Int)] = []
+		var offset = 1
+		while offset < taken {
+			let missing = builder.newLabel()
+			let present = builder.newLabel()
+			let got = builder.newLabel()
+			builder.emit(.addImm, place, index, immediate: offset)
+			builder.emitJump(.jumpIfNotLt, place, count, to: missing)
+			builder.bind(present)
+			builder.emit(.atPos, elements.advanced(by: offset), list, place)
+			builder.bind(got)
+			builder.addLoopHandler(from: present, to: got, target: missing, categories: .last)
+			short.append((label: missing, count: offset))
+			offset += 1
+		}
+		builder.emitLoadInt(have, Int64(-taken - 1))
+		builder.emitJump(to: binding)
+		for entry in short {
+			builder.bind(entry.label)
+			builder.emitLoadInt(have, Int64(-entry.count - 1))
+			builder.emitJump(to: binding)
+		}
+		builder.bind(binding)
+		builder.emit(.move, window.advanced(by: 1), have)
+		offset = 0
+		while offset < taken {
+			builder.emit(.move, window.advanced(by: 2 + offset), elements.advanced(by: offset))
+			offset += 1
+		}
+		let scope = loop.body.scope
+		scopeChain.append(scope)
+		variableRegisters[scope] = [:]
+		try emitWholeBinding(signature, descriptor, window: window, argumentCount: taken + 2, scope: scope, at: position, &runtime)
+		var placed = variableRegisters[scope] ?? [:]
+		CodeGenerator.placeWrittenPlaceholders(of: loop.body, in: &placed)
+		scopeChain.removeLast()
+
+		let again = builder.newLabel()
+		let step = builder.newLabel()
+		builder.bind(again)
+		enterLoop(label: label, redo: binding, next: step, last: done)
+		let scratch = try values?.advanced(by: 1) ?? allocate(at: position)
+		try emitLoopBody(loop.body, placing: placed, valueIsRead: readsBodyValue(signature, values != nil), into: scratch, &runtime)
+		try emitInPlaceReturn(signature, scratch, &runtime)
 		// A turn that ends early gives no value: `next` goes past this.
 		emitCollectTurn(values, at: position, &runtime)
 

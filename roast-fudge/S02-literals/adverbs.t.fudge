@@ -1,15 +1,9 @@
 # $=pod is stage 57 (Pod).
 @@ is-deeply (:$=pod), (pod => $=pod), 'Adverb with $= twigil works';
 #?rakukit skip 'stage 57: $=pod (Pod)'
-# A Pair bound to a % parameter (Pair does Associative) is stage 31 (signatures).
-@@ is-deeply ({ :%^f }((:a(3)))), (f => :a(3)), 'Adverb with %^ twigil works';
-#?rakukit skip 'stage 31: Pair bound to a % placeholder'
 # $?PACKAGE outside a class is stage 38 (special variables).
 @@ is-deeply (:$?PACKAGE), (PACKAGE => $?PACKAGE), 'Adverb with $? twigil works';
 #?rakukit skip 'stage 38: $?PACKAGE outside a class or a role'
-# Named placeholders ($:f) are stage 31.
-@@ is-deeply ({ :$:f }(:f(3))), (f => 3), 'Adverb with $: twigil works';
-#?rakukit 3 skip 'stage 31: named placeholders ($:f, @:f, %:f)'
 # @<name> and %<name> (stage 40) do not compile; the inherited todo marker is
 # replaced by an own skip.
 ~~ is-deeply (:@<fie>), (fie => @<fie>), 'Adverb with @< twigil works';

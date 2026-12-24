@@ -68,13 +68,20 @@ enum NumberFunctions {
 		addMethod(function.name, to: &runtime) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 			try method(&runtime, arguments, function)
 		}
+		if !function.workerCandidates(.numeric).isEmpty, let numeric = runtime.findType(named: "Numeric") {
+			// A method some form of which takes any number: `Numeric` itself
+			// has it too, and is refused as an undefined number.
+			runtime.addMethod(function.name, to: numeric) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+				try method(&runtime, arguments, function)
+			}
+		}
 	}
 
 	/// Describes the parameters of a routine of one number, or of one and
 	/// an optional second one.
 	static func declareSignature(of name: String, most: Int, _ runtime: inout Runtime) {
-		let shown = most == 1 ? "($, *%)" : "($, $?, *%)"
-		runtime.declareSignature(of: name, RoutineSignature(shown, required: 1, most: most))
+		let signature = most == 1 ? RoutineSignature(.value, .named) : RoutineSignature(.value, .optional, .named)
+		runtime.declareSignature(of: name, signature)
 	}
 
 	/// Adds a method to `Cool`, which the numbers of the core derive from,
@@ -230,6 +237,7 @@ enum NumberFunctions {
 	/// - Parameter value: A value in rooted memory.
 	/// - Returns: What `Runtime.numifyAny` returns; not rooted.
 	static func number(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Value {
+		try refuseFailureType(&runtime, value)
 		guard value.isObject, runtime.types.isClass(runtime.heap.typeID(of: value)),
 			!conforms(&runtime, runtime.heap.typeID(of: value), to: "Numeric")
 		else {
@@ -249,6 +257,23 @@ enum NumberFunctions {
 		}
 		let kept = runtime.heap.keep(runtime.heap.decont(answer))
 		return try runtime.numifyAny(kept)
+	}
+
+	/// Refuses the type `Failure` where a number is needed: unlike `Nil`,
+	/// which it is derived from, it does not count as zero. An instance is
+	/// let through: it gives its reason when it is asked for its number.
+	///
+	/// - Parameter value: A value outside of a container.
+	@inline(__always)
+	static func refuseFailureType(_ runtime: inout Runtime, _ value: Value) throws(Raise) {
+		if value.isObject, runtime.heap.typeID(of: value) == .failure, !runtime.isFailure(value) {
+			throw failureType(&runtime, value)
+		}
+	}
+
+	@inline(never)
+	private static func failureType(_ runtime: inout Runtime, _ value: Value) -> Raise {
+		Support.typeObjectInvocant(&runtime, "Numeric", "Failure", value)
 	}
 
 	/// The real number of a value as a `Num`.

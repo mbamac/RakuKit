@@ -229,10 +229,9 @@ struct ProcedureErrorTests {
 
 	static let notImplemented: [String] = [
 		"sub f(**%x) { 1 }",
-		"sub f(+$x) { 1 }",
 		"my $n = 'abs'; 5.\"$n\"(a => 1)",
 		"my %h; %h<a>:delete",
-		"my $x = &return",
+		"my $x = &EVAL",
 	]
 
 	@Test("a pseudo-package lookup of a routine without a value is an X::NYI error of the running program, with the line of the construct", arguments: HeapMode.allCases)

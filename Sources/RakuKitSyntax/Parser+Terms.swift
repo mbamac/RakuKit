@@ -829,6 +829,11 @@ extension Parser {
 		if variable.text == "$_" {
 			scopeFacts[scopeFacts.count - 1].usesTopic = true
 		}
+		if variable.twigil == nil, !scopeFacts[scopeFacts.count - 1].hasSignature {
+			// Remembered for a placeholder parameter of this name that
+			// the scope may get further down.
+			scopeFacts[scopeFacts.count - 1].usedVariables.insert(variable.text)
+		}
 		return Expr(kind: .variable(variable), range: variable.range)
 	}
 
@@ -854,7 +859,18 @@ extension Parser {
 					message: "Cannot use placeholder parameter \(variable.text) outside of a sub or block"),
 				at: start)
 		}
+		if variable.twigil == .positionalPlaceholder, let error = obsoleteCaretVariable(variable) {
+			throw error
+		}
 		switch kind {
+		case .block where facts.refusesPlaceholders:
+			throw makeError(
+				.custom(
+					typeName: "X::Placeholder::Block", fields: fields,
+					message: SyntaxError.Kind.wrapped(
+						"Placeholder variable '\(variable.text)' may not be used here because the surrounding "
+							+ "block does not take a signature.")),
+				at: start)
 		case .block, .routine, .method:
 			break
 		case .attributeDefault:
@@ -872,7 +888,10 @@ extension Parser {
 							+ "block does not take a signature.")),
 				at: start)
 		}
-		if facts.hasSignature {
+		// A method takes the named arguments nobody asked for whatever its
+		// signature says, so `%_` stands for them there.
+		let isMethodHash = kind == .method && variable.sigil == .hash && variable.twigil == nil
+		if facts.hasSignature && !isMethodHash {
 			throw makeError(
 				.custom(
 					typeName: "X::Signature::Placeholder", fields: fields,
@@ -894,10 +913,58 @@ extension Parser {
 						message: "Redeclaration of symbol '\(variable.text)' as a placeholder parameter."),
 					at: start)
 			}
+			if variable.twigil != nil, facts.usedVariables.contains(plain) {
+				throw usedAsNonPlaceholder(variable, plain: plain, scope: kind)
+			}
 			try declare(.placeholder(variable))
 			scopeFacts[scopeFacts.count - 1].placeholders.append(variable)
 		}
 		return Expr(kind: .variable(variable), range: variable.range)
+	}
+
+	/// The error for a caret and one capital letter after a sigil, as in
+	/// `$^A`: a special variable of another language, not a placeholder.
+	/// - Returns: Nil for any other name.
+	@inline(never)
+	func obsoleteCaretVariable(_ variable: Variable) -> SyntaxError? {
+		let scalars = variable.name.unicodeScalars
+		guard scalars.count == 1, let letter = scalars.first, letter.value >= 0x41, letter.value <= 0x5A else {
+			return nil
+		}
+		return makeError(
+			.custom(
+				typeName: "X::Syntax::Perl5Var",
+				fields: [SyntaxError.Field("name", .string(variable.text))],
+				message: "Unsupported use of \(variable.text) variable"),
+			at: variable.range.upperBound)
+	}
+
+	/// The error for a placeholder parameter whose name without the twigil
+	/// the scope has used already for a variable around it.
+	/// - Parameters:
+	///   - plain: The placeholder written without its twigil.
+	///   - scope: What the scope of the placeholder is.
+	@inline(never)
+	func usedAsNonPlaceholder(_ variable: Variable, plain: String, scope: ScopeKind) -> SyntaxError {
+		var declarator = ""
+		if case .routine = scope {
+			declarator = "sub"
+		} else if case .method = scope {
+			declarator = "method"
+		}
+		let surrounding = declarator.isEmpty ? "block" : declarator
+		return makeError(
+			.custom(
+				typeName: "X::Placeholder::NonPlaceholder",
+				fields: [
+					SyntaxError.Field("variable_name", .string(plain)),
+					SyntaxError.Field("placeholder", .string(variable.text)),
+					SyntaxError.Field("decl", .string(declarator)),
+				],
+				message: SyntaxError.Kind.wrapped(
+					"'\(plain)' has already been used as a non-placeholder in the surrounding \(surrounding), "
+						+ "so you will confuse the reader if you suddenly declare \(variable.text) here.")),
+			at: variable.range.lowerBound)
 	}
 
 	/// Where a variable stands.
@@ -1627,6 +1694,8 @@ extension Parser {
 		}
 		if !hasArguments {
 			try checkCallWithoutArguments(name.text)
+		} else if openReturnValues > 0, name.text == "return" {
+			try refuseReturnArguments(at: nameRange.lowerBound)
 		}
 		let call = Call(name: name, nameRange: nameRange, arguments: arguments)
 		let range = SourceRange(nameRange.lowerBound, max(end, arguments.range.upperBound))
@@ -2007,6 +2076,9 @@ extension Parser {
 	mutating func parseNamedCall(_ name: Name, nameRange: SourceRange) throws -> TermResult {
 		let arguments = try parseParenthesizedArguments(
 			pairsAreValues: Parser.pairValueRoutines.contains(name.text), takesInvocant: true)
+		if openReturnValues > 0, name.text == "return", !arguments.arguments.isEmpty {
+			try refuseReturnArguments(at: nameRange.lowerBound)
+		}
 		let range = SourceRange(nameRange.lowerBound, lexer.position)
 		if let invocant = indirectInvocant {
 			indirectInvocant = nil
@@ -2327,6 +2399,10 @@ extension Parser {
 			break
 		}
 
+		if expressionStopper == .returnArrow, expressionStops(at: start) {
+			// `-->` after a value in a signature: no decrement.
+			return nil
+		}
 		if let match = operators.longestMatch(.postfix, in: lexer.scalars, at: start) {
 			lexer.advance(match.length)
 			return .symbol(match.entry, SourceRange(start, lexer.position))
@@ -3744,11 +3820,7 @@ extension Parser {
 			} else if sigil == .hash && lexer.peek(1) == "{" {
 				// The type of the keys of a hash: an element of a list
 				// takes none.
-				throw makeError(
-					.adHoc(
-						payload: "Shape declaration is not yet implemented; please use whitespace if you meant "
-							+ "something else"),
-					at: lexer.position + 1)
+				throw makeError(Parser.unsupportedShape, at: lexer.position + 1)
 			} else if let error = numericVariableError(what: "variable") {
 				throw error
 			} else {
@@ -3821,10 +3893,10 @@ extension Parser {
 				initializingVariables.removeLast(names.count)
 			case ":=":
 				// The list is a signature after all, of plain parameters.
-				if !traits.isEmpty || outerType != nil {
-					throw notYetImplemented("Traits and a common type on variables bound to a signature", at: open)
+				if !traits.isEmpty {
+					throw notYetImplemented("Traits on variables bound to a signature", at: open)
 				}
-				let parameters = Parser.parameters(from: elements, starred: starred)
+				let parameters = Parser.typed(Parser.parameters(from: elements, starred: starred), by: outerType)
 				var zone = ParameterZone.required
 				for parameter in parameters {
 					try checkOrder(of: parameter, zone: &zone)
@@ -3890,12 +3962,8 @@ extension Parser {
 		open: Int,
 		converted: [Parameter]
 	) throws -> TermResult {
-		if let outerType {
-			throw notYetImplemented(
-				"Traits and a common type on variables bound to a signature", at: outerType.range.lowerBound)
-		}
 		let line = lexer.source.line(at: open)
-		var parameters = converted
+		var parameters = Parser.typed(converted, by: outerType)
 		var zone = ParameterZone.required
 		for parameter in converted {
 			try checkOrder(of: parameter, zone: &zone)
@@ -3917,7 +3985,7 @@ extension Parser {
 			if hasInvocantMarker {
 				throw makeError(invocantNotAllowed, at: lexer.position)
 			}
-			try checkOrder(of: parameter, zone: &zone)
+			try checkOrder(of: parameter, zone: &zone, after: parameters)
 			parameters.append(parameter)
 			try lexer.skipWhitespace()
 			if lexer.peek() == "," {
@@ -3932,7 +4000,22 @@ extension Parser {
 		signatureDeclarationScope = outerDeclarationScope
 		lexer.advance()
 		return try parseSignatureBinding(
-			scope: scope, parameters: parameters, start: start, open: open, close: lexer.position)
+			scope: scope, parameters: Parser.typed(parameters, by: outerType), start: start, open: open,
+			close: lexer.position)
+	}
+
+	/// Gives the type written in front of a list of declared variables
+	/// (`my Int ($x, $y) := …`) to every parameter of the list that names
+	/// a variable and has no type of its own.
+	static func typed(_ parameters: [Parameter], by outerType: TypeConstraint?) -> [Parameter] {
+		guard let outerType else {
+			return parameters
+		}
+		var typed = parameters
+		for index in typed.indices where typed[index].type == nil && typed[index].variable != nil {
+			typed[index].type = outerType
+		}
+		return typed
 	}
 
 	/// Parses the `:=` and the value after a list of declared variables
@@ -4256,6 +4339,17 @@ extension Parser {
 		}
 		let declaration = ConstantDeclaration(
 			scope: scope, type: type, target: target, initializer: initializer, export: export)
+		if let literal = declaration.literal {
+			// Whoever meets the name later can tell what the constant is.
+			switch target {
+			case .term(let name, _):
+				environment.constantDeclared(name, as: literal)
+			case .variable(let variable):
+				environment.constantDeclared(variable.text, as: literal)
+			case .anonymous:
+				break
+			}
+		}
 		return TermResult(
 			expression: Expr(kind: .constantDeclaration(declaration), range: SourceRange(start, lexer.position)),
 			acceptsPostfix: false)

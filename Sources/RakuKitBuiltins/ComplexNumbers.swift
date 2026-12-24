@@ -96,8 +96,8 @@ enum ComplexNumbers {
 			into: &runtime)
 		runtime.registerRoutine("unpolar", unpolarRoutine)
 		runtime.registerRoutine("roots", rootsMethod)
-		runtime.declareSignature(of: "unpolar", RoutineSignature("($, $, *%)", required: 2, most: 2))
-		runtime.declareSignature(of: "roots", RoutineSignature("($, $, *%)", required: 2, most: 2))
+		runtime.declareSignature(of: "unpolar", RoutineSignature(.value, .value, .named))
+		runtime.declareSignature(of: "roots", RoutineSignature(.value, .value, .named))
 		runtime.registerRoutine("postfix:<i>", postfixUnit)
 	}
 

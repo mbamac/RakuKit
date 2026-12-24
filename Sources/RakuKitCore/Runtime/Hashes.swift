@@ -246,11 +246,21 @@ enum CoreHashes {
 		if runtime.heap.isHash(object) {
 			let slot = runtime.hashFind(object.ref, text)
 			if !slot.isAbsent {
-				if forStore, !slot.isContainer, runtime.isImmutableMap(object.ref) {
-					// A value a `Map` holds without a container cannot
-					// be replaced; one in a container is a variable of
-					// its own, and takes the value.
-					throw runtime.raise(.adHoc, "Cannot change key '\(text)' in an immutable \(runtime.typeName(of: object))")
+				if forStore, !slot.isContainer {
+					if runtime.isImmutableMap(object.ref) {
+						// A value a `Map` holds without a container cannot
+						// be replaced; one in a container is a variable of
+						// its own, and takes the value.
+						throw runtime.raise(.adHoc, "Cannot change key '\(text)' in an immutable \(runtime.typeName(of: object))")
+					}
+					if slot != runtime.nilValue {
+						// A hash holds a value without a container where
+						// it was handed one that way: an argument a
+						// parameter collected, an element bound to a list.
+						// Nothing is there to assign to, whatever the
+						// value is.
+						throw runtime.raise(.adHoc, "Cannot assign to an immutable value")
+					}
 				}
 				return slot
 			}

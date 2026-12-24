@@ -112,7 +112,8 @@ struct TypedArrayCompatibilityProgramTests {
 		PrintedCase(#"subset Q of Int; my Int @a; say @a ~~ Positional[Q]; my Array[Int] @b; say @b ~~ Positional[Positional]"#, "True\nTrue\n"),
 		PrintedCase(#"sub f(Int @x) { @x.^name }; my Int @x = 1; say f(@x); my @y of Int; say f(@y)"#, "Array[Int]\nArray[Int]\n"),
 		PrintedCase(#"sub f(Cool @x) { @x.elems }; my Int @x = 1; say f(@x)"#, "1\n"),
-		PrintedCase(#"sub f(Int @a is copy) { @a.^name }; my Int @x = 1; say f(@x)"#, "Array\n"),
+		// The copy is held to the type the parameter declares
+		PrintedCase(#"sub f(Int @a is copy) { @a.^name }; my Int @x = 1; say f(@x)"#, "Array[Int]\n"),
 		PrintedCase(#"sub f() returns Positional of Int { my Int @a = 1; @a }; say f()"#, "[1]\n"),
 		PrintedCase(#"sub f() returns Positional of Int { [1] }; try { f() }; say $!.^name"#, "X::TypeCheck::Return\n"),
 		PrintedCase(#"sub f(--> Array[Int]) { Array[Int].new(1) }; say f(); sub g() returns Array of Str { my @a = "a"; @a }; try { g() }; say $!.^name"#, "[1]\nX::TypeCheck::Return\n"),
@@ -150,17 +151,30 @@ struct TypedHashRefusalProgramTests {
 	}
 }
 
+@Suite("Programs: typed arrays as parameters")
+struct TypedArrayParameterProgramTests {
+	static let cases: [PrintedCase] = [
+		// A parameter `Int @x` asks for an array declared with the type,
+		// whatever the elements are
+		PrintedCase(#"sub f(Int @x) { 1 }; my $a = [1, 2]; try { f($a) }; say $!.^name; my @y = 1; my $b = @y; try { f($b) }; say $!.^name"#, "X::TypeCheck::Binding::Parameter\nX::TypeCheck::Binding::Parameter\n"),
+		// So does `int @x`
+		PrintedCase(#"sub f(int @x) { 1 }; my $a = Array[Int].new(1); try { f($a) }; say $!.^name; my $b = array[int8].new(1); try { f($b) }; say $!.^name"#, "X::TypeCheck::Binding::Parameter\nX::TypeCheck::Binding::Parameter\n"),
+		// `multi` chooses by the type of the elements
+		PrintedCase(#"multi f(Int @a) { "int" }; multi f(Str @a) { "str" }; multi f(@a) { "any" }; my Int @i; my Str @s; my @p; say f(@i), f(@s), f(@p)"#, "intstrany\n"),
+		// An optional typed parameter without an argument is an empty array of
+		// the type
+		PrintedCase(#"sub f(Int @a?) { @a.^name ~ " " ~ @a.elems }; say f()"#, "Array[Int] 0\n"),
+	]
+
+	@Test("the declared type of the elements decides", arguments: TypedArrayParameterProgramTests.cases)
+	func parameters(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
+	}
+}
+
 @Suite("Programs: typed arrays, forms that are not right yet")
 struct TypedArrayKnownGapProgramTests {
 	static let cases: [PrintedCase] = [
-		// A parameter `Int @x` does not check the type of the array it gets
-		PrintedCase(#"sub f(Int @x) { 1 }; my $a = [1, 2]; try { f($a) }; say $!.^name; my @y = 1; my $b = @y; try { f($b) }; say $!.^name"#, "X::TypeCheck::Binding::Parameter\nX::TypeCheck::Binding::Parameter\n"),
-		// Nor does `int @x`
-		PrintedCase(#"sub f(int @x) { 1 }; my $a = Array[Int].new(1); try { f($a) }; say $!.^name; my $b = array[int8].new(1); try { f($b) }; say $!.^name"#, "X::TypeCheck::Binding::Parameter\nX::TypeCheck::Binding::Parameter\n"),
-		// `multi` does not choose by the type of the elements
-		PrintedCase(#"multi f(Int @a) { "int" }; multi f(Str @a) { "str" }; multi f(@a) { "any" }; my Int @i; my Str @s; my @p; say f(@i), f(@s), f(@p)"#, "intstrany\n"),
-		// An optional typed parameter without an argument is an array of no type
-		PrintedCase(#"sub f(Int @a?) { @a.^name ~ " " ~ @a.elems }; say f()"#, "Array[Int] 0\n"),
 		// A typed hash of a package cannot be declared
 		PrintedCase(#"our Int %h = a => 1; say %h.^name; say %h<a>"#, "Hash[Int]\n1\n"),
 		// `callsame` is not there for a method `AT-POS` of a subclass of Array

@@ -1,0 +1,2 @@
+# Smartmatch of signatures with Rat literals works.
+~~ is :(<1.2>)    ~~ :(½), False, ':D ~~ :D (false)';

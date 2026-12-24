@@ -1267,7 +1267,9 @@ my sub hash-result(Mu \model, @keys, @values) {
 		my @pairs;
 		my $index = 0;
 		while $index < @keys.elems {
-			@pairs.push(Pair.new(@keys[$index], @values[$index]));
+			# The bare value: a map keeps the container a pair brings, and
+			# would then let its element be changed.
+			@pairs.push(Pair.new(@keys[$index], @values[$index]<>));
 			$index++;
 		}
 		return Map.new(@pairs);

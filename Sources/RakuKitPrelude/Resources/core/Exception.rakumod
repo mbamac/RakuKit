@@ -29,6 +29,24 @@ my sub given-message($exception) {
 	$given.defined ?? $given !! Str
 }
 
+# A text broken at spaces into lines of at most 72 columns, as long messages
+# are shown.
+my sub wrapped($text) {
+	my @lines;
+	my $line = '';
+	for $text.split(' ') -> $word {
+		if $line.chars > 0 && $line.chars + 1 + $word.chars > 72 {
+			@lines.push($line);
+			$line = $word;
+		}
+		else {
+			$line = $line.chars > 0 ?? $line ~ ' ' ~ $word !! $word;
+		}
+	}
+	@lines.push($line);
+	@lines.join("\n")
+}
+
 # Roles that group classes and give them common attributes.
 
 role X::Comp {
@@ -175,8 +193,13 @@ class X::TypeCheck::Binding::Parameter is X::TypeCheck::Binding {
 	has $.what;
 	has $.omitted;
 	method message() {
-		given-message(self)
-			// "Type check failed in binding to parameter '$.symbol'; expected {$.expected.^name} but got {$.got.^name} ({$.got.raku})"
+		my $given = given-message(self);
+		return $given if $given.defined;
+		my $check = $.what // ($.constraint ?? "Constraint type" !! "Type");
+		my $text = "$check check failed in binding to parameter '$.symbol'; expected {$.expected.^name} but got {$.got.^name} ({$.got.raku})";
+		$.omitted
+			?? $text ~ "\n" ~ wrapped("The parameter is optional and was not passed an argument, so its implicit default value was checked against the constraint. Give the parameter a default value that satisfies the constraint, mark it as required, or make the constraint accept the implicit default.")
+			!! $text
 	}
 }
 
@@ -189,10 +212,12 @@ class X::TypeCheck::Splice is X::TypeCheck does X::Comp {
 	}
 }
 
+# What a routine gives back against the type after `-->`. The interpreter's
+# text shows the value and, for a typed array, adds advice.
 class X::TypeCheck::Return is X::TypeCheck {
 	method message() {
-		"Type check failed for return value; expected " ~ $.expected.^name
-			~ " but got " ~ $.got.^name
+		given-message(self)
+			// "Type check failed for return value; expected {$.expected.^name} but got {$.got.^name} ({$.got.raku})"
 	}
 }
 
@@ -216,10 +241,15 @@ class X::Parameter::InvalidConcreteness is Exception {
 	has $.should-be-concrete;
 	has $.param-is-invocant;
 	method message() {
-		my $start = "Parameter '$.param' of routine '$.routine' must be";
-		given-message(self) // ($.should-be-concrete
-			?? "$start an object instance of type\n'$.expected', not a type object of type '$.got'. Did you forget a '.new'?"
-			!! "$start a type object of type '$.expected',\nnot an object instance of type '$.got'. Did you forget a 'multi'?")
+		my $given = given-message(self);
+		return $given if $given.defined;
+		my $routine = $.routine || '<anon>';
+		my $start = $.param-is-invocant
+			?? "Invocant of method '$routine' must be"
+			!! "Parameter '{$.param || '<anon>'}' of routine '$routine' must be";
+		wrapped($.should-be-concrete
+			?? "$start an object instance of type '$.expected', not a type object of type '$.got'. Did you forget a '.new'?"
+			!! "$start a type object of type '$.expected', not an object instance of type '$.got'. Did you forget a 'multi'?")
 	}
 }
 
@@ -561,19 +591,7 @@ class X::Adverb is Exception {
 			$text = $text.chars > 0 ?? $text ~ " and " ~ $combination !! $combination.tc;
 		}
 		$text ~= " passed to " ~ $.what ~ " on '" ~ $.source ~ "'.";
-		my @lines;
-		my $line = '';
-		for $text.split(' ') -> $word {
-			if $line.chars > 0 && $line.chars + 1 + $word.chars > 72 {
-				@lines.push($line);
-				$line = $word;
-			}
-			else {
-				$line = $line.chars > 0 ?? $line ~ ' ' ~ $word !! $word;
-			}
-		}
-		@lines.push($line);
-		@lines.join("\n")
+		wrapped($text)
 	}
 }
 
@@ -620,6 +638,14 @@ class X::Multi::Ambiguous is Exception {
 
 class X::NoDispatcher is Exception {
 	has $.redispatcher;
+}
+
+# Code that only says it is still to be written was run, or an exception
+# without a text was asked for one.
+class X::StubCode is Exception {
+	method message() {
+		given-message(self) // 'Stub code executed'
+	}
 }
 
 class X::Anon::Multi is Exception does X::Comp {
@@ -709,6 +735,36 @@ class X::Parameter::WrongOrder is Exception does X::Comp {
 	has $.after;
 }
 
+# A module or a package where the type of a parameter is expected; `type`
+# is what was named.
+class X::Parameter::BadType is Exception does X::Comp does X::BadType {
+	method action() { 'qualify a parameter' }
+}
+
+# A `*@` or `*%` parameter with a type; `kind` is `positional` or `named`.
+class X::Parameter::TypedSlurpy is Exception does X::Comp {
+	has $.kind;
+}
+
+# A placeholder variable written in a signature; `type` is `positional` or
+# `named`, `right` what to write instead.
+class X::Parameter::Placeholder is Exception does X::Comp {
+	has $.type;
+	has $.parameter;
+	has $.right;
+}
+
+# A parameter with a twigil that no parameter can have.
+class X::Parameter::Twigil is Exception does X::Comp {
+	has $.parameter;
+	has $.twigil;
+}
+
+# Two named parameters that answer to the same name.
+class X::Signature::NameClash is Exception does X::Comp {
+	has $.name;
+}
+
 # A default value that the type of the variable or parameter rejects.
 class X::Parameter::Default::TypeCheck is Exception does X::Comp {
 	has $.what = "parameter";
@@ -736,6 +792,14 @@ class X::Placeholder::Mainline is X::Placeholder::Block {
 }
 
 class X::Placeholder::Attribute is X::Placeholder::Block {
+}
+
+# A name used as it is in a block that later makes a placeholder of it;
+# `decl` is the kind of the block, empty for a plain one.
+class X::Placeholder::NonPlaceholder is Exception does X::Comp {
+	has $.variable_name;
+	has $.placeholder;
+	has $.decl;
 }
 
 # Declarations, packages, roles.
@@ -1135,6 +1199,19 @@ class X::Syntax::Self::WithoutObject is Exception does X::Syntax {
 
 class X::Syntax::NoSelf is Exception does X::Syntax {
 	has $.variable;
+}
+
+# A method called on `self` where the object is not built yet, as `$.x`
+# in the signature of `BUILD`.
+class X::Syntax::VirtualCall is Exception does X::Syntax {
+	has $.call;
+}
+
+# A variable of Perl that means nothing here; `identifier-name` is what
+# follows the sigil of `$#`.
+class X::Syntax::Perl5Var is Exception does X::Syntax {
+	has $.name;
+	has $.identifier-name;
 }
 
 class X::Syntax::Number::IllegalDecimal is Exception does X::Syntax {

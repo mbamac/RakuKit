@@ -378,7 +378,13 @@ extension Runtime {
 			let table = UnsafePointer(info.pointee.bindings)
 			var position = 0
 			while position < Int(info.pointee.positionalCount) {
-				if table[position].native != ParameterInfo.Native.none.rawValue {
+				// A parameter that looks into its argument tells two
+				// arguments of one type apart as well: what an array is
+				// held to, or what code takes, is no more in the key than
+				// a native container is.
+				if table[position].native != ParameterInfo.Native.none.rawValue
+					|| table[position].more & ParameterBinding.looksInside != 0
+				{
 					return true
 				}
 				position += 1
@@ -498,7 +504,11 @@ extension Runtime {
 	// only, and one declared `is rw` a container only. The conditions of
 	// constrained parameters are not looked at: the candidate checks them
 	// itself when it is entered.
-	func accepts(_ candidate: ObjRef, _ call: CallArguments) -> Bool {
+	//
+	// Declared `mutating` though it changes nothing: it asks the rule of
+	// the binding, which is, so that neither is handed a copy of the
+	// runtime.
+	mutating func accepts(_ candidate: ObjRef, _ call: CallArguments) -> Bool {
 		let code = heap.codeObject(of: candidate)
 		let info = heap.codePayload(code)
 		let flags = SignatureFlags(rawValue: info.pointee.signatureFlags)
@@ -513,31 +523,34 @@ extension Runtime {
 		// The positional parameters are the first ones of the signature.
 		// Read from the table of plain numbers, as the binding reads them.
 		let table = UnsafePointer(info.pointee.bindings)
+		// The parameters behind `;;` take no part in the choice: what
+		// they ask is asked when the candidate chosen is bound.
+		var judged = most
+		let front = Int(heap.signatureNotes(ofCode: code).multiInvocantCount)
+		if front >= 0 && front < judged {
+			judged = front
+		}
 		var position = 0
-		while position < count && position < most {
+		while position < count && position < judged {
 			let argument = call.positional[position]
-			let type = heap.typeID(of: heap.decont(argument))
+			let value = heap.decont(argument)
 			let parameter = table + position
-			var wanted = parameter.pointee.type
-			// An array, a hash or a routine parameter asks for the role
-			// of its sigil; the type written in front of it is that of
-			// the elements, which the choice does not look at.
-			if parameter.pointee.sigil != ParameterInfo.Sigil.scalar.rawValue {
-				wanted = sigilRole(parameter.pointee.sigil).raw
-			}
-			if type == .null || (type.raw != wanted && !typeConforms(type, to: TypeID(raw: wanted))) {
-				// A `Seq` is taken where the sigil asks for something
-				// positional, as the binding takes it.
-				let isSigil = parameter.pointee.sigil != ParameterInfo.Sigil.scalar.rawValue
-				if !(isSigil && passesForSigil(heap.decont(argument), TypeID(raw: wanted))) {
-					return false
-				}
-			}
-			let bits = parameter.pointee.flags
-			let asked = bits & ParameterBinding.definedness
-			if asked != 0 && heap.isInstance(argument) != (asked == ParameterBinding.wantsDefined) {
+			// The rule of the binding: the type and what is asked about
+			// being defined for a parameter of one value; for an array, a
+			// hash or a routine parameter the role of the sigil, and,
+			// where the parameter asks, what the argument holds, returns
+			// or takes.
+			if heap.typeID(of: value) == .null {
 				return false
 			}
+			if parameter.pointee.sigil == ParameterInfo.Sigil.scalar.rawValue {
+				if scalarRefusal(value, parameter) != .none {
+					return false
+				}
+			} else if sigilRefusal(value, parameter, code, position, forChoice: true) != .none {
+				return false
+			}
+			let bits = parameter.pointee.flags
 			// A candidate does not unbox: a native parameter takes a
 			// native variable and nothing else.
 			if parameter.pointee.native != ParameterInfo.Native.none.rawValue && !isNativeContainer(argument) {
@@ -567,12 +580,21 @@ extension Runtime {
 			}
 			// The value passed under the name has to fit as well: the
 			// candidates of a group are told apart by it.
-			guard let named = call.named, parameter.pointee.sigil == ParameterInfo.Sigil.scalar.rawValue else {
+			guard let named = call.named else {
 				continue
 			}
-			let wanted = parameter.pointee.type
-			let type = heap.typeID(of: heap.decont(named[found]))
-			if wanted != TypeID.mu.raw && type.raw != wanted && (type == .null || !typeConforms(type, to: TypeID(raw: wanted))) {
+			let value = heap.decont(named[found])
+			if parameter.pointee.sigil == ParameterInfo.Sigil.scalar.rawValue {
+				// The type alone: what a named parameter asks about being
+				// defined is left to the binding of the candidate.
+				if scalarRefusal(value, parameter) == .type {
+					return false
+				}
+			} else if parameter.pointee.more & ParameterBinding.looksInside != 0,
+				sigilRefusal(value, parameter, code, slot - 1, forChoice: true) != .none
+			{
+				// A named array, hash or routine parameter is looked at
+				// only when it asks what its argument holds.
 				return false
 			}
 		}
@@ -627,8 +649,11 @@ extension Runtime {
 		for group in candidateGroups(of: .object(dispatcher)) {
 			if !plan.ambiguous.isEmpty {
 				// Behind an ambiguity only what the failure lists.
-				for index in group where accepts(heap.listSlot(candidates, Int64(index)).ref, call) {
-					plan.ambiguous.append(index)
+				for index in group {
+					let candidate = heap.listSlot(candidates, Int64(index)).ref
+					if accepts(candidate, call) {
+						plan.ambiguous.append(index)
+					}
 				}
 				continue
 			}
@@ -799,10 +824,20 @@ extension Runtime {
 		let flags = SignatureFlags(rawValue: info.pointee.signatureFlags)
 		var positional: [CandidateShape.Position] = []
 		for parameter in info.pointee.owner.parameters.prefix(Int(info.pointee.positionalCount)) {
+			guard parameter.isMultiInvocant else {
+				// Behind `;;`: the parameter orders nothing, whatever it
+				// asks for.
+				positional.append(CandidateShape.Position(type: .mu, isNative: false, isConstrained: false, isRW: false, isOpenInvocant: false))
+				continue
+			}
 			positional.append(CandidateShape.Position(
 				type: parameter.sigil == .scalar ? parameter.type : sigilRole(parameter.sigil.rawValue),
 				isNative: parameter.native != .none,
-				isConstrained: parameter.isConstrained,
+				// A parameter that looks into its argument (`Int @a`,
+				// `&f:(Int)`) takes less than its sigil says, like one
+				// with a condition.
+				isConstrained: parameter.isConstrained || parameter.checksElements
+					|| (parameter.sigil == .code && parameter.subSignature >= 0),
 				isRW: parameter.isRW,
 				isOpenInvocant: parameter.isInvocant && parameter.type == .mu
 			))
@@ -934,26 +969,12 @@ extension Runtime {
 
 	// MARK: Failures
 
-	// A signature as messages show it: `(Int $a, $b)`. A parameter that
-	// takes `Any` is written without its type.
+	// A signature as messages show it: `(Int $a, $b)`, the text a
+	// signature gives of itself when it is printed. A candidate is a
+	// routine, whatever its code was built as: a parameter that takes
+	// `Any` is written without its type.
 	func describeSignature(_ candidate: ObjRef) -> String {
-		var parts: [String] = []
-		for parameter in heap.parameters(of: heap.codeObject(of: candidate)) {
-			if parameter.kind == .arguments {
-				// Not written in the signature.
-				continue
-			}
-			if !parameter.shown.isEmpty {
-				parts.append(parameter.shown)
-			} else if parameter.type == .any {
-				parts.append(parameter.name)
-			} else if parameter.name.isEmpty {
-				parts.append(types.name(of: parameter.type))
-			} else {
-				parts.append("\(types.name(of: parameter.type)) \(parameter.name)")
-			}
-		}
-		return "(" + parts.joined(separator: ", ") + ")"
+		signatureText(ofCode: heap.codeObject(of: candidate), depth: 0, leavesOut: .any, asGist: true)
 	}
 
 	// The named arguments of a call as the failures of a dispatch show
@@ -1009,7 +1030,11 @@ extension Runtime {
 		var showsValues = false
 		for candidate in all where signatureFlags(ofCandidate: candidate.ref).contains(.constrained) {
 			for parameter in heap.parameters(of: heap.codeObject(of: candidate.ref)) where parameter.isConstrained && !parameter.isLiteral {
-				showsValues = true
+				// A coercion alone, or a type known only when the code
+				// runs, is constrained without showing a condition.
+				if parameter.constraint >= 0 || parameter.hasShape || parameter.shown.contains(" where ") {
+					showsValues = true
+				}
 			}
 		}
 		var shown: [String] = []

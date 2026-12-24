@@ -1,0 +1,5 @@
+# A variable as the return specification works.
+~~7 {
+# Debt: the next block calls eight(), but declares return-eight.
+~~8 {
+#?rakukit skip 'debt: the block calls a routine that it does not declare'

@@ -193,8 +193,18 @@ final class TestEnvironment: CompilationEnvironment {
 	/// What `use variables` says in this environment; nil without the pragma.
 	var variablesDefinedness: TypeDefinedness?
 
+	/// What `use parameters` says in this environment; nil without the pragma.
+	var parametersDefinedness: TypeDefinedness?
+
 	func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness? {
-		return kind == .variables ? variablesDefinedness : nil
+		switch kind {
+		case .variables:
+			return variablesDefinedness
+		case .parameters:
+			return parametersDefinedness
+		default:
+			return nil
+		}
 	}
 
 	func evaluateAtCompileTime(_ phaser: StatementPrefix, range: SourceRange) throws -> CompileTimeValueID? {

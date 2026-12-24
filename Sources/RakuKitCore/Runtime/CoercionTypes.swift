@@ -226,23 +226,109 @@ extension Runtime {
 		if subject.isAbsent {
 			return .absent
 		}
-		let nominal = types.subsetBase(of: record.target)
+		// The class at the bottom of the target: a subset stands for the
+		// type it refines, and a type that narrows (`subset B of Str:D`)
+		// for the type it narrows. The method called is named like that
+		// class.
+		var nominal = types.subsetBase(of: record.target)
+		var bottomDefinedness = ParameterInfo.Definedness.any
+		while let inner = coercionRecords[nominal.raw] {
+			if bottomDefinedness == .any {
+				bottomDefinedness = inner.definedness
+			}
+			nominal = types.subsetBase(of: inner.target)
+		}
 		let targetName = types.name(of: nominal)
+		if !heap.isInstance(subject) {
+			// A type object. One of the target itself comes back from the
+			// conversion as it went in, which is not what a type that
+			// asks for an instance takes; `Nil` is no argument such a
+			// type could make anything of. `Any` and `Nil` otherwise go
+			// on to the method, which makes the empty value of the
+			// target of them; any other type object makes nothing.
+			if try belongs(subject, to: record.target) {
+				let shown = targetName + (record.definedness == .defined ? ":D" : record.definedness == .undefined ? ":U" : "")
+				let hint = "method \(targetName) returned a type object \(typeName(of: subject))"
+				let sourceName = types.name(of: actual)
+				throw raise(
+					.impossibleCoercion,
+					"Impossible coercion from '\(sourceName)' into '\(shown)': \(hint)",
+					fields: [
+						FaultField("target-type", .type(targetName)),
+						FaultField("from-type", .type(sourceName)),
+						FaultField("hint", .string(hint)),
+					]
+				)
+			}
+			if subject == nilValue, record.definedness == .defined {
+				throw raise(
+					.invalidConcreteness,
+					Runtime.wrapWords(
+						"Parameter must be an object instance of type '\(targetName)', not a type object of type 'Nil'. Did you forget a '.new'?"))
+			}
+			if subject != nilValue, actual != .any {
+				// One whole sentence for each article.
+				let first = targetName.unicodeScalars.first.map { String($0) } ?? ""
+				if ["A", "E", "I", "O", "U"].contains(first) {
+					throw raise(.adHoc, "Cannot create an \(targetName) from a '\(types.name(of: actual))' type object")
+				}
+				throw raise(.adHoc, "Cannot create a \(targetName) from a '\(types.name(of: actual))' type object")
+			}
+		}
 		let own = symbols.intern(targetName)
 		var method = targetName
 		let answer: Value
+		// What the conversion is asked of: a role is stood in for by its
+		// class.
+		var wantedType = nominal
+		if types.isRole(nominal), let pun = try? punType(of: nominal) {
+			wantedType = pun
+		}
+		let wanted = Value.object(types.typeObject(of: wantedType))
+		let general = symbols.intern("COERCE")
+		let numeric = symbols.intern("Numeric")
 		if findMethod(own, on: subject).isPresent {
 			answer = heap.keep(try callMethod(own, on: subject))
-		} else {
-			let general = symbols.intern("COERCE")
-			let wanted = Value.object(types.typeObject(of: nominal))
-			guard findMethod(general, on: wanted).isPresent else {
-				throw impossibleCoercion(from: actual, to: nominal, "no acceptable coercion method found")
-			}
+		} else if !heap.isInstance(subject), nominal == .int || nominal == .num || nominal == .rat,
+			findMethod(numeric, on: subject).isPresent
+		{
+			// `Any` or `Nil` into a number: the number such a value
+			// stands for, which is zero, said with the warning of a
+			// value used without ever being set; then into the target.
+			let number = heap.keep(try callMethod(numeric, on: subject))
+			answer = findMethod(own, on: number).isPresent ? heap.keep(try callMethod(own, on: number)) : number
+		} else if findMethod(general, on: wanted).isPresent {
 			answer = heap.keep(try callMethod(general, on: wanted, [subject]))
 			method = "COERCE"
+		} else if types.classInfo(wantedType) != nil {
+			// A class of the program without either: its `new`, when it
+			// takes the one value. A `new` that does not is no way to
+			// convert.
+			do {
+				answer = heap.keep(try callMethod(symbols.intern("new"), on: wanted, [subject]))
+			} catch {
+				throw impossibleCoercion(from: actual, to: nominal, "no acceptable coercion method found")
+			}
+			method = "new"
+		} else {
+			throw impossibleCoercion(from: actual, to: nominal, "no acceptable coercion method found")
 		}
-		let result = try checkCoerced(answer, from: actual, to: nominal, by: method)
+		let result = try checkCoerced(answer, from: actual, to: wantedType, by: method)
+		if !isFailure(result), types.isSubset(record.target) {
+			// Of the type the subset refines; the conditions of the
+			// subset are asked of what the conversion made.
+			let kept = heap.keep(result)
+			if !fitsDefinedness(kept, bottomDefinedness) {
+				// The type the subset refines asks for an instance, or
+				// for a type object, and the conversion made the other.
+				let what = heap.isDefined(kept) ? "an instance of" : "a type object"
+				throw impossibleCoercion(from: actual, to: record.target, "method \(method) returned \(what) \(typeName(of: kept))")
+			}
+			if try !meetsConditions(kept, of: record.target) {
+				let what = "an instance of \(typeName(of: kept))"
+				throw impossibleCoercion(from: actual, to: record.target, "method \(method) returned \(what)")
+			}
+		}
 		if isFailure(result) || fitsDefinedness(result, record.definedness) {
 			return result
 		}
@@ -390,6 +476,27 @@ extension Runtime {
 		registerRoutine(Runtime.writableArgumentRoutineName, CoreCoercionTypes.writableArgument)
 	}
 
+	/// The name of the routine that fails a call whose argument a
+	/// parameter typed with a coercion does not take. Four arguments: the
+	/// record of the call of a `multi` candidate, or `Nil`; the name of
+	/// the parameter; the argument; the type object of the coercion. A
+	/// candidate with candidates left gets `True` back and dispatches on;
+	/// a junction is handed back to be taken apart; anything else fails
+	/// as an argument of the wrong type does. Registered behind every
+	/// other routine (`installCoreParameterSupport`).
+	public static let coercionRefusedRoutineName = "coercion refused"
+
+	/// The name of the routine that fails a call whose argument does not
+	/// meet a condition of its parameter. Five arguments: the record of
+	/// the call of a `multi` candidate, or `Nil`; the name of the
+	/// parameter; the argument; what was expected as a text, or `Nil` for
+	/// a condition without a name; a number: 0, 1 for an optional
+	/// parameter that got no argument, 2 for a parameter written as a
+	/// value, whose text is the fourth argument. A candidate with
+	/// candidates left gets `True` back and dispatches on. Registered
+	/// behind every other routine (`installCoreParameterSupport`).
+	public static let conditionRefusedRoutineName = "condition refused"
+
 	/// The name of the routine a scalar parameter declared `is rw` checks
 	/// its argument with: the argument as it came, then the name of the
 	/// parameter. An argument that is no container fails the call with
@@ -417,7 +524,9 @@ enum CoreCoercionTypes {
 		let shown = runtime.writtenForm(of: argument)
 		throw runtime.raise(
 			.parameterRW,
-			"Parameter '\(name)' expects a writable container (variable) as an argument, but got '\(shown)' (\(type)) as a value without a container.",
+			// One whole sentence, broken into lines at its spaces.
+			Runtime.wrapWords(
+				"Parameter '\(name)' expects a writable container (variable) as an argument, but got '\(shown)' (\(type)) as a value without a container."),
 			fields: [
 				FaultField("symbol", .string(name))
 			]
@@ -429,7 +538,35 @@ enum CoreCoercionTypes {
 	static func coerceArgument(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, Runtime.coerceArgumentRoutineName, &runtime)
 		let type = try CoreClasses.typeArgument(&runtime, arguments[1], Runtime.coerceArgumentRoutineName)
-		return try runtime.coerced(arguments[0], through: type)
+		let made = try runtime.coerced(arguments[0], through: type)
+		// An argument the type takes as it is comes back as it was
+		// passed: a parameter that keeps what it is handed (`is rw`, a
+		// name without a sigil) keeps the variable of the caller.
+		if !made.isAbsent, made == runtime.heap.decont(arguments[0]) {
+			return arguments[0]
+		}
+		return made
+	}
+
+	// See `Runtime.coercionRefusedRoutineName`. The arguments lie in the
+	// registers of the caller, which roots them.
+	static func coercionRefused(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(4, arguments, Runtime.coercionRefusedRoutineName, &runtime)
+		if CoreLateTypes.isOpenRecord(&runtime, arguments[0]) {
+			// Fails when the plan has nothing left; otherwise the code
+			// that called dispatches on.
+			_ = try runtime.nextCandidate(ofRecord: arguments[0].ref)
+			return .bool(true)
+		}
+		let value = runtime.heap.decont(arguments[2])
+		if runtime.isJunction(value) {
+			// Not of the type, but its values may be: the call is made
+			// with each of them.
+			throw runtime.junctionRefused(arguments[2])
+		}
+		let name = runtime.heap.isStr(arguments[1]) ? runtime.heap.string(of: arguments[1]) : ""
+		let type = try CoreClasses.typeArgument(&runtime, arguments[3], Runtime.coercionRefusedRoutineName)
+		throw runtime.bindingTypeFailure(name, expected: runtime.types.name(of: type), type: type, value)
 	}
 
 	// See `Runtime.constrainVariableRoutineName`.

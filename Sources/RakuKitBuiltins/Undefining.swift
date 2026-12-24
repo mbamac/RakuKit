@@ -8,7 +8,7 @@ enum Undefining {
 	// registered before keep their numbers.
 	static func install(into runtime: inout Runtime) {
 		runtime.registerRoutine("undefine", undefine)
-		runtime.declareSignature(of: "undefine", RoutineSignature("(Mu, *%)", required: 1, most: 1))
+		runtime.declareSignature(of: "undefine", RoutineSignature(.anything, .named))
 	}
 
 	// It is an assignment: of `Nil` to a container, whatever it holds, and

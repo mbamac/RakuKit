@@ -50,7 +50,15 @@ enum Captures {
 	///     the last value.
 	///   - type: The type to make, `Capture` when left out.
 	/// - Returns: The capture; not rooted.
-	static func make(_ runtime: inout Runtime, positional: [Value], named: [(name: String, value: Value)], type: TypeID? = nil) -> Value {
+	///   - keepsContainers: Whether a named argument that is a container
+	///     stays that variable; otherwise its value is stored.
+	static func make(
+		_ runtime: inout Runtime,
+		positional: [Value],
+		named: [(name: String, value: Value)],
+		type: TypeID? = nil,
+		keepsContainers: Bool = false
+	) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		for argument in named {
@@ -59,7 +67,7 @@ enum Captures {
 		let list = runtime.heap.keep(runtime.makeList(positional))
 		let hash = runtime.heap.keep(runtime.makeHash(type: .map))
 		for argument in named {
-			runtime.hashBind(hash.ref, key: argument.name, runtime.heap.decont(argument.value))
+			runtime.hashBind(hash.ref, key: argument.name, keepsContainers ? argument.value : runtime.heap.decont(argument.value))
 		}
 		guard let type, type != runtime.captureType() else {
 			return runtime.makeCapture(positional: list, named: hash)
@@ -146,10 +154,40 @@ enum Captures {
 		}
 		var named: [(name: String, value: Value)] = []
 		let hash = runtime.heap.decont(runtime.namedArgument("hash", of: arguments))
+		// `:as-given`: the elements of the hash are the arguments as they
+		// are, so one that was bound to a variable stays that variable.
+		// This is how an object hands out an attribute that can be
+		// assigned to from outside when it is taken apart.
+		let asGiven = !runtime.namedArgument(asGivenName, of: arguments).isAbsent
 		if runtime.heap.isHash(hash) {
-			named = entries(runtime, of: hash)
+			named = asGiven ? givenEntries(runtime, of: hash) : entries(runtime, of: hash)
 		}
-		return make(&runtime, positional: positional, named: named, type: type)
+		return make(&runtime, positional: positional, named: named, type: type, keepsContainers: asGiven)
+	}
+
+	// The named argument of `Capture.new` that keeps the elements of the
+	// hash as they are.
+	static let asGivenName = "as-given"
+
+	// The entries of a hash as named arguments, each as its slot holds it.
+	// An element bound to a plain value lies in a read-only container of
+	// the hash's own, which is no variable of anybody: its value is the
+	// argument.
+	static func givenEntries(_ runtime: borrowing Runtime, of hash: Value) -> [(name: String, value: Value)] {
+		var result: [(name: String, value: Value)] = []
+		var entry = 0
+		while entry < runtime.heap.hashEntryCount(hash.ref) {
+			let key = runtime.heap.hashEntryKey(hash.ref, entry)
+			if !key.isAbsent {
+				var slot = runtime.heap.hashEntrySlot(hash.ref, entry)
+				if slot.isContainer, runtime.heap.field(slot.ref, ScalarLayout.descriptor) == .object(runtime.core.boundValueDescriptor) {
+					slot = runtime.heap.decont(slot)
+				}
+				result.append((name: runtime.heap.string(of: key), value: slot))
+			}
+			entry += 1
+		}
+		return result
 	}
 
 	// `.list`: the positional arguments.

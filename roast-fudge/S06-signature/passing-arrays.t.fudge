@@ -1,0 +1,7 @@
+# Only two lines of the subtest need later stages; they are replaced so that the
+# rest of it still runs. emit joins its text with the anchor line, and the final
+# line comment hides the original. The reason comes first in each marker.
+@@ my @data = ((1...10), (1..10).hyper, (1..10).race);
+#?rakukit emit #`('stage 56: .hyper and .race') my @data = ((1...10),); #
+@@ subtest "PBF on {&pbf.WHY}" => {
+#?rakukit emit #`('stage 57: .WHY') subtest "PBF on {&pbf.name}" => { #

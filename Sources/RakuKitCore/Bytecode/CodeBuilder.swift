@@ -216,6 +216,12 @@ public struct CodeBuilder {
 	/// what the code says of itself.
 	public var returnType = TypeID.mu
 
+	/// What the signature says as a whole beyond its parameters and
+	/// ``returnType``: where `;;` stands, and what is written after `-->`
+	/// when it is more than the name of a type. Nothing in a call reads
+	/// it.
+	public var signatureNotes = SignatureNotes()
+
 	/// Whether a call binds its arguments to the parameters one by one, as
 	/// ``declareParameter(_:_:)`` describes them: by position and by name,
 	/// with optional parameters, parameters that collect the rest and a
@@ -1695,7 +1701,9 @@ public struct CodeBuilder {
 			if parameter.isRW {
 				bits |= ParameterBinding.wantsContainer
 			}
-			if parameter.kind == .capture && !parameter.name.isEmpty {
+			// A capture without a name is still made when a signature
+			// behind it takes it apart.
+			if parameter.kind == .capture && (!parameter.name.isEmpty || parameter.subSignature >= 0) {
 				bits |= ParameterBinding.keepsCapture
 			}
 			if parameter.kind == .slurpyPositional {
@@ -1708,6 +1716,16 @@ public struct CodeBuilder {
 					bits |= ParameterBinding.slurpsOneArgument
 				}
 			}
+			var more: UInt16 = 0
+			if parameter.checksElements {
+				more |= ParameterBinding.checksElements
+			}
+			if parameter.keepsArgument {
+				more |= ParameterBinding.keepsArgument
+			}
+			if parameter.sigil == .code && parameter.subSignature >= 0 {
+				more |= ParameterBinding.checksSignature
+			}
 			bindingTable[index] = ParameterBinding(
 				kind: parameter.kind.rawValue,
 				sigil: parameter.sigil.rawValue,
@@ -1716,7 +1734,9 @@ public struct CodeBuilder {
 				type: parameter.type.raw,
 				absentType: parameter.absentType.raw,
 				nameStart: UInt32(nextName),
-				nameCount: UInt32(parameter.names.count)
+				nameCount: UInt32(parameter.names.count),
+				more: more,
+				reserved: 0
 			)
 			for name in parameter.names {
 				bindingNames[nextName] = name.id
@@ -1737,7 +1757,8 @@ public struct CodeBuilder {
 			captureSources: sources,
 			handlers: handlerTable,
 			leaves: leaveTable,
-			returnType: returnType
+			returnType: returnType,
+			signatureNotes: signatureNotes
 		)
 		let payload = CodePayload(
 			entry: CodeEntry(

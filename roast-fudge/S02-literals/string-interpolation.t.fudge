@@ -1,16 +1,3 @@
 # The default constructor of Str (Str.new) is stage 42.
 @@5 {
 #?rakukit skip 'stage 42: Str.new'
-# &name interpolated in a string is a routine as a value (X::NYI now).
-@@ throws-like '"@&whoopsies[]"', X::Undeclared::Symbols;
-#?rakukit 3 todo 'stage 31: routine as a value (&name) in a string'
-# A builtin routine as a value (&exp) is not implemented; the declaration is
-# turned into a comment (emit joins its text with the next line) and the
-# assertion that uses &code is skipped.
-@@ my &code = &exp;
-#?rakukit emit #'stage 31: builtin routine as a value (&exp)' -
-@@ throws-like '"$&code $&code() $&whoopsies()"', X::Undeclared::Symbols;
-#?rakukit skip 'stage 31: builtin routine as a value (&exp)'
-# A constant return value in a signature (--> 2) is a compile error (stage 31).
-@@12 {
-#?rakukit skip 'stage 31: constant return value in a signature (--> 2)'

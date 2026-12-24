@@ -159,11 +159,15 @@ role QuantHash {
 
 	# Gives the element the weight, in the way the rank of the container
 	# allows: a weight that does not qualify removes the element.
+	#
+	# A container of a class made with a type of keys (`Bag[Str]`) takes
+	# only keys of that type; a type that coerces makes the key
+	# (`Bag[Int()]`). Every other method here takes a key as it is: the
+	# class with a type of keys has methods of its own that check a key
+	# from outside first (`RakuKit::KeyTyped` below).
 	method qh-store($element, $weight) {
-		# A container of a class made with a type of keys (`Bag[Str]`)
-		# takes only keys of that type.
-		CHECK-KEY-TYPE(self, $element);
-		my $key = qh-key($element);
+		my \taken = CHECK-KEY-TYPE(self, $element);
+		my $key = qh-key(taken);
 		my $kept = $weight;
 		if self.rank == 0 {
 			$kept = $weight ?? 1 !! 0;
@@ -174,7 +178,7 @@ role QuantHash {
 		if $kept > 0 || (self.rank == 2 && $kept != 0) {
 			# Neither part keeps a container: what the methods hand out
 			# cannot be assigned to.
-			%!entries{$key} = $element<> => $kept<>;
+			%!entries{$key} = taken<> => $kept<>;
 		}
 		elsif %!entries{$key}:exists {
 			%!entries{$key}:delete;
@@ -614,6 +618,34 @@ class BagHash does Baggy {
 	method remove(\values) {
 		for qh-each(values) -> $element {
 			self.qh-store($element, self.qh-weight($element) - 1) if self.qh-weight($element) > 0;
+		}
+		Nil
+	}
+}
+
+# What a class made with a type of keys (`Bag[Str]`, `SetHash[Int()]`) does
+# in its own way: a key that comes from outside is checked against the
+# type first, and made by the type when the type coerces. The runtime gives
+# such a class each method below that the class it was made from has, so a
+# class made with no type runs none of this.
+#
+# No method here names an attribute: the methods run on objects of other
+# classes than this one.
+class RakuKit::KeyTyped {
+	method AT-KEY($element) {
+		my $weight = self.qh-weight(CHECK-KEY-TYPE(self, $element));
+		self.rank == 0 ?? $weight != 0 !! $weight
+	}
+	method EXISTS-KEY($element) { self.qh-weight(CHECK-KEY-TYPE(self, $element)) != 0 }
+	method qh-add($element, $weight) {
+		my \taken = CHECK-KEY-TYPE(self, $element);
+		self.qh-store(taken, self.qh-weight(taken) + $weight)
+	}
+	method remove(\values) {
+		for qh-each(values) -> $element {
+			my \taken = CHECK-KEY-TYPE(self, $element);
+			my $held = self.qh-weight(taken);
+			self.qh-store(taken, $held - 1) if $held > 0;
 		}
 		Nil
 	}
