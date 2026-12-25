@@ -215,6 +215,12 @@ enum NativeArrays {
 	// gives its elements.
 	static func new(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		let invocantName = runtime.types.name(of: type)
+		if invocantName != typeName && !invocantName.hasPrefix(typeName + "[") {
+			// A class derived from a native array names no type for its
+			// elements itself, whatever its parent names.
+			throw runtime.raise(.mustBeParametric, "\(invocantName) *must* be parameterized")
+		}
 		guard let name = elementTypeName(runtime, of: type), let native = NativeArrays.native(named: name) else {
 			throw runtime.raise(.mustBeParametric, "\(typeName) *must* be parameterized")
 		}

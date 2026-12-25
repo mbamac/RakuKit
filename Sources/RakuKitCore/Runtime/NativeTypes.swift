@@ -111,8 +111,10 @@ extension Runtime {
 	// `Int` made now (an unsigned 64-bit type given a number below zero).
 	mutating func narrow(_ given: Value, to native: ParameterInfo.Native) throws(Raise) -> Value {
 		// Only an object can be a number with its text.
-		let value = given.isObject ? numberBesideText(given) ?? given : given
+		var value = given.isObject ? numberBesideText(given) ?? given : given
 		if native == .num32 {
+			// The box of a class derived from `Num` is its number.
+			value = plainNum(value)
 			guard value.isNum else {
 				throw cannotUnbox(value, kind: "number", short: "a num")
 			}
@@ -164,8 +166,9 @@ extension Runtime {
 			_ = try unbox(given, as: native)
 			return
 		}
-		let value = given.isObject ? numberBesideText(given) ?? given : given
+		var value = given.isObject ? numberBesideText(given) ?? given : given
 		if native == .num32 {
+			value = plainNum(value)
 			guard value.isNum else {
 				throw cannotUnbox(value, kind: "number", short: "a num")
 			}

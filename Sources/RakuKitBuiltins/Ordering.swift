@@ -282,19 +282,21 @@ enum Ordering {
 			}
 		}
 		if leftReal {
-			if isInfinity(runtime, a, negative: true) {
+			let number = runtime.plainNum(a)
+			if isInfinity(runtime, number, negative: true) {
 				return -1
 			}
-			if isInfinity(runtime, a, negative: false) {
+			if isInfinity(runtime, number, negative: false) {
 				return 1
 			}
 			return try compareTexts(&runtime, a, b)
 		}
 		if rightReal {
-			if isInfinity(runtime, b, negative: false) {
+			let number = runtime.plainNum(b)
+			if isInfinity(runtime, number, negative: false) {
 				return -1
 			}
-			if isInfinity(runtime, b, negative: true) {
+			if isInfinity(runtime, number, negative: true) {
 				return 1
 			}
 			return try compareTexts(&runtime, a, b)

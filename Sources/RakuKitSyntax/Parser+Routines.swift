@@ -42,6 +42,22 @@ extension Parser {
 				lexer.position = word.end
 				return try parseRegexMethod(declarator, start: start, isProto: true)
 			} else if Parser.unsupportedRoutineKeywords.contains(word.text) {
+				if multiplicity == .multi, scope == nil, isRegexMethodHome, RegexDeclarator(rawValue: word.text) != nil,
+					let context = classContexts.last, context.kind == .class
+				{
+					// A candidate under a name that a regex or a method of
+					// the class has alone: the class can never be closed.
+					var probe = lexer
+					probe.position = word.end
+					try probe.skipWhitespace()
+					if let named = probe.peekIdentifier(), context.members[named.text]?.hasSingle == true {
+						throw makeError(
+							.adHoc(
+								payload: "Cannot have a multi candidate for '\(named.text)' when an only method "
+									+ "is also in the package '\(enclosedTypeName(of: context))'"),
+							at: named.end)
+					}
+				}
 				throw notYetImplemented("The keyword '\(word.text)'", at: lexer.position)
 			}
 		}
@@ -482,6 +498,12 @@ extension Parser {
 			lexer.position = word.end
 			return try parseMethodDeclaration(
 				start: start, keyword: keyword, scope: nil, multiplicity: .single, isDetached: true)
+		}
+		if word.text == "class" || word.text == "grammar" {
+			// The class has its name, and nothing is declared for it.
+			lexer.position = word.end
+			return try parseClassDeclaration(
+				start: start, scope: nil, isGrammar: word.text == "grammar", isDetached: true)
 		}
 		if word.text == "multi" {
 			throw makeError(
@@ -941,6 +963,81 @@ extension Parser {
 
 	// MARK: Packages
 
+	/// True when a body is one of the terms `...`, `!!!` and `???` alone,
+	/// without a text and without anything else.
+	static func isStubBody(_ body: Block) -> Bool {
+		guard body.statements.count == 1, case .expression(let expression) = body.statements[0].kind,
+			case .stub = expression.kind
+		else {
+			return false
+		}
+		return true
+	}
+
+	/// The error for a declaration of a name that is taken.
+	func symbolRedeclared(_ name: Name, at position: Int) -> SyntaxError {
+		return makeError(
+			.custom(
+				typeName: "X::Redeclaration",
+				fields: [
+					SyntaxError.Field("symbol", .string(name.text)),
+					SyntaxError.Field("what", .string("symbol")),
+					SyntaxError.Field("postfix", .string("")),
+				],
+				message: "Redeclaration of symbol '\(name.text)'."),
+			at: position)
+	}
+
+	/// Refuses a module, a package or a class under a name that a module
+	/// with a body has, and a module or a package under the name of a
+	/// class this parser has read to its end. A package gives its name up
+	/// to whatever is declared under it later, and so does anything that
+	/// was only announced.
+	/// - Parameters:
+	///   - name: The name being declared.
+	///   - position: Just past the name.
+	///   - isClass: The declaration is a class or a grammar.
+	@inline(never)
+	func refuseTakenPackageName(_ name: Name, at position: Int, isClass: Bool = false) throws {
+		// The full name is put together only when there is a module it
+		// could be the name of.
+		if !definedModuleNames.isEmpty, definedModuleNames.contains(openPackagePrefix() + name.text) {
+			throw symbolRedeclared(name, at: position)
+		}
+		guard !isClass, let record = classRecord(named: name.text), !record.isStub, !record.isLexical else {
+			return
+		}
+		// A class of the package the declaration stands in, not one of a
+		// package further out, which only shares the short name.
+		var packageDepth = 0
+		for depth in scopeFacts.indices {
+			switch scopeFacts[depth].kind {
+			case .package?, .classBody?, .roleBody?:
+				packageDepth = depth
+			default:
+				break
+			}
+		}
+		if record.depth >= packageDepth {
+			throw symbolRedeclared(name, at: position)
+		}
+	}
+
+	/// The names of the packages, classes and roles whose bodies are open
+	/// around the cursor, as the prefix of what is declared there (`A::B::`).
+	func openPackagePrefix() -> String {
+		var prefix = ""
+		for depth in scopeFacts.indices {
+			switch scopeFacts[depth].kind {
+			case .package(let owner)?, .classBody(let owner)?, .roleBody(let owner)?:
+				prefix += owner.text + "::"
+			default:
+				break
+			}
+		}
+		return prefix
+	}
+
 	/// Parses a package declared with its block; the cursor is just past the keyword.
 	mutating func parsePackageDeclaration(
 		keyword: PackageKeyword,
@@ -967,7 +1064,8 @@ extension Parser {
 		let name = Name(parts: parts)
 		let nameRange = SourceRange(nameStart, end)
 		lexer.position = end
-		let adverbs = try parseNameAdverbs()
+		// Like a class, a package takes `ver`, `auth` and `api` and nothing else.
+		let adverbs = try parseTypeNameAdverbs()
 		if lexer.peek() == ":" {
 			throw notYetImplemented("Adverbs on the name of a package", at: lexer.position)
 		}
@@ -987,11 +1085,23 @@ extension Parser {
 			}
 			throw makeError(.missing(what: "block"), at: end)
 		}
+		try refuseTakenPackageName(name, at: end)
 		hasDeclaredPackage = true
 		declaredPackageKeywords[name.text] = keyword
 		let packageScope = openScope(.package(name))
-		let body = try parseBraces(scope: packageScope)
+		var body = try parseBraces(scope: packageScope)
 		closeScope()
+		// A body that only says that it is still to be written announces
+		// the package: nothing runs for it.
+		let isStub = Parser.isStubBody(body)
+		if isStub {
+			body.statements = []
+		} else if keyword == .module {
+			// The scope of the block is closed: the prefix is that of the
+			// scope the declaration stands in.
+			definedModuleNames.insert(openPackagePrefix() + name.text)
+		}
+		environment.packageRead(name, nameRange: nameRange, isStub: isStub)
 
 		let declaration = PackageDeclaration(
 			keyword: keyword, scope: scope, name: name, nameRange: nameRange, body: body, adverbs: adverbs)

@@ -25,7 +25,9 @@ extension Runtime {
 	/// Makes a closure of the same code as another, with the same captured
 	/// variables, except those that are a closure's own
 	/// (``CodeBuilder/captureFresh()``): the copy gets new ones, so what
-	/// the code does once per closure it does once more.
+	/// the code does once per closure it does once more. A capture marked
+	/// with ``CodeBuilder/renewCaptureOnClone(_:)`` is replaced by an
+	/// empty container of the same kind.
 	///
 	/// - Parameter closure: A closure; it does not have to be rooted.
 	/// - Returns: The copy; not rooted.
@@ -43,11 +45,53 @@ extension Runtime {
 			var value = heap.capture(index, of: closure)
 			if source & CaptureSource.notRegister != 0 && source & CaptureSource.fromCapture == 0 {
 				value = makeFreshCapture(for: copy.ref)
+			} else if source & CaptureSource.renewedByClone != 0 {
+				value = makeEmptyContainer(like: value)
 			}
 			heap.setField(copy.ref, ClosureLayout.firstCapture + index, value)
 			index += 1
 		}
 		return copy
+	}
+
+	// A new container of the kind of another, with nothing stored in it:
+	// a `Scalar` with the same descriptor, an array or a hash with the
+	// same descriptor of elements, an array of a type of its own an empty
+	// one of that type. Anything else that is no container for one value
+	// (an array with a shape, an object of a class that stores for
+	// itself) is given back as it is. The model is held by a closure the
+	// caller has rooted.
+	mutating func makeEmptyContainer(like model: Value) -> Value {
+		if model.isContainer {
+			guard heap.typeID(of: model) == .scalar else {
+				return makeScalar(descriptor: core.defaultDescriptor)
+			}
+			var descriptor = heap.field(model.ref, ScalarLayout.descriptor).ref
+			if DescriptorFlags(rawValue: heap.aux(of: descriptor)).contains(.vivifying) {
+				descriptor = core.defaultDescriptor
+			}
+			return makeScalar(descriptor: descriptor)
+		}
+		guard model.isObject, !heap.header(of: model.ref).isTypeObject else {
+			return makeScalar(descriptor: core.defaultDescriptor)
+		}
+		if heap.isHash(model) {
+			return makeHash(like: model)
+		}
+		if heap.isList(model) && heap.typeID(of: model) == .array {
+			let own = heap.field(model.ref, ListLayout.descriptor)
+			return makeArray(descriptor: own.isObject ? own.ref : .null)
+		}
+		if heap.isArray(model) && !heap.isShaped(model) {
+			// An array of a type of its own (`Array[Int]`, a native
+			// array): an empty one of that type.
+			return makeArray(like: model)
+		}
+		// An object of a kind that is not known here (a shaped array, a
+		// `SetHash`): a container of another kind in its place would
+		// break the code that reads it, so the clone shares the one the
+		// original holds.
+		return model
 	}
 
 	/// Installs the routines and the method of this file. Called once,

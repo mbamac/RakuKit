@@ -322,6 +322,30 @@ extension Parser {
 		return Expr(kind: .variable(variable), range: range)
 	}
 
+	/// The expression that gives the rule a name with packages in front
+	/// of it stands for, as in `<Outer::Inner::rule>`: the method of that
+	/// name the grammar has, looked up where the regex is written. It is
+	/// called with the match in progress (``RegexSubrule/calleeIsMethod``).
+	/// - Parameters:
+	///   - parts: The parts of the name; the last is the rule, the ones
+	///     in front of it name the grammar.
+	///   - range: The source covered by the assertion.
+	@inline(never)
+	func qualifiedRegexCallee(_ parts: [String], range: SourceRange) -> Expr {
+		let grammar = Name(parts: Array(parts.dropLast()))
+		let rule = parts[parts.count - 1]
+		// A grammar declared further down is a name the package gets
+		// later; what it stands for shows when the program runs.
+		var holder = Expr(kind: .typeName(grammar), range: range)
+		if environment.classify(grammar) != .type {
+			let none = ArgumentList(arguments: [], range: SourceRange(range.upperBound, range.upperBound))
+			holder = Expr(kind: .call(Call(name: grammar, nameRange: range, arguments: none)), range: range)
+		}
+		let wanted = ArgumentList(arguments: [.positional(Expr(kind: .string(rule), range: range))], range: range)
+		let lookup = MethodCall(invocant: holder, name: "find_method", nameRange: range, arguments: wanted)
+		return Expr(kind: .metaMethodCall(lookup), range: range)
+	}
+
 	/// Parses `regex`, `token` or `rule` with a name and a pattern in
 	/// braces; the cursor is just past the keyword. The regex is the value
 	/// of a variable of its own, declared before the pattern is read so
@@ -440,6 +464,8 @@ extension Parser {
 		let nameRange = SourceRange(nameStart, nameEnd)
 		let name = lexer.source.text(in: nameStart..<nameEnd)
 		lexer.position = nameEnd
+		// A regex shares the names of the body with its methods.
+		try noteMember(name, kind: "regex", multiplicity: isProto ? .proto : .single, at: nameStart)
 		try lexer.skipWhitespace()
 		var customTraits: [CustomTrait] = []
 		if !isProto, lexer.peek() != "{", lexer.peek() != "(" {
@@ -1782,6 +1808,19 @@ extension Parser {
 			}
 			break
 		}
+		// Packages in front of the name say which grammar the rule is
+		// taken from, as in `<Outer::Inner::rule>`; the capture is named
+		// by all of it.
+		var qualifiedParts: [String] = []
+		if lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":" {
+			qualifiedParts.append(lexer.source.text(in: nameStart..<nameEnd))
+			while lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":",
+				let partEnd = lexer.identifierEnd(from: nameEnd + 2)
+			{
+				qualifiedParts.append(lexer.source.text(in: (nameEnd + 2)..<partEnd))
+				nameEnd = partEnd
+			}
+		}
 		let name = lexer.source.text(in: nameStart..<nameEnd)
 		var binding = prefixBinding ?? .capture(as: name)
 		if case .nonCapturing = binding, let last = aliases.popLast() {
@@ -1814,6 +1853,9 @@ extension Parser {
 
 		var arguments: ArgumentList? = nil
 		var call: Block? = nil
+		if qualifiedParts.count > 1 && (after == "(" || after == ":") {
+			throw notYetImplemented("Arguments of a rule named with its grammar in regexes", at: start)
+		}
 		if after == "(" && name == "at" {
 			arguments = try parseParenthesizedArguments()
 		} else if after == "(" || after == ":" {
@@ -1871,11 +1913,14 @@ extension Parser {
 		// A regex declared in scope under the name is what the name calls;
 		// with a dot in front only the rules every regex has are meant.
 		var callee: Expr? = nil
-		if lexer.scalar(at: nameStart - 1) != "." {
+		if qualifiedParts.count > 1 {
+			callee = qualifiedRegexCallee(qualifiedParts, range: SourceRange(start, lexer.position))
+		} else if lexer.scalar(at: nameStart - 1) != "." {
 			callee = regexCallee(named: name, range: SourceRange(start, lexer.position))
 		}
-		let subrule = RegexSubrule(
+		var subrule = RegexSubrule(
 			name: name, binding: binding, arguments: arguments, aliases: aliases, callee: callee, call: call)
+		subrule.calleeIsMethod = qualifiedParts.count > 1
 		return regexNode(.subrule(subrule), from: start)
 	}
 

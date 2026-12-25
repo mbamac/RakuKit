@@ -33,6 +33,9 @@ enum ArrayMutation {
 		for (name, method) in routines {
 			runtime.registerRoutine(name) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 				try refuseNamed(&runtime, arguments, name)
+				if let answer = try throughOwnMethod(&runtime, arguments, name) {
+					return answer
+				}
 				// `push` and `unshift` of one value refuse it by name, as
 				// the methods of a native array do.
 				if arguments.count == 2 && (name == "push" || name == "unshift")
@@ -45,7 +48,43 @@ enum ArrayMutation {
 		}
 		runtime.defineExceptionType(.typeCheckSplice, parent: .typeCheck)
 		runtime.addMethod("splice", to: .any, splice)
-		runtime.registerRoutine("splice", splice)
+		runtime.registerRoutine("splice") { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			if let answer = try throughOwnMethod(&runtime, arguments, "splice") {
+				return answer
+			}
+			return try splice(&runtime, arguments)
+		}
+	}
+
+	// The answer of the method a routine is named after, when the first
+	// argument is an object of a class that has written the method
+	// itself; nil for an array, a hash and everything else, which the
+	// routine changes without a call.
+	@inline(__always)
+	static func throughOwnMethod(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String) throws(Raise) -> Value? {
+		guard arguments.count > 0 else {
+			return nil
+		}
+		let target = runtime.heap.decont(arguments[0])
+		guard Support.isDerivedObject(runtime, target) else {
+			return nil
+		}
+		return try callOwnMethod(&runtime, target, arguments, name)
+	}
+
+	@inline(never)
+	static func callOwnMethod(_ runtime: inout Runtime, _ target: Value, _ arguments: Arguments, _ name: String) throws(Raise) -> Value? {
+		let method = runtime.symbols.intern(name)
+		guard runtime.findMethod(method, on: target).kind == .code else {
+			return nil
+		}
+		var rest: [Value] = []
+		var index = 1
+		while index < arguments.count {
+			rest.append(arguments[index])
+			index += 1
+		}
+		return try runtime.callMethod(method, on: target, rest)
 	}
 
 	// Installed after everything else, so that the native functions

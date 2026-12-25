@@ -37,40 +37,105 @@ extension CodeGenerator {
 	// class after its parents, which have to be declared in front of it,
 	// and in front of the classes declared in its body. The attributes of
 	// all of them follow once every type name of the unit is known.
-	mutating func declareClasses(_ statements: [Statement], _ runtime: inout Runtime) throws {
+	//
+	// `findsRemoteTypes`: the statements are those of a unit, which builds
+	// ahead the classes its entry does not reach (`findRemoteTypes`).
+	mutating func declareClasses(_ statements: [Statement], findsRemoteTypes: Bool = false, _ runtime: inout Runtime) throws {
 		// The roles first: a class names the ones it does. Then the names
 		// and parents of the classes, then the subsets, one of which may
 		// refine a class. The attributes last: one may be typed with a
 		// subset, whose base may in turn be a class of the unit.
-		try declareRoles(statements, &runtime)
-		let written = TreeSurvey.classes(in: statements)
+		let survey = TreeSurvey.typeDeclarations(in: statements)
+		try declareRoles(survey.roles, &runtime)
+		let written = survey.classes
 		try keepAnnouncedTraits(written)
 		let declarations = definingClasses(written)
+		let undeclared = survey.undeclaredClassPlaces
+		var unitSubsets: Set<String> = []
+		for subset in survey.subsets {
+			unitSubsets.insert(subset.name.text)
+		}
 		var declared: [(type: TypeID, fullName: String)] = []
 		declared.reserveCapacity(declarations.count)
 		for declaration in declarations {
 			let position = declaration.nameRange.lowerBound
+			try refuseUnsupportedForms(of: declaration, declaresNothing: undeclared.contains(position))
 			guard let outer = environment.parent(of: declaration.body.scope) else {
 				throw internalError("The class '\(declaration.name.text)' stands in no scope", at: position)
 			}
 			var parents: [TypeID] = []
+			for (index, parent) in declaration.parents.enumerated()
+			where declaration.parents[..<index].contains(where: { $0.name == parent.name }) {
+				// Named where the class was announced and again where it
+				// is defined.
+				throw repeatedParent(parent.name.text, of: declaration, at: position)
+			}
 			for parent in declaration.parents {
-				guard let type = typeID(named: parent.name.text, from: outer, runtime) else {
+				if parent.native != nil, parent.arguments == nil {
+					// `is int`: the values of a native type are no objects
+					// a class could add to.
+					throw inheritanceUnsupported(parent, by: declaration)
+				}
+				guard let type = typeID(namedOrAliased: parent.name.text, from: outer, runtime) else {
+					if unitSubsets.contains(parent.name.text)
+						|| TreeSurvey.enums(in: statements, everywhere: true).contains(where: { $0.name == parent.name })
+					{
+						// A subset or an enumeration of the unit, which the
+						// runtime is told about after the classes.
+						throw inheritanceUnsupported(parent, by: declaration)
+					}
 					throw notYetImplemented("The type '\(parent.name.text)'", at: parent.range.lowerBound)
 				}
-				if parent.arguments != nil, runtime.takesKeyType(type) {
-					// `is Bag[Int]`: the class of bags with keys of that
-					// type, made now if nobody has asked for it yet.
+				if runtime.types.isSubset(type) || CodeGenerator.isEnumeration(type, runtime) {
+					// A subset has no objects of its own, and the values
+					// of an enumeration are all the objects it will ever
+					// have.
+					throw inheritanceUnsupported(parent, by: declaration)
+				}
+				if parent.arguments != nil,
+					type == .array || type == .hash || runtime.takesKeyType(type) || runtime.isNativeArrayBase(type)
+				{
+					// `is Array[Int]`, `is Hash[Int]`, `is Bag[Int]`,
+					// `is array[int]`: the class of the containers with
+					// elements or keys of that type, made now if nobody
+					// has asked for it yet.
 					parents.append(try writtenContainerType(parent, &runtime))
 					continue
 				}
-				guard !runtime.types.isRole(type), !runtime.types.isSubset(type), parent.arguments == nil else {
-					throw notYetImplemented("A class that inherits from the role or subset '\(parent.text)'", at: parent.range.lowerBound)
+				let isRationalOfIntegers = CodeGenerator.isRationalOfIntegers(parent)
+				if runtime.types.isRole(type), parent.arguments == nil {
+					// `is R` with a role: the parent is the class that
+					// stands in for the role. The role is composed into
+					// that class at the entry of the scope, in front of
+					// the body of this one (`preEnterClass`).
+					try settleRoleParents(isFinal: false, &runtime)
+					let required = methodsRequired(by: type, runtime).sorted()
+					if !required.isEmpty {
+						// The class that stands in for the role would have
+						// to have the methods the role only asks for; what
+						// the class declared here has does not count.
+						throw compileTimeError(
+							"X::Comp::AdHoc",
+							"Class \(declaration.name.text) can't pun role \(parent.name.text) because it has required methods: "
+								+ "\(required.joined(separator: ", ")). Did you mean to use \"does\" instead?",
+							at: parent.range.lowerBound)
+					}
+					guard let pun = try? runtime.punType(of: type) else {
+						throw notYetImplemented("A class that inherits from the role '\(parent.text)'", at: parent.range.lowerBound)
+					}
+					roleParents[position, default: []].append(type)
+					parents.append(pun)
+					continue
+				}
+				guard !runtime.types.isRole(type), parent.arguments == nil || isRationalOfIntegers else {
+					throw notYetImplemented("A class that inherits from the role '\(parent.text)'", at: parent.range.lowerBound)
 				}
 				// `is Real`: the parent is the type of the role, which is
 				// made a class here. The role that brings its methods is
 				// composed into it when the class declared here is built
-				// (`emitBuiltinRoleParents`).
+				// (`emitBuiltinRoleParents`). `is Rational[Int,Int]` names
+				// the one kind of rational the runtime has, so the
+				// arguments select nothing.
 				_ = runtime.classStandingIn(forBuiltinRole: type)
 				parents.append(type)
 			}
@@ -86,20 +151,67 @@ extension CodeGenerator {
 				// A grammar that names no parent is a `Grammar`.
 				parents.append(runtime.grammarType)
 			}
+			if !declaration.roles.isEmpty {
+				// The parents the roles of the class were declared with
+				// (`role R is P`) are parents of the class, behind its
+				// own.
+				try settleRoleParents(isFinal: false, &runtime)
+				var done: [TypeID] = []
+				for written in declaration.roles {
+					if let found = roleGroup(written, from: outer, runtime) {
+						done.append(found)
+					}
+				}
+				for parent in runtime.parentsBrought(byRoles: done) {
+					if parents.contains(parent) {
+						let parentName = runtime.types.name(of: parent)
+						throw repeatedParent(parentName, of: declaration, at: position)
+					}
+					parents.append(parent)
+				}
+			}
 			// The runtime knows a class under its name with the packages
 			// around it; the scope knows it as written.
 			var fullName = environment.packagePrefix(of: outer) + declaration.name.text
 			let isAnonymous = declaration.name == ClassDeclaration.anonymousName
+			let declaresNothing = undeclared.contains(position)
+			// A class the scopes alone lead to gets no entry among the
+			// names of the runtime, so that a type of its name further
+			// out keeps the name: one declared with `my` inside a block, a
+			// routine or a package, and one that declares no name.
+			var isFoundByName = true
+			var globalName: String?
 			if isAnonymous {
 				// A class without a name is known by its node alone; the
 				// runtime gets a name for it that no program can write
 				// and no other class of the runtime has.
 				anonymousClassCount += 1
 				fullName = "<anon|\(runtime.types.namedTypes.count + anonymousClassCount)>"
+			} else if declaresNothing {
+				// `anon class Foo`: the name is what the class calls
+				// itself, and nothing more.
+				fullName = declaration.name.text
+				isFoundByName = false
+			} else if declaration.name.parts.count > 1, declaration.name.parts[0] == "GLOBAL", declaration.scope != .my {
+				// `class GLOBAL::E`: a class of the outermost package,
+				// whatever package the declaration stands in.
+				let rest = declaration.name.parts.dropFirst().joined(separator: "::")
+				fullName = rest
+				globalName = rest
+			} else if declaration.scope == .my, outer != environment.unitScope {
+				isFoundByName = false
+			}
+			if isEvaluatedText, isFoundByName, !isAnonymous, declaration.scope != .my, let existing = runtime.findType(named: fullName),
+				runtime.types.isClass(existing), !extendsCoreTypes, !environment.contextIsModuleCode
+			{
+				// A text compiled while the program runs declares a class
+				// of a package that has one of the name already: the
+				// package is the same one, so the name is taken.
+				throw environment.redeclaration("Redeclaration of symbol '\(declaration.name.text)'.", symbol: declaration.name.text, at: declaration.nameRange.upperBound)
 			}
 			let type: TypeID
 			do {
-				type = try runtime.declareClass(name: fullName, parents: parents)
+				type = try runtime.declareClass(name: fullName, parents: parents, isFoundByName: isFoundByName)
 			} catch {
 				throw SyntaxError(
 					.custom(
@@ -111,19 +223,94 @@ extension CodeGenerator {
 					in: source
 				)
 			}
-			if !isAnonymous {
+			if !isAnonymous && !declaresNothing {
 				environment.setClass(type, named: declaration.name.text, in: outer)
+				if let globalName {
+					environment.setClass(type, named: globalName, in: outer)
+				}
 			}
 			classTypes[position] = type
 			declared.append((type: type, fullName: fullName))
+			try declareClassTraits(declaration, type, from: outer, &runtime)
+			try declareTypeVersion(declaration.adverbs, of: type, &runtime)
 			try checkRoles(of: declaration, type, from: outer, &runtime)
 		}
-		try declareSubsets(statements, &runtime)
-		for (declaration, made) in zip(declarations, declared) {
-			for attribute in TreeSurvey.attributes(in: declaration.body.statements) {
-				try declareAttribute(attribute, of: made.type, named: made.fullName, scope: declaration.body.scope, &runtime)
+		try settleRoleParents(isFinal: true, &runtime)
+		try declareSubsets(survey.subsets, &runtime)
+		for index in declarations.indices where declarations[index].attributeCount > 0 {
+			let made = declared[index]
+			let typeIsRW = declarations[index].isRW
+			let scope = declarations[index].body.scope
+			for written in TreeSurvey.attributes(in: declarations[index].body.statements, declaring: declarations[index].attributeCount) {
+				let attribute = CodeGenerator.settledAccess(of: written, typeIsRW: typeIsRW)
+				try declareAttribute(attribute, of: made.type, named: made.fullName, scope: scope, &runtime)
 			}
 		}
+		// What `augment` adds comes last: the class it names may be one
+		// of the unit, declared above.
+		try declareAugmentations(survey.augmentations, &runtime)
+		if findsRemoteTypes {
+			findRemoteTypes(classes: written, augmentations: survey.augmentations)
+		}
+	}
+
+	// The error for a parent a class has twice: named again, or brought by
+	// a role as well.
+	@inline(never)
+	func repeatedParent(_ parentName: String, of declaration: ClassDeclaration, at position: Int) -> SyntaxError {
+		compileTimeError("X::Comp::AdHoc", "Package '\(declaration.name.text)' already has parent '\(parentName)'", at: position)
+	}
+
+	// The error for a parent no class can be built on.
+	@inline(never)
+	func inheritanceUnsupported(_ parent: TypeConstraint, by declaration: ClassDeclaration) -> SyntaxError {
+		SyntaxError(
+			.custom(
+				typeName: "X::Inheritance::Unsupported",
+				fields: [
+					SyntaxError.Field("child-typename", .string(declaration.name.text)),
+					SyntaxError.Field("parent", .type(parent.name.text)),
+				],
+				message: "\(parent.name.text) does not support inheritance, so \(declaration.name.text) cannot inherit from it"
+			),
+			at: parent.range.lowerBound,
+			in: source
+		)
+	}
+
+	// The type a class names as its parent, or a body written with
+	// `augment` as the type it adds to: the type of that name, or the one a
+	// constant of that name was declared as (`constant C = Date`).
+	func typeID(namedOrAliased name: String, from scope: ScopeID, _ runtime: borrowing Runtime) -> TypeID? {
+		if let aliased = environment.typeNamed(byConstant: name, from: scope) {
+			return typeID(named: aliased.text, from: scope, runtime)
+		}
+		return typeID(named: name, from: scope, runtime)
+	}
+
+	// Whether a type is an enumeration, `Bool` included: a type derived
+	// from the one every enumeration is derived from.
+	static func isEnumeration(_ type: TypeID, _ runtime: borrowing Runtime) -> Bool {
+		if type == .bool {
+			return true
+		}
+		guard let enumeration = runtime.findType(named: "Enumeration"), type != enumeration else {
+			return false
+		}
+		return runtime.types.isSubtype(type, of: enumeration)
+	}
+
+	// Whether a parent is written `Rational[Int,Int]`.
+	static func isRationalOfIntegers(_ parent: TypeConstraint) -> Bool {
+		guard parent.name.text == "Rational", let arguments = parent.arguments, arguments.list.arguments.count == 2 else {
+			return false
+		}
+		for argument in arguments.list.arguments {
+			guard case .positional(let written) = argument, case .typeName(let name) = written.kind, name.text == "Int" else {
+				return false
+			}
+		}
+		return true
 	}
 
 	// The classes of a unit that are types of their own, in the order
@@ -132,14 +319,31 @@ extension CodeGenerator {
 	// name in the same scope that defines the class takes its place in
 	// the order, so that what stands between the two can name the class
 	// as a parent or as a type.
+	//
+	// What the announcement says about the class (`class C is P does R
+	// is rw { ... }`) is said of the class: the declaration that defines
+	// it is given here with the parents, the roles and the traits of the
+	// announcement in front of its own. An adverb of the name counts from
+	// the announcement, and from the definition where the announcement has
+	// none of that key.
 	@inline(never)
-	func definingClasses(_ written: [ClassDeclaration]) -> [ClassDeclaration] {
+	mutating func definingClasses(_ written: [ClassDeclaration]) -> [ClassDeclaration] {
+		// The nodes are large: they are read where they lie, and only the
+		// ones that end up in another place are copied.
 		var hasAnnouncement = false
-		for declaration in written where environment.isAnnouncedType(at: declaration.nameRange.lowerBound) {
+		for index in written.indices where environment.isAnnouncedType(at: written[index].nameRange.lowerBound) {
 			hasAnnouncement = true
+			break
 		}
 		guard hasAnnouncement else {
 			return written
+		}
+		// The declarations that define a class, by name, in source order:
+		// an announcement looks for its definition among those of its own
+		// name, not among all the classes behind it.
+		var definitions: [String: [Int]] = [:]
+		for index in written.indices where !environment.isAnnouncedType(at: written[index].nameRange.lowerBound) {
+			definitions[written[index].name.text, default: []].append(index)
 		}
 		var result: [ClassDeclaration] = []
 		var moved: Set<Int> = []
@@ -153,13 +357,27 @@ extension CodeGenerator {
 				continue
 			}
 			let outer = environment.parent(of: declaration.body.scope)
-			for later in written[(index + 1)...] {
+			for laterIndex in definitions[declaration.name.text] ?? [] where laterIndex > index {
+				let later = written[laterIndex]
 				let place = later.nameRange.lowerBound
-				if later.name.text == declaration.name.text, !moved.contains(place), !environment.isAnnouncedType(at: place),
-					environment.parent(of: later.body.scope) == outer
-				{
+				if !moved.contains(place), environment.parent(of: later.body.scope) == outer {
 					moved.insert(place)
-					result.append(later)
+					var defined = later
+					defined.parents = declaration.parents + later.parents
+					defined.roles = declaration.roles + later.roles
+					defined.isRW = declaration.isRW || later.isRW
+					defined.isHidden = declaration.isHidden || later.isHidden
+					defined.hiddenParents = declaration.hiddenParents + later.hiddenParents
+					defined.adverbs = declaration.adverbs
+					for adverb in later.adverbs where !declaration.adverbs.contains(where: { $0.key == adverb.key }) {
+						defined.adverbs.append(adverb)
+					}
+					if !declaration.roles.isEmpty {
+						// The body of the class composes them where it is
+						// built, in front of its own.
+						announcedClassRoles[place] = declaration.roles
+					}
+					result.append(defined)
 					break
 				}
 			}
@@ -184,7 +402,10 @@ extension CodeGenerator {
 				announcedClassTraits[place] = traits
 			}
 		}
-		for (index, declaration) in written.enumerated() where !declaration.customTraits.isEmpty {
+		// A node is large and a trait of the program on a class is rare:
+		// the node is copied only once it is known to carry one.
+		for index in written.indices where !written[index].customTraits.isEmpty {
+			let declaration = written[index]
 			let position = declaration.nameRange.lowerBound
 			guard environment.isAnnouncedType(at: position) else {
 				continue
@@ -243,9 +464,11 @@ extension CodeGenerator {
 		scope: ScopeID,
 		_ runtime: inout Runtime
 	) throws {
+		try refuseUnsupportedForms(of: attribute)
 		var declared = RakuKitCore.AttributeDeclaration(name: attribute.variable.name, sigil: coreSigil(attribute.variable.sigil))
 		declared.isPublic = attribute.hasAccessor
 		declared.isRW = attribute.isRW && attribute.hasAccessor
+		declared.isReadonly = attribute.isReadonly
 		if let constraint = attribute.type {
 			if let native = constraint.native {
 				guard attribute.variable.sigil == .scalar || attribute.variable.sigil == .array else {
@@ -276,11 +499,15 @@ extension CodeGenerator {
 				var bare = constraint
 				bare.definedness = nil
 				declared.type = try writtenContainerType(bare, &runtime)
+				declared.definedness = CodeGenerator.descriptorDefinedness(of: constraint)
 			} else {
 				guard let found = typeID(named: constraint.name.text, from: scope, runtime) else {
 					throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
 				}
 				declared.type = found
+				// `has Int:D $.x`: the container holds every value stored
+				// in it to that, as the one of a variable does.
+				declared.definedness = CodeGenerator.descriptorDefinedness(of: constraint)
 			}
 		}
 		if runtime.declareAttribute(declared, in: type) == nil {
@@ -364,6 +591,8 @@ extension CodeGenerator {
 				try preEnterPackage(package.body, &runtime)
 			case .classDeclaration(let declaration), .anonymousClass(let declaration):
 				try preEnterClass(declaration, &runtime)
+			case .typeAugmentation(let augmentation):
+				try preEnterAugmentation(augmentation, &runtime)
 			default:
 				break
 			}
@@ -449,9 +678,25 @@ extension CodeGenerator {
 		let outerClass = currentClass
 		currentClass = memberType
 		defer { currentClass = outerClass }
+		// What is generated for the body belongs to no class around this
+		// one that is being built ahead.
+		let outerRecording = recordingEarly
+		recordingEarly = nil
+		defer { recordingEarly = outerRecording }
 
 		setLine(position)
 		try emitBuiltinRoleParents(of: type, at: position, &runtime)
+		for role in roleParents[position] ?? [] {
+			// A parent written as a role: the class that stands in for
+			// the role gets what the role brings before this class is
+			// built on it.
+			let mark = nextRegister
+			let holder = try allocate(at: position)
+			let pooled = builder.constant(typeObject: role)
+			builder.emit(.loadConst, holder, pooled)
+			try emitPunIfRole(holder, at: position, &runtime)
+			release(to: mark)
+		}
 		try emitClassCall(runtime.classIntrinsics.beginClass, type, at: position)
 		let customTraits = (announcedClassTraits[position] ?? []) + declaration.customTraits
 		if !customTraits.isEmpty {
@@ -468,10 +713,17 @@ extension CodeGenerator {
 		try emitPackageRoutines(of: block.scope, block.statements, at: position, &runtime)
 		// The roles in front of the members of the class: a method the
 		// class declares replaces one a role has given it.
-		for role in declaration.roles {
+		// Those named where the class was only announced come first.
+		for role in (announcedClassRoles[position] ?? []) + declaration.roles {
 			try emitComposition(of: composedRole(role, from: lexicalScope, runtime), into: type, isDirect: true, &runtime)
 		}
-		try emitClassMembers(declaration, memberType, &runtime)
+		recordingEarly = openEarlyBuild(of: declaration, type, runtime)
+		// `is rw` may have been said where the class was announced: the
+		// runtime was told then.
+		try emitClassMembers(
+			declaration.body, attributeCount: declaration.attributeCount, memberType,
+			typeIsRW: declaration.isRW || runtime.isClassRW(type), &runtime)
+		recordingEarly = nil
 		setLine(position)
 		try emitClassCall(runtime.classIntrinsics.composeClass, type, at: position)
 		scopeChain.removeLast()
@@ -516,23 +768,31 @@ extension CodeGenerator {
 	// the body; the `proto` methods, whose dispatchers the candidates then
 	// join; the other methods; the accessors and the default values of the
 	// attributes.
-	mutating func emitClassMembers(_ declaration: ClassDeclaration, _ type: TypeID, _ runtime: inout Runtime) throws {
+	//
+	// `body` is the body of the class, or one that adds to the class
+	// (`augment`). `typeIsRW`: the class is declared `is rw`, which every
+	// attribute follows that does not say otherwise. `attributeCount`: how
+	// many attributes the body declares, as its node says.
+	mutating func emitClassMembers(_ body: Block, attributeCount: Int, _ type: TypeID, typeIsRW: Bool, _ runtime: inout Runtime) throws {
 		var declaredNames = try emitMethods(
-			of: declaration.body.scope,
-			declaration.body.statements,
+			of: body.scope,
+			body.statements,
 			type,
 			packageName: runtime.types.name(of: type),
 			&runtime
 		)
 
-		for attribute in TreeSurvey.attributes(in: declaration.body.statements) {
+		for written in TreeSurvey.attributes(in: body.statements, declaring: attributeCount) {
+			let attribute = CodeGenerator.settledAccess(of: written, typeIsRW: typeIsRW)
 			let position = attribute.variable.range.lowerBound
 			guard let index = runtime.types.attributeIndex(named: attribute.variable.name, sigil: coreSigil(attribute.variable.sigil), in: type) else {
 				throw internalError("The class has no attribute '\(attribute.storageName)'", at: position)
 			}
+			// Read once: the node builds the value for every question.
+			let traits = attribute.traits
 			// A method the class declares under the name takes the place
 			// of the accessor.
-			if !attribute.traits.customTraits.isEmpty {
+			if !traits.customTraits.isEmpty {
 				// The traits of the program run first: they say which
 				// accessor the attribute gets.
 				var accessors: (value: CompiledFunction, container: CompiledFunction)?
@@ -551,15 +811,24 @@ extension CodeGenerator {
 				declaredNames.insert(attribute.variable.name)
 				let function = try compileAccessor(attribute, type, index, &runtime)
 				setLine(position)
-				try emitClassCall(runtime.classIntrinsics.addMethod, type, name: attribute.variable.name, function: function, at: position)
+				let native = try memberNative(.method, at: position, runtime)
+				try emitClassCall(native, type, name: attribute.variable.name, function: function, at: position)
+				noteEarlyMember(native, type, name: attribute.variable.name, function, at: position, runtime)
 			}
-			if let container = attribute.traits.containerType {
+			if attribute.requirement != nil {
+				let mark = nextRegister
+				let key = try allocate(at: position)
+				builder.emitLoadInt(key, Runtime.attributeKey(declaredBy: type, index: index))
+				try emitAttributeRequirement(attribute, key: key, &runtime)
+				release(to: mark)
+			}
+			if let container = traits.containerType {
 				let mark = nextRegister
 				let key = try allocate(at: position)
 				builder.emitLoadInt(key, Runtime.attributeKey(declaredBy: type, index: index))
 				try emitAttributeContainerType(container, key: key, at: position, &runtime)
 				release(to: mark)
-			} else if let shape = attribute.traits.shape {
+			} else if let shape = traits.shape {
 				// `has @.a[2;3]`: the class is told, when its body runs,
 				// what the arrays are made from; the sizes are read when
 				// an object is made.
@@ -569,17 +838,27 @@ extension CodeGenerator {
 				try emitAttributeShape(attribute, shape, key: key, at: position, &runtime)
 				release(to: mark)
 			}
-			if attribute.traits.constraint != nil || attribute.traitDefault != nil {
+			let startsAsMu = CodeGenerator.isDeclaredMu(attribute)
+			let hasConstraint = traits.constraint != nil || attribute.traitDefault != nil || startsAsMu
+			if hasConstraint {
 				let mark = nextRegister
 				let key = try allocate(at: position)
 				builder.emitLoadInt(key, Runtime.attributeKey(declaredBy: type, index: index))
 				try emitAttributeTraits(attribute, key: key, at: position, &runtime)
 				release(to: mark)
 			}
+			if !traits.customTraits.isEmpty || attribute.requirement != nil || traits.containerType != nil
+				|| traits.shape != nil || hasConstraint
+			{
+				// What the class is told here is computed in the scope of
+				// the body: nothing that can be done ahead of it.
+				spoilEarlyBuild()
+			}
 			if let value = attribute.defaultValue {
 				let function = try compileAttributeDefault(value, name: attribute.storageName, &runtime)
 				setLine(position)
 				try emitClassCall(runtime.classIntrinsics.setAttributeDefault, type, index: index, function: function, at: position)
+				noteEarlyDefault(of: type, index: index, function, at: position, runtime)
 			}
 		}
 	}
@@ -649,6 +928,10 @@ extension CodeGenerator {
 			guard method.keyword == .method else {
 				throw notYetImplemented("A proto submethod", at: position)
 			}
+			if type != nil {
+				// The candidates join a dispatcher that is made here.
+				spoilEarlyBuild()
+			}
 			declaredNames.insert(name)
 			let function = try compileMethod(method, &runtime)
 			setLine(position)
@@ -679,14 +962,18 @@ extension CodeGenerator {
 				guard method.keyword == .method else {
 					throw notYetImplemented("A multi submethod", at: position)
 				}
-				native = runtime.classIntrinsics.addMultiMethod
+				native = try memberNative(.multi, at: position, runtime)
 			} else {
 				let key = method.keyword.rawValue + " " + name
 				if singles.contains(key) {
 					throw SyntaxError(
 						.custom(
 							typeName: "X::Method::Duplicate",
-							fields: [SyntaxError.Field("method", .string(name))],
+							fields: [
+								SyntaxError.Field("method-type", .string(method.keyword.rawValue)),
+								SyntaxError.Field("method", .string(name)),
+								SyntaxError.Field("typename", .string(packageName)),
+							],
 							message: "Package '\(packageName)' already has a \(method.keyword.rawValue) '\(name)' (did you mean to declare a multi method?)"
 						),
 						at: position,
@@ -694,18 +981,27 @@ extension CodeGenerator {
 					)
 				}
 				singles.insert(key)
-				native = method.keyword == .submethod ? runtime.classIntrinsics.addSubmethod : runtime.classIntrinsics.addMethod
+				native = try memberNative(method.keyword == .submethod ? .submethod : .method, at: position, runtime)
 			}
 			let function = try compileMethod(method, handlesTraits: true, &runtime)
 			setLine(position)
 			if CodeGenerator.hasLateTraits(custom: method.customTraits, builtin: method.builtinTraits, signature: method.signature) {
 				try emitMethodWithTraits(method, function, native, type, name: name, at: position, &runtime)
+				if type != nil {
+					// The traits run in the scope of the body.
+					spoilEarlyBuild()
+				}
 				continue
 			}
 			try emitClassCall(native, type, name: name, function: function, at: position)
+			noteEarlyMember(native, type, name: name, function, at: position, runtime)
 		}
 		// The regexes declared as methods: `token`, `rule`, `regex`.
-		declaredNames.formUnion(try emitRegexMethods(statements, type, &runtime))
+		let regexNames = try emitRegexMethods(statements, type, &runtime)
+		if type != nil, !regexNames.isEmpty {
+			spoilEarlyBuild()
+		}
+		declaredNames.formUnion(regexNames)
 		return declaredNames
 	}
 
@@ -781,8 +1077,9 @@ extension CodeGenerator {
 		info.absentType = info.type
 		builder.declareParameter(0, info)
 		// A method takes any named argument: the ones it has no parameter
-		// for are passed over.
-		builder.ignoresUnexpectedNamed = true
+		// for are passed over. Not so in a class declared `is hidden`,
+		// whose methods take what they declare and nothing else.
+		builder.ignoresUnexpectedNamed = !isHiddenClass(currentClass, runtime)
 		var names = variableRegisters[scope] ?? [:]
 		names[CodeGenerator.selfName] = Register(0)
 		if let variable = invocant?.variable {
@@ -849,10 +1146,62 @@ extension CodeGenerator {
 		return CompiledFunction(code: code, captureNames: captureNames)
 	}
 
+	// Refuses the default value of an attribute declared in a block or a
+	// routine of the body when it names something that block or routine
+	// declares. The value is computed when an object is made, by a function
+	// of the body of the class, and what the block declared is not there
+	// to be read.
+	@inline(never)
+	func refuseEnclosedDefault(_ value: AttributeDefault) throws {
+		var enclosed: Set<String> = []
+		var foundBody = false
+		var scope = environment.parent(of: value.scope)
+		while let current = scope, !foundBody {
+			switch environment.kind(of: current) {
+			case .some(.classBody), .some(.roleBody), .none:
+				foundBody = true
+			default:
+				for declared in environment.declarations(in: current) {
+					enclosed.insert(declared.name)
+				}
+				scope = environment.parent(of: current)
+			}
+		}
+		enclosed.remove(CodeGenerator.selfName)
+		guard !enclosed.isEmpty else {
+			return
+		}
+		var named: String? = nil
+		TreeSurvey.visit(value.expression, reach: .unit) { expression in
+			var name: String? = nil
+			switch expression.kind {
+			case .variable(let variable):
+				if !variable.isQualified && variable.twigil == nil {
+					name = variable.text
+				}
+			case .call(let call):
+				name = "&" + call.name.text
+			case .termName(let term):
+				name = term.text
+			default:
+				break
+			}
+			if named == nil, let name, enclosed.contains(name) {
+				named = name
+			}
+		}
+		if let named {
+			throw notYetImplemented(
+				"A default value of an attribute that uses '\(named)' of the block or routine the attribute is declared in",
+				at: value.expression.range.lowerBound)
+		}
+	}
+
 	// The default value of an attribute: a function of the object being
 	// constructed, which is `self` in the expression, that returns what the
 	// expression gives. The runtime assigns it to the attribute.
 	mutating func compileAttributeDefault(_ value: AttributeDefault, name: String, _ runtime: inout Runtime) throws -> CompiledFunction {
+		try refuseEnclosedDefault(value)
 		let position = value.expression.range.lowerBound
 		beginFunction(kind: .routine, name: name, parameterCount: 1, closureType: .block, at: position)
 		defer { endFunction() }
@@ -891,9 +1240,18 @@ extension CodeGenerator {
 		let outerClass = currentClass
 		currentClass = type
 		defer { currentClass = outerClass }
+		for statement in declaration.body.statements {
+			if case .expression(let expression) = statement.kind, case .method(let method) = expression.kind {
+				methodStatements.insert(method.body.range.lowerBound)
+			}
+		}
 		let mark = nextRegister
 		let scratch = try allocate(at: position)
-		try emitBlock(declaration.body, into: scratch, &runtime)
+		// A class that was only announced and then added to is a class
+		// with nothing of its own: the term that announced it does not run.
+		if !CodeGenerator.isQuietStubBody(declaration.body) {
+			try emitBlock(declaration.body, into: scratch, &runtime)
+		}
 		release(to: mark)
 		let pooled = builder.constant(typeObject: type)
 		builder.emit(.loadConst, target, pooled)
@@ -920,7 +1278,100 @@ extension CodeGenerator {
 			emitLoad(location, into: target)
 			return
 		}
+		if declaration.scope == nil, try emitMethodOfContextClass(declaration, named: name, at: position, into: target, &runtime) {
+			return
+		}
+		if declaration.scope == nil, usesValue(ofMethodAt: declaration.body.range.lowerBound),
+			try emitDeclaredMethod(named: name, at: position, into: target, &runtime)
+		{
+			return
+		}
 		builder.emit(.loadNil, target)
+	}
+
+	// Tells whether the value of a method declaration is used: the
+	// declaration is part of a larger expression (`our &m = method m { … }`).
+	// One that is a statement by itself leaves a value nobody reads, and
+	// nothing is looked up for it.
+	func usesValue(ofMethodAt place: Int) -> Bool {
+		!methodStatements.contains(place)
+	}
+
+	// A named method of a class where its declaration stands as a value:
+	// the method itself, which the class was given at the entry of the
+	// scope around it, asked for by name when the code runs. Returns false,
+	// having emitted nothing, outside of a class.
+	@inline(never)
+	mutating func emitDeclaredMethod(named name: String, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		guard let type = currentClass, runtime.types.isClass(type) else {
+			return false
+		}
+		let mark = nextRegister
+		let lookup = try allocate(2, at: position)
+		let pooled = builder.constant(typeObject: type)
+		builder.emit(.loadConst, lookup, pooled)
+		let text = builder.constant(string: name)
+		builder.emit(.loadConst, lookup.advanced(by: 1), text)
+		setLine(position)
+		builder.emitCallNative(runtime.classIntrinsics.methodCallable, lookup, argumentCount: 2)
+		let found = builder.newLabel()
+		let done = builder.newLabel()
+		builder.emitJumpIfPresent(lookup, to: found)
+		builder.emit(.loadNil, target)
+		builder.emitJump(to: done)
+		builder.bind(found)
+		builder.emit(.move, target, lookup)
+		builder.bind(done)
+		release(to: mark)
+		return true
+	}
+
+	// A named method declared by a text that is compiled while the body
+	// or a method of a class runs, outside of any class the text itself
+	// declares: the method is added to that class, which is complete or
+	// being built, where the declaration stands. False when the
+	// declaration is none of that kind.
+	@inline(never)
+	mutating func emitMethodOfContextClass(
+		_ declaration: MethodDeclaration,
+		named name: String,
+		at position: Int,
+		into target: Register,
+		_ runtime: inout Runtime
+	) throws -> Bool {
+		guard isEvaluatedText, environment.contextNamesClass, let type = currentClass, type == environment.contextClass,
+			runtime.types.isClass(type), let outer = environment.parent(of: declaration.body.scope)
+		else {
+			return false
+		}
+		switch environment.nearestPackage(from: outer) {
+		case .classBody?, .roleBody?:
+			// A member of a class or a role of the text itself, which
+			// was given to it with the others.
+			return false
+		default:
+			break
+		}
+		guard declaration.multiplicity != .proto else {
+			throw notYetImplemented("A proto method added to a class by a text compiled while the program runs", at: position)
+		}
+		let wasAugmenting = isAugmenting
+		isAugmenting = true
+		defer { isAugmenting = wasAugmenting }
+		let native: NativeID
+		if declaration.multiplicity == .multi {
+			guard declaration.keyword == .method else {
+				throw notYetImplemented("A multi submethod", at: position)
+			}
+			native = try memberNative(.multi, at: position, runtime)
+		} else {
+			native = try memberNative(declaration.keyword == .submethod ? .submethod : .method, at: position, runtime)
+		}
+		let function = try compileMethod(declaration, &runtime)
+		setLine(position)
+		try emitClassCall(native, type, name: name, function: function, at: position)
+		builder.emit(.loadNil, target)
+		return true
 	}
 
 	// `my method name { … }` outside the body of a class or a role, in a

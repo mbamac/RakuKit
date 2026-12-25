@@ -108,6 +108,18 @@ struct TypeRecord {
 	var subsetInfo: UnsafeMutablePointer<SubsetRecord>?
 }
 
+// What the declaration of a type says about which version of it this is
+// (`class A:ver<1.2>:auth<me>:api<2>`).
+struct TypeVersion {
+	// The version as the declaration gave it, an object the table keeps
+	// alive; absent when the declaration named none.
+	var version: Value
+	// Who the type is by and the interface it promises; empty when the
+	// declaration named none.
+	var authority: String
+	var api: String
+}
+
 // The table proper lives at a fixed address, because the collector reaches it
 // through the context pointer of a root source while the owning struct is
 // free to move.
@@ -137,6 +149,27 @@ struct TypeTableStorage {
 	var cacheOffset = TypeTableStorage.place(of: \TypeRecord.cache, "cache")
 	var cacheCapacityOffset = TypeTableStorage.place(of: \TypeRecord.cacheCapacity, "cacheCapacity")
 	var cacheEpochOffset = TypeTableStorage.place(of: \TypeRecord.cacheEpoch, "cacheEpoch")
+	// Which types have instances to finalize, and the objects that wait
+	// for it; see `FinalizationState`. A block of its own, because the
+	// collector is handed its address. The last field: nothing a lookup
+	// reads moves.
+	var finalization: UnsafeMutablePointer<FinalizationState>
+	// Number of attributes that were added to a class after instances of
+	// it could exist; each has its number in `AttributeRecord.lateOrder`.
+	// Behind everything a lookup reads, like the field above.
+	var lateAttributes: UInt32 = 0
+	// What the declarations of types said about their version, by the
+	// number of the type; only the few types declared with one have an
+	// entry. A block of its own, so that this structure stays plain
+	// memory that is copied without counting references; behind
+	// everything a lookup reads as well.
+	var versions = TypeTableStorage.makeVersions()
+
+	static func makeVersions() -> UnsafeMutablePointer<[UInt32: TypeVersion]> {
+		let versions = UnsafeMutablePointer<[UInt32: TypeVersion]>.allocate(capacity: 1)
+		versions.initialize(to: [:])
+		return versions
+	}
 
 	// The place of a stored field in a type record, in bytes from its
 	// start.
@@ -167,13 +200,16 @@ public struct TypeTable: ~Copyable {
 		// type is never 0.
 		records.initialize(to: TypeTable.makeRecord(name: "", parents: [], linearization: []))
 		storage = UnsafeMutablePointer<TypeTableStorage>.allocate(capacity: 1)
-		storage.initialize(to: TypeTableStorage(records: records, count: 1, capacity: 64, epoch: 1))
+		storage.initialize(to: TypeTableStorage(records: records, count: 1, capacity: 64, epoch: 1, finalization: FinalizationState.create()))
 	}
 
 	deinit {
 		let table = storage.pointee
+		FinalizationState.release(table.finalization)
 		TypeTable.releaseRecords(table)
 		table.records.deallocate()
+		table.versions.deinitialize(count: 1)
+		table.versions.deallocate()
 		storage.deallocate()
 	}
 
@@ -277,6 +313,8 @@ public struct TypeTable: ~Copyable {
 				appendConformance(role, to: id)
 			}
 		}
+		markDescendant(id)
+		inheritFinalization(id)
 		return id
 	}
 
@@ -473,6 +511,9 @@ public struct TypeTable: ~Copyable {
 		// A new method can change what any subtype resolves, so every cache
 		// is stale now.
 		storage.pointee.epoch &+= 1
+		if stored.kind == .code && name.id == storage.pointee.finalization.pointee.destroyName.id {
+			noteDestroyer(of: type)
+		}
 	}
 
 	/// Gives a type a fallback: what runs when a method is called that
@@ -672,6 +713,9 @@ public struct TypeTable: ~Copyable {
 				heap.markRoot(.object(info.pointee.refinement))
 			}
 			index += 1
+		}
+		for version in table.versions.pointee.values where version.version.holdsReference {
+			heap.markRoot(version.version)
 		}
 	}
 }

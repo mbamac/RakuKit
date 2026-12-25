@@ -90,7 +90,7 @@ enum TextLines {
 		}
 		var limit = Int.max
 		if arguments.count == 2 {
-			let given = runtime.heap.decont(arguments[1])
+			let given = runtime.plainNum(runtime.heap.decont(arguments[1]))
 			let unlimited = runtime.heap.typeID(of: given) == .whatever || (given.isNum && given.numValue == .infinity)
 			if !unlimited {
 				limit = max(0, try StringMethods.wholeNumber(&runtime, given))
@@ -103,7 +103,7 @@ enum TextLines {
 		if try runtime.namedFlag("count", of: arguments) {
 			return .int(Int64(lines.count))
 		}
-		return FileHandles.makeStrSeq(&runtime, lines)
+		return runtime.makeSeq(of: try Support.makeTexts(&runtime, lines, like: invocant))
 	}
 
 	// `.chomp`: the text without the line end it ends with, if it ends
@@ -126,7 +126,7 @@ enum TextLines {
 		} else if let last = text.last, last.isNewline {
 			text.removeLast()
 		}
-		return runtime.heap.makeStr(String(text))
+		return try Support.makeText(&runtime, String(text), like: invocant)
 	}
 
 	// Registered behind everything else, so that the native functions
@@ -155,9 +155,9 @@ enum TextLines {
 			count = number.isInt ? Int(clamping: number.intValue) : (runtime.intSign(number) < 0 ? -1 : Int.max)
 		}
 		if count < 0 {
-			return runtime.heap.makeStr(String(text))
+			return try Support.makeText(&runtime, String(text), like: invocant)
 		}
-		return runtime.heap.makeStr(text.count > count ? String(text.dropLast(count)) : "")
+		return try Support.makeText(&runtime, text.count > count ? String(text.dropLast(count)) : "", like: invocant)
 	}
 
 	// `chop TEXT`, `chop TEXT, N`: what `.chop` of the text gives.

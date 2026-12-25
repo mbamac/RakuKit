@@ -85,7 +85,7 @@ enum TreeSurvey {
 				}
 			case .constantDeclaration:
 				found.constants.append(expression)
-			case .package, .classDeclaration, .roleDeclaration, .subsetDeclaration, .anonymousClass:
+			case .package, .classDeclaration, .roleDeclaration, .subsetDeclaration, .anonymousClass, .typeAugmentation:
 				found.packageBlocks.append(expression)
 			case .enumDeclaration(let declaration):
 				found.enums.append(declaration)
@@ -543,23 +543,8 @@ enum TreeSurvey {
 		var found: [Expr] = []
 		visit(statements, reach: .scope) { expression in
 			switch expression.kind {
-			case .package, .classDeclaration, .roleDeclaration, .subsetDeclaration, .anonymousClass:
+			case .package, .classDeclaration, .roleDeclaration, .subsetDeclaration, .anonymousClass, .typeAugmentation:
 				found.append(expression)
-			default:
-				break
-			}
-		}
-		return found
-	}
-
-	/// The classes declared anywhere in the statements, in source order,
-	/// a class before the classes declared in its body.
-	static func classes(in statements: [Statement]) -> [ClassDeclaration] {
-		var found: [ClassDeclaration] = []
-		visit(statements, reach: .unit) { expression in
-			switch expression.kind {
-			case .classDeclaration(let declaration), .anonymousClass(let declaration):
-				found.append(declaration)
 			default:
 				break
 			}
@@ -593,38 +578,117 @@ enum TreeSurvey {
 		return found
 	}
 
-	/// The roles declared anywhere in the statements, in source order.
-	static func roles(in statements: [Statement]) -> [RoleDeclaration] {
-		var found: [RoleDeclaration] = []
+	/// The types a unit declares and adds to, each kind in source order,
+	/// a type before the ones declared in its body.
+	struct TypeDeclarations {
+		var roles: [RoleDeclaration] = []
+		/// Those written as a term that declares nothing are among them.
+		var classes: [ClassDeclaration] = []
+		/// Where the names stand of the classes written as a term that
+		/// declares nothing (`class { … }`, `anon class Foo { … }`).
+		var undeclaredClassPlaces: Set<Int> = []
+		var subsets: [SubsetDeclaration] = []
+		/// The bodies written with `augment`.
+		var augmentations: [TypeAugmentation] = []
+	}
+
+	/// Everything that declares or adds to a type anywhere in the
+	/// statements, found in one walk: the tree of a unit is large, and
+	/// each kind asked for on its own would walk all of it again.
+	static func typeDeclarations(in statements: [Statement]) -> TypeDeclarations {
+		var found = TypeDeclarations()
 		visit(statements, reach: .unit) { expression in
-			if case .roleDeclaration(let declaration) = expression.kind {
-				found.append(declaration)
+			switch expression.kind {
+			case .classDeclaration(let declaration):
+				found.classes.append(declaration)
+			case .anonymousClass(let declaration):
+				found.classes.append(declaration)
+				found.undeclaredClassPlaces.insert(declaration.nameRange.lowerBound)
+			case .roleDeclaration(let declaration):
+				found.roles.append(declaration)
+			case .subsetDeclaration(let declaration):
+				found.subsets.append(declaration)
+			case .typeAugmentation(let augmentation):
+				found.augmentations.append(augmentation)
+			default:
+				break
 			}
 		}
 		return found
 	}
 
-	/// The subsets declared anywhere in the statements, in source order.
-	static func subsets(in statements: [Statement]) -> [SubsetDeclaration] {
-		var found: [SubsetDeclaration] = []
-		visit(statements, reach: .unit) { expression in
-			if case .subsetDeclaration(let declaration) = expression.kind {
-				found.append(declaration)
-			}
-		}
-		return found
-	}
-
-	/// The attributes declared directly in the body of a class, in source
-	/// order.
-	static func attributes(in statements: [Statement]) -> [AttributeDeclaration] {
+	/// The attributes of a body that declares `count` of them: the same
+	/// list as ``attributes(in:)`` gives. A body nearly always declares
+	/// its attributes among its own statements; when that many stand
+	/// there, nothing lies deeper, and the blocks and methods of the body
+	/// are not walked.
+	static func attributes(in statements: [Statement], declaring count: Int) -> [AttributeDeclaration] {
 		var found: [AttributeDeclaration] = []
 		visit(statements, reach: .scope) { expression in
-			if case .attributeDeclaration(let declaration) = expression.kind {
+			switch expression.kind {
+			case .attributeDeclaration(let declaration):
 				found.append(declaration)
+			case .attributeGroup(let declarations):
+				found.append(contentsOf: declarations)
+			default:
+				break
 			}
 		}
-		return found
+		if found.count == count {
+			return found
+		}
+		return attributes(in: statements)
+	}
+
+	/// The attributes of a class, a role or a body that adds to a class,
+	/// in source order; those declared several at once (`has ($a, $.b)`)
+	/// each on its own.
+	///
+	/// An attribute belongs to the nearest body around its declaration,
+	/// wherever in that body it stands: in a block, in a routine or in a
+	/// method as much as among the statements of the body. The ones of a
+	/// class or a role declared inside are that one's own.
+	static func attributes(in statements: [Statement]) -> [AttributeDeclaration] {
+		var found: [AttributeDeclaration] = []
+		var innerBodies: [[Statement]] = []
+		visit(statements, reach: .unit) { expression in
+			switch expression.kind {
+			case .attributeDeclaration(let declaration):
+				found.append(declaration)
+			case .attributeGroup(let declarations):
+				found.append(contentsOf: declarations)
+			case .classDeclaration(let declaration), .anonymousClass(let declaration):
+				innerBodies.append(declaration.body.statements)
+			case .roleDeclaration(let declaration):
+				innerBodies.append(declaration.body.statements)
+			case .typeAugmentation(let augmentation):
+				innerBodies.append(augmentation.body.statements)
+			default:
+				break
+			}
+		}
+		guard !innerBodies.isEmpty, !found.isEmpty else {
+			return found
+		}
+		// The walk has no way to pass a body by, so what the bodies inside
+		// declare is taken out afterwards; an attribute is told by where
+		// its variable stands.
+		var foreign: Set<Int> = []
+		for body in innerBodies {
+			visit(body, reach: .unit) { expression in
+				switch expression.kind {
+				case .attributeDeclaration(let declaration):
+					foreign.insert(declaration.variable.range.lowerBound)
+				case .attributeGroup(let declarations):
+					for declaration in declarations {
+						foreign.insert(declaration.variable.range.lowerBound)
+					}
+				default:
+					break
+				}
+			}
+		}
+		return found.filter { !foreign.contains($0.variable.range.lowerBound) }
 	}
 
 	/// The methods declared directly in the body of a class, in source
@@ -1339,7 +1403,7 @@ enum TreeSurvey {
 			visit(contextualizer.content, reach: reach, body, each: each)
 		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup, .enumDeclaration,
 			.match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .signatureBinding, .signatureLiteral,
-			.dimensionSubscript:
+			.dimensionSubscript, .typeAugmentation, .alsoTrait, .attributeGroup:
 			// Kept out of this function, like the expressions of roles.
 			visitLaterExpression(expression, reach: reach, body, each: each)
 		case .phaser(let phaser):
@@ -1485,6 +1549,17 @@ enum TreeSurvey {
 			}
 			if reach != .scope {
 				visit(declaration.body.statements, reach: reach, body, each: each)
+			}
+		case .typeAugmentation(let augmentation):
+			// As for a class: the body runs where it stands, in a scope
+			// of its own.
+			for role in augmentation.roles {
+				if let arguments = role.arguments {
+					visit(arguments.list, reach: reach, body, each: each)
+				}
+			}
+			if reach != .scope {
+				visit(augmentation.body.statements, reach: reach, body, each: each)
 			}
 		case .signatureBinding(let binding):
 			// The parameters are bound in the frame the declaration

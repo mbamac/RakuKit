@@ -167,6 +167,10 @@ enum ListMethods {
 	// element never assigned; anything else the list `.list` gives.
 	static func anyList(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isDerivedObject(runtime, invocant), runtime.isRange(invocant), let own = try Support.ownValues(&runtime, invocant) {
+			// A class derived from `Range` says itself what it holds.
+			return own
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let source = runtime.heap.keep(try listOf(&runtime, invocant))
@@ -546,6 +550,10 @@ enum ListMethods {
 		guard runtime.heap.isList(invocant) else {
 			try Support.warnUndefinedNumeric(&runtime, invocant)
 			return .int(0)
+		}
+		if let count = try Support.ownCount(&runtime, invocant) {
+			// A class derived from a list says itself how many it has.
+			return count
 		}
 		if runtime.reach(of: invocant) >= .lazy {
 			throw runtime.asFailure(runtime.lazyListRefused(".elems"))

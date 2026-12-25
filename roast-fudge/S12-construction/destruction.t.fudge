@@ -1,0 +1,6 @@
+# Concurrency is a later stage: the marker replaces the line "await start {"
+# with "do {" (the rest of the emitted line is a comment that swallows the
+# original text), so the loop that forces garbage collection runs in the main
+# thread and all six assertions stay.
+@@ await start {
+#?rakukit emit do { # 'stage 53: start and await'

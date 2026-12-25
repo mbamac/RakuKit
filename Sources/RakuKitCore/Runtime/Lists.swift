@@ -667,7 +667,13 @@ extension Runtime {
 		if types.isSubtype(type, of: .slip) {
 			flags.insert(.slip)
 		}
-		let list = heap.allocate(type: type, fieldCount: ListLayout.fieldCount, payloadKind: .list, aux: flags.rawValue)
+		var fieldCount = ListLayout.fieldCount
+		if type != .list && type != .array && type != .slip {
+			// An object of a class has room for the attributes behind
+			// the fields of the list.
+			fieldCount = instanceFieldCount(of: type, atLeast: fieldCount)
+		}
+		let list = heap.allocate(type: type, fieldCount: fieldCount, payloadKind: .list, aux: flags.rawValue)
 		heap.setField(list, ListLayout.count, .int(0))
 		if capacity > 0 {
 			let scope = heap.openScope()

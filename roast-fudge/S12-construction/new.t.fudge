@@ -1,0 +1,2 @@
+# The inherited todo marker is dropped: the assertion passes.
+~~ dies-ok { RT71706::Artie.new }, 'die trying to instantiate missing class';

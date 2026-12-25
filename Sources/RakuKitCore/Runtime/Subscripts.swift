@@ -156,7 +156,10 @@ extension Runtime {
 	// memory.
 	@inline(never)
 	mutating func elementCountThroughMethod(_ receiver: Value) throws(Raise) -> Int64? {
-		guard hasSubscriptMethod(classSupport.atPos, receiver), !heap.isList(receiver), let name = symbols.lookup("elems"),
+		// A list of a class with its own `elems` is asked like any other
+		// object; the built-in method of lists is not code and is passed
+		// over, so a list without one counts its elements itself.
+		guard hasSubscriptMethod(classSupport.atPos, receiver), let name = symbols.lookup("elems"),
 			findMethod(name, on: receiver).kind == .code
 		else {
 			return nil
@@ -1240,7 +1243,11 @@ extension Runtime {
 			heap.protect(.object(descriptor))
 		}
 		let keys = heap.keep(makeHash())
-		let hash = heap.allocate(type: type, fieldCount: HashLayout.objectFieldCount, payloadKind: .hash)
+		let hash = heap.allocate(
+			type: type,
+			fieldCount: type == .hash ? HashLayout.objectFieldCount : instanceFieldCount(of: type, atLeast: HashLayout.objectFieldCount),
+			payloadKind: .hash
+		)
 		heap.setField(hash, HashLayout.count, .int(0))
 		heap.setField(hash, HashLayout.used, .int(0))
 		if !descriptor.isNull {
@@ -1431,8 +1438,15 @@ extension Runtime {
 	public static let objectHashLiteralTypeName = "Hash[Mu,Mu,Any]"
 
 	/// Tells whether an associative object keeps its keys as objects.
+	///
+	/// A hash of a class has the fields of such a hash whether it is one
+	/// or not, with its attributes behind them: what tells is the object
+	/// that holds the keys.
+	// Always inlined: it reads one header and one field, and called as an
+	// ordinary method it is handed a copy of the whole runtime.
+	@inlinable @inline(__always)
 	public func isObjectHash(_ hash: ObjRef) -> Bool {
-		Int(heap.header(of: hash).fieldCount) == HashLayout.objectFieldCount
+		Int(heap.header(of: hash).fieldCount) >= HashLayout.objectFieldCount && heap.field(hash, HashLayout.keyObjects).isObject
 	}
 
 	/// The type object the keys of a hash that keeps them as objects have

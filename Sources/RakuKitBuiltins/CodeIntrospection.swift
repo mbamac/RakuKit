@@ -109,6 +109,7 @@ enum CodeIntrospection {
 
 	// `CallFrame.new(LEVEL)`: what `callframe(LEVEL)` gives.
 	static func frameNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.refuseDerived(&runtime, arguments[0])
 		guard arguments.count <= 2, let routine = runtime.findRoutine("callframe") else {
 			try Support.expect(2, arguments, "new", &runtime)
 			return runtime.nilValue

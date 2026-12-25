@@ -61,9 +61,9 @@ enum NumericOperators {
 			throw Support.noCandidateForMu(&runtime, "prefix:<+>")
 		}
 		let value = runtime.heap.decont(arguments[0])
-		if Ordering.isRealObject(&runtime, value) {
-			// A real number already: what its own `Numeric` gives, which
-			// is the object unless the class says otherwise.
+		if Ordering.isRealObject(&runtime, value) || (runtime.heap.isComplex(value) && runtime.types.isClass(runtime.heap.typeID(of: value))) {
+			// A number already: what its own `Numeric` gives, which is
+			// the object unless the class says otherwise.
 			return runtime.heap.decont(try runtime.callMethod(runtime.names.numeric, on: value))
 		}
 		let number = try ComplexNumbers.numberOrFailure(&runtime, arguments[0])
@@ -125,7 +125,7 @@ enum NumericOperators {
 			return runtime.heap.typeID(of: magnitude) == .int ? magnitude : runtime.makeInt(magnitude, ofType: .int)
 		}
 		if runtime.heap.isRational(value) {
-			return Rationals.absolute(&runtime, value)
+			return try Rationals.absolute(&runtime, value)
 		}
 		if runtime.heap.isComplex(value) {
 			return .num(runtime.heap.complexParts(of: value).magnitude)

@@ -1454,6 +1454,14 @@ extension Runtime {
 	@inline(never)
 	mutating func noMatchingCandidate(_ dispatcher: ObjRef, _ call: CallArguments) -> Raise {
 		let all = candidates(of: .object(dispatcher))
+		if call.positionalCount > 1 {
+			// The constructor every class inherits stands among the
+			// candidates of a `new` a class declares: positional arguments
+			// none of them takes are refused the way it refuses them.
+			for candidate in all where signatureFlags(ofCandidate: candidate.ref).contains(.defaultConstructor) {
+				return constructorTakesNoPositionals(call.positional[0])
+			}
+		}
 		// When the signature of a candidate shows a condition (a `where`,
 		// or a subset as a type, which is shown as one), the arguments
 		// are listed as what they are, not as their types: the types do

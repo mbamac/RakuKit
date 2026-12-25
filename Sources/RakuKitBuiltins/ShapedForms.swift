@@ -180,11 +180,11 @@ enum ShapedForms {
 	// values given: a single list gives its elements, several arguments
 	// are one element each. The descriptor is null for untyped elements.
 	static func new(
-		_ runtime: inout Runtime, _ arguments: Arguments, _ descriptor: ObjRef, _ sizes: [Int]
+		_ runtime: inout Runtime, _ arguments: Arguments, _ descriptor: ObjRef, _ sizes: [Int], type: TypeID = .array
 	) throws(Raise) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let array = runtime.heap.keep(try runtime.makeShapedArray(descriptor: descriptor, shape: sizes))
+		let array = runtime.heap.keep(try runtime.makeShapedArray(descriptor: descriptor, shape: sizes, type: type))
 		try store(&runtime, array, arguments)
 		return array
 	}

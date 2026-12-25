@@ -313,9 +313,31 @@ extension Expr {
 			for role in declaration.roles {
 				head.append("does \(role.text)")
 			}
-			let parts = TreeText.export(declaration.export) + TreeText.deprecation(declaration.deprecation)
+			for parent in declaration.hiddenParents {
+				head.append("hides \(parent.text)")
+			}
+			if declaration.isRW {
+				head.append("is rw")
+			}
+			if declaration.isHidden {
+				head.append("is hidden")
+			}
+			let parts = TreeText.adverbs(declaration.adverbs) + TreeText.export(declaration.export)
+				+ TreeText.deprecation(declaration.deprecation)
 				+ TreeText.customTraits(declaration.customTraits) + [declaration.body.treeDescription]
 			return TreeText.list(head.joined(separator: " "), parts)
+		case .typeAugmentation(let augmentation):
+			// `(augment class Name does Role (block …))`.
+			var head = ["augment", augmentation.isGrammar ? "grammar" : "class", augmentation.name.text]
+			for role in augmentation.roles {
+				head.append("does \(role.text)")
+			}
+			return TreeText.list(head.joined(separator: " "), [augmentation.body.treeDescription])
+		case .alsoTrait(let trait):
+			return "(also \(trait))"
+		case .attributeGroup(let attributes):
+			return TreeText.list(
+				"has-group", attributes.map { Expr(kind: .attributeDeclaration($0), range: $0.variable.range).treeDescription })
 		case .attributeDeclaration(let attribute):
 			// An attribute declared without a twigil shows the way it is
 			// written: `(has $x)`.
@@ -327,6 +349,20 @@ extension Expr {
 				attribute.hasLexicalAlias ? attribute.variable.sigil.rawValue + attribute.variable.name : attribute.variable.text)
 			var parts = TreeText.variableTraits(attribute.traits)
 			parts += TreeText.deprecation(attribute.deprecation)
+			if let requirement = attribute.requirement {
+				if let reason = requirement.reason {
+					parts.append("(is required \(reason.treeDescription))")
+				} else {
+					parts.append("(is required)")
+				}
+			}
+			if attribute.isReadonly {
+				parts.append("(is readonly)")
+			}
+			if let buildMode = attribute.buildMode {
+				// `(is built)`, `(is built notBuilt)`, `(is built bound)`.
+				parts.append(buildMode == .built ? "(is built)" : "(is built \(buildMode.rawValue))")
+			}
 			if let defaultValue = attribute.defaultValue {
 				parts.append("(= \(defaultValue.expression.treeDescription))")
 			}
@@ -390,7 +426,13 @@ extension Expr {
 			for role in declaration.roles {
 				head.append("does \(role.text)")
 			}
-			var parts = TreeText.export(declaration.export)
+			for parent in declaration.parents {
+				head.append("is \(parent.text)")
+			}
+			if declaration.isRW {
+				head.append("is rw")
+			}
+			var parts = TreeText.adverbs(declaration.adverbs) + TreeText.export(declaration.export)
 			if let signature = declaration.signature {
 				parts.append(signature.treeDescription)
 			}
@@ -509,7 +551,9 @@ extension Expr {
 			// `(definite Int:D)`, with the arguments after it when there are any.
 			return TreeText.list("definite \(type.text)", type.arguments.map { TreeText.arguments($0.list) } ?? [])
 		case .packageLookup(let lookup):
-			return "(lookup \(lookup.package.text) \(TreeText.quoted(lookup.symbol)))"
+			// `(lookup GLOBAL "A")`, with `(adverb exists True)` after it when adverbs are written.
+			return TreeText.list(
+				"lookup \(lookup.package.text) \(TreeText.quoted(lookup.symbol))", TreeText.adverbs(lookup.adverbs))
 		case .enumDeclaration(let declaration):
 			// `(my enum A (keys a b c) values)`.
 			var head: [String] = []

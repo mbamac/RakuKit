@@ -24,6 +24,7 @@ enum LateRoutines {
 		for name in ["chars", "words", "elems", "keys", "values"] {
 			let method = runtime.symbols.intern(name)
 			let alone = name == "elems"
+			let counts = name == "chars"
 			runtime.registerRoutine(name) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 				guard arguments.count > 0 else {
 					throw runtime.fail(.wrongArgumentCount, "\(name) takes at least 1 argument, but got 0")
@@ -31,6 +32,11 @@ enum LateRoutines {
 				if alone {
 					try ArrayMutation.refuseNamed(&runtime, arguments, name)
 					try Support.expect(1, arguments, name, &runtime)
+				}
+				if counts, arguments.count == 1, runtime.heap.isStr(runtime.heap.decont(arguments[0])) {
+					// A string is counted as the text it holds, whatever a
+					// class derived from `Str` says.
+					return try StringMethods.coolChars(&runtime, arguments)
 				}
 				var rest: [Value] = []
 				var index = 1
@@ -54,7 +60,7 @@ enum LateRoutines {
 	static func listNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		let type = runtime.heap.typeID(of: invocant)
-		if type == .array {
+		if type == .array || (runtime.types.isClass(type) && runtime.types.isSubtype(type, of: .array)) {
 			// The shape asked for, or that of the array `new` was called on;
 			// the star asks for none.
 			let given = runtime.namedArgument("shape", of: arguments)
@@ -73,17 +79,17 @@ enum LateRoutines {
 				sizes = try runtime.shapeSizes(from: [given])
 			}
 			if let sizes {
-				return try ShapedForms.new(&runtime, arguments, descriptor, sizes)
+				return try ShapedForms.new(&runtime, arguments, descriptor, sizes, type: type)
 			}
 		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		// An empty list or array of a class derived from one of them, one
-		// without attributes of its own, which is then filled as its parent
-		// is.
+		// An empty list or array of a class derived from one of them, which
+		// is then filled as its parent is. No attribute of the class gets
+		// a value here: this constructor takes elements, not attributes.
 		var made = Value.absent
 		if type != .list && type != .slip && type != .array {
-			if runtime.types.isClass(type), runtime.types.slotCount(of: type) == 0, runtime.types.isSubtype(type, of: .list) {
+			if runtime.types.isClass(type), runtime.types.isSubtype(type, of: .list) {
 				made = runtime.heap.keep(try runtime.makeInstance(of: type))
 			}
 			guard !made.isAbsent, runtime.heap.isList(made) else {
@@ -100,6 +106,17 @@ enum LateRoutines {
 		}
 		guard isArray else {
 			return runtime.makeList(elements, type: type)
+		}
+		if !made.isAbsent, arguments.count > 1 {
+			let store = runtime.symbols.intern("STORE")
+			if runtime.findMethod(store, on: made).kind == .code {
+				// A class that says itself what an assignment to its
+				// objects means is given what the array is made of: the
+				// one argument as it is, or the list of several.
+				let given = arguments.count == 2 ? arguments[1] : runtime.heap.keep(runtime.makeList(elements))
+				_ = try runtime.callMethod(store, on: made, [given])
+				return made
+			}
 		}
 		if arguments.count == 2 && !arguments[1].isContainer {
 			let only = elements[0]
@@ -257,6 +274,7 @@ enum LateRoutines {
 	// `pull-one`. Any other value, a list or a `Seq` too, or more than one
 	// value, matches neither form of the constructor.
 	static func seqNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.refuseDerived(&runtime, arguments[0])
 		if arguments.count == 1 {
 			// No iterator: a sequence that has been read already, which is
 			// what the text of such a sequence stands for.

@@ -138,11 +138,15 @@ struct AttributeTraitParserTests {
 		#expect(second.traits.containerType?.name.text == "Blob")
 	}
 
-	@Test("traits of attributes that the parser does not know are not yet implemented", arguments: [
-		"class A { has $.x is required }",
-	])
-	func notYetImplemented(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	@Test("is required is kept in the node of the attribute")
+	func requiredTrait() throws {
+		let expressions = try bodyOfFirstClass("class A { has $.x is required }")
+		guard case .attributeDeclaration(let attribute) = expressions[0].kind else {
+			Issue.record("not an attribute")
+			return
+		}
+		#expect(attribute.requirement != nil)
+		#expect(attribute.requirement?.reason == nil)
 	}
 
 	@Test("a trait of an attribute nobody defines is unknown")
@@ -229,10 +233,10 @@ struct InvocantAndNameParserTests {
 @Suite("Parser: ::( … )")
 struct IndirectLookupParserTests {
 	@Test("a name in parentheses after two colons is a call of the lookup routine", arguments: [
-		TreeCase("::('Int')", #"(call INDIRECT-NAME-LOOKUP (str "Int"))"#),
-		TreeCase(#"::("Int")"#, #"(call INDIRECT-NAME-LOOKUP (str "Int"))"#),
+		TreeCase("::('Nope')", #"(call INDIRECT-NAME-LOOKUP (str "Nope"))"#),
+		TreeCase(#"::("Nope")"#, #"(call INDIRECT-NAME-LOOKUP (str "Nope"))"#),
 		TreeCase("::($x)", "(call INDIRECT-NAME-LOOKUP (var $x))"),
-		TreeCase("say ::('Int')", #"(call say (call INDIRECT-NAME-LOOKUP (str "Int")))"#),
+		TreeCase("say ::('Nope')", #"(call say (call INDIRECT-NAME-LOOKUP (str "Nope")))"#),
 	])
 	func lookup(_ testCase: TreeCase) throws {
 		try expectParsed(testCase)
@@ -240,6 +244,9 @@ struct IndirectLookupParserTests {
 
 	@Test("two colons before the name of a type are still that type", arguments: [
 		TreeCase("::Int", "(type Int)"),
+		// A name written out that a visible type goes by needs no lookup.
+		TreeCase("::('Int')", "(type Int)"),
+		TreeCase(#"say ::("Int")"#, "(call say (type Int))"),
 	])
 	func markedType(_ testCase: TreeCase) throws {
 		try expectParsed(testCase)

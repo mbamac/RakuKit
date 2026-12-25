@@ -45,6 +45,7 @@ enum ProcessVariables {
 		runtime.addMethod("name", to: vm, descriptionName)
 		runtime.addMethod("Str", to: vm, descriptionName)
 		runtime.addMethod("gist", to: vm, descriptionName)
+		runtime.addMethod("request-garbage-collection", to: vm, CoreFinalization.requestCollection)
 		runtime.addMethod("name", to: distro, descriptionName)
 		runtime.addMethod("Str", to: distro, descriptionName)
 		runtime.addMethod("gist", to: distro, descriptionName)

@@ -17,6 +17,103 @@ enum Support {
 		value.isObject && runtime.heap.header(of: value.ref).isTypeObject
 	}
 
+	/// What a constructor of a built-in type gives when it was called on a
+	/// class derived from that type: the value it made, as an object of
+	/// the class. No attribute of the class gets a value: such a
+	/// constructor takes what the built-in type is made of and nothing
+	/// else.
+	///
+	/// - Parameters:
+	///   - made: The value of the built-in type; it does not have to be
+	///     rooted, and for a list or a hash it is given up to the object.
+	///   - invocant: The invocant of the constructor.
+	/// - Returns: `made` for an invocant of a built-in type; the object of
+	///   the class otherwise. Not rooted.
+	@inline(__always)
+	static func asInstance(_ runtime: inout Runtime, _ made: Value, of invocant: Value) throws(Raise) -> Value {
+		// The types of the core have the lowest numbers, and none of them
+		// is a class: the common case ends here, without a call.
+		let type = runtime.heap.typeID(of: runtime.heap.decont(invocant))
+		if type.raw <= TypeID.complex.raw {
+			return made
+		}
+		return try asDerivedInstance(&runtime, made, of: type)
+	}
+
+	// ``asInstance(_:_:of:)`` for an invocant of a type outside the core.
+	@inline(never)
+	static func asDerivedInstance(_ runtime: inout Runtime, _ made: Value, of type: TypeID) throws(Raise) -> Value {
+		guard runtime.types.isClass(type) else {
+			return made
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(made)
+		return try runtime.makeInstance(of: type, holding: made)
+	}
+
+	/// Refuses the constructor of a built-in type called on a class
+	/// derived from that type, when the values of the type have no form an
+	/// object of a class could take: the constructor would give a value of
+	/// the built-in type, which is no instance of the class.
+	///
+	/// - Parameter invocant: The invocant of the constructor.
+	/// - Throws: ``Raise`` for an invocant of a class.
+	static func refuseDerived(_ runtime: inout Runtime, _ invocant: Value) throws(Raise) {
+		let type = runtime.heap.typeID(of: runtime.heap.decont(invocant))
+		if runtime.types.isClass(type) {
+			throw runtime.raise(
+				.notYetImplemented,
+				"Instances of the class \(runtime.types.name(of: type)), which inherits from a built-in type with a representation of its own, not yet implemented. Sorry."
+			)
+		}
+	}
+
+	/// The string a method of texts gives: a `Str`, or, called on an
+	/// instance of a class derived from `Str`, an object of that class.
+	/// No attribute of the class has a value then. A string that is a
+	/// number at once gives a plain `Str`.
+	///
+	/// - Parameters:
+	///   - text: The text of the result.
+	///   - model: The invocant, in rooted memory; it need not be a string.
+	/// - Returns: The string; not rooted.
+	@inline(__always)
+	static func makeText(_ runtime: inout Runtime, _ text: String, like model: Value) throws(Raise) -> Value {
+		let value = runtime.heap.decont(model)
+		if !runtime.heap.isStr(value) || runtime.heap.typeID(of: value) == .str {
+			return runtime.heap.makeStr(text)
+		}
+		return try makeDerivedText(&runtime, text, like: value)
+	}
+
+	// ``makeText(_:_:like:)`` for a string of another type than `Str`.
+	@inline(never)
+	static func makeDerivedText(_ runtime: inout Runtime, _ text: String, like model: Value) throws(Raise) -> Value {
+		let type = runtime.heap.typeID(of: model)
+		guard runtime.types.isClass(type), !Allomorphs.isAllomorph(runtime, model) else {
+			return runtime.heap.makeStr(text)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let plain = runtime.heap.keep(runtime.heap.makeStr(text))
+		return try runtime.makeInstance(of: type, holding: plain)
+	}
+
+	/// A list of strings, each made as ``makeText(_:_:like:)`` makes one.
+	///
+	/// - Returns: The list; not rooted.
+	static func makeTexts(_ runtime: inout Runtime, _ pieces: [String], like model: Value) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: pieces.count))
+		for piece in pieces {
+			let text = try makeText(&runtime, piece, like: model)
+			runtime.listPush(result, text)
+		}
+		return result
+	}
+
 	/// True for the type object `Mu` itself, read out of a container:
 	/// the one value the context prefixes have no candidate for.
 	static func isMuTypeObject(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
@@ -130,6 +227,65 @@ enum Support {
 		return runtime.heap.decont(try runtime.callMethod(method, on: value))
 	}
 
+	/// ``ownAnswer(_:_:of:)`` for a name whose symbol the caller keeps:
+	/// the question costs one look into the method table of the type,
+	/// with no search for the name.
+	@inline(__always)
+	static func ownAnswer(_ runtime: inout Runtime, _ method: Symbol, of operand: Value) throws(Raise) -> Value? {
+		let value = runtime.heap.decont(operand)
+		guard value.isObject, runtime.findMethod(method, on: value).kind == .code else {
+			return nil
+		}
+		return runtime.heap.decont(try runtime.callMethod(method, on: value))
+	}
+
+	/// Tells whether a value, outside of a container, is an instance of a
+	/// class: the question in front of ``ownAnswer(_:_:of:)`` where the
+	/// value is nearly always of a built-in type, which has no method
+	/// written in the language to ask for. The array and the hash of
+	/// every program are told by their type alone.
+	@inline(__always)
+	static func isDerivedObject(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		guard value.isObject else {
+			return false
+		}
+		let type = runtime.heap.typeID(of: value)
+		return type != .array && type != .hash && type != .list && type != .str && runtime.types.isClass(type)
+			&& !runtime.heap.header(of: value.ref).isTypeObject
+	}
+
+	/// The number of elements an instance of a class derived from a list
+	/// or a hash says it has, through a method `elems` of its own; nil
+	/// when it has none, or is of the built-in type itself.
+	///
+	/// - Returns: What the method gave; not rooted.
+	@inline(__always)
+	static func ownCount(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Value? {
+		isDerivedObject(runtime, value) ? try ownAnswer(&runtime, "elems", of: value) : nil
+	}
+
+	/// The values an instance of a class derived from a list says it has,
+	/// through a method `iterator` of its own; nil when it has none, when
+	/// the method gives no iterator, or the value is of the built-in type
+	/// itself.
+	///
+	/// - Parameter value: The object, in rooted memory.
+	/// - Returns: A list of all the values; not rooted.
+	@inline(never)
+	static func ownValues(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Value? {
+		guard isDerivedObject(runtime, value), let made = try ownAnswer(&runtime, "iterator", of: value) else {
+			return nil
+		}
+		guard runtime.isIterator(made) || runtime.isForeignIterator(made) else {
+			return nil
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let iterator = runtime.heap.keep(made)
+		let sequence = runtime.heap.keep(try runtime.makeSeq(overIterator: iterator))
+		return try runtime.reify(sequence)
+	}
+
 	/// The text of an operand of a string operator: a string as it is, an
 	/// object of a class with a method `Stringy` what that gives, and
 	/// anything else through its `.Str`. A place that takes a value for
@@ -154,6 +310,31 @@ enum Support {
 			return try runtime.stringify(answer)
 		}
 		return try runtime.stringify(value)
+	}
+
+	/// The text of a value that is written out (`print`, `put`): its
+	/// `.Str`, that of a class derived from `Str` included. Everywhere
+	/// else a string of such a class is the text it holds, whatever its
+	/// class says.
+	///
+	/// - Parameter operand: The value, in rooted memory.
+	/// - Throws: ``Raise`` when the value has no usable text.
+	@inline(__always)
+	static func writtenText(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> String {
+		let value = runtime.heap.decont(operand)
+		if !runtime.heap.isStr(value) || runtime.heap.typeID(of: value) == .str {
+			return try runtime.stringify(value)
+		}
+		return try writtenTextOfDerived(&runtime, value)
+	}
+
+	// ``writtenText(_:_:)`` for a string of another type than `Str`.
+	@inline(never)
+	static func writtenTextOfDerived(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> String {
+		if let answer = try ownAnswer(&runtime, "Str", of: value) {
+			return try runtime.stringify(answer)
+		}
+		return runtime.heap.string(of: value)
 	}
 
 	/// Tells whether ``operand(_:_:by:)`` has anything to ask an operand:
@@ -183,6 +364,11 @@ enum Support {
 			return operand
 		}
 		let value = runtime.heap.decont(operand)
+		if ComplexNumbers.holdsNumber(&runtime, value) {
+			// An instance of a class derived from a number type is the
+			// number it holds, whatever its class says.
+			return operand
+		}
 		if let answer = try ownAnswer(&runtime, name, of: value) {
 			return answer
 		}
@@ -230,7 +416,7 @@ enum Support {
 		runtime.registerRoutine(name) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 			if arguments.count == 1 {
 				let value = runtime.heap.decont(arguments[0])
-				if value.isObject, !runtime.heap.isStr(value), runtime.types.isClass(runtime.heap.typeID(of: value)) {
+				if value.isObject, runtime.heap.typeID(of: value) != .str, runtime.types.isClass(runtime.heap.typeID(of: value)) {
 					return try runtime.callMethod(method, on: value)
 				}
 			}

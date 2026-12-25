@@ -146,7 +146,9 @@ public enum RegexOpcode: UInt8, CaseIterable, Sendable {
 	case rxLtm
 	/// gets the match in progress ready for a call of a method on it: its
 	/// position becomes the current one, and it lands in register `a`.
-	/// Bit 0 of `b` tells the method that the match can come back to it
+	/// `b` holds the bits of ``RegexCursorFlags``: whether the match can
+	/// come back to the method, and whether a frame without a match in
+	/// progress makes one for the call
 	case rxCursor
 	/// jumps to the place the next word (`rxAltBranch`) names unless the
 	/// grammar of the match in progress has a method of the name

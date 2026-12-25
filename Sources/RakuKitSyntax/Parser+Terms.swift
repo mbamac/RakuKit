@@ -262,6 +262,24 @@ extension Parser {
 			lexer.position = start + 2
 			let arguments = try parseParenthesizedArguments()
 			let range = SourceRange(start, lexer.position)
+			if arguments.arguments.count == 1, case .positional(let only) = arguments.arguments[0],
+				case .string(let text) = only.kind
+			{
+				// A name written out that a type visible here goes by: the
+				// scopes are searched first when the code runs, and they
+				// are known now. This is how a class declared with `my`, or
+				// in the class around, is found by its short name.
+				let parts = Name.split(text)
+				let isPlain = !parts.isEmpty && parts.allSatisfy { part in
+					guard let first = part.unicodeScalars.first, CharacterClass.isIdentifierStart(first) else {
+						return false
+					}
+					return part.unicodeScalars.allSatisfy { CharacterClass.isWord($0) || $0 == "-" || $0 == "'" }
+				}
+				if isPlain, environment.classify(Name(parts: parts)) == .type {
+					return TermResult(expression: Expr(kind: .typeName(Name(parts: parts)), range: range))
+				}
+			}
 			let call = Call(name: Name(Parser.indirectLookupRoutineName), nameRange: range, arguments: arguments)
 			return TermResult(expression: Expr(kind: .call(call), range: range))
 		}
@@ -892,11 +910,20 @@ extension Parser {
 		guard selfDepth > 0 else {
 			throw noSelfError(variable)
 		}
-		if variable.sigil == .code {
-			throw notYetImplemented("Variables with the twigil . and the sigil &", at: variable.range.lowerBound)
-		}
 		let start = variable.range.lowerBound
 		let end = variable.range.upperBound
+		if partialObjectDepth > 0 {
+			// The value an attribute starts out with is computed while
+			// the object is being built: no method of its class can be
+			// called on it yet.
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::VirtualCall",
+					fields: [SyntaxError.Field("call", .string(variable.text))],
+					message: "Virtual method call \(variable.text) may not be used on partially constructed object "
+						+ "(maybe you mean \(variable.sigil.rawValue)!\(variable.name) for direct attribute access here?)"),
+				at: start)
+		}
 		// The invocant is not written: it has no width.
 		let invocant = Expr(kind: .selfReference, range: SourceRange(start, start))
 		let call = MethodCall(
@@ -904,7 +931,8 @@ extension Parser {
 			arguments: arguments ?? ArgumentList(arguments: [], range: SourceRange(end, end)))
 		let range = SourceRange(start, max(end, arguments?.range.upperBound ?? end))
 		let expression = Expr(kind: .methodCall(call), range: range)
-		if variable.sigil == .scalar {
+		// With `&` the value is what the method gives, like with `$`.
+		if variable.sigil == .scalar || variable.sigil == .code {
 			return expression
 		}
 		return Expr(kind: .contextualizer(Contextualizer(sigil: variable.sigil, content: expression)), range: range)
@@ -1416,6 +1444,9 @@ extension Parser {
 		if Parser.constantWords.contains(word.text), let constant = try parseConstantWord(word.text, range: range) {
 			return constant
 		}
+		if word.text == "new" {
+			try refuseConstructorSyntax(after: range.upperBound)
+		}
 		// A backslash after the word hides space in front of what follows
 		// the number (`Inf\i`), unless that is a parenthesis.
 		if let number = Parser.namedNumbers[word.text], try argumentListStart(after: end) == nil,
@@ -1579,6 +1610,13 @@ extension Parser {
 			if let detached = try parseDetachedDeclaration(start: start, keywordEnd: end) {
 				return detached
 			}
+		// Only with space after them are these two the keywords.
+		case "also" where CharacterClass.isWhitespace(next):
+			lexer.position = end
+			return try parseAlsoTrait(start: start)
+		case "augment" where CharacterClass.isWhitespace(next):
+			lexer.position = end
+			return try parseAugmentation(start: start)
 		// Space has to follow these two for them to be the keywords: a
 		// method call on a name the program declared, as in
 		// `proto.candidates`, is no declaration.
@@ -1600,9 +1638,14 @@ extension Parser {
 			lexer.position = end
 			return try parsePackageDeclaration(
 				keyword: word.text == "module" ? .module : .package, start: start, scope: nil)
-		case "class":
+		// A program may give a class the name of the keyword; the word is
+		// then the keyword only where a declaration can follow it.
+		case "class"
+		where CharacterClass.isWhitespace(next) || next == "{" || environment.classify(Name(word.text)) != .type:
 			lexer.position = end
 			return try parseClassDeclaration(start: start, scope: nil)
+		case "class":
+			break
 		case "grammar":
 			lexer.position = end
 			return try parseClassDeclaration(start: start, scope: nil, isGrammar: true)
@@ -1846,6 +1889,52 @@ extension Parser {
 		return TermResult(expression: Expr(kind: .floating(literal), range: range))
 	}
 
+	/// Refuses `new` in front of the name of a type, the way other
+	/// languages make an object; `end` is where the word ends.
+	///
+	/// With a colon after the type the type is the invocant of a method
+	/// call (`new A: x => 3`), which is left alone. Whatever the program
+	/// declares under the name `new`, the other forms are refused.
+	/// - Throws: ``SyntaxError`` of class `X::Obsolete`.
+	@inline(never)
+	func refuseConstructorSyntax(after end: Int) throws {
+		var index = end
+		guard CharacterClass.isHorizontalWhitespace(lexer.scalar(at: index)) else {
+			return
+		}
+		while index < lexer.source.count, CharacterClass.isHorizontalWhitespace(lexer.scalar(at: index)) {
+			index += 1
+		}
+		var probe = lexer
+		probe.position = index
+		guard let word = probe.peekIdentifier() else {
+			return
+		}
+		var parts = [word.text]
+		var nameEnd = word.end
+		while lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":",
+			let next = lexer.identifierEnd(from: nameEnd + 2)
+		{
+			parts.append(lexer.source.text(in: (nameEnd + 2)..<next))
+			nameEnd = next
+		}
+		guard environment.classify(Name(parts: parts)) == .type else {
+			return
+		}
+		index = nameEnd
+		while index < lexer.source.count, CharacterClass.isHorizontalWhitespace(lexer.scalar(at: index)) {
+			index += 1
+		}
+		if index < lexer.source.count, lexer.scalar(at: index) == ":" {
+			let following = lexer.scalar(at: index + 1)
+			if !CharacterClass.isIdentifierStart(following) && !CharacterClass.isOne(following, of: "!(:$@%&") {
+				return
+			}
+		}
+		throw makeError(
+			.obsolete(old: "C++ constructor syntax", replacement: "method call syntax", when: "in Raku"), at: end)
+	}
+
 	/// Refuses `rand` written the way other languages call it; `end` is
 	/// where the word ends.
 	///
@@ -2001,6 +2090,21 @@ extension Parser {
 			let type = TypeConstraint(name: name, arguments: arguments, definedness: definedness, range: range)
 			return TermResult(expression: Expr(kind: .definiteType(type), range: range))
 		}
+		if lexer.peek() == ":", CharacterClass.isIdentifierStart(lexer.peek(1)),
+			let wordEnd = lexer.identifierEnd(from: lexer.position + 1), wordEnd - lexer.position > 2,
+			CharacterClass.isOne(lexer.scalar(at: wordEnd), of: "<(")
+		{
+			// A word with a value after the colon is no way to narrow a
+			// type: where a type is used, only where it is declared, may
+			// the name carry `:ver<…>` and its like.
+			let word = lexer.source.text(in: (lexer.position + 1)..<wordEnd)
+			throw makeError(
+				.custom(
+					typeName: "X::InvalidTypeSmiley",
+					fields: [SyntaxError.Field("name", .string(word))],
+					message: "Invalid type smiley ':\(word)' used, only ':D', ':U' and ':_' are allowed"),
+				at: wordEnd)
+		}
 		let range = SourceRange(start, lexer.position)
 		guard let arguments else {
 			return TermResult(expression: Expr(kind: .typeName(name), range: range))
@@ -2081,6 +2185,9 @@ extension Parser {
 				lexer.position = end
 			} else {
 				let expression = try parseExpression(tighterThan: .listPrefix)
+				if let invoked = try parseListInvocantCall(name, nameRange: nameRange, invocant: expression) {
+					return invoked
+				}
 				let pairsAreValues = Parser.pairValueRoutines.contains(name.text)
 				arguments = ArgumentList(
 					arguments: try self.arguments(from: expression, pairsAreValues: pairsAreValues),
@@ -2096,6 +2203,51 @@ extension Parser {
 		let call = Call(name: name, nameRange: nameRange, arguments: arguments)
 		let range = SourceRange(nameRange.lowerBound, max(end, arguments.range.upperBound))
 		return TermResult(expression: Expr(kind: .call(call), range: range), acceptsPostfix: !hasArguments)
+	}
+
+	/// Parses the rest of a call written without parentheses whose first
+	/// value has a colon after it, as in `name $object: 1, 2`: the value
+	/// is the invocant, and the call is that of a method, the same as
+	/// `$object.name(1, 2)`. The cursor is just past the value.
+	///
+	/// The colon may stand directly after the value or after space; space
+	/// or the end of the list has to follow it. A list written with
+	/// commas is no invocant.
+	/// - Parameters:
+	///   - name: The name, of one part.
+	///   - nameRange: Where the name is written; the term starts there.
+	///   - invocant: The value in front of the colon.
+	/// - Returns: The call, or nil (with the cursor unmoved) when no such
+	///   colon follows.
+	@inline(never)
+	mutating func parseListInvocantCall(_ name: Name, nameRange: SourceRange, invocant: Expr) throws -> TermResult? {
+		guard name.parts.count == 1 else {
+			return nil
+		}
+		if case .listInfix(let reference, _) = invocant.kind, reference.symbol == "," {
+			return nil
+		}
+		var probe = lexer
+		try probe.skipWhitespace()
+		guard probe.peek() == ":", probe.peek(1) != ":", probe.peek(1) != "=" else {
+			return nil
+		}
+		let following = probe.peek(1)
+		guard CharacterClass.isWhitespace(following) || probe.position + 1 >= lexer.source.count
+			|| Parser.isClosingBracket(following) || following == ";"
+		else {
+			return nil
+		}
+		lexer.position = probe.position + 1
+		try lexer.skipWhitespace()
+		var arguments = ArgumentList(arguments: [], range: SourceRange(lexer.position, lexer.position))
+		if !isAtListEnd() {
+			let expression = try parseExpression(tighterThan: .listPrefix)
+			arguments = ArgumentList(arguments: try self.arguments(from: expression), range: expression.range)
+		}
+		let call = MethodCall(invocant: invocant, name: name.text, nameRange: nameRange, arguments: arguments)
+		let range = SourceRange(nameRange.lowerBound, max(lexer.position, arguments.range.upperBound))
+		return TermResult(expression: Expr(kind: .methodCall(call), range: range), acceptsPostfix: false)
 	}
 
 	/// Splits the expression of an argument list at its top-level commas.
@@ -3623,7 +3775,11 @@ extension Parser {
 			throw makeError(.malformed(what: scope.rawValue), at: keywordEnd)
 		}
 		guard isTypeName(typeName) else {
-			if declaresAfterType(from: typeNameEnd) {
+			// `unit` and `augment` stand in front of a declaration, never
+			// behind its declarator; there they are read as a type.
+			let isMisplacedKeyword = (typeName.text == "unit" || typeName.text == "augment")
+				&& CharacterClass.isWhitespace(lexer.scalar(at: typeNameEnd))
+			if isMisplacedKeyword || declaresAfterType(from: typeNameEnd) {
 				// A declaration with a type that nothing declares.
 				sorrows.append(
 					makeError(.undeclared(what: "Type", symbol: typeName.text), at: typeNameEnd))
@@ -5217,6 +5373,10 @@ extension Parser {
 		}
 		let declaration = ConstantDeclaration(
 			scope: scope, type: type, target: target, initializer: initializer, export: export)
+		if case .term(let name, _) = target, case .assign(let value) = initializer, case .typeName(let typeName) = value.kind {
+			// Another name of a type: a class can name it as a parent.
+			environment.constantDeclared(name, asType: typeName)
+		}
 		if let literal = declaration.literal {
 			// Whoever meets the name later can tell what the constant is.
 			switch target {

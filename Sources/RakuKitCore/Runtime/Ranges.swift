@@ -264,7 +264,15 @@ extension Runtime {
 		let newHigh = heap.keep(
 			try CoreOperators.arithmetic(operation, &self, rangeFirst ? high : number, rangeFirst ? number : high)
 		)
-		return try makeRange(from: newLow, to: newHigh, flags: rangeFlags(range.ref))
+		let moved = try makeRange(from: newLow, to: newHigh, flags: rangeFlags(range.ref))
+		let type = heap.typeID(of: range)
+		guard type != .range else {
+			return moved
+		}
+		// A range of a class derived from `Range` gives one of that
+		// class, with no attribute set.
+		heap.protect(moved)
+		return try makeInstance(of: type, holding: moved)
 	}
 
 	/// The sum of two values as `+` computes it: numbers of any kind, and a

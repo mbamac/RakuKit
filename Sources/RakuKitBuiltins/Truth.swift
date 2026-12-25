@@ -30,6 +30,11 @@ enum Truth {
 		if invocant.holdsReference && !runtime.heap.isStr(invocant) && !runtime.heap.isBigInt(invocant)
 			&& !Support.isTypeObject(runtime, invocant)
 		{
+			if runtime.isNumBox(invocant) {
+				// An instance of a class derived from `Num` is as true as
+				// its number.
+				return .bool(runtime.plainNum(invocant).numValue != 0)
+			}
 			guard runtime.findMethod(defined, on: invocant).kind == .code else {
 				return .bool(true)
 			}
@@ -37,6 +42,18 @@ enum Truth {
 			defer { runtime.heap.closeScope(scope) }
 			let answer = runtime.heap.keep(try runtime.callMethod(defined, on: invocant))
 			return .bool(try runtime.truth(of: answer))
+		}
+		// A string or an integer of a class is told here by what it holds:
+		// asked about it, the runtime would ask for the method `Bool` of
+		// the class again, which may have come here.
+		if runtime.heap.isStr(invocant) {
+			return .bool(!runtime.heap.string(of: invocant).isEmpty)
+		}
+		if runtime.heap.isBigInt(invocant) {
+			return .bool(runtime.heap.bigIntView(invocant).count != 0)
+		}
+		if Support.isTypeObject(runtime, invocant), !runtime.isFailure(invocant) {
+			return .bool(false)
 		}
 		return .bool(try runtime.truth(of: invocant))
 	}

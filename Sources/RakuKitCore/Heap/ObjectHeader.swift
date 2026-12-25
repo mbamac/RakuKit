@@ -75,6 +75,10 @@ public struct ObjectHeader: BitwiseCopyable, Sendable {
 		/// The cell is freed but kept out of reuse; `aux` counts the
 		/// collections it has waited.
 		public static let quarantined = Flags(rawValue: 1 << 4)
+		/// The `DESTROY` methods of the object have been called, or are
+		/// being called: the object is never queued for them again, and is
+		/// freed like any other once nothing reaches it.
+		public static let destroyed = Flags(rawValue: 1 << 5)
 	}
 
 	/// The internal type of the object; `.null` for a cell without an object.
@@ -125,4 +129,8 @@ public struct ObjectHeader: BitwiseCopyable, Sendable {
 	/// True for a freed cell kept out of reuse.
 	@inlinable @inline(__always)
 	public var isQuarantined: Bool { flags.rawValue & 0x10 != 0 }
+
+	/// True for an object whose `DESTROY` methods have been called.
+	@inlinable @inline(__always)
+	public var isDestroyed: Bool { flags.rawValue & 0x20 != 0 }
 }

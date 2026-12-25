@@ -72,6 +72,10 @@ extension CodeGenerator {
 			builder.emit(.move, target, Register(index))
 		case .anonymousClass(let declaration):
 			try emitClassDeclaration(declaration, into: target, &runtime)
+		case .typeAugmentation(let augmentation):
+			try emitTypeAugmentation(augmentation, into: target, &runtime)
+		case .alsoTrait, .attributeGroup:
+			emitDeclarationPlace(into: target)
 		case .localized(let localized):
 			try emitLocalized(localized, at: position, into: target, &runtime)
 		case .constantDeclaration(let declaration):
@@ -377,6 +381,7 @@ extension CodeGenerator {
 	mutating func emitStateVariableStorage(_ variable: DeclaredVariable, type: TypeConstraint?, into register: Register, at position: Int, _ runtime: inout Runtime) throws {
 		if let home = locate(CodeGenerator.stateHomeName(variable.name, in: lexicalScope)) {
 			// Made when the scope around this block was entered.
+			renewOnClone(home)
 			emitLoad(home, into: register)
 			return
 		}
@@ -596,6 +601,7 @@ extension CodeGenerator {
 		if declaration.scope == .state {
 			if let home = locate(CodeGenerator.stateHomeName(anonymousAt: position)) {
 				// Made when the scope around this block was entered.
+				renewOnClone(home)
 				emitLoad(home, into: target)
 			} else {
 				let storage = try makeStateStorage(
@@ -701,6 +707,10 @@ extension CodeGenerator {
 	@inline(never)
 	mutating func emitPackageLookup(_ lookup: PackageLookup, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		let package = lookup.package.text
+		if !lookup.adverbs.isEmpty {
+			try emitPackageLookupAdverbs(lookup, at: position, into: target, &runtime)
+			return
+		}
 		guard package == "CORE", lookup.symbol.hasPrefix("&") else {
 			throw notYetImplemented("Lookups in the pseudo-package '\(package)'", at: position)
 		}

@@ -36,6 +36,140 @@ public struct Parser {
 	/// `no fatal`: a warning about how an expression reads is an error there.
 	var worriesAreFatal = false
 
+	/// True between `use MONKEY-TYPING` or `use MONKEY` and the end of the
+	/// block it stands in, or `no MONKEY-TYPING`: only there may a type
+	/// that exists be added to.
+	var allowsMonkeyTyping = false
+
+	/// What the parser keeps about a class it has read, for the
+	/// declarations that name the class later.
+	struct ClassRecord {
+		/// How many scopes were open around the declaration; the record
+		/// belongs to the innermost of them.
+		var depth: Int
+		/// Declared with `my`: the name is gone when the scope closes.
+		var isLexical: Bool
+		/// The body only says that it is still to be written: nothing
+		/// can inherit from the class until a later declaration defines it.
+		var isStub: Bool
+		/// The attributes of the class, each as sigil and name without
+		/// twigil: those it declares and those of the roles it takes in.
+		/// Nil when they are not all known. A body that adds to the class
+		/// may use them directly.
+		var attributes: Set<String>?
+		/// The names of the methods, submethods and regexes the bodies of
+		/// the class read so far declare alone: a body that adds to the
+		/// class may put no `multi` beside them.
+		var singleMembers: Set<String> = []
+	}
+
+	/// The classes read so far whose names can still be written, by the
+	/// name as it is written where the record is visible: a class
+	/// declared in the body of a package gets the name of the package in
+	/// front when that body closes. Several classes may share a name when
+	/// they belong to different scopes; the records of one name stand in
+	/// the order of their declarations, which is also the order of their
+	/// scopes from the outermost in, because a record always belongs to a
+	/// scope that is open. See ``classRecord(named:)``.
+	var classRecords: [String: [ClassRecord]] = [:]
+
+	/// The record of the class a name stands for at the cursor: of those
+	/// with that name, the one declared in the innermost scope, and among
+	/// those of one scope the latest.
+	func classRecord(named name: String) -> ClassRecord? {
+		classRecords[name]?.last
+	}
+
+	/// Changes the record ``classRecord(named:)`` gives for a name, where
+	/// it is kept; nothing happens when there is none.
+	mutating func updateClassRecord(named name: String, _ change: (inout ClassRecord) -> Void) {
+		guard let slot = classRecords.index(forKey: name) else {
+			return
+		}
+		let last = classRecords.values[slot].count - 1
+		if last >= 0 {
+			change(&classRecords.values[slot][last])
+		}
+	}
+
+	/// Keeps what is known about a class whose declaration has been read
+	/// to its end; the scope of its body is closed already. A class
+	/// declared again in the same scope (one that was only announced)
+	/// takes the place of the earlier record.
+	mutating func recordClass(
+		named name: String, isLexical: Bool, isStub: Bool, attributes: Set<String>?, singleMembers: Set<String> = []
+	) {
+		let depth = scopeFacts.count - 1
+		let record = ClassRecord(
+			depth: depth, isLexical: isLexical, isStub: isStub, attributes: attributes, singleMembers: singleMembers)
+		if let slot = classRecords.index(forKey: name) {
+			if let index = classRecords.values[slot].firstIndex(where: { $0.depth == depth }) {
+				classRecords.values[slot][index] = record
+				return
+			}
+			classRecords.values[slot].append(record)
+		} else {
+			classRecords[name] = [record]
+		}
+		scopeFacts[depth].classRecordNames.append(name)
+	}
+
+	/// Hands the records of a scope that has closed to the scope around
+	/// it. A class declared with `my` is forgotten. Any other class
+	/// belongs to a package and stays known: under the same name after a
+	/// block, and with the name of the package in front after the body
+	/// of a package, a class or a role.
+	///
+	/// Only the names the closed scope held are looked at, so closing a
+	/// scope costs what the scope declared, not what the program has.
+	/// - Parameters:
+	///   - names: The names the closed scope held records under.
+	///   - depth: How many scopes were open around the closed one, itself included.
+	///   - kind: What opened the closed scope.
+	@inline(never)
+	mutating func handClassRecordsOut(_ names: [String], ofScopeAt depth: Int, kind: ScopeKind?) {
+		var prefix = ""
+		switch kind {
+		case .classBody(let owner)?, .roleBody(let owner)?, .package(let owner)?:
+			prefix = owner.text + "::"
+		default:
+			break
+		}
+		// Every record of the scope is taken out before any is put back:
+		// with a prefix, the new name of one class may be the name
+		// another class of the same scope still has.
+		var moved: [(name: String, record: ClassRecord)] = []
+		for name in names {
+			guard let slot = classRecords.index(forKey: name) else {
+				continue
+			}
+			// The records of the closed scope are the last ones under
+			// the name; a name listed twice has none left the second time.
+			var first = classRecords.values[slot].count
+			while first > 0, classRecords.values[slot][first - 1].depth == depth {
+				first -= 1
+			}
+			guard first < classRecords.values[slot].count else {
+				continue
+			}
+			for record in classRecords.values[slot][first...] where !record.isLexical {
+				moved.append((name: name, record: record))
+			}
+			if first == 0 {
+				classRecords.remove(at: slot)
+			} else {
+				classRecords.values[slot].removeSubrange(first...)
+			}
+		}
+		for entry in moved {
+			var record = entry.record
+			record.depth = depth - 1
+			let name = prefix.isEmpty ? entry.name : prefix + entry.name
+			classRecords[name, default: []].append(record)
+			scopeFacts[depth - 1].classRecordNames.append(name)
+		}
+	}
+
 	var lexer: Lexer
 
 	let environment: any CompilationEnvironment
@@ -202,10 +336,19 @@ public struct Parser {
 	/// How many signatures nested in a parameter enclose the cursor.
 	var subSignatureDepth = 0
 
+	/// Above zero while the value after `=` in the declaration of an
+	/// attribute is read, outside of any method written in it: the object
+	/// it is computed for is still being built.
+	var partialObjectDepth = 0
+
 	/// The modules and packages declared with a block so far, by name,
 	/// with the keyword of each: a name among them is no type, and the
 	/// error for it in the place of one says what it is instead.
 	var declaredPackageKeywords: [String: PackageKeyword] = [:]
+
+	/// The modules declared with a block that has a body, each by its
+	/// name with the packages around it: such a name is taken for good.
+	var definedModuleNames: Set<String> = []
 
 	/// Set in front of a block that is run where it stands with nothing
 	/// handed to it, so that it cannot get placeholder parameters: the
@@ -258,6 +401,58 @@ public struct Parser {
 		/// stand in front of the declaration, so they are checked when the
 		/// body closes.
 		var attributeUses: [Variable] = []
+		/// The traits of the type: those of the head, and behind them
+		/// the ones `also` adds while the body is read.
+		var traits = ClassTraits()
+		/// True for the body of `augment`: the type exists already, and
+		/// what it has is not known here.
+		var isAugmentation = false
+		/// The methods, submethods and regexes declared directly in the
+		/// body so far without a declarator, by name: how each name is used.
+		var members: [String: MemberUse] = [:]
+		/// In a body that adds to a class: the names the class declares
+		/// alone already.
+		var earlierSingles: Set<String> = []
+		/// The first name a `multi` shares with a method declared alone,
+		/// which is reported when the body of a class closes.
+		var multiClash: String? = nil
+		/// The names of the accessors the attributes declared so far ask for.
+		var accessorNames: Set<String> = []
+		/// The first accessor name two attributes with different sigils
+		/// both ask for, which is reported when the body of a class closes.
+		var accessorClash: String? = nil
+		/// How many attributes the body has declared so far, one for
+		/// every declaration read.
+		var attributeCount = 0
+	}
+
+	/// How the declarations of a body use the name of a method.
+	struct MemberUse {
+		/// A method, a submethod or a regex is declared alone under the name.
+		var hasSingle = false
+		/// A `proto` is declared under the name.
+		var hasProto = false
+		/// A `multi` is declared under the name.
+		var hasMulti = false
+	}
+
+	/// The traits of a class or a role, whether they stand in the head
+	/// or after `also` in the body.
+	struct ClassTraits {
+		/// The parents, in source order; those after `hides` are among them.
+		var parents: [TypeConstraint] = []
+		/// The roles after `does`, in source order.
+		var roles: [TypeConstraint] = []
+		var export: ExportTrait? = nil
+		var deprecation: DeprecationTrait? = nil
+		/// The traits the language does not define.
+		var customTraits: [CustomTrait] = []
+		/// `is rw` is written.
+		var isRW = false
+		/// `is hidden` is written.
+		var isHidden = false
+		/// The parents written after `hides`.
+		var hiddenParents: [TypeConstraint] = []
 	}
 
 	/// What happened directly in a scope, not counting the scopes nested in it.
@@ -310,6 +505,11 @@ public struct Parser {
 		/// The scope is a block that takes no arguments wherever it runs,
 		/// so a placeholder variable in it has nothing to stand for.
 		var refusesPlaceholders = false
+		/// The names of the classes declared directly in the scope, and
+		/// of those declared in a scope inside it that are still known,
+		/// as ``Parser/classRecords`` has them. A name may stand here
+		/// more than once.
+		var classRecordNames: [String] = []
 	}
 
 	/// True when the name, written with its sigil, stands at this point
@@ -533,6 +733,9 @@ public struct Parser {
 			openAttributeAliases -= closed.attributeAliases.count
 			if closed.returnValueText != nil {
 				openReturnValues -= 1
+			}
+			if !closed.classRecordNames.isEmpty {
+				handClassRecordsOut(closed.classRecordNames, ofScopeAt: scopeFacts.count, kind: closed.kind)
 			}
 			return closed
 		}
@@ -1587,6 +1790,11 @@ public struct Parser {
 		if case .module(let name) = target, name.parts == ["fatal"], keyword == .use || keyword == .no {
 			worriesAreFatal = keyword == .use
 		}
+		if case .module(let name) = target, name.parts == ["MONKEY-TYPING"] || name.parts == ["MONKEY"],
+			keyword == .use || keyword == .no
+		{
+			allowsMonkeyTyping = keyword == .use
+		}
 		return Statement(kind: .use(statement), range: SourceRange(start, lexer.position))
 	}
 
@@ -1661,9 +1869,23 @@ public struct Parser {
 				return Statement(kind: .expression(expression), range: SourceRange(start, lexer.position))
 			}
 			if ["class", "role", "grammar"].contains(word.text) {
-				throw notYetImplemented("Unit-scoped \(word.text) declarations", at: start)
+				// `unit class Name;`: the type is declared the way it is
+				// without `unit`; a semicolon in place of its body gives
+				// it the rest of the file.
+				lexer.position = word.end
+				let declared: TermResult
+				if word.text == "role" {
+					declared = try parseRoleDeclaration(start: start, scope: nil, isUnit: true)
+				} else {
+					declared = try parseClassDeclaration(
+						start: start, scope: nil, isGrammar: word.text == "grammar", isUnit: true)
+				}
+				return Statement(kind: .expression(declared.expression), range: SourceRange(start, lexer.position))
 			}
 			throw makeError(.malformed(what: "unit"), at: unitEnd)
+		}
+		if let blockForm = try parseUnitPackageBlock(keyword, keywordEnd: word.end, start: start) {
+			return blockForm
 		}
 		lexer.position = word.end
 		if !CharacterClass.isWhitespace(lexer.peek()) {
@@ -1675,46 +1897,62 @@ public struct Parser {
 			throw makeError(.malformed(what: word.text), at: word.end)
 		}
 		lexer.position = nameEnd
-		let adverbs = try parseNameAdverbs()
+		let adverbs = try parseTypeNameAdverbs()
 		let afterName = lexer.position
 		try lexer.skipWhitespace()
 		if let trait = lexer.peekIdentifier(), Parser.traitKeywords.contains(trait.text), isKeywordEnd(at: trait.end) {
 			throw notYetImplemented("Traits on packages", at: lexer.position)
-		}
-		if lexer.peek() == "{" {
-			throw notYetImplemented("Unit-scoped packages with a block", at: lexer.position)
 		}
 		guard lexer.isAtEnd || lexer.peek() == ";" else {
 			throw makeError(.malformed(what: word.text), at: afterName)
 		}
 		lexer.position = afterName
 
-		if scopeFacts.count > 1 {
-			throw makeError(
-				.custom(
-					typeName: "X::UnitScope::Invalid",
-					fields: [
-						SyntaxError.Field("what", .string(word.text)),
-						SyntaxError.Field("where", .string("in a subscope")),
-						SyntaxError.Field("suggestion", .string("Please use the block form.")),
-					],
-					message: "A unit-scoped \(word.text) definition is not allowed in a subscope;\n"
-						+ "Please use the block form."),
-				at: afterName)
-		}
-		if hasDeclaredPackage {
-			throw makeError(
-				.custom(
-					typeName: "X::UnitScope::TooLate",
-					fields: [SyntaxError.Field("what", .string(word.text))],
-					message: "Too late for unit-scoped \(word.text) definition;\nPlease use the block form."),
-				at: afterName)
-		}
+		try checkUnitDeclaration(
+			of: word.text, inSubscope: scopeFacts.count > 1, hadPackage: hasDeclaredPackage, at: afterName)
 		hasDeclaredPackage = true
 		let nameRange = SourceRange(nameStart, nameEnd)
 		try declare(.unitPackage(PackageSymbol(keyword: keyword, name: name, nameRange: nameRange)))
 		let declaration = UnitDeclaration(keyword: keyword, name: name, nameRange: nameRange, adverbs: adverbs)
 		return Statement(kind: .unit(declaration), range: SourceRange(start, lexer.position))
+	}
+
+	/// Parses a package written with `unit` in front and a block all the
+	/// same, as in `unit module M { … }`: the word changes nothing then.
+	/// The cursor is on the keyword of the package.
+	/// - Parameters:
+	///   - keywordEnd: The offset just past the keyword.
+	///   - start: Where `unit` starts.
+	/// - Returns: The statement, or nil (with the cursor unmoved) when no
+	///   block follows the name and its adverbs.
+	@inline(never)
+	mutating func parseUnitPackageBlock(_ keyword: PackageKeyword, keywordEnd: Int, start: Int) throws -> Statement? {
+		let keywordStart = lexer.position
+		lexer.position = keywordEnd
+		try lexer.skipWhitespace()
+		let written = peekQualifiedName()
+		lexer.position = keywordStart
+		guard let (_, nameEnd) = written else {
+			return nil
+		}
+		// Adverbs of the name seldom hold space: what follows the name
+		// up to the next space is taken for them, and the block has to
+		// open after that.
+		var index = nameEnd
+		while index < lexer.source.count, !CharacterClass.isWhitespace(lexer.scalar(at: index)),
+			!CharacterClass.isOne(lexer.scalar(at: index), of: "{;")
+		{
+			index += 1
+		}
+		var probe = lexer
+		probe.position = index
+		try probe.skipWhitespace()
+		guard probe.peek() == "{" else {
+			return nil
+		}
+		lexer.position = keywordEnd
+		let declared = try parsePackageDeclaration(keyword: keyword, start: start, scope: nil)
+		return Statement(kind: .expression(declared.expression), range: SourceRange(start, lexer.position))
 	}
 
 	// MARK: Conditionals
@@ -1842,6 +2080,7 @@ public struct Parser {
 		lexer.advance()
 		let outerOperators = operators
 		let outerFatal = worriesAreFatal
+		let outerMonkeyTyping = allowsMonkeyTyping
 		let outerStopper = expressionStopper
 		expressionStopper = nil
 		let outerBraces = bracesAreValues
@@ -1853,7 +2092,13 @@ public struct Parser {
 		// Blocks that stand beside each other are no levels of one tree.
 		let outerHeight = nestedHeight
 		nestedHeight = 0
+		// Code between braces in the value an attribute starts out with
+		// runs later, on an object that is whole: only the value written
+		// directly may not call methods on the invocant.
+		let outerPartialObject = partialObjectDepth
+		partialObjectDepth = 0
 		let statements = try parseBlockStatementList()
+		partialObjectDepth = outerPartialObject
 		nestedHeight += NestingLimit.levelsOfBlock
 		try refuseTallTree(nestedHeight)
 		nestedHeight = max(outerHeight, nestedHeight)
@@ -1866,6 +2111,7 @@ public struct Parser {
 		lexer.advance()
 		operators = outerOperators
 		worriesAreFatal = outerFatal
+		allowsMonkeyTyping = outerMonkeyTyping
 		markStatementEnd()
 		// The scope of the braces is the innermost open one again: every
 		// scope opened between them has been closed. Its placeholders are

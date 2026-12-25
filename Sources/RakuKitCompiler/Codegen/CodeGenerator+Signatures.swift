@@ -1002,9 +1002,8 @@ extension CodeGenerator {
 		guard variable.twigil == .attribute else {
 			return
 		}
-		guard variable.sigil != .code else {
-			throw notYetImplemented("Parameters that are an attribute with the sigil '&'", at: position)
-		}
+		// An attribute with the sigil `&` is a container of one value, as
+		// one with `$` is; its descriptor asks for something to call.
 		let mark = nextRegister
 		let holder = try allocate(at: position)
 		try emitAttribute(variable, asValue: false, into: holder, &runtime)

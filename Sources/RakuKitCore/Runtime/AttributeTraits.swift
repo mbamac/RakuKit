@@ -38,8 +38,9 @@ extension Runtime {
 	///     is not checked against the constraint.
 	///   - index: The index of the attribute among those of the class.
 	///   - type: The class.
-	/// - Throws: ``Raise`` when there is no such attribute, or it is an
-	///   array, a hash or of a native type.
+	/// - Throws: ``Raise`` when there is no such attribute, or it is of a
+	///   native type, or an array or a hash with a type of its own. For
+	///   an array and a hash the two speak of the elements.
 	public mutating func refineAttribute(
 		constraint: TypeID?, defaultValue: Value, forAttribute index: Int, of type: TypeID
 	) throws(Raise) {
@@ -48,7 +49,11 @@ extension Runtime {
 		}
 		let declaration = info.pointee.attributes[index].declaration
 		let old = info.pointee.attributes[index].descriptor
-		guard declaration.sigil == .scalar || declaration.sigil == .code, declaration.native == .none, !old.isNull else {
+		let holdsOneValue = declaration.sigil == .scalar || declaration.sigil == .code
+		// An array or a hash has one descriptor, that of its elements; one
+		// with a type of its own or a shape is made by other means and
+		// has none to refine.
+		guard declaration.native == .none, !old.isNull, holdsOneValue || info.pointee.attributes[index].containerType.isNull else {
 			throw fail(.unsupported, "'where' and 'is default' on the attribute \(declaration.variableName) not yet implemented")
 		}
 		let scope = heap.openScope()
@@ -65,7 +70,7 @@ extension Runtime {
 			settled = makeDescriptor(like: settled, defaultValue: heap.decont(defaultValue))
 			heap.protect(.object(settled))
 		}
-		let fresh = makeUninitializedDescriptor(settlingTo: settled)
+		let fresh = holdsOneValue ? makeUninitializedDescriptor(settlingTo: settled) : ObjRef.null
 		// The record is looked up again: making the descriptors may have
 		// run a collection, though not anything that declares attributes.
 		guard let current = types.classInfo(type) else {

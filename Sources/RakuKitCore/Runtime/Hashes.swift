@@ -633,7 +633,13 @@ extension Runtime {
 		if !descriptor.isNull {
 			heap.protect(.object(descriptor))
 		}
-		let hash = heap.allocate(type: type, fieldCount: HashLayout.fieldCount, payloadKind: .hash)
+		var fieldCount = HashLayout.fieldCount
+		if type != .hash && type != .map {
+			// An object of a class has room for the attributes behind
+			// the fields of the hash.
+			fieldCount = instanceFieldCount(of: type, atLeast: fieldCount)
+		}
+		let hash = heap.allocate(type: type, fieldCount: fieldCount, payloadKind: .hash)
 		heap.setField(hash, HashLayout.count, .int(0))
 		heap.setField(hash, HashLayout.used, .int(0))
 		if !descriptor.isNull {

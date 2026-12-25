@@ -25,10 +25,15 @@ enum Succession {
 
 	static func numValue(_ runtime: inout Runtime, _ invocant: Value, _ method: String) throws(Raise) -> Double {
 		let value = runtime.heap.decont(invocant)
-		guard value.isNum || value.isNativeNum else {
+		if value.isNum || value.isNativeNum {
+			return value.numValue
+		}
+		// The number of an instance of a class derived from `Num`.
+		let number = runtime.plainNum(value)
+		guard number.isNum else {
 			throw Support.typeObjectInvocant(&runtime, method, "Num", value)
 		}
-		return value.numValue
+		return number.numValue
 	}
 
 	// `Int.succ` and `.pred`. Only a type object needs the method: `++` on a
@@ -67,7 +72,7 @@ enum Succession {
 		guard let next = StringStep.successor(of: text) else {
 			return invocant
 		}
-		return runtime.heap.makeStr(next)
+		return try Support.makeText(&runtime, next, like: invocant)
 	}
 
 	static func strPred(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -80,7 +85,7 @@ enum Succession {
 		case .unchanged:
 			return invocant
 		case .changed(let previous):
-			return runtime.heap.makeStr(previous)
+			return try Support.makeText(&runtime, previous, like: invocant)
 		case .outOfRange:
 			throw runtime.asFailure(runtime.fail(.invalidOperand, "Decrement out of range"))
 		}

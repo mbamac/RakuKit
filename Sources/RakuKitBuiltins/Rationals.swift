@@ -152,7 +152,13 @@ enum Rationals {
 			denominator = try integerParameter(&runtime, arguments[2], "de")
 		}
 		// Both parts come from the arguments, which the caller roots.
-		return runtime.makeRational(numerator: numerator, denominator: denominator, fat: fat)
+		let made = runtime.makeRational(numerator: numerator, denominator: denominator, fat: fat)
+		if runtime.intIsZero(denominator) {
+			// A fraction without a denominator is of the built-in type
+			// whatever class the constructor was called on.
+			return made
+		}
+		return try Support.asInstance(&runtime, made, of: arguments[0])
 	}
 
 	// A parameter declared `Int:D`: a defined `Int` (a `Bool` is one) and
@@ -229,8 +235,9 @@ enum Rationals {
 	}
 
 	/// `abs` of a rational: the same fraction and kind with the sign
-	/// dropped. Like negation it does not give a `Rat` up for a `Num`.
-	static func absolute(_ runtime: inout Runtime, _ value: Value) -> Value {
+	/// dropped. Like negation it does not give a `Rat` up for a `Num`, and
+	/// an instance of a class stays one, with the attributes it has.
+	static func absolute(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Value {
 		let numerator = runtime.heap.numerator(of: value)
 		if runtime.intSign(numerator) >= 0 {
 			return value
@@ -242,11 +249,18 @@ enum Rationals {
 		let positive = runtime.intAbsolute(numerator)
 		// `value` is rooted above, and its denominator with it.
 		let denominator = runtime.heap.denominator(of: value)
-		return runtime.makeRational(numerator: positive, denominator: denominator, fat: fat)
+		let made = runtime.makeRational(numerator: positive, denominator: denominator, fat: fat)
+		guard runtime.types.isClass(runtime.heap.typeID(of: value)) else {
+			return made
+		}
+		let instance = runtime.heap.keep(try Support.asInstance(&runtime, made, of: value))
+		try runtime.cloneAttributes(of: value, into: instance)
+		return instance
 	}
 
 	// `succ` and `pred`: one added to or taken from the value, of the same
-	// kind and without giving a `Rat` up for a `Num`.
+	// type and without giving a `Rat` up for a `Num`. The result for an
+	// instance of a class has no value in the attributes of the class.
 	static func step(_ runtime: inout Runtime, _ invocant: Value, up: Bool) throws(Raise) -> Value {
 		guard runtime.heap.isRational(invocant) else {
 			throw runtime.raise(
@@ -263,7 +277,8 @@ enum Rationals {
 		// n ± d has no divisor in common with d that n has not, so the
 		// fraction stays reduced; a zero denominator leaves it unchanged.
 		let moved = up ? runtime.intAdd(numerator, denominator) : runtime.intSubtract(numerator, denominator)
-		return runtime.makeRational(numerator: moved, denominator: denominator, fat: fat)
+		let made = runtime.makeRational(numerator: moved, denominator: denominator, fat: fat)
+		return try Support.asInstance(&runtime, made, of: invocant)
 	}
 
 	/// `lhs / rhs` for operands of which one is a rational and the other a

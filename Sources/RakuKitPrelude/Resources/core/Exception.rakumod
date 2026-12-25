@@ -204,6 +204,12 @@ class X::TypeCheck::Binding::Parameter is X::TypeCheck::Binding {
 }
 
 # A value `splice` puts in that is not of the type of the elements.
+# The value an attribute starts out with, written in its declaration, of a
+# type the attribute does not take.
+class X::TypeCheck::Attribute::Default is X::TypeCheck does X::Comp {
+	has $.name;
+}
+
 class X::TypeCheck::Splice is X::TypeCheck does X::Comp {
 	has $.action;
 	method message() {
@@ -622,7 +628,7 @@ class X::Method::NotFound is Exception {
 	}
 }
 
-class X::Method::Duplicate is Exception {
+class X::Method::Duplicate is Exception does X::Comp {
 	has $.method-type;
 	has $.method;
 	has $.typename;
@@ -671,9 +677,13 @@ class X::StubCode is Exception {
 	}
 }
 
-# A package declared with `...` and never defined; `packages` lists them.
+# Packages declared with `...` and never defined. The interpreter fills in
+# their names as one text with spaces between them; `packages` lists them.
 class X::Package::Stubbed is Exception does X::Comp {
 	has $.packages;
+	method packages() {
+		$!packages ~~ Str ?? $!packages.words.List !! $!packages
+	}
 }
 
 class X::Anon::Multi is Exception does X::Comp {
@@ -860,9 +870,10 @@ class X::Attribute::NoPackage is Exception does X::Comp {
 
 class X::Attribute::Required is Exception does X::MOP {
 	has $.name;
+	# The reason the program gave, or 1 where it gave none.
 	has $.why;
 	method message() {
-		$.why
+		$.why ~~ Str && $.why
 			?? "The attribute '$.name' is required because $.why,\nbut you did not provide a value for it."
 			!! "The attribute '$.name' is required, but you did not provide a value for it."
 	}
@@ -913,7 +924,7 @@ class X::NotParametric is Exception {
 	has $.type;
 }
 
-class X::Inheritance::SelfInherit is Exception {
+class X::Inheritance::SelfInherit is Exception does X::Comp {
 	has $.name;
 }
 
@@ -921,6 +932,48 @@ class X::Inheritance::UnknownParent is Exception {
 	has $.child;
 	has $.parent;
 	has @.suggestions;
+}
+
+# A parent whose body the program has not given yet.
+class X::Inheritance::NotComposed is Exception does X::MOP does X::Comp {
+	has $.child-name;
+	has $.parent-name;
+}
+
+# A type no class can have as a parent (`Int:D`, a subset); `parent` is the
+# type itself.
+class X::Inheritance::Unsupported is Exception does X::Comp {
+	has $.child-typename;
+	has $.parent;
+}
+
+class X::PseudoPackage::InDeclaration is Exception does X::Comp {
+	has $.pseudo-package;
+	has $.action;
+}
+
+class X::Anon::Augment is Exception does X::Comp {
+	has $.package-kind;
+}
+
+class X::Augment::NoSuchType is Exception does X::Comp {
+	has $.package-kind;
+	has $.package;
+}
+
+class X::Syntax::Augment::WithoutMonkeyTyping is Exception does X::Syntax {
+}
+
+class X::Syntax::Augment::Adverb is Exception does X::Syntax {
+}
+
+# A role, a module and the like, which take nothing more once declared.
+class X::Syntax::Augment::Illegal is Exception does X::Syntax {
+	has $.package;
+}
+
+class X::Syntax::Type::Adverb is Exception does X::Syntax {
+	has $.adverb;
 }
 
 class X::InvalidType is Exception does X::Comp {

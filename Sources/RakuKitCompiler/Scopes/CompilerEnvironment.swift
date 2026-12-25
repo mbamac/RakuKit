@@ -81,6 +81,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// runtime; until then the name is known and the type is not.
 		var classes: [String: TypeID] = [:]
 		var classNames: Set<String> = []
+		// The names among `classNames` that a class, a grammar, a subset
+		// or an enumeration of the unit was declared under in this scope:
+		// no constant of the scope may take one of them.
+		var declaredTypeNames: Set<String> = []
 		// The names among `classNames` that roles were declared under: a
 		// second declaration of such a name is one more candidate of the
 		// role, not a clash.
@@ -91,6 +95,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// The constants declared in the scope with a value written out,
 		// by name: what kind of literal each is and how it is shown.
 		var constantLiterals: [String: ConstantLiteral] = [:]
+		// The constants declared in the scope with a type, named alone,
+		// as their value: the name of the type as written.
+		var constantTypes: [String: Name] = [:]
 		// True when the scope has said that texts may be compiled while
 		// the program runs; see `allowsEval(from:)`.
 		var allowsEval = false
@@ -139,6 +146,11 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// package of the same unit, by name: the scope of that block,
 		// which knows the type.
 		var localTypeImports: [String: Int] = [:]
+		// In the scope of the block of a package, a class or a role: the
+		// classes of that package declared in a block or a routine nested
+		// in it, by name: the scope each was declared in. The package
+		// knows such a class wherever it names it afterwards.
+		var blockTypes: [String: Int] = [:]
 	}
 
 	let source: Source
@@ -212,6 +224,33 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// block, by name: the scope each was declared in. Such a class is
 	// known by its name wherever the unit names it afterwards.
 	var packageTypeScopes: [String: Int] = [:]
+	// Every name the unit has given a package so far: the full name of
+	// each class and role, with the packages around it, and where the name
+	// stands in the declaration; and the prefix of each block of a package
+	// (`M::`), at place zero. A name that such a name starts with is the
+	// name of a package from that place on; see `packageName`. A type
+	// declared with `my` makes such a package for the scopes alone, not
+	// for the outermost package.
+	var packagePlaces: [(name: String, position: Int, isLexical: Bool)] = []
+	// What the questions about `packagePlaces` are answered from, so that
+	// none of them goes through every type of the unit: the first place
+	// each name of a package is given at, and the names the outermost
+	// package holds. Both cover the first `indexedPlaceCount` places; the
+	// rest is added when a question is asked (`indexPackagePlaces`), so a
+	// declaration pays nothing for them.
+	var firstPackagePlaces: [String: Int] = [:]
+	var globalPackageNames: Set<String> = []
+	var indexedPlaceCount = 0
+	// The scopes that are the block of a package, a class or a role, by
+	// the scope each stands in directly and the name as declared, in the
+	// order they were opened. Covers the first `indexedScopeCount` scopes;
+	// see `packageBlocks(named:in:)`.
+	struct PackageBlockKey: Hashable {
+		var parent: Int
+		var name: String
+	}
+	var packageBlockScopes: [PackageBlockKey: [Int]] = [:]
+	var indexedScopeCount = 0
 	// The names of types, by scope, whose declaration read last only
 	// announces the type (its whole body is `...`, `!!!` or `???`): such
 	// a name may be declared again in the scope.
@@ -222,7 +261,18 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	var announcedTypes: Set<Int> = []
 	// The classes and grammars announced and not defined so far, in
 	// source order: the name as written and where it stands.
-	var undefinedTypes: [(name: String, position: Int)] = []
+	// `scope` is the scope the announcement stands in; `isPackage` tells
+	// the block of a module or a package from a class.
+	typealias UndefinedType = (name: String, position: Int, scope: Int, isPackage: Bool)
+	var undefinedTypes: [UndefinedType] = []
+	// How many entries of `undefinedTypes` each name has: a declaration
+	// under a name nobody announced does not go through the list.
+	var undefinedTypeCounts: [String: Int] = [:]
+	// The scope that declared each type a package has, by the name of the
+	// type with its packages, and the name it was written with there; see
+	// `claimPackageType`.
+	var packageTypeHomes: [String: Int] = [:]
+	var lastWrittenNames: [String: String] = [:]
 	// The roles announced and not defined so far, by name: where the
 	// names of the announcements stand.
 	var announcedRoles: [String: [Int]] = [:]
@@ -301,6 +351,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	public func enterScope(_ kind: ScopeKind) -> ScopeID {
 		scopes.append(ScopeRecord(parent: current, kind: kind, variables: [], routines: [:], outerUses: []))
 		current = scopes.count - 1
+		if case .package = kind {
+			packagePlaces.append((name: packagePrefix(of: ScopeID(current)), position: 0, isLexical: false))
+		}
 		return ScopeID(current)
 	}
 
@@ -321,6 +374,26 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			at: position,
 			in: source
 		)
+	}
+
+	// Gives the name of a type that is not declared with `my` to the
+	// package around the current scope. A package has one type of a name,
+	// whatever blocks the declarations stand in: a second one in another
+	// scope is a redeclaration, unless the first only announced the type
+	// and this one defines it. Declarations that share a scope are judged
+	// by that scope.
+	func claimPackageType(_ symbol: TypeSymbol, named name: String, prefix: String) throws {
+		var full = prefix + name
+		if name.hasPrefix(CompilerEnvironment.globalPrefix), name.count > CompilerEnvironment.globalPrefix.count {
+			full = String(name.dropFirst(CompilerEnvironment.globalPrefix.count))
+		}
+		if let home = packageTypeHomes[full], home != current,
+			announcedTypeNames[home]?.contains(lastWrittenNames[full] ?? name) != true
+		{
+			throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
+		}
+		packageTypeHomes[full] = current
+		lastWrittenNames[full] = name
 	}
 
 	/// Records a declaration in the current scope.
@@ -404,6 +477,24 @@ public final class CompilerEnvironment: CompilationEnvironment {
 
 		case .type(let symbol):
 			let name = symbol.name.text
+			let prefix = packagePrefix(of: ScopeID(current))
+			packagePlaces.append((
+				name: prefix.isEmpty ? name : prefix + name, position: symbol.nameRange.lowerBound, isLexical: symbol.scope == .my
+			))
+			// Every name declared without a sigil is among the terms of
+			// its scope, so the variables are gone through only for a
+			// name that is one.
+			if scopes[current].terms.contains(name),
+				scopes[current].variables.contains(where: { $0.name == name && $0.role == .term })
+			{
+				// A constant, a key of an enumeration or a name declared
+				// without a sigil has the name in this scope.
+				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
+			}
+			if symbol.scope != .my {
+				try claimPackageType(symbol, named: name, prefix: prefix)
+			}
+			scopes[current].declaredTypeNames.insert(name)
 			if scopes[current].classNames.contains(name) {
 				if announcedTypeNames[current]?.contains(name) == true, !scopes[current].roleNames.contains(name) {
 					// The class so far was only announced: this
@@ -418,14 +509,29 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			if symbol.scope == .my {
 				scopes[current].lexicalTypeNames.insert(name)
 			}
-			if symbol.scope != .my && current != 0 && packagePrefix(of: ScopeID(current)).isEmpty {
-				// A class of the outermost package declared in a block:
-				// the package knows it when the block is closed.
-				packageTypeScopes[name] = current
+			if symbol.scope != .my && current != 0 {
+				if prefix.isEmpty {
+					// A class of the outermost package declared in a block:
+					// the package knows it when the block is closed.
+					packageTypeScopes[name] = current
+				} else if let package = packageScope(around: current), package != current {
+					// The same for a class declared in a block or a routine
+					// inside the block of a package.
+					scopes[package].blockTypes[name] = current
+				}
+			}
+			if symbol.scope != .my, name.hasPrefix(CompilerEnvironment.globalPrefix), name.count > CompilerEnvironment.globalPrefix.count {
+				// `class GLOBAL::E`: a class of the outermost package
+				// wherever it is declared, known there by the rest of its
+				// name.
+				packageTypeScopes[String(name.dropFirst(CompilerEnvironment.globalPrefix.count))] = current
 			}
 
 		case .role(let symbol):
 			let name = symbol.name.text
+			packagePlaces.append((
+				name: packagePrefix(of: ScopeID(current)) + name, position: symbol.nameRange.lowerBound, isLexical: symbol.scope == .my
+			))
 			if scopes[current].classNames.contains(name) && !scopes[current].roleNames.contains(name) {
 				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
 			}
@@ -459,6 +565,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			if indexOfVariable(name, in: current) != nil {
 				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
 			}
+			if symbol.role == .constant || symbol.role == .lexical, scopes[current].declaredTypeNames.contains(name) {
+				// A type the unit declared in this scope has the name.
+				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
+			}
 			scopes[current].terms.insert(name)
 			declaredTermNames.insert(name)
 			if symbol.role == .constant && symbol.scope == .our {
@@ -490,6 +600,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			// The scope of the unit is the scope of the package from here
 			// on; no scope is opened for it.
 			unitPackage = symbol.name
+			packagePlaces.append((name: symbol.name.text + "::", position: 0, isLexical: false))
 
 		case .placeholder(let variable):
 			// A parameter of the scope under two names: as written, with
@@ -784,7 +895,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			if scopes[scope].routines[text] != nil {
 				return .routine
 			}
-			if scopes[scope].classNames.contains(text) {
+			if scopes[scope].classNames.contains(text) || scopes[scope].blockTypes[text] != nil {
 				return .type
 			}
 			scope = scopes[scope].parent
@@ -805,6 +916,11 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			return .type
 		}
 		if typeID(named: text) != nil {
+			return .type
+		}
+		if name.parts.count > 1, homeOfQualifiedType(name.parts, from: current) != nil {
+			// A class of the unit named with the packages around it: the
+			// runtime is told about it when the unit has been read.
 			return .type
 		}
 		if text == "True" || text == "False" || text == "Empty" || text == "Bool::True" || text == "Bool::False" {
@@ -1175,6 +1291,20 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		UnicodeSequences.characters(named: name)
 	}
 
+	// The name the context of a place in the code of a module carries to
+	// say so.
+	static let contextModuleName = "module code"
+
+	/// Tells whether the unit is a text compiled by the code of a module:
+	/// the packages of the program that called the module are not what
+	/// the text declares its types into.
+	public var contextIsModuleCode: Bool {
+		guard let contextScope else {
+			return false
+		}
+		return indexOfVariable(CompilerEnvironment.contextModuleName, in: contextScope) != nil
+	}
+
 	/// Tells whether the context of the unit names the class it is
 	/// compiled inside of, as opposed to leaving it to the invocant.
 	public var contextNamesClass: Bool {
@@ -1496,12 +1626,21 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				announcedRoles[name, default: []].append(position)
 			} else {
 				announcedTypes.insert(position)
-				undefinedTypes.append((name: name, position: position))
+				undefinedTypes.append((name: name, position: position, scope: current, isPackage: false))
+				undefinedTypeCounts[name, default: 0] += 1
 			}
 			return
 		}
 		announcedTypeNames[current]?.remove(name)
-		undefinedTypes.removeAll { $0.name == name }
+		var isLexical = false
+		switch declaration {
+		case .classDeclaration(let written): isLexical = written.scope == .my
+		case .roleDeclaration(let written): isLexical = written.scope == .my
+		}
+		// A type declared with `my` in another scope is another type: what
+		// was announced out there is still to be defined.
+		let scope = current
+		dropUndefinedTypes(named: name) { !isLexical || $0.scope == scope }
 		if let earlier = announcedRoles.removeValue(forKey: name), isRole {
 			// The announcements are no candidates of the role.
 			announcedTypes.formUnion(earlier)
@@ -1529,6 +1668,127 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				}
 				scopes[body].exportedMethods.append(methodName)
 			}
+		}
+	}
+
+	/// Takes the block of a module or a package, or a class without a
+	/// name that is only announced. One that is only announced has to be
+	/// defined before the unit ends, like an announced class
+	/// (``checkAnnouncedTypes()``); a module or a package with a body
+	/// defines the module or package of its name that was announced.
+	public func packageRead(_ name: Name, nameRange: SourceRange, isStub: Bool) {
+		let text = name.text
+		if isStub {
+			undefinedTypes.append((name: text, position: nameRange.lowerBound, scope: current, isPackage: true))
+			undefinedTypeCounts[text, default: 0] += 1
+			return
+		}
+		dropUndefinedTypes(named: text) { $0.isPackage }
+	}
+
+	// Takes the announcements under a name that a test picks out of
+	// `undefinedTypes`. The list is gone through only when the name has
+	// an announcement left.
+	func dropUndefinedTypes(named name: String, where isMeant: (UndefinedType) -> Bool) {
+		guard let count = undefinedTypeCounts[name] else {
+			return
+		}
+		var dropped = 0
+		undefinedTypes.removeAll { entry in
+			guard entry.name == name, isMeant(entry) else {
+				return false
+			}
+			dropped += 1
+			return true
+		}
+		undefinedTypeCounts[name] = dropped < count ? count - dropped : nil
+	}
+
+	/// Refuses `augment` of a type that cannot be added to, and a method
+	/// the type has already.
+	///
+	/// The parser has refused what the unit itself declares as a role, a
+	/// subset, an enumeration or a package. What is left to tell here is
+	/// what only the tables and the runtime know: a role or a type
+	/// parameter the scopes declare, a role or a subset that came with a
+	/// module or an earlier unit, and the methods a class of the runtime
+	/// declares itself. A method the class only inherits may be declared
+	/// again; a `multi` joins the candidates there are.
+	///
+	/// - Throws: ``SyntaxError`` of class `X::Syntax::Augment::Illegal`
+	///   for a type that is closed, and of class `X::Method::Duplicate`
+	///   for a method or submethod the class declares already.
+	public func typeAugmented(_ augmentation: TypeAugmentation) throws {
+		let name = augmentation.name.text
+		let position = augmentation.nameRange.lowerBound
+		let closed = SyntaxError(
+			.custom(
+				typeName: "X::Syntax::Augment::Illegal",
+				fields: [SyntaxError.Field("package", .string(name))],
+				message: "Cannot augment \(name) because it is closed"
+			),
+			at: position,
+			in: source
+		)
+		var scope = current
+		while scope >= 0 {
+			if scopes[scope].classNames.contains(name) {
+				if scopes[scope].roleNames.contains(name) || scopes[scope].typeCaptures.contains(name) {
+					throw closed
+				}
+				// A class of the unit: the parser knows its members, and
+				// the generator refuses a method declared twice.
+				if announcedTypeNames[scope]?.contains(name) == true {
+					// A class that was only announced is defined by what is
+					// added to it: its name is taken from here on, and the
+					// last announcement is the declaration of the class.
+					announcedTypeNames[scope]?.remove(name)
+					if let last = undefinedTypes.last(where: { $0.name == name && !$0.isPackage && $0.scope == scope }) {
+						announcedTypes.remove(last.position)
+					}
+					dropUndefinedTypes(named: name) { !$0.isPackage && $0.scope == scope }
+				}
+				return
+			}
+			scope = scopes[scope].parent
+		}
+		guard let runtime, let type = runtime.pointee.findType(named: name) else {
+			return
+		}
+		if runtime.pointee.types.isRole(type) || runtime.pointee.types.isSubset(type) {
+			throw closed
+		}
+		guard runtime.pointee.types.isClass(type) else {
+			// A type of the runtime itself: which type declares a method
+			// there is no part of the language, so nothing is refused.
+			return
+		}
+		let submethods = runtime.pointee.types.submethodNames(of: type)
+		for statement in augmentation.body.statements {
+			guard case .expression(let expression) = statement.kind, case .method(let method) = expression.kind,
+				method.scope == nil, method.multiplicity != .multi, let methodName = method.name,
+				let symbol = runtime.pointee.symbols.lookup(methodName)
+			else {
+				continue
+			}
+			// A method written in Swift is replaced: which type holds it
+			// is no part of the language.
+			guard runtime.pointee.types.ownMethod(symbol, of: type).kind == .code || submethods.contains(symbol) else {
+				continue
+			}
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Method::Duplicate",
+					fields: [
+						SyntaxError.Field("method-type", .string(method.keyword.rawValue)),
+						SyntaxError.Field("method", .string(methodName)),
+						SyntaxError.Field("typename", .string(name)),
+					],
+					message: "Package '\(name)' already has a \(method.keyword.rawValue) '\(methodName)' (did you mean to declare a multi method?)"
+				),
+				at: method.nameRange?.lowerBound ?? position,
+				in: source
+			)
 		}
 	}
 
@@ -2311,6 +2571,40 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		scopes[current].constantLiterals[name] = literal
 	}
 
+	/// Remembers, in the scope being read, that a constant just declared
+	/// there is another name of a type.
+	public func constantDeclared(_ name: String, asType type: Name) {
+		scopes[current].constantTypes[name] = type
+	}
+
+	/// The type a constant stands for, seen from the scope being read.
+	public func typeNamed(byConstant name: String) -> Name? {
+		typeNamed(byConstant: name, from: ScopeID(current))
+	}
+
+	/// The type a constant of a name was declared as (`constant C = Date`),
+	/// seen from a scope: that of the nearest declaration of the name
+	/// around, when that declaration is such a constant. A class of the
+	/// name on the way hides the constant.
+	///
+	/// - Parameters:
+	///   - name: The bare name.
+	///   - scope: The scope the name is used in.
+	/// - Returns: The name of the type as the declaration wrote it.
+	public func typeNamed(byConstant name: String, from scope: ScopeID) -> Name? {
+		var next = scope.rawValue
+		while next >= 0 && next < scopes.count {
+			if let type = scopes[next].constantTypes[name] {
+				return type
+			}
+			if scopes[next].classNames.contains(name) {
+				return nil
+			}
+			next = scopes[next].parent
+		}
+		return nil
+	}
+
 	/// The text an expression in the name of an operator stands for.
 	///
 	/// What is written out, or made of constants declared with a text,
@@ -2620,23 +2914,34 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	public func packagePrefix(ofPackageNamed name: String, from scope: ScopeID) -> String? {
 		var next = scope.rawValue
 		while next >= 0 {
-			var candidate = 0
-			while candidate < scopes.count {
-				if scopes[candidate].parent == next {
-					switch scopes[candidate].kind {
-					case .package(let declared)?, .classBody(let declared)?, .roleBody(let declared)?:
-						if declared.text == name {
-							return packagePrefix(of: ScopeID(candidate))
-						}
-					default:
-						break
-					}
-				}
-				candidate += 1
+			if let candidate = packageBlocks(named: name, in: next).first {
+				return packagePrefix(of: ScopeID(candidate))
 			}
 			next = scopes[next].parent
 		}
 		return nil
+	}
+
+	// The blocks of packages, classes and roles declared under a name
+	// that stand directly in a scope, in the order they were opened.
+	//
+	// The scopes opened since the last question are put into the table
+	// first. What a scope is the block of and where it stands never
+	// changes, so each scope is looked at once, however many names are
+	// asked about.
+	func packageBlocks(named name: String, in scope: Int) -> [Int] {
+		while indexedScopeCount < scopes.count {
+			let candidate = indexedScopeCount
+			switch scopes[candidate].kind {
+			case .package(let declared)?, .classBody(let declared)?, .roleBody(let declared)?:
+				let key = PackageBlockKey(parent: scopes[candidate].parent, name: declared.text)
+				packageBlockScopes[key, default: []].append(candidate)
+			default:
+				break
+			}
+			indexedScopeCount += 1
+		}
+		return packageBlockScopes[PackageBlockKey(parent: scope, name: name)] ?? []
 	}
 
 	// MARK: Classes
@@ -2668,12 +2973,236 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			if scopes[next].classNames.contains(name) {
 				return knownType(name, in: next)
 			}
+			if let home = scopes[next].blockTypes[name] {
+				return scopes[home].classes[name]
+			}
 			next = scopes[next].parent
 		}
 		if let home = packageTypeScopes[name] {
 			return scopes[home].classes[name]
 		}
+		if name.contains("::"), let found = homeOfQualifiedType(CompilerEnvironment.nameParts(name), from: scope.rawValue) {
+			return knownType(found.name, in: found.scope)
+		}
 		return nil
+	}
+
+	// A name cut at every `::`.
+	static func nameParts(_ text: String) -> [String] {
+		var parts: [String] = []
+		var part = String.UnicodeScalarView()
+		let scalars = Array(text.unicodeScalars)
+		var index = 0
+		while index < scalars.count {
+			if scalars[index] == ":" && index + 1 < scalars.count && scalars[index + 1] == ":" {
+				parts.append(String(part))
+				part = String.UnicodeScalarView()
+				index += 2
+				continue
+			}
+			part.append(scalars[index])
+			index += 1
+		}
+		parts.append(String(part))
+		return parts
+	}
+
+	// The scope that declares a type named with the packages around it
+	// (`A::B`), and the name the type has there, when the type is one of
+	// the unit: the first parts name a package, a class or a role whose
+	// block stands in the scope the name is used in or in one around it,
+	// the following parts blocks nested in that one, and the rest a type
+	// declared there. A type declared with `my` is known by its own name
+	// only.
+	func homeOfQualifiedType(_ parts: [String], from scope: Int) -> (scope: Int, name: String)? {
+		guard parts.count > 1 else {
+			return nil
+		}
+		var next = scope
+		while next >= 0 {
+			if let found = qualifiedType(parts[...], in: next, isStart: true) {
+				return found
+			}
+			next = scopes[next].parent
+		}
+		return nil
+	}
+
+	// One step of `homeOfQualifiedType`: the parts are looked for among
+	// the blocks that stand directly in a scope. A name of a block may
+	// itself be written with several parts (`class A::B { … }`), so every
+	// length of a first part is tried, the shortest first.
+	func qualifiedType(_ parts: ArraySlice<String>, in scope: Int, isStart: Bool) -> (scope: Int, name: String)? {
+		guard parts.count > 1 else {
+			return nil
+		}
+		if !isStart {
+			// What is left may be the name of a type as it was declared.
+			let rest = parts.joined(separator: "::")
+			if scopes[scope].classNames.contains(rest), !scopes[scope].lexicalTypeNames.contains(rest),
+				!scopes[scope].typeCaptures.contains(rest)
+			{
+				return (scope: scope, name: rest)
+			}
+		}
+		var length = 1
+		while length < parts.count {
+			let head = parts[parts.startIndex..<(parts.startIndex + length)].joined(separator: "::")
+			let tail = parts[(parts.startIndex + length)...]
+			var homes: [Int] = []
+			if scope == 0, isStart, let unitPackage, unitPackage.text == head {
+				// The scope of the unit is the block of this package.
+				homes.append(0)
+			}
+			homes.append(contentsOf: packageBlocks(named: head, in: scope))
+			for home in homes {
+				if tail.count == 1 {
+					let last = tail[tail.startIndex]
+					if scopes[home].classNames.contains(last), !scopes[home].lexicalTypeNames.contains(last),
+						!scopes[home].typeCaptures.contains(last)
+					{
+						return (scope: home, name: last)
+					}
+					if let block = scopes[home].blockTypes[last] {
+						return (scope: block, name: last)
+					}
+				} else if let found = qualifiedType(tail, in: home, isStart: false) {
+					return found
+				}
+			}
+			length += 1
+		}
+		return nil
+	}
+
+	// What a name starts with when it says that it belongs to the
+	// outermost package, whatever package it is written in.
+	static let globalPrefix = "GLOBAL::"
+
+	// The scope of the block of the package, class or role nearest around
+	// a scope, the scope itself included; nil outside of all of them.
+	func packageScope(around scope: Int) -> Int? {
+		var next = scope
+		while next >= 0 {
+			switch scopes[next].kind {
+			case .package?, .classBody?, .roleBody?:
+				return next
+			default:
+				break
+			}
+			next = scopes[next].parent
+		}
+		return nil
+	}
+
+	/// The full name of the package a name means where it is used, when the
+	/// unit has made the name that of a package in front of that place: a
+	/// class or a role declared under a longer name that starts with it
+	/// (`class A::B { }` makes `A` a package), or the block of a package.
+	/// The name is tried inside every package around the use, the nearest
+	/// first, and at last as it is written.
+	///
+	/// - Parameters:
+	///   - name: The name as written, of one part or more.
+	///   - position: Where the name is used.
+	///   - scope: The scope the name is used in.
+	/// - Returns: The name with the packages around it; `nil` when nothing
+	///   of the unit has made it a package by then.
+	public func packageName(_ name: String, usedAt position: Int, from scope: ScopeID) -> String? {
+		guard !packagePlaces.isEmpty else {
+			return nil
+		}
+		var prefixes: [String] = []
+		var next = scope.rawValue
+		while next >= 0 {
+			switch scopes[next].kind {
+			case .package?, .classBody?, .roleBody?:
+				prefixes.append(packagePrefix(of: ScopeID(next)))
+			default:
+				break
+			}
+			next = scopes[next].parent
+		}
+		if let unitPackage {
+			prefixes.append(unitPackage.text + "::")
+		}
+		prefixes.append("")
+		indexPackagePlaces()
+		for prefix in prefixes {
+			let full = prefix + name
+			if let first = firstPackagePlaces[full], first < position {
+				return full
+			}
+		}
+		return nil
+	}
+
+	// Brings the tables kept beside `packagePlaces` up to date with the
+	// places added since they were last asked.
+	func indexPackagePlaces() {
+		while indexedPlaceCount < packagePlaces.count {
+			let place = packagePlaces[indexedPlaceCount]
+			indexedPlaceCount += 1
+			let packages = CompilerEnvironment.packagesNamed(by: place.name)
+			for package in packages {
+				if let earlier = firstPackagePlaces[package], earlier <= place.position {
+					continue
+				}
+				firstPackagePlaces[package] = place.position
+			}
+			guard !place.isLexical else {
+				continue
+			}
+			globalPackageNames.insert(place.name)
+			globalPackageNames.formUnion(packages)
+			if place.name.hasPrefix(CompilerEnvironment.globalPrefix) {
+				// The outermost package knows the name without the prefix
+				// that says so.
+				let rest = String(place.name.dropFirst(CompilerEnvironment.globalPrefix.count))
+				globalPackageNames.insert(rest)
+				globalPackageNames.formUnion(CompilerEnvironment.packagesNamed(by: rest))
+			}
+		}
+	}
+
+	// The names of the packages a full name makes: whatever stands in
+	// front of a `::` in it (`A` and `A::B` for `A::B::C`).
+	static func packagesNamed(by name: String) -> [String] {
+		var found: [String] = []
+		let bytes = name.utf8
+		let colon = UInt8(ascii: ":")
+		var index = bytes.startIndex
+		while index != bytes.endIndex {
+			let next = bytes.index(after: index)
+			if bytes[index] == colon, next != bytes.endIndex, bytes[next] == colon {
+				found.append(String(name[..<index]))
+			}
+			index = next
+		}
+		return found
+	}
+
+	/// Tells whether the outermost package of the unit holds a name without
+	/// a sigil: a class or a role declared under it without `my`, or a
+	/// package such a declaration or the block of a package made.
+	///
+	/// - Parameter name: The full name, as the outermost package knows it.
+	public func globalPackageHolds(_ name: String) -> Bool {
+		indexPackagePlaces()
+		return globalPackageNames.contains(name)
+	}
+
+	/// Tells whether a name is declared, with `my`, as a type in one of
+	/// the scopes around a place: such a type belongs to no package.
+	public func isLexicalType(named name: String, from scope: ScopeID) -> Bool {
+		var next = scope.rawValue
+		while next >= 0 {
+			if scopes[next].classNames.contains(name) {
+				return scopes[next].lexicalTypeNames.contains(name)
+			}
+			next = scopes[next].parent
+		}
+		return false
 	}
 
 	/// Tells whether a name used in a scope stands for a type parameter of

@@ -1,5 +1,2 @@
-# augment: compile error, whole block.
-@@8 {
-#?rakukit skip 'stage 34: augment class, colon after an argument block'
 @@ is 'a'.parse-base\   \   (16), 10, 'unspace can recurse';
 #?rakukit skip 'stage 43: Str.parse-base'

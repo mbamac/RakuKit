@@ -1783,6 +1783,10 @@ extension Parser {
 		case .dimensionSubscript(var node):
 			node.adverbs.append(pair)
 			kind = .dimensionSubscript(node)
+		case .packageLookup(var lookup):
+			// The name in angle brackets is a key of the package.
+			lookup.adverbs.append(pair)
+			kind = .packageLookup(lookup)
 		case .prefix(let reference, let operand), .postfix(let reference, let operand):
 			kind = Parser.operatorCall(reference, [operand], named, range: range)
 		case .infix(let reference, let left, let right):

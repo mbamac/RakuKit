@@ -108,19 +108,19 @@ enum CharacterMethods {
 
 	static func lc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "lc", &runtime)
-		return runtime.heap.makeStr(try runtime.stringify(arguments[0]).lowercased())
+		return try Support.makeText(&runtime, try runtime.stringify(arguments[0]).lowercased(), like: arguments[0])
 	}
 
 	static func uc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "uc", &runtime)
-		return runtime.heap.makeStr(try runtime.stringify(arguments[0]).uppercased())
+		return try Support.makeText(&runtime, try runtime.stringify(arguments[0]).uppercased(), like: arguments[0])
 	}
 
 	// Case folding as upper case followed by lower case: `ß` becomes `ss`
 	// and a final sigma becomes the plain one.
 	static func fc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "fc", &runtime)
-		return runtime.heap.makeStr(try runtime.stringify(arguments[0]).uppercased().lowercased())
+		return try Support.makeText(&runtime, try runtime.stringify(arguments[0]).uppercased().lowercased(), like: arguments[0])
 	}
 
 	// The first character in title case, the rest as it is.
@@ -128,14 +128,14 @@ enum CharacterMethods {
 		try Support.expect(1, arguments, "tc", &runtime)
 		let text = try runtime.stringify(arguments[0])
 		guard let first = text.first else {
-			return runtime.heap.makeStr(text)
+			return try Support.makeText(&runtime, text, like: arguments[0])
 		}
 		var result = ""
 		for scalar in first.unicodeScalars {
 			result += scalar.properties.titlecaseMapping
 		}
 		result += text.dropFirst()
-		return runtime.heap.makeStr(result)
+		return try Support.makeText(&runtime, result, like: arguments[0])
 	}
 
 	// MARK: Searching

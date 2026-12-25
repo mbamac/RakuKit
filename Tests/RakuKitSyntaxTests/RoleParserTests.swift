@@ -151,11 +151,19 @@ struct RoleDeclarationParserTests {
 	}
 
 	@Test("forms of roles outside the supported subset are not yet implemented", arguments: [
-		"role R is Int { }", "role R:ver<1> { }", "role R is Int { }",
 		"role A { }; role R does A:D { }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a role takes a parent after is and adverbs on its name", arguments: [
+		("role R is Int { }", "(role R is Int (block))"),
+		("role R:ver<1> { }", "(role R (adverb ver "),
+	])
+	func parentsAndAdverbs(code: String, expected: String) throws {
+		let shown = try tree(code)
+		#expect(shown.hasPrefix(expected), "parsing \(code): \(shown)")
 	}
 }
 

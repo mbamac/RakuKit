@@ -399,6 +399,7 @@ enum Paths {
 
 	// `IO::Path.new(PATH, :CWD(DIRECTORY))`.
 	static func pathNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.refuseDerived(&runtime, arguments[0])
 		guard arguments.count == 2 else {
 			throw runtime.raise(.adHoc, "Must specify a non-empty string as a path")
 		}

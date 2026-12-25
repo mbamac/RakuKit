@@ -903,13 +903,22 @@ struct ClassTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func aClassInheritingFromATypeWithItsOwnRepresentationCannotBeConstructedYet(mode: HeapMode) throws {
+	func aClassInheritingFromIntIsConstructedAsAnIntWithAttributes(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
 		let counter = try declare(&runtime, "Counter", [.int])
-		let isClass = runtime.types.isClass(counter)
-		let outcome = instantiateOutcome(&runtime, counter)
-		#expect(isClass)
-		#expect(outcome.failure?.typeName == "X::NYI")
+		runtime.declareAttribute(AttributeDeclaration(name: "x", isPublic: true), in: counter)
+		runtime.composeClass(counter)
+		let made = try instance(&runtime, counter)
+		let type = runtime.heap.typeID(of: made)
+		let isInteger = runtime.heap.isBigInt(made)
+		let number = runtime.heap.plainInt(made)
+		let container = try runtime.attribute(of: made, declaredBy: counter, index: 0)
+		try runtime.assign(.int(3), to: container)
+		let attribute = try runtime.attributeValue(of: made, declaredBy: counter, index: 0)
+		#expect(type == counter)
+		#expect(isInteger)
+		#expect(number == .int(0))
+		#expect(attribute == .int(3))
 	}
 
 	// MARK: Clones

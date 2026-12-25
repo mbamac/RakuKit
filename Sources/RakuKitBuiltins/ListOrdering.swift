@@ -299,7 +299,10 @@ enum ListOrdering {
 			let type = runtime.heap.typeID(of: value)
 			return type != .str && (runtime.types.isSubtype(type, of: .int) || runtime.types.isSubtype(type, of: .num) || runtime.types.isSubtype(type, of: .rat))
 		}
+		// An instance of a class derived from `Num` holds one, without a
+		// form of its own to tell it by.
 		return runtime.heap.isBigInt(value) || runtime.heap.isRational(value)
+			|| runtime.types.isSubtype(runtime.heap.typeID(of: value), of: .num)
 	}
 
 	/// The order of two values as `cmp` gives it (``Ordering/compare(_:_:_:)``).

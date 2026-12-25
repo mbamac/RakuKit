@@ -358,6 +358,9 @@ enum CoreRoles {
 		declaration.isPublic = bits & 4 != 0
 		declaration.isRW = bits & 8 != 0
 		declaration.native = ParameterInfo.Native(rawValue: UInt8((bits >> 4) & 15)) ?? .none
+		// Bits 8 and 9: whether a value stored has to be an instance or a
+		// type object (`has Int:D $.x`).
+		declaration.definedness = ParameterInfo.Definedness(rawValue: UInt8((bits >> 8) & 3)) ?? .any
 		switch declaration.native.kind {
 		case .int:
 			declaration.type = .int
@@ -463,7 +466,9 @@ enum CoreRoles {
 			return .int(0)
 		}
 		switch step.kind {
-		case .initialize, .build:
+		case .initialize, .build, .require:
+			// A mixin is given no values from outside: an attribute its
+			// roles require has none it could be checked against.
 			return .int(0)
 		case .tweak:
 			// A `TWEAK` the class inherits has run when the object was
@@ -837,10 +842,13 @@ extension Runtime {
 	/// Declares a role: a type that classes do. Bodies are added with
 	/// ``addRoleCandidate(_:to:)`` when the program runs.
 	///
-	/// - Parameter name: The name of the role.
+	/// - Parameters:
+	///   - name: The name of the role.
+	///   - isFoundByName: False for a role no lookup by name may give; see
+	///     ``declareClass(name:parents:isFoundByName:)``.
 	/// - Returns: The type; its linearization is the role, `Any`, `Mu`.
-	public mutating func declareRole(name: String) -> TypeID {
-		guard let type = try? defineType(name: name, parents: [.any]) else {
+	public mutating func declareRole(name: String, isFoundByName: Bool = true) -> TypeID {
+		guard let type = try? defineType(name: name, parents: [.any], isFoundByName: isFoundByName) else {
 			fatalError("RakuKit: the role \(name) cannot be defined")
 		}
 		types.makeRole(type, group: type)
@@ -1151,11 +1159,21 @@ extension Runtime {
 			}
 			throw raise(.roleNoSuchCandidate, message)
 		}
+		// The classes the role was declared to inherit from become parents
+		// of the class, unless they are already.
+		try adoptParents(of: role, into: type)
 		info.pointee.composedRoles.append(role)
 		if isDirect {
 			info.pointee.roles.append(role)
 		}
+		noteLateMember(.role, number: role.raw, in: type)
 		types.addConformance([role], to: type)
+		if info.pointee.isComposed {
+			// The class was complete: its instances pass for the role
+			// from now on, which a choice a dispatcher remembers by the
+			// types of the arguments may depend on.
+			forgetDispatcherChoices()
+		}
 		return dispatcher
 	}
 
@@ -1322,7 +1340,10 @@ extension Runtime {
 		if info.pointee.pun != .null {
 			return info.pointee.pun
 		}
-		let made = try defineUnnamedType(name: types.name(of: role), parents: [.any])
+		// The classes the role was declared to inherit from are the
+		// parents of the class that stands in for it.
+		let brought = parentsBrought(byRoles: [role])
+		let made = try defineUnnamedType(name: types.name(of: role), parents: brought.isEmpty ? [.any] : brought)
 		makeClass(of: made)
 		types.classInfo(made)?.pointee.punOf = role
 		types.roleInfo(role)?.pointee.pun = made
@@ -1388,7 +1409,7 @@ extension Runtime {
 	///   new value, which `does` stores into the container it was given.
 	public mutating func applyMixin(_ value: Value, type: TypeID, inPlace: Bool) throws(Raise) -> Value {
 		let subject = heap.decont(value)
-		if subject.isInt || heap.isBigInt(subject) || heap.isStr(subject) {
+		if subject.isInt || subject.isNum || heap.isBigInt(subject) || heap.isStr(subject) {
 			// A number or a string is what it holds, and one `5` is every
 			// `5`: the mixin is always a new value. `does` on a variable
 			// puts that value into the variable, and nothing else that
@@ -1461,12 +1482,23 @@ extension Runtime {
 			}
 			return .object(copy)
 		}
+		if header.payloadKind == .list || header.payloadKind == .hash || header.payloadKind == .rational
+			|| header.payloadKind == .complex
+		{
+			return try applyMixinKeepingForm(subject, to: type, inPlace: inPlace)
+		}
 		guard header.payloadKind == .null, let info = types.classInfo(type), info.pointee.isInstantiable else {
 			throw raise(.notYetImplemented, "Mixing a role into a value of type \(types.name(of: header.typeID)) not yet implemented. Sorry.")
 		}
 		let needed = max(types.slotCount(of: type), 1)
 		let holder = slotHolder(of: subject.ref)
 		let held = Int(heap.header(of: holder).fieldCount)
+		if types.hasLateAttributes, !types.slotsStayInPlace(from: header.typeID, to: type) {
+			// An attribute was added to a class of the object after its
+			// declaration: the slots of the mixin are not those of the
+			// object with more behind them.
+			return try applyMixinMovingSlots(subject, from: header.typeID, to: type, inPlace: inPlace)
+		}
 		if !inPlace {
 			let scope = heap.openScope()
 			defer { heap.closeScope(scope) }
@@ -1511,6 +1543,95 @@ extension Runtime {
 		return subject
 	}
 
+	// `applyMixin` for a list, a hash, a rational or a complex number: the
+	// mixin has the fields of the value in front of the attributes of the
+	// roles, and the value stays what it is by the kind of its payload.
+	// `but` gives a copy as `clone` makes it. `does` changes the type of
+	// the object itself, which works when the object has room for the
+	// attributes the mixin adds: when there are none, or when the object
+	// is an instance of a class already.
+	@inline(never)
+	mutating func applyMixinKeepingForm(_ subject: Value, to type: TypeID, inPlace: Bool) throws(Raise) -> Value {
+		let header = heap.header(of: subject.ref)
+		guard let info = types.classInfo(type), info.pointee.isInstantiable, instanceForm(of: type).kind != .slots else {
+			throw raise(.notYetImplemented, "Mixing a role into a value of type \(types.name(of: header.typeID)) not yet implemented. Sorry.")
+		}
+		let needed = types.slotCount(of: type)
+		if inPlace {
+			guard needed <= Int(header.fieldCount) || needed == info.pointee.firstSlot else {
+				throw raise(
+					.notYetImplemented,
+					"Mixing a role with attributes into an existing object of type \(types.name(of: header.typeID)) not yet implemented. Sorry."
+				)
+			}
+			heap.headerPointer(Int(subject.ref.index)).pointee.typeID = type
+			return subject
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(subject)
+		// The copy the method `clone` of the value makes: its own
+		// elements, and the attributes the value has by its class.
+		let copy = heap.keep(try callMethod(symbols.intern("clone"), on: subject))
+		guard copy.isObject, heap.header(of: copy.ref).payloadKind == header.payloadKind else {
+			throw raise(.notYetImplemented, "Mixing a role into a value of type \(types.name(of: header.typeID)) not yet implemented. Sorry.")
+		}
+		if copy.ref.index != subject.ref.index
+			&& (needed <= Int(heap.header(of: copy.ref).fieldCount) || needed == info.pointee.firstSlot)
+		{
+			heap.headerPointer(Int(copy.ref.index)).pointee.typeID = type
+			return copy
+		}
+		// A number is its own clone, and a plain value has no room for
+		// attributes: a new object of the mixin takes over the fields.
+		let made = heap.keep(try makeInstance(of: type, holding: copy))
+		try cloneAttributes(of: copy, into: made)
+		return made
+	}
+
+	// `applyMixin` for an object whose slots lie elsewhere in the mixin:
+	// each attribute is carried to the slot the mixin has for it. The
+	// slots end up in a cell of their own when the object is changed in
+	// place, and in a new object otherwise.
+	@inline(never)
+	mutating func applyMixinMovingSlots(_ subject: Value, from old: TypeID, to type: TypeID, inPlace: Bool) throws(Raise) -> Value {
+		let header = heap.header(of: subject.ref)
+		guard let info = types.classInfo(type), info.pointee.firstSlot == 0, !inPlace || Int(header.fieldCount) >= 1 else {
+			throw raise(
+				.notYetImplemented,
+				"Mixing a role into an object of type \(types.name(of: old)), whose class was given attributes after its declaration, not yet implemented. Sorry."
+			)
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(subject)
+		// A copy first, as `clone` makes it: the containers of the
+		// original stay its own.
+		let source = inPlace ? subject : heap.keep(try clone(subject))
+		let holder = slotHolder(of: source.ref)
+		let held = Int(heap.header(of: holder).fieldCount)
+		let needed = max(types.slotCount(of: type), 1)
+		let moved = heap.keep(.object(heap.allocate(type: inPlace ? .storage : type, fieldCount: needed)))
+		for place in types.attributeSlots(of: old) where place.slot < held {
+			let target = types.slot(ofAttribute: place.index, declaredBy: place.owner, in: type)
+			if target >= 0 && target < needed {
+				heap.setField(moved.ref, target, heap.field(holder, place.slot))
+			}
+		}
+		if !inPlace {
+			return moved
+		}
+		var slot = 1
+		while slot < Int(header.fieldCount) {
+			heap.setField(subject.ref, slot, .absent)
+			slot += 1
+		}
+		heap.setField(subject.ref, 0, moved)
+		heap.setAux(of: subject.ref, to: heap.aux(of: subject.ref) | AttributeMark.relocated)
+		heap.headerPointer(Int(subject.ref.index)).pointee.typeID = type
+		return subject
+	}
+
 	/// An `Int` of a class derived from `Int`: the same number as an
 	/// object of the class, which is what `new` of such a class gives.
 	/// The object is an integer to everything that computes with
@@ -1544,6 +1665,12 @@ extension Runtime {
 	// that makes an integer object, and the only one that makes one whose
 	// value would fit the small form.
 	mutating func mixIntoValue(_ subject: Value, _ type: TypeID) -> Value {
+		if subject.isNum {
+			// A `Num` has no object: the mixin is a box around it.
+			let boxed = heap.allocate(type: type, fieldCount: max(types.slotCount(of: type), NumBoxLayout.fieldCount))
+			heap.setField(boxed, NumBoxLayout.value, subject)
+			return .object(boxed)
+		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(subject)
@@ -1592,11 +1719,13 @@ extension Runtime {
 	/// - Parameters:
 	///   - name: The name of the subset.
 	///   - base: The type it refines.
+	///   - isFoundByName: False for a subset no lookup by name may give;
+	///     see ``declareClass(name:parents:isFoundByName:)``.
 	/// - Returns: The type. No value has it; a type check against it is
 	///   made by compiled code, with the condition given by
 	///   ``setSubsetRefinement(_:of:)``.
-	public mutating func declareSubset(name: String, base: TypeID) -> TypeID {
-		guard let type = try? defineType(name: name, parents: [.any]) else {
+	public mutating func declareSubset(name: String, base: TypeID, isFoundByName: Bool = true) -> TypeID {
+		guard let type = try? defineType(name: name, parents: [.any], isFoundByName: isFoundByName) else {
 			fatalError("RakuKit: the subset \(name) cannot be defined")
 		}
 		types.makeSubset(type, base: base)

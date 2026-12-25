@@ -709,6 +709,12 @@ extension Runtime {
 		let takesRest = flags.contains(.slurpyPositional) || flags.contains(.capture)
 		let passed = arguments.positionalCount
 		if passed < fewest || (passed > most && !takesRest) {
+			if passed > most && flags.contains(.defaultConstructor) {
+				throw constructorTakesNoPositionals(arguments.positional[0])
+			}
+			if passed > most && flags.contains(.defaultClone) {
+				throw cloneTakesNoPositionals(arguments)
+			}
 			throw wrongPositionalCount(passed, fewest: fewest, most: most, takesRest: takesRest)
 		}
 

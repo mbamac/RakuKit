@@ -926,7 +926,24 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// its scope is nil and nothing is declared for it: the value of the
 	/// term is the only way to the class. Every evaluation of the
 	/// program text gives the same class.
+	///
+	/// After `anon`, as in `anon class Foo { … }`, the class has the name
+	/// that is written: it shows that name, and still nothing is declared
+	/// for it, not even in its own body.
 	case anonymousClass(ClassDeclaration)
+	/// `augment class Name { … }`: the body adds to a class that exists.
+	case typeAugmentation(TypeAugmentation)
+	/// A trait after `also` in the body of a class or a role, as in
+	/// `also is Parent`. The trait itself is in the node of the type, with
+	/// the traits of its head and behind them; this node only stands where
+	/// the statement stood. The payload is the trait as written, without
+	/// `also`. The term does nothing when it runs and has no value.
+	case alsoTrait(String)
+	/// `has ($a, $.b)`: several attributes declared at once, in source
+	/// order; each is what ``attributeDeclaration(_:)`` holds, without a
+	/// default value. A type written in front of the parentheses and the
+	/// traits written behind them are in every one of them.
+	case attributeGroup([AttributeDeclaration])
 	/// `temp` or `let` in front of a term, as in `temp $x = 5`: the term
 	/// gets back the value it has now when the block around is left.
 	case localized(Localized)
@@ -1254,6 +1271,11 @@ public struct PackageLookup: Equatable, Sendable {
 	public var symbol: String
 	/// The source covered by the angle brackets and the name.
 	public var symbolRange: SourceRange
+	/// The pairs written with a colon after the lookup, in source order,
+	/// as in `GLOBAL::<A>:exists`: they ask about the name the way the
+	/// adverbs of a subscript on a hash ask about a key. With `:exists`
+	/// the value of the term is whether the package has the name.
+	public var adverbs: [PairLiteral] = []
 
 	/// Creates a lookup node.
 	public init(package: Name, symbol: String, symbolRange: SourceRange) {
@@ -2408,6 +2430,12 @@ public struct ClassDeclaration: Equatable, Sendable {
 	public var roles: [TypeConstraint]
 	/// The body.
 	public var body: Block
+	/// How many attributes the class declares, wherever in the body they
+	/// stand (in a block or a method as well), each one of a group
+	/// counted; those of a class or a role declared inside are not among
+	/// them. A reader that finds this many among the statements of the
+	/// body has found them all.
+	public var attributeCount = 0
 	/// True for a class declared with `grammar`: without a parent written
 	/// with `is` it inherits from `Grammar`, not from `Any`.
 	public var isGrammar: Bool
@@ -2428,6 +2456,62 @@ public struct ClassDeclaration: Equatable, Sendable {
 	/// and roles, in source order; see ``CustomTrait``.
 	public var customTraits: [CustomTrait] = []
 
+	/// True when `is rw` is written among the traits: every attribute of
+	/// the class that has an accessor is declared as if with `is rw`,
+	/// those of the roles the class takes in as well, unless the
+	/// attribute says `is readonly` (``AttributeDeclaration/isReadonly``).
+	/// Parents and children keep what they say themselves.
+	public var isRW: Bool {
+		get { return rareStorage.first?.isRW ?? false }
+		set { changeRareTraits { $0.isRW = newValue } }
+	}
+
+	/// True when `is hidden` is written among the traits: a method that
+	/// hands the call on to the next one in line passes the methods of
+	/// this class over, and the methods of the class do not take
+	/// arguments by name that they do not declare.
+	public var isHidden: Bool {
+		get { return rareStorage.first?.isHidden ?? false }
+		set { changeRareTraits { $0.isHidden = newValue } }
+	}
+
+	/// The parents written after `hides`, in source order. Each is among
+	/// ``parents`` as well, at its place; in addition the methods of this
+	/// class pass it over when they hand a call on.
+	public var hiddenParents: [TypeConstraint] {
+		get { return rareStorage.first?.hiddenParents ?? [] }
+		set { changeRareTraits { $0.hiddenParents = newValue } }
+	}
+
+	/// The adverbs written directly after the name, in source order, as
+	/// in `class C:ver<1.2>:auth<me>`. Only `ver`, `auth` and `api` get
+	/// here.
+	public var adverbs: [PairLiteral] {
+		get { return rareStorage.first?.adverbs ?? [] }
+		set { changeRareTraits { $0.adverbs = newValue } }
+	}
+
+	/// What few classes say. The node is copied by value, so the parts
+	/// are kept out of line.
+	private struct RareTraits: Equatable, Sendable {
+		var isRW = false
+		var isHidden = false
+		var hiddenParents: [TypeConstraint] = []
+		var adverbs: [PairLiteral] = []
+	}
+
+	/// Holds ``isRW``, ``isHidden``, ``hiddenParents`` and ``adverbs``:
+	/// empty or one element.
+	private var rareStorage: [RareTraits] = []
+
+	/// Changes the parts kept out of line; nothing is stored when there
+	/// are none, so that two nodes without them compare equal.
+	private mutating func changeRareTraits(_ change: (inout RareTraits) -> Void) {
+		var traits = rareStorage.first ?? RareTraits()
+		change(&traits)
+		rareStorage = traits == RareTraits() ? [] : [traits]
+	}
+
 	/// Creates a class declaration node.
 	public init(
 		scope: DeclarationScope?,
@@ -2447,6 +2531,43 @@ public struct ClassDeclaration: Equatable, Sendable {
 		self.body = body
 		self.isGrammar = isGrammar
 		self.export = export
+	}
+}
+
+/// `augment class Name { … }`: a body whose attributes and methods are
+/// added to a class that exists, a class of the language included.
+///
+/// Nothing is declared for the name. The body is a block like the body
+/// of a class (``ClassDeclaration``), opened with
+/// ``ScopeKind/classBody(_:)``: it runs once, where the statement stands,
+/// while the methods belong to the class from the moment the text has
+/// been read (``CompilationEnvironment/typeAugmented(_:)``). The value of
+/// the term is the type object.
+public struct TypeAugmentation: Equatable, Sendable {
+	/// The name of the class, as written. It names a type known where
+	/// the statement stands; whether that type is a class that can be
+	/// added to is not checked by the parser.
+	public var name: Name
+	/// The source covered by the name.
+	public var nameRange: SourceRange
+	/// True when the keyword is `grammar`; the two keywords mean the same here.
+	public var isGrammar: Bool
+	/// The roles written with `does` in the head or after `also` in the
+	/// body, in source order: the class takes their methods in.
+	public var roles: [TypeConstraint]
+	/// The body.
+	public var body: Block
+	/// How many attributes the body declares, counted as for a class
+	/// (``ClassDeclaration/attributeCount``).
+	public var attributeCount = 0
+
+	/// Creates an augmentation node.
+	public init(name: Name, nameRange: SourceRange, isGrammar: Bool = false, roles: [TypeConstraint] = [], body: Block) {
+		self.name = name
+		self.nameRange = nameRange
+		self.isGrammar = isGrammar
+		self.roles = roles
+		self.body = body
 	}
 }
 
@@ -2493,6 +2614,20 @@ public struct RoleDeclaration: Equatable, Sendable {
 	public var body: Block
 	/// `is export`, when written among the roles.
 	public var export: ExportTrait?
+	/// True when `is rw` is written among the traits or after `also` in
+	/// the body: every attribute of the role that has an accessor is
+	/// declared as if with `is rw`, unless it says `is readonly`.
+	public var isRW = false
+	/// The types written with `is` in the head or after `also` in the
+	/// body, in source order: every class the role is added to gets
+	/// them as parents, behind its own.
+	public var parents: [TypeConstraint] = []
+	/// The adverbs written directly after the name, in source order, as
+	/// in `role R:ver<1.2>`. Only `ver`, `auth` and `api` get here.
+	public var adverbs: [PairLiteral] = []
+	/// How many attributes the role declares, counted as for a class
+	/// (``ClassDeclaration/attributeCount``).
+	public var attributeCount = 0
 
 	/// The start of the made-up names of roles written without one.
 	private static let anonymousPrefix = "<anon|"
@@ -2621,6 +2756,39 @@ public struct AttributeDefault: Equatable, Sendable {
 	}
 }
 
+/// `is required` on an attribute, with the argument that may follow it.
+public struct AttributeRequirement: Equatable, Sendable {
+	/// The expression in parentheses after the trait, as in
+	/// `is required("it names the file")`; nil without one. It is read
+	/// where the class is declared and may not name `self`. A text is the
+	/// reason the error for a missing value gives; any other value is
+	/// taken for its truth, and a false one means the attribute is not
+	/// required after all.
+	public var reason: Expr?
+	/// The source covered by the trait, from `is` on.
+	public var range: SourceRange
+
+	/// Creates a requirement node.
+	public init(reason: Expr?, range: SourceRange) {
+		self.reason = reason
+		self.range = range
+	}
+}
+
+/// What the trait `is built` of an attribute says about the named
+/// argument of the default constructor that carries the attribute's name.
+public enum AttributeBuildMode: String, Equatable, Sendable {
+	/// `is built`, `is built(True)`, `is built(:!bind)`: the argument is
+	/// assigned to the attribute, also when the attribute has no accessor.
+	case built
+	/// `is built(False)`: the argument is ignored, also when the
+	/// attribute has an accessor; the attribute starts with its default.
+	case notBuilt
+	/// `is built(:bind)`: the argument is bound to the attribute, so the
+	/// attribute is the very container or value that was passed.
+	case bound
+}
+
 /// An attribute declared with `has` in the body of a class.
 ///
 /// The attribute is reported to the environment (``Declaration/attribute(_:)``)
@@ -2708,6 +2876,28 @@ public struct AttributeDeclaration: Equatable, Sendable {
 
 	/// Holds ``deprecation``: empty or one element.
 	private var deprecationStorage: [DeprecationTrait] = []
+
+	/// `is required`, when written among the traits: an object cannot be
+	/// built without a value for the attribute. Whether a value was given
+	/// is judged before any default value of the class runs.
+	public var requirement: AttributeRequirement? {
+		get { return requirementStorage.first }
+		set { requirementStorage = newValue.map { [$0] } ?? [] }
+	}
+
+	/// Holds ``requirement``: empty or one element.
+	private var requirementStorage: [AttributeRequirement] = []
+
+	/// True when `is readonly` is written among the traits: the accessor
+	/// gives the value and never the container, also in a class declared
+	/// with `is rw`.
+	public var isReadonly = false
+
+	/// What `is built` says, when written among the traits; nil without
+	/// the trait. Without it an attribute with an accessor takes its value
+	/// from the named arguments of the default constructor, and one
+	/// without an accessor does not.
+	public var buildMode: AttributeBuildMode? = nil
 
 	/// Stores the parts; nothing is stored when there are none, so that
 	/// two nodes without traits compare equal.

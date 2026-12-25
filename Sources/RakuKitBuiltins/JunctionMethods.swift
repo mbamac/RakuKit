@@ -121,6 +121,7 @@ enum JunctionMethods {
 	// junction of the kind the name gives (`any`, `all`, `one`, `none`) of
 	// the elements of the values, each as it is.
 	static func junctionNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.refuseDerived(&runtime, arguments[0])
 		let given = runtime.namedArgument("type", of: arguments)
 		let name: Value
 		let source: Value

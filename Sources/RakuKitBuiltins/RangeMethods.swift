@@ -103,7 +103,7 @@ enum RangeMethods {
 		if try runtime.namedFlag("excludes-max", of: arguments) {
 			flags.insert(.excludesMax)
 		}
-		return try runtime.makeRange(from: arguments[1], to: arguments[2], flags: flags)
+		return try Support.asInstance(&runtime, runtime.makeRange(from: arguments[1], to: arguments[2], flags: flags), of: arguments[0])
 	}
 
 	// MARK: The ends
@@ -243,6 +243,10 @@ enum RangeMethods {
 			return try Numification.muNumeric(&runtime, arguments)
 		}
 		let invocant = try range(&runtime, arguments, "Numeric")
+		if let count = try Support.ownCount(&runtime, invocant) {
+			// A class derived from `Range` says itself how many it has.
+			return count
+		}
 		let min = runtime.rangeLowerEnd(invocant.ref)
 		let max = runtime.rangeUpperEnd(invocant.ref)
 		if hasIntegerEnds(runtime, invocant) || !(isNumber(runtime, min) && isNumber(runtime, max)) {

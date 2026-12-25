@@ -171,7 +171,10 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		let flags: ListFlags = [.array, .guarded, .packed]
 		let array = heap.keep(
-			.object(heap.allocate(type: type, fieldCount: ExtendedListLayout.fieldCount, payloadKind: .list, aux: flags.rawValue)))
+			.object(
+				heap.allocate(
+					type: type, fieldCount: instanceFieldCount(of: type, atLeast: ExtendedListLayout.fieldCount), payloadKind: .list,
+					aux: flags.rawValue)))
 		heap.setField(array.ref, ListLayout.count, .int(0))
 		heap.setField(array.ref, ExtendedListLayout.count, .int(0))
 		heap.setField(array.ref, ExtendedListLayout.start, .int(0))
@@ -199,7 +202,9 @@ extension Runtime {
 		let array = heap.keep(
 			.object(
 				heap.allocate(
-					type: heap.header(of: model).typeID, fieldCount: ExtendedListLayout.fieldCount, payloadKind: .list, aux: flags.rawValue)))
+					type: heap.header(of: model).typeID,
+					fieldCount: instanceFieldCount(of: heap.header(of: model).typeID, atLeast: ExtendedListLayout.fieldCount),
+					payloadKind: .list, aux: flags.rawValue)))
 		heap.setField(array.ref, ListLayout.count, .int(0))
 		heap.setField(array.ref, ExtendedListLayout.count, .int(0))
 		heap.setField(array.ref, ExtendedListLayout.start, .int(0))

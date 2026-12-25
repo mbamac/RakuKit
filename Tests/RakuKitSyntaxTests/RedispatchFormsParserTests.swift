@@ -393,6 +393,7 @@ struct RedispatchDeclaratorParserTests {
 
 	static let anonCases: [TreePartCase] = [
 		TreePartCase("anon sub foo() { }", "(anon sub foo"),
+		TreePartCase("anon class A { }", "(class A (block))"),
 	]
 
 	@Test("an anon sub keeps its name apart", arguments: RedispatchDeclaratorParserTests.anonCases)
@@ -404,7 +405,6 @@ struct RedispatchDeclaratorParserTests {
 		RefusedFormCase("class A { has Str method m(--> Int) { } }", "X::Redeclaration"),
 		RefusedFormCase("class A { has Str method m { } }", "X::NYI"),
 		RefusedFormCase("anon multi sub f() { }", "X::Declaration::Scope::Multi", ["scope": "anon", "declaration": "multi"]),
-		RefusedFormCase("anon class A { }", "X::NYI"),
 		RefusedFormCase("only sub {}", "X::Anon::Multi", ["multiness": "only", "routine-type": "routine"]),
 		RefusedFormCase("only {}", "X::Anon::Multi", ["multiness": "only", "routine-type": "routine"]),
 		RefusedFormCase("only sub () {}", "X::Anon::Multi", ["multiness": "only", "routine-type": "routine"]),

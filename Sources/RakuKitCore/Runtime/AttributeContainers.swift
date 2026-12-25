@@ -54,6 +54,7 @@ extension Runtime {
 		}
 		info.pointee.attributes[index].containerType = object.ref
 		types.classesChanged()
+		noteLateMember(.attribute, number: UInt32(index), in: type)
 	}
 
 	/// The type object an attribute was given with
@@ -77,7 +78,8 @@ extension Runtime {
 	// alive by the class.
 	@inline(never)
 	mutating func makeAttributeContainer(
-		of object: Value, declaredBy owner: TypeID, index: Int, type wanted: Value, from initial: Value
+		of object: Value, declaredBy owner: TypeID, index: Int, type wanted: Value, from initial: Value,
+		isFirstAssignment: Bool = true
 	) throws(Raise) {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
@@ -97,20 +99,68 @@ extension Runtime {
 			try bindAttribute(of: object, declaredBy: owner, index: index, to: array)
 			return
 		}
-		let new = symbols.intern("new")
-		var made = Value.absent
-		if initial.isAbsent {
-			made = heap.keep(try callMethod(new, on: wanted))
-		} else {
-			let store = symbols.intern("STORE")
-			if findMethod(store, on: wanted).kind == .code {
-				made = heap.keep(try callMethod(new, on: wanted))
-				_ = try callMethod(store, on: made, [initial])
-			} else {
-				made = heap.keep(try callMethod(new, on: wanted, [initial]))
-			}
-		}
+		let made = heap.keep(try makeObject(ofOwnType: wanted, from: initial, isFirstAssignment: isFirstAssignment))
 		try bindAttribute(of: object, declaredBy: owner, index: index, to: heap.decont(made))
+	}
+
+	// The object a variable or an attribute declared with a type of its
+	// own stands for. A type that says what an assignment to its objects
+	// means (`STORE`) is made empty and then assigned `initial`, as it
+	// is; a `List`, or a class derived from one that is not an array, is
+	// made of the elements of `initial`, which is what an assignment to
+	// it would store; any other is asked for an object of `initial`.
+	// Without `initial` (absent) the object is what `new` alone makes.
+	//
+	// Both arguments lie in rooted memory; the result is not rooted.
+	//
+	// `isFirstAssignment` is false where the value takes the place of one
+	// the attribute had (a clone given a new value): `STORE` is then
+	// called as any later assignment calls it.
+	@inline(never)
+	mutating func makeObject(ofOwnType wanted: Value, from initial: Value, isFirstAssignment: Bool = true) throws(Raise) -> Value {
+		let new = symbols.intern("new")
+		if initial.isAbsent {
+			return try callMethod(new, on: wanted)
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let store = symbols.intern("STORE")
+		if findMethod(store, on: wanted).kind == .code {
+			let made = heap.keep(try callMethod(new, on: wanted))
+			// The first assignment says that it is the first.
+			if isFirstAssignment {
+				_ = try callMethod(store, on: made, [initial], named: [(name: "INITIALIZE", value: .bool(true))])
+			} else {
+				_ = try callMethod(store, on: made, [initial])
+			}
+			return made
+		}
+		let type = heap.typeID(of: heap.decont(wanted))
+		let isPlainList = type == .list
+			|| (types.isClass(type) && containerElementTypes[type.raw] == nil && types.isSubtype(type, of: .list)
+				&& !types.isSubtype(type, of: .array))
+		guard isPlainList else {
+			return try callMethod(new, on: wanted, [initial])
+		}
+		let given = heap.decont(initial)
+		var elements = Value.absent
+		if isSeq(given) || isRange(given) || (isLazyList(given) && !initial.isContainer) {
+			elements = heap.keep(try reify(given))
+		} else if heap.isList(given) && !initial.isContainer {
+			elements = given
+		}
+		guard elements.isObject else {
+			return try callMethod(new, on: wanted, [initial])
+		}
+		var spread: [Value] = []
+		var index = 0
+		while index < heap.listCount(elements.ref) {
+			let slot = heap.listSlot(elements.ref, Int64(index))
+			spread.append(slot.isAbsent ? .object(core.anyObject) : slot)
+			index += 1
+		}
+		// The elements stay in the list, which is rooted, for the call.
+		return try callMethod(new, on: wanted, spread)
 	}
 }
 

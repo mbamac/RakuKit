@@ -46,7 +46,7 @@ enum PreludeCacheFile {
 	// Counted up whenever the layout of a file, or what a key is made of,
 	// changes. It is part of the key as well, so files of another version
 	// are never opened.
-	static let formatVersion: UInt64 = 2
+	static let formatVersion: UInt64 = 6
 	// The bytes `RAKUSNAP`.
 	static let magic: UInt64 = 0x5041_4E53_554B_4152
 	// The six words in front of the key: magic, version, length of the

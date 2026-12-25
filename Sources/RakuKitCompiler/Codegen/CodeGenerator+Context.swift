@@ -86,11 +86,24 @@ extension CodeGenerator {
 				names.append(CompilerEnvironment.contextClassName)
 				locations.append(.constant(.object(runtime.types.typeObject(of: type))))
 			}
+		} else if let type = currentClass {
+			// In the body of a class, outside of its methods: there is no
+			// object, but a method the text declares is one of the class.
+			names.append(CompilerEnvironment.contextClassName)
+			locations.append(.constant(.object(runtime.types.typeObject(of: type))))
 		}
 		// What `use Test` allows reaches the texts compiled from here.
 		seen.insert(CompilerEnvironment.contextEvalConsentName)
 		if environment.handsEvalConsentOn(from: lexicalScope) {
 			names.append(CompilerEnvironment.contextEvalConsentName)
+			locations.append(.constant(runtime.nilValue))
+		}
+		// A text compiled by the code of a module sees the names of that
+		// module, not the packages of the program that called it: a type
+		// it declares clashes with none of the program's.
+		seen.insert(CompilerEnvironment.contextModuleName)
+		if exportingModule != nil {
+			names.append(CompilerEnvironment.contextModuleName)
 			locations.append(.constant(runtime.nilValue))
 		}
 		// The operators the program has declared or imported around the

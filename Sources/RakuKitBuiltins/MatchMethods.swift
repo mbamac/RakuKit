@@ -255,14 +255,15 @@ enum MatchMethods {
 		let isCode = replacement.isObject && (runtime.heap.isInvocable(replacement) || runtime.heap.isDispatcher(replacement))
 
 		if pattern.isObject && runtime.heap.typeID(of: pattern) == .regex {
-			return try substRegex(&runtime, text, pattern, replacement, isCode: isCode, isGlobal: isGlobal)
+			let result = try substRegex(&runtime, text, pattern, replacement, isCode: isCode, isGlobal: isGlobal)
+			return try Support.makeText(&runtime, result, like: arguments[0])
 		}
 		if isCode {
 			throw runtime.raise(.notYetImplemented, "subst with a string pattern and a closure as replacement is not yet implemented.")
 		}
 		let needle = try runtime.stringify(pattern)
 		let with = try Support.operandText(&runtime, replacement)
-		return runtime.heap.makeStr(substString(text, needle, with, isGlobal: isGlobal))
+		return try Support.makeText(&runtime, substString(text, needle, with, isGlobal: isGlobal), like: arguments[0])
 	}
 
 	// The adverbs of `.subst` that change its result and are not done yet.
@@ -304,18 +305,29 @@ enum MatchMethods {
 		return replaced ? result : text
 	}
 
+	// The text a match of a regex is replaced with: a string of a class
+	// derived from `Str` gives what the class says its text is, any other
+	// value what it is as an operand of a string operator.
+	private static func replacementText(_ runtime: inout Runtime, _ replacement: Value) throws(Raise) -> String {
+		let value = runtime.heap.decont(replacement)
+		if runtime.heap.isStr(value) {
+			return try Support.writtenText(&runtime, value)
+		}
+		return try Support.operandText(&runtime, value)
+	}
+
 	// Replaces the matches of a regex. The text is matched once as a match
 	// target; every match is kept alive until the end, because the closure
 	// of the replacement allocates.
 	private static func substRegex(
 		_ runtime: inout Runtime, _ text: String, _ regex: Value, _ replacement: Value, isCode: Bool, isGlobal: Bool
-	) throws(Raise) -> Value {
+	) throws(Raise) -> String {
 		let string = runtime.heap.keep(runtime.heap.makeStr(text))
 		let target = runtime.heap.keep(try runtime.makeMatchTarget(for: string))
 		let total = runtime.heap.graphemeCount(ofMatchTarget: target.ref)
 		var fixedText = ""
 		if !isCode {
-			fixedText = try Support.operandText(&runtime, replacement)
+			fixedText = try replacementText(&runtime, replacement)
 		}
 		var takesMatch = true
 		if isCode && !runtime.heap.isDispatcher(replacement) {
@@ -343,7 +355,7 @@ enum MatchMethods {
 				} else {
 					value = try runtime.call(replacement)
 				}
-				result += try Support.operandText(&runtime, value)
+				result += try replacementText(&runtime, value)
 			} else {
 				result += fixedText
 			}
@@ -357,12 +369,12 @@ enum MatchMethods {
 		}
 		guard !matches.isEmpty else {
 			runtime.setCallerMatch(runtime.nilValue)
-			return string
+			return text
 		}
 		result += runtime.heap.text(ofMatchTarget: target.ref, from: copied, to: total)
 		if isGlobal {
 			runtime.setCallerMatch(runtime.makeList(matches))
 		}
-		return runtime.heap.makeStr(result)
+		return result
 	}
 }

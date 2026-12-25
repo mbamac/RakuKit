@@ -1,3 +1,0 @@
-# Redeclaring a stub class is stage 34 (class stubs).
-@@ lives-ok { EVAL 'class G { ... }; class G { }' },
-#?rakukit todo 'stage 34: redeclaration of a stub class'

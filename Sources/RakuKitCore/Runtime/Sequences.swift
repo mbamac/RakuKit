@@ -399,8 +399,25 @@ extension Runtime {
 	}
 
 	/// Tells whether a value is a `Range`. A container reference is not.
+	// Always inlined, and made of what the header of the object says:
+	// called as an ordinary method, it is handed a copy of the whole
+	// runtime, whatever the value is.
+	@inlinable @inline(__always)
 	public func isRange(_ value: Value) -> Bool {
-		value.isObject && heap.typeID(of: value) == .range && !heap.header(of: value.ref).isTypeObject
+		guard value.isObject else {
+			return false
+		}
+		let header = heap.header(of: value.ref)
+		if header.typeID.raw <= TypeID.failure.raw {
+			return header.typeID.raw == TypeID.range.raw && !header.isTypeObject
+		}
+		// An instance of a class derived from `Range` has its two fields
+		// and its flags, and no payload. No type of the first numbers is
+		// such a class, and a string, a list or a hash of any class has a
+		// payload: only a row of slots gets as far as the question about
+		// its class, which the record of the class answers.
+		return header.payloadKind.raw == PayloadKind.null.raw && !header.isTypeObject
+			&& Int(header.fieldCount) >= RangeLayout.fieldCount && types.hasRangeForm(header.typeID)
 	}
 
 	// MARK: Producers

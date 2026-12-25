@@ -224,7 +224,7 @@ extension CodeGenerator {
 		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup,
 			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .localized,
 			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary, .dimensionSubscript, .stub,
-			.stubWithMessage:
+			.stubWithMessage, .typeAugmentation, .alsoTrait, .attributeGroup:
 			try emitLaterExpression(expression, into: target, &runtime)
 		}
 		if tryDepth > 0 || environment.usesFatal {
@@ -842,6 +842,11 @@ extension CodeGenerator {
 		let position = expression.range.lowerBound
 		switch expression.kind {
 		case .methodCall(let call):
+			if call.name == "new", case .call = call.invocant.kind,
+				try emitNewOfPackage(call.invocant, at: position, into: target, &runtime)
+			{
+				break
+			}
 			if CodeGenerator.specialMethodNames.contains(call.name),
 				try emitSpecialMethodCall(call, at: position, into: target, &runtime)
 			{

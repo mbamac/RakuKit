@@ -39,12 +39,30 @@ extension CodeGenerator {
 		SyntaxError(.custom(typeName: typeName, fields: [], message: message), at: position, in: source)
 	}
 
+	// The error for a type after `does` that is no role: `composer` is the
+	// type as written, `target` the class or role that names it.
+	@inline(never)
+	func notComposable(_ composer: String, by target: String, at position: Int) -> SyntaxError {
+		SyntaxError(
+			.custom(
+				typeName: "X::Composition::NotComposable",
+				fields: [
+					SyntaxError.Field("target-name", .string(target)),
+					SyntaxError.Field("composer", .type(composer)),
+				],
+				message: "\(composer) is not composable, so \(target) cannot compose it"
+			),
+			at: position,
+			in: source
+		)
+	}
+
 	// MARK: Declaring the roles and subsets of a unit
 
 	// Declares every role of the unit in the runtime. Several declarations
 	// under one name in one scope are the candidates of one role.
-	mutating func declareRoles(_ statements: [Statement], _ runtime: inout Runtime) throws {
-		for declaration in TreeSurvey.roles(in: statements) {
+	mutating func declareRoles(_ roles: [RoleDeclaration], _ runtime: inout Runtime) throws {
+		for declaration in roles {
 			let position = declaration.nameRange.lowerBound
 			if environment.isAnnouncedType(at: position) {
 				// Only announces a role a later declaration defines: no
@@ -54,6 +72,7 @@ extension CodeGenerator {
 			guard let outer = environment.parent(of: declaration.body.scope) else {
 				throw internalError("The role '\(declaration.name.text)' stands in no scope", at: position)
 			}
+			try refuseUnsupportedForms(of: declaration)
 			let type: TypeID
 			if let existing = environment.declaredClass(named: declaration.name.text, from: outer), runtime.types.isRole(existing) {
 				type = existing
@@ -70,13 +89,20 @@ extension CodeGenerator {
 			}
 			roleTypes[position] = type
 			roleDeclarations[type.raw, default: []].append(declaration)
+			if !declaration.parents.isEmpty {
+				pendingRoleParents.append((role: type, declaration: declaration, outer: outer))
+			}
+			try declareTypeVersion(declaration.adverbs, of: type, &runtime)
 		}
+		// The parents that are known already: types of the library and of
+		// earlier units.
+		try settleRoleParents(isFinal: false, &runtime)
 	}
 
 	// Declares every subset of the unit in the runtime, after the classes
 	// and roles one of them may refine.
-	mutating func declareSubsets(_ statements: [Statement], _ runtime: inout Runtime) throws {
-		for declaration in TreeSurvey.subsets(in: statements) {
+	mutating func declareSubsets(_ subsets: [SubsetDeclaration], _ runtime: inout Runtime) throws {
+		for declaration in subsets {
 			let position = declaration.nameRange.lowerBound
 			var outer = environment.unitScope
 			if let constraint = declaration.constraint, let parent = environment.parent(of: constraint.scope) {
@@ -148,7 +174,7 @@ extension CodeGenerator {
 				given[name] = role
 			}
 		}
-		for attribute in TreeSurvey.attributes(in: declaration.body.statements) where attribute.hasAccessor {
+		for attribute in TreeSurvey.attributes(in: declaration.body.statements, declaring: declaration.attributeCount) where attribute.hasAccessor {
 			given[attribute.variable.name] = role
 		}
 		return given
@@ -196,7 +222,7 @@ extension CodeGenerator {
 				own.insert(name)
 			}
 		}
-		for attribute in TreeSurvey.attributes(in: declaration.body.statements) where attribute.hasAccessor {
+		for attribute in TreeSurvey.attributes(in: declaration.body.statements, declaring: declaration.attributeCount) where attribute.hasAccessor {
 			own.insert(attribute.variable.name)
 		}
 		var seen: [String: (origin: TypeID, role: String)] = [:]
@@ -221,17 +247,13 @@ extension CodeGenerator {
 				continue
 			}
 			guard runtime.types.isRole(found) else {
-				throw compileTimeError(
-					"X::Composition::NotComposable",
-					"\(written.name.text) is not composable, so \(declaration.name.text) cannot compose it",
-					at: written.range.lowerBound
-				)
+				throw notComposable(written.name.text, by: declaration.name.text, at: written.range.lowerBound)
 			}
 			runtime.types.addConformance([found], to: type)
 			if let declarations = roleDeclarations[found.raw], declarations.count == 1 {
 				// Two roles that declare an attribute of one name, or a
 				// `multi` method with one signature, cannot both be done.
-				for attribute in TreeSurvey.attributes(in: declarations[0].body.statements) {
+				for attribute in TreeSurvey.attributes(in: declarations[0].body.statements, declaring: declarations[0].attributeCount) {
 					if let earlier = attributesSeen[attribute.storageName], earlier != written.text {
 						throw compileTimeError(
 							"X::Role::Attribute::Conflicts",
@@ -311,6 +333,13 @@ extension CodeGenerator {
 		guard let type = roleTypes[position] else {
 			throw notYetImplemented("A role declared in code that runs while the program is read", at: position)
 		}
+		if CompletedType.roleDeclaration(declaration).isStub {
+			// Announced and never defined: the role is a type with no
+			// body, so nothing can take it in and no object can be made
+			// of it.
+			preEntered.insert(scope)
+			return
+		}
 		let function = try compileRoleBody(declaration, &runtime)
 		setLine(position)
 		let mark = nextRegister
@@ -326,11 +355,7 @@ extension CodeGenerator {
 				continue
 			}
 			guard runtime.types.isRole(other) || runtime.isBuiltinRole(other) else {
-				throw compileTimeError(
-					"X::Composition::NotComposable",
-					"\(done.name.text) is not composable, so \(declaration.name.text) cannot compose it",
-					at: done.range.lowerBound
-				)
+				throw notComposable(done.name.text, by: declaration.name.text, at: done.range.lowerBound)
 			}
 			builder.emit(.loadConst, window, pooled)
 			let otherObject = builder.constant(typeObject: other)
@@ -443,12 +468,18 @@ extension CodeGenerator {
 			try emitComposition(of: composedRole(done, from: scope, runtime), into: nil, isDirect: false, &runtime)
 		}
 
-		let attributes = TreeSurvey.attributes(in: declaration.body.statements)
+		// A role declared `is rw` says so for every attribute of its own
+		// that does not say otherwise.
+		let attributes = TreeSurvey.attributes(in: declaration.body.statements, declaring: declaration.attributeCount).map {
+			CodeGenerator.settledAccess(of: $0, typeIsRW: declaration.isRW)
+		}
 		for attribute in attributes {
 			let declared = attribute.variable.range.lowerBound
+			try refuseUnsupportedForms(of: attribute)
 			// The object of an attribute exists once a class has it; a
 			// role is not given the traits of the program.
 			try refuseCustomTraits(attribute.traits.customTraits, on: "an attribute of a role")
+			// The sigil takes two bits of the flags, `&` included.
 			let sigil = coreSigil(attribute.variable.sigil)
 			var flags = Int64(sigil.rawValue)
 			if attribute.hasAccessor {
@@ -469,6 +500,12 @@ extension CodeGenerator {
 			var typeObject = builder.constant(typeObject: .mu)
 			var typeLocation: Location?
 			if let constraint = attribute.type {
+				if let definedness = constraint.definedness, definedness != .any {
+					// The native that declares the attribute of a role is
+					// told a type and nothing about instances and type
+					// objects.
+					throw notYetImplemented("An attribute of a role of the type '\(constraint.text)'", at: constraint.range.lowerBound)
+				}
 				if constraint.native != nil {
 					guard attribute.variable.sigil == .scalar else {
 						throw notYetImplemented("Attributes of this kind declared with the type '\(constraint.name.text)'", at: constraint.range.lowerBound)
@@ -514,6 +551,9 @@ extension CodeGenerator {
 				let function = try compileRoleAccessor(attribute, keyName, &runtime)
 				setLine(declared)
 				try emitClassCall(runtime.classIntrinsics.addMethod, nil, name: attribute.variable.name, function: function, at: declared)
+			}
+			if attribute.requirement != nil {
+				try emitAttributeRequirement(attribute, key: key, &runtime)
 			}
 			if let container = attribute.traits.containerType {
 				try emitAttributeContainerType(container, key: key, at: declared, &runtime)
@@ -717,10 +757,45 @@ extension CodeGenerator {
 		into target: Register,
 		_ runtime: inout Runtime
 	) throws {
+		if list.arguments.contains(where: { argument in
+			if case .positional = argument {
+				return false
+			}
+			return true
+		}) {
+			// Arguments passed by name or flattened: the call goes with a
+			// description of its arguments, like any call of a value.
+			try emitCall(.qualifiedMethod(invocant: invocant, qualifier: qualifier, name: name), list, at: position, into: target, &runtime)
+			return
+		}
 		let arguments = try positionalArguments(list)
 		let mark = nextRegister
 		// The callee, the invocant, the arguments; the lookup above them.
 		let window = try allocate(arguments.count + 2, at: position)
+		try emitQualifiedCallee(invocant: invocant, qualifier: qualifier, name: name, into: window, at: position, &runtime)
+		for (index, argument) in arguments.enumerated() {
+			try emitExpression(argument, into: window.advanced(by: index + 2), &runtime)
+		}
+		setLine(position)
+		builder.emitCall(window, argumentCount: arguments.count + 1)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// The head of a call written `invocant.Type::name(…)`: the method in
+	// the first register of the window, the invocant, without its
+	// container, in the second. The registers the lookup takes lie above
+	// the window and are free again afterwards.
+	@inline(never)
+	mutating func emitQualifiedCallee(
+		invocant: Expr,
+		qualifier: TypeConstraint,
+		name: String,
+		into window: Register,
+		at position: Int,
+		_ runtime: inout Runtime
+	) throws {
+		let mark = nextRegister
 		let lookup = try allocate(3, at: position)
 		try emitValue(invocant, into: window.advanced(by: 1), &runtime)
 		builder.emit(.decont, window.advanced(by: 1), window.advanced(by: 1))
@@ -739,12 +814,6 @@ extension CodeGenerator {
 		setLine(position)
 		builder.emitCallNative(runtime.roleIntrinsics.qualifiedMethod, lookup, argumentCount: 3)
 		builder.emit(.move, window, lookup)
-		for (index, argument) in arguments.enumerated() {
-			try emitExpression(argument, into: window.advanced(by: index + 2), &runtime)
-		}
-		setLine(position)
-		builder.emitCall(window, argumentCount: arguments.count + 1)
-		builder.emit(.move, target, window)
 		release(to: mark)
 	}
 
@@ -772,6 +841,21 @@ extension CodeGenerator {
 		// Declared `is rw`, the accessor of a scalar gives the container
 		// of the attribute, as it is: see `compileAccessor`.
 		let givesValue = attribute.variable.sigil == .scalar && !attribute.isRW
+		if givesValue, !attribute.isReadonly, let asks = runtime.findRoutine(Runtime.accessorIsRWRoutineName) {
+			// The class the role went into may be one declared `is rw`,
+			// which the attributes its roles bring follow: known only
+			// when the accessor runs.
+			let answer = try allocate(2, at: position)
+			let plain = builder.newLabel()
+			builder.emit(.move, answer, window.advanced(by: 1))
+			builder.emitCallNative(asks, answer, argumentCount: 1)
+			builder.emitJump(.jumpIfFalse, answer, to: plain)
+			builder.emit(.move, answer, window)
+			builder.emit(.move, answer.advanced(by: 1), window.advanced(by: 1))
+			builder.emitCallNative(runtime.classIntrinsics.attribute, answer, argumentCount: 2)
+			builder.emit(.ret, answer)
+			builder.bind(plain)
+		}
 		let native = givesValue ? runtime.classIntrinsics.attributeValue : runtime.classIntrinsics.attribute
 		builder.emitCallNative(native, window, argumentCount: 2)
 		builder.emit(.ret, window)
@@ -962,10 +1046,19 @@ extension CodeGenerator {
 	mutating func emitAttributeTraits(_ attribute: RakuKitSyntax.AttributeDeclaration, key: Register, at position: Int, _ runtime: inout Runtime) throws {
 		let clause = attribute.traits.constraint
 		let value = attribute.traitDefault
-		guard clause != nil || value != nil else {
+		// `has Mu $.m`: the attribute reads as `Mu` until it is given a
+		// value, where one declared without a type reads as `Any`. The
+		// runtime keeps `Mu` for "no type", so it is told the default.
+		let startsAsMu = value == nil && CodeGenerator.isDeclaredMu(attribute)
+		guard clause != nil || value != nil || startsAsMu else {
 			return
 		}
-		guard attribute.variable.sigil == .scalar, attribute.type?.native == nil,
+		// For an array and a hash both speak of the elements; one that is
+		// an object of a type of its own, or has a shape, has no
+		// container of elements to tell.
+		let holdsElements = attribute.variable.sigil == .array || attribute.variable.sigil == .hash
+		guard attribute.variable.sigil == .scalar || (holdsElements && attribute.traits.containerType == nil && attribute.traits.shape == nil),
+			attribute.type?.native == nil,
 			let native = runtime.findRoutine(Runtime.attributeTraitsRoutineName)
 		else {
 			throw notYetImplemented("'where' and 'is default' on the attribute \(attribute.storageName)", at: position)
@@ -995,11 +1088,26 @@ extension CodeGenerator {
 			try emitValue(value.expression, into: window.advanced(by: 2), &runtime)
 			leaveScope()
 			count = 3
+		} else if startsAsMu {
+			let pooled = builder.constant(typeObject: .mu)
+			builder.emit(.loadConst, window.advanced(by: 2), pooled)
+			count = 3
 		}
 		builder.emit(.move, window, key)
 		setLine(position)
 		builder.emitCallNative(native, window, argumentCount: count)
 		release(to: mark)
+	}
+
+	// Tells whether an attribute that holds one value was declared with
+	// the type `Mu` written out, and nothing more said about the type.
+	static func isDeclaredMu(_ attribute: RakuKitSyntax.AttributeDeclaration) -> Bool {
+		guard attribute.variable.sigil == .scalar, let type = attribute.type, type.native == nil, type.arguments == nil,
+			type.coercionSource == nil, type.name.text == "Mu"
+		else {
+			return false
+		}
+		return type.definedness == nil || type.definedness == .any
 	}
 
 	// When the register holds the type object of a role: replaces it with
@@ -1525,6 +1633,14 @@ extension CodeGenerator {
 		case .classBody(let name)?, .roleBody(let name)?:
 			guard let type = typeID(named: name.text, runtime) else {
 				throw notYetImplemented("The type '\(name.text)'", at: position)
+			}
+			let pooled = builder.constant(typeObject: type)
+			builder.emit(.loadConst, target, pooled)
+		case nil:
+			// Outside of every package the code belongs to the outermost
+			// one, when the runtime has a type that stands for it.
+			guard let type = runtime.findType(named: "GLOBAL") else {
+				throw notYetImplemented("$?PACKAGE outside of a class or a role", at: position)
 			}
 			let pooled = builder.constant(typeObject: type)
 			builder.emit(.loadConst, target, pooled)

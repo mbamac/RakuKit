@@ -930,21 +930,28 @@ struct RoleTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func aValueWithAnotherRepresentationIsNotYetMixedInto(mode: HeapMode) throws {
+	func aNumAndAListTakeARoleWithAnAttribute(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
 		let role = try declareRole(&runtime, "R")
-		let mixin = try runtime.mixinType(base: .num, roles: [role])
-		let ofNum = attempt(&runtime) { (runtime: inout Runtime) throws(Raise) -> Value in
-			try runtime.applyMixin(.num(1.5), type: mixin, inPlace: false)
-		}
-		let list = runtime.makeEmptyList(type: .list)
-		_ = runtime.heap.addPermanentRoot(list)
-		let listMixin = try runtime.mixinType(base: .list, roles: [role])
-		let ofList = attempt(&runtime) { (runtime: inout Runtime) throws(Raise) -> Value in
-			try runtime.applyMixin(list, type: listMixin, inPlace: false)
-		}
-		#expect(ofNum.fault?.typeName == "X::NYI")
-		#expect(ofList.fault?.typeName == "X::NYI")
+		let ofNum = try makeMixin(&runtime, base: .num, roles: [role], attributes: [AttributeDeclaration(name: "y", isPublic: true)])
+		let boxed = keepValue(&runtime, try runtime.applyMixin(.num(1.5), type: ofNum, inPlace: false))
+		let boxedType = runtime.heap.typeID(of: boxed)
+		let number = runtime.plainNum(boxed)
+		let container = try runtime.attribute(of: boxed, declaredBy: ofNum, index: 0)
+		try runtime.assign(.int(2), to: container)
+		let y = try runtime.attributeValue(of: boxed, declaredBy: ofNum, index: 0)
+		#expect(boxedType == ofNum)
+		#expect(number == .num(1.5))
+		#expect(y == .int(2))
+
+		let list = keepValue(&runtime, runtime.makeList([.int(1), .int(2)]))
+		let ofList = try makeMixin(&runtime, base: .list, roles: [role])
+		let mixed = keepValue(&runtime, try runtime.applyMixin(list, type: ofList, inPlace: true))
+		let listType = runtime.heap.typeID(of: mixed)
+		let count = runtime.heap.listCount(mixed.ref)
+		#expect(mixed == list)
+		#expect(listType == ofList)
+		#expect(count == 2)
 	}
 
 	@Test(arguments: HeapMode.allCases)

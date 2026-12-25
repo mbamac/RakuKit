@@ -42,6 +42,15 @@ public struct AttributeDeclaration: Sendable, Equatable {
 	/// sigil `$`, of its elements for `@` and `%`. `Mu` when the
 	/// declaration names none.
 	public var type: TypeID
+	/// Whether the attribute was declared `is readonly`: its accessor
+	/// gives the value also in a class that is `is rw` as a whole.
+	public var isReadonly: Bool
+	/// Whether a value stored has to be an instance (`Int:D`) or a type
+	/// object (`Int:U`): of the attribute for the sigil `$`, of its
+	/// elements for `@` and `%`. The container checks it on every
+	/// assignment, the ones the constructor makes included; an attribute
+	/// nothing was stored in still reads as the type object of ``type``.
+	public var definedness: ParameterInfo.Definedness
 
 	/// Describes an attribute.
 	public init(
@@ -50,7 +59,9 @@ public struct AttributeDeclaration: Sendable, Equatable {
 		isPublic: Bool = false,
 		isRW: Bool = false,
 		native: ParameterInfo.Native = .none,
-		type: TypeID = .mu
+		type: TypeID = .mu,
+		isReadonly: Bool = false,
+		definedness: ParameterInfo.Definedness = .any
 	) {
 		self.name = name
 		self.sigil = sigil
@@ -58,6 +69,8 @@ public struct AttributeDeclaration: Sendable, Equatable {
 		self.isRW = isRW
 		self.native = native
 		self.type = type
+		self.isReadonly = isReadonly
+		self.definedness = definedness
 	}
 
 	/// The name as the body of the class writes it and as messages show
@@ -99,6 +112,18 @@ struct AttributeRecord {
 	// type the attribute of every new object is an object of; null for
 	// an attribute that is an `Array` or a `Hash`.
 	var containerType: ObjRef = .null
+	// 0 for an attribute declared before any instance of the class or of
+	// a class derived from it could exist: it lies in the row of its
+	// class. Otherwise the attribute was added later, and this is its
+	// number among all such attributes of the table, counted from 1: its
+	// slot lies behind every row, in the order of these numbers, so that
+	// no slot an existing object holds changes its meaning.
+	var lateOrder: UInt32 = 0
+	// Whether an object cannot be constructed without a value for the
+	// attribute (`is required`), and the reason the declaration gives,
+	// empty for none.
+	var isRequired = false
+	var requiredReason = ""
 }
 
 /// One step of the construction of an object.
@@ -130,14 +155,20 @@ public struct ConstructionStep: Sendable, Equatable {
 		/// declared with `is Type`. The steps of this kind come first
 		/// among those of a class: whatever runs later finds the object.
 		case makeContainer = 4
+		/// Fails unless the attribute has been given a value: the
+		/// attribute is declared `is required`. The steps of this kind
+		/// come behind the `BUILD` of a class, or behind the step that
+		/// takes the named arguments, and before its default values.
+		case require = 5
 	}
 
 	/// What the step does.
 	public var kind: Kind
 	/// The class the step belongs to.
 	public var type: TypeID
-	/// For ``Kind/applyDefault`` and ``Kind/makeContainer``: the index of
-	/// the attribute among those of ``type``; 0 otherwise.
+	/// For ``Kind/applyDefault``, ``Kind/makeContainer`` and
+	/// ``Kind/require``: the index of the attribute among those of
+	/// ``type``; 0 otherwise.
 	public var attribute: Int
 	/// The code to call; null for ``Kind/initialize``. For
 	/// ``Kind/makeContainer``, a type object instead.
@@ -150,6 +181,44 @@ public struct ConstructionStep: Sendable, Equatable {
 		self.attribute = attribute
 		self.callee = callee
 	}
+}
+
+/// How far the declaration of a class has come.
+public enum ClassDeclarationState: UInt8, Sendable {
+	/// Declared without a body (`class A { ... }`): a later declaration
+	/// of the name fills in this very type.
+	case stub = 0
+	/// The body is being read: the class cannot be inherited from yet.
+	case open = 1
+	/// The declaration is complete.
+	case closed = 2
+}
+
+// Something a class was given while its body was not running: by a body
+// that adds to the class after its declaration, or by a caller in Swift.
+// The body of the class, when it runs again, takes back what it gave the
+// class the last time and leaves these.
+struct LateMember: BitwiseCopyable {
+	enum Kind: UInt8, BitwiseCopyable {
+		// The method under `name`, unless it is a dispatcher made for
+		// `multi` candidates.
+		case method = 0
+		// The submethod under `name`.
+		case submethod = 1
+		// The `multi` candidate `code` of the method `name`.
+		case candidate = 2
+		// The role whose type has the number `number`, composed into the
+		// class, and the methods remembered as brought by it.
+		case role = 3
+		// The default value and the type of the object of the attribute
+		// with the index `number`.
+		case attribute = 4
+	}
+
+	var kind: Kind
+	var name: Symbol
+	var number: UInt32
+	var code: ObjRef
 }
 
 struct ClassRecord {
@@ -166,6 +235,12 @@ struct ClassRecord {
 	// are not a row of slots; such a class can be declared and its methods
 	// called, but the default constructor cannot make an instance.
 	var isInstantiable: Bool
+	// What the instances are made of, and the built-in type that says so;
+	// null for a row of slots. Worked out from the linearization together
+	// with the two fields above, and anew wherever they are: whoever
+	// makes an object reads it here instead of walking the linearization.
+	var form = InstanceForm.slots
+	var formBase = TypeID.null
 	// The roles composed into the class directly, in the order their
 	// composition began.
 	var roles: [TypeID] = []
@@ -193,6 +268,49 @@ struct ClassRecord {
 	var layoutTypes: [UInt32] = []
 	var layoutBases: [Int] = []
 	var slotCount = 0
+	// The attributes of the linearization that were added late, in the
+	// order of their slots: the class, the index and the slot of each,
+	// three numbers in a row.
+	var layoutLate: [UInt32] = []
+	// Set once the number of slots has been asked for, which is what the
+	// making of an object begins with: an instance of the class may exist
+	// from then on, so an attribute added to the class, or to a class it
+	// inherits from, has to leave every slot where it is. Finding the
+	// slot of an attribute does not set it.
+	var isLaidOut = false
+	// Set for a class and for every class it inherits from when
+	// `isLaidOut` is set: an instance of this class or of one derived
+	// from it may exist. It answers `mayHaveInstances` without a look at
+	// the other types. Worked out from `isLaidOut` and the
+	// linearizations, so no image of the table carries it.
+	var hasLaidOutHeir = false
+	// How far the declaration of the class has come; see
+	// `ClassDeclarationState`.
+	var declarationState = ClassDeclarationState.closed
+	// Whether the class was declared `is rw`: the accessors of its
+	// attributes give the container unless an attribute says otherwise.
+	var isRW = false
+	// Whether the class was declared `is hidden`, and the classes it was
+	// declared to hide (`hides`): a method that hands a call on to the
+	// next one in line passes those by.
+	var isHidden = false
+	var hides: [TypeID] = []
+	// What the class was given while its body was not running; see
+	// `LateMember`. The class keeps the candidates alive.
+	var lateMembers: [LateMember] = []
+	// Set from the start of the body to its end. False in every image of
+	// the table: none is taken in between.
+	var bodyIsOpen = false
+	// Set when the class is given a `multi` candidate, until its body
+	// ends the next time: the classes that inherit the candidates are
+	// told then. Like `bodyIsOpen`, in no image.
+	var candidatesChanged = false
+	// Set once another type has this class in its linearization or among
+	// what it passes for; never cleared. A class without the mark has
+	// nobody to hand its candidates down to, and says so without a look
+	// at the other types. Worked out from the linearizations, so no image
+	// of the table carries it.
+	var hasDescendant = false
 
 	// The plan of construction, valid while both epochs of the table are
 	// the ones it was computed at: the one of methods, because the plan
@@ -237,6 +355,14 @@ struct ClassRecord {
 			heap.markRoot(.object(info.pointee.roleMethods[index].code))
 			index += 1
 		}
+		index = 0
+		while index < info.pointee.lateMembers.count {
+			let code = info.pointee.lateMembers[index].code
+			if !code.isNull {
+				heap.markRoot(.object(code))
+			}
+			index += 1
+		}
 	}
 }
 
@@ -249,13 +375,33 @@ extension TypeTable {
 		record(type).pointee.classInfo != nil
 	}
 
+	// Tells whether the instances of a type are what those of `Range`
+	// are: the type is a class that has its form from `Range`. Asked for
+	// every row of slots that is tested for being a range, so it reads
+	// the record of the class and walks nothing.
+	@usableFromInline
+	func hasRangeForm(_ type: TypeID) -> Bool {
+		guard let info = record(type).pointee.classInfo else {
+			return false
+		}
+		return info.pointee.form == .range
+	}
+
 	// Makes a type a class. Done once, right after the type is defined.
-	mutating func makeClass(_ type: TypeID, firstSlot: Int, isInstantiable: Bool) {
+	mutating func makeClass(_ type: TypeID, firstSlot: Int, isInstantiable: Bool, form: InstanceForm, formBase: TypeID) {
 		let target = record(type)
 		precondition(target.pointee.classInfo == nil, "the type is a class already")
 		let info = UnsafeMutablePointer<ClassRecord>.allocate(capacity: 1)
 		info.initialize(to: ClassRecord(firstSlot: firstSlot, isInstantiable: isInstantiable))
+		info.pointee.form = form
+		info.pointee.formBase = formBase
+		// A type that was not the last one defined may have been
+		// inherited from before it became a class.
+		info.pointee.hasDescendant = Int(type.raw) != storage.pointee.count - 1
 		target.pointee.classInfo = info
+		// Whether instances of the type are looked for could not be told
+		// before it was known to be a class.
+		settleFinalization(of: type)
 	}
 
 	func classInfo(_ type: TypeID) -> UnsafeMutablePointer<ClassRecord>? {
@@ -319,14 +465,22 @@ extension TypeTable {
 		}
 		storage.pointee.epoch &+= 1
 		classesChanged()
+		if stored.kind == .code && name.id == storage.pointee.finalization.pointee.destroyName.id {
+			noteDestroyer(of: type)
+		}
 	}
 
 	// Takes from a class everything its body gives it while it runs: the
 	// methods, the submethods and the default values. What was declared
-	// while the program was compiled, the attributes, stays.
+	// while the program was compiled, the attributes, stays, and so does
+	// what the class was given while its body was not running.
 	mutating func clearClassBody(_ type: TypeID) {
 		let target = record(type)
 		guard let info = target.pointee.classInfo else {
+			return
+		}
+		guard info.pointee.lateMembers.isEmpty else {
+			clearClassBodyKeepingLateMembers(type)
 			return
 		}
 		target.pointee.ownMethods = [:]
@@ -350,6 +504,80 @@ extension TypeTable {
 		classesChanged()
 	}
 
+	// The same for a class that was given something while its body was not
+	// running: those methods, submethods, roles and default values stay.
+	// A dispatcher goes even when some of its candidates are of that
+	// kind: the body makes it anew, and `Runtime.finishClassBody` puts
+	// those candidates back behind the ones the body declares.
+	mutating func clearClassBodyKeepingLateMembers(_ type: TypeID) {
+		let target = record(type)
+		guard let info = target.pointee.classInfo else {
+			return
+		}
+		var methods: Set<Symbol> = []
+		var submethods: Set<Symbol> = []
+		var roles: Set<UInt32> = []
+		var attributes: Set<Int> = []
+		for member in info.pointee.lateMembers {
+			switch member.kind {
+			case .method:
+				methods.insert(member.name)
+			case .submethod:
+				submethods.insert(member.name)
+			case .role:
+				roles.insert(member.number)
+			case .attribute:
+				attributes.insert(Int(member.number))
+			case .candidate:
+				break
+			}
+		}
+		var keptMethods: [Symbol: MethodEntry] = [:]
+		var keptOrder: [Symbol] = []
+		var codeCount = 0
+		for name in target.pointee.ownMethodOrder where methods.contains(name) {
+			guard let entry = target.pointee.ownMethods[name] else {
+				continue
+			}
+			keptMethods[name] = entry
+			keptOrder.append(name)
+			if entry.kind == .code {
+				codeCount += 1
+			}
+		}
+		target.pointee.ownMethods = keptMethods
+		target.pointee.ownMethodOrder = keptOrder
+		target.pointee.codeMethodCount = codeCount
+		var keptSubmethods: [Symbol: MethodEntry] = [:]
+		var keptSubmethodOrder: [Symbol] = []
+		for name in info.pointee.submethodOrder where submethods.contains(name) {
+			guard let entry = info.pointee.submethods[name] else {
+				continue
+			}
+			keptSubmethods[name] = entry
+			keptSubmethodOrder.append(name)
+		}
+		info.pointee.submethods = keptSubmethods
+		info.pointee.submethodOrder = keptSubmethodOrder
+		// A role that stays is not composed again by the body: what it
+		// brought is among the methods that stay.
+		info.pointee.roles = info.pointee.roles.filter { roles.contains($0.raw) }
+		info.pointee.composedRoles = info.pointee.composedRoles.filter { roles.contains($0.raw) }
+		info.pointee.memberRole = .null
+		info.pointee.roleMethods = info.pointee.roleMethods.filter { roles.contains($0.role.raw) }
+		var index = 0
+		while index < info.pointee.attributes.count {
+			if !attributes.contains(index) {
+				info.pointee.attributes[index].defaultThunk = .null
+				info.pointee.attributes[index].containerType = .null
+			}
+			index += 1
+		}
+		info.pointee.isComposed = false
+		storage.pointee.epoch &+= 1
+		classesChanged()
+	}
+
 	// MARK: Layout
 
 	// Computes the layout of the instances of a class, unless the
@@ -359,30 +587,290 @@ extension TypeTable {
 		if info.pointee.layoutEpoch == table.classEpoch {
 			return
 		}
+		if table.lateAttributes != 0 {
+			refreshLateLayout(type, info)
+			return
+		}
+		// No class of the table has an attribute added late: every
+		// attribute lies in the row of its class. The rows are written
+		// into the memory the remembered layout has, so that a class
+		// declared again and again asks for none.
 		let entry = table.records + Int(type.raw)
-		var types: [UInt32] = []
-		var bases: [Int] = []
+		info.pointee.layoutTypes.removeAll(keepingCapacity: true)
+		info.pointee.layoutBases.removeAll(keepingCapacity: true)
 		var next = info.pointee.firstSlot
 		// From the most distant ancestor to the class itself.
 		var index = entry.pointee.mroCount - 1
 		while index >= 0 {
 			let member = entry.pointee.mro[index]
 			if let declared = table.records[Int(member.raw)].classInfo, !declared.pointee.attributes.isEmpty {
-				types.append(member.raw)
-				bases.append(next)
+				info.pointee.layoutTypes.append(member.raw)
+				info.pointee.layoutBases.append(next)
 				next += declared.pointee.attributes.count
 			}
 			index -= 1
 		}
-		info.pointee.layoutTypes = types
-		info.pointee.layoutBases = bases
+		if !info.pointee.layoutLate.isEmpty {
+			info.pointee.layoutLate = []
+		}
 		info.pointee.slotCount = next
 		info.pointee.layoutEpoch = table.classEpoch
+	}
+
+	// `refreshLayout` for a table in which some class has an attribute
+	// that was added late. Kept out of line: few programs get here.
+	@inline(never)
+	func refreshLateLayout(_ type: TypeID, _ info: UnsafeMutablePointer<ClassRecord>) {
+		let table = storage.pointee
+		let entry = table.records + Int(type.raw)
+		var types: [UInt32] = []
+		var bases: [Int] = []
+		// The attributes added late, by their numbers.
+		var late: [(order: UInt32, owner: UInt32, index: UInt32)] = []
+		var next = info.pointee.firstSlot
+		// From the most distant ancestor to the class itself.
+		var index = entry.pointee.mroCount - 1
+		while index >= 0 {
+			let member = entry.pointee.mro[index]
+			if let declared = table.records[Int(member.raw)].classInfo, !declared.pointee.attributes.isEmpty {
+				// The attributes added late stand behind the others in
+				// their class: the row is what comes before the first.
+				var row = 0
+				while row < declared.pointee.attributes.count && declared.pointee.attributes[row].lateOrder == 0 {
+					row += 1
+				}
+				var position = row
+				while position < declared.pointee.attributes.count {
+					late.append((order: declared.pointee.attributes[position].lateOrder, owner: member.raw, index: UInt32(position)))
+					position += 1
+				}
+				if row > 0 {
+					types.append(member.raw)
+					bases.append(next)
+					next += row
+				}
+			}
+			index -= 1
+		}
+		late.sort { $0.order < $1.order }
+		var places: [UInt32] = []
+		places.reserveCapacity(late.count * 3)
+		for attribute in late {
+			places.append(attribute.owner)
+			places.append(attribute.index)
+			places.append(UInt32(next))
+			next += 1
+		}
+		info.pointee.layoutTypes = types
+		info.pointee.layoutBases = bases
+		info.pointee.layoutLate = places
+		info.pointee.slotCount = next
+		info.pointee.layoutEpoch = table.classEpoch
+	}
+
+	// Number of attributes of a class that lie in its row: all but those
+	// added late.
+	func rowLength(_ info: UnsafeMutablePointer<ClassRecord>) -> Int {
+		var row = info.pointee.attributes.count
+		while row > 0 && info.pointee.attributes[row - 1].lateOrder != 0 {
+			row -= 1
+		}
+		return row
+	}
+
+	// Tells whether an attribute added to a class now has to leave the
+	// slots of existing objects where they are: the class, or a type
+	// that inherits from it, has had its number of slots asked for.
+	//
+	// A class knows the answer itself: the mark is set on it when the
+	// first object of it or of a class below it is about to be made, so
+	// declaring an attribute costs the same however many types there
+	// are. The mark is never cleared; a class that stopped inheriting
+	// from this one leaves it set, which only puts an attribute behind
+	// the others where it need not be.
+	func mayHaveInstances(_ type: TypeID) -> Bool {
+		if let info = classInfo(type) {
+			return info.pointee.hasLaidOutHeir
+		}
+		let table = storage.pointee
+		var index = 1
+		while index < table.count {
+			let entry = table.records + index
+			if let info = entry.pointee.classInfo, info.pointee.isLaidOut {
+				var position = 0
+				while position < entry.pointee.mroCount {
+					if entry.pointee.mro[position] == type {
+						return true
+					}
+					position += 1
+				}
+			}
+			index += 1
+		}
+		return false
+	}
+
+	// The number of slots of a class is asked for the first time: an
+	// instance may exist from now on. Kept out of line, because it runs
+	// once in the life of a class and the question is asked for every
+	// object made.
+	@inline(never)
+	func noteLaidOut(_ type: TypeID, _ info: UnsafeMutablePointer<ClassRecord>) {
+		info.pointee.isLaidOut = true
+		markHeir(type)
+		noteInstances(of: type)
+	}
+
+	// Tells every class in the linearization of a class whose layout is
+	// in use that it has such a class below it, the class itself
+	// included.
+	func markHeir(_ type: TypeID) {
+		let entry = record(type)
+		var position = 0
+		while position < entry.pointee.mroCount {
+			if let member = classInfo(entry.pointee.mro[position]) {
+				member.pointee.hasLaidOutHeir = true
+			}
+			position += 1
+		}
+	}
+
+	// Works the marks out anew from the classes whose layout is in use,
+	// for a table whose records were just replaced.
+	func rebuildHeirs() {
+		let table = storage.pointee
+		var index = 1
+		while index < table.count {
+			if let info = table.records[index].classInfo {
+				info.pointee.hasLaidOutHeir = false
+			}
+			index += 1
+		}
+		index = 1
+		while index < table.count {
+			if let info = table.records[index].classInfo, info.pointee.isLaidOut {
+				markHeir(TypeID(raw: UInt32(index)))
+			}
+			index += 1
+		}
+	}
+
+	// Tells every class a type has behind itself in its linearization,
+	// or passes for, that a type has it there. Called when the
+	// linearization of a type is made or made anew.
+	func markDescendant(_ type: TypeID) {
+		let entry = record(type)
+		var position = 1
+		while position < entry.pointee.conformCount {
+			if let member = classInfo(entry.pointee.mro[position]) {
+				member.pointee.hasDescendant = true
+			}
+			position += 1
+		}
+	}
+
+	// Works those marks out anew, for a table whose records were just
+	// replaced.
+	func rebuildDescendants() {
+		let count = storage.pointee.count
+		var index = 1
+		while index < count {
+			if let info = storage.pointee.records[index].classInfo {
+				info.pointee.hasDescendant = false
+			}
+			index += 1
+		}
+		index = 1
+		while index < count {
+			markDescendant(TypeID(raw: UInt32(index)))
+			index += 1
+		}
+	}
+
+	// The number the next attribute added late gets.
+	func nextLateOrder() -> UInt32 {
+		storage.pointee.lateAttributes &+= 1
+		return storage.pointee.lateAttributes
+	}
+
+	/// Tells whether any class has an attribute that was added after
+	/// instances of the class could exist.
+	public var hasLateAttributes: Bool {
+		storage.pointee.lateAttributes != 0
+	}
+
+	// Counts the attributes added late anew, for a table whose records
+	// were just replaced.
+	func rebuildLateAttributes() {
+		let table = storage.pointee
+		var highest: UInt32 = 0
+		var index = 1
+		while index < table.count {
+			if let info = table.records[index].classInfo {
+				for attribute in info.pointee.attributes where attribute.lateOrder > highest {
+					highest = attribute.lateOrder
+				}
+			}
+			index += 1
+		}
+		storage.pointee.lateAttributes = highest
+	}
+
+	// Every attribute an instance of a class has a slot for, with the
+	// slot: the rows first, then the attributes added late.
+	func attributeSlots(of type: TypeID) -> [(owner: TypeID, index: Int, slot: Int)] {
+		guard let info = classInfo(type) else {
+			return []
+		}
+		refreshLayout(type, info)
+		var result: [(owner: TypeID, index: Int, slot: Int)] = []
+		var position = 0
+		while position < info.pointee.layoutTypes.count {
+			let owner = TypeID(raw: info.pointee.layoutTypes[position])
+			if let declared = classInfo(owner) {
+				let row = rowLength(declared)
+				var index = 0
+				while index < row {
+					result.append((owner: owner, index: index, slot: info.pointee.layoutBases[position] + index))
+					index += 1
+				}
+			}
+			position += 1
+		}
+		position = 0
+		while position + 2 < info.pointee.layoutLate.count {
+			result.append((
+				owner: TypeID(raw: info.pointee.layoutLate[position]),
+				index: Int(info.pointee.layoutLate[position + 1]),
+				slot: Int(info.pointee.layoutLate[position + 2])
+			))
+			position += 3
+		}
+		return result
+	}
+
+	/// Tells whether an instance of one class keeps every slot where it
+	/// is when it becomes an instance of another: each attribute of
+	/// `type` has the same slot in `other`.
+	public func slotsStayInPlace(from type: TypeID, to other: TypeID) -> Bool {
+		for place in attributeSlots(of: type) where slot(ofAttribute: place.index, declaredBy: place.owner, in: other) != place.slot {
+			return false
+		}
+		return true
 	}
 
 	/// Number of slots of an instance of a class: the attributes of all
 	/// the classes it inherits from and its own, after the fields of the
 	/// built-in representation it starts with.
+	///
+	/// This is the question whoever makes an object asks, and the layout
+	/// counts as used from the first time it is asked: an attribute
+	/// declared afterwards, in the class or in one it inherits from, gets
+	/// a slot behind all the others, so that no slot of an object that may
+	/// exist changes its meaning. Asking where an attribute lies
+	/// (``slot(ofAttribute:declaredBy:in:)``) does not do that: until the
+	/// number of slots has been asked for, a new attribute stands in the
+	/// row of its class and the layout is worked out anew.
 	///
 	/// - Returns: The number; 0 for a type that is not a class.
 	public func slotCount(of type: TypeID) -> Int {
@@ -390,6 +878,9 @@ extension TypeTable {
 			return 0
 		}
 		refreshLayout(type, info)
+		if !info.pointee.isLaidOut {
+			noteLaidOut(type, info)
+		}
 		return info.pointee.slotCount
 	}
 
@@ -415,9 +906,20 @@ extension TypeTable {
 				guard let declared = classInfo(owner), index >= 0, index < declared.pointee.attributes.count else {
 					return -1
 				}
+				if declared.pointee.attributes[index].lateOrder != 0 {
+					// Added late: not in the row.
+					break
+				}
 				return info.pointee.layoutBases[position] + index
 			}
 			position -= 1
+		}
+		position = 0
+		while position + 2 < info.pointee.layoutLate.count {
+			if info.pointee.layoutLate[position] == owner.raw && Int(info.pointee.layoutLate[position + 1]) == index {
+				return Int(info.pointee.layoutLate[position + 2])
+			}
+			position += 3
 		}
 		return -1
 	}
@@ -460,6 +962,13 @@ extension TypeTable {
 				plan.append(ConstructionStep(kind: .build, type: member, callee: builder.code))
 			} else if declared.pointee.attributes.contains(where: { $0.declaration.isPublic }) {
 				plan.append(ConstructionStep(kind: .initialize, type: member))
+			}
+			attribute = 0
+			while attribute < declared.pointee.attributes.count {
+				if declared.pointee.attributes[attribute].isRequired {
+					plan.append(ConstructionStep(kind: .require, type: member, attribute: attribute))
+				}
+				attribute += 1
 			}
 			attribute = 0
 			while attribute < declared.pointee.attributes.count {

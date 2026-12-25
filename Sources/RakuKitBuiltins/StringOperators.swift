@@ -52,6 +52,10 @@ enum StringOperators {
 		if let answer = try Support.ownAnswer(&runtime, "Str", of: value) {
 			return answer
 		}
+		if runtime.heap.isStr(value), !Allomorphs.isAllomorph(runtime, value) {
+			// An instance of a class derived from `Str` is its own text.
+			return value
+		}
 		return runtime.heap.makeStr(try runtime.stringify(value))
 	}
 

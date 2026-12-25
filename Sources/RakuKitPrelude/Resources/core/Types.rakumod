@@ -59,9 +59,9 @@ class Instant is Cool {
 	# Instants come from the clock and from POSIX times only.
 	method new(*@) { die X::Cannot::New.new(class => self) }
 
-	method from-posix-nanos(Int $nanos) { Instant.bless(nanos => $nanos) }
+	method from-posix-nanos(Int $nanos) { self.bless(nanos => $nanos) }
 	method from-posix($posix, $prefer-leap = False) {
-		Instant.from-posix-nanos((tai-from-posix($posix, $prefer-leap) * 1000000000).Int)
+		self.from-posix-nanos((tai-from-posix($posix, $prefer-leap) * 1000000000).Int)
 	}
 	method to-posix() { posix-from-tai(self.tai) }
 	method to-nanos() { $!nanos }
@@ -107,8 +107,8 @@ class Duration is Cool {
 
 	submethod BUILD(:$nanos) { $!nanos = $nanos }
 
-	method new($seconds) { Duration.from-posix-nanos(($seconds * 1000000000).Int) }
-	method from-posix-nanos(Int $nanos) { Duration.bless(nanos => $nanos) }
+	method new($seconds) { self.from-posix-nanos(($seconds * 1000000000).Int) }
+	method from-posix-nanos(Int $nanos) { self.bless(nanos => $nanos) }
 	method to-nanos() { $!nanos }
 	method tai() { $!nanos / 1000000000 }
 

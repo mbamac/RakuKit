@@ -1294,6 +1294,10 @@ extension CodeGenerator {
 		/// variable of the package, which may still be empty when the
 		/// call runs.
 		case packageRoutine(container: Value, name: String, package: String)
+		/// The method a type has under a name (`invocant.Type::name`),
+		/// looked up before the arguments are computed; the value of the
+		/// invocant is the first argument of the call.
+		case qualifiedMethod(invocant: Expr, qualifier: TypeConstraint, name: String)
 	}
 
 	// A call of a callable value: the callee and the arguments, as they
@@ -1323,8 +1327,13 @@ extension CodeGenerator {
 			// The metaobject as the invocant, then the object asked about.
 			lead = 2
 		}
+		if case .qualifiedMethod = callee {
+			lead = 1
+		}
 		let window = try allocate(arguments.count + 1 + lead, at: position)
 		switch callee {
+		case .qualifiedMethod(let invocant, let qualifier, let name):
+			try emitQualifiedCallee(invocant: invocant, qualifier: qualifier, name: name, into: window, at: position, &runtime)
 		case .located(let location):
 			emitLoad(location, into: window)
 		case .value(let expression):
@@ -1399,7 +1408,7 @@ extension CodeGenerator {
 			calleeKind = .methodName
 		case .native:
 			calleeKind = .native
-		case .located, .value, .packageRoutine:
+		case .located, .value, .packageRoutine, .qualifiedMethod:
 			break
 		}
 		if positionalCount == arguments.count && calleeKind == .value {
@@ -1602,6 +1611,9 @@ extension CodeGenerator {
 	// it is declared in.
 	@inline(never)
 	mutating func emitPackageRoutineCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if try emitPackageTerm(call, at: position, into: target, &runtime) {
+			return
+		}
 		var parts = call.name.parts
 		if parts[0] == "GLOBAL" && parts.count > 2 {
 			parts.removeFirst()
@@ -1719,6 +1731,22 @@ extension CodeGenerator {
 		let name = call.name.text
 		let isWord = name == "return" || name == "next" || name == "last" || name == "redo" || name == "die"
 		if !isWord && runtime.findRoutine(name) == nil {
+			if try emitPackageTerm(call, at: position, into: target, &runtime) {
+				return
+			}
+			if CodeGenerator.isBareName(call) {
+				if call.nameRange.count != name.unicodeScalars.count, let type = typeID(named: name, runtime) {
+					// A name the parser made up for a type that a
+					// construct names before its declaration (the grammar
+					// of `<G::rule>`): the type, known by now.
+					let pooled = builder.constant(typeObject: type)
+					builder.emit(.loadConst, target, pooled)
+					return
+				}
+				// A name written alone that nothing stood for when it was
+				// read: a type declared further down does not reach back.
+				throw undeclaredName(name, hasArguments: false, at: call.nameRange.lowerBound)
+			}
 			if try emitTypeCoercion(call, at: position, into: target, &runtime) {
 				return
 			}

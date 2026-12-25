@@ -731,9 +731,26 @@ enum CoreParameterizedContainers {
 	// an assignment to `my T @a` does.
 	static func new(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
-		let type = runtime.heap.typeID(of: invocant)
+		let asked = runtime.heap.typeID(of: invocant)
+		// A class derived from such a type (`class X is Array[Int]`) is
+		// made the same way, by the first of them on its way to `Mu`,
+		// and its object takes over what was made.
+		var type = asked
+		if asked != .null, runtime.containerElementTypes[asked.raw] == nil {
+			for member in runtime.types.mro(of: asked) where runtime.containerElementTypes[member.raw] != nil {
+				type = member
+				break
+			}
+		}
 		guard type != .null, let element = runtime.containerElementTypes[type.raw], let base = runtime.types.parents(of: type).first else {
 			throw runtime.fail(.invalidOperand, "The constructor of a container with typed elements was called on something else")
+		}
+		if type != asked {
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			arguments.base[0] = .object(runtime.types.typeObject(of: type))
+			let typed = runtime.heap.keep(try CoreParameterizedContainers.new(&runtime, arguments))
+			return try runtime.makeInstance(of: asked, holding: typed)
 		}
 		let name = runtime.symbols.intern("new")
 		let entry = runtime.types.findMethod(name, in: base)

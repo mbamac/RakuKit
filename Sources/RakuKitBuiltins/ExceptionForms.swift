@@ -377,7 +377,7 @@ enum ExceptionForms {
 	// The value of an attribute: a defined value that is not a number, a
 	// list or a hash is given as its text. `value` lies in rooted memory.
 	static func attributeJSON(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> String {
-		let content = runtime.heap.decont(value)
+		let content = runtime.plainNum(runtime.heap.decont(value))
 		if content.isAbsent || !runtime.heap.isDefined(content) || isNumber(runtime, content)
 			|| runtime.heap.isList(content) || runtime.isRange(content)
 			|| runtime.heap.isHash(content) || runtime.heap.isPair(content)
@@ -398,7 +398,7 @@ enum ExceptionForms {
 	// a pair is an object of one member. What has no JSON form is an
 	// object that says so. `value` lies in rooted memory.
 	static func json(_ runtime: inout Runtime, _ given: Value) throws(Raise) -> String {
-		let value = runtime.heap.decont(given)
+		let value = runtime.plainNum(runtime.heap.decont(given))
 		if value.isAbsent || !runtime.heap.isDefined(value) {
 			return "null"
 		}

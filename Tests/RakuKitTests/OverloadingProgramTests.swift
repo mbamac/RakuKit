@@ -149,11 +149,9 @@ struct DerivedTypeProgramTests {
 	}
 
 	@Test("a class derived from Str takes its value by name")
-	func derivedString() {
-		withKnownIssue("a class derived from Str does not take `value` in `new`") {
-			try expectStageOutput(PrintedCase(
-				"class D is Str { }; my $d = D.new(value => 'abc'); say $d.Str.^name; say $d.uc.^name; say $d", "D\nD\nabc\n"))
-		}
+	func derivedString() throws {
+		try expectStageOutput(PrintedCase(
+			"class D is Str { }; my $d = D.new(value => 'abc'); say $d.Str.^name; say $d.uc.^name; say $d", "D\nD\nabc\n"))
 	}
 }
 

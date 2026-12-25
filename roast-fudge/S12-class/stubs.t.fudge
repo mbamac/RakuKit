@@ -1,0 +1,2 @@
+# The inherited todo marker is dropped: the assertion passes.
+~~ eval-lives-ok q[ package StubD { ... }; class StubD { method foo { } }; ],

@@ -373,6 +373,13 @@ struct SignatureFlags: OptionSet, BitwiseCopyable {
 	// that chooses it has looked at the types of the arguments, and a
 	// call that reaches it any other way has them checked first.
 	static let typesUnchecked = SignatureFlags(rawValue: 1 << 23)
+	// The constructor every class inherits: a positional argument passed
+	// to it is described as one a constructor does not take, not as one
+	// argument too many. Read only where a failed call is worded.
+	static let defaultConstructor = SignatureFlags(rawValue: 1 << 24)
+	// The `clone` every class inherits, told the same way: a positional
+	// argument passed to it finds no candidate.
+	static let defaultClone = SignatureFlags(rawValue: 1 << 25)
 }
 
 /// What the declaration of a routine says about the routine beyond its
@@ -918,6 +925,11 @@ enum CaptureSource {
 	// Either of the two: not a register of the frame that makes the
 	// closure.
 	static let notRegister: UInt32 = fromCapture | fresh
+	// Beside a capture taken from a register or from a capture: a clone
+	// of the closure (`Runtime.cloneClosure`) gets a new, empty container
+	// of the same kind in its place instead of the one the original
+	// holds. The instruction that makes a closure does not look at it.
+	static let renewedByClone: UInt32 = 1 << 18
 }
 
 extension Heap {

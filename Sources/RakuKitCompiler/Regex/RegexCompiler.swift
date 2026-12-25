@@ -703,7 +703,16 @@ struct RegexEmitter {
 		}
 		let call = beginRegexCall()
 		builder.emitLoadCapture(windowRegister(0), try captureIndex(callee.range.lowerBound, at: node))
-		try emitRegexCall(flags: 0, isResumable: call.isResumable, at: node)
+		if subrule.calleeIsMethod {
+			// A method of a grammar takes the match in progress, with the
+			// position, where its invocant belongs. A regex that is no
+			// method has none and makes one for the call.
+			let flags = RegexCursorFlags.makesOwn | (call.isResumable ? RegexCursorFlags.resumable : 0)
+			builder.emitRegex(.rxCursor, window + 1, flags)
+			builder.emitCall(windowRegister(0), argumentCount: 1)
+		} else {
+			try emitRegexCall(flags: 0, isResumable: call.isResumable, at: node)
+		}
 		let taken = resultOperand(capturedAs: captureName)
 		endRegexCall(call, operand: taken.operand, name: taken.name)
 		for _ in subrule.aliases {

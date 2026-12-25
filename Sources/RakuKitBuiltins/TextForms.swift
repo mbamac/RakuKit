@@ -4,7 +4,13 @@ import RakuKitCore
 
 enum TextForms {
 	static func install(into runtime: inout Runtime) {
-		runtime.addMethod("gist", to: .mu, muGist)
+		// The two names an object is asked under, looked up once: the
+		// method runs for every object shown.
+		let raku = runtime.symbols.intern("raku")
+		let perl = runtime.symbols.intern("perl")
+		runtime.addMethod("gist", to: .mu) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try objectGist(&runtime, arguments, raku: raku, perl: perl)
+		}
 		runtime.addMethod("Str", to: .mu, muStr)
 		runtime.addMethod("gist", to: .cool, coolGist)
 		runtime.addMethod("Str", to: .num, numStr)
@@ -91,14 +97,44 @@ enum TextForms {
 	}
 
 	static func muGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let raku = runtime.symbols.intern("raku")
+		let perl = runtime.symbols.intern("perl")
+		return try objectGist(&runtime, arguments, raku: raku, perl: perl)
+	}
+
+	// `muGist` with the symbols of `raku` and `perl` at hand.
+	static func objectGist(_ runtime: inout Runtime, _ arguments: Arguments, raku: Symbol, perl: Symbol) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
 			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
 		}
 		if runtime.types.isClass(runtime.heap.typeID(of: runtime.heap.decont(invocant))) {
+			// What `.raku` gives, that of the class itself included, under
+			// either of its names.
+			if let answer = try Support.ownAnswer(&runtime, raku, of: invocant) {
+				return answer
+			}
+			if let answer = try Support.ownAnswer(&runtime, perl, of: invocant) {
+				return answer
+			}
 			return runtime.heap.makeStr(try ObjectForms.instanceForm(&runtime, invocant))
 		}
 		return runtime.heap.makeStr("\(runtime.typeName(of: invocant)).new")
+	}
+
+	// Whether an object is of a class that inherits from no built-in type
+	// but `Cool` and what `Cool` inherits from: such an object has no
+	// value of its own that could be shown.
+	static func isPlainCool(_ runtime: inout Runtime, _ value: Value) -> Bool {
+		guard Support.isDerivedObject(runtime, value), runtime.heap.header(of: value.ref).payloadKind == .null else {
+			return false
+		}
+		for member in runtime.types.mro(of: runtime.heap.typeID(of: value)) {
+			if member != .cool && member != .any && member != .mu && !runtime.types.isClass(member) && !runtime.types.isRole(member) {
+				return false
+			}
+		}
+		return true
 	}
 
 	// `Mu.Str`: a warning for a type object; for a defined object the type
@@ -114,7 +150,8 @@ enum TextForms {
 		return runtime.heap.makeStr(runtime.typeName(of: invocant))
 	}
 
-	// `Cool.gist`: a defined value shows as its `.Str`.
+	// `Cool.gist`: a defined value shows as its `.Str`; an object of a class
+	// of the program that is only `Cool` as every other object does.
 	static func coolGist(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if Support.isTypeObject(runtime, invocant) {
@@ -123,15 +160,23 @@ enum TextForms {
 		if runtime.heap.isStr(invocant) {
 			return invocant
 		}
+		if isPlainCool(&runtime, runtime.heap.decont(invocant)) {
+			return try muGist(&runtime, arguments)
+		}
 		return runtime.heap.makeStr(try runtime.stringify(invocant))
 	}
 
 	static func numStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = arguments[0]
-		guard invocant.isNum || invocant.isNativeNum else {
+		if invocant.isNum || invocant.isNativeNum {
+			return runtime.heap.makeStr(NumText.format(invocant.numValue))
+		}
+		// The number of an instance of a class derived from `Num`.
+		let number = runtime.plainNum(invocant)
+		guard number.isNum else {
 			return try undefinedStr(&runtime, invocant)
 		}
-		return runtime.heap.makeStr(NumText.format(invocant.numValue))
+		return runtime.heap.makeStr(NumText.format(number.numValue))
 	}
 
 	static func strStr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {

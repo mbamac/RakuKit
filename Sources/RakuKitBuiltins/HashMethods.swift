@@ -39,6 +39,47 @@ enum HashMethods {
 		runtime.addMethod("Hash", to: .map, mapHash)
 	}
 
+	// Installed after everything else, for the same reason.
+	//
+	// The methods `.Numeric` and `.Int` of the core count the keys. They
+	// are asked first whether the hash is of a class that says with a
+	// method `elems` of its own how many it has; the functions stay in
+	// their places, under their numbers and names.
+	static func installDerivedForms(into runtime: inout Runtime) {
+		for name in ["Numeric", "Int"] {
+			let entry = runtime.types.findMethod(runtime.symbols.intern(name), in: .map)
+			guard entry.kind == .native else {
+				continue
+			}
+			let original = runtime.natives.function(entry.native)
+			runtime.natives.replace(entry.native) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+				if let count = try Support.ownCount(&runtime, runtime.heap.decont(arguments[0])) {
+					return count
+				}
+				return try original(&runtime, arguments)
+			}
+		}
+		runtime.addMethod("STORE", to: .array, storeMethod)
+		runtime.addMethod("STORE", to: .hash, storeMethod)
+	}
+
+	// `.STORE(VALUES)` of an array and of a hash: what an assignment to it
+	// does. The answer is the object. `:INITIALIZE`, with which a
+	// declaration calls the method, makes no difference to either.
+	static func storeMethod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if arguments.count != 2 {
+			throw runtime.raise(
+				.adHoc,
+				"Too \(arguments.count < 2 ? "few" : "many") positionals passed; expected 2 arguments but got \(arguments.count)")
+		}
+		guard runtime.heap.isDefined(invocant) else {
+			throw Support.typeObjectInvocant(&runtime, "STORE", runtime.typeName(of: invocant), invocant)
+		}
+		try runtime.assign(arguments[1], to: invocant)
+		return invocant
+	}
+
 	// `.keys` of a pair: its one key, so that a pair bound where
 	// something associative is asked for (`sub f(%h)`) answers like a
 	// hash of one element, with a sequence. The type object gives an
@@ -229,9 +270,10 @@ enum HashMethods {
 	// makes one with the same types of keys and values, and nothing else
 	// of the hash.
 	//
-	// A class derived from one of the two, without attributes of its own,
-	// gets a new object of the class with the same pairs; any other type
-	// gets the answer the constructor of every other type gives.
+	// A class derived from one of the two gets a new object of the class
+	// with the same pairs, and no value in the attributes of the class: the
+	// names passed are keys. Any other type gets the answer the constructor
+	// of every other type gives.
 	static func mapNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		let type = runtime.heap.typeID(of: invocant)
@@ -252,6 +294,12 @@ enum HashMethods {
 			guard runtime.heap.isHash(made) else {
 				throw runtime.raise(.notYetImplemented, "The default constructor of \(runtime.types.name(of: type)) not yet implemented. Sorry.")
 			}
+			if arguments.count > 1 || !named.isEmpty, runtime.types.isSubtype(type, of: .hash),
+				runtime.findMethod(runtime.symbols.intern("STORE"), on: made).kind == .code
+			{
+				try storeThroughMethod(&runtime, made, arguments, named)
+				return made
+			}
 			return try fill(&runtime, made, from: arguments, mutable: runtime.types.isSubtype(type, of: .hash))
 		}
 		if type == .hash, let typed = runtime.typedContainerObject(of: invocant) {
@@ -263,6 +311,35 @@ enum HashMethods {
 			return try newMap(&runtime, arguments)
 		}
 		return try buildHash(&runtime, arguments, from: 1, named: arguments.count == 1)
+	}
+
+	// Hands what a new hash is made of to the method `STORE` of its class,
+	// as an array with `:INITIALIZE`: the positional arguments, or the
+	// pairs passed by name. `made` lies in rooted memory.
+	static func storeThroughMethod(
+		_ runtime: inout Runtime, _ made: Value, _ arguments: Arguments, _ named: [(name: String, value: Value)]
+	) throws(Raise) {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let elements = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		for argument in named {
+			let key = runtime.heap.keep(runtime.heap.makeStr(argument.name))
+			let pair = runtime.heap.keep(runtime.makePair(key: key, value: argument.value))
+			runtime.listPush(elements, pair)
+		}
+		var index = 1
+		while index < arguments.count {
+			try gather(&runtime, arguments[index], heldByArray: false, into: elements)
+			index += 1
+		}
+		let array = runtime.heap.keep(runtime.makeArray())
+		index = 0
+		while index < runtime.heap.listCount(elements.ref) {
+			try runtime.arrayPush(array, runtime.listValue(elements.ref, index))
+			index += 1
+		}
+		_ = try runtime.callMethod(
+			runtime.symbols.intern("STORE"), on: made, [array], named: [(name: "INITIALIZE", value: .bool(true))])
 	}
 
 	// Puts into a new, rooted hash of a derived class what `Hash.new`, or
@@ -786,7 +863,7 @@ enum HashMethods {
 		if value.isAbsent {
 			value = any
 		}
-		return runtime.makePair(key: runtime.heap.decont(key), value: value)
+		return try Support.asInstance(&runtime, runtime.makePair(key: runtime.heap.decont(key), value: value), of: arguments[0])
 	}
 
 	// `Pair.Pair`: the pair itself.
@@ -794,7 +871,8 @@ enum HashMethods {
 		runtime.heap.decont(arguments[0])
 	}
 
-	// `Pair.antipair`: the pair with key and value swapped.
+	// `Pair.antipair`: the pair with key and value swapped, of the type of
+	// the invocant.
 	static func pairAntipair(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		guard runtime.heap.isPair(invocant) else {
@@ -802,7 +880,7 @@ enum HashMethods {
 		}
 		let key = runtime.heap.decont(runtime.heap.pairKey(invocant.ref))
 		let value = runtime.heap.decont(runtime.heap.pairValue(invocant.ref))
-		return runtime.makePair(key: value, value: key)
+		return try Support.asInstance(&runtime, runtime.makePair(key: value, value: key), of: invocant)
 	}
 
 	// `Pair.gist`: the gist of the key, an arrow and the gist of the value.

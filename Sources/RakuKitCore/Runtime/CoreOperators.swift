@@ -117,6 +117,11 @@ enum CoreOperators {
 		if isNumberObject(runtime, value) {
 			return value
 		}
+		if runtime.isNumBox(value) {
+			// An instance of a class derived from `Num` is the number it
+			// holds, as one of a class derived from `Int` is by its form.
+			return runtime.heap.field(value.ref, NumBoxLayout.value)
+		}
 		try runtime.produceAhead(of: value, Int.max)
 		let answer: Value
 		do {
@@ -610,11 +615,29 @@ enum CoreOperators {
 			return runtime.makeComplex(-runtime.heap.complexParts(of: value))
 		}
 		if runtime.heap.isRational(value) {
-			return RationalArithmetic.negate(&runtime, value)
+			let type = runtime.heap.typeID(of: value)
+			if type == .rat || type == .fatRat || !runtime.types.isClass(type) {
+				return RationalArithmetic.negate(&runtime, value)
+			}
+			return try negateDerivedRational(&runtime, value, type)
 		}
 		// The smallest small Int has a big negation, and the big Int just
 		// above the small range a small one.
 		return runtime.intNegate(value)
+	}
+
+	// The negation of a rational number of a class derived from `Rat` or
+	// `FatRat`: an object of that class with the attributes of the
+	// operand.
+	@inline(never)
+	static func negateDerivedRational(_ runtime: inout Runtime, _ value: Value, _ type: TypeID) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(value)
+		let negated = runtime.heap.keep(RationalArithmetic.negate(&runtime, value))
+		let made = runtime.heap.keep(try runtime.makeInstance(of: type, holding: negated))
+		try runtime.cloneAttributes(of: value, into: made)
+		return made
 	}
 
 	// The failure of `-Mu`, with the candidates of the operator.

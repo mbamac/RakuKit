@@ -32,11 +32,15 @@ final class TypeTableImage: @unchecked Sendable {
 	let records: [TypeRecordImage]
 	let epoch: UInt64
 	let classEpoch: UInt64
+	// The versions the declarations of types named, by the number of the
+	// type.
+	let versions: [UInt32: TypeVersion]
 
-	init(records: [TypeRecordImage], epoch: UInt64, classEpoch: UInt64) {
+	init(records: [TypeRecordImage], epoch: UInt64, classEpoch: UInt64, versions: [UInt32: TypeVersion]) {
 		self.records = records
 		self.epoch = epoch
 		self.classEpoch = classEpoch
+		self.versions = versions
 	}
 }
 
@@ -74,7 +78,7 @@ extension TypeTable {
 				))
 			index += 1
 		}
-		return TypeTableImage(records: records, epoch: table.epoch, classEpoch: table.classEpoch)
+		return TypeTableImage(records: records, epoch: table.epoch, classEpoch: table.classEpoch, versions: table.versions.pointee)
 	}
 
 	// Replaces every record of the table by the records of an image. The
@@ -144,6 +148,18 @@ extension TypeTable {
 		storage.pointee.count = image.records.count
 		storage.pointee.epoch = image.epoch
 		storage.pointee.classEpoch = image.classEpoch
+		storage.pointee.versions.pointee = image.versions
+		// Which classes have a class in use below them is not in the image
+		// either: the linearizations say it. Before the flags of
+		// finalization, which read the records only.
+		rebuildHeirs()
+		// Nor which classes have a type below them at all.
+		rebuildDescendants()
+		// The image holds no flags of finalization: the method tables it
+		// brought say which types have a destroyer.
+		rebuildFinalization()
+		// Nor the number of attributes added late: the records say it.
+		rebuildLateAttributes()
 	}
 
 	// The records by their meaning. Tables without an order of their own
@@ -193,6 +209,16 @@ extension TypeTable {
 			}
 			index += 1
 		}
+		let versions = table.versions.pointee
+		hasher.combine(versions.count)
+		for type in versions.keys.sorted() {
+			hasher.combine(type)
+			if let version = versions[type] {
+				hasher.combine(version.version)
+				hasher.combine(version.authority)
+				hasher.combine(version.api)
+			}
+		}
 	}
 
 	static func digest(_ types: [TypeID], into hasher: inout StateHasher) {
@@ -229,11 +255,18 @@ extension TypeTable {
 			hasher.combine(attribute.defaultThunk.index)
 			hasher.combine(attribute.sourceRole.raw)
 			hasher.combine(attribute.containerType.index)
+			hasher.combine(attribute.declaration.isReadonly)
+			hasher.combine(Int(attribute.lateOrder))
+			hasher.combine(attribute.isRequired)
+			hasher.combine(attribute.requiredReason)
+			hasher.combine(Int(attribute.declaration.definedness.rawValue))
 		}
 		TypeTable.digest(info.pointee.submethods, order: info.pointee.submethodOrder, into: &hasher)
 		hasher.combine(info.pointee.isComposed)
 		hasher.combine(info.pointee.firstSlot)
 		hasher.combine(info.pointee.isInstantiable)
+		hasher.combine(Int(info.pointee.form.rawValue))
+		hasher.combine(info.pointee.formBase.raw)
 		TypeTable.digest(info.pointee.roles, into: &hasher)
 		TypeTable.digest(info.pointee.composedRoles, into: &hasher)
 		hasher.combine(info.pointee.memberRole.raw)
@@ -245,6 +278,18 @@ extension TypeTable {
 		}
 		hasher.combine(info.pointee.punOf.raw)
 		hasher.combine(info.pointee.mixinBase.raw)
+		hasher.combine(info.pointee.isLaidOut)
+		hasher.combine(Int(info.pointee.declarationState.rawValue))
+		hasher.combine(info.pointee.isRW)
+		hasher.combine(info.pointee.isHidden)
+		TypeTable.digest(info.pointee.hides, into: &hasher)
+		hasher.combine(info.pointee.lateMembers.count)
+		for member in info.pointee.lateMembers {
+			hasher.combine(Int(member.kind.rawValue))
+			hasher.combine(member.name.id)
+			hasher.combine(member.number)
+			hasher.combine(member.code.index)
+		}
 	}
 
 	static func digest(_ info: UnsafeMutablePointer<RoleRecord>, into hasher: inout StateHasher) {
@@ -266,5 +311,6 @@ extension TypeTable {
 			hasher.combine(info.pointee.mixins[key]?.raw ?? 0)
 		}
 		hasher.combine(info.pointee.bodyGeneration)
+		TypeTable.digest(info.pointee.parents, into: &hasher)
 	}
 }

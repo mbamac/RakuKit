@@ -9,7 +9,12 @@ enum StringMethods {
 		runtime.addMethod("split", to: .cool, coolSplit)
 		runtime.addMethod("words", to: .cool, coolWords)
 		runtime.addMethod("raku", to: .str, strRaku)
-		runtime.addMethod("raku", to: .mu, muRaku)
+		// The older name an object is asked under, looked up once: the
+		// method runs for every object shown.
+		let perl = runtime.symbols.intern("perl")
+		runtime.addMethod("raku", to: .mu) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try objectRaku(&runtime, arguments, perl: perl)
+		}
 		runtime.addMethod("chars", to: .cool, coolChars)
 		runtime.addMethod("substr", to: .cool, coolSubstr)
 		runtime.addMethod("comb", to: .cool, coolComb)
@@ -25,7 +30,7 @@ enum StringMethods {
 	static func coolFlip(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "flip", &runtime)
 		let text = try runtime.stringify(arguments[0])
-		return runtime.heap.makeStr(String(text.reversed()))
+		return try Support.makeText(&runtime, String(text.reversed()), like: arguments[0])
 	}
 
 	// The adverbs of `.contains`, `.starts-with` and `.ends-with` that
@@ -107,7 +112,7 @@ enum StringMethods {
 		let text = try runtime.stringify(arguments[0])
 		var limit = Int.max
 		if arguments.count == 3 {
-			let given = runtime.heap.decont(arguments[2])
+			let given = runtime.plainNum(runtime.heap.decont(arguments[2]))
 			let unlimited = runtime.heap.typeID(of: given) == .whatever || (given.isNum && given.numValue == .infinity)
 			if !unlimited {
 				limit = max(0, try wholeNumber(&runtime, given))
@@ -117,7 +122,7 @@ enum StringMethods {
 		if arguments.count == 1 {
 			pieces = text.map { String($0) }
 		} else {
-			let matcher = runtime.heap.decont(arguments[1])
+			let matcher = runtime.plainNum(runtime.heap.decont(arguments[1]))
 			if runtime.heap.isStr(matcher) {
 				pieces = occurrences(of: runtime.heap.string(of: matcher), in: text)
 			} else if MatchMethods.isRegex(runtime, matcher) {
@@ -142,7 +147,7 @@ enum StringMethods {
 			pieces.removeLast(pieces.count - limit)
 		}
 		// The answer is a `Seq`, as that of `.words` and its like.
-		return runtime.makeSeq(of: makeStrList(&runtime, pieces))
+		return runtime.makeSeq(of: try Support.makeTexts(&runtime, pieces, like: arguments[0]))
 	}
 
 	// The occurrences of a needle in a text that do not overlap, from the
@@ -191,7 +196,7 @@ enum StringMethods {
 		}
 		let text = Array(try runtime.stringify(arguments[0]))
 		if arguments.count == 1 {
-			return runtime.heap.makeStr(String(text))
+			return try Support.makeText(&runtime, String(text), like: arguments[0])
 		}
 		let from = runtime.heap.decont(arguments[1])
 		var rangeLength: Int?
@@ -220,7 +225,7 @@ enum StringMethods {
 			length = min(rangeLength, length)
 		}
 		if arguments.count == 3 {
-			let given = runtime.heap.decont(arguments[2])
+			let given = runtime.plainNum(runtime.heap.decont(arguments[2]))
 			let unlimited = (given.isObject && runtime.heap.typeID(of: given) == .whatever) || (given.isNum && given.numValue == .infinity)
 			if !unlimited {
 				let wanted: Int
@@ -235,7 +240,7 @@ enum StringMethods {
 				length = min(wanted, length)
 			}
 		}
-		return runtime.heap.makeStr(String(text[start..<(start + length)]))
+		return try Support.makeText(&runtime, String(text[start..<(start + length)]), like: arguments[0])
 	}
 
 	// An argument as a whole number, cut towards zero.
@@ -283,7 +288,7 @@ enum StringMethods {
 			}
 		}
 		pieces.append(String(current))
-		return makeStrList(&runtime, pieces)
+		return try Support.makeTexts(&runtime, pieces, like: arguments[0])
 	}
 
 	// `.words`: the pieces of the text between runs of white space; there
@@ -308,7 +313,7 @@ enum StringMethods {
 		if !current.isEmpty {
 			pieces.append(String(current))
 		}
-		return makeStrList(&runtime, pieces)
+		return try Support.makeTexts(&runtime, pieces, like: arguments[0])
 	}
 
 	// `Str.raku`: the text between double quotes. A backslash, a quote and
@@ -366,8 +371,19 @@ enum StringMethods {
 	// use to name a type until the metamodel methods exist. Every defined
 	// value without a `.raku` of its own has no such method yet.
 	static func muRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let perl = runtime.symbols.intern("perl")
+		return try objectRaku(&runtime, arguments, perl: perl)
+	}
+
+	// `muRaku` with the symbol of `perl` at hand.
+	static func objectRaku(_ runtime: inout Runtime, _ arguments: Arguments, perl: Symbol) throws(Raise) -> Value {
 		let invocant = arguments[0]
 		if runtime.types.isClass(runtime.heap.typeID(of: runtime.heap.decont(invocant))) && !Support.isTypeObject(runtime, invocant) {
+			if let answer = try Support.ownAnswer(&runtime, perl, of: invocant) {
+				// A class that writes the method under its older name
+				// means this one.
+				return answer
+			}
 			return runtime.heap.makeStr(try ObjectForms.instanceForm(&runtime, invocant))
 		}
 		let type = runtime.heap.typeID(of: runtime.heap.decont(invocant))
@@ -396,18 +412,5 @@ enum StringMethods {
 			offset += 1
 		}
 		return true
-	}
-
-	// A list of new strings. The list is rooted while it grows; the result
-	// is not rooted.
-	private static func makeStrList(_ runtime: inout Runtime, _ pieces: [String]) -> Value {
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: pieces.count))
-		for piece in pieces {
-			let text = runtime.heap.makeStr(piece)
-			runtime.listPush(result, text)
-		}
-		return result
 	}
 }

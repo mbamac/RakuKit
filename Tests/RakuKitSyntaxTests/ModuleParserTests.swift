@@ -286,11 +286,18 @@ struct UnitModuleParserTests {
 		#expect(declaration.adverbs.map { $0.key } == ["ver"])
 	}
 
-	@Test("forms of unit that are not yet implemented", arguments: [
-		"unit class K;", "unit role R;", "unit grammar G;", "unit module M { }",
+	@Test("unit takes a class, a grammar or a role, and a package written with its block", arguments: [
+		("unit class K;", "(class K (block))"),
+		("unit role R;", "(role R (block))"),
+		("unit grammar G;", "(grammar G (block))"),
 	])
-	func notYetImplemented(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	func unitTypes(code: String, expected: String) throws {
+		#expect(try tree(code) == expected, "parsing \(code)")
+	}
+
+	@Test("unit in front of a package with a block changes nothing")
+	func unitBlockPackage() throws {
+		#expect(try tree("unit module M { }") == tree("module M { }"))
 	}
 
 	@Test("unit followed by a word that names nothing is malformed")
@@ -430,7 +437,7 @@ struct ExportTraitParserTests {
 	}
 
 	@Test("forms of the trait that are not yet implemented", arguments: [
-		"class A { method m is export(:ALL) { } }", "role R is Int { }",
+		"class A { method m is export(:ALL) { } }",
 		"sub f is export(1) { }", "sub f is export('a') { }", "sub f is export(:a(1)) { }",
 	])
 	func notYetImplemented(code: String) {

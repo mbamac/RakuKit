@@ -88,6 +88,11 @@ enum NumericFunctions {
 	// `Int.new` and `Num.new`: zero, or the number given, of the type. A
 	// class derived from `Int` gives an object of its own.
 	static func intNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		// A class that has an `Int` among its parents behind one of
+		// another form (`is Str is Int`) is no integer.
+		if let made = try runtime.constructInOwnForm(arguments, insteadOf: .int) {
+			return made
+		}
 		if arguments.count > 2 {
 			throw Support.noMatch(&runtime, "new", arguments, signatures: ["(Int $:: Any:U $type, *%_)", "(Int $:: Any:D $value, *%_)"])
 		}
@@ -113,18 +118,27 @@ enum NumericFunctions {
 	// `Num.new(VALUE)`: what the value's own method `Num` makes of it; a
 	// value without one is refused.
 	static func numNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if let made = try runtime.constructInOwnForm(arguments, insteadOf: .num) {
+			return made
+		}
 		if arguments.count < 2 {
-			return .num(0)
+			return try Support.asInstance(&runtime, .num(0), of: arguments[0])
 		}
 		let value = runtime.heap.decont(arguments[1])
 		if value.isNum {
-			return value
+			return try Support.asInstance(&runtime, value, of: arguments[0])
 		}
-		let answer = runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("Num"), on: value))
-		if answer.isNum || runtime.isFailure(answer) {
+		if Support.isTypeObject(runtime, value), runtime.types.isSubtype(runtime.heap.typeID(of: value), of: .num) {
+			throw runtime.raise(.adHoc, "Cannot unbox a type object (\(runtime.typeName(of: value))) to a num.")
+		}
+		let answer = runtime.plainNum(runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("Num"), on: value)))
+		if runtime.isFailure(answer) {
 			return answer
 		}
-		return .num(Ordering.double(&runtime, try runtime.numify(answer)))
+		if answer.isNum {
+			return try Support.asInstance(&runtime, answer, of: arguments[0])
+		}
+		return try Support.asInstance(&runtime, .num(Ordering.double(&runtime, try runtime.numify(answer))), of: arguments[0])
 	}
 
 	// MARK: Operands

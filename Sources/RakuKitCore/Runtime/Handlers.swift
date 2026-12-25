@@ -479,6 +479,14 @@ extension Runtime {
 				// (`raiseCollectedFailures`).
 				return giveUp(task, pc, floor: floor)
 			}
+			let destroyerDepth = types.storage.pointee.finalization.pointee.runningDepth
+			if destroyerDepth >= 0 && floor >= destroyerDepth {
+				// Thrown by a method that ends an object: the loop, the
+				// producer or the handler block it is for can only be
+				// that of the code the method interrupted, which it is no
+				// part of. It ends in the method, as what it is.
+				return giveUp(task, pc, floor: floor)
+			}
 			becomeControlFlowError(category, labelled: !label.isAbsent)
 			return dispatchPending(task, pc, floor: floor, from: task.pointee.frameCount - 1, 0)
 		}

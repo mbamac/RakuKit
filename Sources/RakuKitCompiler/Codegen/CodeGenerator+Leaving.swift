@@ -485,6 +485,20 @@ extension CodeGenerator {
 		}
 	}
 
+	// The home of a `state` variable, or the cell that tells whether its
+	// initializer has run, as the code that declares the variable reaches
+	// it. When that code is a closure and the home lies in the code around
+	// it, the home is one of the values the closure captured: it is marked
+	// as belonging to the closure, so that a clone of the closure starts
+	// with a home of its own. Only the list of captures of a code object
+	// that declares a `state` variable is touched; no instruction differs,
+	// and no other code object changes.
+	mutating func renewOnClone(_ location: Location) {
+		if case .capture(let index) = location {
+			builder.renewCaptureOnClone(index)
+		}
+	}
+
 	// Emits the test that lets the code up to the label it returns run
 	// once for the clone of the block the `state` declaration at
 	// `position` stands in: the first time it is reached.
@@ -493,6 +507,7 @@ extension CodeGenerator {
 			// No scope around the block: once for the code object.
 			return try emitOnceGuard(at: position, &runtime)
 		}
+		renewOnClone(location)
 		let mark = nextRegister
 		let holder = try allocate(at: position)
 		let seen = try allocate(at: position)

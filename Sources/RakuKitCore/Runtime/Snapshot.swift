@@ -285,6 +285,11 @@ extension Runtime {
 		guard producers.producers.isEmpty else {
 			throw SnapshotRefusal.liveProducers(count: producers.producers.count)
 		}
+		// An object that waits for its destroyers belongs to the run
+		// that left it: another runtime would call them once more.
+		guard pendingDestroyCount == 0 else {
+			throw SnapshotRefusal.notAtRest(field: "finalizationQueue")
+		}
 		let image = try heap.makeImage()
 		return RuntimeSnapshot(
 			baseline: baseline,

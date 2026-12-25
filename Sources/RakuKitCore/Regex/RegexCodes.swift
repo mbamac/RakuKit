@@ -64,6 +64,18 @@ public enum RegexCallFlags {
 	public static var capturing: Int64 { 4 }
 }
 
+/// The bits of the second number of `rxCursor`, combined by addition.
+public enum RegexCursorFlags {
+	/// The method that is called can stop with ways to match left: the
+	/// match can come back to the call.
+	public static var resumable: Int { 1 }
+	/// A frame that has no match in progress of its own, that of a regex
+	/// which is no method, makes a new one for the call: a `Match` on the
+	/// text of the frame at the current position. Without the bit such a
+	/// frame cannot make the call.
+	public static var makesOwn: Int { 2 }
+}
+
 /// The classes of characters the instructions know by number.
 public enum RegexClassCode: UInt8, CaseIterable, Sendable {
 	/// Any character.

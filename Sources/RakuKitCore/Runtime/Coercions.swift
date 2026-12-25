@@ -65,6 +65,31 @@ extension Runtime {
 			let answer = heap.keep(try callMethod(symbols.intern("new"), on: wanted, [given]))
 			return try checkCoerced(answer, from: source, to: type, by: "new")
 		}
+		let form = instanceForm(of: type)
+		if types.isClass(type), form.kind != .slots, types.isSubtype(source, of: form.base),
+			!(given.isObject && heap.header(of: given.ref).isTypeObject)
+		{
+			// A class derived from a built-in type takes a value of that
+			// type: the same text or number as an object of the class,
+			// and for a list or a hash a copy with its own elements.
+			heap.protect(given)
+			var held = given
+			if form.kind == .list || form.kind == .hash {
+				held = heap.keep(try callMethod(symbols.intern("clone"), on: given))
+			}
+			return try makeInstance(of: type, holding: held)
+		}
+		if types.isClass(type), !(given.isObject && heap.header(of: given.ref).isTypeObject) {
+			if form.kind == .int || form.kind == .num {
+				// A class derived from a number takes what the constructor
+				// of that number makes one of: a text, another number.
+				return try callMethod(symbols.intern("new"), on: wanted, [given])
+			}
+			if form.kind == .str {
+				// A string is made of a string alone.
+				throw raise(.adHoc, "This type cannot unbox to a native string: P6opaque, \(types.name(of: source))")
+			}
+		}
 		throw impossibleCoercion(from: source, to: type, "no acceptable coercion method found")
 	}
 

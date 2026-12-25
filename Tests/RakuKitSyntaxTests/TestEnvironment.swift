@@ -248,6 +248,14 @@ final class TestEnvironment: CompilationEnvironment {
 		}
 	}
 
+	/// The bodies of `augment` the parser announced as read to their end, in order, each with the
+	/// depth of the scope that is current then.
+	private(set) var augmentedTypes: [(augmentation: TypeAugmentation, depth: Int)] = []
+
+	func typeAugmented(_ augmentation: TypeAugmentation) throws {
+		augmentedTypes.append((augmentation, scopes.count))
+	}
+
 	func use(_ statement: UseStatement) throws {
 		usedModules.append(statement)
 		guard case .module(let name) = statement.target else {

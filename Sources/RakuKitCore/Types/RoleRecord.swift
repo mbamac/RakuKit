@@ -39,6 +39,10 @@ struct RoleRecord {
 	// class made by mixing the role in is one of a generation: its methods
 	// see the variables of the scope the body closed over then.
 	var bodyGeneration: UInt32 = 0
+	// For a group: the classes the role was declared to inherit from
+	// (`role R is P`). A role inherits nothing itself; a class that does
+	// the role, and the class that stands in for it, get them as parents.
+	var parents: [TypeID] = []
 
 	init(group: TypeID) {
 		self.group = group
@@ -143,6 +147,11 @@ extension TypeTable {
 		}
 		entry.pointee.mro[entry.pointee.conformCount] = role
 		entry.pointee.conformCount += 1
+		// What is passed for is seldom a class; one that is has a type
+		// below it now.
+		if let info = classInfo(role) {
+			info.pointee.hasDescendant = true
+		}
 	}
 
 	/// Makes a type pass for some roles: a subtype test of the type, and

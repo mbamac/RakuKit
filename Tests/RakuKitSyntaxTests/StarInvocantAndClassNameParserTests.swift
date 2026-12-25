@@ -104,9 +104,11 @@ struct ClassTwoColonsParserTests {
 		#expect(!statements.isEmpty, "parsing \(code)")
 	}
 
-	@Test("a name after two colons is not a class without a name", arguments: ["class ::Foo { }"])
-	func named(code: String) {
-		#expect(failure(of: code, declared: syntaxVariables) != nil, "parsing \(code)")
+	@Test("a name after two colons is the name of the class", arguments: ["class ::Foo { }"])
+	func named(code: String) throws {
+		let shown = try tree(code, declared: syntaxVariables)
+		#expect(shown == "(class Foo (block))", "parsing \(code)")
+		#expect(shown == (try tree("class Foo { }", declared: syntaxVariables)), "parsing \(code)")
 	}
 }
 

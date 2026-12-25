@@ -160,6 +160,11 @@ enum ValueIdentity {
 		if runtime.heap.header(of: value.ref).isTypeObject {
 			return (name + "|U\(value.ref.index)", true)
 		}
+		if runtime.isNumBox(value) {
+			// An instance of a class derived from `Num` is told by its
+			// number, as a `Num` is.
+			return (name + "|" + (try runtime.stringify(runtime.heap.field(value.ref, NumBoxLayout.value))), true)
+		}
 		if runtime.heap.isStr(value) {
 			let text = runtime.heap.string(of: value)
 			if Allomorphs.isAllomorph(runtime, value) {
@@ -362,6 +367,10 @@ enum ValueIdentity {
 			let x = runtime.heap.complexParts(of: a)
 			let y = runtime.heap.complexParts(of: b)
 			return identicalNums(x.re, y.re) && identicalNums(x.im, y.im)
+		}
+		if runtime.isNumBox(a) && runtime.isNumBox(b) {
+			// Two instances of one class derived from `Num`.
+			return identicalNums(runtime.plainNum(a).numValue, runtime.plainNum(b).numValue)
 		}
 		// Two identities of one type are the same when their texts are.
 		if isObjAt(runtime, a) && isObjAt(runtime, b) {

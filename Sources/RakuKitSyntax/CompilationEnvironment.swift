@@ -126,6 +126,42 @@ public protocol CompilationEnvironment: AnyObject {
 	/// - Throws: An error when the type cannot be taken as it is.
 	func typeCompleted(_ declaration: CompletedType) throws
 
+	/// Tells the environment that the body of `augment class Name { … }`
+	/// has been read to its end.
+	///
+	/// The parser has checked that the name is that of a type
+	/// (``classify(_:)``) and nothing more; the environment knows what
+	/// kind of type it is and refuses one that cannot be added to, such
+	/// as a role, a subset, an enumeration or a package. The call comes
+	/// once the scope of the body is closed and the scope the statement
+	/// stands in is the current one again, before the parser reads on, so
+	/// code that runs while the rest of the text is read may call the
+	/// methods that were added. The node is in the syntax tree as well, at
+	/// its place.
+	/// - Parameter augmentation: The body and the name of the class.
+	/// - Throws: An error when the type cannot be added to.
+	func typeAugmented(_ augmentation: TypeAugmentation) throws
+
+	/// Tells the environment that a package it is not told about through
+	/// ``typeCompleted(_:)`` has been read to its end: the block of a
+	/// module or a package, and a class that declares no name whose body
+	/// only says that it is still to be written.
+	///
+	/// The call comes once the scope of the body is closed and the scope
+	/// the declaration stands in is the current one again. A body that is
+	/// one of the terms `...`, `!!!` and `???` alone only announces the
+	/// package: the parser hands the node on without that statement, so
+	/// nothing runs, and a package nothing defines by the end of the unit
+	/// is for the environment to report, with the announced types. A
+	/// module or a package with a body defines a module or a package of
+	/// its name that was announced; a class does so through
+	/// ``typeCompleted(_:)``.
+	/// - Parameters:
+	///   - name: The name as written; for a class without a name, the name it is reported under.
+	///   - nameRange: The source covered by the name.
+	///   - isStub: The body only announces the package.
+	func packageRead(_ name: Name, nameRange: SourceRange, isStub: Bool)
+
 	/// Tells the environment that a subset or an enumeration is declared
 	/// with `is export`.
 	///
@@ -195,6 +231,24 @@ public protocol CompilationEnvironment: AnyObject {
 	///     the variable with its sigil.
 	///   - literal: The kind of the literal and how its value is shown.
 	func constantDeclared(_ name: String, as literal: ConstantLiteral)
+
+	/// Tells the environment that a constant just declared is given a
+	/// type, named alone, as its value (`constant C = Date`): the constant
+	/// is another name of that type wherever a type has to be named while
+	/// the program is still being read. Called like
+	/// ``constantDeclared(_:as:)``, for a constant named without a sigil.
+	/// - Parameters:
+	///   - name: The bare name of the constant.
+	///   - type: The name of the type as written.
+	func constantDeclared(_ name: String, asType type: Name)
+
+	/// The type a constant stands for, seen from the current scope: the
+	/// one the nearest declaration of the name was given by
+	/// ``constantDeclared(_:asType:)``.
+	/// - Parameter name: A bare name.
+	/// - Returns: The name of the type as the declaration wrote it; nil
+	///   for every other name.
+	func typeNamed(byConstant name: String) -> Name?
 
 	/// Gives the text an expression stands for while the program is still
 	/// being read: the symbol of an operator whose name is written with
@@ -370,6 +424,16 @@ extension CompilationEnvironment {
 	public func typeCompleted(_ declaration: CompletedType) throws {
 	}
 
+	/// Does nothing: an environment that runs no code while it reads and
+	/// keeps no list of types has no use for the body.
+	public func typeAugmented(_ augmentation: TypeAugmentation) throws {
+	}
+
+	/// Does nothing: an environment that keeps no list of announced
+	/// packages has no use for the call.
+	public func packageRead(_ name: Name, nameRange: SourceRange, isStub: Bool) {
+	}
+
 	/// Does nothing: an environment that hands no declarations to other
 	/// texts has no use for what is exported.
 	public func typeExported(_ name: Name, enumKeys: [String], export: ExportTrait) {
@@ -388,6 +452,16 @@ extension CompilationEnvironment {
 	/// Does nothing: an environment that judges no values ahead of the run
 	/// has no use for what a constant is.
 	public func constantDeclared(_ name: String, as literal: ConstantLiteral) {
+	}
+
+	/// Does nothing: an environment that keeps no types has no use for
+	/// another name of one.
+	public func constantDeclared(_ name: String, asType type: Name) {
+	}
+
+	/// Nothing: no constant is known to stand for a type.
+	public func typeNamed(byConstant name: String) -> Name? {
+		return nil
 	}
 
 	/// Nothing: an environment that runs no code cannot tell what an expression gives.

@@ -66,6 +66,12 @@ enum ObjectForms {
 				return try runtime.callMethod(runtime.symbols.intern("Str"), on: value)
 			}
 		}
+		if runtime.isNumBox(value) {
+			// One of a class derived from `Num` too, marked as a `Num`.
+			let text = try runtime.stringify(value)
+			let plain = runtime.plainNum(value).numValue.isFinite && !text.contains("e")
+			return runtime.heap.makeStr(plain ? text + "e0" : text)
+		}
 		return try StringMethods.muRaku(&runtime, arguments)
 	}
 
@@ -114,14 +120,22 @@ enum ObjectForms {
 		if runtime.reach(of: source) >= .lazy {
 			// A lazy copy takes the values of the original as it is asked
 			// for them.
-			return try runtime.makeLazyList(type: type, from: source)
+			let copy = runtime.heap.keep(try runtime.makeLazyList(type: type, from: source))
+			if runtime.types.isClass(type) {
+				try runtime.cloneAttributes(of: source, into: copy)
+			}
+			return copy
 		}
 		try runtime.refuseLazy(source, "clone")
 		if runtime.heap.isPacked(source) {
 			return try NativeArrays.copy(&runtime, of: source)
 		}
 		if runtime.heap.isShaped(source) {
-			return try ShapedForms.clone(&runtime, source)
+			let copy = runtime.heap.keep(try ShapedForms.clone(&runtime, source))
+			if runtime.types.isClass(type) {
+				try runtime.cloneAttributes(of: source, into: copy)
+			}
+			return copy
 		}
 		let count = runtime.heap.listCount(source.ref)
 		let isArray = runtime.heap.isArray(source)
@@ -144,6 +158,10 @@ enum ObjectForms {
 			}
 			index += 1
 		}
+		if runtime.types.isClass(type) {
+			// An instance of a class: the attributes go with the elements.
+			try runtime.cloneAttributes(of: source, into: result)
+		}
 		return result
 	}
 
@@ -153,9 +171,9 @@ enum ObjectForms {
 	// with the same descriptor, so the clone keeps the type and the name
 	// of the variable but no longer stands for it; a value outside of a
 	// container stays outside, so the clone cannot be assigned to either.
-	// The type object is its own clone, and refuses named arguments. A
-	// type derived from `Pair` may have attributes of its own, which this
-	// copy would lose. Installed by `LateForms`.
+	// The type object is its own clone, and refuses named arguments. An
+	// instance of a class derived from `Pair` gives one of its class, with
+	// its attributes. Installed by `LateForms`.
 	static func pairClone(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let source = runtime.heap.decont(arguments[0])
 		guard runtime.heap.isDefined(source) else {
@@ -167,17 +185,22 @@ enum ObjectForms {
 		guard runtime.heap.isPair(source) else {
 			return source
 		}
-		guard runtime.heap.typeID(of: source) == .pair else {
-			throw runtime.raise(
-				.notYetImplemented,
-				"Cloning an object of type \(runtime.typeName(of: source)) not yet implemented. Sorry.")
-		}
 		// The source stays in its argument register, so its key and its
 		// value container are rooted; the new container is protected by
 		// `makePair` before it allocates.
 		let key = runtime.heap.pairKey(source.ref)
 		let value = containerCopy(&runtime, runtime.heap.pairValue(source.ref))
-		return runtime.makePair(key: key, value: value)
+		let made = runtime.makePair(key: key, value: value)
+		guard runtime.types.isClass(runtime.heap.typeID(of: source)) else {
+			return made
+		}
+		// An instance of a class: the attributes go with the key and the
+		// value.
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let copy = runtime.heap.keep(try Support.asInstance(&runtime, made, of: source))
+		try runtime.cloneAttributes(of: source, into: copy)
+		return copy
 	}
 
 	// A container of its own for the value of another one, with the same
@@ -212,9 +235,11 @@ enum ObjectForms {
 		let type = runtime.heap.typeID(of: source)
 		let keepsObjects = runtime.isObjectHash(source.ref)
 		// `makeHash(like:)` gives a plain `Hash` for a type of its own that
-		// is no hash of objects (`Stash`).
+		// is no hash of objects (`Stash`, a class derived from `Hash`).
+		let own = runtime.heap.field(source.ref, HashLayout.descriptor)
 		let result = runtime.heap.keep(
-			keepsObjects || type == .hash ? runtime.makeHash(like: source) : runtime.makeHash(type: type))
+			keepsObjects || type == .hash
+				? runtime.makeHash(like: source) : runtime.makeHash(type: type, descriptor: own.isObject ? own.ref : .null))
 		var entry = 0
 		// The identity of a key can be the answer of a method that changes
 		// the source: what a turn needs is held.
@@ -229,6 +254,10 @@ enum ObjectForms {
 			}
 			entry += 1
 		}
+		if runtime.types.isClass(type) {
+			// An instance of a class: the attributes go with the keys.
+			try runtime.cloneAttributes(of: source, into: result)
+		}
 		return result
 	}
 
@@ -237,25 +266,47 @@ enum ObjectForms {
 	/// The text an instance of a class shows for `.gist` and `.raku`: the
 	/// call that makes it, with its public attributes as named arguments.
 	/// The attributes of the class come first, then those of its parents.
+	///
+	/// An object that is the value of one of its own attributes, at any
+	/// depth, shows there as its name, and its text declares the name:
+	/// `(my \A_4711 = A.new(x => A_4711))`.
 	static func instanceForm(_ runtime: inout Runtime, _ invocant: Value) throws(Raise) -> String {
+		// Before the row of objects being written is changed: nothing has
+		// to be undone.
+		try runtime.requireNativeStack()
+		guard runtime.beginWriting(invocant) else {
+			return runtime.selfReferenceName(of: invocant)
+		}
+		let body: String
+		do throws(Raise) {
+			body = try attributesForm(&runtime, invocant)
+		} catch {
+			_ = runtime.endWriting(invocant)
+			throw error
+		}
+		guard runtime.endWriting(invocant) else {
+			return body
+		}
+		return "(my \\" + runtime.selfReferenceName(of: invocant) + " = " + body + ")"
+	}
+
+	// The call that makes an instance, for `instanceForm`: apart from it,
+	// so that an object held by an object does not carry the frame of
+	// this function on the native stack at every level.
+	@inline(never)
+	static func attributesForm(_ runtime: inout Runtime, _ invocant: Value) throws(Raise) -> String {
 		let name = runtime.typeName(of: invocant)
-		let attributes = runtime.publicAttributes(of: invocant)
+		let attributes = runtime.shownAttributes(of: invocant)
 		if attributes.isEmpty {
 			return "\(name).new"
-		}
-		// An array or hash attribute nobody touched has no value yet; its
-		// sigil says which empty form it shows as.
-		var sigils: [String: ParameterInfo.Sigil] = [:]
-		for member in runtime.types.mro(of: runtime.heap.typeID(of: runtime.heap.decont(invocant))) {
-			for declaration in runtime.types.attributes(of: member) where sigils[declaration.name] == nil {
-				sigils[declaration.name] = declaration.sigil
-			}
 		}
 		var parts: [String] = []
 		for attribute in attributes {
 			var text: String
 			if attribute.value.isAbsent {
-				switch sigils[attribute.name] {
+				// An array or hash attribute nobody touched has no value
+				// yet; its sigil says which empty form it shows as.
+				switch attribute.sigil {
 				case .array:
 					text = "[]"
 				case .hash:
@@ -264,7 +315,9 @@ enum ObjectForms {
 					text = "Any"
 				}
 			} else {
-				text = try rakuText(&runtime, attribute.value, itemized: false)
+				// What a `$` attribute holds lies in its container, and
+				// shows as one item.
+				text = try rakuText(&runtime, attribute.value, itemized: attribute.sigil == .scalar || attribute.sigil == .code)
 			}
 			parts.append("\(attribute.name) => \(text)")
 		}
@@ -378,14 +431,19 @@ enum ObjectForms {
 		// Elements nobody called lazy are computed to be shown.
 		try runtime.refuseLazy(value, "raku")
 		let isArray = runtime.heap.isArray(value)
+		var source = value
+		if let own = try Support.ownValues(&runtime, value) {
+			// A class derived from a list says itself what it holds.
+			source = runtime.heap.keep(own)
+		}
 		var parts: [String] = []
 		var index = 0
-		while index < runtime.heap.listCount(value.ref) {
+		while index < runtime.heap.listCount(source.ref) {
 			// An element of a list held in a container shows as one item;
 			// every element of an array has a container of its own.
-			let slot = runtime.heap.listSlot(value.ref, Int64(index))
+			let slot = runtime.heap.listSlot(source.ref, Int64(index))
 			let held = !isArray && slot.isContainer
-			let element = slot.isAbsent || isArray ? runtime.listValue(value.ref, index) : slot
+			let element = slot.isAbsent || isArray ? runtime.listValue(source.ref, index) : slot
 			parts.append(try rakuText(&runtime, element, itemized: held))
 			index += 1
 		}
@@ -411,8 +469,10 @@ enum ObjectForms {
 		if runtime.heap.isArray(value) {
 			if let constraint = elementConstraintName(runtime, value) {
 				// An array that holds its elements to a type shows as the
-				// call that makes such an array.
-				return "\(runtime.typeName(of: value))[\(constraint)].new(" + body + ")"
+				// call that makes such an array, one of a class derived
+				// from `Array` too.
+				let name = runtime.types.isClass(runtime.heap.typeID(of: value)) ? "Array" : runtime.typeName(of: value)
+				return "\(name)[\(constraint)].new(" + body + ")"
 			}
 			// One element that holds values of its own keeps a comma
 			// after it: without it, the text makes an array of those

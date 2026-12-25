@@ -358,11 +358,28 @@ extension Runtime {
 	}
 
 	// Gets the match in progress ready for a call of a method on it.
+	//
+	// - Parameter flags: The bits of `RegexCursorFlags`.
 	@inline(never)
-	mutating func prepareCursor(_ regs: UnsafeMutablePointer<Value>, window: Int, position: Int, resumable: Bool) throws(Raise) {
+	mutating func prepareCursor(_ regs: UnsafeMutablePointer<Value>, window: Int, position: Int, flags: Int) throws(Raise) {
+		let resumable = flags & RegexCursorFlags.resumable != 0
 		let cursor = regs[RegexFrame.cursor]
 		guard cursor.isObject else {
-			throw fail(.unsupported, "A regex that calls a method of its grammar has to be a method of a grammar itself")
+			guard flags & RegexCursorFlags.makesOwn != 0 else {
+				throw fail(.unsupported, "A regex that calls a method of its grammar has to be a method of a grammar itself")
+			}
+			// The frame is that of a regex which is no method. The match
+			// in progress is made for this one call and lives in the
+			// register of the call; the frame gets none, so everything
+			// else in it goes on as in a regex without such a call. The
+			// text is in a register of the frame, and nothing is
+			// allocated between making the object and storing it.
+			let fresh = makeMatch(target: regs[RegexFrame.target], from: Int64(position), to: Int64(position))
+			if resumable {
+				heap.setField(fresh.ref, MatchLayout.link, .bool(true))
+			}
+			regs[window] = fresh
+			return
 		}
 		heap.setField(cursor.ref, MatchLayout.to, .int(Int64(position)))
 		heap.setField(cursor.ref, MatchLayout.link, resumable ? .bool(true) : .absent)

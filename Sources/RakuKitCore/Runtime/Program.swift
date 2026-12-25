@@ -212,17 +212,21 @@ enum CoreProgram {
 	// type included, is asked for `.gist`.
 	static func gistText(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> String {
 		let value = runtime.heap.decont(operand)
-		if value.isInt {
-			return String(value.intValue)
-		}
-		if value.isBool {
-			return value.boolValue ? "True" : "False"
-		}
-		if runtime.heap.isStr(value) && runtime.heap.typeID(of: value) == .str {
-			return runtime.heap.string(of: value)
-		}
-		if runtime.heap.isBigInt(value) && runtime.heap.typeID(of: value) == .int {
-			return runtime.intDecimalString(value)
+		// Once a built-in type has been given a method written in the
+		// language, that method may be the `gist` of these values.
+		if !runtime.classSupport.builtinsAugmented {
+			if value.isInt {
+				return String(value.intValue)
+			}
+			if value.isBool {
+				return value.boolValue ? "True" : "False"
+			}
+			if runtime.heap.isStr(value) && runtime.heap.typeID(of: value) == .str {
+				return runtime.heap.string(of: value)
+			}
+			if runtime.heap.isBigInt(value) && runtime.heap.typeID(of: value) == .int {
+				return runtime.intDecimalString(value)
+			}
 		}
 		try runtime.produceAhead(of: value, Int.max)
 		let answer = try runtime.callMethod(runtime.names.gist, on: value)

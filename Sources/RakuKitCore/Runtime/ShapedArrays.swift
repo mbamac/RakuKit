@@ -57,7 +57,12 @@ extension Runtime {
 			flags.insert(.guarded)
 		}
 		let array = heap.keep(
-			.object(heap.allocate(type: type, fieldCount: ExtendedListLayout.fieldCount, payloadKind: .list, aux: flags.rawValue)))
+			.object(
+				heap.allocate(
+					type: type,
+					fieldCount: type == .array
+						? ExtendedListLayout.fieldCount : instanceFieldCount(of: type, atLeast: ExtendedListLayout.fieldCount),
+					payloadKind: .list, aux: flags.rawValue)))
 		heap.setField(array.ref, ListLayout.count, .int(shape.count > 1 ? 0 : Int64(total)))
 		heap.setField(array.ref, ExtendedListLayout.count, .int(Int64(total)))
 		heap.setField(array.ref, ExtendedListLayout.start, .int(0))

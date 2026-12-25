@@ -19,7 +19,7 @@ enum Output {
 		var text = ""
 		var index = 0
 		while index < arguments.count {
-			text += try runtime.stringify(arguments[index])
+			text += try Support.writtenText(&runtime, arguments[index])
 			index += 1
 		}
 		return text
@@ -55,7 +55,7 @@ enum Output {
 
 	// `.put` prints the `.Str` of the invocant and a line end.
 	static func muPut(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let text = try runtime.stringify(arguments[0])
+		let text = try Support.writtenText(&runtime, arguments[0])
 		runtime.write(text + "\n", to: .standardOutput)
 		return .bool(true)
 	}
@@ -80,7 +80,7 @@ enum Output {
 
 	// `.print` prints the `.Str` of the invocant.
 	static func muPrint(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let text = try runtime.stringify(arguments[0])
+		let text = try Support.writtenText(&runtime, arguments[0])
 		runtime.write(text, to: .standardOutput)
 		return .bool(true)
 	}

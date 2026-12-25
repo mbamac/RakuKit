@@ -376,22 +376,58 @@ extension Runtime {
 		return safepointInterval
 	}
 
+	// The safepoint a backward jump of the loop below reaches. Here, and
+	// not at every safepoint, the objects that wait for their destroyers
+	// get them: the loop is between two instructions, its frame is the
+	// topmost and the top of the registers is current, so code can be
+	// called above it as a native function would call it. The common case
+	// adds three reads and a comparison to a function the loop reaches
+	// once in thousands of jumps.
+	//
+	// A destroyer that fails throws from here, with its failure pending:
+	// the failure belongs to the code that was running, see `jump`.
+	@inline(never)
+	mutating func loopSafepoint() throws(Raise) -> Int {
+		vmStatistics.safepoints += 1
+		let finalization = types.storage.pointee.finalization
+		if finalization.pointee.count != finalization.pointee.head {
+			try runPendingDestroyers()
+		}
+		return safepointInterval
+	}
+
 	// MARK: Inline paths
 
 	// Moves the program counter. A backward jump closes a loop, so it is
 	// counted towards the next safepoint.
+	//
+	// The safepoint may throw what a destroyer failed with. The loop takes
+	// the program counter for one past the instruction that failed, so it
+	// is moved one further first: the failure is then that of the
+	// instruction at the target of the jump, the next one the frame was
+	// going to run, and the handlers and leave actions that hold for that
+	// instruction are the ones that are looked at. All of it lies on the
+	// branch that is taken once per budget.
 	@inline(__always)
-	mutating func jump(_ pc: inout UnsafePointer<UInt64>, _ budget: inout Int, by offset: Int) {
+	mutating func jump(_ pc: inout UnsafePointer<UInt64>, _ budget: inout Int, by offset: Int) throws(Raise) {
 		pc += offset
 		if offset < 0 {
 			budget -= 1
 			if budget <= 0 {
-				budget = safepoint()
+				do {
+					budget = try loopSafepoint()
+				} catch {
+					pc += 1
+					throw Raise()
+				}
 			}
 		}
 	}
 
-	// Counts a call towards the next safepoint: recursion loops too.
+	// Counts a call towards the next safepoint: recursion loops too. No
+	// destroyer is called here: the frame of the callee has just been
+	// made and has run nothing, so a failure thrown now would be the
+	// failure of an instruction that does not exist.
 	@inline(__always)
 	mutating func countCall(_ budget: inout Int) {
 		budget -= 1
@@ -689,16 +725,16 @@ extension Runtime {
 					regs[a] = .bool(!(try isTrue(regs[Instruction.b(word)])))
 
 				case .jump:
-					jump(&pc, &budget, by: Instruction.signedWide(word))
+					try jump(&pc, &budget, by: Instruction.signedWide(word))
 
 				case .jumpIfTrue:
 					if try isTrue(regs[a]) {
-						jump(&pc, &budget, by: Instruction.signedWide(word))
+						try jump(&pc, &budget, by: Instruction.signedWide(word))
 					}
 
 				case .jumpIfFalse:
 					if !(try isTrue(regs[a])) {
-						jump(&pc, &budget, by: Instruction.signedWide(word))
+						try jump(&pc, &budget, by: Instruction.signedWide(word))
 					}
 
 				case .jumpIfDefined:
@@ -706,59 +742,59 @@ extension Runtime {
 					// Numbers held in the value itself are always defined;
 					// only an object can be a type object.
 					if value.isInt || value.isNum || heap.isDefined(value) {
-						jump(&pc, &budget, by: Instruction.signedWide(word))
+						try jump(&pc, &budget, by: Instruction.signedWide(word))
 					}
 
 				// Each fused comparison has a case of its own: a shared case
 				// would have to look at the opcode a second time.
 				case .jumpIfEq:
 					if try compare(.equal, regs[a], regs[Instruction.b(word)]) {
-						jump(&pc, &budget, by: Instruction.signedC(word))
+						try jump(&pc, &budget, by: Instruction.signedC(word))
 					}
 
 				case .jumpIfNe:
 					if !(try compare(.equal, regs[a], regs[Instruction.b(word)])) {
-						jump(&pc, &budget, by: Instruction.signedC(word))
+						try jump(&pc, &budget, by: Instruction.signedC(word))
 					}
 
 				case .jumpIfLt:
 					if try compare(.less, regs[a], regs[Instruction.b(word)]) {
-						jump(&pc, &budget, by: Instruction.signedC(word))
+						try jump(&pc, &budget, by: Instruction.signedC(word))
 					}
 
 				case .jumpIfNotLt:
 					if !(try compare(.less, regs[a], regs[Instruction.b(word)])) {
-						jump(&pc, &budget, by: Instruction.signedC(word))
+						try jump(&pc, &budget, by: Instruction.signedC(word))
 					}
 
 				case .jumpIfLe:
 					if try compare(.lessOrEqual, regs[a], regs[Instruction.b(word)]) {
-						jump(&pc, &budget, by: Instruction.signedC(word))
+						try jump(&pc, &budget, by: Instruction.signedC(word))
 					}
 
 				case .jumpIfNotLe:
 					if !(try compare(.lessOrEqual, regs[a], regs[Instruction.b(word)])) {
-						jump(&pc, &budget, by: Instruction.signedC(word))
+						try jump(&pc, &budget, by: Instruction.signedC(word))
 					}
 
 				case .jumpIfGt:
 					if try compare(.greater, regs[a], regs[Instruction.b(word)]) {
-						jump(&pc, &budget, by: Instruction.signedC(word))
+						try jump(&pc, &budget, by: Instruction.signedC(word))
 					}
 
 				case .jumpIfNotGt:
 					if !(try compare(.greater, regs[a], regs[Instruction.b(word)])) {
-						jump(&pc, &budget, by: Instruction.signedC(word))
+						try jump(&pc, &budget, by: Instruction.signedC(word))
 					}
 
 				case .jumpIfGe:
 					if try compare(.greaterOrEqual, regs[a], regs[Instruction.b(word)]) {
-						jump(&pc, &budget, by: Instruction.signedC(word))
+						try jump(&pc, &budget, by: Instruction.signedC(word))
 					}
 
 				case .jumpIfNotGe:
 					if !(try compare(.greaterOrEqual, regs[a], regs[Instruction.b(word)])) {
-						jump(&pc, &budget, by: Instruction.signedC(word))
+						try jump(&pc, &budget, by: Instruction.signedC(word))
 					}
 
 				case .call:

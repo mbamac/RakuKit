@@ -143,13 +143,21 @@ enum ComplexNumbers {
 		// The method `Numeric` of a class can give what is no number yet:
 		// a string, another object, or a `Failure`, which is the answer. A
 		// real number of a class of its own gives itself, and the number
-		// it stands for is found below.
-		if value.isObject, runtime.types.isClass(runtime.heap.typeID(of: value)),
+		// it stands for is found below. An instance of a class derived from
+		// a number type is the number it holds, whatever its `Numeric` says.
+		if value.isObject, runtime.types.isClass(runtime.heap.typeID(of: value)), !holdsNumber(&runtime, value),
 			let answer = try Support.ownAnswer(&runtime, "Numeric", of: value), answer != value
 		{
 			return runtime.isFailure(answer) ? answer : try numberOrFailure(&runtime, answer)
 		}
 		return try runtime.numifyAny(value)
+	}
+
+	// Whether an object of a class is a number by what it holds: an
+	// instance of a class derived from `Int`, `Num`, `Rat`, `FatRat` or
+	// `Complex`.
+	static func holdsNumber(_ runtime: inout Runtime, _ value: Value) -> Bool {
+		runtime.heap.isBigInt(value) || runtime.heap.isRational(value) || runtime.heap.isComplex(value) || runtime.isNumBox(value)
 	}
 
 	// The invocant of a method that needs a number, not the type object.
@@ -277,12 +285,12 @@ enum ComplexNumbers {
 	// `Complex.new`: zero; `Complex.new(re, im)`: two real numbers.
 	static func complexNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		if arguments.count == 1 {
-			return runtime.makeComplex(ComplexNumber(re: 0, im: 0))
+			return try Support.asInstance(&runtime, runtime.makeComplex(ComplexNumber(re: 0, im: 0)), of: arguments[0])
 		}
 		if arguments.count == 3, let real = try realArgument(&runtime, arguments[1]),
 			let imaginary = try realArgument(&runtime, arguments[2])
 		{
-			return runtime.makeComplex(ComplexNumber(re: real, im: imaginary))
+			return try Support.asInstance(&runtime, runtime.makeComplex(ComplexNumber(re: real, im: imaginary)), of: arguments[0])
 		}
 		throw Support.noMatch(
 			&runtime, "new", arguments, signatures: ["(Complex $:: *%_)", "(Complex $:: Num $re, Num $im, *%_)"])

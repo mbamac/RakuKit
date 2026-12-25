@@ -1,8 +1,5 @@
 # s/// is stage 40 (substitution); the whole block is skipped.
 @@10 {
 #?rakukit skip 'stage 40: s/// substitution'
-# Block.clone is a method of stage 34 (clone); it ends the file.
-@@13 {
-#?rakukit skip 'stage 34: Block.clone'
 # The todo marker of the block with state in a sub is dropped: the block passes.
 ~~20 {

@@ -145,7 +145,7 @@ enum NumberFunctions {
 				throw undefinedNumber(&runtime, arguments, undefined, function, inRoutine: true)
 			}
 		}
-		let argument = try number(&runtime, value)
+		let argument = try number(&runtime, value, asksBridge: computesThroughBridge(runtime, value, function))
 		return try function.body(&runtime, argument, arguments)
 	}
 
@@ -172,8 +172,15 @@ enum NumberFunctions {
 				throw undefinedNumber(&runtime, arguments, undefined, function, inRoutine: false)
 			}
 		}
-		let argument = try number(&runtime, value)
+		let argument = try number(&runtime, value, asksBridge: computesThroughBridge(runtime, value, function))
 		return try function.body(&runtime, argument, arguments)
+	}
+
+	// Whether a function takes a number for what its method `Bridge` gives:
+	// all of them do but the square root of an integer, which is taken of
+	// the integer itself.
+	static func computesThroughBridge(_ runtime: borrowing Runtime, _ value: Value, _ function: NumberFunction) -> Bool {
+		!(runtime.heap.isBigInt(value) && function.name == "sqrt")
 	}
 
 	// MARK: Types
@@ -234,13 +241,24 @@ enum NumberFunctions {
 	/// The number of a value outside of a container, of any kind. A type
 	/// object that is asked counts as zero, with a warning.
 	///
-	/// - Parameter value: A value in rooted memory.
+	/// - Parameters:
+	///   - value: A value in rooted memory.
+	///   - asksBridge: Whether an integer or a rational of a class with a
+	///     method `Bridge` of its own counts as what that gives.
 	/// - Returns: What `Runtime.numifyAny` returns; not rooted.
-	static func number(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Value {
+	static func number(_ runtime: inout Runtime, _ value: Value, asksBridge: Bool = true) throws(Raise) -> Value {
 		try refuseFailureType(&runtime, value)
-		guard value.isObject, runtime.types.isClass(runtime.heap.typeID(of: value)),
-			!conforms(&runtime, runtime.heap.typeID(of: value), to: "Numeric")
-		else {
+		guard value.isObject, runtime.types.isClass(runtime.heap.typeID(of: value)) else {
+			return try runtime.numifyAny(value)
+		}
+		if conforms(&runtime, runtime.heap.typeID(of: value), to: "Numeric") {
+			if asksBridge, runtime.heap.isBigInt(value) || runtime.heap.isRational(value),
+				let answer = try Support.ownAnswer(&runtime, "Bridge", of: value)
+			{
+				let scope = runtime.heap.openScope()
+				defer { runtime.heap.closeScope(scope) }
+				return try runtime.numifyAny(runtime.heap.keep(answer))
+			}
 			return try runtime.numifyAny(value)
 		}
 		// The `Numeric` of a class that is no number itself may give

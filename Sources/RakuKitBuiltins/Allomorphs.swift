@@ -226,7 +226,8 @@ enum Allomorphs {
 			throw runtime.fail(.wrongArgumentCount, "new takes 2 arguments, but got \(arguments.count - 1)")
 		}
 		let type = runtime.heap.typeID(of: arguments[0])
-		let number = runtime.heap.decont(arguments[1])
+		// An instance of a class derived from `Num` gives its number.
+		let number = runtime.plainNum(runtime.heap.decont(arguments[1]))
 		let expected: String
 		let parameter: String
 		let fits: Bool

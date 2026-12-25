@@ -1,4 +1,0 @@
-# augment class is stage 34 (the keyword ends the file at compile time); the whole
-# block is skipped.
-@@4 {
-#?rakukit skip 'stage 34: augment class'

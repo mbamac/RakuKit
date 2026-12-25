@@ -171,7 +171,9 @@ enum LateForms {
 			return routine
 		}
 		guard let type = runtime.findType(named: name) else {
-			throw noSuchSymbol(&runtime, name)
+			// Nothing goes by the name: the answer is a failure, which
+			// whoever asks may test before using it.
+			throw runtime.asFailure(noSuchSymbol(&runtime, name))
 		}
 		return .object(runtime.types.typeObject(of: type))
 	}
@@ -289,11 +291,21 @@ enum LateForms {
 	// `.new` of a type that has one value only, the one the language
 	// writes for it.
 	static func cannotNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let name = runtime.typeName(of: runtime.heap.decont(arguments[0]))
-		throw runtime.raise(
-			.cannotNew,
-			"Cannot make a \(name) object using .new",
-			fields: [FaultField("class", .type(name))]
-		)
+		let invocant = runtime.heap.decont(arguments[0])
+		let name = runtime.typeName(of: invocant)
+		// The exception is made now: it gives the type back, which need
+		// not be one that can be found by its name.
+		let type = Value.object(runtime.types.typeObject(of: runtime.heap.typeID(of: invocant)))
+		let exception = runtime.makeException(
+			.cannotNew, message: "Cannot make a \(name) object using .new", fields: [(name: "class", value: type)])
+		throw runtime.raise(exception: exception)
+	}
+
+	// Code comes out of the text of a program, never out of `.new`: the
+	// type `Code` and every type below it, classes of the program
+	// included, refuse the call. Installed after everything else, so that
+	// the native functions registered before keep their numbers.
+	static func installRefusedConstructors(into runtime: inout Runtime) {
+		runtime.addMethod("new", to: .code, cannotNew)
 	}
 }

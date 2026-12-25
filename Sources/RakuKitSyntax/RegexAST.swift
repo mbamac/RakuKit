@@ -292,6 +292,12 @@ public struct RegexSubrule: Equatable, Sendable {
 	/// For a regex declared in lexical scope: the variable that holds it.
 	/// Nil for a name that is a built-in rule or a method of the grammar.
 	public var callee: Expr?
+	/// True when ``callee`` gives a method of a grammar, as for a name
+	/// with packages in front of it (`<Outer::Inner::rule>`): it is called
+	/// with the match in progress as its one argument, like a method of
+	/// the grammar the regex belongs to. A regex of the lexical scope is
+	/// called with the text and the position instead.
+	public var calleeIsMethod = false
 	/// For a call with arguments: a block that makes the call. Its topic is
 	/// the match in progress, and its one statement calls the method
 	/// ``name`` on the topic with ``arguments``, in a scope of its own

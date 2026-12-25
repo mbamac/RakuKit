@@ -85,11 +85,16 @@ struct ShapeDeclarationErrorParserTests {
 		"my %h[2]",
 		"my $y[2]",
 		"class A { has %.h[2] }",
-		"class A { has @.a[2] = 5, 6 }",
-		"class A { has int @!b[2;2] = (1, 2), (3, 4) }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(shapeFailure(code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a value for an attribute with a shape is a compile error", arguments: [
+		"class A { has @.a[2] = 5, 6 }",
+		"class A { has int @!b[2;2] = (1, 2), (3, 4) }",	])
+	func defaultOfAShapedAttribute(code: String) {
+		#expect(shapeFailure(code)?.typeName == "X::Comp::NYI", "parsing \(code)")
 	}
 }
 

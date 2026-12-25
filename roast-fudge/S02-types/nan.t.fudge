@@ -1,3 +1,0 @@
-# A subclass of Num has no instance of its own yet: the new object is NaN itself.
-@@ is-deeply $mynan === NaN, False, 'sublcass of NaN !=== NaN';
-#?rakukit todo 'stage 34: instance of a subclass of Num'

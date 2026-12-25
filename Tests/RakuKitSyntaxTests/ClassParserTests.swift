@@ -126,10 +126,21 @@ struct ClassDeclarationParserTests {
 
 	@Test("forms of classes outside the supported subset are not yet implemented", arguments: [
 		"grammar { }", "class A does Int:D { }", "class A is repr('P6int') { }",
-		"class A:ver<1> { }", "class A { also is Int }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("adverbs on the name and also in the body are read", arguments: [
+		TreeCase("class A { also is Int }", "(class A is Int (block (also is Int)))"),
+	])
+	func alsoInBody(_ testCase: TreeCase) throws {
+		try expectTree(testCase)
+	}
+
+	@Test("an adverb on the name of a class is kept in the node")
+	func adverbOnName() throws {
+		#expect(try classDeclaration("class A:ver<1> { }").adverbs.map { $0.key } == ["ver"])
 	}
 
 	@Test("a declarator in front of a class without a name is left out of the node", arguments: [
@@ -268,11 +279,26 @@ struct AttributeParserTests {
 	}
 
 	@Test("forms of attributes outside the supported subset are not yet implemented", arguments: [
-		"class A { has ($.a, $.b) }", "class A { has Int:D $.x = 1 }",
-		"class A { has &!cb }",
+		"class A { has &cb }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("an attribute may have the code sigil and a twigil", arguments: [
+		TreeCase("class A { has &!cb }", "(class A (block (has &!cb)))"),
+		TreeCase("class A { has &.cb }", "(class A (block (has &.cb)))"),
+	])
+	func codeAttribute(_ testCase: TreeCase) throws {
+		try expectTree(testCase)
+	}
+
+	@Test("attributes may be declared together, and a type may take defined values only", arguments: [
+		TreeCase("class A { has ($.a, $.b) }", "(class A (block (has-group (has $.a) (has $.b))))"),
+		TreeCase("class A { has Int:D $.x = 1 }", "(class A (block (has Int:D $.x (= (int 1)))))"),
+	])
+	func groupsAndDefinedTypes(_ testCase: TreeCase) throws {
+		try expectTree(testCase)
 	}
 
 	@Test(".= after a scalar attribute makes the default a method call on its type", arguments: [

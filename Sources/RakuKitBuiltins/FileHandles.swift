@@ -495,7 +495,7 @@ enum FileHandles {
 		var text = ""
 		var index = 1
 		while index < arguments.count {
-			text += try runtime.stringify(arguments[index])
+			text += try Support.writtenText(&runtime, arguments[index])
 			index += 1
 		}
 		try emit(&runtime, handle, text)
@@ -507,7 +507,7 @@ enum FileHandles {
 		var text = ""
 		var index = 1
 		while index < arguments.count {
-			text += try runtime.stringify(arguments[index])
+			text += try Support.writtenText(&runtime, arguments[index])
 			index += 1
 		}
 		try emit(&runtime, handle, text + "\n")

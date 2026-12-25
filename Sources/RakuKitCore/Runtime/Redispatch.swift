@@ -537,8 +537,22 @@ extension Runtime {
 			heap.setField(record, CallRecordLayout.methodNext, .int(-1))
 			return .absent
 		}
+		// Whether any class of the invocant is hidden, by itself or by
+		// another: almost never.
+		var hides = false
+		for member in members {
+			if let info = types.classInfo(member), info.pointee.isHidden || !info.pointee.hides.isEmpty {
+				hides = true
+				break
+			}
+		}
 		var position = start
 		while position < members.count {
+			if hides && types.isPassedBy(members, at: position) {
+				// A call handed on does not reach a hidden class.
+				position += 1
+				continue
+			}
 			let entry = types.ownMethod(name, of: members[position])
 			position += 1
 			switch entry.kind {

@@ -444,6 +444,9 @@ struct CodeGenerator {
 	// that defines the class: that one applies them, in front of its own.
 	// Filled where the classes are declared; see `declareClasses`.
 	var announcedClassTraits: [Int: [CustomTrait]] = [:]
+	// The roles named where such a class was only announced, kept for the
+	// declaration that defines it the same way.
+	var announcedClassRoles: [Int: [TypeConstraint]] = [:]
 	// The scopes of packages and classes whose variables, routines and
 	// methods were made at the entry of the scope around them, and whose
 	// statements are still to come. See `preEnterPackages`.
@@ -453,6 +456,18 @@ struct CodeGenerator {
 	// position their bodies start at. One declared anywhere else is made
 	// where it stands (`emitMethodValue`).
 	var filledMethodHomes: Set<Int> = []
+	// The named methods that are statements of the body of a class by
+	// themselves, by the position their bodies start at: nobody reads the
+	// value of such a declaration (`usesValue(ofMethodAt:)`).
+	var methodStatements: Set<Int> = []
+	// The roles a class names as parents (`class A is R`), by the position
+	// of the name of the class: the class that stands in for each is given
+	// what the role brings in front of the body of the class.
+	var roleParents: [Int: [TypeID]] = [:]
+	// The roles declared with parents (`role R is P`) whose parents the
+	// runtime has not been told yet: a parent may be a class of the unit,
+	// which is declared after the roles. See `settleRoleParents`.
+	var pendingRoleParents: [(role: TypeID, declaration: RoleDeclaration, outer: ScopeID)] = []
 
 	// The name `self` is found under, like a variable: a register of the
 	// method, and a capture of the blocks nested in it. No variable of a
@@ -502,6 +517,25 @@ struct CodeGenerator {
 	var boundVariableKeyTypes: [ScopeID: [String: TypeConstraint]] = [:]
 	// Number of classes without a name declared so far, for their names.
 	var anonymousClassCount = 0
+	// The types the bodies written with `augment` add to, by where the
+	// name stands in each; see `declareAugmentations`.
+	var augmentedTypes: [Int: TypeID] = [:]
+	// The attributes such bodies add that this generator has declared in
+	// the runtime, by where each stands.
+	var augmentedAttributes: Set<Int> = []
+	// True while the members of such a body are given to their type: they
+	// go through the natives that add to a type whose declaration is
+	// complete.
+	var isAugmenting = false
+	// The classes and the bodies that add to a type which stand where the
+	// entry of the unit does not reach (in a routine, in a block), by where
+	// the name stands in each; see `CodeGenerator+Early.swift`.
+	var remoteTypePlaces: Set<Int> = []
+	// What such declarations give their types that needs nothing of the
+	// code around them, in the order they were generated.
+	var earlyBuilds: [EarlyBuild] = []
+	// The one of them whose members are being generated, if any.
+	var recordingEarly: Int?
 
 	init(source: Source, environment: CompilerEnvironment) {
 		self.source = source
@@ -1293,7 +1327,7 @@ struct CodeGenerator {
 		let roots = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(roots) }
 		functionKind = .unit
-		try declareClasses(program.statements, &runtime)
+		try declareClasses(program.statements, findsRemoteTypes: true, &runtime)
 		try declareEnums(program.statements, &runtime)
 		boundNames = TreeSurvey.boundVariables(in: program.statements)
 		handsContainersOut = !extendsCoreTypes
@@ -1318,6 +1352,18 @@ struct CodeGenerator {
 			// The named routines of a program's unit stay with the runtime
 			// for the units compiled after this one.
 			try emitExports(of: sessionModuleName, program.statements, onlyOur: false, at: start, &runtime)
+		}
+		// The classes declared where the entry above does not reach are
+		// given, before the first statement, what they can be given
+		// without their scopes. What that is shows while the unit is
+		// generated, so the section stands behind the statements, like
+		// the one of `INIT` below, and in front of it when the unit runs.
+		var earlyLabels: (section: Label, mainline: Label)?
+		if !remoteTypePlaces.isEmpty {
+			let labels = (section: builder.newLabel(), mainline: builder.newLabel())
+			builder.emitJump(to: labels.section)
+			builder.bind(labels.mainline)
+			earlyLabels = labels
 		}
 		// The `INIT` constructs of the unit, wherever they stand, run
 		// before its first statement. Which there are is known only once
@@ -1349,6 +1395,14 @@ struct CodeGenerator {
 			builder.bind(initLabels.section)
 			try emitInitSection(at: start, &runtime)
 			builder.emitJump(to: initLabels.mainline)
+			builder.bind(finish)
+		}
+		if let earlyLabels {
+			let finish = builder.newLabel()
+			builder.emitJump(to: finish)
+			builder.bind(earlyLabels.section)
+			try emitEarlySection(&runtime)
+			builder.emitJump(to: earlyLabels.mainline)
 			builder.bind(finish)
 		}
 		leaveScope()
@@ -1424,6 +1478,12 @@ struct CodeGenerator {
 		case .statement(let statement):
 			statements = [statement]
 		}
+		// The types the construct declares itself are told to the runtime
+		// like those of a unit; the unit, which does not look into the
+		// construct, finds them there by name. They are built when the
+		// construct runs, which is now.
+		try declareClasses(statements, &runtime)
+		try declareEnums(statements, &runtime)
 		// The variables of the program the construct names get their
 		// storage now, while the runtime is at hand: a name is looked up
 		// in places that have no runtime to make anything with. A name

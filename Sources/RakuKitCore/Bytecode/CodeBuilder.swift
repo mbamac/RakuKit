@@ -368,6 +368,23 @@ public struct CodeBuilder {
 		return captureSources.count - 1
 	}
 
+	/// Declares that a capture taken from the surrounding code belongs to
+	/// one closure all the same: a clone of a closure of this code
+	/// (``Runtime/cloneClosure(_:)``) gets a new, empty container of the
+	/// kind the original holds (a `Scalar` with the same descriptor, an
+	/// `Array`, a `Hash`) in its place. Closures the surrounding code
+	/// makes share what that code holds, as before.
+	///
+	/// This is what the home of a `state` variable is when it lies in the
+	/// code around the block: each clone of the block has its own.
+	///
+	/// - Parameter index: The index of a capture declared with
+	///   ``capture(register:)`` or ``capture(outerCapture:)``.
+	public mutating func renewCaptureOnClone(_ index: Int) {
+		precondition(index >= 0 && index < captureSources.count, "capture index out of range")
+		captureSources[index] |= CaptureSource.renewedByClone
+	}
+
 	/// Number of captures declared so far.
 	public var captureCount: Int { captureSources.count }
 

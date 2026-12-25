@@ -696,7 +696,7 @@ struct CoreTypesTests {
 		// The methods every object has, in the order the runtime installs
 		// them: first the two of the core methods, then those of classes.
 		var builtIn: [Symbol] = []
-		for name in ["defined", "WHAT", "CREATE", "new", "bless", "clone", "list", "hash", "HOW", "WHERE", "WHICH", "REPR", "!mixin-init", "does", "WHO", "iterator"] {
+		for name in ["defined", "WHAT", "CREATE", "new", "bless", "clone", "list", "hash", "HOW", "WHERE", "WHICH", "REPR", "!mixin-init", "does", "WHO", "iterator", "BUILDALL"] {
 			builtIn.append(runtime.symbols.intern(name))
 		}
 		let one = runtime.symbols.intern("one")

@@ -130,4 +130,8 @@ public func installBuiltins(into runtime: inout Runtime) {
 	RoutineDescriptions.install(into: &runtime)
 	// A type with methods only, after everything that numbers matter to.
 	Ordering.installEndian(into: &runtime)
+	// What classes derived from the built-in types ask of them.
+	HashMethods.installDerivedForms(into: &runtime)
+	LateForms.installRefusedConstructors(into: &runtime)
+	AttributeForms.install(into: &runtime)
 }

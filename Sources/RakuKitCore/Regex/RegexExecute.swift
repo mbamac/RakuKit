@@ -617,7 +617,7 @@ extension Runtime {
 					consts[Instruction.wide(word)], regs, entries, top: top, capacity: capacity, text: text, position: pos)
 
 			case .rxCursor:
-				try prepareCursor(regs, window: Instruction.a(word), position: pos, resumable: Instruction.b(word) & 1 != 0)
+				try prepareCursor(regs, window: Instruction.a(word), position: pos, flags: Instruction.b(word))
 
 			case .rxOverride:
 				let cursor = regs[RegexFrame.cursor]

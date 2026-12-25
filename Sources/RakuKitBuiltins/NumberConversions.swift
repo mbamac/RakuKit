@@ -40,6 +40,10 @@ enum NumberConversions {
 			let name = runtime.typeName(of: invocant)
 			throw runtime.raise(.numericUninitialized, "Use of uninitialized value of type \(name) in numeric context")
 		}
+		if runtime.isNumBox(invocant) {
+			// An instance of a class derived from `Num` is a `Num`.
+			return invocant
+		}
 		// An allomorph gives its number.
 		let number = try runtime.numify(invocant)
 		return .num(runtime.double(ofNumber: number))
@@ -85,10 +89,11 @@ enum NumberConversions {
 			}
 			return invocant
 		}
-		guard invocant.isNum else {
+		let plain = runtime.plainNum(invocant)
+		guard plain.isNum else {
 			return invocant
 		}
-		let x = invocant.numValue
+		let x = plain.numValue
 		guard let whole = runtime.intFromNum(x) else {
 			return invocant
 		}
@@ -147,6 +152,10 @@ enum NumberConversions {
 			}
 			let name = runtime.typeName(of: invocant)
 			throw Support.typeObjectInvocant(&runtime, "Num", name, invocant)
+		}
+		if runtime.isNumBox(invocant) {
+			// An instance of a class derived from `Num` is one already.
+			return invocant
 		}
 		let number = try realNumber(&runtime, invocant, target: "Num")
 		if runtime.isFailure(number) {
@@ -224,7 +233,8 @@ enum NumberConversions {
 			throw Support.tooManyPositionals(&runtime, expected: 1, got: 2)
 		}
 		if runtime.heap.isRational(number) {
-			if runtime.heap.isFatRational(number) == fat && runtime.heap.typeID(of: number) == (fat ? TypeID.fatRat : .rat) {
+			// An instance of a class derived from the type is of the type.
+			if runtime.heap.isFatRational(number) == fat, runtime.types.isSubtype(runtime.heap.typeID(of: number), of: fat ? .fatRat : .rat) {
 				return number
 			}
 			if !fat && runtime.heap.isFatRational(number) && !runtime.intFitsUInt64(runtime.heap.denominator(of: number)) {
@@ -294,6 +304,11 @@ enum NumberConversions {
 				return runtime.makeRational(numerator: .int(0), denominator: .int(1), fat: fat)
 			}
 			return .int(0)
+		}
+		if runtime.isNumBox(invocant) {
+			// An instance of a class derived from `Num` is a real number
+			// already, as one of a class derived from `Int` is.
+			return invocant
 		}
 		let number = try ComplexNumbers.numberOrFailure(&runtime, invocant)
 		guard runtime.heap.isComplex(number) else {

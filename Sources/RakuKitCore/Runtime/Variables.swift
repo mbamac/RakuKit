@@ -752,6 +752,10 @@ extension Runtime {
 				// not a number.
 				return .num(.nan)
 			}
+			if isNumBox(value) {
+				// An instance of a class derived from `Num`: its number.
+				return plainNum(value)
+			}
 			kind = "number"
 			short = "a num"
 		case .str:

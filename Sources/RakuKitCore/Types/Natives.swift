@@ -290,6 +290,12 @@ public struct NativeTable: ~Copyable {
 		functions[Int(id.raw)] = function
 	}
 
+	// The identifier of the first function registered under a diagnostic
+	// name; for the installation of the runtime, which names its own.
+	func id(named name: String) -> NativeID? {
+		names.firstIndex(of: name).map { NativeID(raw: UInt32($0)) }
+	}
+
 	/// The function with the given identifier.
 	public func function(_ id: NativeID) -> NativeFunction {
 		precondition(Int(id.raw) < used, "native function identifier out of range")

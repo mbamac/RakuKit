@@ -335,6 +335,11 @@ extension SnapshotWriter {
 		plain(attribute.defaultThunk)
 		plain(attribute.sourceRole)
 		plain(attribute.containerType)
+		flag(attribute.declaration.isReadonly)
+		plain(attribute.lateOrder)
+		flag(attribute.isRequired)
+		text(attribute.requiredReason)
+		plain(attribute.declaration.definedness.rawValue)
 	}
 
 	mutating func classRecord(_ info: ClassRecord) {
@@ -346,6 +351,8 @@ extension SnapshotWriter {
 		flag(info.isComposed)
 		int(info.firstSlot)
 		flag(info.isInstantiable)
+		plain(info.form.rawValue)
+		plain(info.formBase)
 		list(info.roles)
 		list(info.composedRoles)
 		plain(info.memberRole)
@@ -364,6 +371,12 @@ extension SnapshotWriter {
 			int(base)
 		}
 		int(info.slotCount)
+		list(info.layoutLate)
+		flag(info.isLaidOut)
+		plain(info.declarationState.rawValue)
+		flag(info.isRW)
+		flag(info.isHidden)
+		list(info.hides)
 		plain(info.planMethodEpoch)
 		plain(info.planClassEpoch)
 		int(info.plan.count)
@@ -372,6 +385,13 @@ extension SnapshotWriter {
 			plain(step.type)
 			int(step.attribute)
 			plain(step.callee)
+		}
+		int(info.lateMembers.count)
+		for member in info.lateMembers {
+			plain(member.kind.rawValue)
+			plain(member.name)
+			plain(member.number)
+			plain(member.code)
 		}
 	}
 
@@ -391,6 +411,17 @@ extension SnapshotWriter {
 		plain(info.pun)
 		typesByText(info.mixins)
 		plain(info.bodyGeneration)
+		list(info.parents)
+	}
+
+	mutating func typeVersions(_ table: [UInt32: TypeVersion]) {
+		int(table.count)
+		for (type, version) in table {
+			plain(type)
+			plain(version.version)
+			text(version.authority)
+			text(version.api)
+		}
 	}
 }
 
@@ -412,8 +443,10 @@ extension SnapshotReader {
 		let defaultThunk = try plain(ObjRef.self)
 		let sourceRole = try plain(TypeID.self)
 		let containerType = try plain(ObjRef.self)
-		return AttributeRecord(
-			declaration: declaration,
+		var declared = declaration
+		declared.isReadonly = try flag()
+		var record = AttributeRecord(
+			declaration: declared,
 			symbol: symbol,
 			descriptor: descriptor,
 			freshDescriptor: freshDescriptor,
@@ -421,6 +454,14 @@ extension SnapshotReader {
 			sourceRole: sourceRole,
 			containerType: containerType
 		)
+		record.lateOrder = try plain(UInt32.self)
+		record.isRequired = try flag()
+		record.requiredReason = try text()
+		guard let definedness = ParameterInfo.Definedness(rawValue: try plain(UInt8.self)) else {
+			throw SnapshotCodingFailure()
+		}
+		record.declaration.definedness = definedness
+		return record
 	}
 
 	mutating func classRecord() throws(SnapshotCodingFailure) -> ClassRecord {
@@ -437,6 +478,11 @@ extension SnapshotReader {
 		let firstSlot = try int()
 		let isInstantiable = try flag()
 		var info = ClassRecord(firstSlot: firstSlot, isInstantiable: isInstantiable)
+		guard let form = InstanceForm(rawValue: try plain(UInt8.self)) else {
+			throw SnapshotCodingFailure()
+		}
+		info.form = form
+		info.formBase = try plain(TypeID.self)
 		info.attributes = attributes
 		info.submethods = submethods
 		info.submethodOrder = submethodOrder
@@ -464,6 +510,15 @@ extension SnapshotReader {
 			index += 1
 		}
 		info.slotCount = try int()
+		info.layoutLate = try list(UInt32.self)
+		info.isLaidOut = try flag()
+		guard let state = ClassDeclarationState(rawValue: try plain(UInt8.self)) else {
+			throw SnapshotCodingFailure()
+		}
+		info.declarationState = state
+		info.isRW = try flag()
+		info.isHidden = try flag()
+		info.hides = try list(TypeID.self)
 		info.planMethodEpoch = try plain(UInt64.self)
 		info.planClassEpoch = try plain(UInt64.self)
 		total = try length()
@@ -477,6 +532,19 @@ extension SnapshotReader {
 				throw SnapshotCodingFailure()
 			}
 			info.plan.append(ConstructionStep(kind: kind, type: type, attribute: attribute, callee: callee))
+			index += 1
+		}
+		total = try length()
+		index = 0
+		while index < total {
+			let kind = LateMember.Kind(rawValue: try plain(UInt8.self))
+			let name = try plain(Symbol.self)
+			let number = try plain(UInt32.self)
+			let code = try plain(ObjRef.self)
+			guard let kind else {
+				throw SnapshotCodingFailure()
+			}
+			info.lateMembers.append(LateMember(kind: kind, name: name, number: number, code: code))
 			index += 1
 		}
 		return info
@@ -503,7 +571,23 @@ extension SnapshotReader {
 		info.pun = try plain(TypeID.self)
 		info.mixins = try typesByText()
 		info.bodyGeneration = try plain(UInt32.self)
+		info.parents = try list(TypeID.self)
 		return info
+	}
+
+	mutating func typeVersions() throws(SnapshotCodingFailure) -> [UInt32: TypeVersion] {
+		let total = try length()
+		var values: [UInt32: TypeVersion] = [:]
+		values.reserveCapacity(total)
+		var index = 0
+		while index < total {
+			let type = try plain(UInt32.self)
+			let version = try plain(Value.self)
+			let authority = try text()
+			values[type] = TypeVersion(version: version, authority: authority, api: try text())
+			index += 1
+		}
+		return values
 	}
 }
 
@@ -536,6 +620,7 @@ extension TypeTableImage {
 				writer.plain(info.refinement)
 			}
 		}
+		writer.typeVersions(versions)
 	}
 
 	static func decode(_ reader: inout SnapshotReader) throws(SnapshotCodingFailure) -> TypeTableImage {
@@ -594,7 +679,8 @@ extension TypeTableImage {
 		guard !records.isEmpty else {
 			throw SnapshotCodingFailure()
 		}
-		return TypeTableImage(records: records, epoch: epoch, classEpoch: classEpoch)
+		let versions = try reader.typeVersions()
+		return TypeTableImage(records: records, epoch: epoch, classEpoch: classEpoch, versions: versions)
 	}
 }
 

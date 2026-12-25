@@ -510,6 +510,14 @@ public struct Runtime: ~Copyable {
 		installCoreProxies()
 		// The routine a `multi` declaration in an expression is read by.
 		installCoreBuiltinCandidates()
+		// No type and no native function: one name, and a root source
+		// behind that of the producers.
+		installCoreFinalization()
+		// The native functions that change a type after its declaration.
+		installCoreAugmentation()
+		// Three native functions behind all others, and no type: the
+		// constructor every class inherits and what goes with it.
+		installCoreConstruction()
 	}
 
 	deinit {
@@ -632,16 +640,22 @@ public struct Runtime: ~Copyable {
 	/// - Parameters:
 	///   - name: The name of the type.
 	///   - parents: The direct parents in declaration order.
+	///   - isFoundByName: Whether the name stands for the type from now
+	///     on wherever a type is looked up by name. False leaves the table
+	///     of names as it is: the type has the name, and only whoever holds
+	///     its identifier or its type object reaches it.
 	/// - Returns: The identifier of the new type.
 	/// - Throws: ``TypeDefinitionError``.
-	public mutating func defineType(name: String, parents: [TypeID]) throws -> TypeID {
+	public mutating func defineType(name: String, parents: [TypeID], isFoundByName: Bool = true) throws -> TypeID {
 		let id = try types.define(name: name, parents: parents)
 		// The record exists before its type object does; the root scan copes
 		// with the null reference it sees if this allocation collects.
 		let object = heap.allocate(type: id, flags: .typeObject)
 		types.setTypeObject(object, of: id)
-		let symbol = symbols.intern(name)
-		typeNames[symbol] = id
+		if isFoundByName {
+			let symbol = symbols.intern(name)
+			typeNames[symbol] = id
+		}
 		return id
 	}
 
@@ -996,6 +1010,21 @@ public struct Runtime: ~Copyable {
 		return findMethod(symbols.intern("STORE"), on: target).kind == .code
 	}
 
+	// The assignment to a list or a hash of a class that says itself what
+	// an assignment to its objects means: its method `STORE` is given the
+	// value. False, with nothing done, for every other target, and for
+	// the object whose own `STORE` is going on to the built-in one. Asked
+	// only of an object of a type beyond the first numbers, which no
+	// plain array or hash is.
+	@inline(never)
+	mutating func storeThroughMethod(_ value: Value, to target: Value) throws(Raise) -> Bool {
+		guard heap.isList(target) || heap.isHash(target), target.ref != deferralSupport.bypassedReceiver, storesItself(target) else {
+			return false
+		}
+		_ = try callMethod(symbols.intern("STORE"), on: target, [value])
+		return true
+	}
+
 	/// Assigns a value to a target: a container, an array, or a list of
 	/// targets.
 	///
@@ -1018,6 +1047,9 @@ public struct Runtime: ~Copyable {
 	///   fails a type check.
 	public mutating func assign(_ value: Value, to target: Value) throws(Raise) {
 		guard target.isContainer else {
+			if target.isObject, heap.typeID(of: target).raw > TypeID.failure.raw, try storeThroughMethod(value, to: target) {
+				return
+			}
 			if heap.isList(target) {
 				if heap.isArray(target) {
 					try arrayStore(target.ref, from: value)
@@ -1155,6 +1187,11 @@ public struct Runtime: ~Copyable {
 			} catch {
 				throw nativeElementRefused(error, value, container, descriptor)
 			}
+			if !settled.isNull {
+				// A natively typed attribute has been given a value now,
+				// a zero included.
+				heap.setField(container, ScalarLayout.descriptor, .object(settled))
+			}
 			return
 		}
 		var stored = heap.decont(value)
@@ -1246,7 +1283,10 @@ public struct Runtime: ~Copyable {
 	mutating func assignmentTypeFailure(_ stored: Value, _ descriptor: ObjRef, _ constraint: TypeID) -> Raise {
 		let name = heap.string(of: heap.field(descriptor, DescriptorLayout.name))
 		let shown = describeAsWritten(stored, expected: constraint)
-		var message = "Type check failed in assignment to \(name); expected \(types.name(of: constraint)) but got \(shown)"
+		// The descriptor of an attribute that is an array or a hash is
+		// that of its elements, and carries the name of the attribute.
+		let place = name.hasPrefix("@!") || name.hasPrefix("%!") ? "for an element of" : "in assignment to"
+		var message = "Type check failed \(place) \(name); expected \(types.name(of: constraint)) but got \(shown)"
 		if isFailure(stored) && !isHandled(stored) {
 			// A failure nobody looked at is what went wrong first.
 			markHandled(stored)

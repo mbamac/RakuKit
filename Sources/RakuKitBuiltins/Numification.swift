@@ -61,6 +61,10 @@ enum Numification {
 		if invocant.isNativeNum {
 			return .num(invocant.numValue)
 		}
+		if runtime.isNumBox(invocant) {
+			// An instance of a class derived from `Num` is its own number.
+			return invocant
+		}
 		// An undefined Num is 0 as a Num, not as an Int.
 		try Support.warnUndefinedNumeric(&runtime, invocant)
 		return .num(0)

@@ -1,0 +1,449 @@
+// The code generator: what a class can say beyond its parents, roles and
+// members, and bodies that add to a class that exists.
+//
+// The traits of a class as a whole (`is rw`, `is hidden`, `hides`) are told
+// to the runtime when the class is declared, before any code is generated:
+// they are facts about the type, like its parents, and the accessors and
+// the calls that are handed on read them there.
+//
+// `augment class Name { … }` is treated like the body of a class in every
+// respect but one: the type exists, complete, and is not begun or composed
+// again. Its attributes are declared with the classes of the unit; its
+// methods are given to the type at the entry of the scope the statement
+// stands in, through the natives that add to a complete type; its
+// statements run where it stands.
+//
+// What is not compiled yet is refused here, by name, so that no trait a
+// program writes goes unnoticed.
+
+import RakuKitCore
+import RakuKitSyntax
+
+extension CodeGenerator {
+	// MARK: What is not compiled yet
+
+	// Refuses the forms of a class declaration the generator has no code
+	// for. `declaresNothing`: the class is written as a term that declares
+	// no name (`class { … }`, `anon class Foo { … }`).
+	@inline(never)
+	func refuseUnsupportedForms(of declaration: ClassDeclaration, declaresNothing: Bool) throws {
+		let position = declaration.nameRange.lowerBound
+		if declaresNothing && CompletedType.classDeclaration(declaration).isStub {
+			// Nothing can define a class that has no name to be defined
+			// under.
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Package::Stubbed",
+					fields: [SyntaxError.Field("packages", .string(declaration.name.text))],
+					message: "The following packages were stubbed but not defined:\n    \(declaration.name.text)"
+				),
+				at: position,
+				in: source
+			)
+		}
+	}
+
+	// `class C:ver<1.2>:auth<me>:api<3>`: what the name of a type says
+	// about its version, told to the runtime when the type is declared.
+	// The values are read off the program: a word in angle brackets, a
+	// text, a number, a constant declared with a text. One that has to be
+	// computed stands here as the text the parser got for it; one that gave
+	// no text is refused. The version is an object of the library, made
+	// here.
+	@inline(never)
+	mutating func declareTypeVersion(_ adverbs: [PairLiteral], of type: TypeID, _ runtime: inout Runtime) throws {
+		guard !adverbs.isEmpty else {
+			return
+		}
+		var version = Value.absent
+		var authority = ""
+		var api = ""
+		for adverb in adverbs {
+			let position = adverb.keyRange.lowerBound
+			var text: String?
+			var written = adverb.value
+			if case .parentheses(let statements) = written.kind, statements.count == 1, case .expression(let only) = statements[0].kind {
+				written = only
+			}
+			switch written.kind {
+			case .wordList(let list) where list.words.count == 1:
+				text = list.words[0]
+			case .integer(let literal) where literal.radix == 10:
+				// `:api(2)`: the number as a text.
+				text = literal.digits
+			case .decimal(let literal):
+				text = literal.integerDigits + "." + literal.fractionDigits
+			default:
+				// A text written out, and one the reader of the program
+				// has computed and put in its place.
+				text = environment.writtenText(of: adverb.value)
+			}
+			guard let text else {
+				throw notYetImplemented("The adverb ':\(adverb.key)' on the name of a type with a value that is computed", at: position)
+			}
+			switch adverb.key {
+			case "auth":
+				authority = text
+			case "api":
+				api = text
+			case "ver":
+				guard let versionType = runtime.findType(named: "Version") else {
+					throw notYetImplemented("The adverb ':ver' on the name of a type", at: position)
+				}
+				// Held by the scope of roots of the whole generation.
+				let written = runtime.heap.makeStr(text)
+				runtime.heap.protect(written)
+				do {
+					version = try runtime.callMethod(runtime.symbols.intern("new"), on: .object(runtime.types.typeObject(of: versionType)), [written])
+				} catch {
+					throw notYetImplemented("The version '\(text)' on the name of a type", at: position)
+				}
+			default:
+				throw notYetImplemented("The adverb ':\(adverb.key)' on the name of a type", at: position)
+			}
+		}
+		runtime.setTypeVersion(type, ver: version, auth: authority, api: api)
+	}
+
+	// Refuses the forms of a role declaration the generator has no code
+	// for.
+	@inline(never)
+	func refuseUnsupportedForms(of declaration: RoleDeclaration) throws {
+		for parent in declaration.parents where parent.arguments != nil {
+			throw notYetImplemented("A role declared with the parent '\(parent.text)'", at: parent.range.lowerBound)
+		}
+	}
+
+	// Tells the runtime the parents of the roles declared with some, as
+	// far as the types they name are known by now; the classes that do
+	// such a role are declared with those parents. With `isFinal` every
+	// class of the unit has been declared, and a parent still unknown is
+	// an error.
+	@inline(never)
+	mutating func settleRoleParents(isFinal: Bool, _ runtime: inout Runtime) throws {
+		guard !pendingRoleParents.isEmpty else {
+			return
+		}
+		var left: [(role: TypeID, declaration: RoleDeclaration, outer: ScopeID)] = []
+		for pending in pendingRoleParents {
+			var parents: [TypeID] = []
+			var unknown: TypeConstraint?
+			for parent in pending.declaration.parents {
+				guard let type = typeID(named: parent.name.text, from: pending.outer, runtime) else {
+					unknown = parent
+					break
+				}
+				guard !runtime.types.isRole(type), !runtime.types.isSubset(type) else {
+					throw notYetImplemented("A role declared with the parent '\(parent.text)', which is no class", at: parent.range.lowerBound)
+				}
+				parents.append(type)
+			}
+			if let unknown {
+				guard !isFinal else {
+					throw SyntaxError(
+						.custom(
+							typeName: "X::Inheritance::UnknownParent",
+							fields: [
+								SyntaxError.Field("child", .string(pending.declaration.name.text)),
+								SyntaxError.Field("parent", .string(unknown.name.text)),
+							],
+							message: "'\(pending.declaration.name.text)' cannot inherit from '\(unknown.name.text)' because it is unknown."
+						),
+						at: unknown.range.lowerBound,
+						in: source
+					)
+				}
+				left.append(pending)
+				continue
+			}
+			runtime.setRoleParents(parents, of: pending.role)
+		}
+		pendingRoleParents = left
+	}
+
+	// Refuses the forms of an attribute declaration the generator has no
+	// code for.
+	@inline(never)
+	func refuseUnsupportedForms(of attribute: RakuKitSyntax.AttributeDeclaration) throws {
+		if let constraint = attribute.type, constraint.native != nil, let definedness = constraint.definedness, definedness != .any {
+			// A native value is always defined, and its container has no
+			// descriptor to say more.
+			throw notYetImplemented("An attribute of the type '\(constraint.text)'", at: constraint.range.lowerBound)
+		}
+		let position = attribute.variable.range.lowerBound
+		if let mode = attribute.buildMode {
+			// The plan an object is built by has no step that takes an
+			// argument for an attribute without an accessor, leaves one
+			// out, or binds it.
+			throw notYetImplemented("The trait 'is built' on an attribute (\(mode.rawValue))", at: position)
+		}
+		if let keyType = attribute.traits.keyType {
+			throw notYetImplemented("An attribute that is a hash with keys of the type '\(keyType.text)'", at: keyType.range.lowerBound)
+		}
+		if let constraint = attribute.type, constraint.coercionSource != nil {
+			throw notYetImplemented("An attribute of the coercion type '\(constraint.text)'", at: constraint.range.lowerBound)
+		}
+		if attribute.variable.sigil == .code, let constraint = attribute.type {
+			// `has Int &.f`: code that returns the type.
+			throw notYetImplemented("An attribute with the sigil '&' declared with the type '\(constraint.text)'", at: constraint.range.lowerBound)
+		}
+	}
+
+	// MARK: The traits of a class as a whole
+
+	// An attribute as its accessor is compiled: `is readonly` wins over
+	// everything, and a type declared `is rw` makes every attribute with
+	// an accessor one declared `is rw`.
+	static func settledAccess(of attribute: RakuKitSyntax.AttributeDeclaration, typeIsRW: Bool) -> RakuKitSyntax.AttributeDeclaration {
+		guard attribute.isReadonly || (typeIsRW && attribute.hasAccessor && !attribute.isRW) else {
+			return attribute
+		}
+		var settled = attribute
+		settled.isRW = !attribute.isReadonly
+		return settled
+	}
+
+	// Tells the runtime what a class says about itself as a whole, right
+	// after the class is declared.
+	@inline(never)
+	mutating func declareClassTraits(_ declaration: ClassDeclaration, _ type: TypeID, from outer: ScopeID, _ runtime: inout Runtime) throws {
+		if declaration.isRW {
+			runtime.setClassRW(type)
+		}
+		if declaration.isHidden {
+			runtime.setClassHidden(type)
+		}
+		for hidden in declaration.hiddenParents {
+			guard let parent = typeID(named: hidden.name.text, from: outer, runtime) else {
+				throw notYetImplemented("The type '\(hidden.name.text)'", at: hidden.range.lowerBound)
+			}
+			runtime.hide(parent, in: type)
+		}
+	}
+
+	// Tells whether the methods of a class take only the named arguments
+	// they declare.
+	func isHiddenClass(_ type: TypeID?, _ runtime: borrowing Runtime) -> Bool {
+		guard let type else {
+			return false
+		}
+		return runtime.isClassHidden(type)
+	}
+
+	// `is required` on an attribute: the class is told when its members
+	// are given to it. The argument of the trait is computed there, in the
+	// scope of the body: a text is the reason, any other value says by its
+	// truth whether the attribute is required. `key` holds the key of the
+	// attribute.
+	@inline(never)
+	mutating func emitAttributeRequirement(_ attribute: RakuKitSyntax.AttributeDeclaration, key: Register, _ runtime: inout Runtime) throws {
+		guard let requirement = attribute.requirement else {
+			return
+		}
+		let position = requirement.range.lowerBound
+		guard let native = runtime.findRoutine(Runtime.requireAttributeRoutineName) else {
+			throw notYetImplemented("The trait 'is required' on an attribute", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		builder.emit(.move, window, key)
+		var count = 1
+		if let reason = requirement.reason {
+			try emitValue(reason, into: window.advanced(by: 1), &runtime)
+			count = 2
+		}
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: count)
+		release(to: mark)
+	}
+
+	// MARK: Members of a type that is complete
+
+	enum MemberKind {
+		case method
+		case submethod
+		case multi
+	}
+
+	// The native that gives a type a member: one of those that build a
+	// class, or, in a body written with `augment`, of those that add to a
+	// type whose declaration is complete.
+	func memberNative(_ kind: MemberKind, at position: Int, _ runtime: borrowing Runtime) throws -> NativeID {
+		guard isAugmenting else {
+			switch kind {
+			case .method:
+				return runtime.classIntrinsics.addMethod
+			case .submethod:
+				return runtime.classIntrinsics.addSubmethod
+			case .multi:
+				return runtime.classIntrinsics.addMultiMethod
+			}
+		}
+		let name: String
+		switch kind {
+		case .method:
+			name = Runtime.augmentMethodRoutineName
+		case .submethod:
+			name = Runtime.augmentSubmethodRoutineName
+		case .multi:
+			name = Runtime.augmentMultiMethodRoutineName
+		}
+		guard let native = runtime.findRoutine(name) else {
+			throw internalError("The runtime cannot add to a type that is complete", at: position)
+		}
+		return native
+	}
+
+	// MARK: augment
+
+	// Finds the type every body written with `augment` adds to, and
+	// declares the attributes it adds. Done once every class of the unit
+	// is declared: the type may be one of them.
+	@inline(never)
+	mutating func declareAugmentations(_ augmentations: [TypeAugmentation], _ runtime: inout Runtime) throws {
+		for augmentation in augmentations {
+			let position = augmentation.nameRange.lowerBound
+			guard let outer = environment.parent(of: augmentation.body.scope) else {
+				throw internalError("The body that adds to '\(augmentation.name.text)' stands in no scope", at: position)
+			}
+			guard let type = typeID(namedOrAliased: augmentation.name.text, from: outer, runtime) else {
+				throw SyntaxError(
+					.custom(
+						typeName: "X::Augment::NoSuchType",
+						fields: [
+							SyntaxError.Field("package-kind", .string(augmentation.isGrammar ? "grammar" : "class")),
+							SyntaxError.Field("package", .string(augmentation.name.text)),
+						],
+						message: "You tried to augment \(augmentation.isGrammar ? "grammar" : "class") \(augmentation.name.text), but it does not exist"
+					),
+					at: position,
+					in: source
+				)
+			}
+			guard !runtime.types.isRole(type), !runtime.types.isSubset(type) else {
+				throw SyntaxError(
+					.custom(
+						typeName: "X::Syntax::Augment::Illegal",
+						fields: [SyntaxError.Field("package", .string(augmentation.name.text))],
+						message: "Cannot augment \(augmentation.name.text) because it is closed"
+					),
+					at: position,
+					in: source
+				)
+			}
+			augmentedTypes[position] = type
+			let attributes = TreeSurvey.attributes(in: augmentation.body.statements, declaring: augmentation.attributeCount)
+			guard !attributes.isEmpty else {
+				continue
+			}
+			guard runtime.types.isClass(type) else {
+				// The values of a built-in type are no rows of slots.
+				throw notYetImplemented(
+					"An attribute added to the built-in type '\(augmentation.name.text)'",
+					at: attributes[0].variable.range.lowerBound)
+			}
+			let typeIsRW = runtime.isClassRW(type)
+			let fullName = runtime.types.name(of: type)
+			for written in attributes {
+				let attribute = CodeGenerator.settledAccess(of: written, typeIsRW: typeIsRW)
+				let sigil = coreSigil(attribute.variable.sigil)
+				if runtime.types.attributeIndex(named: attribute.variable.name, sigil: sigil, in: type) != nil, augmentedAttributes.contains(attribute.variable.range.lowerBound) {
+					// Declared when this very text was compiled before.
+					continue
+				}
+				try declareAttribute(attribute, of: type, named: fullName, scope: augmentation.body.scope, &runtime)
+				augmentedAttributes.insert(attribute.variable.range.lowerBound)
+			}
+		}
+	}
+
+	// Gives the type what a body written with `augment` adds to it, at the
+	// entry of the scope the statement stands in, and makes the variables
+	// and routines of the body. The methods exist from then on, in front
+	// of the statement as well.
+	@inline(never)
+	mutating func preEnterAugmentation(_ augmentation: TypeAugmentation, _ runtime: inout Runtime) throws {
+		let block = augmentation.body
+		guard !preEntered.contains(block.scope) else {
+			return
+		}
+		let position = augmentation.nameRange.lowerBound
+		guard let type = augmentedTypes[position] else {
+			throw notYetImplemented("A body that adds to a class in code that runs while the program is read", at: position)
+		}
+		let outerClass = currentClass
+		let wasAugmenting = isAugmenting
+		currentClass = type
+		isAugmenting = true
+		let outerRecording = recordingEarly
+		recordingEarly = nil
+		defer {
+			currentClass = outerClass
+			isAugmenting = wasAugmenting
+			recordingEarly = outerRecording
+		}
+		setLine(position)
+		try enterScope(block.scope, block.statements, at: block.range.lowerBound, &runtime)
+		try emitPackageRoutines(of: block.scope, block.statements, at: position, &runtime)
+		// The roles in front of the members, as in a class.
+		for role in augmentation.roles {
+			try emitComposition(of: composedRole(role, from: lexicalScope, runtime), into: type, isDirect: true, &runtime)
+		}
+		recordingEarly = openEarlyBuild(of: augmentation, type)
+		try emitClassMembers(block, attributeCount: augmentation.attributeCount, type, typeIsRW: runtime.isClassRW(type), &runtime)
+		recordingEarly = nil
+		scopeChain.removeLast()
+		preEntered.insert(block.scope)
+	}
+
+	// `augment class Name { … }` where it stands: the statements of the
+	// body run, and the value is the type object.
+	@inline(never)
+	mutating func emitTypeAugmentation(_ augmentation: TypeAugmentation, into target: Register, _ runtime: inout Runtime) throws {
+		let position = augmentation.nameRange.lowerBound
+		// The type is given what the body adds at the entry of the scope
+		// the statement stands in (`preEnterPackages`), so that the
+		// methods exist in front of the statement too; the call below
+		// then returns at once. It does the work only for a statement
+		// the entry of its scope did not list among the package blocks,
+		// and the type then has its additions from here on.
+		try preEnterAugmentation(augmentation, &runtime)
+		guard let type = augmentedTypes[position] else {
+			throw internalError("The body that adds to '\(augmentation.name.text)' has no type", at: position)
+		}
+		let outerClass = currentClass
+		currentClass = type
+		defer { currentClass = outerClass }
+		if !CodeGenerator.isQuietStubBody(augmentation.body) {
+			let mark = nextRegister
+			let scratch = try allocate(at: position)
+			try emitBlock(augmentation.body, into: scratch, &runtime)
+			release(to: mark)
+		}
+		let pooled = builder.constant(typeObject: type)
+		builder.emit(.loadConst, target, pooled)
+	}
+
+	// Tells whether a body is `...` alone. In a body that adds to a type
+	// the term announces nothing: it gives a failure nobody looks at, so
+	// no code is needed for it.
+	static func isQuietStubBody(_ body: Block) -> Bool {
+		guard body.statements.count == 1, case .expression(let expression) = body.statements[0].kind else {
+			return false
+		}
+		if case .stub(let kind) = expression.kind {
+			return kind == .fail
+		}
+		return false
+	}
+
+	// MARK: Terms that only stand where a declaration stood
+
+	// `also is Parent` and `has ($a, $.b)` where they stand: the trait is
+	// in the node of its type and the attributes were declared with their
+	// class, so nothing runs and there is no value.
+	@inline(never)
+	mutating func emitDeclarationPlace(into target: Register) {
+		builder.emit(.loadNil, target)
+	}
+}

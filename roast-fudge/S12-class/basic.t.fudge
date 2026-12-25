@@ -1,0 +1,3 @@
+# Adding a method to a composed class through the metaobject is stage 37.
+@@ eval-lives-ok 'Rat.^add_method("lol", method ($what) { say "lol$what" }) ~~ Method',
+#?rakukit skip 'stage 37: ^add_method'

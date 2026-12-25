@@ -293,17 +293,7 @@ enum CoreSignatures {
 		// assignment to its objects means (`STORE`) is made empty and
 		// then assigned the value, as it is; any other is asked for an
 		// object of the value.
-		let new = runtime.symbols.intern("new")
-		guard arguments.count == 2 else {
-			return try runtime.callMethod(new, on: wanted)
-		}
-		let store = runtime.symbols.intern("STORE")
-		guard runtime.findMethod(store, on: wanted).kind == .code else {
-			return try runtime.callMethod(new, on: wanted, [arguments[1]])
-		}
-		let made = runtime.heap.keep(try runtime.callMethod(new, on: wanted))
-		_ = try runtime.callMethod(store, on: made, [arguments[1]])
-		return made
+		return try runtime.makeObject(ofOwnType: wanted, from: arguments.count == 2 ? arguments[1] : .absent)
 	}
 
 	// See `BindingIntrinsics.readonlyItem`.
