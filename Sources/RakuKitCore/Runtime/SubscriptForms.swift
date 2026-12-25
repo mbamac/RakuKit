@@ -195,6 +195,8 @@ extension Runtime {
 	// buffer and the keys lie in rooted memory; the result is not rooted.
 	@inline(never)
 	mutating func bufferSliceElements(of buffer: Value, keys: Value) throws(Raise) -> Value {
+		// As in `sliceElements`: nested keys nest calls.
+		try requireNativeStack()
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let result = heap.keep(makeEmptyList(type: .list, capacity: heap.listCount(keys.ref)))

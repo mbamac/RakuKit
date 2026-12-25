@@ -1127,6 +1127,7 @@ extension Parser {
 		inBrackets: Bool = false,
 		isLiteral: Bool = false
 	) throws -> Signature {
+		try refuseDeepNesting()
 		let start = lexer.position
 		let closing: Unicode.Scalar = ofRole || inBrackets ? "]" : ")"
 		lexer.advance()
@@ -1563,6 +1564,14 @@ extension Parser {
 		guard let word = lexer.peekIdentifier() else {
 			return nil
 		}
+		// A type may hold a type without a term in between: the one a
+		// coercion accepts, and the one after `of`.
+		try refuseDeepNesting()
+		typeDepth += 1
+		defer {
+			typeDepth -= 1
+		}
+		try refuseTallTree(typeDepth * NestingLimit.levelsOfType)
 		var parts = [word.text]
 		var end = word.end
 		while lexer.scalar(at: end) == ":" && lexer.scalar(at: end + 1) == ":",
@@ -1703,6 +1712,11 @@ extension Parser {
 
 	/// Parses the arguments of a type in square brackets; the cursor is on the opening bracket.
 	mutating func parseTypeArguments() throws -> TypeArguments {
+		typeDepth += 1
+		defer {
+			typeDepth -= 1
+		}
+		try refuseTallTree(typeDepth * NestingLimit.levelsOfType)
 		let start = lexer.position
 		let line = lexer.source.line(at: start)
 		lexer.advance()
@@ -2705,6 +2719,9 @@ extension Parser {
 						modifierEnd -= 1
 					}
 				}
+				// A condition nested too deep is reported as that, not as
+				// a condition that stands in the wrong place.
+				try refuseDeepNesting()
 			}
 			let modifier = lexer.source.text(in: modifierStart..<modifierEnd)
 			let written = lexer.source.text(in: value.range.lowerBound..<value.range.upperBound)
@@ -2919,6 +2936,9 @@ extension Parser {
 		subSignatureDepth += 1
 		defer {
 			subSignatureDepth -= 1
+		}
+		if subSignatureDepth > NestingLimit.maximumSignatureDepth {
+			throw makeError(.nestedTooDeep, at: lexer.position)
 		}
 		return try parseSignature(inBrackets: inBrackets)
 	}

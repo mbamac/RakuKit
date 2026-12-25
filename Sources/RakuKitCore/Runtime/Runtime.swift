@@ -308,6 +308,15 @@ public struct Runtime: ~Copyable {
 	/// library is installed, and read only where a program asks for the
 	/// candidates of a routine or declares a `multi` under its name.
 	var routineCandidates: [NativeID: RoutineCandidates] = [:]
+	/// The part of the native stack an interpreter loop may be entered
+	/// in; see ``NativeStackGuard``. Addresses of the thread the runtime
+	/// was last asked on, measured when first needed and never part of a
+	/// snapshot. Behind every field the loop reads.
+	///
+	/// Visible to inlined code of other modules, though not public: the
+	/// library asks about the stack once per level of a structure it
+	/// walks, and reads the two addresses itself instead of calling in.
+	@usableFromInline var nativeStack = NativeStackGuard()
 
 	/// Creates a runtime with the core types defined and the built-in
 	/// methods and operators of the core installed.
@@ -868,6 +877,10 @@ public struct Runtime: ~Copyable {
 	public mutating func invoke(_ entry: MethodEntry, _ arguments: Arguments) throws(Raise) -> Value {
 		switch entry.kind {
 		case .native:
+			// A native method called by native code: the way the text
+			// of a list asks each element for its own, level by level,
+			// with no frame of the program in between.
+			try requireNativeStack()
 			let function = natives.function(entry.native)
 			return try function(&self, arguments)
 		case .code:

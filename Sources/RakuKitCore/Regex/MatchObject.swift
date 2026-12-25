@@ -444,7 +444,12 @@ enum CoreMatches {
 
 	// Appends the lines of the captures of a match, each under the match
 	// it belongs to and one space further in, in the order of the text.
-	static func appendCaptures(_ runtime: inout Runtime, of match: Value, indent: Int, to text: inout String) {
+	//
+	// Captures hold captures as deep as the rules of a grammar called
+	// each other, one level of the native stack each: a match the stack
+	// has no room to show is the error of calls nested too deep.
+	static func appendCaptures(_ runtime: inout Runtime, of match: Value, indent: Int, to text: inout String) throws(Raise) {
+		try runtime.requireNativeStack()
 		var captures: [GistCapture] = []
 		let positional = runtime.matchPositionalCaptures(of: match)
 		if positional.isObject {
@@ -476,7 +481,7 @@ enum CoreMatches {
 		let padding = String(repeating: " ", count: indent)
 		for (_, capture) in ordered {
 			text += "\n\(padding)\(capture.label) => ｢\(runtime.matchedText(of: capture.match))｣"
-			appendCaptures(&runtime, of: capture.match, indent: indent + 1, to: &text)
+			try appendCaptures(&runtime, of: capture.match, indent: indent + 1, to: &text)
 		}
 	}
 
@@ -489,7 +494,7 @@ enum CoreMatches {
 		}
 		// The text is put together in Swift memory before the one allocation.
 		var text = "｢\(runtime.matchedText(of: invocant))｣"
-		appendCaptures(&runtime, of: invocant, indent: 1, to: &text)
+		try appendCaptures(&runtime, of: invocant, indent: 1, to: &text)
 		return runtime.heap.makeStr(text)
 	}
 

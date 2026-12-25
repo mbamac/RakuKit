@@ -586,6 +586,11 @@ extension Runtime {
 		case .fresh, .suspended:
 			break
 		}
+		// The producer runs in a loop on the native stack, as in
+		// `callCode`: producers that read each other nest there. Asked
+		// before anything of the producer or the sequence is touched, so
+		// that a reader with more room finds both as they were.
+		try requireNativeStack()
 		let said = heap.aux(of: seq.ref)
 		if said & SeqFlags.interrupted != 0 {
 			// The reader a passed `take` stopped has come back.
@@ -1363,6 +1368,10 @@ extension Runtime {
 	// iterator lies in rooted memory.
 	@inline(never)
 	mutating func chainNext(_ iterator: Value, _ parts: Value, _ position: Int) throws(Raise) -> Value {
+		// A part can be a chain itself, read through `forIteratorNext`
+		// and this function again: one level of the native stack for
+		// each. Asked before the iterator is marked as entered.
+		try requireNativeStack()
 		var position = position
 		while position < heap.listCount(parts.ref) {
 			let part = heap.listSlot(parts.ref, Int64(position))

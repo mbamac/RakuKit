@@ -349,7 +349,7 @@ enum Versions {
 		}
 		let topic = runtime.heap.decont(arguments[1])
 		guard isVersion(runtime, topic) else {
-			return .bool(ValueIdentity.identical(&runtime, invocant, topic))
+			return .bool(try ValueIdentity.identical(&runtime, invocant, topic))
 		}
 		let own = parts(runtime, invocant)
 		let other = parts(runtime, topic)

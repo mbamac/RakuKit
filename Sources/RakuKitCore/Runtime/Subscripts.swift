@@ -526,6 +526,10 @@ extension Runtime {
 			listPush(keys, index)
 			return false
 		}
+		// A list among the indices is taken apart by this function
+		// calling itself, directly or through `appendLazyKeys`: one
+		// level of the native stack for each level of the nesting.
+		try requireNativeStack()
 		var given = index
 		if positional {
 			// Code may give code again; the bound keeps code that gives
@@ -961,6 +965,9 @@ extension Runtime {
 	// The list of the elements under the keys `subscriptKeys` gave.
 	// Everything lies in rooted memory; the result is not rooted.
 	mutating func sliceElements(of target: Value, keys: Value, positional: Bool, forStore: Bool = false) throws(Raise) -> Value {
+		// A list among the keys is a slice of its own: one level of the
+		// native stack for each level of the nesting.
+		try requireNativeStack()
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let count = heap.listCount(keys.ref)
@@ -997,6 +1004,9 @@ extension Runtime {
 	// caller keeps alive.
 	@inline(never)
 	mutating func junctionIdentityText(_ name: String, _ kind: JunctionKind, _ values: Value) throws(Raise) -> String {
+		// A junction among the values comes back here: one level of the
+		// native stack for each level of the nesting.
+		try requireNativeStack()
 		var texts: [String] = []
 		var index = 0
 		while index < heap.listCount(values.ref) {
@@ -1065,6 +1075,10 @@ extension Runtime {
 				// A pair of a key and a plain value is a value: two
 				// written alike are one key. With its value in a
 				// container it is the variable it holds, told by itself.
+				//
+				// A pair in a pair is told the same way, one level of
+				// the native stack for each.
+				try requireNativeStack()
 				let key = try identityText(of: heap.pairKey(content.ref))
 				return name + "|" + key + "|" + (try identityText(of: held))
 			}

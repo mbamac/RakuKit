@@ -1256,6 +1256,8 @@ extension Runtime {
 		guard target.isObject else {
 			throw notCallable(target)
 		}
+		// A loop on the native stack, as in `callCode`.
+		try requireNativeStack()
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		// Roots protected in a row are adjacent: the callee, then the

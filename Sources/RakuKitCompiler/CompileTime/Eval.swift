@@ -332,14 +332,25 @@ extension Compiler {
 	static func raiseCompilationFailure(_ failure: ParseFailure, _ session: EvalSession, _ runtime: inout Runtime) -> Raise {
 		let groupName = "X::Comp::Group"
 		if failure.typeName == groupName {
+			if failure.primary.kind == .nestedTooDeep {
+				// With warnings beside it the error is a group; what it
+				// stands for is the same, see below.
+				return runtime.raiseExhaustion(ExceptionName(groupName), failure.message, fields: [])
+			}
 			return runtime.raise(ExceptionName(groupName), failure.message)
 		}
-		let error = failure.primary
+		var error = failure.primary
 		if let wrapped = raiseBeginTimeFailure(error, &runtime) {
 			return wrapped
 		}
-		if let mixed = raiseWithCompilationRole(error, session, &runtime) {
+		var tooDeep = false
+		if let mixed = raiseWithCompilationRole(error, session, &runtime, tooDeep: &tooDeep) {
 			return mixed
+		}
+		if tooDeep {
+			// The native stack has no room left to give the error its
+			// role. The program is told that instead.
+			error.kind = .nestedTooDeep
 		}
 		var fields: [FaultField] = []
 		for field in error.exceptionFields {
@@ -358,6 +369,13 @@ extension Compiler {
 				// The attribute keeps what the class gives it.
 				break
 			}
+		}
+		if error.kind == .nestedTooDeep {
+			// The text was too deep for the stack that was left, which
+			// says nothing about a value: native code that takes a
+			// failure for "no" has to pass this one on. The class and
+			// the message are those of the error all the same.
+			return runtime.raiseExhaustion(ExceptionName(error.typeName), error.message, fields: fields)
 		}
 		return runtime.raise(ExceptionName(error.typeName), error.message, fields: fields)
 	}
@@ -410,15 +428,22 @@ extension Compiler {
 	// one parameter, the exception; it returns a copy with the role mixed
 	// in. It is written in the language, because mixing a role in is what
 	// compiled code does, and compiled once for a runtime, when first
-	// needed. Nil when it cannot be made: in a runtime without the role.
-	static func compilationMixer(_ session: EvalSession, _ runtime: inout Runtime) -> Value? {
+	// needed. Nil when it cannot be made: in a runtime without the role,
+	// and, with `tooDeep` set, when the native stack has no room left to
+	// compile or call it.
+	static func compilationMixer(_ session: EvalSession, _ runtime: inout Runtime, tooDeep: inout Bool) -> Value? {
 		if let root = session.compilationMixer {
 			return runtime.heap.permanentRoot(root)
 		}
-		guard let unit = try? compile(
-			"sub ($e) { $e but \(compilationRoleName) }", name: compilationRoleName, asModule: nil, keepingRoutines: false,
-			in: &runtime, modules: session.modules)
-		else {
+		let unit: CompiledUnit
+		do {
+			unit = try compile(
+				"sub ($e) { $e but \(compilationRoleName) }", name: compilationRoleName, asModule: nil, keepingRoutines: false,
+				in: &runtime, modules: session.modules)
+		} catch let failure as ParseFailure {
+			tooDeep = failure.primary.kind == .nestedTooDeep
+			return nil
+		} catch {
 			return nil
 		}
 		let made: Value
@@ -427,6 +452,7 @@ extension Compiler {
 			// allocate; taking a root slot allocates nothing on the heap.
 			made = try runtime.call(.object(unit.code))
 		} catch {
+			tooDeep = runtime.exhaustionIsPending
 			_ = runtime.takeFault()
 			return nil
 		}
@@ -438,8 +464,12 @@ extension Compiler {
 	// of such errors as an exception of that class with the role mixed
 	// in, and with what the error says about itself and its place in the
 	// attributes of both. Returns nil, having done nothing, for a class
-	// that has the role already and when the mixin cannot be made.
-	static func raiseWithCompilationRole(_ error: SyntaxError, _ session: EvalSession, _ runtime: inout Runtime) -> Raise? {
+	// that has the role already and when the mixin cannot be made;
+	// `tooDeep` is set when what kept it from being made is the native
+	// stack running short.
+	static func raiseWithCompilationRole(
+		_ error: SyntaxError, _ session: EvalSession, _ runtime: inout Runtime, tooDeep: inout Bool
+	) -> Raise? {
 		guard let role = runtime.findType(named: compilationRoleName) else {
 			return nil
 		}
@@ -447,7 +477,7 @@ extension Compiler {
 		if let type = runtime.findType(named: name.name), runtime.typeConforms(type, to: role) {
 			return nil
 		}
-		guard let mixer = compilationMixer(session, &runtime) else {
+		guard let mixer = compilationMixer(session, &runtime, tooDeep: &tooDeep) else {
 			return nil
 		}
 		let scope = runtime.heap.openScope()
@@ -457,6 +487,7 @@ extension Compiler {
 		do {
 			mixed = runtime.heap.keep(try runtime.call(mixer, [plain]))
 		} catch {
+			tooDeep = runtime.exhaustionIsPending
 			_ = runtime.takeFault()
 			return nil
 		}

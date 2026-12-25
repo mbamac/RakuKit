@@ -142,6 +142,8 @@ enum Processes {
 	static func collectWords(_ runtime: inout Runtime, _ argument: Value, into words: inout [String]) throws(Raise) {
 		let value = runtime.heap.decont(argument)
 		if runtime.heap.isList(value) {
+			// An array may hold itself.
+			try runtime.requireNativeStack()
 			try runtime.refuseLazy(value, "list", onto: "List")
 			var index = 0
 			while index < runtime.heap.listCount(value.ref) {

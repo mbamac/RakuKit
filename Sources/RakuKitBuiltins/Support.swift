@@ -65,6 +65,15 @@ enum Support {
 		}
 	}
 
+	/// Whether what is pending has to be thrown on by native code that
+	/// otherwise takes a failure for an answer (values that cannot be
+	/// computed are not equivalent, text that is no number is not in a
+	/// range): a `take` on its way to its `gather`, and calls nested too
+	/// deep, an error that says nothing about the values.
+	static func mustPassOn(_ runtime: borrowing Runtime) -> Bool {
+		runtime.isTakePending || runtime.exhaustionIsPending
+	}
+
 	/// Native code that has taken several `Seq`s and reads them in turns
 	/// calls this when a `take` passing on out of one of them has stopped
 	/// it (``Runtime/isTakePending``): its instruction is carried out

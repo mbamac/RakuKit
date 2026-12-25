@@ -1390,6 +1390,11 @@ extension Runtime {
 		let suspended = suspendFailure()
 		let savedAbandoned = abandonedPC
 		task.pointee.top = limit
+		// The frames may be ending because the native stack ran short,
+		// and this call stands about where that was found out. The action
+		// gets part of what is kept back there, so that cleaning up runs;
+		// it is limited in its turn, lower down.
+		let lends = nativeStack.lend()
 		do {
 			if let argument {
 				_ = try callCode(callable, argument, 1)
@@ -1407,6 +1412,9 @@ extension Runtime {
 				heap.setScopedRoot(failures.first, to: held)
 				failures.count += 1
 			}
+		}
+		if lends {
+			nativeStack.endLending()
 		}
 		task.pointee.top = limit
 		abandonedPC = savedAbandoned

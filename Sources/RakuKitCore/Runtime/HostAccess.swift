@@ -185,6 +185,13 @@ extension Runtime {
 		case .code:
 			return try call(.object(entry.code), [receiver] + positional, named: named)
 		case .native:
+			// Native code calling native code, as in `invoke`. Asked
+			// here and not in `callNative(_:with:)`: that function is
+			// also how compiled code calls a native function with
+			// named arguments (`callNativeThreading`, from the binder),
+			// where no native code stands in between and every call
+			// would pay for the question.
+			try requireNativeStack()
 			let scope = heap.openScope()
 			defer { heap.closeScope(scope) }
 			// Roots protected in a row are adjacent: the invocant, the

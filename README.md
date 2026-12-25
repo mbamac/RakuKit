@@ -8,7 +8,7 @@ RakuKit is an interpreter of the Raku language written in Swift: a library for e
 ## Project status
 
 > [!IMPORTANT]
-> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–32 are done (as of 2026-12-24). The library version is 0.1.0, and the API may still change.
+> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–33 are done (as of 2026-12-25). The library version is 0.1.0, and the API may still change.
 
 Done so far:
 
@@ -26,10 +26,10 @@ The latest addition is stage 33, traits, user-defined operators and overloading:
 
 Next: classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
 
-Tests in the closing run of stage 33 (2026-12-25, debug build):
+Tests in the latest full run (2026-12-25, debug build):
 
 - **Roast**: all 579 files of the passing list (`spectest.rakukit`, including 4 stress files) pass, 49111 assertions. Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
-- **Swift tests**: 5352 run, no failures, 77 known-issue reports (under `xcodebuild`: 8 skipped, 34 expected failures). The collector stress mode passes on the test suites of this stage, on the core tests and on the sanity programs.
+- **Swift tests**: 5383 run, no failures, 8 skipped, 77 known-issue reports (under `xcodebuild` also 34 expected failures). The collector stress mode passes on the test suites of the changed areas, on the core tests and on the sanity programs.
 
 ## The `rakuswift` tool
 

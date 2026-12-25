@@ -628,6 +628,7 @@ enum ListMethods {
 	// taken apart is appended as it lies, its container included. A value
 	// with no known end that would be taken apart is refused.
 	static func flattenLevels(_ runtime: inout Runtime, _ source: Value, into result: Value, levels: Int, hammer: Bool) throws(Raise) {
+		try runtime.requireNativeStack()
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let list: Value
@@ -875,6 +876,8 @@ enum ListMethods {
 	// See `flattenElements(_:of:into:computedOnly:)` and
 	// `flatten(_:_:into:tail:)`.
 	static func flattenElements(_ runtime: inout Runtime, of list: Value, into result: Value, computedOnly: Bool = false, tail: inout Value) throws(Raise) {
+		// Every list within a list comes by here, those of a `Seq` too.
+		try runtime.requireNativeStack()
 		if !computedOnly {
 			try runtime.refuseLazy(list, "flat")
 		}

@@ -264,29 +264,59 @@ extension RegexCompiler {
 		}
 	}
 
-	static func collectThunks(_ node: RegexNode, _ found: inout [RegexThunk], _ keys: inout Set<Int>, _ runsCode: inout Bool) {
+	// How many levels of a pattern are walked by calls before the walk
+	// starts over from a list.
+	static let thunkWalkDepth = 64
+
+	// Whoever asks for the thunks has no error to report a pattern nested
+	// too deep with, so the calls go down a fixed number of levels only;
+	// what lies deeper waits in a list. No pattern anybody writes gets
+	// there, and the list costs nothing as long as it is empty: the thunks
+	// of a regex are asked for several times. They are found in the order
+	// they are written, those of the deeper parts after the others.
+	static func collectThunks(_ root: RegexNode, _ found: inout [RegexThunk], _ keys: inout Set<Int>, _ runsCode: inout Bool) {
+		var deeper: [RegexNode] = []
+		collectThunks(root, level: 0, &deeper, &found, &keys, &runsCode)
+		while let node = deeper.popLast() {
+			collectThunks(node, level: 0, &deeper, &found, &keys, &runsCode)
+		}
+	}
+
+	static func collectThunks(
+		_ node: RegexNode,
+		level: Int,
+		_ deeper: inout [RegexNode],
+		_ found: inout [RegexThunk],
+		_ keys: inout Set<Int>,
+		_ runsCode: inout Bool
+	) {
+		if level == thunkWalkDepth {
+			deeper.append(node)
+			return
+		}
+		let next = level + 1
 		switch node.kind {
 		case .sequence(let nodes), .alternation(_, let nodes), .conjunction(_, let nodes):
 			for member in nodes {
-				collectThunks(member, &found, &keys, &runsCode)
+				collectThunks(member, level: next, &deeper, &found, &keys, &runsCode)
 			}
 		case .group(let inner), .cut(let inner), .modified(_, let inner):
-			collectThunks(inner, &found, &keys, &runsCode)
+			collectThunks(inner, level: next, &deeper, &found, &keys, &runsCode)
 		case .capture(let capture):
-			collectThunks(capture.pattern, &found, &keys, &runsCode)
+			collectThunks(capture.pattern, level: next, &deeper, &found, &keys, &runsCode)
 		case .lookaround(let lookaround):
-			collectThunks(lookaround.pattern, &found, &keys, &runsCode)
+			collectThunks(lookaround.pattern, level: next, &deeper, &found, &keys, &runsCode)
 		case .goal(let goal):
-			collectThunks(goal.goal, &found, &keys, &runsCode)
-			collectThunks(goal.pattern, &found, &keys, &runsCode)
+			collectThunks(goal.goal, level: next, &deeper, &found, &keys, &runsCode)
+			collectThunks(goal.pattern, level: next, &deeper, &found, &keys, &runsCode)
 		case .quantified(let quantifier):
 			if let bounds = quantifier.bounds {
 				addBlockThunk(bounds, isBounds: true, &found, &keys)
 				runsCode = true
 			}
-			collectThunks(quantifier.atom, &found, &keys, &runsCode)
+			collectThunks(quantifier.atom, level: next, &deeper, &found, &keys, &runsCode)
 			if let separator = quantifier.separator {
-				collectThunks(separator.pattern, &found, &keys, &runsCode)
+				collectThunks(separator.pattern, level: next, &deeper, &found, &keys, &runsCode)
 			}
 		case .codeBlock(let block), .codeAssertion(let block, _):
 			addBlockThunk(block, isBounds: false, &found, &keys)
@@ -364,6 +394,9 @@ struct RegexEmitter {
 	/// The number of every alternation of the pattern that takes the
 	/// branch with the longest start, by where it is written.
 	var sites: [Int: UInt32] = [:]
+	/// How far down the stack the emitter may go; set when the pattern
+	/// is prepared, on the thread that compiles it.
+	var nesting = NestingLimit.none
 
 	/// True for a regex that is a method.
 	var isRule: Bool {
@@ -398,6 +431,14 @@ struct RegexEmitter {
 	/// gives out.
 	mutating func prepare(_ literal: RegexLiteral, captures: [Register], _ runtime: inout Runtime) throws {
 		builder.currentLine = source.line(at: literal.range.lowerBound)
+		// Everything from here on walks the pattern with one call per
+		// node. The emitter checks the stack at every node. The other
+		// passes cannot throw, so the height of the pattern is checked
+		// for them here, once.
+		nesting = NestingLimit(lowestAddress: runtime.nativeStackFloor() ?? 0)
+		if nesting.isReached(byLevels: RegexAnalysis.height(of: literal.pattern)) {
+			throw SyntaxError(.nestedTooDeep, at: literal.range.lowerBound, in: source)
+		}
 		// Constant 0: what the regex shows when it is asked for its text.
 		textConstant = builder.constant(string: source.text(in: literal.range))
 
@@ -853,6 +894,9 @@ struct RegexEmitter {
 
 	/// Emits code that matches a node and goes on, or fails.
 	mutating func emit(_ node: RegexNode) throws {
+		if nesting.isReached() {
+			throw SyntaxError(.nestedTooDeep, at: node.range.lowerBound, in: source)
+		}
 		switch node.kind {
 		case .sequence(let nodes):
 			for member in nodes {
@@ -1604,6 +1648,48 @@ enum RegexCaptureSurvey {
 
 /// What the compiler asks about a pattern before it emits code.
 enum RegexAnalysis {
+	/// How many nodes stand inside one another at the deepest place of a
+	/// pattern.
+	///
+	/// The questions below, the survey of captures and the description
+	/// of the start go down a pattern one call per node and cannot
+	/// throw, so the emitter asks this first and refuses a pattern they
+	/// could not get to the bottom of. It is counted with a list of the
+	/// nodes still to visit, so that the count itself needs no stack.
+	static func height(of root: RegexNode) -> Int {
+		var waiting: [(node: RegexNode, depth: Int)] = [(root, 1)]
+		var tallest = 0
+		while let (node, depth) = waiting.popLast() {
+			if depth > tallest {
+				tallest = depth
+			}
+			switch node.kind {
+			case .sequence(let nodes), .alternation(_, let nodes), .conjunction(_, let nodes):
+				for member in nodes {
+					waiting.append((member, depth + 1))
+				}
+			case .group(let inner), .cut(let inner), .modified(_, let inner):
+				waiting.append((inner, depth + 1))
+			case .capture(let capture):
+				waiting.append((capture.pattern, depth + 1))
+			case .lookaround(let lookaround):
+				waiting.append((lookaround.pattern, depth + 1))
+			case .goal(let goal):
+				waiting.append((goal.goal, depth + 1))
+				waiting.append((goal.pattern, depth + 1))
+			case .quantified(let quantifier):
+				waiting.append((quantifier.atom, depth + 1))
+				if let separator = quantifier.separator {
+					waiting.append((separator.pattern, depth + 1))
+				}
+			case .literal, .builtinClass, .characterClass, .anchor, .subrule, .codeBlock, .codeAssertion,
+				.captureMarker, .backreference, .interpolation, .fail:
+				break
+			}
+		}
+		return tallest
+	}
+
 	/// True when the pattern can only match at the start of the text, so
 	/// trying later start positions is pointless.
 	static func startsAtStartOfString(_ node: RegexNode) -> Bool {

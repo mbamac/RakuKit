@@ -579,6 +579,11 @@ enum ArrayMutation {
 		do {
 			try runtime.assign(given, to: container)
 		} catch {
+			// The condition of a subset runs code; what stops it may say
+			// nothing about the value.
+			if Support.mustPassOn(runtime) {
+				throw error
+			}
 			throw spliceRefused(&runtime, array, given, error)
 		}
 		return container

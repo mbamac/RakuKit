@@ -441,6 +441,11 @@ extension Runtime {
 			guard pending.isObject else {
 				return false
 			}
+			// What produces the value may read another lazy list, and
+			// that one a third: each a level of the native stack. Asked
+			// only where a value has to be produced, and before the
+			// list is marked as busy.
+			try requireNativeStack()
 			// One scope a value: the number of values has no bound.
 			let scope = heap.openScope()
 			defer { heap.closeScope(scope) }

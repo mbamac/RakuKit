@@ -2045,6 +2045,9 @@ extension Runtime {
 	// memory, `array` too.
 	mutating func slurp(_ argument: Value, into array: Value) throws(Raise) {
 		if !argument.isContainer && (heap.isList(argument) || isSeq(argument) || isRange(argument)) {
+			// A list among the elements is slurped in its place: one
+			// level of the native stack for each level of the nesting.
+			try requireNativeStack()
 			let scope = heap.openScope()
 			defer { heap.closeScope(scope) }
 			// The values of a sequence are kept: see `slurpLazily`.
@@ -2550,6 +2553,9 @@ extension Runtime {
 	// anything else is one positional argument. A container is read first,
 	// so a list held in a scalar is taken apart too.
 	mutating func flatten(_ argument: Value, _ positional: Value, _ named: Value, _ names: inout [UInt32]) throws(Raise) {
+		// A `Capture` among the arguments of a `Capture` comes back
+		// here: one level of the native stack for each.
+		try requireNativeStack()
 		let value = heap.decont(argument)
 		if heap.isList(value) {
 			if isLazyList(value) {

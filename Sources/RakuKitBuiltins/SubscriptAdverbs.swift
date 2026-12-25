@@ -352,6 +352,7 @@ enum SubscriptAdverbs {
 			let slot = runtime.heap.elementValue(keys.ref, Int64(position))
 			position += 1
 			if !slot.isContainer && runtime.heap.isList(slot) {
+				try runtime.requireNativeStack()
 				let nested = runtime.heap.keep(
 					try answers(&runtime, target, slot, given, positional: positional, flattened: true, asksCount: &asksCount))
 				if runtime.heap.listCount(nested.ref) > 0 {

@@ -23,9 +23,15 @@ enum SelfReferenceForms {
 	/// - Returns: The text, with the name of the structure in front when
 	///   it is its own element; only the name when the structure is
 	///   being written already, further out.
+	/// - Throws: ``Raise`` when `text` fails, and when structures are
+	///   nested deeper than the native stack has room for. This is where
+	///   the `.raku` form asks: it goes from structure to structure
+	///   without a method call.
 	static func write(
 		_ runtime: inout Runtime, _ object: Value, _ form: Form, _ text: (inout Runtime) throws(Raise) -> String
 	) throws(Raise) -> String {
+		// Before the row is changed: nothing has to be undone.
+		try runtime.requireNativeStack()
 		guard runtime.beginWriting(object) else {
 			return inPlace(&runtime, object, form)
 		}

@@ -180,6 +180,7 @@ extension CodeGenerator {
 	// Compiles an expression as it is: a variable yields its container.
 	mutating func emitExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
 		let position = expression.range.lowerBound
+		try requireNestingRoom(at: position, &runtime)
 		setLine(position)
 		if tryDepth > 0 || environment.usesFatal {
 			noteFatalExemption(expression)
@@ -2073,6 +2074,9 @@ extension CodeGenerator {
 		return nil
 	}
 
+	// Never inlined: the text it makes stays out of the frames of the
+	// operator functions, which every nested operator pays for.
+	@inline(never)
 	func unknownOperator(_ reference: OperatorReference) -> SyntaxError {
 		notYetImplemented("The operator \(reference.routineName)", at: reference.range.lowerBound)
 	}

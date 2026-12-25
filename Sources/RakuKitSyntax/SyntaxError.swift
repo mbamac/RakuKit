@@ -282,6 +282,8 @@ public struct SyntaxError: Error, Equatable, Sendable {
 		case notYetImplemented(feature: String)
 		/// `X::Comp::AdHoc`: a compile-time error that has no class of its own.
 		case adHoc(payload: String)
+		/// `X::Comp::AdHoc`: constructs stand inside one another deeper than the memory for reading and compiling them allows.
+		case nestedTooDeep
 		/// Any other exception class, for diagnostics raised by the compilation environment.
 		case custom(typeName: String, fields: [Field], message: String)
 
@@ -319,7 +321,7 @@ public struct SyntaxError: Error, Equatable, Sendable {
 			case .leadingZero: return "X::Worry::P5::LeadingZero"
 			case .rangePrecedence: return "X::Worry::Precedence::Range"
 			case .notYetImplemented: return "X::NYI"
-			case .adHoc: return "X::Comp::AdHoc"
+			case .adHoc, .nestedTooDeep: return "X::Comp::AdHoc"
 			case .custom(let typeName, _, _): return typeName
 			}
 		}
@@ -385,6 +387,8 @@ public struct SyntaxError: Error, Equatable, Sendable {
 				return [Field("feature", .string(feature))]
 			case .adHoc(let payload):
 				return [Field("payload", .string(payload))]
+			case .nestedTooDeep:
+				return [Field("payload", .string(Kind.nestedTooDeepText))]
 			case .custom(_, let fields, _):
 				return fields
 			}
@@ -519,10 +523,15 @@ public struct SyntaxError: Error, Equatable, Sendable {
 				return "\(feature) not yet implemented. Sorry."
 			case .adHoc(let payload):
 				return payload
+			case .nestedTooDeep:
+				return Kind.nestedTooDeepText
 			case .custom(_, _, let message):
 				return message
 			}
 		}
+
+		/// What is said about text nested too deep.
+		static let nestedTooDeepText = "The program text is nested too deep"
 	}
 }
 

@@ -282,6 +282,14 @@ enum ObjectForms {
 		if let text = try coreRakuText(&runtime, operand, itemized: itemized) {
 			return text
 		}
+		return try methodRakuText(&runtime, operand, itemized: itemized)
+	}
+
+	// What the method `.raku` of a value gives, for `rakuText`. Apart from
+	// it, so that nested lists, which need no method, do not carry its
+	// frame on the native stack at every level.
+	@inline(never)
+	static func methodRakuText(_ runtime: inout Runtime, _ operand: Value, itemized: Bool) throws(Raise) -> String {
 		let value = runtime.heap.decont(operand)
 		// A `Seq` held as one item keeps the mark; its text is a call, so
 		// the mark goes around all of it: `(1, $((2, 3).Seq))`.
@@ -302,16 +310,32 @@ enum ObjectForms {
 	/// - Parameter itemized: Whether the value is the value of a hash
 	///   entry. There a list, an array and a hash show with a `$` in
 	///   front, and an empty list as `$( )`.
-	/// - Parameter entered: Whether the value, a list or a hash, is in the
-	///   row of structures being written already (`SelfReferenceForms`).
-	static func coreRakuText(_ runtime: inout Runtime, _ operand: Value, itemized: Bool, entered: Bool = false) throws(Raise) -> String? {
+	///
+	/// Structures nest here on the native stack. This function and the two
+	/// for a list and a hash keep only what they need between two levels;
+	/// everything else is in functions that have returned before the next
+	/// level begins, or are called when the last one has ended.
+	static func coreRakuText(_ runtime: inout Runtime, _ operand: Value, itemized: Bool) throws(Raise) -> String? {
 		let value = runtime.heap.decont(operand)
-		if !entered && isStructure(runtime, value) {
+		if isStructure(runtime, value) {
 			// A structure may hold itself.
 			return try SelfReferenceForms.write(&runtime, value, .raku) { (runtime: inout Runtime) throws(Raise) -> String in
-				try coreRakuText(&runtime, value, itemized: itemized, entered: true) ?? ""
+				if runtime.heap.isHash(value) {
+					return try hashText(&runtime, value, itemized: itemized)
+				}
+				return try listText(&runtime, value, itemized: itemized)
 			}
 		}
+		if runtime.heap.isPair(value) && !Support.isTypeObject(runtime, value) {
+			return try pairText(&runtime, value)
+		}
+		return plainText(&runtime, value)
+	}
+
+	// The form of a value that holds no others, for `coreRakuText`; nil
+	// for one it does not know.
+	@inline(never)
+	static func plainText(_ runtime: inout Runtime, _ value: Value) -> String? {
 		if value.isAbsent {
 			return "Any"
 		}
@@ -335,91 +359,105 @@ enum ObjectForms {
 		if runtime.heap.isBigInt(value) && runtime.heap.typeID(of: value) == .int {
 			return runtime.intDecimalString(value)
 		}
-		if runtime.heap.isPair(value) {
-			return try pairText(&runtime, value)
+		return nil
+	}
+
+	// A list or an array `isStructure` accepts, for `coreRakuText`.
+	@inline(never)
+	static func listText(_ runtime: inout Runtime, _ value: Value, itemized: Bool) throws(Raise) -> String {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		runtime.heap.protect(value)
+		if runtime.heap.isShaped(value) {
+			let name = shapedName(&runtime, value)
+			return try ShapedForms.raku(&runtime, value, name: name)
 		}
-		if runtime.heap.isList(value) {
-			let type = runtime.heap.typeID(of: value)
-			if runtime.heap.isPacked(value) || (type != .list && type != .array && BufferForms.isBuffer(runtime, value)) {
-				return nil
-			}
-			let scope = runtime.heap.openScope()
-			defer { runtime.heap.closeScope(scope) }
-			runtime.heap.protect(value)
-			if runtime.heap.isShaped(value) {
-				var name = runtime.typeName(of: value)
-				if let constraint = elementConstraintName(runtime, value) {
-					name += "[\(constraint)]"
-				}
-				return try ShapedForms.raku(&runtime, value, name: name)
-			}
-			if runtime.reach(of: value) >= .lazy {
-				return try lazyListText(&runtime, value, itemized: itemized)
-			}
-			// Elements nobody called lazy are computed to be shown.
-			try runtime.refuseLazy(value, "raku")
-			let isArray = runtime.heap.isArray(value)
-			var parts: [String] = []
-			var index = 0
-			while index < runtime.heap.listCount(value.ref) {
-				// An element of a list held in a container shows as one item;
-				// every element of an array has a container of its own.
-				let slot = runtime.heap.listSlot(value.ref, Int64(index))
-				let held = !isArray && slot.isContainer
-				let element = slot.isAbsent || isArray ? runtime.listValue(value.ref, index) : slot
-				parts.append(try rakuText(&runtime, element, itemized: held))
-				index += 1
-			}
-			let body = parts.joined(separator: ", ")
-			if isArray, let constraint = elementConstraintName(runtime, value) {
+		if runtime.reach(of: value) >= .lazy {
+			return try lazyListText(&runtime, value, itemized: itemized)
+		}
+		// Elements nobody called lazy are computed to be shown.
+		try runtime.refuseLazy(value, "raku")
+		let isArray = runtime.heap.isArray(value)
+		var parts: [String] = []
+		var index = 0
+		while index < runtime.heap.listCount(value.ref) {
+			// An element of a list held in a container shows as one item;
+			// every element of an array has a container of its own.
+			let slot = runtime.heap.listSlot(value.ref, Int64(index))
+			let held = !isArray && slot.isContainer
+			let element = slot.isAbsent || isArray ? runtime.listValue(value.ref, index) : slot
+			parts.append(try rakuText(&runtime, element, itemized: held))
+			index += 1
+		}
+		return bracketed(&runtime, value, parts, itemized: itemized)
+	}
+
+	// The type of an array with a shape as its form writes it, with the
+	// type its elements are held to.
+	@inline(never)
+	static func shapedName(_ runtime: inout Runtime, _ value: Value) -> String {
+		var name = runtime.typeName(of: value)
+		if let constraint = elementConstraintName(runtime, value) {
+			name += "[\(constraint)]"
+		}
+		return name
+	}
+
+	// The texts of the elements of a list or an array, put together as the
+	// form of the whole. The list lies in rooted memory.
+	@inline(never)
+	static func bracketed(_ runtime: inout Runtime, _ value: Value, _ parts: [String], itemized: Bool) -> String {
+		let body = parts.joined(separator: ", ")
+		if runtime.heap.isArray(value) {
+			if let constraint = elementConstraintName(runtime, value) {
 				// An array that holds its elements to a type shows as the
 				// call that makes such an array.
 				return "\(runtime.typeName(of: value))[\(constraint)].new(" + body + ")"
 			}
-			if runtime.heap.isArray(value) {
-				// One element that holds values of its own keeps a comma
-				// after it: without it, the text makes an array of those
-				// values.
-				let single = parts.count == 1 && runtime.heap.listCount(value.ref) == 1
-				let comma = single && isIterable(runtime, runtime.listValue(value.ref, 0)) ? "," : ""
-				return (itemized ? "$[" : "[") + body + comma + "]"
-			}
-			if value == runtime.emptyValue {
-				return "Empty"
-			}
-			var list: String
-			if parts.isEmpty {
-				list = itemized ? "$( )" : "()"
-			} else {
-				list = parts.count == 1 ? "(" + body + ",)" : "(" + body + ")"
-				list = itemized ? "$" + list : list
-			}
-			// A slip shows as the call of `slip` that makes it.
-			if runtime.heap.isSlip(value) {
-				return itemized ? "$(slip" + String(list.dropFirst()) + ")" : "slip" + list
-			}
-			return list
+			// One element that holds values of its own keeps a comma
+			// after it: without it, the text makes an array of those
+			// values.
+			let single = parts.count == 1 && runtime.heap.listCount(value.ref) == 1
+			let comma = single && isIterable(runtime, runtime.listValue(value.ref, 0)) ? "," : ""
+			return (itemized ? "$[" : "[") + body + comma + "]"
 		}
-		if runtime.heap.isHash(value) && runtime.isObjectHash(value.ref) {
+		if value == runtime.emptyValue {
+			return "Empty"
+		}
+		var list: String
+		if parts.isEmpty {
+			list = itemized ? "$( )" : "()"
+		} else {
+			list = parts.count == 1 ? "(" + body + ",)" : "(" + body + ")"
+			list = itemized ? "$" + list : list
+		}
+		// A slip shows as the call of `slip` that makes it.
+		if runtime.heap.isSlip(value) {
+			return itemized ? "$(slip" + String(list.dropFirst()) + ")" : "slip" + list
+		}
+		return list
+	}
+
+	// A hash or a map, for `coreRakuText`.
+	@inline(never)
+	static func hashText(_ runtime: inout Runtime, _ value: Value, itemized: Bool) throws(Raise) -> String {
+		if runtime.isObjectHash(value.ref) {
 			return try objectHashText(&runtime, value, itemized: itemized)
 		}
-		if runtime.heap.isHash(value) && !runtime.types.isSubtype(runtime.heap.typeID(of: value), of: .hash) {
+		if !runtime.types.isSubtype(runtime.heap.typeID(of: value), of: .hash) {
 			return try mapText(&runtime, value, itemized: itemized)
 		}
-		if runtime.heap.isHash(value) {
-			// An assigned value lies in a container and shows as one item; a
-			// list or a hash that was bound to its key has none.
-			let result = try HashMethods.sortedTexts(&runtime, value, limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
-				try pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: isHeld(runtime, slot))
-			}
-			if let valueName = try valueConstraintName(&runtime, value) {
-				// A hash that holds its values to a type shows as the
-				// declaration that makes such a hash.
-				return declarationText("my \(valueName) %", result.texts, itemized: itemized)
-			}
-			return (itemized ? "${" : "{") + result.texts.joined(separator: ", ") + "}"
+		// An assigned value lies in a container and shows as one item; a
+		// list or a hash that was bound to its key has none.
+		let result = try HashMethods.sortedTexts(&runtime, value, limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
+			try pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: isHeld(runtime, slot))
 		}
-		return nil
+		if let valueName = try valueConstraintName(&runtime, value) {
+			// A hash that holds its values to a type shows as the
+			// declaration that makes such a hash.
+			return declarationText("my \(valueName) %", result.texts, itemized: itemized)
+		}
+		return (itemized ? "${" : "{") + result.texts.joined(separator: ", ") + "}"
 	}
 
 	// Whether `.raku` writes a value as a structure of elements, which may
@@ -566,6 +604,8 @@ enum ObjectForms {
 	// `"key" => value` otherwise, and `:key` or `:!key` for a name with a
 	// `Bool` value that is held in no container.
 	static func pairText(_ runtime: inout Runtime, _ pair: Value) throws(Raise) -> String {
+		// A pair is in no row of structures, and may hold itself.
+		try runtime.requireNativeStack()
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(pair)

@@ -759,12 +759,12 @@ extension CodeGenerator {
 			var info = infos[index]
 			var changed = false
 			if info.defaultCode < 0, let value = parameter.defaultValue, CodeGenerator.canCompileTwice(value),
-				let code = compileValueCode(value, &runtime)
+				let code = try compileValueCode(value, &runtime)
 			{
 				info.defaultCode = Int32(builder.constant(rooted: .object(code)).index)
 				changed = true
 			}
-			if info.constraint < 0, let code = compileConditionCode(parameter, &runtime) {
+			if info.constraint < 0, let code = try compileConditionCode(parameter, &runtime) {
 				info.constraint = Int32(builder.constant(rooted: .object(code)).index)
 				changed = true
 			}
@@ -1359,9 +1359,10 @@ extension CodeGenerator {
 	// frame empty.
 	//
 	// Nil when the expression does not compile this way; the parameter
-	// then has no such code, and the call is not touched.
+	// then has no such code, and the call is not touched. A text nested
+	// too deep is no such case: that error is thrown on.
 	@inline(never)
-	mutating func compileValueCode(_ value: Expr, _ runtime: inout Runtime) -> ObjRef? {
+	mutating func compileValueCode(_ value: Expr, _ runtime: inout Runtime) throws -> ObjRef? {
 		let position = value.range.lowerBound
 		beginFunction(kind: .block, name: "", parameterCount: 0, closureType: .block, at: position)
 		defer { endFunction() }
@@ -1375,6 +1376,9 @@ extension CodeGenerator {
 			runtime.heap.protect(.object(made))
 			return made
 		} catch {
+			if CodeGenerator.isNestedTooDeep(error) {
+				throw error
+			}
 			return nil
 		}
 	}
@@ -1383,15 +1387,23 @@ extension CodeGenerator {
 	// code of one argument that says whether the value meets it: what a
 	// program gets that asks the parameter for its constraints. Nil for
 	// a parameter with a literal, a subset, several conditions or none,
-	// and for a condition that cannot be compiled a second time.
+	// and for a condition that cannot be compiled a second time; a text
+	// nested too deep is thrown on, as in `compileValueCode`.
 	@inline(never)
-	mutating func compileConditionCode(_ parameter: Parameter, _ runtime: inout Runtime) -> ObjRef? {
+	mutating func compileConditionCode(_ parameter: Parameter, _ runtime: inout Runtime) throws -> ObjRef? {
 		guard !parameter.isLiteral, parameter.constraints.count == 1, subsetType(of: parameter, runtime) == nil,
 			conditionType(of: parameter, runtime) == nil, CodeGenerator.canCompileTwice(parameter.constraints[0].expression)
 		else {
 			return nil
 		}
-		return (try? compileRefinement(parameter.constraints[0], name: "", &runtime))?.code
+		do {
+			return try compileRefinement(parameter.constraints[0], name: "", &runtime).code
+		} catch {
+			if CodeGenerator.isNestedTooDeep(error) {
+				throw error
+			}
+			return nil
+		}
 	}
 
 	// MARK: Signatures that stand alone
@@ -1472,7 +1484,7 @@ extension CodeGenerator {
 				info.defaultCode = Int32(descriptor.constant(rooted: .object(code)).index)
 			}
 			if !extendsCoreTypes, info.defaultCode < 0, let value = parameter.defaultValue, CodeGenerator.canCompileTwice(value),
-				!CodeGenerator.namesVariable(value), let code = compileValueCode(value, &runtime)
+				!CodeGenerator.namesVariable(value), let code = try compileValueCode(value, &runtime)
 			{
 				// Only a default that names no variable: the parameters
 				// of a signature nobody calls have no registers to be

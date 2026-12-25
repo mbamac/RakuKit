@@ -1043,6 +1043,10 @@ extension Runtime {
 			pushHashElement(argument, item: heldByArray, into: elements)
 			return
 		}
+		// A list among the elements is flattened by this function
+		// calling itself: one level of the native stack for each level
+		// of the nesting.
+		try requireNativeStack()
 		if isSeq(argument) || isRange(argument) {
 			let scope = heap.openScope()
 			defer { heap.closeScope(scope) }

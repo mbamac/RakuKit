@@ -199,6 +199,7 @@ enum ValueIdentity {
 	// arguments, of the container of one that has it, then those of its
 	// named arguments by name in order: `Capture|(Int|1)|a(Int|2)`.
 	static func captureWhich(_ runtime: inout Runtime, _ capture: Value) throws(Raise) -> String {
+		try runtime.requireNativeStack()
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(capture)
@@ -243,6 +244,7 @@ enum ValueIdentity {
 		if slot.isContainer {
 			return nil
 		}
+		try runtime.requireNativeStack()
 		let key = try whichText(&runtime, runtime.heap.decont(runtime.heap.pairKey(pair.ref)))
 		let value = try whichText(&runtime, slot)
 		guard key.isValue && value.isValue else {
@@ -253,12 +255,16 @@ enum ValueIdentity {
 
 	// The identity of a value told by what it holds, or nil for another
 	// value, or one whose identity cannot be told (its failure is
-	// dropped).
-	static func valueWhich(_ runtime: inout Runtime, _ value: Value) -> String? {
+	// dropped, unless it is one that has to be passed on:
+	// `Support.mustPassOn`).
+	static func valueWhich(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> String? {
 		do {
 			let which = try whichText(&runtime, value)
 			return which.isValue ? which.text : nil
 		} catch {
+			if Support.mustPassOn(runtime) {
+				throw error
+			}
 			if runtime.takeFailure() == nil {
 				_ = runtime.takeFault()
 			}
@@ -285,7 +291,7 @@ enum ValueIdentity {
 		if let answer = try runtime.identityThroughMethod(arguments[0], arguments[1]) {
 			return .bool(answer)
 		}
-		return .bool(identical(&runtime, arguments[0], arguments[1]))
+		return .bool(try identical(&runtime, arguments[0], arguments[1]))
 	}
 
 	// Two `Num`s with the same bits, or two NaNs.
@@ -300,7 +306,10 @@ enum ValueIdentity {
 	/// Types differ for `1 === 1.0` and `1 === True`; a `Num` compares its
 	/// bits, so `0e0` and `-0e0` differ while every NaN is identical, and
 	/// so does each part of a `Complex`.
-	static func identical(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) -> Bool {
+	///
+	/// Pairs and captures whose identity cannot be told are not identical;
+	/// the only failures thrown are those of `Support.mustPassOn`.
+	static func identical(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Bool {
 		let a = runtime.heap.decont(lhs)
 		let b = runtime.heap.decont(rhs)
 		if a.isNum && b.isNum {
@@ -327,7 +336,7 @@ enum ValueIdentity {
 			// An allomorph is also its number: `IntStr.new(1, "x")` and
 			// `IntStr.new(2, "x")` differ.
 			if Allomorphs.isAllomorph(runtime, a) && Allomorphs.isAllomorph(runtime, b) {
-				return identical(&runtime, Allomorphs.numericPart(runtime, a), Allomorphs.numericPart(runtime, b))
+				return try identical(&runtime, Allomorphs.numericPart(runtime, a), Allomorphs.numericPart(runtime, b))
 			}
 			return true
 		}
@@ -336,7 +345,7 @@ enum ValueIdentity {
 		}
 		// A range is a value: two with the same ends are one.
 		if runtime.isRange(a) && runtime.isRange(b) {
-			return RangeMethods.identical(&runtime, a, b)
+			return try RangeMethods.identical(&runtime, a, b)
 		}
 		if runtime.heap.isBigInt(a) && runtime.heap.isBigInt(b) {
 			return runtime.intCompare(a, b) == 0
@@ -361,7 +370,7 @@ enum ValueIdentity {
 		// A capture, and a pair, of values told by what they hold is such a
 		// value too.
 		if (runtime.isCapture(a) && runtime.isCapture(b)) || (runtime.heap.isPair(a) && runtime.heap.isPair(b)) {
-			guard let left = valueWhich(&runtime, a), let right = valueWhich(&runtime, b) else {
+			guard let left = try valueWhich(&runtime, a), let right = try valueWhich(&runtime, b) else {
 				return false
 			}
 			return left == right

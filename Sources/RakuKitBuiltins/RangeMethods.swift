@@ -564,7 +564,7 @@ enum RangeMethods {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(range)
-		let index = runtime.heap.keep(wanted < 0 ? .int(0) : lastIndex(&runtime, range))
+		let index = runtime.heap.keep(try wanted < 0 ? .int(0) : lastIndex(&runtime, range))
 		switch form {
 		case "k":
 			return index
@@ -576,7 +576,7 @@ enum RangeMethods {
 	}
 
 	// The last index of a range, `Inf` when it cannot be counted.
-	static func lastIndex(_ runtime: inout Runtime, _ range: Value) -> Value {
+	static func lastIndex(_ runtime: inout Runtime, _ range: Value) throws(Raise) -> Value {
 		if runtime.isInfiniteRange(range.ref) {
 			return .num(.infinity)
 		}
@@ -587,6 +587,9 @@ enum RangeMethods {
 			}
 			return runtime.intSubtract(count, .int(1))
 		} catch {
+			if Support.mustPassOn(runtime) {
+				throw error
+			}
 			// What cannot be counted has no last index to give.
 			_ = runtime.takeFault()
 			return .num(.infinity)
@@ -748,7 +751,7 @@ enum RangeMethods {
 				do {
 					subject = runtime.heap.keep(try runtime.numify(topic))
 				} catch {
-					if runtime.isTakePending {
+					if Support.mustPassOn(runtime) {
 						throw error
 					}
 					if runtime.takeFailure() == nil {
@@ -798,7 +801,7 @@ enum RangeMethods {
 				low = lowOrder
 				high = highOrder
 			} catch {
-				if runtime.isTakePending {
+				if Support.mustPassOn(runtime) {
 					throw error
 				}
 				if runtime.takeFailure() == nil {
@@ -846,11 +849,13 @@ enum RangeMethods {
 
 	/// Whether two ranges are the same value: of one type, with ends that
 	/// are the same values, leaving out the same ends.
-	static func identical(_ runtime: inout Runtime, _ a: Value, _ b: Value) -> Bool {
-		runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b)
-			&& runtime.rangeFlags(a.ref) == runtime.rangeFlags(b.ref)
-			&& ValueIdentity.identical(&runtime, runtime.rangeLowerEnd(a.ref), runtime.rangeLowerEnd(b.ref))
-			&& ValueIdentity.identical(&runtime, runtime.rangeUpperEnd(a.ref), runtime.rangeUpperEnd(b.ref))
+	static func identical(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool {
+		guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b), runtime.rangeFlags(a.ref) == runtime.rangeFlags(b.ref),
+			try ValueIdentity.identical(&runtime, runtime.rangeLowerEnd(a.ref), runtime.rangeLowerEnd(b.ref))
+		else {
+			return false
+		}
+		return try ValueIdentity.identical(&runtime, runtime.rangeUpperEnd(a.ref), runtime.rangeUpperEnd(b.ref))
 	}
 
 	/// Whether two ranges are equivalent: of one type, with equivalent ends,

@@ -677,6 +677,10 @@ extension Runtime {
 	mutating func gatherRows(
 		of rows: Value, into leaves: ObjRef, _ sizes: [Int], level: Int, offset: Int, _ array: ObjRef
 	) throws(Raise) {
+		// One level of the native stack for each dimension, and the
+		// number of dimensions can come from data (a shape that is
+		// computed).
+		try requireNativeStack()
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		var whole = heap.decont(rows)

@@ -171,6 +171,13 @@ extension Parser {
 	/// Reads an infix operator and, directly after it, the `=` that turns
 	/// it into an assignment operator.
 	func infixSpelling(at position: Int, lenient: Bool, endingBy end: Int? = nil) -> InfixSpelling? {
+		// The readers of metaoperators come back here for the operator
+		// underneath, once for every mark and every bracket in a row.
+		// None of them can throw, so a row too long for the stack reads
+		// as no operator, and the next place that can report does.
+		if nesting.refuses() {
+			return nil
+		}
 		guard let spelling = infixCore(at: position, lenient: lenient, endingBy: end) else {
 			return nil
 		}

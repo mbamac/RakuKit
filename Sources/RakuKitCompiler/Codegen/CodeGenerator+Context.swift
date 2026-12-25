@@ -199,6 +199,36 @@ extension CodeGenerator {
 		throw SyntaxError(.custom(typeName: "X::SecurityPolicy::Eval", fields: [], message: text), at: position, in: source)
 	}
 
+	// Refuses a program whose text nests deeper than the native stack has
+	// room for: the generator follows the tree by calling itself, and
+	// running off the end of the stack would take the process down.
+	// `emitExpression` and `emitStatement` ask, which every cycle of the
+	// emission passes through; the node at `position` is the one named.
+	//
+	// A function of its own, never inlined: the test and the error it
+	// makes stay out of the frames of the two callers, which every level
+	// of a nested program pays for.
+	@inline(never)
+	mutating func requireNestingRoom(at position: Int, _ runtime: inout Runtime) throws {
+		if runtime.nativeStackIsExhausted() {
+			throw SyntaxError(.nestedTooDeep, at: position, in: source)
+		}
+	}
+
+	// Whether an error of the compilation says that the text nests too
+	// deep. Code that takes a failed compilation of a part for "this part
+	// has no code of its own" asks, and passes that error on: it is about
+	// the whole unit.
+	static func isNestedTooDeep(_ error: any Error) -> Bool {
+		if let error = error as? SyntaxError {
+			return error.kind == .nestedTooDeep
+		}
+		if let failure = error as? ParseFailure {
+			return failure.primary.kind == .nestedTooDeep
+		}
+		return false
+	}
+
 	// A call of `EVAL` by name with one text: the text is compiled where
 	// the call stands, as a block of this place, and the code it gave is
 	// called by the instruction that calls any code. `context` names

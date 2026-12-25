@@ -303,6 +303,7 @@ enum Ordering {
 		let rightDefined = runtime.heap.isDefined(b)
 		if leftDefined && rightDefined {
 			if runtime.heap.isPair(a) && runtime.heap.isPair(b) {
+				try runtime.requireNativeStack()
 				let byKey = try compare(&runtime, runtime.heap.pairKey(a.ref), runtime.heap.pairKey(b.ref))
 				if byKey != 0 {
 					return byKey
@@ -461,6 +462,7 @@ enum Ordering {
 	// operand are computed one at a time, only as far as the first
 	// difference or the end of the shorter operand.
 	static func compareIterables(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Int {
+		try runtime.requireNativeStack()
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		let left = try runtime.heap.keep(orderedElements(&runtime, a))
@@ -1046,6 +1048,7 @@ enum Ordering {
 				ends = (runtime.rangeLowerEnd(element.ref), runtime.rangeUpperEnd(element.ref))
 				excluded = runtime.rangeFlags(element.ref)
 			} else if runtime.heap.isList(element) || runtime.isSeq(element) {
+				try runtime.requireNativeStack()
 				try refuseLazy(&runtime, element, ".minmax")
 				let elements = try runtime.heap.keep(ListOrdering.elements(&runtime, element))
 				let inner = try runtime.heap.keep(minmax(&runtime, elements, function: function, comparator: comparator))

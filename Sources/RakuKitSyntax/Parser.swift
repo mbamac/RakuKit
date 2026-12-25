@@ -108,6 +108,25 @@ public struct Parser {
 	/// other stars under one operator.
 	var sawHyperWhatever = false
 
+	/// How far down the stack the reading may go, and whether it got there.
+	let nesting: NestingWatch
+
+	/// What the rewriting of stars is handed for an expression without
+	/// two stars written together: only the watch on the stack. One
+	/// object for all such expressions, since nothing is ever noted in it.
+	let plainStars: WhateverIssues
+
+	/// The height of the tallest tree among the expressions completed since
+	/// this was last set to zero, with a level for what holds it. A row of operators
+	/// builds a tree as tall as the row is long without the parser
+	/// descending at all, so the stack does not bound that height; it is
+	/// counted instead, through the terms an expression is made of
+	/// (``Operand/height``), and bounded where the tree grows.
+	var nestedHeight = 0
+
+	/// How many types are being read, one inside the other.
+	var typeDepth = 0
+
 	/// Set once the program has declared a term by its symbol, as in
 	/// `sub term:<x²>` and `my \term:<x²> = …`. Such a symbol may start like
 	/// a word and go on with what no word holds, so from then on the table
@@ -350,6 +369,9 @@ public struct Parser {
 		self.environment = environment
 		self.operators = operators
 		self.enclosingObject = environment.enclosingObject()
+		let nesting = NestingWatch(environment.nestingLimit())
+		self.nesting = nesting
+		self.plainStars = WhateverIssues(takesHyper: false, watch: nesting)
 		if enclosingObject != nil {
 			// The whole text is part of the body of a method.
 			selfDepth = 1
@@ -459,6 +481,37 @@ public struct Parser {
 	/// The error for a construct of the language that is not handled yet.
 	func notYetImplemented(_ feature: String, at position: Int) -> SyntaxError {
 		return makeError(.notYetImplemented(feature: feature), at: position)
+	}
+
+	// MARK: Nesting
+
+	/// Refuses to descend any further when the stack is nearly used up,
+	/// or when a pass that cannot throw found it so.
+	///
+	/// Every way the parser can call itself goes through one of seven
+	/// functions. Five of them can throw and ask this first: a term, a
+	/// statement, a signature, a type and an atom of a regex. Two cannot
+	/// throw: the reader of an operator made from other operators, and
+	/// the rewriting of stars. Those ask the watch themselves, stop where
+	/// they are, and leave the report to the next call of this function.
+	///
+	/// It is a function of its own, never inlined, so that the functions
+	/// that stay on the stack through every level keep nothing for it.
+	@inline(never)
+	mutating func refuseDeepNesting() throws {
+		if nesting.refuses() {
+			throw makeError(.nestedTooDeep, at: lexer.position)
+		}
+	}
+
+	/// Refuses a tree of operators too tall to be walked, and to be
+	/// released, from where the parser stands.
+	/// - Parameter height: The height of the tree.
+	@inline(never)
+	mutating func refuseTallTree(_ height: Int) throws {
+		if nesting.refuses(levels: height) {
+			throw makeError(.nestedTooDeep, at: lexer.position)
+		}
 	}
 
 	// MARK: Scopes
@@ -795,6 +848,7 @@ public struct Parser {
 
 	/// Parses a statement with the labels in front of it; the cursor is on its first character.
 	mutating func parseStatement() throws -> Statement {
+		try refuseDeepNesting()
 		let start = lexer.position
 		var labels: [StatementLabel] = []
 		while let label = try parseLabel() {
@@ -864,6 +918,14 @@ public struct Parser {
 	mutating func parseBraceStatement() throws -> Statement? {
 		if lexer.matches("{*}") {
 			return nil
+		}
+		// The block may turn out to be the first term of an expression,
+		// which then takes what was counted so far as the height of that
+		// term: so only the block is counted here.
+		let outerHeight = nestedHeight
+		nestedHeight = 0
+		defer {
+			nestedHeight = max(outerHeight, nestedHeight)
 		}
 		let (block, facts) = try parseBlockWithFacts()
 		let continues = try blockContinuesAsExpression()
@@ -1788,7 +1850,13 @@ public struct Parser {
 		// by the time the block runs, the variable is there.
 		let outerInitializing = initializingVariables
 		initializingVariables = []
+		// Blocks that stand beside each other are no levels of one tree.
+		let outerHeight = nestedHeight
+		nestedHeight = 0
 		let statements = try parseBlockStatementList()
+		nestedHeight += NestingLimit.levelsOfBlock
+		try refuseTallTree(nestedHeight)
+		nestedHeight = max(outerHeight, nestedHeight)
 		initializingVariables = outerInitializing
 		bracesAreValues = outerBraces
 		expressionStopper = outerStopper

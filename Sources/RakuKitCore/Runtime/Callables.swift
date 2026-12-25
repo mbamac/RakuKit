@@ -306,6 +306,8 @@ extension Runtime {
 	/// - Returns: What the function returned.
 	/// - Throws: ``Raise`` when the function fails.
 	public mutating func callNative(_ native: NativeID, _ arguments: [Value]) throws(Raise) -> Value {
+		// Native code calling native code, as in `invoke`.
+		try requireNativeStack()
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		// At least one slot, so that the block has an address even without

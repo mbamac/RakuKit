@@ -850,6 +850,10 @@ extension Runtime {
 	// file. `argument` and both lists lie in rooted memory. The elements
 	// are added as the value holds them, containers included.
 	mutating func unpack(_ argument: Value, _ positional: Value, _ named: Value, _ names: inout [UInt32]) throws(Raise) {
+		// What a value stands for can stand for arguments in its turn
+		// (a `Capture` among those of a `Capture`): one level of the
+		// native stack for each.
+		try requireNativeStack()
 		let value = heap.decont(argument)
 		if isCapture(value) {
 			let list = heap.field(value.ref, CaptureObjectLayout.positional)
@@ -1184,7 +1188,15 @@ extension Runtime {
 	private mutating func asks(
 		_ carrier: Value, runnable: Bool, asksConditions: Bool, about topic: Value
 	) throws(Raise) -> Bool {
-		guard let unpacked = try? unpackCall(of: topic) else {
+		let unpacked: UnpackedCall
+		do {
+			unpacked = try unpackCall(of: topic)
+		} catch {
+			// Taking the topic apart runs code of the program; running
+			// out of room for calls there says nothing about the topic.
+			if exhaustionIsPending {
+				throw Raise()
+			}
 			clearPendingFailure()
 			return false
 		}
@@ -1230,6 +1242,11 @@ extension Runtime {
 			do {
 				try bindSignature(code, call, into: nil, dispatcher: .absent, chooser: .absent, previous: .absent)
 			} catch {
+				// Running out of room for calls says nothing about the
+				// arguments.
+				if exhaustionIsPending {
+					throw Raise()
+				}
 				clearPendingFailure()
 				return false
 			}
@@ -1245,6 +1262,9 @@ extension Runtime {
 		do {
 			try bindSignature(code, call, into: bound, dispatcher: .absent, chooser: .absent, previous: .absent)
 		} catch {
+			if exhaustionIsPending {
+				throw Raise()
+			}
 			clearPendingFailure()
 			return false
 		}
@@ -1283,7 +1303,17 @@ extension Runtime {
 				continue
 			}
 			let inner = heap.field(code, Int(parameter.subSignature))
-			guard heap.isInvocable(inner), let unpacked = try? unpackCall(of: argument) else {
+			guard heap.isInvocable(inner) else {
+				clearPendingFailure()
+				return false
+			}
+			let unpacked: UnpackedCall
+			do {
+				unpacked = try unpackCall(of: argument)
+			} catch {
+				if exhaustionIsPending {
+					throw Raise()
+				}
 				clearPendingFailure()
 				return false
 			}

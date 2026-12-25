@@ -105,6 +105,7 @@ enum JunctionMethods {
 			let value = runtime.listValue(parts.values.ref, index)
 			let result: Value
 			if runtime.heap.isJunction(value) {
+				try runtime.requireNativeStack()
 				result = try callEach(&runtime, value, arguments, named)
 			} else {
 				result = try callOne(&runtime, value, arguments, named)

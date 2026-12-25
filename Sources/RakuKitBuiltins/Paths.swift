@@ -821,7 +821,7 @@ enum Paths {
 		}
 		let topicType = runtime.heap.typeID(of: topic)
 		guard topicType != .null, runtime.heap.isDefined(topic), runtime.types.isSubtype(topicType, of: .cool) else {
-			return .bool(ValueIdentity.identical(&runtime, invocant, topic))
+			return .bool(try ValueIdentity.identical(&runtime, invocant, topic))
 		}
 		return .bool(absolute(runtime, invocant) == (try resolve(&runtime, topic)))
 	}
@@ -892,6 +892,8 @@ enum Paths {
 	static func collectPaths(_ runtime: inout Runtime, _ argument: Value, into paths: inout [(given: String, absolute: String)]) throws(Raise) {
 		let value = runtime.heap.decont(argument)
 		if runtime.heap.isList(value) {
+			// An array may hold itself.
+			try runtime.requireNativeStack()
 			try runtime.refuseLazy(value, "list", onto: "List")
 			var index = 0
 			while index < runtime.heap.listCount(value.ref) {
@@ -942,13 +944,15 @@ enum Paths {
 	// that fails, nil when the directory is there afterwards. A directory
 	// above that cannot be made is not reported: the reason is the one the
 	// system gives for the directory itself (`not a directory` below a
-	// file, `no such file or directory` below what could not be made).
+	// file, `no such file or directory` below what could not be made). A
+	// path longer than the system takes is left to the system to refuse,
+	// which also bounds how deep this calls itself.
 	static func makeDirectory(_ path: String, mode: mode_t = 0o777) -> String? {
 		if isDirectory(path) {
 			return nil
 		}
 		let parent = Text.split(path).directory
-		if parent != path && !parent.isEmpty && !isDirectory(parent) {
+		if path.utf8.count <= Int(PATH_MAX) && parent != path && !parent.isEmpty && !isDirectory(parent) {
 			_ = makeDirectory(parent, mode: mode)
 		}
 		if mkdir(path, mode) != 0 {

@@ -1139,6 +1139,10 @@ extension CodeGenerator {
 	// made, or found, when the code runs; the roles are composed into it
 	// the first time; the value is given the class, in place for `does`
 	// and as a copy for `but`; and what the roles brought is initialized.
+	//
+	// Never inlined: its caller is on the way of every nested operator,
+	// whose depth costs the frame of that caller.
+	@inline(never)
 	mutating func emitMixin(_ left: Expr, _ right: Expr, inPlace: Bool, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
 		// A value on the right that is, or may be, no role is mixed in as
 		// a value; when it turns out to be a role after all, the code

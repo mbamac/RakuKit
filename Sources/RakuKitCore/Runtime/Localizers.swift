@@ -361,10 +361,19 @@ extension Runtime {
 					// put back: the code of the proxy is given the value
 					// it gave before. That code runs and may fail; a
 					// failure here has nobody to go to.
+					//
+					// The scope may be ending because the native stack
+					// ran short: like a leave action, the code gets part
+					// of what is kept back there, or the variable would
+					// silently keep the value it was given meanwhile.
+					let lends = nativeStack.lend()
 					do {
 						try storeProxy(target.ref, saved)
 					} catch {
 						clearPendingFailure()
+					}
+					if lends {
+						nativeStack.endLending()
 					}
 					continue
 				}

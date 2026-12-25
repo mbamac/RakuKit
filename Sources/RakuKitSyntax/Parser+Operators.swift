@@ -1684,6 +1684,9 @@ extension Parser {
 		guard var result = values.popLast(), !values.isEmpty else {
 			throw notYetImplemented(unsupported, at: start)
 		}
+		// The flat list becomes assignments that hold one another.
+		nestedHeight += values.count
+		try refuseTallTree(nestedHeight)
 		let end = result.range.upperBound
 		for target in values.reversed() {
 			let kind: AssignmentKind
@@ -1755,7 +1758,7 @@ extension Parser {
 			try refuseAdverbOnLiteral(operands)
 		}
 		while let top = pending.last, top.comparisonPrecedence > .itemAssignment {
-			Parser.reduce(&operands, &pending)
+			try applyTopOperator(&operands, &pending)
 		}
 		guard let target = operands.popLast() else {
 			return false
@@ -1797,6 +1800,7 @@ extension Parser {
 				at: lexer.position)
 		}
 		operands.append(Operand(expression: Expr(kind: kind, range: range), isItemTarget: false, openChain: nil))
+		try raiseTop(&operands, above: target.height)
 		return true
 	}
 

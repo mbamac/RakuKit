@@ -86,12 +86,58 @@ enum TypeAndEquivalence {
 	/// their parts. A junction compares through its values
 	/// (`junctionEquivalent`). Anything else compares as `===` does.
 	///
-	/// A value that cannot be computed makes the answer false; the one
-	/// failure thrown on is a `take` of the code that computes it, on its
-	/// way to its `gather` (`Runtime.isTakePending`).
+	/// A value that cannot be computed makes the answer false; the only
+	/// failures thrown on are a `take` of the code that computes it, on its
+	/// way to its `gather`, and calls nested too deep
+	/// (`Support.mustPassOn`).
+	///
+	/// Structures within structures nest here on the native stack, and two
+	/// that hold themselves have no end. So this function only tells what
+	/// is compared how, and asks nothing that would put a copy of the
+	/// runtime into its frame; each kind of structure has a function of
+	/// its own, which asks for room before it goes down.
 	static func equivalent(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Bool {
 		let a = runtime.heap.decont(lhs)
 		let b = runtime.heap.decont(rhs)
+		if a.isInt && b.isInt {
+			return a.intValue == b.intValue
+		}
+		if a.isNum && b.isNum {
+			return ValueIdentity.identicalNums(a.numValue, b.numValue)
+		}
+		let leftIsType = a.isObject && runtime.heap.header(of: a.ref).isTypeObject
+		let rightIsType = b.isObject && runtime.heap.header(of: b.ref).isTypeObject
+		if a.isAbsent || b.isAbsent || leftIsType || rightIsType {
+			return undefinedEquivalent(&runtime, a, b)
+		}
+		if runtime.heap.isJunction(a) || runtime.heap.isJunction(b) {
+			return try junctionEquivalent(&runtime, a, b)
+		}
+		if a.isObject && b.isObject {
+			if runtime.heap.isStr(a) && runtime.heap.isStr(b)
+				&& runtime.heap.typeID(of: a) == .str && runtime.heap.typeID(of: b) == .str
+			{
+				return runtime.heap.string(of: a) == runtime.heap.string(of: b)
+			}
+			if runtime.heap.isList(a) && runtime.heap.isList(b) {
+				return try listsEquivalent(&runtime, a, b)
+			}
+			if runtime.heap.isPair(a) && runtime.heap.isPair(b) {
+				return try pairsEquivalent(&runtime, a, b)
+			}
+			if runtime.heap.isHash(a) && runtime.heap.isHash(b) {
+				return try hashesEquivalent(&runtime, a, b)
+			}
+			if runtime.heap.typeID(of: a) == .seq && runtime.heap.typeID(of: b) == .seq {
+				return try sequencesEquivalent(&runtime, a, b)
+			}
+		}
+		return try othersEquivalent(&runtime, a, b)
+	}
+
+	// Two values of which at least one is a type object, or no value at all.
+	@inline(never)
+	static func undefinedEquivalent(_ runtime: inout Runtime, _ a: Value, _ b: Value) -> Bool {
 		if a.isAbsent || b.isAbsent {
 			if a.isAbsent && b.isAbsent {
 				return true
@@ -100,149 +146,179 @@ enum TypeAndEquivalence {
 			let other = a.isAbsent ? b : a
 			return Support.isTypeObject(runtime, other) && runtime.heap.typeID(of: other) == .any
 		}
-		let leftIsType = Support.isTypeObject(runtime, a)
-		let rightIsType = Support.isTypeObject(runtime, b)
-		if leftIsType || rightIsType {
-			return leftIsType && rightIsType && runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b)
-		}
-		if runtime.isJunction(a) || runtime.isJunction(b) {
-			return try junctionEquivalent(&runtime, a, b)
-		}
-		if runtime.heap.isList(a) && runtime.heap.isList(b) {
-			if a == b {
-				return true
-			}
-			guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) else {
-				return false
-			}
-			// Arrays with a shape are equivalent only with the same one.
-			if (runtime.heap.isShaped(a) || runtime.heap.isShaped(b)) && runtime.shape(of: a.ref) != runtime.shape(of: b.ref) {
-				return false
-			}
-			// The elements computed so far say nothing about the rest: a
-			// lazy object is equivalent to itself only.
-			if runtime.reach(of: a) >= .lazy || runtime.reach(of: b) >= .lazy {
-				return false
-			}
-			// Elements nobody called lazy are computed as far as the
-			// comparison goes: one past the end of the shorter list.
-			var index = 0
-			do {
-				while true {
-					let inLeft = try runtime.firstElements(of: a, index + 1) > index
-					let inRight = try runtime.firstElements(of: b, index + 1) > index
-					if inLeft != inRight {
-						return false
-					}
-					if !inLeft {
-						return true
-					}
-					// An element of an array that was never assigned counts
-					// as the default of the array's elements.
-					let left = runtime.listValue(a.ref, index)
-					let right = runtime.listValue(b.ref, index)
-					if !(try equivalent(&runtime, left, right)) {
-						return false
-					}
-					index += 1
-				}
-			} catch {
-				if runtime.isTakePending {
-					throw error
-				}
-				// A list whose values cannot be computed is equivalent to
-				// nothing; its failure is dropped.
-				if runtime.takeFailure() == nil {
-					_ = runtime.takeFault()
-				}
-				return false
-			}
-		}
-		// Sequences: the values of both, side by side, up to the first
-		// pair that differs. One that is lazy is not read, and is
-		// equivalent to itself only.
-		if runtime.isSeq(a) && runtime.isSeq(b) {
-			if a == b {
-				return true
-			}
-			if runtime.isLazySource(a) || runtime.isLazySource(b) {
-				return false
-			}
-			do {
-				try runtime.claimSeq(a)
-				try runtime.claimSeq(b)
-				// The values a sequence has produced stay with it, so
-				// each lives as long as its operand.
-				var index = 0
-				var same = true
-				while true {
-					let left = try runtime.seqValue(a, at: index)
-					let right = try runtime.seqValue(b, at: index)
-					if left.isAbsent || right.isAbsent {
-						same = left.isAbsent && right.isAbsent
-						break
-					}
-					if !(try equivalent(&runtime, left, right)) {
-						same = false
-						break
-					}
-					index += 1
-				}
-				Support.endReading(&runtime, a, b)
-				return same
-			} catch {
-				if runtime.isTakePending {
-					Support.readAgain(&runtime, a, b)
-					throw error
-				}
-				// A sequence that cannot be read is equivalent to
-				// nothing; its failure is dropped.
-				if runtime.takeFailure() == nil {
-					_ = runtime.takeFault()
-				}
-				return false
-			}
-		}
-		// Pairs: equivalent keys and equivalent values.
-		if runtime.heap.isPair(a) && runtime.heap.isPair(b) {
-			if a == b {
-				return true
-			}
-			guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) else {
-				return false
-			}
-			guard try equivalent(&runtime, runtime.heap.pairKey(a.ref), runtime.heap.pairKey(b.ref)) else {
-				return false
-			}
-			return try equivalent(&runtime, runtime.heap.pairValue(a.ref), runtime.heap.pairValue(b.ref))
-		}
-		// Hashes: the same type, the same keys, equivalent values under
-		// each key; the order of the keys does not matter.
-		if runtime.heap.isHash(a) && runtime.heap.isHash(b) {
-			if a == b {
-				return true
-			}
-			guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b),
-				runtime.heap.hashCount(a.ref) == runtime.heap.hashCount(b.ref)
-			else {
-				return false
-			}
-			var entry = 0
-			while entry < runtime.heap.hashEntryCount(a.ref) {
-				let key = runtime.heap.hashEntryKey(a.ref, entry)
-				if !key.isAbsent {
-					let other = runtime.hashFind(b.ref, runtime.heap.string(of: key))
-					if other.isAbsent {
-						return false
-					}
-					if !(try equivalent(&runtime, runtime.heap.hashEntrySlot(a.ref, entry), other)) {
-						return false
-					}
-				}
-				entry += 1
-			}
+		return Support.isTypeObject(runtime, a) && Support.isTypeObject(runtime, b)
+			&& runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b)
+	}
+
+	// Two positional objects: the same type, equivalent elements.
+	@inline(never)
+	static func listsEquivalent(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool {
+		if a == b {
 			return true
 		}
+		guard elementsDecide(&runtime, a, b) else {
+			return false
+		}
+		try runtime.requireNativeStack()
+		// Elements nobody called lazy are computed as far as the
+		// comparison goes: one past the end of the shorter list.
+		var index = 0
+		do {
+			while true {
+				let inLeft = try runtime.firstElements(of: a, index + 1) > index
+				let inRight = try runtime.firstElements(of: b, index + 1) > index
+				if inLeft != inRight {
+					return false
+				}
+				if !inLeft {
+					return true
+				}
+				// An element of an array that was never assigned counts
+				// as the default of the array's elements.
+				let left = runtime.listValue(a.ref, index)
+				let right = runtime.listValue(b.ref, index)
+				if !(try equivalent(&runtime, left, right)) {
+					return false
+				}
+				index += 1
+			}
+		} catch {
+			return try notEquivalent(&runtime, after: error)
+		}
+	}
+
+	// Whether two different positional objects have to be compared element
+	// by element; when not, they are not equivalent.
+	@inline(never)
+	static func elementsDecide(_ runtime: inout Runtime, _ a: Value, _ b: Value) -> Bool {
+		guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) else {
+			return false
+		}
+		// Arrays with a shape are equivalent only with the same one.
+		if (runtime.heap.isShaped(a) || runtime.heap.isShaped(b)) && runtime.shape(of: a.ref) != runtime.shape(of: b.ref) {
+			return false
+		}
+		// The elements computed so far say nothing about the rest: a
+		// lazy object is equivalent to itself only.
+		return runtime.reach(of: a) < .lazy && runtime.reach(of: b) < .lazy
+	}
+
+	// The answer for structures whose values could not be computed: they
+	// are equivalent to nothing, and the failure is dropped, unless it is
+	// one that has to be thrown on (`Support.mustPassOn`).
+	@inline(never)
+	static func notEquivalent(_ runtime: inout Runtime, after error: Raise) throws(Raise) -> Bool {
+		if Support.mustPassOn(runtime) {
+			throw error
+		}
+		if runtime.takeFailure() == nil {
+			_ = runtime.takeFault()
+		}
+		return false
+	}
+
+	// Two objects of the type `Seq`: the values of both, side by side, up
+	// to the first pair that differs. One that is lazy is not read, and is
+	// equivalent to itself only.
+	@inline(never)
+	static func sequencesEquivalent(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool {
+		// The caller has looked at the type alone: this question copies the
+		// runtime, which its frame has to be kept free of.
+		guard runtime.isSeq(a) && runtime.isSeq(b) else {
+			return try othersEquivalent(&runtime, a, b)
+		}
+		if a == b {
+			return true
+		}
+		if runtime.isLazySource(a) || runtime.isLazySource(b) {
+			return false
+		}
+		// Asked before either is taken, so that both can still be read
+		// when there is no room.
+		try runtime.requireNativeStack()
+		do {
+			try runtime.claimSeq(a)
+			try runtime.claimSeq(b)
+			// The values a sequence has produced stay with it, so
+			// each lives as long as its operand.
+			var index = 0
+			var same = true
+			while true {
+				let left = try runtime.seqValue(a, at: index)
+				let right = try runtime.seqValue(b, at: index)
+				if left.isAbsent || right.isAbsent {
+					same = left.isAbsent && right.isAbsent
+					break
+				}
+				if !(try equivalent(&runtime, left, right)) {
+					same = false
+					break
+				}
+				index += 1
+			}
+			Support.endReading(&runtime, a, b)
+			return same
+		} catch {
+			if runtime.isTakePending {
+				Support.readAgain(&runtime, a, b)
+				throw error
+			}
+			return try notEquivalent(&runtime, after: error)
+		}
+	}
+
+	// Two pairs: equivalent keys and equivalent values.
+	@inline(never)
+	static func pairsEquivalent(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool {
+		if a == b {
+			return true
+		}
+		guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) else {
+			return false
+		}
+		try runtime.requireNativeStack()
+		guard try equivalent(&runtime, runtime.heap.pairKey(a.ref), runtime.heap.pairKey(b.ref)) else {
+			return false
+		}
+		return try equivalent(&runtime, runtime.heap.pairValue(a.ref), runtime.heap.pairValue(b.ref))
+	}
+
+	// Two hashes: the same type, the same keys, equivalent values under
+	// each key; the order of the keys does not matter.
+	@inline(never)
+	static func hashesEquivalent(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool {
+		if a == b {
+			return true
+		}
+		guard runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b),
+			runtime.heap.hashCount(a.ref) == runtime.heap.hashCount(b.ref)
+		else {
+			return false
+		}
+		try runtime.requireNativeStack()
+		var entry = 0
+		while entry < runtime.heap.hashEntryCount(a.ref) {
+			let key = runtime.heap.hashEntryKey(a.ref, entry)
+			if !key.isAbsent {
+				let other = runtime.hashFind(b.ref, runtime.heap.string(of: key))
+				if other.isAbsent {
+					return false
+				}
+				if !(try equivalent(&runtime, runtime.heap.hashEntrySlot(a.ref, entry), other)) {
+					return false
+				}
+			}
+			entry += 1
+		}
+		return true
+	}
+
+	// Two defined values that are no two structures of one of the kinds
+	// above. What a capture holds and the ends of a range are compared
+	// through `equivalent` again, which asks for room where they are
+	// structures.
+	@inline(never)
+	static func othersEquivalent(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool {
 		if Paths.isPath(runtime, a) && Paths.isPath(runtime, b) {
 			return Paths.equivalent(runtime, a, b)
 		}
@@ -261,7 +337,7 @@ enum TypeAndEquivalence {
 			let sameParts = runtime.heap.complexParts(of: a) == runtime.heap.complexParts(of: b)
 			return a == b || (runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) && sameParts)
 		}
-		if ValueIdentity.identical(&runtime, a, b) {
+		if try ValueIdentity.identical(&runtime, a, b) {
 			return true
 		}
 		// Signatures and parameters: what they ask of a call.
@@ -288,7 +364,9 @@ enum TypeAndEquivalence {
 	// be, and the junction of the answers is taken for its truth. With
 	// two junctions the one whose values are taken first is the left
 	// `all` or `none`, then the right one, then the left one.
+	@inline(never)
 	static func junctionEquivalent(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool {
+		try runtime.requireNativeStack()
 		let leftParts = runtime.junctionParts(a)
 		let rightParts = runtime.junctionParts(b)
 		var threadsLeft = leftParts != nil
@@ -323,8 +401,8 @@ enum TypeAndEquivalence {
 	}
 
 	// Whether two values have the same `.raku` text. A `.raku` that fails
-	// makes them different; its failure is dropped, all but a `take` on
-	// its way to its `gather`.
+	// makes them different; its failure is dropped, unless it is one that
+	// has to be passed on (`Support.mustPassOn`).
 	static func sameRakuForm(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool {
 		let raku = runtime.symbols.intern("raku")
 		do {
@@ -332,7 +410,7 @@ enum TypeAndEquivalence {
 			let right = try runtime.stringify(runtime.callMethod(raku, on: b))
 			return left == right
 		} catch {
-			if runtime.isTakePending {
+			if Support.mustPassOn(runtime) {
 				throw error
 			}
 			if runtime.takeFailure() == nil {
@@ -488,7 +566,7 @@ enum TypeAndEquivalence {
 		if runtime.heap.typeID(of: invocant) == .mu, runtime.heap.typeID(of: topic) == .mu, Support.isTypeObject(runtime, topic) {
 			return .bool(true)
 		}
-		let identical = ValueIdentity.identical(&runtime, invocant, arguments[1])
+		let identical = try ValueIdentity.identical(&runtime, invocant, arguments[1])
 		if !identical && runtime.isJunction(arguments[1]) {
 			// Matched with each value of the junction instead.
 			throw runtime.junctionRefused(arguments[1])
@@ -770,6 +848,8 @@ enum TypeAndEquivalence {
 	static func matchWithHyper(
 		_ runtime: inout Runtime, _ patterns: Value, _ elements: Value, _ patternAt: Int, _ elementAt: Int
 	) throws(Raise) -> Bool {
+		// One level for every run of `**`.
+		try runtime.requireNativeStack()
 		let accepts = runtime.symbols.intern("ACCEPTS")
 		var p = patternAt
 		var e = elementAt
@@ -842,7 +922,7 @@ enum TypeAndEquivalence {
 		do {
 			number = try runtime.numifyAny(topic)
 		} catch {
-			if runtime.isTakePending {
+			if Support.mustPassOn(runtime) {
 				throw error
 			}
 			_ = runtime.takeFault()

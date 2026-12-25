@@ -18,6 +18,12 @@ extension Parser {
 		/// this precedence may still extend. A chain in parentheses is a
 		/// different node and is never extended.
 		var openChain: Precedence?
+		/// How tall the tree of operators under the expression is, the
+		/// trees of the expressions its terms hold included: one more
+		/// than the tallest operand for every operator applied. Whoever
+		/// replaces an operand by something built on it carries the
+		/// height over (``raiseTop(_:above:)``).
+		var height = 0
 	}
 
 	/// An infix operator that waits for its right operand.
@@ -168,6 +174,13 @@ extension Parser {
 		var pending: [PendingOperator] = []
 		var expectsRightOperand = afterInfix
 		var leadingTerm = leading
+		// The heights of the expressions around this one are set aside:
+		// what is counted from here on belongs to this expression. A term
+		// the caller parsed has left its height there, so it is kept.
+		let outerHeight = nestedHeight
+		if leading == nil {
+			nestedHeight = 0
+		}
 		// A pair written with a colon binds like an item assignment; only
 		// where that still belongs to this expression can the pair go to an
 		// operator instead of to the subscript in front of it.
@@ -207,7 +220,7 @@ extension Parser {
 				}
 			}
 		}
-		return try finishExpression(&operands, &pending)
+		return try finishExpression(&operands, &pending, outerHeight: outerHeight)
 	}
 
 	// MARK: The steps of an expression
@@ -247,22 +260,69 @@ extension Parser {
 	/// Applies the operators that are left and gives the expression they
 	/// leave, with its stars turned into the code they stand for and its
 	/// feeds into calls.
+	/// - Parameter outerHeight: What ``nestedHeight`` was when the expression began.
 	@inline(never)
-	mutating func finishExpression(_ operands: inout [Operand], _ pending: inout [PendingOperator]) throws -> Expr {
+	mutating func finishExpression(
+		_ operands: inout [Operand],
+		_ pending: inout [PendingOperator],
+		outerHeight: Int
+	) throws -> Expr {
 		while !pending.isEmpty {
-			Parser.reduce(&operands, &pending)
+			try applyTopOperator(&operands, &pending)
 		}
 		guard let result = operands.first else {
 			throw makeError(.confused(reason: "Confused"), at: lexer.position)
 		}
+		// What was parsed between the operands (the middle of a
+		// conditional, the arguments of a call after a dot) hangs
+		// somewhere under the result; it is counted as if under its
+		// deepest place.
+		let height = result.height + nestedHeight
+		try refuseTallTree(height)
+		// One more for whatever holds the expression: a pair of
+		// parentheses makes no operator and is a level all the same.
+		nestedHeight = max(outerHeight, height + 1)
 		let expression =
-			try sawHyperWhatever ? curryingHyperWhatever(result.expression) : Parser.curryingWhatever(result.expression)
+			try sawHyperWhatever
+			? curryingHyperWhatever(result.expression) : Parser.curryingWhatever(result.expression, plainStars)
+		if nesting.isExhausted {
+			throw makeError(.nestedTooDeep, at: lexer.position)
+		}
 		if Parser.isFeed(expression) {
 			// The feed operators bind loosest of all, so a feed is always
-			// the whole of the expression it stands in.
+			// the whole of the expression it stands in. Its stages, a
+			// flat list so far, become calls that hold one another.
+			if case .listInfix(_, let stages) = expression.kind {
+				try refuseTallTree(height + stages.count)
+				nestedHeight = max(nestedHeight, height + stages.count + 1)
+			}
 			return try feedCalls(expression)
 		}
 		return expression
+	}
+
+	/// Applies the operator on top of the stack to its operands, and
+	/// refuses the tree that makes when it has grown too tall. A row of
+	/// operators is applied in a loop, so this is where its tree grows.
+	@inline(never)
+	mutating func applyTopOperator(_ operands: inout [Operand], _ pending: inout [PendingOperator]) throws {
+		Parser.reduce(&operands, &pending)
+		if let height = operands.last?.height, nesting.refuses(levels: height) {
+			throw makeError(.nestedTooDeep, at: lexer.position)
+		}
+	}
+
+	/// Notes that the operand on top of the stack was built on one of the
+	/// given height, and refuses it when that makes it too tall.
+	@inline(never)
+	mutating func raiseTop(_ operands: inout [Operand], above height: Int) throws {
+		guard !operands.isEmpty else {
+			return
+		}
+		operands[operands.count - 1].height = height + 1
+		if nesting.refuses(levels: height + 1) {
+			throw makeError(.nestedTooDeep, at: lexer.position)
+		}
 	}
 
 	/// Reads what follows an operand: an infix operator, which is put on
@@ -369,6 +429,7 @@ extension Parser {
 		let statement = Statement(kind: .expression(list), range: range)
 		operands.append(
 			Operand(expression: Expr(kind: .parentheses([statement]), range: range), isItemTarget: false, openChain: nil))
+		try raiseTop(&operands, above: first.height)
 	}
 
 	/// Applies the waiting operators that bind tighter than an incoming
@@ -383,14 +444,14 @@ extension Parser {
 		_ pending: inout [PendingOperator]
 	) throws {
 		while let top = pending.last, top.comparisonPrecedence > entry.precedence {
-			Parser.reduce(&operands, &pending)
+			try applyTopOperator(&operands, &pending)
 		}
 		if let top = pending.last, top.comparisonPrecedence == entry.precedence {
 			switch entry.associativity {
 			case .non:
 				throw makeError(.nonAssociative(left: top.symbol, right: entry.symbol), at: infixStart)
 			case .left, .chain:
-				Parser.reduce(&operands, &pending)
+				try applyTopOperator(&operands, &pending)
 			case .list:
 				if top.symbol != entry.symbol {
 					throw makeError(.nonListAssociative(left: top.symbol, right: entry.symbol), at: infixStart)
@@ -462,6 +523,7 @@ extension Parser {
 		if let target = operands.popLast() {
 			let expression = Parser.apply(.methodCall(suffix), to: target.expression)
 			operands.append(Operand(expression: expression, isItemTarget: target.isItemTarget, openChain: nil))
+			try raiseTop(&operands, above: target.height)
 		}
 	}
 
@@ -543,7 +605,7 @@ extension Parser {
 			return false
 		}
 		while let top = pending.last, top.comparisonPrecedence > power.precedence {
-			Parser.reduce(&operands, &pending)
+			try applyTopOperator(&operands, &pending)
 		}
 		let infix = PendingInfix(
 			entry: power, range: exponent.range, comparisonPrecedence: power.precedence,
@@ -555,12 +617,13 @@ extension Parser {
 		var isFolded = false
 		while let postfix = try parsePostfix(afterNumber: false) {
 			if !isFolded {
-				Parser.reduce(&operands, &pending)
+				try applyTopOperator(&operands, &pending)
 				isFolded = true
 			}
 			if let target = operands.popLast() {
 				let applied = Parser.apply(postfix, to: target.expression)
 				operands.append(Operand(expression: applied, isItemTarget: false, openChain: nil))
+				try raiseTop(&operands, above: target.height)
 			}
 		}
 		return true
@@ -621,6 +684,7 @@ extension Parser {
 			let expression = Expr(
 				kind: .methodCallAssignment(call), range: target.expression.range.union(suffix.range))
 			operands.append(Operand(expression: expression, isItemTarget: target.isItemTarget, openChain: nil))
+			try raiseTop(&operands, above: target.height)
 		}
 	}
 
@@ -663,6 +727,8 @@ extension Parser {
 			Operand(
 				expression: Expr(kind: .assignment(assignment), range: whole),
 				isItemTarget: target.isItemTarget, openChain: nil))
+		// The assignment and the call under it.
+		try raiseTop(&operands, above: target.height + 1)
 	}
 
 	/// Parses a `.=` whose method is named by a quoted string; the cursor
@@ -696,6 +762,8 @@ extension Parser {
 			Operand(
 				expression: Expr(kind: .assignment(assignment), range: whole),
 				isItemTarget: target.isItemTarget, openChain: nil))
+		// The assignment and the call under it.
+		try raiseTop(&operands, above: target.height + 1)
 	}
 
 	/// The digits a superscript digit stands for, by scalar value.
@@ -781,9 +849,15 @@ extension Parser {
 		// no copy of the parser is made for the call.
 		var prefixes: [PendingPrefix] = []
 		let term: TermResult
+		// What ``nestedHeight`` has counted between the operands so far;
+		// the term counts from zero. A term the caller parsed has been
+		// counted already, together with whatever stood before it.
+		var heightBetweenOperands = -1
 		if let leading {
 			term = leading
 		} else {
+			heightBetweenOperands = nestedHeight
+			nestedHeight = 0
 			try collectPrefixes(into: &prefixes)
 			guard let parsed = try parseTerm() else {
 				throw missingOperandError(after: prefixes, afterInfix: afterInfix)
@@ -813,7 +887,9 @@ extension Parser {
 				try refuseDoubleClosureOfBlock(term.expression, calledBy: postfixes)
 			}
 		}
-		try pushOperand(term, prefixes: prefixes, postfixes: postfixes, into: &operands, pending: &pending)
+		try pushOperand(
+			term, prefixes: prefixes, postfixes: postfixes, heightBetweenOperands: heightBetweenOperands,
+			into: &operands, pending: &pending)
 	}
 
 	/// Reads the prefix operators in front of a term, and the space
@@ -917,13 +993,19 @@ extension Parser {
 		_ term: TermResult,
 		prefixes: [PendingPrefix],
 		postfixes: [PostfixOperation],
+		heightBetweenOperands: Int,
 		into operands: inout [Operand],
 		pending: inout [PendingOperator]
 	) throws {
 		// A scalar variable with anything applied after it no longer makes an
 		// `=` an item assignment: `$x[0] = 1, 2` assigns the list.
 		let isItemTarget = term.isItemTarget && postfixes.isEmpty
-		operands.append(Operand(expression: term.expression, isItemTarget: isItemTarget, openChain: nil))
+		// The term is as tall as the tallest expression parsed inside it
+		// and inside what is applied to it; what was counted between the
+		// operands before it is counted on.
+		operands.append(
+			Operand(expression: term.expression, isItemTarget: isItemTarget, openChain: nil, height: nestedHeight))
+		nestedHeight = max(heightBetweenOperands, 0)
 
 		// Whichever of the outermost prefix and the outermost postfix binds
 		// looser is applied last, so it goes on the stack first.
@@ -1149,6 +1231,9 @@ extension Parser {
 			try refuseForeignMatchOperator(at: position)
 		}
 		guard let match = infixOperator(at: position, reportingRefusals: true) else {
+			if nesting.isExhausted {
+				throw makeError(.nestedTooDeep, at: position)
+			}
 			if lexer.peek() == "[" {
 				// Where an operator is expected, a bracket holds one. A
 				// subscript that was meant stands directly after its term.
@@ -1371,13 +1456,19 @@ extension Parser {
 					? matchedForTruth(operand.expression) : operand.expression
 				expression = Expr(kind: .prefix(reference, asked), range: whole)
 			}
-			operands.append(Operand(expression: expression, isItemTarget: operand.isItemTarget, openChain: nil))
+			operands.append(
+				Operand(
+					expression: expression, isItemTarget: operand.isItemTarget, openChain: nil,
+					height: operand.height + 1))
 		case .postfix(let operation):
 			guard let operand = operands.popLast() else {
 				return
 			}
 			let expression = apply(operation, to: operand.expression)
-			operands.append(Operand(expression: expression, isItemTarget: operand.isItemTarget, openChain: nil))
+			operands.append(
+				Operand(
+					expression: expression, isItemTarget: operand.isItemTarget, openChain: nil,
+					height: operand.height + 1))
 		case .infix(let infix):
 			reduceInfix(infix, &operands, &pending)
 		}
@@ -1433,6 +1524,10 @@ extension Parser {
 			let wanted = operatorCount + (infix.lacksRightOperand ? 0 : 1)
 			let count = min(wanted, operands.count)
 			let members = operands[(operands.count - count)...].map { $0.expression }
+			var tallest = 0
+			for member in operands[(operands.count - count)...] where member.height > tallest {
+				tallest = member.height
+			}
 			operands.removeLast(count)
 			var range = infix.range
 			for member in members {
@@ -1444,7 +1539,7 @@ extension Parser {
 					meta.shape, to: members, itemTargets: members.map { _ in false }, operatorRange: infix.range,
 					range: range)
 			}
-			operands.append(Operand(expression: expression, isItemTarget: false, openChain: nil))
+			operands.append(Operand(expression: expression, isItemTarget: false, openChain: nil, height: tallest + 1))
 			return
 		}
 
@@ -1452,6 +1547,13 @@ extension Parser {
 			return
 		}
 		let range = left.expression.range.union(right.expression.range)
+		// Every branch below puts one operand in the place of the two.
+		let height = max(left.height, right.height) + 1
+		defer {
+			if !operands.isEmpty {
+				operands[operands.count - 1].height = height
+			}
+		}
 
 		if let meta = infix.meta {
 			operands.append(metaOperand(meta, infix, left, right))

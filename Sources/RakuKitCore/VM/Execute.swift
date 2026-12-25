@@ -92,6 +92,11 @@ extension Runtime {
 	// Runs a closure, a code object or a dispatcher to completion on top of
 	// the current frames.
 	mutating func callCode(_ callee: ObjRef, _ argumentBase: UnsafePointer<Value>, _ argumentCount: Int) throws(Raise) -> Value {
+		// The loop entered below runs on the native stack, above whatever
+		// native code made this call: a chain of such calls ends here,
+		// as one of frames ends in `pushFrame`, while the error can still
+		// be reported.
+		try requireNativeStack()
 		let task = self.task
 		let savedTop = task.pointee.top
 		let savedDepth = task.pointee.frameCount

@@ -291,7 +291,7 @@ enum NativeArrays {
 	static func refused(
 		_ runtime: inout Runtime, _ error: Raise, _ value: Value, in array: Value, kind: String, operation: String
 	) -> Raise {
-		guard !runtime.isTakePending, let name = elementTypeName(runtime, of: runtime.heap.typeID(of: array)),
+		guard !Support.mustPassOn(runtime), let name = elementTypeName(runtime, of: runtime.heap.typeID(of: array)),
 			let element = runtime.findType(named: name)
 		else {
 			return error
@@ -486,7 +486,7 @@ enum NativeArrays {
 		do {
 			return try array(&runtime, of: mapped, like: invocant)
 		} catch {
-			if runtime.isTakePending {
+			if Support.mustPassOn(runtime) {
 				throw error
 			}
 			if runtime.takeFailure() == nil {

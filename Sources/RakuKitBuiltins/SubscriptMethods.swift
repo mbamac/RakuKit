@@ -143,6 +143,8 @@ enum SubscriptMethods {
 	static func goDeeper(
 		_ runtime: inout Runtime, _ name: String, _ operation: Operation, on target: Value, _ key: Value, _ rest: [Value]
 	) throws(Raise) -> Value {
+		// One level for every dimension.
+		try runtime.requireNativeStack()
 		if operation == .exists || operation == .delete {
 			guard try runtime.elementExists(target, at: key, positional: true) else {
 				return operation == .exists ? .bool(false) : runtime.nilValue

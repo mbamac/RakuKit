@@ -651,6 +651,13 @@ extension Parser {
 			}
 
 			var interpolated: StringSegment? = nil
+			// The parts of a text stand side by side: the text is as tall
+			// as its tallest part, so each part is counted from zero.
+			let outerHeight = nestedHeight
+			nestedHeight = 0
+			defer {
+				nestedHeight = max(outerHeight, nestedHeight)
+			}
 			switch scalar {
 			case "{" where language.closure:
 				// The closing brace of the block ends no statement, even at the end of a line.
@@ -771,6 +778,10 @@ extension Parser {
 		guard let variable else {
 			throw makeError(.nonVariableDollar, at: start)
 		}
+		// The tree grows here without the parser descending: a node for
+		// the sigil and one for what it takes.
+		nestedHeight += 2 * sigils.count
+		try refuseTallTree(nestedHeight)
 		var expression = try interpolatedReference(variable)
 		for (offset, sigil) in sigils.enumerated().reversed() {
 			let range = SourceRange(start + offset, lexer.position)
@@ -1000,6 +1011,14 @@ extension Parser {
 	/// cursor is just past the variable.
 	mutating func parseInterpolationPostfixes(on base: Expr) throws -> Expr {
 		var expression = base
+		// Every postfix puts one more node over the expression, without
+		// the parser descending for it. What was counted so far is the
+		// height of the expression alone: whoever reads the parts of a
+		// text counts each part from zero.
+		var height = nestedHeight
+		defer {
+			nestedHeight = max(nestedHeight, height)
+		}
 		while true {
 			let start = lexer.position
 			let operation: PostfixOperation
@@ -1062,6 +1081,8 @@ extension Parser {
 				return expression
 			}
 			expression = Parser.apply(operation, to: expression)
+			height += 1
+			try refuseTallTree(height)
 		}
 	}
 

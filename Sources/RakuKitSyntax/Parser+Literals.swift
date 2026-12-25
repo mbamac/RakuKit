@@ -511,10 +511,16 @@ extension Parser {
 		var expression = term.expression
 		if term.acceptsPostfix {
 			var isFirst = true
+			// Every postfix puts one more node over the term, without the
+			// parser descending for it.
+			var height = nestedHeight
 			while let postfix = try parsePostfix(afterNumber: term.isNumber && isFirst) {
 				expression = Parser.apply(postfix, to: expression)
 				isFirst = false
+				height += 1
+				try refuseTallTree(height)
 			}
+			nestedHeight = max(nestedHeight, height)
 		}
 		let arguments = ArgumentList(arguments: [.positional(expression)], range: expression.range)
 		return TermResult(expression: Expr(kind: .capture(arguments), range: SourceRange(start, lexer.position)))

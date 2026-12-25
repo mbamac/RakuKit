@@ -72,6 +72,7 @@ extension Parser {
 		if lexer.isAtEnd {
 			return nil
 		}
+		try refuseDeepNesting()
 		let start = lexer.position
 		let next = lexer.peek()
 

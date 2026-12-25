@@ -1064,6 +1064,9 @@ extension Parser {
 			parseRegexWordRun(into: &atoms, context)
 			return
 		}
+		// Everything else may hold a pattern of its own: a group, an
+		// assertion, an alias, a separator.
+		try refuseDeepNesting()
 
 		switch next {
 		case "^":

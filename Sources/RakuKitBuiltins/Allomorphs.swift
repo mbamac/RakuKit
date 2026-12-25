@@ -175,6 +175,9 @@ enum Allomorphs {
 		do {
 			number = try runtime.numifyAny(value)
 		} catch {
+			if Support.mustPassOn(runtime) {
+				throw error
+			}
 			// Text that is not a number is not an error here.
 			_ = runtime.takeFault()
 			return value

@@ -1601,6 +1601,7 @@ struct CodeGenerator {
 	}
 
 	mutating func emitStatement(_ statement: Statement, into target: Register, _ runtime: inout Runtime) throws {
+		try requireNestingRoom(at: statement.range.lowerBound, &runtime)
 		builder.currentLine = source.line(at: statement.range.lowerBound)
 		// Meant for this statement and for nothing nested in it.
 		let collecting = loopValueIsRead

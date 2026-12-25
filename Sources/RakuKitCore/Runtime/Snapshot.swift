@@ -561,5 +561,6 @@ extension Runtime {
 		("random", .transient),
 		("deferralSupport", .snapshot),
 		("routineCandidates", .baseline),
+		("nativeStack", .transient),
 	]
 }

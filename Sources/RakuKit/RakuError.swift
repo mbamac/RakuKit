@@ -38,9 +38,10 @@ public struct RakuError: Error, Sendable, Equatable, CustomStringConvertible {
 	static let exitTypeName = "RakuKit::Exit"
 
 	/// The name of the Raku exception type, for example `X::Syntax::Confused`
-	/// or `X::AdHoc`. Three names stand for failures that are no Raku
-	/// exceptions: `RakuKit::InternalError`, a failure of the interpreter
-	/// itself, which the program could not have caught;
+	/// or `X::AdHoc`. Three names are no exception types of Raku:
+	/// `RakuKit::InternalError`, a failure of the interpreter itself or a
+	/// limit of it the program ran into, for example calls nested too deep
+	/// (a `CATCH` of the program takes it like any other error);
 	/// `RakuKit::InvalidArgument`, a use of the API that cannot work, for
 	/// example a call on a value that belongs to no interpreter; and
 	/// `RakuKit::Exit`, which tells a host procedure that the program it

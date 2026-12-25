@@ -199,7 +199,8 @@ enum ExceptionForms {
 
 	// The message of an exception as the forms show it: what its method
 	// `message` gives, as a text; nil when that is undefined or the method
-	// fails. `exception` lies in rooted memory.
+	// fails. A failure that says nothing about the exception is passed on
+	// (`Support.mustPassOn`). `exception` lies in rooted memory.
 	static func messageText(_ runtime: inout Runtime, _ exception: Value) throws(Raise) -> String? {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -208,6 +209,9 @@ enum ExceptionForms {
 		do {
 			answer = runtime.heap.keep(try runtime.callMethod(name, on: exception))
 		} catch {
+			if Support.mustPassOn(runtime) {
+				throw error
+			}
 			_ = runtime.takeFault()
 			return nil
 		}
@@ -423,6 +427,8 @@ enum ExceptionForms {
 			let text = try runtime.stringify(value)
 			return text.contains("e") ? text : text + "e0"
 		}
+		// From here on the value may hold others, itself among them.
+		try runtime.requireNativeStack()
 		if runtime.isException(value) {
 			return try exceptionJSON(&runtime, value)
 		}

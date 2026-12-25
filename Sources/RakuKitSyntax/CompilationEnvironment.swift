@@ -273,6 +273,14 @@ public protocol CompilationEnvironment: AnyObject {
 	/// The parser asks once before it reads anything, and again after
 	/// every `use` and `import` statement.
 	func traitModifiersAreVisible() -> Bool
+
+	/// How far down the stack of the current thread the reading of a text
+	/// may go.
+	///
+	/// The parser asks once, when it is created, on the thread it then
+	/// works on. Text nested deeper than the limit allows is refused with
+	/// an error instead of running the stack out.
+	func nestingLimit() -> NestingLimit
 }
 
 /// The pragmas that give a type written without `:D`, `:U` or `:_` one of
@@ -400,6 +408,12 @@ extension CompilationEnvironment {
 	/// No: an environment that loads no modules sees only what the text declares.
 	public func traitModifiersAreVisible() -> Bool {
 		return false
+	}
+
+	/// No limit: an environment that knows nothing about the thread it
+	/// runs on lets the text nest as deep as it is written.
+	public func nestingLimit() -> NestingLimit {
+		return .none
 	}
 
 	/// None: an environment that loads no modules imports no operators.

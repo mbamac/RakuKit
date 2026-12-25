@@ -1283,6 +1283,19 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		return type
 	}
 
+	/// How deep the parser may go on the native stack: the address the
+	/// runtime itself stops native code at, on the thread the unit is
+	/// compiled on. The same for a unit compiled inside another (a
+	/// module, a `BEGIN`, a text handed to `EVAL`), which starts lower on
+	/// the same stack and so has less room. Without a runtime there is
+	/// nobody to ask, and no limit.
+	public func nestingLimit() -> NestingLimit {
+		guard let runtime else {
+			return NestingLimit(lowestAddress: 0)
+		}
+		return NestingLimit(lowestAddress: runtime.pointee.nativeStackFloor() ?? 0)
+	}
+
 	/// What the parser is told about a text compiled inside a method: the
 	/// class, and the attributes the text may name. The attributes are
 	/// those the class declares itself; for a class that roles were
@@ -1777,6 +1790,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		do {
 			unit = try Compiler.compile(module.text, name: module.name, asModule: name, in: &runtime.pointee, modules: modules)
 		} catch let failure as ParseFailure {
+			if failure.primary.kind == .nestedTooDeep {
+				// The module was read deep on the native stack because
+				// of where it is used. The unit that uses it fails with
+				// the same error, at the place of the `use`.
+				runtime.pointee.failModule(name, typeName: "X::Comp::AdHoc", message: failure.primary.message)
+				throw SyntaxError(.nestedTooDeep, at: place.position, in: place.source)
+			}
 			// The whole report of the module, with its heading, is what
 			// the unit that uses it fails with.
 			let message = failure.report(style: .plain)

@@ -51,6 +51,20 @@ extension Parser {
 		/// Where an operator stands that has two stars written together
 		/// (`**`) among its operands next to another star or routine.
 		var mixedHyperAt: Int? = nil
+
+		/// Whether two stars written together are taken over by the
+		/// operators around them; otherwise they stay the value they are.
+		let takesHyper: Bool
+
+		/// Tells when the stack is nearly used up. The rewriting goes down
+		/// a row of operators one call per operator and cannot throw: it
+		/// then leaves the rest as it is, and the parser reports.
+		let watch: NestingWatch?
+
+		init(takesHyper: Bool, watch: NestingWatch?) {
+			self.takesHyper = takesHyper
+			self.watch = watch
+		}
 	}
 
 	/// The routine of the library that makes the routine an operator
@@ -64,7 +78,7 @@ extension Parser {
 	@inline(never)
 	mutating func curryingHyperWhatever(_ expression: Expr) throws -> Expr {
 		sawHyperWhatever = false
-		let issues = WhateverIssues()
+		let issues = WhateverIssues(takesHyper: true, watch: nesting)
 		let rewritten = Parser.curryingWhatever(expression, issues)
 		if let position = issues.mixedHyperAt {
 			throw makeError(
@@ -99,9 +113,13 @@ extension Parser {
 	/// Only the nodes the expression parser builds from operators are
 	/// looked into. A term is left as it is: what stands in parentheses,
 	/// in an argument list or in a block was rewritten when it was parsed.
-	/// - Parameter issues: Takes what only the parser can report; without
-	///   it, two stars written together stay the value they are.
+	/// - Parameter issues: Takes what only the parser can report, and says
+	///   whether two stars written together are taken over; without it
+	///   they stay the value they are, and nothing watches the stack.
 	static func curryingWhatever(_ expression: Expr, _ issues: WhateverIssues? = nil) -> Expr {
+		if let watch = issues?.watch, watch.refusesWalk() {
+			return expression
+		}
 		let range = expression.range
 		switch expression.kind {
 		case .prefix(let reference, let operand):
@@ -460,7 +478,7 @@ extension Parser {
 			if policy.takesStar, case .term("*") = inner.kind {
 				rewritten.append(Expr(kind: .whateverParameter(parameterCount), range: inner.range))
 				parameterCount += 1
-			} else if policy.takesStar, issues != nil, case .term("**") = inner.kind {
+			} else if policy.takesStar, issues?.takesHyper == true, case .term("**") = inner.kind {
 				// Two stars written together stand for every argument in
 				// turn: the operator is applied to one argument at a time.
 				rewritten.append(Expr(kind: .whateverParameter(parameterCount), range: inner.range))

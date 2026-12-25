@@ -190,7 +190,7 @@ enum CoreAutothreading {
 		index = 0
 		while index < count {
 			// The elements stay reachable from the source.
-			runtime.appendJunctionValues(runtime.heap.listSlot(source.ref, Int64(index)), to: turns)
+			try runtime.appendJunctionValues(runtime.heap.listSlot(source.ref, Int64(index)), to: turns)
 			index += 1
 		}
 		return turns
@@ -386,11 +386,22 @@ extension Runtime {
 	// Whether what is pending is a failure a call can be made over for:
 	// an exception of the program's kind, and not the end of the memory
 	// calls are made in.
+	//
+	// It changes nothing: it is `mutating` because it is asked for every
+	// operator that meets a junction, and a getter that is not would be
+	// handed a copy of the whole runtime where it is not inlined. For the
+	// same reason only the kind of the failure is read here: comparing the
+	// failure with nil copies its description. The class of the exception,
+	// which `exhaustionIsPending` reads, comes last.
 	var threadingApplies: Bool {
-		guard let fault = pendingFault, fault.code != .stackExhausted else {
-			return false
+		mutating get {
+			guard let code = pendingFault?.code, code != .stackExhausted,
+				pendingCategory == ExceptionCategories.catch.rawValue
+			else {
+				return false
+			}
+			return !exiting && !returning && !resuming && !exhaustionIsPending
 		}
-		return pendingCategory == ExceptionCategories.catch.rawValue && !exiting && !returning && !resuming
 	}
 
 	// Whether a parameter does not take a junction as it is.
@@ -656,6 +667,9 @@ extension Runtime {
 			return nil
 		}
 		clearPendingFailure()
+		// A junction among the values of a junction is threaded by this
+		// function calling itself: one level of the native stack each.
+		try requireNativeStack()
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		// Roots protected in a row are adjacent.
@@ -711,36 +725,55 @@ extension Runtime {
 	// Appends an element to the turns of a loop: a junction gives its
 	// values, each looked at the same way; anything else goes in as it is.
 	// The element is reachable from rooted memory, as the list is.
-	mutating func appendJunctionValues(_ element: Value, to turns: Value) {
+	//
+	// Junctions nest without a bound, one level of the native stack each:
+	// a nesting the stack has no room for is the error of calls nested
+	// too deep.
+	mutating func appendJunctionValues(_ element: Value, to turns: Value) throws(Raise) {
 		guard let parts = CoreJunctions.parts(self, heap.decont(element)) else {
 			listPush(turns, element)
 			return
 		}
+		try requireNativeStack()
 		let count = heap.listCount(parts.values)
 		var index = 0
 		while index < count {
-			appendJunctionValues(heap.listSlot(parts.values, Int64(index)), to: turns)
+			try appendJunctionValues(heap.listSlot(parts.values, Int64(index)), to: turns)
 			index += 1
 		}
 	}
 
 	// Whether every value of a junction is a container, or a junction of
 	// containers: what a subscript with a junction of keys gives.
+	//
+	// The junctions still to look at are kept in a list of their own, not
+	// on the native stack: the question is asked where nothing can fail,
+	// and junctions nest without a bound. Nothing is allocated on the
+	// heap meanwhile, so the references stay good.
 	func holdsOnlyContainers(_ junction: ObjRef) -> Bool {
-		let values = heap.field(junction, JunctionLayout.values)
-		guard values.isObject else {
-			return false
-		}
-		let count = heap.listCount(values.ref)
-		var index = 0
-		while index < count {
-			let slot = heap.listSlot(values.ref, Int64(index))
-			if !slot.isContainer && !(heap.isJunction(slot) && holdsOnlyContainers(slot.ref)) {
+		var waiting: [ObjRef] = [junction]
+		while let next = waiting.popLast() {
+			let values = heap.field(next, JunctionLayout.values)
+			guard values.isObject else {
 				return false
 			}
-			index += 1
+			let count = heap.listCount(values.ref)
+			if count == 0 {
+				return false
+			}
+			var index = 0
+			while index < count {
+				let slot = heap.listSlot(values.ref, Int64(index))
+				if !slot.isContainer {
+					guard heap.isJunction(slot) else {
+						return false
+					}
+					waiting.append(slot.ref)
+				}
+				index += 1
+			}
 		}
-		return count > 0
+		return true
 	}
 
 	// Assigns a value to every container a junction holds. The junction

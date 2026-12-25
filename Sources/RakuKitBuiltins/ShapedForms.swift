@@ -261,6 +261,10 @@ enum ShapedForms {
 		_ runtime: inout Runtime, _ array: Value, _ sizes: [Int], level: Int, place: Int
 	) throws(Raise) -> String {
 		let isLeafRow = level == sizes.count - 1
+		if !isLeafRow {
+			// One level for every dimension.
+			try runtime.requireNativeStack()
+		}
 		let step = stride(sizes, level)
 		var parts: [String] = []
 		var index = 0
@@ -298,6 +302,10 @@ enum ShapedForms {
 		_ runtime: inout Runtime, _ array: Value, _ sizes: [Int], level: Int, place: Int
 	) throws(Raise) -> String {
 		let isLeafRow = level == sizes.count - 1
+		if !isLeafRow {
+			// One level for every dimension.
+			try runtime.requireNativeStack()
+		}
 		let step = stride(sizes, level)
 		var parts: [String] = []
 		var index = 0

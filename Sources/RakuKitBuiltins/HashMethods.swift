@@ -359,6 +359,7 @@ enum HashMethods {
 			runtime.listPush(elements, argument)
 			return
 		}
+		try runtime.requireNativeStack()
 		let holdsItems = runtime.heap.isArray(list)
 		var index = 0
 		// Counted on every turn: producing a sequence further in runs code,
