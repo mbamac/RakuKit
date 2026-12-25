@@ -438,13 +438,15 @@ public struct Runtime: ~Copyable {
 		installCoreJunctions()
 		defineBacktraceTypes()
 		installCoreStashes()
-		// What follows registers no type, and its native functions come
-		// after every other: the numbers of those before stay as they are.
+		// What follows registers one type, `Variable` (among the support
+		// of traits, which the support of phasers installs), and its
+		// native functions come after every other: the numbers of the
+		// types and native functions before stay as they are.
 		installCoreBacktraces()
 		installCorePhaserSupport()
 		installCoreSubscripts()
-		// The last two types of a new runtime, `Signature` and
-		// `HyperWhatever`, and the last native functions.
+		// Two types behind those, `Signature` and `HyperWhatever`, and
+		// native functions behind every one before.
 		installCoreBinding()
 		// No type, and native functions behind all the others.
 		installCoreAutothreading()
@@ -841,7 +843,13 @@ public struct Runtime: ~Copyable {
 	/// Resolves a method on a value by the type of the value. A container is
 	/// asked about its content.
 	///
+	/// Always inlined, in other modules as well: called as an ordinary
+	/// function it is handed a copy of the whole runtime structure, which
+	/// costs more than the lookup. What is left at the place of the call is
+	/// two reads of the heap and the lookup in the type table.
+	///
 	/// - Returns: The entry, or ``MethodEntry/absent``.
+	@inlinable @inline(__always)
 	public func findMethod(_ name: Symbol, on value: Value) -> MethodEntry {
 		let type = heap.typeID(of: heap.decont(value))
 		if type == .null {

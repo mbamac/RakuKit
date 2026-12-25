@@ -145,7 +145,56 @@ enum CoreOperators {
 			}
 			return coerced
 		}
+		if coerced != value, coerced.isBool || coerced.isObject {
+			return try coercedFurther(&runtime, coerced)
+		}
 		return try bridged(&runtime, value, coerced)
+	}
+
+	// What `.Numeric` gave when that is no number and not the operand
+	// itself: a text is numified, a `Bool` counts as 0 or 1, and another
+	// object is asked in turn. A row of objects that never ends in a
+	// number is given up on.
+	@inline(never)
+	static func coercedFurther(_ runtime: inout Runtime, _ first: Value) throws(Raise) -> Value {
+		var answer = first
+		var round = 0
+		while round < 16 {
+			if answer.isInt || answer.isNum {
+				return answer
+			}
+			if answer.isBool {
+				return .int(answer.boolValue ? 1 : 0)
+			}
+			if isNumberObject(runtime, answer) {
+				return answer
+			}
+			if runtime.heap.isStr(answer) {
+				// The number the text stands for, or its failure, thrown.
+				return try coerced(&runtime, answer)
+			}
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			runtime.heap.protect(answer)
+			let given: Value
+			do {
+				given = try runtime.callMethod(runtime.names.numeric, on: answer)
+			} catch {
+				runtime.failureIsPending = false
+				throw Raise()
+			}
+			let next = runtime.heap.decont(given)
+			if runtime.isFailure(next) {
+				throw runtime.raise(failure: next)
+			}
+			if next == answer {
+				return try bridged(&runtime, answer, next)
+			}
+			// Nothing allocates between here and the protection above.
+			answer = next
+			round += 1
+		}
+		throw runtime.fail(.invalidOperand, "Numeric of \(runtime.typeName(of: first)) never gives a number")
 	}
 
 	// The number behind an object that is a real number by its role and
@@ -303,6 +352,11 @@ enum CoreOperators {
 		// form are told apart here, so that they pay no call for it.
 		if mayComputeItself(runtime, lhs) || mayComputeItself(runtime, rhs),
 			let answer = try objectArithmetic(operation, &runtime, lhs, rhs)
+		{
+			return answer
+		}
+		if operation == .mod, asksForReal(runtime, lhs) || asksForReal(runtime, rhs),
+			let answer = try remainderThroughReal(&runtime, lhs, rhs)
 		{
 			return answer
 		}
@@ -583,6 +637,11 @@ enum CoreOperators {
 			case .greaterOrEqual: return order >= 0
 			}
 		}
+		if relation != .equal, asksForReal(runtime, lhs) || asksForReal(runtime, rhs),
+			let answer = try compareThroughReal(relation, &runtime, lhs, rhs)
+		{
+			return answer
+		}
 		let operands: NumericOperands
 		switch try coercedPair(&runtime, lhs, rhs) {
 		case .real(let real):
@@ -624,6 +683,97 @@ enum CoreOperators {
 			case .greaterOrEqual: return left >= right
 			}
 		}
+	}
+
+	// An operator that needs an order (`<`, `<=>`, `%`) takes an instance
+	// of a class of the program by its method `Real`, not by `Numeric`:
+	// an object without that method has no place in the order, whatever
+	// number it would give.
+
+	// Tells whether an operand is such an instance: an object that is
+	// neither a number, a text nor anything else the runtime keeps data
+	// for, of a class that is not one of the core types.
+	@inline(__always)
+	static func asksForReal(_ runtime: borrowing Runtime, _ operand: Value) -> Bool {
+		let value = runtime.heap.decont(operand)
+		guard value.isObject else {
+			return false
+		}
+		let header = runtime.heap.header(of: value.ref)
+		return !header.isTypeObject && header.payloadKind == .null && header.typeID.raw > lastFixedTypeNumber
+			&& runtime.types.isClass(header.typeID)
+	}
+
+	// The highest number among the types the runtime knows by number.
+	static let lastFixedTypeNumber: UInt32 = 35
+
+	// What the method `Real` of such an instance gives, not rooted; nil
+	// when it gives the instance itself, which is a number by its role
+	// and goes the way of those.
+	@inline(never)
+	static func realAnswer(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Value? {
+		let name = runtime.symbols.intern("Real")
+		guard runtime.findMethod(name, on: value).isPresent else {
+			throw runtime.raise(
+				.multiNoMatch,
+				"Cannot resolve caller Real(\(runtime.typeName(of: value)):D: ); none of these signatures matches:\n    (Mu:U \\v:: *%_)"
+			)
+		}
+		let answer = runtime.heap.decont(try runtime.callMethod(name, on: value))
+		return answer == value ? nil : answer
+	}
+
+	// The two operands with every such instance replaced by what its
+	// `Real` gives, compared. Nil when nothing was replaced.
+	@inline(never)
+	static func compareThroughReal(_ relation: Relation, _ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Bool? {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var left = runtime.heap.decont(lhs)
+		var right = runtime.heap.decont(rhs)
+		runtime.heap.protect(left)
+		runtime.heap.protect(right)
+		var replaced = false
+		if asksForReal(runtime, left), let answer = try realAnswer(&runtime, left) {
+			left = answer
+			runtime.heap.protect(left)
+			replaced = true
+		}
+		if asksForReal(runtime, right), let answer = try realAnswer(&runtime, right) {
+			right = answer
+			runtime.heap.protect(right)
+			replaced = true
+		}
+		guard replaced else {
+			return nil
+		}
+		return try compare(relation, &runtime, left, right)
+	}
+
+	// The same for the remainder.
+	@inline(never)
+	static func remainderThroughReal(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Value? {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var left = runtime.heap.decont(lhs)
+		var right = runtime.heap.decont(rhs)
+		runtime.heap.protect(left)
+		runtime.heap.protect(right)
+		var replaced = false
+		if asksForReal(runtime, left), let answer = try realAnswer(&runtime, left) {
+			left = answer
+			runtime.heap.protect(left)
+			replaced = true
+		}
+		if asksForReal(runtime, right), let answer = try realAnswer(&runtime, right) {
+			right = answer
+			runtime.heap.protect(right)
+			replaced = true
+		}
+		guard replaced else {
+			return nil
+		}
+		return try arithmetic(.mod, &runtime, left, right)
 	}
 
 	// The order of two objects of one type that is no number and no
@@ -675,7 +825,7 @@ enum CoreOperators {
 		// has to survive between the two coercions and the allocation.
 		let left: String
 		do {
-			left = try string(&runtime, lhs)
+			left = try operandText(&runtime, lhs)
 		} catch {
 			// A buffer has no text, so two of them end up here; asked only
 			// now, the question costs strings nothing.
@@ -685,8 +835,27 @@ enum CoreOperators {
 			runtime.clearPendingFailure()
 			return runtime.joinedBuffers(lhs, rhs)
 		}
-		let right = try string(&runtime, rhs)
+		let right = try operandText(&runtime, rhs)
 		return runtime.heap.makeStr(left + right)
+	}
+
+	// The text of an operand of `~`: an object of a class of the program
+	// that has a method `Stringy` written in the language is asked through
+	// it; every other value turns into text as it does anywhere. The
+	// operand lies in rooted memory.
+	@inline(never)
+	static func operandText(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> String {
+		let value = runtime.heap.decont(operand)
+		guard value.isObject, !runtime.heap.isStr(value), !runtime.heap.header(of: value.ref).isTypeObject,
+			let name = runtime.symbols.lookup("Stringy"), runtime.findMethod(name, on: value).kind == .code
+		else {
+			return try string(&runtime, operand)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let answer = try runtime.callMethod(name, on: value)
+		let kept = runtime.heap.keep(answer)
+		return try string(&runtime, kept)
 	}
 
 	/// The truth of any value.
@@ -713,6 +882,12 @@ enum CoreOperators {
 				// Asking a failure whether it is true is handling it.
 				runtime.markHandled(value)
 			}
+			// The type object of a class that has written a `Bool` of its
+			// own is asked; any other is false. None of the types the
+			// runtime knows by number has such a method.
+			if runtime.heap.header(of: value.ref).typeID.raw > lastFixedTypeNumber, writesOwnBool(&runtime, value, over: .mu) {
+				return try ownTruth(&runtime, value)
+			}
 			return false
 		}
 		if runtime.heap.isStr(value) && runtime.heap.header(of: value.ref).typeID == .str {
@@ -724,8 +899,12 @@ enum CoreOperators {
 		}
 		if runtime.heap.isBigInt(value) {
 			// Zero is nearly always a small Int; the one that is not is a
-			// zero a role was mixed into.
-			return runtime.heap.bigIntView(value).count != 0
+			// zero a role was mixed into. An `Int` of another type than
+			// `Int` itself, a mixin or an instance of a class derived
+			// from it, may have a `Bool` of its own, which is asked.
+			if runtime.heap.header(of: value.ref).typeID == .int || !writesOwnBool(&runtime, value, over: .int) {
+				return runtime.heap.bigIntView(value).count != 0
+			}
 		}
 		let entry = runtime.findMethod(runtime.names.bool, on: value)
 		guard entry.isPresent else {
@@ -733,8 +912,36 @@ enum CoreOperators {
 			return true
 		}
 		try runtime.produceAhead(of: value, 1)
+		return try ownTruth(&runtime, value)
+	}
+
+	// Tells whether the type of a value has a method `Bool` written in the
+	// language that is not the one a base type has: a class of the program
+	// that says what its truth is, or a role with such a method mixed into
+	// a value. `value` is an object without a container.
+	@inline(never)
+	static func writesOwnBool(_ runtime: inout Runtime, _ value: Value, over base: TypeID) -> Bool {
+		let name = runtime.names.bool
+		let found = runtime.types.findMethod(name, in: runtime.heap.header(of: value.ref).typeID)
+		guard found.kind == .code else {
+			return false
+		}
+		let general = runtime.types.findMethod(name, in: base)
+		return !(general.kind == .code && general.code == found.code)
+	}
+
+	// The truth a value gives through its method `Bool`, which it has.
+	// `value` is without a container.
+	@inline(never)
+	static func ownTruth(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> Bool {
 		let returned = try runtime.callMethod(runtime.names.bool, on: value)
 		let answer = runtime.heap.decont(returned)
+		if !answer.isBool, answer != value,
+			answer.isInt || answer.isNum || (answer.isObject && (runtime.heap.isStr(answer) || isNumberObject(runtime, answer)))
+		{
+			// A number or a text in place of a `Bool`: its own truth.
+			return try truth(&runtime, answer)
+		}
 		guard answer.isBool else {
 			throw runtime.fail(.invalidOperand, "Bool of \(runtime.typeName(of: value)) returned \(runtime.typeName(of: answer)) instead of a Bool")
 		}
@@ -1125,7 +1332,7 @@ extension Runtime {
 				// that ask this way all compute with complex numbers.
 				return try numifyAny(operand)
 			case .text:
-				return heap.makeStr(try stringify(arguments[0]))
+				return heap.makeStr(try CoreOperators.operandText(&self, arguments[0]))
 			case .itself:
 				return heap.decont(arguments[0])
 			}

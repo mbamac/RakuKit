@@ -61,9 +61,15 @@ struct RoutineBindingTraitParserTests {
 		("sub infix:<^^^>($a, $b) is assoc<chain> is pure { }", .chain),
 		("sub infix:<^^^>($a, $b) is pure is assoc<chain> { }", .chain),
 		("sub infix:<^^^>($a, $b) is assoc<right> { }", .right),
-		("sub infix:<^^^>($a, $b) is equiv(&infix:<**>) { }", .right),
-		("sub infix:<^^^>($a, $b) is equiv(&infix:<+>) { }", .left),
 	]
+
+	@Test("is equiv gives the precedence, not the grouping", arguments: [
+		"sub infix:<^^^>($a, $b) is equiv(&infix:<**>) { }",
+		"sub infix:<^^^>($a, $b) is equiv(&infix:<+>) { }",
+	])
+	func equivWithoutGrouping(code: String) throws {
+		#expect(try firstRoutine(code).associativity == nil, "parsing \(code)")
+	}
 
 	@Test("the declaration says how a reduction groups the routine", arguments: RoutineBindingTraitParserTests.associativityCases)
 	func associativity(code: String, expected: Associativity) throws {
@@ -104,11 +110,17 @@ struct RoutineBindingTraitParserTests {
 				== "(infix + (int 1) (infix ⊕ (int 2) (int 3)))")
 	}
 
-	@Test("traits that need an operator or do not fit a method are not yet implemented", arguments: [
-		"class A { method m is assoc<left> { } }",
+	@Test("a routine that is no operator takes the precedence traits", arguments: [
 		"sub f is tighter(&infix:<+>) { }",
 		"sub f is looser(&infix:<+>) { }",
 		"sub f is equiv(&infix:<+>) { }",
+	])
+	func precedenceOnAPlainRoutine(code: String) throws {
+		#expect(try firstRoutine(code).associativity == nil, "parsing \(code)")
+	}
+
+	@Test("traits that do not fit a method or take no argument are not yet implemented", arguments: [
+		"class A { method m is assoc<left> { } }",
 		"sub f is pure(1) { }",
 	])
 	func notYetImplemented(code: String) {

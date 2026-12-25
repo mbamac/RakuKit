@@ -51,8 +51,9 @@ extension Runtime {
 	}
 
 	/// Installs the routines and the method of this file. Called once,
-	/// when the runtime is created, after everything else: what is
-	/// registered here gets the last numbers.
+	/// when the runtime is created, behind the installations before it:
+	/// the numbers of what those registered stay as they are. The support
+	/// of traits installed from here defines one type, `Variable`.
 	mutating func installCorePhaserSupport() {
 		registerRoutine(Runtime.phaserCheckRoutineName, CorePhaserSupport.checkFailed)
 		registerRoutine(Runtime.fatalRoutineName, CorePhaserSupport.fatalValue)
@@ -61,6 +62,8 @@ extension Runtime {
 		registerRoutine("done", CoreControlExceptions.done)
 		addMethod("clone", to: .block, CorePhaserSupport.cloneCode)
 		addMethod("Numeric", to: .adHoc, CoreExceptions.adHocNumeric)
+		installTraitSupport()
+		installRegexTruth()
 	}
 }
 

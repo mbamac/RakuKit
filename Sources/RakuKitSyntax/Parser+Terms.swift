@@ -75,6 +75,9 @@ extension Parser {
 		let start = lexer.position
 		let next = lexer.peek()
 
+		if declaresCircumfixes, let circumfix = try parseEarlyCircumfix() {
+			return circumfix
+		}
 		if CharacterClass.isDigit(next) || (next == "." && CharacterClass.isDigit(lexer.peek(1))) {
 			return try parseNumberTerm()
 		}
@@ -529,6 +532,11 @@ extension Parser {
 			// a call of the operator looks for.
 			lexer.position = named.end
 			variable = Variable(sigil: .code, name: named.name, range: SourceRange(start, named.end))
+		} else if variable.sigil == .code, lexer.peek() == ":", let named = try computedOperatorRoutineName(after: variable) {
+			// `&infix:[$sym]`, `&infix:«$sym»`: the symbol is known by
+			// the time the text is read.
+			lexer.position = named.end
+			variable = Variable(sigil: .code, name: named.name, range: SourceRange(start, named.end))
 		}
 		if variable.twigil == .accessor && !variable.isQualified {
 			// `$.x` calls the method `x` on the invocant; arguments may follow.
@@ -702,11 +710,59 @@ extension Parser {
 	///   written as two words; and the offset just past the closing bracket.
 	///   Nil when no such symbol stands there.
 	func operatorSymbol(category: OperatorCategory, colonAt: Int) -> (symbol: String, closing: String?, end: Int)? {
-		var index = colonAt
-		guard lexer.scalar(at: index) == ":" else {
+		guard let written = writtenOperatorWords(colonAt: colonAt) else {
 			return nil
 		}
-		index += 1
+		return operatorSymbol(category: category, from: written)
+	}
+
+	/// The words written as the symbol of an operator, and where they end.
+	struct OperatorWords {
+		/// The words in source order: one for most operators, two for
+		/// those with an opening and a closing part.
+		var words: [String]
+		/// The offset just past the closing bracket.
+		var end: Int
+	}
+
+	/// The symbol an operator of a category is known by, from the words
+	/// of its name: nil unless there are one or two of them.
+	func operatorSymbol(
+		category: OperatorCategory, from written: OperatorWords
+	) -> (symbol: String, closing: String?, end: Int)? {
+		let words = written.words
+		guard words.count == 1 || words.count == 2 else {
+			return nil
+		}
+		var symbol = words[0]
+		if words.count == 1, let canonical = operators.entry(category, symbol)?.aliasOf {
+			symbol = canonical
+		}
+		return (symbol, words.count == 2 ? words[1] : nil, written.end)
+	}
+
+	/// Reads the colon and the bracketed symbol that follow the word of a
+	/// category when the symbol is written out: in `<…>`, in `«…»` or
+	/// `<<…>>` without anything that interpolates, or in `[…]` as quoted
+	/// texts without a backslash. Nothing is consumed.
+	/// - Parameter colonAt: The offset just past the word.
+	/// - Returns: The words of the symbol, any number of them, or nil
+	///   when no symbol written out stands there.
+	func writtenOperatorWords(colonAt: Int) -> OperatorWords? {
+		guard lexer.scalar(at: colonAt) == ":" else {
+			return nil
+		}
+		return bracketedOperatorWords(open: colonAt + 1)
+	}
+
+	/// Reads a symbol written out in brackets, as
+	/// ``writtenOperatorWords(colonAt:)`` does, from the opening bracket on.
+	/// - Parameter open: The offset where the opening bracket would stand.
+	func bracketedOperatorWords(open: Int) -> OperatorWords? {
+		var index = open
+		if lexer.scalar(at: index) == "[" {
+			return quotedOperatorWords(open: index)
+		}
 		let closer: [Unicode.Scalar]
 		let interpolates: Bool
 		if lexer.scalar(at: index) == "<" && lexer.scalar(at: index + 1) == "<" {
@@ -744,14 +800,57 @@ extension Parser {
 			return nil
 		}
 		let words = lexer.source.text(in: symbolStart..<index).split(whereSeparator: { $0.isWhitespace })
-		guard words.count == 1 || words.count == 2 else {
-			return nil
+		return OperatorWords(words: words.map { String($0) }, end: index + closer.count)
+	}
+
+	/// Reads the symbol of an operator written as quoted texts in square
+	/// brackets, as in `['+']` and `["@", "@"]`; nothing is consumed.
+	///
+	/// Only texts that stand for themselves are read here: a backslash,
+	/// and in double quotes anything that could interpolate, need the
+	/// parser of quoted texts.
+	/// - Parameter open: The offset of the opening bracket.
+	func quotedOperatorWords(open: Int) -> OperatorWords? {
+		var index = open + 1
+		var words: [String] = []
+		let count = lexer.source.count
+		while true {
+			while index < count && CharacterClass.isWhitespace(lexer.scalar(at: index)) {
+				index += 1
+			}
+			let quote = lexer.scalar(at: index)
+			guard index < count, quote == "'" || quote == "\"" else {
+				return nil
+			}
+			index += 1
+			let textStart = index
+			while index < count && lexer.scalar(at: index) != quote {
+				let next = lexer.scalar(at: index)
+				if next == "\\" || CharacterClass.isVerticalWhitespace(next) {
+					return nil
+				}
+				if quote == "\"" && CharacterClass.isOne(next, of: "$@%{&") {
+					return nil
+				}
+				index += 1
+			}
+			guard index < count else {
+				return nil
+			}
+			words += Parser.words(of: lexer.source.text(in: textStart..<index))
+			index += 1
+			while index < count && CharacterClass.isWhitespace(lexer.scalar(at: index)) {
+				index += 1
+			}
+			if lexer.scalar(at: index) == "," {
+				index += 1
+				continue
+			}
+			guard lexer.scalar(at: index) == "]" else {
+				return nil
+			}
+			return OperatorWords(words: words, end: index + 1)
 		}
-		var symbol = String(words[0])
-		if words.count == 1, let canonical = operators.entry(category, symbol)?.aliasOf {
-			symbol = canonical
-		}
-		return (symbol, words.count == 2 ? String(words[1]) : nil, index + closer.count)
 	}
 
 	/// The error for a variable that needs an invocant where there is none.
@@ -1134,9 +1233,17 @@ extension Parser {
 	///   is no category of operators or no symbol in brackets follows it.
 	@inline(never)
 	mutating func parseOperatorCallByName(category word: String, start: Int, colonAt end: Int) throws -> TermResult? {
-		guard let category = OperatorCategory(rawValue: word),
-			let named = operatorRoutineName(category: category, colonAt: end)
-		else {
+		guard let category = OperatorCategory(rawValue: word) else {
+			return nil
+		}
+		var written = operatorRoutineName(category: category, colonAt: end)
+		if written == nil, let words = try computedOperatorWords(colonAt: end),
+			let symbol = operatorSymbol(category: category, from: words)
+		{
+			// `infix:[$sym](…)`: the symbol is known by the time the text is read.
+			written = (OperatorEntry.routineName(category: category, symbol: symbol.symbol, closing: symbol.closing), symbol.end)
+		}
+		guard let named = written else {
 			return nil
 		}
 		let name = Name(named.name)
@@ -1235,6 +1342,14 @@ extension Parser {
 		{
 			parts.append(lexer.source.text(in: (nameEnd + 2)..<partEnd))
 			nameEnd = partEnd
+		}
+		if lexer.scalar(at: nameEnd) == ":", let last = parts.last, let category = OperatorCategory(rawValue: last),
+			let named = operatorRoutineName(category: category, colonAt: nameEnd)
+		{
+			// `Pkg::term:<x>`: what a package holds under the name of
+			// the routine of an operator.
+			parts[parts.count - 1] = named.name
+			nameEnd = named.end
 		}
 		let qualified = Name(parts: parts)
 		let endsName = !(lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":")
@@ -1374,7 +1489,16 @@ extension Parser {
 		}
 		if isCallable, let open = try argumentListStart(after: word.end) {
 			lexer.position = open
-			return try parseNamedCall(callName, nameRange: SourceRange(start, word.end))
+			var called = try parseNamedCall(callName, nameRange: SourceRange(start, word.end))
+			if word.text == "so" || word.text == "not", case .call(var call) = called.expression.kind, call.arguments.arguments.count == 1,
+				case .positional(let operand) = call.arguments.arguments[0], case .regex = operand.kind
+			{
+				// `so(/a/)` asks the regex for its truth like `so /a/`
+				// does: it is matched against the topic where it stands.
+				call.arguments.arguments[0] = .positional(Parser.matchedForTruth(operand))
+				called.expression.kind = .call(call)
+			}
+			return called
 		}
 		return nil
 	}
@@ -1536,6 +1660,9 @@ extension Parser {
 		// The keyword of a condition or a loop that got here is none:
 		// the program has declared something of that name.
 		let isDeclaredName = Parser.spacedKeywords.contains(word.text) && !isConditionKeyword(word)
+		if word.text == "require", !isDeclaredName, let delayed = try parseDelayedRequire(start: start, keywordEnd: end) {
+			return delayed
+		}
 		if Parser.unsupportedKeywords.contains(word.text) && !isDeclaredName {
 			throw notYetImplemented("The keyword '\(word.text)'", at: start)
 		}
@@ -2172,8 +2299,8 @@ extension Parser {
 	/// the cursor is on the dot.
 	///
 	/// The operator stands in `<…>`, `<<…>>` or `«…»`, alone or in quotes,
-	/// or as a string literal in `[…]`. An operator computed when the
-	/// program runs is not read.
+	/// or in `[…]` as an expression whose value is known while the program
+	/// is read. An operator computed when the program runs is not read.
 	mutating func parsePrefixCall() throws -> PostfixOperation {
 		let start = lexer.position
 		let open = start + 2
@@ -2201,15 +2328,18 @@ extension Parser {
 		}
 		var symbol = Parser.trimmingHorizontalSpace(lexer.source.text(in: (open + width)..<close))
 		let scalars = Array(symbol.unicodeScalars)
+		// One quoted text and nothing else; `'a' ~ 'b'` is an expression.
 		let isQuoted = scalars.count >= 2 && (scalars[0] == "'" || scalars[0] == "\"") && scalars[scalars.count - 1] == scalars[0]
+			&& !scalars[1..<(scalars.count - 1)].contains(scalars[0])
+		var end = close + width
 		if isQuoted {
 			var inner = String.UnicodeScalarView()
 			inner.append(contentsOf: scalars[1..<(scalars.count - 1)])
 			symbol = String(inner)
 		} else if opener == "[" {
-			throw notYetImplemented("Prefix operators named by an expression in a method call", at: start)
+			(symbol, end) = try computedPrefixCallSymbol(start: start)
 		}
-		lexer.position = close + width
+		lexer.position = end
 		guard let entry = operators.entry(.prefix, symbol) else {
 			throw makeError(
 				.custom(
@@ -2219,6 +2349,19 @@ extension Parser {
 				at: start)
 		}
 		return .prefixCall(entry, SourceRange(start, lexer.position))
+	}
+
+	/// The prefix operator of `.:[expression]`: the value of the
+	/// expression, which has to be known while the program is read, as
+	/// the name of an operator after a colon is. Nothing is consumed.
+	/// - Parameter start: Where the dot stands.
+	/// - Returns: The symbol and the offset just past the closing bracket.
+	@inline(never)
+	mutating func computedPrefixCallSymbol(start: Int) throws -> (symbol: String, end: Int) {
+		guard let computed = try computedOperatorWords(colonAt: start + 1), computed.words.count == 1 else {
+			throw makeError(.malformed(what: "postfix call"), at: start + 2)
+		}
+		return (computed.words[0], computed.end)
 	}
 
 	// MARK: Arrow blocks and the dispatch term
@@ -2744,6 +2887,9 @@ extension Parser {
 		if expressionStopper == .returnArrow, expressionStops(at: start) {
 			// `-->` after a value in a signature: no decrement.
 			return nil
+		}
+		if declaresPostcircumfixes, let call = try parseDeclaredPostcircumfix(start: start) {
+			return call
 		}
 		if let match = operators.longestMatch(.postfix, in: lexer.scalars, at: start) {
 			lexer.advance(match.length)
@@ -3840,7 +3986,7 @@ extension Parser {
 
 	/// The names after `is` that say something about a variable; any other
 	/// name written in small letters is no trait at all.
-	static let variableTraitNames: Set<String> = ["default", "dynamic", "export"]
+	static let variableTraitNames = Set(LanguageTraits.of(.variable).listedWords.filter(LanguageTraits.of(.variable).knows))
 
 	/// The moments after `will` that are not handled.
 	static let unsupportedVariablePhases: Set<VariablePhase> = [.`init`, .post, .end]
@@ -3930,6 +4076,10 @@ extension Parser {
 				throw notYetImplemented("Traits on variables", at: traitStart)
 			}
 			let after = lexer.scalar(at: written.end)
+			if written.text == "default" && traits.defaultValue != nil && !CharacterClass.isOne(after, of: ":<[") {
+				// The later default is the one that counts.
+				worries.append(makeError(.adHoc(payload: "Duplicate 'is default' trait"), at: traitStart))
+			}
 			if written.text == "export" && !CharacterClass.isOne(after, of: ":<[") {
 				lexer.position = written.end
 				export = try parseExportTrait(traitStart: traitStart, adding: export)
@@ -3949,6 +4099,16 @@ extension Parser {
 				traits.isDynamic = true
 			} else if sigil == .array || sigil == .hash, let type = try parseContainerType(at: probe.position) {
 				try setContainerType(type, in: &traits, at: variableStart)
+			} else if declaresTraitModifiers, !Parser.variableTraitNames.contains(written.text),
+				environment.classify(Name(written.text)) != .type
+			{
+				// A trait of the program's own: the routine the program
+				// declared for such traits is asked about it.
+				lexer.position = traitStart
+				guard let custom = try parseCustomTrait(traitStart: traitStart) else {
+					throw notYetImplemented("Traits on variables", at: traitStart)
+				}
+				traits.customTraits.append(custom)
 			} else if let first = written.text.unicodeScalars.first, first.properties.isLowercase,
 				!Parser.variableTraitNames.contains(written.text), environment.classify(Name(written.text)) != .type
 			{
@@ -4396,6 +4556,7 @@ extension Parser {
 			// starts with when nothing is assigned to the list. It is one
 			// value and sees the variables in front of this one.
 			var defaultValue: Expr? = nil
+			let customTraits = try declaresTraitModifiers ? parseElementTraits() : []
 			var probe = lexer
 			try probe.skipWhitespace()
 			if probe.peek() == "=" && !CharacterClass.isOne(probe.peek(1), of: "=>") {
@@ -4413,10 +4574,13 @@ extension Parser {
 			}
 			let elementEnd = lexer.position
 			starred.append(isStarred)
-			elements.append(
-				DeclaredVariable(
-					type: type, sigil: sigil, variable: variable, defaultValue: defaultValue,
-					range: SourceRange(elementStart, elementEnd)))
+			var element = DeclaredVariable(
+				type: type, sigil: sigil, variable: variable, defaultValue: defaultValue,
+				range: SourceRange(elementStart, elementEnd))
+			if !customTraits.isEmpty {
+				element.customTraits = customTraits
+			}
+			elements.append(element)
 			if let variable {
 				try declare(.variable(scope: scope, variable: variable))
 				names.append(variable.text)
@@ -4435,6 +4599,40 @@ extension Parser {
 		}
 		lexer.advance()
 		return nil
+	}
+
+	/// Parses the traits of the program's own after one variable of a
+	/// list of declared variables, as in `my ($x is noted, $y)`; the
+	/// cursor is just past the variable and ends up past the last such
+	/// trait. A trait of the language is left where it stands: it makes
+	/// the element a parameter.
+	@inline(never)
+	mutating func parseElementTraits() throws -> [CustomTrait] {
+		var traits: [CustomTrait] = []
+		while true {
+			var probe = lexer
+			try probe.skipWhitespace()
+			guard let word = probe.peekIdentifier(), word.text == "is", isKeywordEnd(at: word.end) else {
+				break
+			}
+			let traitStart = probe.position
+			probe.position = word.end
+			try probe.skipWhitespace()
+			guard let written = probe.peekIdentifier(), ParameterTrait(rawValue: written.text) == nil,
+				written.text != "required", !Parser.unsupportedParameterTraits.contains(written.text),
+				!Parser.variableTraitNames.contains(written.text), environment.classify(Name(written.text)) != .type
+			else {
+				break
+			}
+			let resume = lexer.position
+			lexer.position = traitStart
+			guard let custom = try parseCustomTrait(traitStart: traitStart) else {
+				lexer.position = resume
+				break
+			}
+			traits.append(custom)
+		}
+		return traits
 	}
 
 	/// What follows a list of declared variables and its traits.
@@ -4588,11 +4786,14 @@ extension Parser {
 		var parameters: [Parameter] = []
 		for (index, element) in elements.enumerated() {
 			let isSlurpy = index < starred.count && starred[index]
-			parameters.append(
-				Parameter(
-					kind: isSlurpy ? .slurpy(.flattening) : .positional, type: element.type, variable: element.variable,
-					isOptional: !isSlurpy && element.defaultValue != nil, defaultValue: element.defaultValue,
-					anonymousSigil: element.variable == nil ? element.sigil : nil, range: element.range))
+			var parameter = Parameter(
+				kind: isSlurpy ? .slurpy(.flattening) : .positional, type: element.type, variable: element.variable,
+				isOptional: !isSlurpy && element.defaultValue != nil, defaultValue: element.defaultValue,
+				anonymousSigil: element.variable == nil ? element.sigil : nil, range: element.range)
+			if !element.customTraits.isEmpty {
+				parameter.customTraits = element.customTraits
+			}
+			parameters.append(parameter)
 		}
 		return parameters
 	}
@@ -4734,8 +4935,16 @@ extension Parser {
 		let nameRange = SourceRange(nameStart, nameEnd)
 		lexer.position = nameEnd
 		try lexer.skipWhitespace()
-		if let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
-			throw notYetImplemented("Traits on enumerations", at: lexer.position)
+		// `is export`, as often as written, stands between the name and the keys.
+		var export: ExportTrait? = nil
+		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
+			guard word.text == "is", let exportEnd = exportTraitWordEnd(after: word.end) else {
+				throw notYetImplemented("Traits on enumerations", at: lexer.position)
+			}
+			let traitStart = lexer.position
+			lexer.position = exportEnd
+			export = try parseExportTrait(traitStart: traitStart, adding: export)
+			try lexer.skipWhitespace()
 		}
 
 		let values: Expr
@@ -4760,7 +4969,11 @@ extension Parser {
 		for key in keys {
 			try declare(.term(TermSymbol(name: key, nameRange: values.range, scope: symbolScope, role: .enumValue)))
 		}
-		let declaration = EnumDeclaration(scope: scope, name: name, nameRange: nameRange, keys: keys, values: values)
+		if let export {
+			environment.typeExported(name, enumKeys: keys, export: export)
+		}
+		let declaration = EnumDeclaration(
+			scope: scope, name: name, nameRange: nameRange, keys: keys, values: values, export: export)
 		return TermResult(
 			expression: Expr(kind: .enumDeclaration(declaration), range: SourceRange(start, lexer.position)),
 			acceptsPostfix: false)
@@ -4900,11 +5113,15 @@ extension Parser {
 				if variable.isQualified {
 					throw notYetImplemented("Constants with a package in their name", at: variable.range.lowerBound)
 				}
-				if sigil == .code && lexer.peek() == ":" && CharacterClass.isOne(lexer.peek(1), of: "<«[") {
-					// `constant &infix:<x> = …` gives an operator another spelling.
-					throw notYetImplemented("Constants that name an operator", at: variable.range.lowerBound)
+				if sigil == .code && lexer.peek() == ":" && CharacterClass.isOne(lexer.peek(1), of: "<«["),
+					let named = try operatorVariable(variable, addsOperator: true)
+				{
+					// `constant &infix:<x> = …`: the operator is known from
+					// here on, and the constant holds the code behind it.
+					target = .variable(named)
+				} else {
+					target = .variable(variable)
 				}
-				target = .variable(variable)
 			} else if sigil != .code && endsAnonymousVariable(at: lexer.position + 1) {
 				lexer.advance()
 				target = .anonymous(sigil)
@@ -4933,10 +5150,16 @@ extension Parser {
 				throw makeError(missingInitializer, at: word.end)
 			}
 			if lexer.scalar(at: word.end) == ":" {
-				throw notYetImplemented("Constants with an adverb in their name", at: nameStart)
+				// `constant \term:<x> = …`: a term spelled with a symbol.
+				guard let declared = try declareSymbolTerm(word: word.text, colonAt: word.end, start: nameStart) else {
+					throw notYetImplemented("Constants with an adverb in their name", at: nameStart)
+				}
+				target = .term(name: declared.name, nameRange: SourceRange(nameStart, declared.end))
+				lexer.position = declared.end
+			} else {
+				target = .term(name: word.text, nameRange: SourceRange(nameStart, word.end))
+				lexer.position = word.end
 			}
-			target = .term(name: word.text, nameRange: SourceRange(nameStart, word.end))
-			lexer.position = word.end
 		}
 
 		var export: ExportTrait? = nil
@@ -4983,6 +5206,9 @@ extension Parser {
 		case .term(let name, let nameRange):
 			try declare(.term(TermSymbol(name: name, nameRange: nameRange, scope: scope ?? .our, role: .constant)))
 		case .variable(let variable):
+			if variable.sigil == .code {
+				aliasOperator(named: variable.name, to: initializer)
+			}
 			try declare(.constantVariable(scope: scope, variable: variable))
 		case .anonymous:
 			// Nothing could name it.

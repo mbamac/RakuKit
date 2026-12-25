@@ -1175,6 +1175,10 @@ extension Parser {
 		while CharacterClass.isWhitespace(lexer.scalar(at: index)) {
 			index += 1
 		}
+		if lexer.scalar(at: colonAt + 1) == "[" {
+			// In square brackets the symbol is a quoted text.
+			index += 1
+		}
 		let symbolEnd = index + written.symbol.unicodeScalars.count
 		let end = range.upperBound
 		let parameter = Expr(kind: .whateverParameter(0), range: SourceRange(end, end))

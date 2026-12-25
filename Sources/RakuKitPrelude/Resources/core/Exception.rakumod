@@ -281,6 +281,15 @@ class X::Assignment::RO is Exception {
 	}
 }
 
+# An assignment to a readonly variable that is refused when the program is
+# compiled.
+class X::Assignment::RO::Comp is Exception does X::Comp {
+	has $.variable;
+	method message() {
+		given-message(self) // "Cannot assign to readonly variable $.variable"
+	}
+}
+
 class X::Immutable is Exception {
 	has $.typename;
 	has $.method;
@@ -967,6 +976,23 @@ class X::Trait::Invalid is Exception does X::Trait {
 	has $.reason;
 }
 
+class X::Comp::Trait::Invalid is X::Trait::Invalid does X::Comp {
+}
+
+# A trait that a native variable cannot have; `native` is its type, when
+# whoever throws knows it.
+class X::Trait::NotOnNative is Exception does X::Trait {
+	has $.native;
+	method message() {
+		given-message(self)
+			// "Can't use trait '$.type $.subtype' on a native"
+				~ ($.native.defined ?? " $.native." !! ".")
+	}
+}
+
+class X::Comp::Trait::NotOnNative is X::Trait::NotOnNative does X::Comp {
+}
+
 class X::Trait::Unknown is Exception does X::Trait {
 }
 
@@ -1265,6 +1291,62 @@ class X::Syntax::NonAssociative is Exception does X::Syntax {
 }
 
 class X::Syntax::NonListAssociative is X::Syntax::NonAssociative {
+}
+
+# The name of an operator being declared with fewer or more symbols than
+# its category takes; `needs` is how many it takes.
+class X::Syntax::AddCategorical::TooFewParts is Exception does X::Syntax {
+	has $.category;
+	has $.needs;
+	method message() {
+		given-message(self)
+			// "Not enough symbols provided for categorical of type $.category; needs $.needs"
+	}
+}
+
+class X::Syntax::AddCategorical::TooManyParts is Exception does X::Syntax {
+	has $.category;
+	has $.needs;
+	method message() {
+		given-message(self)
+			// "Too many symbols provided for categorical of type $.category; needs only $.needs"
+	}
+}
+
+# Names that cannot add to the language.
+
+class X::Syntax::Extension::TooComplex is Exception does X::Syntax {
+	has $.name;
+	method message() {
+		given-message(self) // "Colon pair value '$.name' too complex to use in name"
+	}
+}
+
+class X::Syntax::Extension::Category is Exception does X::Syntax {
+	has $.category;
+	method message() {
+		given-message(self) // "Cannot add tokens of category '$.category'"
+	}
+}
+
+class X::Syntax::Extension::Null is Exception does X::Syntax {
+	method message() {
+		given-message(self) // "Null operator is not allowed"
+	}
+}
+
+# An operator that the compiler handles itself; `hint` says what to do
+# instead and may be empty.
+class X::Syntax::Extension::SpecialForm is Exception does X::Syntax {
+	has $.category;
+	has $.opname;
+	has $.hint;
+	method message() {
+		given-message(self)
+			// "Cannot override $.category operator '$.opname', as it is a special form "
+				~ "handled directly by the compiler"
+				~ ($.hint ?? "\n$.hint" !! "")
+	}
 }
 
 class X::Syntax::CannotMeta is Exception does X::Syntax {

@@ -543,13 +543,21 @@ enum CoreCoercionTypes {
 	static func writableArgument(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, Runtime.writableArgumentRoutineName, &runtime)
 		let argument = arguments[0]
-		// An array or a hash is its own container.
-		if argument.isContainer || argument.isAbsent || runtime.heap.isList(argument) || runtime.heap.isHash(argument) {
+		// An array or a hash is its own container. The container made
+		// around a value that is taken as one item (`$[1, 2]`, an array
+		// handed to a scalar parameter) is no variable.
+		var isItem = false
+		if argument.isContainer {
+			let descriptor = runtime.heap.field(argument.ref, ScalarLayout.descriptor)
+			isItem = descriptor.isObject && descriptor.ref == runtime.core.itemDescriptor
+		}
+		if !isItem && (argument.isContainer || argument.isAbsent || runtime.heap.isList(argument) || runtime.heap.isHash(argument)) {
 			return argument
 		}
 		let name = runtime.heap.isStr(arguments[1]) ? runtime.heap.string(of: arguments[1]) : ""
-		let type = runtime.typeName(of: argument)
-		let shown = runtime.writtenForm(of: argument)
+		let given = runtime.heap.decont(argument)
+		let type = runtime.typeName(of: given)
+		let shown = runtime.writtenForm(of: given)
 		throw runtime.raise(
 			.parameterRW,
 			// One whole sentence, broken into lines at its spaces.

@@ -126,6 +126,23 @@ public protocol CompilationEnvironment: AnyObject {
 	/// - Throws: An error when the type cannot be taken as it is.
 	func typeCompleted(_ declaration: CompletedType) throws
 
+	/// Tells the environment that a subset or an enumeration is declared
+	/// with `is export`.
+	///
+	/// Classes, grammars and roles are not announced here: their node,
+	/// which ``typeCompleted(_:)`` hands over, carries the trait. The
+	/// parser calls this directly after ``declare(_:)`` for the name, and
+	/// for an enumeration after the keys are declared too, with the scope
+	/// the declaration stands in as the current one. The trait is in the
+	/// syntax tree as well (``SubsetDeclaration/export``,
+	/// ``EnumDeclaration/export``).
+	/// - Parameters:
+	///   - name: The name of the type, as declared.
+	///   - enumKeys: The keys of an enumeration in source order, which
+	///     are exported along with its name; empty for a subset.
+	///   - export: The trait, with every tag written on the declaration.
+	func typeExported(_ name: Name, enumKeys: [String], export: ExportTrait)
+
 	/// Finds a character by its Unicode name, as written in `\c[…]`.
 	/// - Parameter name: The name as written, without the surrounding space;
 	///   letter case and the amount of space between its words do not matter.
@@ -178,6 +195,84 @@ public protocol CompilationEnvironment: AnyObject {
 	///     the variable with its sigil.
 	///   - literal: The kind of the literal and how its value is shown.
 	func constantDeclared(_ name: String, as literal: ConstantLiteral)
+
+	/// Gives the text an expression stands for while the program is still
+	/// being read: the symbol of an operator whose name is written with
+	/// an expression, as in `infix:[$sym]` and `circumfix:«$both»`.
+	///
+	/// The parser asks only for an expression that is no quoted text
+	/// written out. A constant declared with a literal gives that literal
+	/// (the environment was told of it by ``constantDeclared(_:as:)``);
+	/// anything else is computed here and now, the way the code of a
+	/// `BEGIN` is, in the current scope, and made a text; a list gives
+	/// the texts of its elements with one space between them.
+	/// - Parameters:
+	///   - expression: The expression as parsed.
+	///   - range: The source covered by it.
+	/// - Returns: The text, or nil from an environment that cannot tell
+	///   ahead of the run; the parser then reports the name as too complex.
+	/// - Throws: An error when the code does not compile or throws.
+	func compileTimeText(of expression: Expr, range: SourceRange) throws -> String?
+
+	/// Tells the environment that an operator the program declares is
+	/// known from here to the end of the current scope: a routine, a
+	/// variable or a constant named like the routine of an operator
+	/// (`sub infix:<x>`, `my &prefix:<y>`, `constant &infix:<z>`,
+	/// `my \term:<w>`).
+	///
+	/// The parser calls this with the scope the operator is declared in
+	/// as the current one. For a routine that adds an operator it calls
+	/// once when the name has been read, with the operator as it binds by
+	/// default, and once more when the routine has been read to its end,
+	/// with the operator as the traits of the routine left it; so does a
+	/// constant that takes over how another operator binds. A later entry
+	/// replaces the earlier one of the same category and symbol in that
+	/// scope. A declaration that only adds a routine to an operator the
+	/// table had is announced too, with the entry of that operator and
+	/// ``OperatorEntry/isDeclaredInProgram`` set.
+	///
+	/// The environment keeps the entries by scope. It needs them in two
+	/// places: for a text compiled while the program runs
+	/// (``visibleOperators()``), and for a module that hands its
+	/// operators on (``importedOperators(by:)``); the name of the routine
+	/// behind an entry is ``OperatorEntry/routineName``.
+	/// - Parameter entry: The operator as the table of the parser has it.
+	func operatorDeclared(_ entry: OperatorEntry)
+
+	/// The operators a text starts with on top of the standard ones: those
+	/// the program had declared or imported at the place where the text
+	/// is compiled while the program runs, outermost scope first.
+	///
+	/// The parser asks once, before it reads anything, and adds the
+	/// entries to its table in the order given, so a later entry of the
+	/// same category and symbol replaces an earlier one.
+	/// - Returns: The entries; none for a text that stands on its own.
+	func visibleOperators() -> [OperatorEntry]
+
+	/// The operators a `use` or `import` statement brings into the scope
+	/// it stands in: what the module or package exports under the name of
+	/// the routine of an operator, each as the exporting text declared it,
+	/// with its precedence and associativity.
+	///
+	/// The parser asks directly after ``use(_:)`` has returned for the
+	/// statement, and adds the entries to its table from there to the end
+	/// of the block. It does not announce them again through
+	/// ``operatorDeclared(_:)``: the environment knows what it gave, and
+	/// counts them among the operators of the current scope.
+	/// - Parameter statement: The statement just carried out.
+	/// - Returns: The entries; none when the module exports no operator.
+	func importedOperators(by statement: UseStatement) -> [OperatorEntry]
+
+	/// Tells whether a routine named `trait_mod:<is>` that the text being
+	/// parsed does not declare itself is visible at this point: one a
+	/// module exported, or one of the place a text is compiled at while a
+	/// program runs. With such a routine around, a trait the language
+	/// does not define is kept in the tree (``CustomTrait``) instead of
+	/// being refused.
+	///
+	/// The parser asks once before it reads anything, and again after
+	/// every `use` and `import` statement.
+	func traitModifiersAreVisible() -> Bool
 }
 
 /// The pragmas that give a type written without `:D`, `:U` or `:_` one of
@@ -267,6 +362,11 @@ extension CompilationEnvironment {
 	public func typeCompleted(_ declaration: CompletedType) throws {
 	}
 
+	/// Does nothing: an environment that hands no declarations to other
+	/// texts has no use for what is exported.
+	public func typeExported(_ name: Name, enumKeys: [String], export: ExportTrait) {
+	}
+
 	/// Nothing: text is taken to stand on its own.
 	public func enclosingObject() -> EnclosingObject? {
 		return nil
@@ -280,6 +380,31 @@ extension CompilationEnvironment {
 	/// Does nothing: an environment that judges no values ahead of the run
 	/// has no use for what a constant is.
 	public func constantDeclared(_ name: String, as literal: ConstantLiteral) {
+	}
+
+	/// Nothing: an environment that runs no code cannot tell what an expression gives.
+	public func compileTimeText(of expression: Expr, range: SourceRange) throws -> String? {
+		return nil
+	}
+
+	/// Does nothing: an environment that compiles no text while a program
+	/// runs and loads no modules has no use for the operator.
+	public func operatorDeclared(_ entry: OperatorEntry) {
+	}
+
+	/// None: text is taken to stand on its own.
+	public func visibleOperators() -> [OperatorEntry] {
+		return []
+	}
+
+	/// No: an environment that loads no modules sees only what the text declares.
+	public func traitModifiersAreVisible() -> Bool {
+		return false
+	}
+
+	/// None: an environment that loads no modules imports no operators.
+	public func importedOperators(by statement: UseStatement) -> [OperatorEntry] {
+		return []
 	}
 
 	/// Does nothing: an environment that runs no code while it reads has no use for the routine.

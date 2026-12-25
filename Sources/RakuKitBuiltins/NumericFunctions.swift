@@ -424,9 +424,9 @@ enum NumericFunctions {
 		try Support.expect(2, arguments, "infix:<%%>", &runtime)
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let dividend = try runtime.numify(arguments[0])
+		let dividend = try Support.operandNumber(&runtime, arguments[0], by: "Real")
 		runtime.heap.protect(dividend)
-		let divisor = try runtime.numify(arguments[1])
+		let divisor = try Support.operandNumber(&runtime, arguments[1], by: "Real")
 		runtime.heap.protect(divisor)
 		if !(try runtime.truth(of: divisor)) {
 			throw runtime.asFailure(NumberConversions.divisionByZero(&runtime, dividend, "using infix:<%%>"))

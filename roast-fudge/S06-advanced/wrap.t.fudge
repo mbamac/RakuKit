@@ -1,13 +1,2 @@
 # callwith on a routine value passes.
 ~~ lives-ok { &levelwrap.callwith( 1 )},
-# Four blocks declare a "multi trait_mod:<is>" for attributes (custom traits are
-# stage 33; set_rw and apply_handles come later). The declaration does not
-# parse, so each whole block (4 assertions) is skipped.
-@@8 {
-#?rakukit skip 'stage 33: trait_mod:<is> on an attribute'
-@@9 {
-#?rakukit skip 'stage 33: trait_mod:<is> on an attribute'
-@@10 {
-#?rakukit skip 'stage 33: trait_mod:<is> on an attribute'
-@@11 {
-#?rakukit skip 'stage 33: trait_mod:<is> on an attribute'

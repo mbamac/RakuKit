@@ -298,10 +298,63 @@ struct EnumerationParserTests {
 	}
 
 	@Test("forms outside the supported subset are not yet implemented", arguments: [
-		"enum <a b>", "enum A is export <a b>", "enum A of Int <a b>", "enum A «a b»",
+		"enum <a b>", "enum A is foo <a b>", "enum A of Int <a b>", "enum A «a b»",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("is export stands in the tree of an enumeration, with its tags")
+	func exportTrees() throws {
+		let plain = try tree("enum E is export <F G>", declared: [])
+		#expect(plain.hasPrefix("(enum E (is export) (keys F G) "), "\(plain)")
+		let tagged = try tree("my enum E is export(:t) (A => 1)", declared: [])
+		#expect(tagged.hasPrefix("(my enum E (is export) (tags t) (keys A) "), "\(tagged)")
+	}
+
+	@Test("is export written twice is noted once")
+	func exportedTwice() throws {
+		var parser = Parser(source: Source("enum E is export is export <A>"), environment: TestEnvironment())
+		_ = try parser.parseProgram()
+		#expect(parser.worries.map { $0.message } == ["Duplicate 'is export' trait"])
+	}
+
+	@Test("an exported subset is reported once, without keys")
+	func exportedSubset() throws {
+		let environment = TestEnvironment()
+		_ = try Parser.parse("subset S is export of Int; subset T of Int", environment: environment)
+		#expect(environment.exportedTypes.map { $0.name } == ["S"])
+		#expect(environment.exportedTypes.map { $0.keys } == [[]])
+		#expect(environment.exportedTypes.map { $0.tags } == [["DEFAULT"]])
+	}
+
+	@Test("an exported enumeration is reported once, with its keys and tags")
+	func exportedEnumeration() throws {
+		let environment = TestEnvironment()
+		_ = try Parser.parse("enum E is export(:t) <F G>; enum H <I>", environment: environment)
+		#expect(environment.exportedTypes.map { $0.name } == ["E"])
+		#expect(environment.exportedTypes.map { $0.keys } == [["F", "G"]])
+		#expect(environment.exportedTypes.map { $0.tags } == [["t"]])
+	}
+}
+
+// MARK: - Words the language defines as traits
+
+@Suite("Parser: the traits of the language")
+struct LanguageTraitsTests {
+	@Test("listed and unlisted words are known, placeholders are not")
+	func knownWords() {
+		#expect(LanguageTraits.of(.routine).knows("cached"))
+		#expect(LanguageTraits.of(.routine).knows("export"))
+		#expect(!LanguageTraits.of(.variable).knows("TypeObject"))
+		#expect(!LanguageTraits.of(.routine).knows("nonsense"))
+	}
+
+	@Test("a method takes the traits of a routine, a parameter lists eight")
+	func lists() {
+		#expect(LanguageTraits.of(.method) == LanguageTraits.of(.routine))
+		#expect(LanguageTraits.of(.parameter).listedWords.count == 8)
+		#expect(LanguageTraits.of(.parameter).declaring == "a parameter")
 	}
 }
 

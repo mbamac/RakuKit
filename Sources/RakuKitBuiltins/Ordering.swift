@@ -1,6 +1,7 @@
 // `Order` and the operators that give one: `cmp`, `<=>`, `leg`; the
 // comparisons built on them, `before`, `after` and `=~=`; `min`, `max` and
-// `minmax` as operators, routines and methods.
+// `minmax` as operators, routines and methods. `Endian`, the other built-in
+// enumeration of integers, is made the same way as `Order`.
 
 import RakuKitCore
 
@@ -39,8 +40,8 @@ enum Ordering {
 		}
 		runtime.registerRoutine("infix:<leg>") { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 			try Support.expect(2, arguments, "infix:<leg>", &runtime)
-			let left = try runtime.stringify(arguments[0])
-			let right = try runtime.stringify(arguments[1])
+			let left = try Support.operandText(&runtime, arguments[0])
+			let right = try Support.operandText(&runtime, arguments[1])
 			return values.value(ListOrdering.compareText(left, right))
 		}
 		runtime.registerRoutine("infix:<=~=>", infixApproximatelyEqual)
@@ -59,15 +60,28 @@ enum Ordering {
 		runtime.addMethod("minmax", to: .any, anyMinmax)
 	}
 
-	// MARK: The type
+	// MARK: The types
 
-	// Defines `Order`, an enumeration whose values are integers, with its
-	// three values. Each value is an object of the type that holds its
-	// number the way an `Int` object does, so arithmetic and numeric
-	// comparison take it for the number; its methods give its name. The
-	// keys are terms of their own, under the short name and the name
-	// with the type.
 	static func defineOrder(_ runtime: inout Runtime) -> OrderValues {
+		let made = defineEnumeration(&runtime, typeName, keys)
+		return OrderValues(less: made[0], same: made[1], more: made[2])
+	}
+
+	// Defines `Endian`. It registers methods, so it is called after every
+	// other installation, which keeps the numbers of the native functions.
+	static func installEndian(into runtime: inout Runtime) {
+		_ = defineEnumeration(&runtime, "Endian", [("NativeEndian", 0), ("LittleEndian", 1), ("BigEndian", 2)])
+	}
+
+	// Defines an enumeration whose values are integers, which follow one
+	// another, and gives its values. Each value is an object of the type
+	// that holds its number the way an `Int` object does, so arithmetic and
+	// numeric comparison take it for the number; its methods give its name.
+	// The keys are terms of their own, under the short name and the name
+	// with the type.
+	static func defineEnumeration(
+		_ runtime: inout Runtime, _ typeName: String, _ keys: [(name: String, value: Int64)]
+	) -> [Value] {
 		var parents: [TypeID] = [.int]
 		if let enumeration = runtime.findType(named: "Enumeration") {
 			parents.append(enumeration)
@@ -89,30 +103,59 @@ enum Ordering {
 				}
 			}
 		}
-		runtime.addMethod("Str", to: type, orderName)
-		runtime.addMethod("gist", to: type, orderName)
-		runtime.addMethod("key", to: type, orderName)
-		runtime.addMethod("raku", to: type, orderRaku)
-		runtime.addMethod("value", to: type, orderNumber)
-		runtime.addMethod("Int", to: type, orderNumber)
-		runtime.addMethod("Numeric", to: type, orderNumber)
-		runtime.addMethod("Real", to: type, orderNumber)
-		runtime.addMethod("kv", to: type, orderKV)
-		runtime.addMethod("pair", to: type, orderPair)
-		let values = OrderValues(less: made[0], same: made[1], more: made[2])
+		// `.Str`, `.gist`, `.key` of a key: its name. The type object has none.
+		let keyName = { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			let invocant = runtime.heap.decont(arguments[0])
+			if Support.isTypeObject(runtime, invocant) {
+				return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
+			}
+			return runtime.heap.makeStr(name(runtime, invocant, keys))
+		}
+		runtime.addMethod("Str", to: type, keyName)
+		runtime.addMethod("gist", to: type, keyName)
+		runtime.addMethod("key", to: type, keyName)
+		runtime.addMethod("raku", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			let invocant = runtime.heap.decont(arguments[0])
+			if Support.isTypeObject(runtime, invocant) {
+				return runtime.heap.makeStr(typeName)
+			}
+			return runtime.heap.makeStr("\(typeName)::\(name(runtime, invocant, keys))")
+		}
+		runtime.addMethod("value", to: type, keyNumber)
+		runtime.addMethod("Int", to: type, keyNumber)
+		runtime.addMethod("Numeric", to: type, keyNumber)
+		runtime.addMethod("Real", to: type, keyNumber)
+		runtime.addMethod("kv", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let key = runtime.heap.keep(runtime.heap.makeStr(name(runtime, arguments[0], keys)))
+			return runtime.makeList([key, .int(number(runtime, arguments[0]))])
+		}
+		runtime.addMethod("pair", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			let key = runtime.heap.keep(runtime.heap.makeStr(name(runtime, arguments[0], keys)))
+			return runtime.makePair(key: key, value: .int(number(runtime, arguments[0])))
+		}
 		// `.succ` and `.pred` step through the keys and stay at the last
 		// and the first one.
+		let first = keys[0].value
+		let last = keys[keys.count - 1].value
 		runtime.addMethod("succ", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
-			values.value(Int(min(number(runtime, try definiteKey(&runtime, arguments, "succ")) + 1, 1)))
+			let next = number(runtime, try definiteKey(&runtime, arguments, "succ", typeName)) + 1
+			return made[Int(Swift.min(next, last) - first)]
 		}
 		runtime.addMethod("pred", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
-			values.value(Int(max(number(runtime, try definiteKey(&runtime, arguments, "pred")) - 1, -1)))
+			let previous = number(runtime, try definiteKey(&runtime, arguments, "pred", typeName)) - 1
+			return made[Int(Swift.max(previous, first) - first)]
 		}
-		return values
+		return made
 	}
 
 	// The invocant of a method that needs a key, not the type object.
-	static func definiteKey(_ runtime: inout Runtime, _ arguments: Arguments, _ method: String) throws(Raise) -> Value {
+	static func definiteKey(
+		_ runtime: inout Runtime, _ arguments: Arguments, _ method: String, _ typeName: String
+	) throws(Raise) -> Value {
 		let invocant = runtime.heap.decont(arguments[0])
 		if Support.isTypeObject(runtime, invocant) {
 			throw Support.typeObjectInvocant(&runtime, method, typeName, invocant)
@@ -132,45 +175,14 @@ enum Ordering {
 		return plain.isInt ? plain.intValue : 0
 	}
 
-	static func name(_ runtime: borrowing Runtime, _ key: Value) -> String {
+	static func name(_ runtime: borrowing Runtime, _ key: Value, _ keys: [(name: String, value: Int64)]) -> String {
 		let value = number(runtime, key)
 		return keys.first { $0.value == value }?.name ?? String(value)
 	}
 
-	// `.Str`, `.gist`, `.key` of a key: its name. The type object has none.
-	static func orderName(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let invocant = runtime.heap.decont(arguments[0])
-		if Support.isTypeObject(runtime, invocant) {
-			return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
-		}
-		return runtime.heap.makeStr(name(runtime, invocant))
-	}
-
-	static func orderRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let invocant = runtime.heap.decont(arguments[0])
-		if Support.isTypeObject(runtime, invocant) {
-			return runtime.heap.makeStr(typeName)
-		}
-		return runtime.heap.makeStr("\(typeName)::\(name(runtime, invocant))")
-	}
-
 	// `.value`, `.Int`, `.Numeric`: the number, as a plain `Int`.
-	static func orderNumber(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+	static func keyNumber(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		.int(number(runtime, arguments[0]))
-	}
-
-	static func orderKV(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		let key = runtime.heap.keep(runtime.heap.makeStr(name(runtime, arguments[0])))
-		return runtime.makeList([key, .int(number(runtime, arguments[0]))])
-	}
-
-	static func orderPair(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let scope = runtime.heap.openScope()
-		defer { runtime.heap.closeScope(scope) }
-		let key = runtime.heap.keep(runtime.heap.makeStr(name(runtime, arguments[0])))
-		return runtime.makePair(key: key, value: .int(number(runtime, arguments[0])))
 	}
 
 	// MARK: cmp
@@ -338,8 +350,8 @@ enum Ordering {
 	}
 
 	static func compareTexts(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Int {
-		let left = try runtime.stringify(a)
-		let right = try runtime.stringify(b)
+		let left = try Support.operandText(&runtime, a)
+		let right = try Support.operandText(&runtime, b)
 		return ListOrdering.compareText(left, right)
 	}
 
@@ -515,6 +527,27 @@ enum Ordering {
 		if Versions.isVersion(runtime, a) && Versions.isVersion(runtime, b) {
 			return Versions.compare(&runtime, a, b)
 		}
+		if Support.isOfClass(runtime, a) || Support.isOfClass(runtime, b) {
+			return try orderOfObjects(&runtime, a, b)
+		}
+		return try orderOfNumbers(&runtime, a, b)
+	}
+
+	// `<=>` with an object of a class among the operands: it counts as its
+	// `Real`, not as its `Numeric`.
+	@inline(never)
+	static func orderOfObjects(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Int? {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let left = runtime.heap.keep(try Support.operand(&runtime, a, by: "Real"))
+		let right = runtime.heap.keep(try Support.operand(&runtime, b, by: "Real"))
+		return try orderOfNumbers(&runtime, left, right)
+	}
+
+	// `<=>` of two operands taken as numbers as they are. Inlined, so that
+	// the way of the numbers has no call more than it needs.
+	@inline(__always)
+	static func orderOfNumbers(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Int? {
 		let operands: NumericOperands
 		switch try runtime.anyNumericOperands(a, b) {
 		case .real(let real):

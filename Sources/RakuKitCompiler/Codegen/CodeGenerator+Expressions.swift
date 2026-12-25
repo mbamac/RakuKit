@@ -321,6 +321,12 @@ extension CodeGenerator {
 					builder.emitLoadInt(window, Int64(runtime.symbols.intern(variable.text).id))
 					builder.emitCallNative(runtime.intrinsics.dynamicVariable, window, argumentCount: 1)
 					builder.emit(.move, target, window)
+					if handsContainersOut {
+						// The variable may be bound to a container that
+						// runs code when it is read: it is asked here, as
+						// a variable of this frame is when it is loaded.
+						builder.emit(.handOut, target)
+					}
 					release(to: mark)
 				}
 				break
@@ -479,6 +485,12 @@ extension CodeGenerator {
 	@inline(never)
 	mutating func emitOperatorExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
 		let position = expression.range.lowerBound
+		if environment.declaresOperators, let marked = markingLaterRoutines(expression) {
+			// The routine of the operator is declared further down in a
+			// scope around: the use means it all the same.
+			try emitOperatorExpression(marked, into: target, &runtime)
+			return
+		}
 		switch expression.kind {
 		case .prefix(let reference, let operand):
 			try emitUnary(reference, operand, rows: OperatorLowering.prefix, into: target, &runtime)
@@ -515,8 +527,17 @@ extension CodeGenerator {
 	@inline(never)
 	mutating func emitAssignmentExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
 		let position = expression.range.lowerBound
+		if environment.declaresOperators, let marked = markingLaterRoutines(expression) {
+			try emitAssignmentExpression(marked, into: target, &runtime)
+			return
+		}
 		switch expression.kind {
 		case .assignment(let assignment):
+			if case .call = assignment.target.kind, let named = assignmentToVariableNamedByText(assignment, &runtime) {
+				// `&::("name") = …`: the variable of that name.
+				try emitAssignmentExpression(Expr(kind: .assignment(named), range: expression.range), into: target, &runtime)
+				break
+			}
 			if case .indirectMethodCall(let call) = assignment.value.kind, call.invocant == assignment.target {
 				// `target .= "name"()`: the target is written once.
 				try emitIndirectMethodAssignment(assignment, call, at: position, into: target, &runtime)
@@ -524,6 +545,9 @@ extension CodeGenerator {
 			}
 			if case .item = assignment.kind {
 				try checkLiteralAssignment(to: assignment.target, assignment.value)
+				if !readonlyNativeParameters.isEmpty {
+					try checkNativeParameterAssignment(to: assignment.target)
+				}
 			}
 			// The target register holds the target, and afterwards is the
 			// result: an assignment yields what it assigned to. A
@@ -567,7 +591,7 @@ extension CodeGenerator {
 				// Register 0 cannot be named as the owner.
 				builder.emitAssign(target, value, elementOf: owner)
 			} else {
-				try emitStore(value, into: target, of: assignment.target, at: position, &runtime)
+				try emitStore(value, into: target, of: assignment.target, at: position, &runtime, storing: assignment.value)
 			}
 			release(to: mark)
 			release(to: outer)
@@ -890,6 +914,7 @@ extension CodeGenerator {
 		let position = expression.range.lowerBound
 		switch expression.kind {
 		case .declaration(let declaration):
+			try emitVariableTraits(declaration.variable, scope: declaration.scope, declaration.traits.customTraits, at: position, &runtime)
 			if declaration.scope == .state || !declaration.traits.isEmpty {
 				try emitSpecialDeclaration(declaration, at: position, into: target, &runtime)
 				break
@@ -944,6 +969,9 @@ extension CodeGenerator {
 						try emitValue(initial, into: value, &runtime)
 					}
 					setLine(position)
+					if declaration.variable.sigil == .code, declaration.type == nil {
+						try emitCallableCheck(value, named: declaration.variable.text, at: position, &runtime, storing: initial)
+					}
 					builder.emit(.assign, variable, value)
 				case .bind(let bound):
 					guard boxed else {
@@ -1155,7 +1183,7 @@ extension CodeGenerator {
 		case .regex(let literal):
 			// The regex compiler makes the code; the closure made of it
 			// is the `Regex` the program holds.
-			try emitRegexLiteral(literal, at: position, into: target, &runtime)
+			try emitRegexValue(literal, at: position, into: target, &runtime)
 
 		case .binding(let binding):
 			try emitBinding(binding, into: target, &runtime)
@@ -1240,7 +1268,8 @@ extension CodeGenerator {
 		case .attributeDeclaration:
 			// The attribute was declared with its class, and its default
 			// value given to the class at the entry of the scope around
-			// it; where the declaration stands it has no effect.
+			// it; where the declaration stands it has no effect. The
+			// traits of the program were called there too.
 			builder.emit(.loadNil, target)
 
 		case .method(let declaration):
@@ -1254,6 +1283,7 @@ extension CodeGenerator {
 				// The regex was given to its class at the entry of the
 				// scope around the class; where the declaration stands
 				// it has no effect.
+				try refuseCustomTraits(declaration.customTraits, on: "a regex")
 				builder.emit(.loadNil, target)
 			}
 
@@ -1608,6 +1638,18 @@ extension CodeGenerator {
 				in: source
 			)
 		}
+		if compileTimeScope != nil, !isBoxed(variable.text), variable.sigil == .scalar || variable.sigil == .code,
+			case .constant? = locate(variable.text)
+		{
+			// Code that runs while the program is read reaches a variable
+			// of the program through the storage made for it, which is
+			// the variable for good: the value is stored there.
+			let stored = Assignment(kind: .item, target: binding.target, value: binding.value, operatorRange: binding.operatorRange)
+			try emitAssignmentExpression(
+				Expr(kind: .assignment(stored), range: SourceRange(binding.target.range.lowerBound, binding.value.range.upperBound)),
+				into: target, &runtime)
+			return
+		}
 		guard isBoxed(variable.text), let location = locate(variable.text) else {
 			throw notYetImplemented("Binding to the variable '\(variable.text)'", at: position)
 		}
@@ -1669,6 +1711,9 @@ extension CodeGenerator {
 		builder.emitLoadInt(window, Int64(runtime.symbols.intern(name).id))
 		builder.emitCallNative(runtime.intrinsics.dynamicVariable, window, argumentCount: 1)
 		builder.emit(.move, target, window)
+		if handsContainersOut {
+			builder.emit(.handOut, target)
+		}
 		release(to: mark)
 	}
 
@@ -1981,7 +2026,15 @@ extension CodeGenerator {
 	// that of the name. Only the two kinds of name that can stand for a
 	// value take the second way, through a native call; every other store
 	// is the instruction with its inline path.
-	mutating func emitStore(_ value: Register, into target: Register, of expression: Expr, at position: Int, _ runtime: inout Runtime) throws {
+	//
+	// `written` is the right side as the program has it, when the value
+	// is that of one expression nothing was done to since.
+	mutating func emitStore(
+		_ value: Register, into target: Register, of expression: Expr, at position: Int, _ runtime: inout Runtime, storing written: Expr? = nil
+	) throws {
+		if let name = CodeGenerator.codeVariableName(expression) {
+			try emitCallableCheck(value, named: name, at: position, &runtime, storing: written)
+		}
 		guard mayNameAValue(expression) else {
 			builder.emit(.assign, target, value)
 			return

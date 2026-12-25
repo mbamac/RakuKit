@@ -244,6 +244,7 @@ extension Expr {
 			}
 			parts += TreeText.exportTags(routine.export)
 			parts += TreeText.deprecation(routine.deprecation)
+			parts += TreeText.customTraits(routine.customTraits)
 			parts.append(routine.body.treeDescription)
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .statementPrefix(let prefix):
@@ -313,7 +314,7 @@ extension Expr {
 				head.append("does \(role.text)")
 			}
 			let parts = TreeText.export(declaration.export) + TreeText.deprecation(declaration.deprecation)
-				+ [declaration.body.treeDescription]
+				+ TreeText.customTraits(declaration.customTraits) + [declaration.body.treeDescription]
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .attributeDeclaration(let attribute):
 			// An attribute declared without a twigil shows the way it is
@@ -334,10 +335,11 @@ extension Expr {
 			// The head lists what was written: `proto`, the declarator
 			// and the name.
 			let head = (declaration.isProto ? "proto " : "") + "\(declaration.declarator.rawValue) \(declaration.name)"
+			let traits = TreeText.customTraits(declaration.customTraits).map { " " + $0 }.joined()
 			guard let literal = declaration.regex else {
-				return "(\(head))"
+				return "(\(head)\(traits))"
 			}
-			return "(\(head) \(literal.pattern.treeDescription))"
+			return "(\(head)\(traits) \(literal.pattern.treeDescription))"
 		case .method(let method):
 			// The head lists what was written: a declarator, `multi` or
 			// `proto`, the keyword and the name.
@@ -361,6 +363,7 @@ extension Expr {
 			}
 			parts += TreeText.traits(method.traits)
 			parts += TreeText.deprecation(method.deprecation)
+			parts += TreeText.customTraits(method.customTraits)
 			parts.append(method.body.treeDescription)
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .selfReference:
@@ -476,6 +479,7 @@ extension Expr {
 				} else {
 					names.append(name)
 				}
+				names += TreeText.customTraits(element.customTraits)
 			}
 			var parts = [TreeText.list("vars", names)]
 			parts += TreeText.variableTraits(declaration.traits)
@@ -515,7 +519,9 @@ extension Expr {
 			head.append("enum")
 			head.append(declaration.name.text)
 			return TreeText.list(
-				head.joined(separator: " "), [TreeText.list("keys", declaration.keys), declaration.values.treeDescription])
+				head.joined(separator: " "),
+				TreeText.export(declaration.export)
+					+ [TreeText.list("keys", declaration.keys), declaration.values.treeDescription])
 		case .match(let literal):
 			return "(match \(literal.pattern.treeDescription))"
 		case .callerChain(let levels):
@@ -624,6 +630,7 @@ extension Signature {
 			for trait in parameter.traits {
 				words.append("is \(trait.rawValue)")
 			}
+			words += TreeText.customTraits(parameter.customTraits)
 			for constraint in parameter.constraints {
 				words.append("(where \(constraint.expression.treeDescription))")
 			}
@@ -764,6 +771,15 @@ enum TreeText {
 		return ["(is export)"] + exportTags(export)
 	}
 
+	/// The traits the language does not define, each as `(is name)` or
+	/// `(is name argument)`, in source order.
+	static func customTraits(_ traits: [CustomTrait]) -> [String] {
+		return traits.map { trait in
+			let argument = trait.argument.map { " " + $0.treeDescription } ?? ""
+			return "(is \(trait.name.text)\(argument))"
+		}
+	}
+
 	/// `is DEPRECATED` on a declaration: `(is DEPRECATED)`, with what to
 	/// use instead after the word when it is written; nothing without the trait.
 	static func deprecation(_ deprecation: DeprecationTrait?) -> [String] {
@@ -825,6 +841,7 @@ enum TreeText {
 		if let defaultValue = traits.defaultValue {
 			parts.append("(is default \(defaultValue.treeDescription))")
 		}
+		parts += customTraits(traits.customTraits)
 		for phaser in traits.phasers {
 			let block = "(arrow \(phaser.block.signature.treeDescription) \(phaser.block.body.treeDescription))"
 			parts.append("(will \(phaser.phase.rawValue) \(block))")

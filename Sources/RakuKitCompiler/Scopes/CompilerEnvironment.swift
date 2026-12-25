@@ -107,6 +107,38 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// without a sigil declared so far, in this scope or in a block
 		// inside it, that belong to the package.
 		var packageTerms: Set<String> = []
+		// The operators the program declared in this scope or a `use`
+		// brought into it, in the order they were announced; of several
+		// with one category and symbol only the one announced last.
+		var operators: [OperatorEntry] = []
+		// The routines declared here with `is export`, in source order,
+		// by name without `&`, each with the tags of all its declarations.
+		var exportedRoutines: [(name: String, tags: [String])] = []
+		// In the body of a class: the names of the methods declared there
+		// with `is export`, in source order.
+		var exportedMethods: [String] = []
+		// The routines an `import` in this scope took from the block of a
+		// package of the same unit: the name without `&` and the scope of
+		// that block, which holds the routine.
+		var localImports: [(name: String, package: Int)] = []
+		// The classes and roles declared here whose declaration has been
+		// read to its end, and those among them declared with `is export`,
+		// each with its tags.
+		var completedTypeNames: Set<String> = []
+		var exportedTypes: [(name: String, tags: [String])] = []
+		// The keys of the enumerations among the exported types, by the
+		// name of the enumeration: exported with it.
+		var exportedEnumKeys: [String: [String]] = [:]
+		// The keys of enumerations an `import` in this scope took from
+		// the block of a package of the same unit, by key: the scope of
+		// that block and the name of the enumeration there.
+		var localEnumKeys: [String: (package: Int, type: String)] = [:]
+		// The types declared here with `my`.
+		var lexicalTypeNames: Set<String> = []
+		// The types an `import` in this scope took from the block of a
+		// package of the same unit, by name: the scope of that block,
+		// which knows the type.
+		var localTypeImports: [String: Int] = [:]
 	}
 
 	let source: Source
@@ -133,6 +165,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// The routines of the unit scope that earlier units of the same
 	// runtime left behind, by name, until this unit declares its own.
 	var sessionRoutines: Set<String> = []
+	// How the operators among those routines bind, for the parser of this
+	// unit; see `importSessionRoutines`.
+	var sessionOperators: [OperatorEntry] = []
 	// The names with a sigil declared as constants anywhere in the unit.
 	var constantVariableNames: Set<String> = []
 	// The names without a sigil declared anywhere in the unit.
@@ -191,6 +226,18 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// The roles announced and not defined so far, by name: where the
 	// names of the announcements stand.
 	var announcedRoles: [String: [Int]] = [:]
+	// The operators the statement `use` or `import` carried out last
+	// brought into its scope; see `importedOperators(by:)`.
+	var lastImportedOperators: [OperatorEntry] = []
+	/// True once the unit has declared or imported an operator, or was
+	/// handed one by the code it is compiled for: only then does the
+	/// generator ask whether a use of an operator means a routine of the
+	/// program that is declared further down.
+	public private(set) var declaresOperators = false
+	// The methods an `import` of a class of the same unit made routines
+	// of, by where the name of the class stands in the statement: the
+	// name of each without `&`, and the class as the statement names it.
+	var methodImports: [Int: [(name: String, type: Name)]] = [:]
 
 	/// Warnings about declarations, in source order.
 	public private(set) var worries: [SyntaxError] = []
@@ -368,6 +415,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			}
 			scopes[current].classNames.insert(name)
 			typeDeclarationScopes[symbol.nameRange.lowerBound] = current
+			if symbol.scope == .my {
+				scopes[current].lexicalTypeNames.insert(name)
+			}
 			if symbol.scope != .my && current != 0 && packagePrefix(of: ScopeID(current)).isEmpty {
 				// A class of the outermost package declared in a block:
 				// the package knows it when the block is closed.
@@ -779,6 +829,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	///   module nobody provides, and of class `X::Comp::AdHoc` for a module
 	///   that does not compile or fails while it is loaded.
 	public func use(_ statement: UseStatement) throws {
+		lastImportedOperators = []
 		switch statement.target {
 		case .version(let version):
 			let number = version.hasPrefix("v") ? String(version.dropFirst()) : version
@@ -817,13 +868,12 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			case .need:
 				try loadModule(name.text, at: place)
 			case .import:
-				guard let runtime, runtime.pointee.moduleState(name.text) == .loaded else {
-					// A package declared in the same file would be the
-					// other thing the name can mean.
+				if let runtime, runtime.pointee.moduleState(name.text) == .loaded {
+					try importSymbols(of: name.text, tags: tags, hasArguments: statement.arguments != nil, at: place)
+				} else if try !importFromUnit(name, tags: tags, at: place) {
 					throw SyntaxError(
 						.adHoc(payload: "Could not find module \(name.text) to import symbols from"), at: place.position, in: place.source)
 				}
-				try importSymbols(of: name.text, tags: tags, hasArguments: statement.arguments != nil, at: place)
 			case .no:
 				throw SyntaxError(.notYetImplemented(feature: "'no \(name.text)'"), at: place.position, in: place.source)
 			}
@@ -920,6 +970,62 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		if CompilerEnvironment.modulesGrantingEval.contains(name) {
 			scopes[0].allowsEval = true
 			scopes[0].handsEvalConsentOn = true
+		}
+	}
+
+	// MARK: MAIN
+
+	// Tells whether the scope of the unit has a routine of a name that
+	// the unit declared or imported itself: one an earlier unit of the
+	// same runtime left behind does not count.
+	func unitHasRoutine(_ name: String) -> Bool {
+		if scopes[0].routines[name] != nil && !sessionRoutines.contains(name) {
+			return true
+		}
+		// A constant that holds code is a routine under that name too.
+		return constantVariableNames.contains("&" + name)
+			&& scopes[0].variables.contains { $0.name == "&" + name && $0.role == .term }
+	}
+
+	/// Tells whether the unit declares or imports `MAIN` in its outermost
+	/// scope: a script that does enters it when its statements have run.
+	public var declaresMain: Bool {
+		unitHasRoutine("MAIN")
+	}
+
+	/// Tells whether the unit declares or imports the routine that enters
+	/// `MAIN` itself, in its outermost scope: then that one is called and
+	/// the one of the library is not needed.
+	public var declaresOwnMainRunner: Bool {
+		unitHasRoutine(CodeGenerator.mainRunnerName)
+	}
+
+	/// Loads the unit of the library that enters `MAIN`, unless the
+	/// runtime has it already or the program brings its own.
+	///
+	/// The unit is asked of the provider of the modules shipped with the
+	/// library, never of the directories of the program, and kept by the
+	/// runtime under a name no program can write. Without a provider, or
+	/// without such a unit, nothing happens: the program then runs
+	/// without entering `MAIN`.
+	///
+	/// - Throws: ``SyntaxError`` when the unit does not compile or fails
+	///   while it runs.
+	public func loadMainSupport() throws {
+		guard let runtime, !declaresOwnMainRunner else {
+			return
+		}
+		let place = Place(position: 0, source: source)
+		switch runtime.pointee.moduleState(Compiler.mainModule) {
+		case .failed(_, let message)?:
+			throw SyntaxError(.adHoc(payload: message), at: place.position, in: place.source)
+		case nil:
+			guard let provider = modules.bundled, let unit = provider(Compiler.mainUnit) else {
+				return
+			}
+			try runModule(Compiler.mainModule, unit, runtime, at: place)
+		default:
+			return
 		}
 	}
 
@@ -1097,6 +1203,28 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		precondition(scopes.count == 1 && contextScope == nil, "the context of a unit is set before the unit is read, and once")
 		var record = ScopeRecord(parent: -1, kind: nil, variables: [], routines: [:], outerUses: [])
 		for entry in entries where !record.variables.contains(where: { $0.name == entry.name }) {
+			if entry.name == CompilerEnvironment.contextOperatorsName {
+				// No name of the calling code: the operators it has, for
+				// the parser of the text.
+				if let runtime {
+					let listed = runtime.pointee.heap.decont(entry.value)
+					if runtime.pointee.heap.isStr(listed) {
+						record.operators = OperatorRegistry.shared.entries(listedIn: runtime.pointee.heap.string(of: listed))
+						declaresOperators = declaresOperators || !record.operators.isEmpty
+					}
+				}
+				continue
+			}
+			if entry.name.hasPrefix(CompilerEnvironment.contextTypePrefix) {
+				// A type the calling code names otherwise than the runtime
+				// does: the text names it the same way.
+				let short = String(entry.name.dropFirst(CompilerEnvironment.contextTypePrefix.count))
+				if let runtime, record.classes[short] == nil {
+					record.classes[short] = runtime.pointee.heap.typeID(of: runtime.pointee.heap.decont(entry.value))
+					record.classNames.insert(short)
+				}
+				continue
+			}
 			if entry.name.hasPrefix("&") {
 				let bare = String(entry.name.dropFirst())
 				record.routines[bare] = .single
@@ -1300,6 +1428,17 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		} else {
 			stubRoutines[current]?.remove(name)
 		}
+		if let export = declaration.export {
+			// What an `import` of the package this scope is the block of
+			// brings along; the candidates of a `multi` add their tags up.
+			if let index = scopes[current].exportedRoutines.firstIndex(where: { $0.name == name }) {
+				for tag in export.tags where !scopes[current].exportedRoutines[index].tags.contains(tag) {
+					scopes[current].exportedRoutines[index].tags.append(tag)
+				}
+			} else {
+				scopes[current].exportedRoutines.append((name: name, tags: export.tags))
+			}
+		}
 		guard runtime != nil else {
 			return
 		}
@@ -1353,6 +1492,30 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		if let earlier = announcedRoles.removeValue(forKey: name), isRole {
 			// The announcements are no candidates of the role.
 			announcedTypes.formUnion(earlier)
+		}
+		// What an `import` of the package this scope is the block of
+		// brings along.
+		scopes[current].completedTypeNames.insert(name)
+		var export: ExportTrait?
+		switch declaration {
+		case .classDeclaration(let written): export = written.export
+		case .roleDeclaration(let written): export = written.export
+		}
+		if let export, !scopes[current].exportedTypes.contains(where: { $0.name == name }) {
+			scopes[current].exportedTypes.append((name: name, tags: export.tags))
+		}
+		if case .classDeclaration(let written) = declaration {
+			// What an `import` of the class makes routines of.
+			let body = written.body.scope.rawValue
+			for statement in written.body.statements {
+				guard case .expression(let expression) = statement.kind, case .method(let method) = expression.kind,
+					method.traits.contains(.export), let methodName = method.name, body >= 0, body < scopes.count,
+					!scopes[body].exportedMethods.contains(methodName)
+				else {
+					continue
+				}
+				scopes[body].exportedMethods.append(methodName)
+			}
 		}
 	}
 
@@ -1681,6 +1844,16 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				scopes[current].variables.append(DeclaredVariable(name: export.name, scope: .my, range: range, role: .variable))
 				scopes[current].importedValues[export.name] = export.value
 			case .constant:
+				if export.name.hasPrefix(CompilerEnvironment.operatorExportPrefix) {
+					// How an operator the module exports binds: no name
+					// of the scope, an entry for the parser.
+					let number = runtime.pointee.heap.decont(export.value)
+					if number.isInt, let entry = OperatorRegistry.shared.entry(numbered: Int(number.intValue)) {
+						lastImportedOperators.append(entry)
+						addOperator(entry, to: current)
+					}
+					continue
+				}
 				guard indexOfVariable(export.name, in: current) == nil else {
 					continue
 				}
@@ -1699,6 +1872,297 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		}
 	}
 
+	// MARK: Operators of the program
+
+	// What the export that tells how an operator binds is named with, in
+	// front of the name of the routine with its `&`. The export is a
+	// constant whose value is the number of the entry
+	// (`OperatorRegistry`); no constant of a program has a space in its
+	// name.
+	static let operatorExportPrefix = "operator "
+
+	// The name the operators of a place travel under in its context; see
+	// `adoptContext`. No name of a program has a space in it.
+	static let contextOperatorsName = "operator entries"
+
+	// What a type of the calling place is named with in its context, in
+	// front of the name the place knows it under; see `adoptContext`.
+	static let contextTypePrefix = "type "
+
+	func addOperator(_ entry: OperatorEntry, to scope: Int) {
+		scopes[scope].operators.removeAll { $0.category == entry.category && $0.symbol == entry.symbol }
+		scopes[scope].operators.append(entry)
+		declaresOperators = true
+	}
+
+	/// Keeps an operator the program declares with the scope it is
+	/// declared in.
+	public func operatorDeclared(_ entry: OperatorEntry) {
+		addOperator(entry, to: current)
+	}
+
+	/// The operators a unit starts with: those of the place a text is
+	/// compiled at while the program runs, and for a unit of a program
+	/// those the units before it left behind with their routines.
+	public func visibleOperators() -> [OperatorEntry] {
+		guard let contextScope else {
+			return sessionOperators
+		}
+		return scopes[contextScope].operators
+	}
+
+	/// The operators the scope of the unit declares through a constant
+	/// written with `&` (`constant &infix:<x> = …`): the name of each
+	/// routine without `&`, and how the operator binds. An operator an
+	/// earlier unit left behind is not among them.
+	public func constantOperatorsOfUnit() -> [(name: String, entry: OperatorEntry)] {
+		var found: [(name: String, entry: OperatorEntry)] = []
+		for entry in scopes[0].operators {
+			let name = entry.routineName
+			if constantVariableNames.contains("&" + name), !sessionRoutines.contains(name), indexOfVariable("&" + name, in: 0) != nil {
+				found.append((name: name, entry: entry))
+			}
+		}
+		return found
+	}
+
+	/// Tells whether a routine that judges traits (`trait_mod:<is>`) has
+	/// come into sight from outside the text: one a `use` or an `import`
+	/// brought in, or one of the place a text is compiled at while the
+	/// program runs.
+	public func traitModifiersAreVisible() -> Bool {
+		var next = current
+		while next >= 0 {
+			if scopes[next].imports.contains(where: { $0.name == "trait_mod:<is>" }) {
+				return true
+			}
+			next = scopes[next].parent
+		}
+		return false
+	}
+
+	/// The operators the statement carried out last brought into its
+	/// scope.
+	public func importedOperators(by statement: UseStatement) -> [OperatorEntry] {
+		lastImportedOperators
+	}
+
+	/// The operators the program has declared or imported in a scope and
+	/// in the scopes around it, outermost scope first: what a text
+	/// compiled from that scope starts with.
+	public func operators(visibleFrom scope: ScopeID) -> [OperatorEntry] {
+		var chain: [Int] = []
+		var next = scope.rawValue
+		while next >= 0 {
+			chain.append(next)
+			next = scopes[next].parent
+		}
+		var visible: [OperatorEntry] = []
+		for index in chain.reversed() {
+			visible += scopes[index].operators
+		}
+		return visible
+	}
+
+	/// The operator a scope declares a routine of a name for, as the
+	/// traits of that routine left it; `nil` for a routine that is not
+	/// that of an operator.
+	///
+	/// - Parameters:
+	///   - name: The name of the routine without `&`.
+	///   - scope: The scope that declares the routine.
+	public func declaredOperator(routineNamed name: String, in scope: ScopeID) -> OperatorEntry? {
+		scopes[scope.rawValue].operators.last { $0.routineName == name }
+	}
+
+	/// The routines an `import` in a scope took from the block of a
+	/// package of the same unit: the name of each without `&`, and the
+	/// scope of that block.
+	public func localImports(in scope: ScopeID) -> [(name: String, package: ScopeID)] {
+		var imports: [(name: String, package: ScopeID)] = []
+		for entry in scopes[scope.rawValue].localImports {
+			imports.append((name: entry.name, package: ScopeID(entry.package)))
+		}
+		return imports
+	}
+
+	/// The methods an `import` statement made routines of: the name of
+	/// each without `&`, and the class as the statement names it. Empty
+	/// for any other statement.
+	///
+	/// - Parameter position: Where the name stands in the statement.
+	public func methodsImported(at position: Int) -> [(name: String, type: Name)] {
+		methodImports[position] ?? []
+	}
+
+	// The operator a method stands for once it is imported as a routine:
+	// the operator of the language under that name, with the mark that
+	// the program has a routine for it, or else one that binds the way
+	// its category does when nothing says otherwise.
+	func operatorOfMethod(named name: String) -> OperatorEntry? {
+		guard let parts = OperatorEntry.parts(ofRoutineNamed: name) else {
+			return nil
+		}
+		if var standard = OperatorTable.standard.entry(parts.category, parts.symbol) {
+			standard.isDeclaredInProgram = true
+			return standard
+		}
+		return OperatorEntry.declared(routineNamed: name)
+	}
+
+	// `import` of a package or a class the unit itself declares: what its
+	// block exports becomes routines of the current scope, and the
+	// operators among them go to the parser.
+	//
+	// A routine of a package block lives in the frame of the scope the
+	// block stands in, so only that scope can take it over; the generator
+	// gives both names one register. A method of a class is found on the
+	// class when the statement runs, wherever it stands.
+	//
+	// Returns false, having done nothing, when no scope around declares a
+	// package or a class of the name.
+	func importFromUnit(_ name: Name, tags: [String], at place: Place) throws -> Bool {
+		var found: Int?
+		var index = scopes.count - 1
+		while index > 0 && found == nil {
+			switch scopes[index].kind {
+			case .package(let declared)?, .classBody(let declared)?:
+				if declared.text == name.text {
+					// Visible from here: declared in the current scope or
+					// in one around it.
+					var around = current
+					while around >= 0 {
+						if around == scopes[index].parent {
+							found = index
+							break
+						}
+						around = scopes[around].parent
+					}
+				}
+			default:
+				break
+			}
+			index -= 1
+		}
+		guard let package = found else {
+			return false
+		}
+		let range = SourceRange(place.position, place.position)
+		if case .classBody? = scopes[package].kind {
+			var methods: [(name: String, type: Name)] = []
+			for method in scopes[package].exportedMethods where scopes[current].routines[method] == nil {
+				scopes[current].routines[method] = .single
+				scopes[current].variables.append(DeclaredVariable(name: "&" + method, scope: .my, range: range, role: .routine))
+				methods.append((name: method, type: name))
+				if let entry = operatorOfMethod(named: method) {
+					lastImportedOperators.append(entry)
+					addOperator(entry, to: current)
+				}
+			}
+			methodImports[place.position] = methods
+			return true
+		}
+		guard scopes[package].parent == current else {
+			throw SyntaxError(
+				.notYetImplemented(feature: "Importing from the package '\(name.text)' of this file in another block than the one it is declared in"),
+				at: place.position, in: place.source)
+		}
+		let wanted = tags.isEmpty ? [ExportTrait.defaultTag] : tags
+		for exported in scopes[package].exportedRoutines {
+			var chosen = wanted.contains("ALL") || exported.tags.contains("MANDATORY")
+			for tag in wanted where exported.tags.contains(tag) {
+				chosen = true
+			}
+			guard chosen, scopes[current].routines[exported.name] == nil else {
+				continue
+			}
+			scopes[current].routines[exported.name] = .single
+			scopes[current].variables.append(DeclaredVariable(name: "&" + exported.name, scope: .my, range: range, role: .routine))
+			scopes[current].localImports.append((name: exported.name, package: package))
+			if let entry = scopes[package].operators.last(where: { $0.routineName == exported.name }) {
+				lastImportedOperators.append(entry)
+				addOperator(entry, to: current)
+			}
+		}
+		// The types of the block that are declared `is export` under one
+		// of the tags asked for: a class or a role says so by the time it
+		// has been read, a subset or an enumeration where it is declared
+		// (`typeExported`). The keys of an enumeration come with it, as
+		// names without a sigil.
+		var typeNames: [String] = []
+		for exported in scopes[package].exportedTypes {
+			var chosen = wanted.contains("ALL") || exported.tags.contains("MANDATORY")
+			for tag in wanted where exported.tags.contains(tag) {
+				chosen = true
+			}
+			if chosen {
+				typeNames.append(exported.name)
+				for key in scopes[package].exportedEnumKeys[exported.name] ?? []
+				where indexOfVariable(key, in: current) == nil && !scopes[current].terms.contains(key) {
+					scopes[current].terms.insert(key)
+					scopes[current].localEnumKeys[key] = (package: package, type: exported.name)
+				}
+			}
+		}
+		for typeName in typeNames where !scopes[current].classNames.contains(typeName) {
+			scopes[current].classNames.insert(typeName)
+			scopes[current].localTypeImports[typeName] = package
+		}
+		return true
+	}
+
+	/// Notes that a subset or an enumeration just declared in the scope
+	/// being read is declared `is export`: an `import` of the package the
+	/// scope is the block of takes the type, and the keys of an
+	/// enumeration with it.
+	public func typeExported(_ name: Name, enumKeys: [String], export: ExportTrait) {
+		let text = name.text
+		if let index = scopes[current].exportedTypes.firstIndex(where: { $0.name == text }) {
+			for tag in export.tags where !scopes[current].exportedTypes[index].tags.contains(tag) {
+				scopes[current].exportedTypes[index].tags.append(tag)
+			}
+		} else {
+			scopes[current].exportedTypes.append((name: text, tags: export.tags))
+		}
+		if !enumKeys.isEmpty {
+			scopes[current].exportedEnumKeys[text] = enumKeys
+		}
+	}
+
+	/// The enumeration a name without a sigil is a key of, when an
+	/// `import` brought the key into a scope around from the block of a
+	/// package of the same unit: the type of the enumeration. `nil` for
+	/// any other name, and when a scope on the way declares the name.
+	///
+	/// - Parameters:
+	///   - name: The name as written.
+	///   - scope: The scope the name is used in.
+	public func enumOfImportedKey(_ name: String, from scope: ScopeID) -> TypeID? {
+		var next = scope.rawValue
+		while next >= 0 && next < scopes.count {
+			if let imported = scopes[next].localEnumKeys[name] {
+				return scopes[imported.package].classes[imported.type]
+			}
+			if indexOfVariable(name, in: next) != nil {
+				return nil
+			}
+			next = scopes[next].parent
+		}
+		return nil
+	}
+
+	// The type a scope knows under a name: one it declares, or one it
+	// took from the block of a package of the same unit.
+	func knownType(_ name: String, in scope: Int) -> TypeID? {
+		if let type = scopes[scope].classes[name] {
+			return type
+		}
+		if let package = scopes[scope].localTypeImports[name] {
+			return scopes[package].classes[name]
+		}
+		return nil
+	}
+
 	/// Brings the routines earlier units left in the runtime into the
 	/// scope of this unit: the named routines every unit declares in its
 	/// outermost scope stay callable in the units compiled after it. Of
@@ -1711,7 +2175,27 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		guard let runtime else {
 			return
 		}
+		// How an operator binds is left behind the routine of the operator,
+		// as the number of its entry under the name of the routine with a
+		// mark in front; the latest of a name is met first.
+		var entries: [String: OperatorEntry] = [:]
 		for export in runtime.pointee.exports(ofModule: module).reversed() where scopes[0].routines[export.name] == nil {
+			if export.name.hasPrefix(CompilerEnvironment.operatorExportPrefix) {
+				let name = String(export.name.dropFirst(CompilerEnvironment.operatorExportPrefix.count + 1))
+				let number = runtime.pointee.heap.decont(export.routine)
+				if entries[name] == nil, number.isInt, let entry = OperatorRegistry.shared.entry(numbered: Int(number.intValue)) {
+					entries[name] = entry
+				}
+				continue
+			}
+			if let entry = entries[export.name] {
+				// The routine the entry was left with, and no older one
+				// of the name: the parser of this unit starts with the
+				// operator, and so does a text compiled from the unit.
+				entries[export.name] = nil
+				sessionOperators.append(entry)
+				addOperator(entry, to: 0)
+			}
 			scopes[0].routines[export.name] = .single
 			scopes[0].variables.append(DeclaredVariable(
 				name: "&" + export.name,
@@ -1786,10 +2270,190 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		scopes[scope.rawValue].variables
 	}
 
+	/// The types a scope knows under a name of its own, by name: the
+	/// classes it declares and the types it imported, each with the type
+	/// the runtime gave it. A type the runtime has not been told about yet
+	/// is left out.
+	public func typesKnown(in scope: ScopeID) -> [(name: String, type: TypeID)] {
+		var known: [(name: String, type: TypeID)] = []
+		let record = scopes[scope.rawValue]
+		for name in (Array(record.classes.keys) + Array(record.localTypeImports.keys)).sorted() {
+			if let type = knownType(name, in: scope.rawValue), !known.contains(where: { $0.name == name }) {
+				known.append((name: name, type: type))
+			}
+		}
+		return known
+	}
+
 	/// Remembers, in the scope being read, that a constant just declared
 	/// there has a value written out as a literal.
 	public func constantDeclared(_ name: String, as literal: ConstantLiteral) {
 		scopes[current].constantLiterals[name] = literal
+	}
+
+	/// The text an expression in the name of an operator stands for.
+	///
+	/// What is written out, or made of constants declared with a text,
+	/// is read off the expression. Anything else is computed now, the way
+	/// the code of a `BEGIN` is; only a text, or a list of texts, counts.
+	///
+	/// - Returns: The text, the texts of a list with one space between
+	///   them; `nil` for a value that is no text, and from an environment
+	///   that has no runtime to compute in.
+	public func compileTimeText(of expression: Expr, range: SourceRange) throws -> String? {
+		if let written = writtenText(of: expression) {
+			return written
+		}
+		guard let runtime else {
+			return nil
+		}
+		if namesUncomputedConstant(expression) {
+			// A constant of this unit whose value is not written out
+			// gets it when the unit runs: computing the name now would
+			// read the constant before that, as a value never set.
+			return nil
+		}
+		let prefix = StatementPrefix(
+			keyword: .begin,
+			body: .statement(Statement(kind: .expression(expression), range: range)),
+			keywordRange: range
+		)
+		guard let id = try evaluateAtCompileTime(prefix, range: range), let value = compileTimeValue(id) else {
+			return nil
+		}
+		return CompilerEnvironment.text(ofComputed: value, &runtime.pointee)
+	}
+
+	// The text of an expression that is made of texts written out and of
+	// constants declared with one; nil for any other expression.
+	func writtenText(of expression: Expr) -> String? {
+		switch expression.kind {
+		case .string(let text):
+			return text
+		case .variable(let variable):
+			return constantText(named: variable.text)
+		case .termName(let name):
+			return constantText(named: name.text)
+		case .term(let name):
+			return constantText(named: name)
+		case .interpolated(let segments):
+			var text = ""
+			for segment in segments {
+				switch segment {
+				case .literal(let literal):
+					text += literal
+				case .expression(let inner):
+					guard let part = writtenText(of: inner) else {
+						return nil
+					}
+					text += part
+				case .block(let block):
+					guard let part = writtenText(ofStatements: block.statements) else {
+						return nil
+					}
+					text += part
+				}
+			}
+			return text
+		case .parentheses(let statements):
+			return writtenText(ofStatements: statements)
+		default:
+			return nil
+		}
+	}
+
+	// Tells whether an expression in the name of an operator is, or
+	// interpolates, a constant or a name without a sigil that this unit
+	// declares with a value that is computed when the unit runs. The
+	// expression is looked at the way `writtenText` looks at it.
+	func namesUncomputedConstant(_ expression: Expr) -> Bool {
+		switch expression.kind {
+		case .variable(let variable):
+			return isUncomputedConstant(variable.text)
+		case .termName(let name):
+			return isUncomputedConstant(name.text)
+		case .term(let name):
+			return isUncomputedConstant(name)
+		case .interpolated(let segments):
+			for segment in segments {
+				switch segment {
+				case .literal:
+					break
+				case .expression(let inner):
+					if namesUncomputedConstant(inner) {
+						return true
+					}
+				case .block(let block):
+					if block.statements.count == 1, case .expression(let inner) = block.statements[0].kind, namesUncomputedConstant(inner) {
+						return true
+					}
+				}
+			}
+			return false
+		case .parentheses(let statements):
+			guard statements.count == 1, case .expression(let inner) = statements[0].kind else {
+				return false
+			}
+			return namesUncomputedConstant(inner)
+		default:
+			return false
+		}
+	}
+
+	// Tells whether the nearest declaration of a name, in the scopes of
+	// this unit, is a constant or a name without a sigil whose value is
+	// not known from its declaration. A name the unit imported has its
+	// value already.
+	func isUncomputedConstant(_ name: String) -> Bool {
+		var next = current
+		while next >= 0 && next < scopes.count && next != contextScope {
+			if scopes[next].constantLiterals[name] != nil {
+				return false
+			}
+			if let index = indexOfVariable(name, in: next) {
+				let isConstant = constantVariableNames.contains(name) || scopes[next].variables[index].role == .term
+				return isConstant && scopes[next].importedValues[name] == nil
+			}
+			next = scopes[next].parent
+		}
+		return false
+	}
+
+	func writtenText(ofStatements statements: [Statement]) -> String? {
+		guard statements.count == 1, case .expression(let expression) = statements[0].kind else {
+			return nil
+		}
+		return writtenText(of: expression)
+	}
+
+	func constantText(named name: String) -> String? {
+		guard let literal = constantLiteral(named: name, from: ScopeID(current)), literal.kind == .string else {
+			return nil
+		}
+		return literal.shown
+	}
+
+	// The text of a value computed for the name of an operator: a text
+	// itself, or a list of nothing but texts.
+	static func text(ofComputed value: Value, _ runtime: inout Runtime) -> String? {
+		let content = runtime.heap.decont(value)
+		if runtime.heap.isStr(content) {
+			return runtime.heap.string(of: content)
+		}
+		guard runtime.heap.isList(content), !runtime.isLazyList(content) else {
+			return nil
+		}
+		var words: [String] = []
+		var index = 0
+		while index < runtime.heap.listCount(content.ref) {
+			let element = runtime.heap.decont(runtime.heap.listSlot(content.ref, Int64(index)))
+			guard runtime.heap.isStr(element) else {
+				return nil
+			}
+			words.append(runtime.heap.string(of: element))
+			index += 1
+		}
+		return words.isEmpty ? nil : words.joined(separator: " ")
 	}
 
 	/// The literal a constant of a name was declared with, seen from a
@@ -1982,7 +2646,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		var next = scope.rawValue
 		while next >= 0 {
 			if scopes[next].classNames.contains(name) {
-				return scopes[next].classes[name]
+				return knownType(name, in: next)
 			}
 			next = scopes[next].parent
 		}

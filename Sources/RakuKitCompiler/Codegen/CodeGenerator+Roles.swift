@@ -446,6 +446,9 @@ extension CodeGenerator {
 		let attributes = TreeSurvey.attributes(in: declaration.body.statements)
 		for attribute in attributes {
 			let declared = attribute.variable.range.lowerBound
+			// The object of an attribute exists once a class has it; a
+			// role is not given the traits of the program.
+			try refuseCustomTraits(attribute.traits.customTraits, on: "an attribute of a role")
 			let sigil = coreSigil(attribute.variable.sigil)
 			var flags = Int64(sigil.rawValue)
 			if attribute.hasAccessor {

@@ -254,10 +254,12 @@ struct UnitScopedRoutineParserTests {
 		#expect(rejected?.primary.message.hasPrefix("A unit-scoped sub definition is not allowed except on a MAIN sub;") == true)
 	}
 
-	@Test("the entry point may be unit-scoped, which is not done yet")
-	func mainIsNotYetDone() {
-		let rejected = failure(of: "sub MAIN;")
-		#expect(rejected?.typeName == "X::NYI")
+	@Test("the entry point may be unit-scoped and takes the rest of the unit as its body", arguments: [
+		"sub MAIN; say 1", "sub MAIN($x); say $x", "unit sub MAIN; say 1", "unit sub MAIN($x); say $x",
+	])
+	func mainTakesTheRest(code: String) throws {
+		let statements = try parsedStatements(code, declared: [])
+		#expect(statements.count == 1, "parsing \(code)")
 	}
 
 	@Test("a routine with neither a body nor a semicolon is a missing block")

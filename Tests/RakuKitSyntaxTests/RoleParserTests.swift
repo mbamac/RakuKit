@@ -551,11 +551,16 @@ struct DefaultCandidateParserTests {
 	}
 
 	@Test("other traits of routines are not yet implemented", arguments: [
-		"sub f is default(True) { }", "sub f is nonsense { }",
+		"sub f is default(True) { }",
 		"class A { method m is assoc<left> { } }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a trait nobody defines is unknown")
+	func unknownTrait() {
+		#expect(failure(of: "sub f is nonsense { }")?.typeName == "X::Comp::Trait::Unknown")
 	}
 
 	@Test("a type named by returns after a method without a signature of its own is not yet implemented")

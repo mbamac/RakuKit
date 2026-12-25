@@ -261,7 +261,7 @@ enum MatchMethods {
 			throw runtime.raise(.notYetImplemented, "subst with a string pattern and a closure as replacement is not yet implemented.")
 		}
 		let needle = try runtime.stringify(pattern)
-		let with = try runtime.stringify(replacement)
+		let with = try Support.operandText(&runtime, replacement)
 		return runtime.heap.makeStr(substString(text, needle, with, isGlobal: isGlobal))
 	}
 
@@ -315,7 +315,7 @@ enum MatchMethods {
 		let total = runtime.heap.graphemeCount(ofMatchTarget: target.ref)
 		var fixedText = ""
 		if !isCode {
-			fixedText = try runtime.stringify(replacement)
+			fixedText = try Support.operandText(&runtime, replacement)
 		}
 		var takesMatch = true
 		if isCode && !runtime.heap.isDispatcher(replacement) {
@@ -343,7 +343,7 @@ enum MatchMethods {
 				} else {
 					value = try runtime.call(replacement)
 				}
-				result += try runtime.stringify(value)
+				result += try Support.operandText(&runtime, value)
 			} else {
 				result += fixedText
 			}

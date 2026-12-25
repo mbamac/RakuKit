@@ -90,6 +90,12 @@ enum CoreCallables {
 		let dispatcher = runtime.heap.keep(runtime.makeDispatcher(name: name))
 		if arguments.count == 2 {
 			let outer = runtime.heap.decont(arguments[1])
+			if outer == .bool(false) {
+				// A set of its own, which a `proto` of the program
+				// starts: the operator of the library under the name is
+				// out of sight.
+				return dispatcher
+			}
 			if !runtime.heap.isDispatcher(outer), runtime.heap.isInvocable(outer) {
 				// A routine of the library with one body, or a native
 				// function: the candidates of the program add to it.

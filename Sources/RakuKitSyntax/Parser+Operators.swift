@@ -38,10 +38,11 @@ extension Parser {
 	@inline(never)
 	mutating func declareOperator(named word: IdentifierToken) throws -> DeclaredOperator? {
 		guard let category = OperatorCategory(rawValue: word.text),
-			let written = operatorSymbol(category: category, colonAt: word.end)
+			let words = try operatorWords(colonAt: word.end)
 		else {
 			return nil
 		}
+		let written = try operatorParts(category, words)
 		let entry: OperatorEntry
 		switch category {
 		case .infix:
@@ -53,27 +54,310 @@ extension Parser {
 		case .term:
 			entry = .term(written.symbol)
 		case .circumfix:
-			guard let closing = written.closing else {
-				throw makeError(.malformed(what: "sub"), at: written.end)
-			}
-			entry = .circumfix(written.symbol, closing)
+			entry = .circumfix(written.symbol, written.closing ?? "")
 		case .postcircumfix:
-			throw notYetImplemented("Declarations of postcircumfix operators", at: lexer.position)
+			entry = .postcircumfix(written.symbol, written.closing ?? "")
 		}
-		if category != .circumfix && written.closing != nil {
-			throw makeError(.malformed(what: "sub"), at: written.end)
+		let name = OperatorEntry.routineName(category: category, symbol: written.symbol, closing: written.closing)
+		if category == .infix && written.symbol == ";" {
+			// The semicolon between statements is no operator and does
+			// not become one: the routine is one like any other, reached
+			// by its name alone.
+			return DeclaredOperator(name: name, end: written.end, category: category, symbol: written.symbol, isNew: false)
 		}
 		let isNew = operators.entry(category, written.symbol) == nil
 		if isNew {
 			operators.add(entry)
+		} else if var respelled = operators.entry(category, written.symbol), respelled.aliasOf != nil {
+			// Another spelling of a standard operator (`×` for `*`) gets
+			// a routine of its own: from here on it is an operator by
+			// itself that binds as before, and the standard spelling
+			// stays what it was.
+			respelled.aliasOf = nil
+			operators.add(respelled)
 		}
-		operators.markDeclaredInProgram(category, canonicalSymbol: written.symbol)
+		if sharesOperatorSpellings {
+			operators.markDeclaredInProgram(category, canonicalSymbol: written.symbol)
+		} else {
+			operators.markDeclaredInProgram(category, symbol: written.symbol)
+		}
 		if category == .term {
 			declaresSymbolTerms = true
 		}
-		let name = OperatorEntry.routineName(category: category, symbol: written.symbol, closing: written.closing)
+		if category == .postcircumfix {
+			declaresPostcircumfixes = true
+		}
+		if category == .circumfix {
+			declaresCircumfixes = true
+		}
+		if let known = operators.entry(category, written.symbol) {
+			environment.operatorDeclared(known)
+		}
 		return DeclaredOperator(name: name, end: written.end, category: category, symbol: written.symbol, isNew: isNew)
 	}
+
+	/// Reads the colon and the bracketed symbol that follow the word of a
+	/// category, written out or as an expression whose value is known
+	/// while the program is read; nothing is consumed.
+	/// - Parameter colonAt: The offset just past the word.
+	/// - Returns: The words of the symbol, or nil when no symbol in brackets stands there.
+	mutating func operatorWords(colonAt: Int) throws -> OperatorWords? {
+		if let written = writtenOperatorWords(colonAt: colonAt) {
+			return written
+		}
+		return try computedOperatorWords(colonAt: colonAt)
+	}
+
+	/// Reads the symbol of an operator that is not simply written out: an
+	/// expression in square brackets, as in `infix:[$sym]` and
+	/// `prefix:["\x[2213]"]`, or words that interpolate, as in
+	/// `circumfix:«$both»` and `circumfix:<< {sym} >>`. Nothing is consumed.
+	///
+	/// A quoted text, whatever stands for characters in it, is known here.
+	/// Any other expression is asked of the compilation environment, which
+	/// knows the constants and runs code while the program is read.
+	/// - Parameter colonAt: The offset just past the word of the category.
+	/// - Returns: The words of the symbol, or nil when neither kind of
+	///   bracket follows the colon.
+	@inline(never)
+	mutating func computedOperatorWords(colonAt: Int) throws -> OperatorWords? {
+		guard lexer.scalar(at: colonAt) == ":" else {
+			return nil
+		}
+		let open = colonAt + 1
+		let opener = lexer.scalar(at: open)
+		let isBracket = opener == "["
+		guard isBracket || opener == "«" || (opener == "<" && lexer.scalar(at: open + 1) == "<") else {
+			return nil
+		}
+		let resume = lexer.position
+		let outerMark = statementEndMark
+		lexer.position = open
+		let value: Expr
+		if isBracket {
+			let line = lexer.source.line(at: open)
+			lexer.advance()
+			try lexer.skipWhitespace()
+			let outerStopper = expressionStopper
+			expressionStopper = nil
+			value = try parseExpression()
+			expressionStopper = outerStopper
+			try lexer.skipWhitespace()
+			guard lexer.peek() == "]" else {
+				throw makeError(.failGoal(dba: "colon pair", goal: "']'", lineReal: line), at: lexer.position)
+			}
+			lexer.advance()
+		} else {
+			value = try parseInterpolatingWords().expression
+		}
+		let end = lexer.position
+		lexer.position = resume
+		statementEndMark = outerMark
+		if let text = Parser.writtenText(of: value) {
+			return OperatorWords(words: Parser.words(of: text), end: end)
+		}
+		let shown = lexer.source.text(in: value.range.lowerBound..<value.range.upperBound)
+		if let parts = Parser.interpolatedWordParts(of: value) {
+			if let words = try computedWords(of: parts) {
+				return OperatorWords(words: words, end: end)
+			}
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::Extension::TooComplex",
+					fields: [SyntaxError.Field("name", .string(shown))],
+					message: "Colon pair value '\(shown)' too complex to use in name"),
+				at: end)
+		}
+		guard Parser.mayBeKnownEarly(value),
+			let text = try environment.compileTimeText(of: value, range: value.range)
+		else {
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::Extension::TooComplex",
+					fields: [SyntaxError.Field("name", .string(shown))],
+					message: "Colon pair value '\(shown)' too complex to use in name"),
+				at: end)
+		}
+		return OperatorWords(words: Parser.words(of: text), end: end)
+	}
+
+	/// A part of a list of words that interpolates.
+	enum InterpolatedWordPart {
+		/// A word written out.
+		case word(String)
+		/// Text that is cut into words once its value is known.
+		case split(Expr)
+		/// A value that is one word whatever its text.
+		case whole(Expr)
+	}
+
+	/// The parts of a list of words that is put together when the program
+	/// runs, in source order; nil for any other expression.
+	///
+	/// The tree of such a list is a call of the routine that gathers the
+	/// words. Its parts are taken apart here so that each can be asked of
+	/// the compilation environment as the plain text it is, which the
+	/// environment knows without running anything when the text is made
+	/// of constants.
+	static func interpolatedWordParts(of value: Expr) -> [InterpolatedWordPart]? {
+		guard case .call(let call) = value.kind, call.name.text == quoteWordsRoutine else {
+			return nil
+		}
+		var parts: [InterpolatedWordPart] = []
+		// The first argument only says whether the words become values.
+		for argument in call.arguments.arguments.dropFirst() {
+			guard case .positional(let item) = argument else {
+				return nil
+			}
+			switch item.kind {
+			case .string(let word):
+				parts.append(.word(word))
+			case .call(let inner) where inner.name.text == quoteSplitRoutine:
+				guard inner.arguments.arguments.count == 1, case .positional(let text) = inner.arguments.arguments[0] else {
+					return nil
+				}
+				parts.append(.split(text))
+			default:
+				parts.append(.whole(item))
+			}
+		}
+		return parts
+	}
+
+	/// The words the parts of an interpolating list of words stand for,
+	/// or nil when the text of one of them is not known while the program
+	/// is read.
+	@inline(never)
+	func computedWords(of parts: [InterpolatedWordPart]) throws -> [String]? {
+		var words: [String] = []
+		for part in parts {
+			switch part {
+			case .word(let word):
+				words.append(word)
+			case .split(let expression):
+				guard let text = try environment.compileTimeText(of: expression, range: expression.range) else {
+					return nil
+				}
+				words += Parser.words(of: text)
+			case .whole(let expression):
+				guard Parser.mayBeKnownEarly(expression),
+					let text = try environment.compileTimeText(of: expression, range: expression.range)
+				else {
+					return nil
+				}
+				words.append(text)
+			}
+		}
+		return words
+	}
+
+	/// Reads the symbol that turns a variable such as `&infix` into the
+	/// name of the routine behind an operator when the symbol is not
+	/// simply written out, as in `&infix:[$sym]`; the cursor is just past
+	/// the variable and is not moved.
+	/// - Returns: The name of the routine and the offset just past the
+	///   closing bracket, or nil when no such symbol follows.
+	@inline(never)
+	mutating func computedOperatorRoutineName(after variable: Variable) throws -> (name: String, end: Int)? {
+		guard variable.sigil == .code, variable.twigil == nil, let category = OperatorCategory(rawValue: variable.name),
+			let words = try computedOperatorWords(colonAt: variable.range.upperBound),
+			let written = operatorSymbol(category: category, from: words)
+		else {
+			return nil
+		}
+		let name = OperatorEntry.routineName(category: category, symbol: written.symbol, closing: written.closing)
+		return (name, written.end)
+	}
+
+	/// The text of an expression that is quoted text written out: one
+	/// text, a list of words, or texts with commas between them, which
+	/// stand for their words in order.
+	static func writtenText(of value: Expr) -> String? {
+		switch value.kind {
+		case .string(let text):
+			return text
+		case .wordList(let list) where list.number == nil:
+			return list.words.joined(separator: " ")
+		case .listInfix(let reference, let members) where reference.symbol == ",":
+			var texts: [String] = []
+			for member in members {
+				guard case .string(let text) = member.kind else {
+					return nil
+				}
+				texts.append(text)
+			}
+			return texts.joined(separator: " ")
+		default:
+			return nil
+		}
+	}
+
+	/// False for an expression whose value is code or a pattern: no text
+	/// that could name an operator comes of it, whenever it is computed.
+	static func mayBeKnownEarly(_ value: Expr) -> Bool {
+		switch value.kind {
+		case .regex, .match, .block, .arrowBlock, .routine, .hashComposer, .objectHashComposer, .integer, .decimal,
+			.floating, .typeName:
+			return false
+		default:
+			return true
+		}
+	}
+
+	/// Checks the words of the symbol of an operator that is being
+	/// declared against what its category takes: two for an operator
+	/// with an opening and a closing part, one for any other.
+	/// - Returns: The symbol the table knows the operator by, with
+	///   another spelling of a standard operator replaced by the standard
+	///   one, and the closing part.
+	func operatorParts(
+		_ category: OperatorCategory, _ written: OperatorWords
+	) throws -> (symbol: String, closing: String?, end: Int) {
+		let needs = category == .circumfix || category == .postcircumfix ? 2 : 1
+		let fields = [
+			SyntaxError.Field("category", .string(category.rawValue)), SyntaxError.Field("needs", .integer(needs)),
+		]
+		if written.words.isEmpty {
+			throw makeError(
+				.custom(typeName: "X::Syntax::Extension::Null", fields: [], message: "Null operator is not allowed"),
+				at: written.end)
+		}
+		if written.words.count < needs {
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::AddCategorical::TooFewParts", fields: fields,
+					message: "Not enough symbols provided for categorical of type \(category.rawValue); needs \(needs)"),
+				at: written.end)
+		}
+		if written.words.count > needs {
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::AddCategorical::TooManyParts", fields: fields,
+					message: "Too many symbols provided for categorical of type \(category.rawValue); needs only \(needs)"),
+				at: written.end)
+		}
+		// The symbol stays as written: a routine for another spelling of a
+		// standard operator is behind that spelling alone.
+		let symbol = written.words[0]
+		if let hint = Parser.specialForms[OperatorEntry.routineName(category: category, symbol: symbol, closing: nil)] {
+			let fields = [
+				SyntaxError.Field("category", .string(category.rawValue)), SyntaxError.Field("opname", .string(symbol)),
+				SyntaxError.Field("hint", .string(hint)),
+			]
+			let message = "Cannot override \(category.rawValue) operator '\(symbol)', as it is a special form "
+				+ "handled directly by the compiler" + (hint.isEmpty ? "" : "\n" + hint)
+			throw makeError(
+				.custom(typeName: "X::Syntax::Extension::SpecialForm", fields: fields, message: message), at: written.end)
+		}
+		return (symbol, needs == 2 ? written.words[1] : nil, written.end)
+	}
+
+	/// The operators no routine can stand behind, by the name such a
+	/// routine would have, each with what the error suggests instead.
+	static let specialForms: [String: String] = [
+		"infix:<=>": "", "infix:<:=>": "", "infix:<::=>": "",
+		"infix:<~~>": "(consider implementing an ACCEPTS method)", "prefix:<|>": "",
+	]
 
 	/// Reads the symbol after a variable that is declared under the name
 	/// of an operator, as in `my &infix:<@@> = …` and the parameter
@@ -100,7 +384,10 @@ extension Parser {
 		let start = variable.range.lowerBound
 		var name = named.name
 		var end = named.end
-		if addsOperator {
+		// Delimiters need code that takes what stands between them: a
+		// variable under their name makes them no part of the grammar.
+		let category = OperatorCategory(rawValue: variable.name)
+		if addsOperator && category != .circumfix && category != .postcircumfix {
 			let word = IdentifierToken(text: variable.name, end: variable.range.upperBound)
 			guard let declared = try declareOperator(named: word) else {
 				return nil
@@ -112,70 +399,209 @@ extension Parser {
 		return Variable(sigil: .code, name: name, range: SourceRange(start, end))
 	}
 
-	/// Parses the traits that say how a declared operator binds, and the
-	/// space after them: `is tighter(…)`, `is looser(…)` and `is equiv(…)`
-	/// with an operator named as a routine in the parentheses, and
-	/// `is assoc<…>`. The cursor is where a trait would start and stays
-	/// there when none of these follows.
+	/// Parses one trait that says how a routine binds its operands, and
+	/// the space after it: `is tighter`, `is looser` and `is equiv` with
+	/// the operator they compare with, and `is assoc<…>`. The cursor is on
+	/// the `is` of the trait and stays there when the trait is not handled.
 	///
 	/// Only an operator the declaration added changes; a routine for an
-	/// operator that existed leaves it as it was.
-	/// - Returns: The associativity the traits give the routine itself, as
-	///   `is assoc` and `is equiv` of an infix operator do; nil when none does.
+	/// operator that existed leaves it as it was, and a routine that is
+	/// no operator has no place in the table at all.
+	/// - Parameters:
+	///   - trait: The word after `is`, one of ``operatorTraitWords``.
+	///   - traitStart: Where the `is` of the trait starts.
+	///   - declared: The operator the routine is, or nil.
+	/// - Returns: Whether the trait was read, and the associativity it
+	///   gives the routine itself, as `is assoc` and `is equiv` of an
+	///   infix operator do; nil when it gives none.
 	@inline(never)
-	mutating func parseOperatorTraits(of declared: DeclaredOperator) throws -> Associativity? {
+	mutating func parseOperatorTrait(
+		_ trait: IdentifierToken, traitStart: Int, of declared: DeclaredOperator?
+	) throws -> (handled: Bool, associativity: Associativity?) {
 		var written: Associativity? = nil
-		while let word = lexer.peekIdentifier(), word.text == "is", isKeywordEnd(at: word.end) {
-			let traitStart = lexer.position
-			var probe = lexer
-			probe.position = word.end
-			try probe.skipWhitespace()
-			guard let trait = probe.peekIdentifier(), Parser.operatorTraitWords.contains(trait.text) else {
-				return written
+		var entry = declared.flatMap { operators.entry($0.category, $0.symbol) }
+		var probe = lexer
+		probe.position = trait.end
+		if trait.text == "assoc" {
+			guard let scanned = Parser.scanAssociativity(&probe) else {
+				return (false, nil)
 			}
-			guard var entry = operators.entry(declared.category, declared.symbol) else {
-				return written
+			guard let associativity = scanned.value else {
+				let name = "&" + (declared?.name ?? "")
+				let reason = "Unknown associativity '\(scanned.word)'"
+				throw makeError(
+					.custom(
+						typeName: "X::Comp::Trait::Invalid",
+						fields: [
+							SyntaxError.Field("type", .string("is")), SyntaxError.Field("subtype", .string("assoc")),
+							SyntaxError.Field("declaring", .string("sub")), SyntaxError.Field("name", .string(name)),
+							SyntaxError.Field("reason", .string(reason)),
+						],
+						message: "Cannot use 'is assoc' on sub '\(name)' because:\n    \(reason)"),
+					at: traitStart)
 			}
-			probe.position = trait.end
-			if trait.text == "assoc" {
-				guard let associativity = Parser.scanAssociativity(&probe) else {
-					throw notYetImplemented("Traits on routines", at: traitStart)
-				}
-				if entry.category == .infix {
-					entry.associativity = associativity
-					written = associativity
-				}
-			} else {
-				guard let other = try scanOperatorArgument(&probe) else {
-					throw notYetImplemented("Traits on routines", at: traitStart)
-				}
-				switch trait.text {
-				case "tighter":
-					entry.precedence = other.precedence.tighter
-				case "looser":
-					entry.precedence = other.precedence.looser
-				default:
-					entry.precedence = other.precedence
-					if entry.category == .infix && other.category == .infix {
-						entry.associativity = other.associativity
-						written = other.associativity
-					}
-				}
+			if declared == nil {
+				// A routine that is no operator has no place among them,
+				// but what applies it to a list asks it how to group.
+				written = associativity
+			} else if entry?.category == .infix {
+				entry?.associativity = associativity
+				written = associativity
 			}
-			if declared.isNew {
-				operators.add(entry)
+		} else {
+			var named = try scanOperatorArgument(&probe, category: declared?.category)
+			if named == nil, let computed = try computedOperatorArgument(after: trait.end) {
+				named = computed.entry
+				probe.position = computed.end
 			}
-			lexer.position = probe.position
-			try lexer.skipWhitespace()
+			guard let other = named else {
+				if let refusal = bindingArgumentRefusal(trait, of: declared, traitStart: traitStart) {
+					throw refusal
+				}
+				return (false, nil)
+			}
+			switch trait.text {
+			case "tighter":
+				entry?.precedence = other.precedence.tighter
+			case "looser":
+				entry?.precedence = other.precedence.looser
+			default:
+				// The level alone: how the routine groups its operands
+				// stays its own.
+				entry?.precedence = other.precedence
+			}
+			// Whether the result is a truth value, and whether it is of
+			// another type than the operands, goes with the level.
+			let inherited = other.traits.intersection([.iffy, .diffy])
+			if let own = entry?.traits {
+				entry?.traits = own.subtracting([.iffy, .diffy]).union(inherited)
+			}
 		}
-		return written
+		if declared != nil, let entry {
+			operators.add(entry)
+		}
+		lexer.position = probe.position
+		try lexer.skipWhitespace()
+		return (true, written)
 	}
 
-	/// Reads the argument of `is assoc`: one of the words for an
-	/// associativity in angle brackets, or as a string in parentheses.
+	/// Reads the operator a trait names as a routine whose symbol is not
+	/// simply written out, as in `is tighter(&infix:[$sym])` and
+	/// `is equiv(&infix:«$sym»)`; nothing is consumed.
+	/// - Parameter position: The offset just past the word of the trait, where the parenthesis stands.
+	/// - Returns: The operator and the offset just past the closing
+	///   parenthesis, or nil for an argument of any other form and for a
+	///   symbol the table does not have.
+	@inline(never)
+	mutating func computedOperatorArgument(after position: Int) throws -> (entry: OperatorEntry, end: Int)? {
+		guard lexer.scalar(at: position) == "(" else {
+			return nil
+		}
+		var index = position + 1
+		while CharacterClass.isWhitespace(lexer.scalar(at: index)) {
+			index += 1
+		}
+		guard lexer.scalar(at: index) == "&", let wordEnd = lexer.identifierEnd(from: index + 1),
+			let category = OperatorCategory(rawValue: lexer.source.text(in: (index + 1)..<wordEnd)),
+			let words = try computedOperatorWords(colonAt: wordEnd),
+			let written = operatorSymbol(category: category, from: words),
+			let entry = operators.entry(category, written.symbol)
+		else {
+			return nil
+		}
+		index = written.end
+		while CharacterClass.isWhitespace(lexer.scalar(at: index)) {
+			index += 1
+		}
+		guard lexer.scalar(at: index) == ")" else {
+			return nil
+		}
+		return (entry, index + 1)
+	}
+
+	/// The error for `is tighter`, `is looser` or `is equiv` whose argument
+	/// names no operator, for the forms that can be told from the text:
+	/// no argument at all, a symbol alone on a routine that is no
+	/// operator, and a routine in parentheses that is no operator.
+	/// - Parameter trait: The word after `is`; the argument would follow it directly.
+	/// - Returns: The error, or nil for an argument of any other form.
+	@inline(never)
+	func bindingArgumentRefusal(_ trait: IdentifierToken, of declared: DeclaredOperator?, traitStart: Int) -> SyntaxError? {
+		let next = lexer.scalar(at: trait.end)
+		if declared == nil && (next == "<" || next == "«") {
+			// The class is that of an error a routine raises with a text
+			// alone, which is what applying the trait does.
+			let message = "Operator given to 'is \(trait.text)' does not appear to be an operator"
+			return makeError(
+				.custom(typeName: "X::AdHoc", fields: [SyntaxError.Field("payload", .string(message))], message: message),
+				at: traitStart)
+		}
+		if next == "(" {
+			var index = trait.end + 1
+			while CharacterClass.isWhitespace(lexer.scalar(at: index)) {
+				index += 1
+			}
+			var digits = index
+			while CharacterClass.isOne(lexer.scalar(at: digits), of: "0123456789") {
+				digits += 1
+			}
+			if digits > index {
+				// A whole number where a routine has to stand.
+				var close = digits
+				while CharacterClass.isWhitespace(lexer.scalar(at: close)) {
+					close += 1
+				}
+				guard lexer.scalar(at: close) == ")" else {
+					return nil
+				}
+				let number = lexer.source.text(in: index..<digits)
+				return invalidBindingTrait(trait, of: declared, got: "Int (\(number))", traitStart: traitStart)
+			}
+			guard lexer.scalar(at: index) == "&", let nameEnd = lexer.identifierEnd(from: index + 1),
+				lexer.scalar(at: nameEnd) != ":"
+			else {
+				return nil
+			}
+			let wanted = trait.text == "equiv" ? "equivalent to" : "\(trait.text) for"
+			let message = "No precedence found to be \(wanted)"
+			return makeError(
+				.custom(typeName: "X::AdHoc", fields: [SyntaxError.Field("payload", .string(message))], message: message),
+				at: traitStart)
+		}
+		guard !CharacterClass.isOne(next, of: "<«[") else {
+			return nil
+		}
+		return invalidBindingTrait(trait, of: declared, got: "Bool (Bool::True)", traitStart: traitStart)
+	}
+
+	/// The error for `is tighter`, `is looser` or `is equiv` given a value
+	/// that is no routine.
+	/// - Parameter got: The type of the value and, in parentheses, the value as it is shown.
+	@inline(never)
+	func invalidBindingTrait(
+		_ trait: IdentifierToken, of declared: DeclaredOperator?, got: String, traitStart: Int
+	) -> SyntaxError {
+		let name = "&" + (declared?.name ?? "")
+		let reason = "Type check failed in binding to parameter '&\(trait.text)'; "
+			+ "expected Callable but got \(got)"
+		return makeError(
+			.custom(
+				typeName: "X::Comp::Trait::Invalid",
+				fields: [
+					SyntaxError.Field("type", .string("is")), SyntaxError.Field("subtype", .string(trait.text)),
+					SyntaxError.Field("declaring", .string("sub")), SyntaxError.Field("name", .string(name)),
+					SyntaxError.Field("reason", .string(reason)),
+				],
+				message: "Cannot use 'is \(trait.text)' on sub '\(name)' because:\n    \(reason)"),
+			at: traitStart)
+	}
+
+	/// Reads the argument of `is assoc`: a word in angle brackets, or as a
+	/// string in parentheses.
 	/// - Parameter probe: A cursor just past the word `assoc`; it ends up past the argument.
-	/// - Returns: The associativity, or nil for anything else.
-	static func scanAssociativity(_ probe: inout Lexer) -> Associativity? {
+	/// - Returns: The word and the associativity it names, which is nil
+	///   for a word that names none; nil for an argument of any other form.
+	static func scanAssociativity(_ probe: inout Lexer) -> (word: String, value: Associativity?)? {
 		let opener = probe.peek()
 		guard opener == "<" || opener == "(" else {
 			return nil
@@ -189,9 +615,7 @@ extension Parser {
 			quote = probe.peek()
 			probe.advance()
 		}
-		guard let word = probe.scanIdentifier(), let associativity = Associativity(rawValue: word),
-			associativity != .unary
-		else {
+		guard let word = probe.scanIdentifier() else {
 			return nil
 		}
 		if let quote {
@@ -204,19 +628,54 @@ extension Parser {
 			return nil
 		}
 		probe.advance()
-		return associativity
+		let associativity = Associativity(rawValue: word)
+		return (word, associativity == .unary ? nil : associativity)
 	}
 
-	/// Reads an operator named as a routine in parentheses, as in
-	/// `(&infix:<+>)` and `(&[+])`.
-	/// - Parameter probe: A cursor on the opening parenthesis; it ends up past the closing one.
-	/// - Returns: The operator, or nil when the parentheses hold anything else or the table has no such operator.
-	func scanOperatorArgument(_ probe: inout Lexer) throws -> OperatorEntry? {
+	/// Reads the operator a trait names: as a routine in parentheses
+	/// (`(&infix:<+>)`, `(&[+])`), or by its symbol alone, in angle
+	/// brackets or as a quoted text in parentheses (`<+>`, `('+')`). A
+	/// symbol alone names an operator of the category of the operator
+	/// being declared.
+	/// - Parameters:
+	///   - probe: A cursor just past the word of the trait; it ends up past the argument.
+	///   - category: The category of the operator being declared; nil
+	///     for a routine that is no operator, which can only name a routine.
+	/// - Returns: The operator, or nil for an argument of any other form.
+	/// - Throws: An error when the symbol names no operator.
+	func scanOperatorArgument(_ probe: inout Lexer, category: OperatorCategory?) throws -> OperatorEntry? {
+		if probe.peek() == "<" || probe.peek() == "«" {
+			guard let category, let written = bracketedOperatorWords(open: probe.position),
+				let symbol = operatorSymbol(category: category, from: written)
+			else {
+				return nil
+			}
+			probe.position = written.end
+			return try operatorNamed(symbol.symbol, in: category, at: probe.position)
+		}
 		guard probe.peek() == "(" else {
 			return nil
 		}
 		probe.advance()
 		try probe.skipWhitespace()
+		if probe.peek() == "'" || probe.peek() == "\"" {
+			let quote = probe.peek()
+			let textStart = probe.position + 1
+			var index = textStart
+			while index < lexer.source.count && lexer.scalar(at: index) != quote && lexer.scalar(at: index) != "\\" {
+				index += 1
+			}
+			guard let category, lexer.scalar(at: index) == quote else {
+				return nil
+			}
+			probe.position = index + 1
+			try probe.skipWhitespace()
+			guard probe.peek() == ")" else {
+				return nil
+			}
+			probe.advance()
+			return try operatorNamed(lexer.source.text(in: textStart..<index), in: category, at: probe.position)
+		}
 		guard probe.peek() == "&" else {
 			return nil
 		}
@@ -241,6 +700,50 @@ extension Parser {
 		}
 		probe.advance()
 		return found
+	}
+
+	/// Makes an operator declared as a constant bind like the operator
+	/// whose routine the constant holds, as in
+	/// `constant &infix:<plus> = &infix:<+>`, when both are of one
+	/// category. Any other value leaves the operator as it was declared.
+	/// - Parameters:
+	///   - name: The name of the constant without its sigil; nothing
+	///     happens unless it is the name of the routine of an operator.
+	///   - initializer: What the constant is given.
+	@inline(never)
+	mutating func aliasOperator(named name: String, to initializer: Initializer) {
+		let value: Expr
+		switch initializer {
+		case .assign(let written), .bind(let written):
+			value = written
+		}
+		guard case .variable(let source) = value.kind, source.sigil == .code,
+			let alias = OperatorEntry.parts(ofRoutineNamed: name),
+			let original = OperatorEntry.parts(ofRoutineNamed: source.name), alias.category == original.category,
+			var entry = operators.entry(alias.category, alias.symbol), entry.role == .ordinary, entry.aliasOf == nil,
+			let other = operators.entry(original.category, original.symbol), other.role == .ordinary
+		else {
+			return
+		}
+		entry.precedence = other.precedence
+		entry.associativity = other.associativity
+		entry.traits = other.traits
+		operators.add(entry)
+		environment.operatorDeclared(entry)
+	}
+
+	/// The operator of a category with the given symbol, for a trait that
+	/// names it by the symbol alone.
+	func operatorNamed(_ symbol: String, in category: OperatorCategory, at position: Int) throws -> OperatorEntry {
+		if let entry = operators.entry(category, symbol) {
+			return entry
+		}
+		let name = "&" + OperatorEntry.routineName(category: category, symbol: symbol, closing: nil)
+		throw makeError(
+			.custom(
+				typeName: "X::NoSuchSymbol", fields: [SyntaxError.Field("symbol", .string(name))],
+				message: "No such symbol '\(name)'"),
+			at: position)
 	}
 
 	/// True when a postfix operator that the program has declared starts at `index`.
@@ -278,6 +781,9 @@ extension Parser {
 		}
 		operators.markDeclaredInProgram(.term, canonicalSymbol: written.symbol)
 		declaresSymbolTerms = true
+		if let known = operators.entry(.term, written.symbol) {
+			environment.operatorDeclared(known)
+		}
 		let name = OperatorEntry.routineName(category: .term, symbol: written.symbol, closing: nil)
 		return (name, written.end)
 	}
@@ -474,6 +980,114 @@ extension Parser {
 		return TermResult(expression: Expr(kind: .call(call), range: range))
 	}
 
+	/// Reads `require` with the name of a module and nothing else, as in
+	/// `require Some::Module`; the cursor is on the keyword.
+	///
+	/// Loading a module while the program runs is not carried out yet,
+	/// and a file that holds such a statement it never reaches has to
+	/// load all the same. So the term is code that reports the missing
+	/// feature when it runs. Any other form of the statement would
+	/// declare names for the text after it and is not read.
+	/// - Returns: The term, or nil (with the cursor unmoved) for any other form.
+	@inline(never)
+	mutating func parseDelayedRequire(start: Int, keywordEnd: Int) throws -> TermResult? {
+		var probe = lexer
+		probe.position = keywordEnd
+		try probe.skipWhitespace()
+		guard var nameEnd = lexer.identifierEnd(from: probe.position) else {
+			return nil
+		}
+		while lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":",
+			let next = lexer.identifierEnd(from: nameEnd + 2)
+		{
+			nameEnd = next
+		}
+		probe.position = nameEnd
+		try probe.skipWhitespace()
+		guard probe.isAtEnd || probe.peek() == ";" || probe.peek() == "}" else {
+			return nil
+		}
+		lexer.position = nameEnd
+		let range = SourceRange(start, nameEnd)
+		let feature = NamedArgument(
+			name: "feature", nameRange: range, value: Expr(kind: .string("The keyword 'require'"), range: range))
+		let exception = MethodCall(
+			invocant: Expr(kind: .typeName(Name(parts: ["X", "NYI"])), range: range), name: "new", nameRange: range,
+			arguments: ArgumentList(arguments: [.named(feature)], range: range))
+		let raised = MethodCall(
+			invocant: Expr(kind: .methodCall(exception), range: range), name: "throw", nameRange: range,
+			arguments: ArgumentList(arguments: [], range: range))
+		return TermResult(expression: Expr(kind: .methodCall(raised), range: range))
+	}
+
+	/// Parses delimiters a program has declared around an expression
+	/// where the opening one starts like something else a term can start
+	/// with: a word, a sigil, a quote, a digit. The cursor is where a term
+	/// is expected.
+	///
+	/// A sigil with a name directly after it stays a variable: the
+	/// delimiter is taken only when what follows could not go on a variable.
+	/// - Returns: The call, or nil (with the cursor unmoved) when no such delimiter stands there.
+	@inline(never)
+	mutating func parseEarlyCircumfix() throws -> TermResult? {
+		let start = lexer.position
+		// The brackets of the language are read where they always are.
+		guard !CharacterClass.isOne(lexer.peek(), of: "([{<"),
+			let match = operators.longestMatch(.circumfix, in: lexer.scalars, at: start),
+			match.entry.isDeclaredInProgram
+		else {
+			return nil
+		}
+		let after = lexer.scalar(at: start + match.length)
+		if match.length == 1, Sigil(scalar: lexer.peek()) != nil,
+			CharacterClass.isIdentifierStart(after) || CharacterClass.isOne(after, of: "*?!.^:=~$@%&([{<")
+		{
+			return nil
+		}
+		return try parseDeclaredCircumfix()
+	}
+
+	/// Parses delimiters a program has declared after an operand, as in
+	/// `$x⌊1⌋` after `sub postcircumfix:<⌊ ⌋>`; the cursor is at `start`,
+	/// where the opening one would stand.
+	///
+	/// The routine behind the delimiters is called with two arguments:
+	/// the operand and the list of what stands between the delimiters.
+	/// - Returns: The call as a postfix operation, or nil (with the cursor
+	///   unmoved) when no declared opening delimiter stands there.
+	@inline(never)
+	mutating func parseDeclaredPostcircumfix(start: Int) throws -> PostfixOperation? {
+		guard let match = operators.longestMatch(.postcircumfix, in: lexer.scalars, at: start),
+			match.entry.isDeclaredInProgram, let closing = match.entry.closing,
+			let stopper = closing.unicodeScalars.first
+		else {
+			return nil
+		}
+		let line = lexer.source.line(at: start)
+		lexer.advance(match.length)
+		let outerStopper = expressionStopper
+		expressionStopper = .scalar(stopper)
+		try lexer.skipWhitespace()
+		var statements: [Statement] = []
+		if !lexer.matches(closing) {
+			let expression = try parseExpression()
+			statements = [Statement(kind: .expression(expression), range: expression.range)]
+			try lexer.skipWhitespace()
+		}
+		expressionStopper = outerStopper
+		guard lexer.matches(closing) else {
+			throw makeError(.failGoal(dba: "postcircumfix", goal: "'\(closing)'", lineReal: line), at: lexer.position)
+		}
+		let contentRange = SourceRange(start + match.length, lexer.position)
+		lexer.advance(closing.unicodeScalars.count)
+		let range = SourceRange(start, lexer.position)
+		let content = Expr(kind: .parentheses(statements), range: contentRange)
+		let suffix = MethodCallSuffix(
+			name: match.entry.routineName, nameRange: range,
+			arguments: ArgumentList(arguments: [.positional(content)], range: contentRange), range: range)
+		return .routineCall(suffix)
+	}
+
 	// MARK: Routines as infix operators
 
 	/// The routine named in square brackets at `position`, as in
@@ -512,6 +1126,31 @@ extension Parser {
 			category: .infix, symbol: lexer.source.text(in: (position + 1)..<end), precedence: .additive,
 			associativity: .left, role: .infixedFunction)
 		return InfixMatch(entry: entry, length: end + 1 - position, assignmentBase: nil)
+	}
+
+	/// The routine of an operator named in square brackets at the cursor
+	/// with a symbol that is not simply written out, as in
+	/// `[&infix:[$sym]]` and `[&infix:«$sym»]`, as an infix operator that
+	/// binds like `+`; nothing is consumed.
+	///
+	/// Read only where an infix operator is consumed: the symbol is an
+	/// expression, which a look ahead does not parse.
+	/// - Returns: The operator, or nil when the brackets hold anything else.
+	@inline(never)
+	mutating func computedInfixedFunction() throws -> InfixMatch? {
+		let position = lexer.position
+		guard let wordEnd = lexer.identifierEnd(from: position + 2),
+			let category = OperatorCategory(rawValue: lexer.source.text(in: (position + 2)..<wordEnd)),
+			let words = try computedOperatorWords(colonAt: wordEnd),
+			let written = operatorSymbol(category: category, from: words),
+			lexer.scalar(at: written.end) == "]"
+		else {
+			return nil
+		}
+		let name = OperatorEntry.routineName(category: category, symbol: written.symbol, closing: written.closing)
+		let entry = OperatorEntry(
+			category: .infix, symbol: "&" + name, precedence: .additive, associativity: .left, role: .infixedFunction)
+		return InfixMatch(entry: entry, length: written.end + 1 - position, assignmentBase: nil)
 	}
 
 	/// The name of the routine an operator made by ``infixedFunction(at:)`` stands for.
@@ -802,6 +1441,52 @@ extension Parser {
 		throw makeError(.cannotMeta(meta: "reduce with", symbol: entry.symbol, dba: level, reason: reason), at: start)
 	}
 
+	/// True when the symbol of a prefix operator is written like a
+	/// reduction: something in square brackets, as in `[+]`.
+	static func isReductionSymbol(_ symbol: String) -> Bool {
+		let scalars = symbol.unicodeScalars
+		return scalars.count > 2 && scalars.first == "[" && scalars.last == "]"
+	}
+
+	/// Parses a use of a prefix operator a program has declared with the
+	/// symbol of a reduction, as `[+] 1, 2, 3` after `sub prefix:<[+]>`;
+	/// the cursor is on the opening bracket.
+	///
+	/// Such an operator is used the way the reduction is: it takes the
+	/// whole list after it, or the one in parentheses directly behind it,
+	/// and the routine is called with the values of that list.
+	/// - Returns: The call, or nil (with the cursor unmoved) when no such operator stands there.
+	@inline(never)
+	mutating func parseDeclaredReduction() throws -> TermResult? {
+		let start = lexer.position
+		guard let match = operators.longestMatch(.prefix, in: lexer.scalars, at: start),
+			match.entry.isDeclaredInProgram, Parser.isReductionSymbol(match.entry.symbol)
+		else {
+			return nil
+		}
+		let end = start + match.length
+		let headRange = SourceRange(start, end)
+		lexer.position = end
+		var arguments = ArgumentList(arguments: [], range: SourceRange(end, end))
+		var tookList = false
+		if lexer.peek() == "(" {
+			arguments = try parseParenthesizedArguments(pairsAreValues: true)
+		} else if CharacterClass.isWhitespace(lexer.peek()) {
+			try lexer.skipWhitespace()
+			if isAtListEnd() {
+				lexer.position = end
+			} else {
+				let expression = try parseExpression(tighterThan: .listPrefix)
+				arguments = ArgumentList(
+					arguments: try self.arguments(from: expression, pairsAreValues: true), range: expression.range)
+				tookList = true
+			}
+		}
+		let call = Call(name: Name(match.entry.routineName), nameRange: headRange, arguments: arguments)
+		let range = SourceRange(start, max(end, arguments.range.upperBound))
+		return TermResult(expression: Expr(kind: .call(call), range: range), acceptsPostfix: !tookList)
+	}
+
 	/// Parses a reduction; the cursor is on the opening bracket.
 	///
 	/// The tree holds no node for it. `[+] 1, 2, 3` is read as
@@ -816,6 +1501,9 @@ extension Parser {
 	@inline(never)
 	mutating func parseReduction() throws -> TermResult? {
 		let start = lexer.position
+		if let declared = try parseDeclaredReduction() {
+			return declared
+		}
 		guard let head = reductionHead(at: start) else {
 			return nil
 		}

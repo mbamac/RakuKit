@@ -120,6 +120,9 @@ enum SignatureIntrospection {
 		// dispatcher.
 		var taking: [Value] = []
 		for candidate in candidates {
+			guard hasNativeArguments(runtime, for: candidate, in: passed) else {
+				continue
+			}
 			let signature = runtime.heap.keep(try runtime.callMethod(signatureName, on: candidate))
 			let verdict = runtime.heap.keep(try runtime.callMethod(acceptsName, on: signature, [passed]))
 			if try runtime.truth(of: verdict) {
@@ -127,6 +130,41 @@ enum SignatureIntrospection {
 			}
 		}
 		return runtime.makeList(taking)
+	}
+
+	// Whether every positional parameter of a native type gets a variable
+	// of a native type from the capture. A candidate does not unbox its
+	// arguments, so the value 1 is none for `int $x`; whether the variable
+	// is of the right type is asked of the signature.
+	static func hasNativeArguments(_ runtime: borrowing Runtime, for candidate: Value, in passed: Value) -> Bool {
+		guard runtime.heap.isInvocable(candidate) else {
+			return true
+		}
+		let list = Captures.positional(runtime, passed)
+		let count = runtime.heap.listCount(list.ref)
+		var position = 0
+		for parameter in runtime.heap.parameters(of: runtime.heap.code(of: candidate.ref)) where parameter.kind == .positional {
+			guard position < count else {
+				return true
+			}
+			if parameter.native != .none && parameter.sigil == .scalar
+				&& !isNativeVariable(runtime, runtime.heap.listSlot(list.ref, Int64(position)))
+			{
+				return false
+			}
+			position += 1
+		}
+		return true
+	}
+
+	// Whether an argument is a variable declared with a native type.
+	static func isNativeVariable(_ runtime: borrowing Runtime, _ argument: Value) -> Bool {
+		guard argument.isPlainContainer, runtime.heap.typeID(of: argument) == .scalar else {
+			return false
+		}
+		let descriptor = runtime.heap.field(argument.ref, ScalarLayout.descriptor).ref
+		let flags = DescriptorFlags(rawValue: runtime.heap.aux(of: descriptor))
+		return !flags.isDisjoint(with: [.nativeInt, .nativeNum, .nativeStr])
 	}
 
 	// `Callable[T].of`: the type `T`, `Mu` for the role without one. Code

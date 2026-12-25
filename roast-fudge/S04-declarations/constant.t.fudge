@@ -15,11 +15,3 @@
 # sprintf is stage 44 (an undeclared routine is a compile error).
 @@30 {
 #?rakukit skip 'stage 44: sprintf'
-# Operator synonyms through constant &infix:<...> and the user-defined
-# operators in the same blocks are stage 33.
-@@37 {
-#?rakukit 2 skip 'stage 33: constant &infix:<...> operator synonym'
-@@38 {
-#?rakukit skip 'stage 33: constant &postfix:<...> operator synonym'
-@@39 {
-#?rakukit 4 skip 'stage 33: user-defined operators and constant &infix:<...> synonym'

@@ -357,6 +357,10 @@ public struct RegexMethodDeclaration: Equatable, Sendable {
 	/// called on and gives the match or `Nil`. False for the declaration.
 	public var isBody: Bool
 	var methodStorage: [MethodDeclaration] = []
+	/// The traits the language does not define, written between the name
+	/// or the signature and the pattern, in source order; see
+	/// ``CustomTrait``. Empty for nearly every regex.
+	public var customTraits: [CustomTrait] = []
 
 	/// For a regex with parameters, or one whose pattern needs values of
 	/// the program (code, variables, calls with arguments): the method the

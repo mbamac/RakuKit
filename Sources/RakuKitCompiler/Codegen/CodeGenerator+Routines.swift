@@ -197,7 +197,7 @@ extension CodeGenerator {
 		// The parameters placeholder variables stand for take any value,
 		// like those of a block, whatever kind of code they are in.
 		let takesPlaceholders = signature == nil && !body.placeholders.isEmpty
-		var signature = signature ?? body.implicitSignature
+		var signature = CodeGenerator.settlingParameterTraits(signature ?? body.implicitSignature)
 		if isMethod, let written = signature, !written.parameters.contains(where: { $0.collectsNamed }),
 			let named = body.placeholders.first(where: { $0.written.text == CodeGenerator.namedRestPlaceholderName }),
 			!written.parameters.contains(where: { $0 == named.parameter })
@@ -548,9 +548,20 @@ extension CodeGenerator {
 	//
 	// `declarations` are the named routines of the scope
 	// (`TreeSurvey.ScopeSurvey.routines`).
-	mutating func emitRoutines(of scope: ScopeID, _ written: [RoutineDeclaration], at position: Int, _ runtime: inout Runtime) throws {
+	//
+	// `constants` are the constants the scope declares: candidates
+	// declared under the name of a constant that stands for another
+	// `multi` routine add to that routine (`routineJoinedThroughConstant`).
+	//
+	// Returns the routines whose traits are still to be given to them, in
+	// the order they are written, each with the register that holds it:
+	// the traits are called once the constants of the scope have their
+	// values, which an argument of a trait may name (`emitRoutineTraits`).
+	mutating func emitRoutines(
+		of scope: ScopeID, _ written: [RoutineDeclaration], constants: [Expr] = [], at position: Int, _ runtime: inout Runtime
+	) throws -> [(declaration: RoutineDeclaration, object: Register)] {
 		if written.isEmpty {
-			return
+			return []
 		}
 		// A routine declared again after a stub of its name: the last
 		// declaration is the routine, from the entry of the scope on.
@@ -585,11 +596,19 @@ extension CodeGenerator {
 
 		// A `proto` and its candidates share one dispatcher.
 		var dispatchers: Set<String> = []
+		// The names whose candidates add to the routine of another name,
+		// each with that other name; settled once every dispatcher of the
+		// scope exists.
+		var joined: [(home: Register, other: String)] = []
 		for declaration in declarations where declaration.multiplicity != .single {
 			guard let name = declaration.name?.text, let home = homes[name], !dispatchers.contains(name) else {
 				continue
 			}
 			dispatchers.insert(name)
+			if !constants.isEmpty, let other = routineJoinedThroughConstant(name, byName, constants, in: scope) {
+				joined.append((home: home, other: other))
+				continue
+			}
 			let mark = nextRegister
 			let window = try allocate(2, at: position)
 			let pooled = builder.constant(string: name)
@@ -614,10 +633,25 @@ extension CodeGenerator {
 				let held = builder.constant(rooted: library)
 				builder.emit(.loadConst, window.advanced(by: 1), held)
 				argumentCount = 2
+			} else if startsAnew, name.contains(":"), !extendsCoreTypes {
+				// A `proto` of the program under the name of an operator:
+				// the dispatcher is told not to start from the operator
+				// of the library.
+				builder.emitLoadBool(window.advanced(by: 1), false)
+				argumentCount = 2
 			}
 			builder.emitCallNative(runtime.intrinsics.newDispatcher, window, argumentCount: argumentCount)
 			builder.emit(.move, home, window)
 			release(to: mark)
+		}
+		for entry in joined {
+			// One dispatcher under two names: a candidate declared under
+			// either is one of both.
+			if let source = homes[entry.other] {
+				builder.emit(.move, entry.home, source)
+			} else if let outer = locate("&" + entry.other) {
+				emitLoad(outer, into: entry.home)
+			}
 		}
 
 		// The single routines in the order their closures are made.
@@ -626,10 +660,16 @@ extension CodeGenerator {
 			guard let name = declaration.name?.text, let home = homes[name] else {
 				continue
 			}
-			let function = try compileRoutine(declaration, &runtime)
+			let function = try compileRoutine(declaration, handlesTraits: true, &runtime)
 			emitClosure(function, into: home)
 			made.append((name: name, home: home, captureNames: function.captureNames))
 		}
+		// The routines whose traits are given to them once every routine
+		// of the scope exists, in the order they are written, each with
+		// the register that holds it. A candidate is kept in a register of
+		// its own until then.
+		var traited: [(declaration: RoutineDeclaration, object: Register)] = []
+		let traitMark = nextRegister
 		for (order, routine) in made.enumerated() {
 			for (index, captured) in routine.captureNames.enumerated() where captured.hasPrefix("&") {
 				// Only a routine of this very scope can have been missing.
@@ -649,16 +689,75 @@ extension CodeGenerator {
 			guard let name = declaration.name?.text, let home = homes[name] else {
 				continue
 			}
-			let function = try compileRoutine(declaration, &runtime)
+			let function = try compileRoutine(declaration, handlesTraits: true, &runtime)
+			var kept: Register?
+			if routineHasLateTraits(declaration) {
+				let register = try allocate(at: position)
+				traited.append((declaration: declaration, object: register))
+				kept = register
+			}
 			let mark = nextRegister
 			let window = try allocate(2, at: position)
 			builder.emit(.move, window, home)
 			emitClosure(function, into: window.advanced(by: 1))
+			if let kept {
+				builder.emit(.move, kept, window.advanced(by: 1))
+			}
 			let native = declaration.multiplicity == .proto ? runtime.intrinsics.setProto : runtime.intrinsics.addCandidate
 			builder.emitCallNative(native, window, argumentCount: 2)
 			release(to: mark)
 		}
+		for declaration in declarations where declaration.multiplicity == .single && routineHasLateTraits(declaration) {
+			if let name = declaration.name?.text, let home = homes[name] {
+				traited.append((declaration: declaration, object: home))
+			}
+		}
+		if traited.isEmpty {
+			release(to: traitMark)
+		} else {
+			// The registers that keep the candidates stay taken: the
+			// traits are called by the caller, further down the entry of
+			// the scope.
+			traited.sort { $0.declaration.body.range.lowerBound < $1.declaration.body.range.lowerBound }
+		}
 		try emitGlobalRoutines(of: scope, declarations, homes, at: position, &runtime)
+		return traited
+	}
+
+	// The `multi` routine the candidates of a name add to because the
+	// scope also declares the name as a constant that stands for that
+	// routine (`constant &b := &a; multi sub b(…) { … }`): the name of the
+	// other routine without `&`. Nil when the name is no such constant,
+	// when a `proto` of the name starts a set of its own, and when the
+	// constant is given anything but the name of a `multi` routine of this
+	// scope or of one around it.
+	@inline(never)
+	func routineJoinedThroughConstant(
+		_ name: String, _ byName: [String: [RoutineDeclaration]], _ constants: [Expr], in scope: ScopeID
+	) -> String? {
+		if (byName[name] ?? []).contains(where: { $0.multiplicity == .proto }) {
+			return nil
+		}
+		for expression in constants {
+			guard case .constantDeclaration(let declaration) = expression.kind,
+				case .variable(let target) = declaration.target, target.sigil == .code, target.twigil == nil, target.name == name
+			else {
+				continue
+			}
+			let given: Expr
+			switch declaration.initializer {
+			case .assign(let initial), .bind(let initial):
+				given = initial
+			}
+			guard case .variable(let source) = given.kind, source.sigil == .code, source.twigil == nil, source.name != name else {
+				return nil
+			}
+			if let here = byName[source.name] {
+				return here.contains(where: { $0.multiplicity != .single }) ? source.name : nil
+			}
+			return outerRoutineIsMulti(source.name, outside: scope) ? source.name : nil
+		}
+		return nil
 	}
 
 	// A routine declared with `our` in a block that belongs to no package
@@ -689,7 +788,14 @@ extension CodeGenerator {
 		}
 	}
 
-	mutating func compileRoutine(_ declaration: RoutineDeclaration, _ runtime: inout Runtime) throws -> CompiledFunction {
+	// `handlesTraits` says that the caller gives the routine the traits
+	// that are applied once it exists (`emitRoutineTraits`); a place that
+	// cannot refuses a routine with one.
+	mutating func compileRoutine(_ declaration: RoutineDeclaration, handlesTraits: Bool = false, _ runtime: inout Runtime) throws -> CompiledFunction {
+		if !handlesTraits {
+			try refuseCustomTraits(declaration.customTraits, on: "a routine")
+			try refuseBuiltinTraits(declaration.builtinTraits, on: "a routine")
+		}
 		let role: RoutineRole
 		switch declaration.multiplicity {
 		case .single:
@@ -703,7 +809,7 @@ extension CodeGenerator {
 			kind: .routine,
 			name: declaration.name?.text ?? declaration.detachedName?.text ?? "",
 			body: declaration.body,
-			signature: declaration.signature,
+			signature: handlesTraits ? CodeGenerator.withoutParameterTraits(declaration.signature) : declaration.signature,
 			closureType: .sub,
 			role: role,
 			isDefault: declaration.isDefault,
@@ -831,8 +937,11 @@ extension CodeGenerator {
 		guard declaration.multiplicity == .single else {
 			throw notYetImplemented("A multi routine without a name", at: position)
 		}
-		let function = try compileRoutine(declaration, &runtime)
+		let function = try compileRoutine(declaration, handlesTraits: true, &runtime)
 		emitClosure(function, into: target)
+		if routineHasLateTraits(declaration) {
+			try emitRoutineTraits(declaration, on: target, &runtime)
+		}
 	}
 
 	// MARK: END
@@ -1220,6 +1329,11 @@ extension CodeGenerator {
 			emitLoad(location, into: window)
 		case .value(let expression):
 			try emitExpression(expression, into: window, &runtime)
+			if isWrittenAsRole(expression, runtime) {
+				// A role called like a routine (`R.()`): the class that
+				// stands in for it is what is called.
+				try emitPunIfRole(window, at: position, &runtime)
+			}
 		case .method(let invocant, let name):
 			// The invocant goes without its container.
 			try emitValue(invocant, into: window.advanced(by: 1), &runtime)
@@ -1550,6 +1664,16 @@ extension CodeGenerator {
 	@inline(never)
 	mutating func emitWordCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
 		let name = call.name.text
+		if name == CodeGenerator.mainEntryName {
+			try emitMainEntry(at: position, into: target, &runtime)
+			return true
+		}
+		if name == CodeGenerator.indirectLookupRoutineName,
+			let variable = variableNamedByText(Expr(kind: .call(call), range: call.nameRange), &runtime)
+		{
+			try emitExpression(Expr(kind: .variable(variable), range: variable.range), into: target, &runtime)
+			return true
+		}
 		if name == "fail", try emitFail(call, at: position, into: target, &runtime) {
 			return true
 		}
@@ -1710,6 +1834,16 @@ extension CodeGenerator {
 			}
 		}
 		let wanted = Expr(kind: .typeName(call.name), range: call.nameRange)
+		if isWrittenAsRole(wanted, runtime) {
+			// A role called like a routine is the class that stands in
+			// for it: the class is made here, and the routine finds it.
+			let mark = nextRegister
+			let scratch = try allocate(at: position)
+			try emitExpression(wanted, into: scratch, &runtime)
+			builder.emit(.decont, scratch, scratch)
+			try emitPunIfRole(scratch, at: position, &runtime)
+			release(to: mark)
+		}
 		var values: [Expr] = [wanted]
 		for argument in call.arguments.arguments {
 			guard case .positional(let expression) = argument else {
@@ -2007,6 +2141,12 @@ extension CodeGenerator {
 	// The right side of a smartmatch, computed with the left side as the
 	// topic.
 	mutating func emitSmartmatchOperand(_ expression: Expr, topic: Register, into target: Register, _ runtime: inout Runtime) throws {
+		if case .regex(let literal) = expression.kind {
+			// Matched where it stands: nobody asks this regex for its
+			// truth, so it is not told where it was written.
+			try emitRegexLiteral(literal, at: expression.range.lowerBound, into: target, &runtime)
+			return
+		}
 		guard rightSideSeesTopic(expression) else {
 			try emitValue(expression, into: target, &runtime)
 			return

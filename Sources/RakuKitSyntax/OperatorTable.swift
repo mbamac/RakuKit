@@ -221,6 +221,60 @@ public struct OperatorEntry: Equatable, Sendable {
 		return "\(category.rawValue):<\(body)>"
 	}
 
+	/// Takes the name of the routine behind an operator apart, as
+	/// ``routineName`` builds it: `infix:<+>`, `circumfix:«< >»`.
+	/// - Parameter name: The name, without the sigil `&`.
+	/// - Returns: The category, the symbol and the closing part of an
+	///   operator that has one; nil for a name of any other form.
+	public static func parts(
+		ofRoutineNamed name: String
+	) -> (category: OperatorCategory, symbol: String, closing: String?)? {
+		guard let colon = name.firstIndex(of: ":"), let category = OperatorCategory(rawValue: String(name[..<colon])) else {
+			return nil
+		}
+		let bracketed = name[name.index(after: colon)...]
+		guard let opener = bracketed.first, let closer = bracketed.last, bracketed.count > 2,
+			(opener == "<" && closer == ">") || (opener == "«" && closer == "»")
+		else {
+			return nil
+		}
+		let words = bracketed.dropFirst().dropLast().split(separator: " ", omittingEmptySubsequences: true)
+		let takesTwo = category == .circumfix || category == .postcircumfix
+		guard words.count == (takesTwo ? 2 : 1) else {
+			return nil
+		}
+		return (category, String(words[0]), takesTwo ? String(words[1]) : nil)
+	}
+
+	/// The operator a routine name stands for, as it binds when nothing
+	/// says otherwise: an infix operator like `+`, a prefix operator like
+	/// the prefix `-`, a postfix operator like `++`, delimiters after an
+	/// operand like a subscript.
+	/// - Parameter name: The name of the routine, without the sigil `&`.
+	/// - Returns: The entry, or nil for a name that is not that of the routine of an operator.
+	public static func declared(routineNamed name: String) -> OperatorEntry? {
+		guard let parts = parts(ofRoutineNamed: name) else {
+			return nil
+		}
+		var entry: OperatorEntry
+		switch parts.category {
+		case .infix:
+			entry = .infix(parts.symbol, .additive)
+		case .prefix:
+			entry = .prefix(parts.symbol, .symbolicUnary)
+		case .postfix:
+			entry = .postfix(parts.symbol, .autoincrement)
+		case .term:
+			entry = .term(parts.symbol)
+		case .circumfix:
+			entry = .circumfix(parts.symbol, parts.closing ?? "")
+		case .postcircumfix:
+			entry = .postcircumfix(parts.symbol, parts.closing ?? "")
+		}
+		entry.isDeclaredInProgram = true
+		return entry
+	}
+
 	/// An infix operator of a standard level.
 	public static func infix(
 		_ symbol: String,
@@ -350,6 +404,20 @@ public struct OperatorTable: Sendable {
 			entry.isDeclaredInProgram = true
 			add(entry)
 		}
+	}
+
+	/// Records that the program declares a routine for one spelling of an
+	/// operator: the entry with exactly this symbol gets
+	/// ``OperatorEntry/isDeclaredInProgram``, its other spellings do not.
+	/// - Parameters:
+	///   - category: The category of the operator.
+	///   - symbol: The symbol the routine is named with.
+	public mutating func markDeclaredInProgram(_ category: OperatorCategory, symbol: String) {
+		guard var entry = entriesByCategory[category]?[symbol], !entry.isDeclaredInProgram else {
+			return
+		}
+		entry.isDeclaredInProgram = true
+		add(entry)
 	}
 
 	/// The operator with the given category and symbol, if the table has one.

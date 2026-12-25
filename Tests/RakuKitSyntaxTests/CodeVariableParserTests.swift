@@ -123,9 +123,23 @@ struct OperatorNameParserTests {
 		#expect(shown.hasPrefix("(invoke (var &infix:<+>)"), "\(shown)")
 	}
 
-	@Test("forms of the name that cannot be known when the text is read are not implemented yet", arguments: [
-		"&infix:['+']", "&infix:<<$op>>", "&infix:«$op»", "&nope:<+>", "&x:<y>",
+	@Test("a symbol given as quoted text in brackets is known when the text is read")
+	func quotedInBrackets() throws {
+		let shown = try tree("&infix:['+']", declared: syntaxVariables)
+		#expect(shown == "(var &infix:<+>)", "\(shown)")
+	}
+
+	// The environment of these tests runs no code, so it cannot tell what a
+	// variable holds while the text is read.
+	@Test("a symbol that interpolates a variable nobody can tell is too complex", arguments: [
+		"&infix:<<$op>>", "&infix:«$op»",
 	])
+	func unknownValue(code: String) {
+		let rejected = failure(of: code, declared: syntaxVariables + ["$op"])
+		#expect(rejected?.typeName == "X::Syntax::Extension::TooComplex", "parsing \(code)")
+	}
+
+	@Test("a category that is no operator category is not implemented yet", arguments: ["&nope:<+>", "&x:<y>"])
 	func notImplemented(code: String) {
 		let rejected = failure(of: code, declared: syntaxVariables)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")

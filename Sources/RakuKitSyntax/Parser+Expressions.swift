@@ -286,7 +286,11 @@ extension Parser {
 	) throws -> InfixStep {
 		let beforeInfix = lexer.position
 		try lexer.skipWhitespace()
-		guard let match = try matchInfix() ?? impliedComma(after: operands.last) else {
+		var found = try matchInfix() ?? impliedComma(after: operands.last)
+		if found == nil, lexer.peek() == "[", lexer.peek(1) == "&" {
+			found = try computedInfixedFunction()
+		}
+		guard let match = found else {
 			if !adverbsAreTooLoose, adverbFollows(at: lexer.position),
 				try applyAdverb(to: &operands, pending: &pending, tighterThan: limit)
 			{
@@ -1027,6 +1031,12 @@ extension Parser {
 		if let term = operators.longestMatch(.term, in: lexer.scalars, at: start), term.length >= match.length {
 			return nil
 		}
+		if match.entry.isDeclaredInProgram, Parser.isReductionSymbol(match.entry.symbol) {
+			// A prefix operator of the program that is written like a
+			// reduction takes a list the way a reduction does; it is read
+			// where the bracket is read as a term.
+			return nil
+		}
 		let first = lexer.peek()
 		if first == lexer.peek(1) && (first == "?" || first == "~" || first == "^") {
 			let doubled = String(first) + String(first)
@@ -1355,7 +1365,11 @@ extension Parser {
 				expression = hyperPrefixCall(entry, range: range, on: operand.expression)
 			} else {
 				let reference = OperatorReference(entry: entry, range: range)
-				expression = Expr(kind: .prefix(reference, operand.expression), range: whole)
+				// A regex written out is matched against the topic by
+				// an operator that asks for its truth.
+				let asked = truthPrefixes.contains(entry.symbol) && !entry.isDeclaredInProgram
+					? matchedForTruth(operand.expression) : operand.expression
+				expression = Expr(kind: .prefix(reference, asked), range: whole)
 			}
 			operands.append(Operand(expression: expression, isItemTarget: operand.isItemTarget, openChain: nil))
 		case .postfix(let operation):
@@ -1446,7 +1460,9 @@ extension Parser {
 			// goes on in the form that one started.
 			operands.append(chained(routineValue(reference.routineName, range: infix.range), infix, left, right))
 		} else if let middle = infix.conditionalMiddle {
-			let ternary = Ternary(condition: left.expression, whenTrue: middle, whenFalse: right.expression)
+			// A regex written out as the condition is matched against the topic.
+			let ternary = Ternary(
+				condition: matchedForTruth(left.expression), whenTrue: middle, whenFalse: right.expression)
 			operands.append(
 				Operand(
 					expression: Expr(kind: .ternary(ternary), range: range),

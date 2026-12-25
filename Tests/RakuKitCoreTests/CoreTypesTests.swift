@@ -135,9 +135,9 @@ let coreHostExceptionClassNames: [String] = [
 	"X::RakuKit::Denied",
 ]
 
-/// The types defined last of all, each with the type it descends from: the
-/// type of the code a Whatever star stands for, the type of junctions and
-/// the types of backtraces and their frames.
+/// The types that follow the host exception classes, each with the type it
+/// descends from: the type of the code a Whatever star stands for, the type
+/// of junctions and the types of backtraces and their frames.
 let coreLastTypeCases: [(name: String, parent: String)] = [
 	(name: "WhateverCode", parent: "Block"),
 	(name: "Junction", parent: "Mu"),
@@ -151,9 +151,14 @@ let coreLastTypeCases: [(name: String, parent: String)] = [
 /// follow it, the exception classes of roles, the type of attribute objects
 /// (`Attribute`), the type of grammars (`Grammar`), the exception classes of
 /// the host interface, the types of `coreLastTypeCases`, `Stash`, the types
-/// of `coreBindingTypeCases`, the types of `coreIteratorTypeNames` and, last,
-/// the native types.
-let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreMetaobjectTypeNames.count + coreRoleExceptionClassNames.count + 1 + 1 + coreHostExceptionClassNames.count + coreLastTypeCases.count + 1 + coreBindingTypeCases.count + coreIteratorTypeNames.count + coreNativeTypeCount
+/// of `coreTraitTypeNames`, the types of `coreBindingTypeCases`, the types of
+/// `coreIteratorTypeNames` and, last, the native types.
+let startingTypeCount = coreTypeCases.count + coreExceptionClassCases.count + coreRoleNames.count + 1 + coreMetaobjectTypeNames.count + coreRoleExceptionClassNames.count + 1 + 1 + coreHostExceptionClassNames.count + coreLastTypeCases.count + 1 + coreTraitTypeNames.count + coreBindingTypeCases.count + coreIteratorTypeNames.count + coreNativeTypeCount
+
+/// The types that traits of a program need, between `Stash` and the types of
+/// `coreBindingTypeCases`: the type of the objects that stand for variables,
+/// directly under `Any`.
+let coreTraitTypeNames: [String] = [Runtime.variableTypeName]
 
 /// The number of the native types (`int`, `int8` … `str`), defined behind
 /// every other type.
@@ -241,9 +246,9 @@ struct CoreTypesTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func hostExceptionClassesAreDefinedLastUnderException(mode: HeapMode) throws {
+	func hostExceptionClassesStandUnderExceptionAtFixedPlaces(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
-		let first = startingTypeCount - coreNativeTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count - 1 - coreLastTypeCases.count - coreHostExceptionClassNames.count + 1
+		let first = startingTypeCount - coreNativeTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count - coreTraitTypeNames.count - 1 - coreLastTypeCases.count - coreHostExceptionClassNames.count + 1
 		for (index, name) in coreHostExceptionClassNames.enumerated() {
 			let found = runtime.findType(named: name)
 			let id = try #require(found, "\(name)")
@@ -256,7 +261,7 @@ struct CoreTypesTests {
 	@Test(arguments: HeapMode.allCases)
 	func theLastTypesFollowTheHostExceptionClasses(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
-		let first = startingTypeCount - coreNativeTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count - 1 - coreLastTypeCases.count + 1
+		let first = startingTypeCount - coreNativeTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count - coreTraitTypeNames.count - 1 - coreLastTypeCases.count + 1
 		for (index, testCase) in coreLastTypeCases.enumerated() {
 			let found = runtime.findType(named: testCase.name)
 			let id = try #require(found, "\(testCase.name)")
@@ -269,7 +274,20 @@ struct CoreTypesTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func theTypeOfSignaturesAndOfHyperWhateverComeLast(mode: HeapMode) throws {
+	func theTypeOfVariableObjectsStandsBeforeThatOfSignatures(mode: HeapMode) throws {
+		let runtime = try makeRuntime(mode)
+		let first = startingTypeCount - coreNativeTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count - coreTraitTypeNames.count + 1
+		for (index, name) in coreTraitTypeNames.enumerated() {
+			let found = runtime.findType(named: name)
+			let id = try #require(found, "\(name)")
+			let parents = runtime.types.parents(of: id)
+			#expect(id.raw == UInt32(first + index), "\(name)")
+			#expect(parents == [.any], "\(name)")
+		}
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func theTypesOfSignaturesAndOfHyperWhateverFollowThatOfVariableObjects(mode: HeapMode) throws {
 		let runtime = try makeRuntime(mode)
 		let first = startingTypeCount - coreNativeTypeCount - coreIteratorTypeNames.count - coreBindingTypeCases.count + 1
 		for (index, testCase) in coreBindingTypeCases.enumerated() {

@@ -35,6 +35,7 @@ extension CodeGenerator {
 		case .methodCallAssignment(let call):
 			try emitMethodCallAssignment(call, at: position, into: target, &runtime)
 		case .declarationList(let list):
+			try emitVariableTraits(of: list, at: position, &runtime)
 			try emitDeclarationList(list, at: position, into: target, &runtime)
 		case .anonymousVariable(let declaration):
 			try emitAnonymousVariable(declaration, at: position, into: target, &runtime)
@@ -437,6 +438,9 @@ extension CodeGenerator {
 			plain.scope = .my
 		}
 		let range = declaration.variable.range
+		if let value = traits.defaultValue {
+			try checkDefaultTrait(value, of: declaration, runtime)
+		}
 		for phaser in traits.phasers {
 			try emitVariablePhaser(phaser, of: declaration.variable, &runtime)
 		}
@@ -829,6 +833,20 @@ extension CodeGenerator {
 					builder.emit(.move, window.advanced(by: 1), last)
 					builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
 				}
+				if let export = declaration.export, let module = exportingModule {
+					// Declared `is export` in the unit of a module: each
+					// key is exported like a constant, under the tags of
+					// the enumeration.
+					try emitExport(
+						of: module, package: exportPackage(of: scope), name: item.key, kind: .constant, tags: export.tags,
+						from: last, at: position, &runtime)
+				}
+			}
+			if let export = declaration.export, let module = exportingModule, let type = enumTypes[position] {
+				// And the enumeration itself, like any exported type.
+				try emitTypeExport(
+					of: module, package: exportPackage(of: scope), name: declaration.name.text, tags: export.tags, type: type,
+					at: position, &runtime)
 			}
 			release(to: mark)
 		}

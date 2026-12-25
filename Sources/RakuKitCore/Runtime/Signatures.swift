@@ -2114,8 +2114,9 @@ extension Runtime {
 	/// a slice, and the method `signature` of code. Called once, when the
 	/// runtime is created, after every other installation: the numbers of
 	/// the native functions before stay as they are. The types `Signature`
-	/// and `HyperWhatever` are defined here, last of the types the runtime
-	/// starts with, so that a program and the library find them by name.
+	/// and `HyperWhatever` are defined here, behind the types installed
+	/// before and in front of those of the installations that follow, so
+	/// that a program and the library find them by name.
 	mutating func installCoreBinding() {
 		_ = signatureType()
 		_ = hyperWhatever()

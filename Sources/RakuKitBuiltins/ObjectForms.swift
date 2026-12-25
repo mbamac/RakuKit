@@ -410,7 +410,7 @@ enum ObjectForms {
 			// An assigned value lies in a container and shows as one item; a
 			// list or a hash that was bound to its key has none.
 			let result = try HashMethods.sortedTexts(&runtime, value, limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
-				try pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: slot.isContainer, shortBoolean: false)
+				try pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: isHeld(runtime, slot))
 			}
 			if let valueName = try valueConstraintName(&runtime, value) {
 				// A hash that holds its values to a type shows as the
@@ -491,7 +491,7 @@ enum ObjectForms {
 	static func mapText(_ runtime: inout Runtime, _ map: Value, itemized: Bool) throws(Raise) -> String {
 		let name = runtime.typeName(of: map)
 		let result = try HashMethods.sortedTexts(&runtime, map, limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
-			try pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: slot.isContainer, shortBoolean: true)
+			try pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: isHeld(runtime, slot))
 		}
 		let form = result.texts.isEmpty ? name + ".new" : name + ".new((" + result.texts.joined(separator: ",") + "))"
 		return itemized ? "$(" + form + ")" : form
@@ -514,7 +514,7 @@ enum ObjectForms {
 		let holdsAnything = keyType.isAbsent || runtime.containerElementType(of: runtime.heap.typeID(of: hash)) == .mu
 		let valueName = try valueConstraintName(&runtime, hash) ?? (holdsAnything ? "Mu" : "Any")
 		let parts = try HashMethods.sortedTexts(&runtime, hash, by: .value, limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
-			try pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: slot.isContainer, shortBoolean: false)
+			try pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: isHeld(runtime, slot))
 		}.texts
 		if holdsAnything && !keyType.isAbsent && runtime.heap.typeID(of: keyType) == .any {
 			let literal = ":{" + parts.joined(separator: ", ") + "}"
@@ -564,30 +564,39 @@ enum ObjectForms {
 
 	// A pair as `.raku` shows it: `:key(value)` for a key that is a name,
 	// `"key" => value` otherwise, and `:key` or `:!key` for a name with a
-	// `Bool` value.
+	// `Bool` value that is held in no container.
 	static func pairText(_ runtime: inout Runtime, _ pair: Value) throws(Raise) -> String {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(pair)
 		let key = runtime.heap.decont(runtime.heap.pairKey(pair.ref))
 		// A value held in a container shows as one item.
-		let held = runtime.heap.pairValue(pair.ref).isContainer
+		let held = isHeld(runtime, runtime.heap.pairValue(pair.ref))
 		let content = runtime.heap.decont(runtime.heap.pairValue(pair.ref))
-		return try pairText(&runtime, key: key, content, itemized: held, shortBoolean: true)
+		return try pairText(&runtime, key: key, content, itemized: held)
+	}
+
+	// Whether the value of a pair, a hash or a capture lies in a container.
+	// The read-only cell an element bound to a plain value has is none to
+	// a program: the element is the value.
+	static func isHeld(_ runtime: borrowing Runtime, _ slot: Value) -> Bool {
+		guard slot.isContainer else {
+			return false
+		}
+		return !slot.isPlainContainer
+			|| runtime.heap.field(slot.ref, ScalarLayout.descriptor) != .object(runtime.core.boundValueDescriptor)
 	}
 
 	// A key and a value as a pair: that of a pair, or an entry of a hash
-	// that keeps its keys as objects. Both are outside of a container and
-	// reachable from a root.
-	static func pairText(
-		_ runtime: inout Runtime, key: Value, _ content: Value, itemized held: Bool, shortBoolean: Bool
-	) throws(Raise) -> String {
+	// or a capture. Both are outside of a container and reachable from a
+	// root; `held` tells whether the value was in one.
+	static func pairText(_ runtime: inout Runtime, key: Value, _ content: Value, itemized held: Bool) throws(Raise) -> String {
 		if runtime.heap.isStr(key) && !Support.isTypeObject(runtime, key) {
 			let keyName = runtime.heap.string(of: key)
 			// A string that is a number too is no string in quotes, and
 			// shows as itself below.
 			if isName(keyName) || !Allomorphs.isAllomorph(runtime, key) {
-				return try entryText(&runtime, keyName, content, itemized: held, shortBoolean: shortBoolean)
+				return try entryText(&runtime, keyName, content, itemized: held)
 			}
 		}
 		let valueText = try rakuText(&runtime, content, itemized: held)
@@ -604,10 +613,11 @@ enum ObjectForms {
 		return keyText + " => " + valueText
 	}
 
-	// One key and value as a pair shows them. The value of a hash entry is
-	// itemized; the value of a pair on its own is not.
-	static func entryText(_ runtime: inout Runtime, _ key: String, _ value: Value, itemized: Bool, shortBoolean: Bool) throws(Raise) -> String {
-		if shortBoolean && value.isBool && isName(key) {
+	// One key and value as a pair shows them. A value held in a container,
+	// as an element of a hash is, is itemized; a truth value is written in
+	// the short form only when it is not.
+	static func entryText(_ runtime: inout Runtime, _ key: String, _ value: Value, itemized: Bool) throws(Raise) -> String {
+		if !itemized && value.isBool && isName(key) {
 			return value.boolValue ? ":\(key)" : ":!\(key)"
 		}
 		let valueText = try rakuText(&runtime, value, itemized: itemized)

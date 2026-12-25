@@ -11,7 +11,7 @@
 @@ is-deeply @a».?elems,      (2, 3), '».?';
 #?rakukit 15 skip 'stage 35: hyper calls with the ? + and * method call forms'
 # The block with the atomic integer; it also uses the method call forms of
-# stage 35 and a routine with the nodal trait (stage 33).
+# stage 35.
 @@26 {
 #?rakukit skip 'stage 53: atomicint'
 @@ throws-like { with ^1 .hyper { .iterator; .iterator.pull-one } },

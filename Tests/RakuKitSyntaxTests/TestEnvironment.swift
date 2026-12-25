@@ -193,6 +193,21 @@ final class TestEnvironment: CompilationEnvironment {
 		}
 	}
 
+	/// The text `compileTimeText` answers with for any expression; nil for a
+	/// value that is not known while the program is read.
+	var compileTimeAnswer: String?
+
+	func compileTimeText(of expression: Expr, range: SourceRange) throws -> String? {
+		return compileTimeAnswer
+	}
+
+	/// The exported subsets and enumerations reported so far, in order.
+	private(set) var exportedTypes: [(name: String, keys: [String], tags: [String])] = []
+
+	func typeExported(_ name: Name, enumKeys: [String], export: ExportTrait) {
+		exportedTypes.append((name.text, enumKeys, export.tags))
+	}
+
 	/// What `use variables` says in this environment; nil without the pragma.
 	var variablesDefinedness: TypeDefinedness?
 

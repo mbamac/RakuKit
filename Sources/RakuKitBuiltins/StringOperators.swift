@@ -26,8 +26,8 @@ enum StringOperators {
 	// nothing on the heap has to survive the second coercion.
 	static func texts(_ runtime: inout Runtime, _ arguments: Arguments, _ name: String) throws(Raise) -> (String, String) {
 		try Support.expect(2, arguments, name, &runtime)
-		let left = try runtime.stringify(arguments[0])
-		let right = try runtime.stringify(arguments[1])
+		let left = try Support.operandText(&runtime, arguments[0])
+		let right = try Support.operandText(&runtime, arguments[1])
 		return (left, right)
 	}
 
@@ -41,6 +41,16 @@ enum StringOperators {
 		// a string, but its result has to be a plain `Str`.
 		if runtime.heap.isStr(value) && runtime.heap.typeID(of: value) == .str {
 			return value
+		}
+		// The operator is the call of `Stringy`, which calls `Str` unless
+		// the class says otherwise: the answer of a method of the program
+		// is handed on as it is, even when it is no string. A string of a
+		// derived type is asked only for its `Str`.
+		if !runtime.heap.isStr(value), let answer = try Support.ownAnswer(&runtime, "Stringy", of: value) {
+			return answer
+		}
+		if let answer = try Support.ownAnswer(&runtime, "Str", of: value) {
+			return answer
 		}
 		return runtime.heap.makeStr(try runtime.stringify(value))
 	}
@@ -106,14 +116,15 @@ enum StringOperators {
 	/// The number of repetitions an operand asks for, as a machine integer
 	/// below which nothing is repeated: anything under 1 comes back as 0.
 	///
-	/// A `Bool` counts as itself, a number is truncated toward zero, and a
-	/// string or a type object goes through its numeric value. A count that
-	/// does not fit in 64 bits is an error, as is infinity.
+	/// A `Bool` counts as itself, a number is truncated toward zero, an
+	/// object of a class is asked for its `Int`, and a string or a type
+	/// object goes through its numeric value. A count that does not fit in
+	/// 64 bits is an error, as is infinity.
 	static func repeatCount(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Int64 {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		// An `Int` object that fits 64 bits is one a role was mixed into.
-		var value = runtime.heap.plainInt(try runtime.numify(operand))
+		var value = runtime.heap.plainInt(try Support.operandNumber(&runtime, operand, by: "Int"))
 		runtime.heap.protect(value)
 		if value.isBool {
 			return value.boolValue ? 1 : 0
@@ -168,7 +179,7 @@ enum StringOperators {
 			return answer
 		}
 		try Support.expect(2, arguments, "infix:<x>", &runtime)
-		let text = normalizedComposition(try runtime.stringify(arguments[0]))
+		let text = normalizedComposition(try Support.operandText(&runtime, arguments[0]))
 		let count = try repeatCount(&runtime, arguments[1])
 		if count < 1 || text.isEmpty {
 			return runtime.heap.makeStr("")

@@ -101,9 +101,11 @@ extension CodeGenerator {
 			}
 			var tags = declaration.export?.tags
 			if tags == nil, declaration.scope == .our, scope == environment.unitScope, !environment.hasUnitPackage {
-				// The older way to export, kept until every module shipped
-				// with the library says `is export`: an `our` routine of a
-				// unit that is not the body of a package.
+				// An `our` routine of a unit that is not the body of a
+				// package is exported without the trait. The modules
+				// shipped with the library all say `is export`; modules
+				// of programs written for this rule still load through
+				// it, so it stays.
 				tags = [ExportTrait.defaultTag]
 			}
 			guard let tags else {
@@ -124,6 +126,18 @@ extension CodeGenerator {
 			try emitExport(
 				of: module, package: package, name: "&" + name, kind: .routine, tags: tagsByName[name] ?? [], from: home,
 				at: position, &runtime)
+			if let entry = environment.declaredOperator(routineNamed: name, in: scope) {
+				// The routine of an operator: how the operator binds goes
+				// along under the same tags, as a number the importing
+				// unit asks the registry about.
+				let mark = nextRegister
+				let holder = try allocate(at: position)
+				builder.emitLoadInt(holder, Int64(OperatorRegistry.shared.number(of: entry)))
+				try emitExport(
+					of: module, package: package, name: CompilerEnvironment.operatorExportPrefix + "&" + name, kind: .constant,
+					tags: tagsByName[name] ?? [], from: holder, at: position, &runtime)
+				release(to: mark)
+			}
 		}
 		if scope == environment.unitScope, tagsByName["EXPORT"] == nil, let home = variableRegisters[scope]?["&EXPORT"] {
 			// The routine a module computes its exports with: exported
@@ -469,6 +483,17 @@ extension CodeGenerator {
 			return
 		}
 		guard let location = locate(name) else {
+			if let type = environment.enumOfImportedKey(name, from: lexicalScope) {
+				// A key of an enumeration an `import` took from the block
+				// of a package of this unit: the package of the
+				// enumeration holds its value from the entry of that
+				// block on.
+				let container = runtime.globalVariable(runtime.types.name(of: type) + "::" + name)
+				let pooled = builder.constant(rooted: container)
+				builder.emit(.loadConst, target, pooled)
+				builder.emit(.decont, target, target)
+				return
+			}
 			if let prefix = environment.packagePrefix(ofTerm: name, from: lexicalScope) {
 				// A constant declared in a block that is closed here: it
 				// belongs to its package, which holds what it was given.

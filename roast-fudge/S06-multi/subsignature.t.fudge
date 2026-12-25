@@ -4,9 +4,9 @@
 #?rakukit todo 'stage 64: multi sorting by subsignature'
 ~~ is $rw_call, 1, 'read-write multi was called';
 #?rakukit todo 'stage 64: multi sorting by subsignature'
-# A proto of an operator that takes over the metaoperator is stage 33.
+# A proto of an operator takes over the metaoperator: the inherited todo is
+# lifted.
 ~~ is ([+] 1,2,3), 12, "[+] overloaded by proto definition";
-#?rakukit todo 'stage 33: operator protos'
 ~~ is $tracker, 'IntAny', 'called in the right order';
 #?rakukit todo 'stage 64: multi sorting by subsignature'
 ~~ is $tracker, 'IntAnyInt', 'called in the right order';

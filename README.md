@@ -22,14 +22,14 @@ Done so far:
 - **Arrays**: slices and subscript adverbs, `splice`, autovivification of nested containers, typed, packed native, shaped and multi-dimensional arrays.
 - **Hashes**: slices and subscript adverbs, `Map`, object hashes, iteration (`keys`, `values`, `kv`, `pairs`, `antipairs`, `invert`), `push` and `append`.
 
-The latest addition is stage 32, multi-dispatch and routine modifiers: redispatch (`callsame`, `nextsame`, `callwith`, `nextwith`, `samewith`), `.wrap`, `Proxy`, `return-rw`, `callframe` and `.assuming`; all 29 Roast files of the stage pass.
+The latest addition is stage 33, traits, user-defined operators and overloading: the program's own `trait_mod` candidates, user operators that are also visible in `EVAL`, after `use` and in the next `evaluate` (except `constant term:<…>` and `my &infix:<…>`), overloading of conversion to string, number and boolean, and `MAIN` with `USAGE`; all 32 Roast files of the stage pass. Stage 32 added redispatch (`callsame`, `nextsame`, `callwith`, `nextwith`, `samewith`), `.wrap`, `Proxy`, `return-rw`, `callframe` and `.assuming`.
 
 Next: classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
 
-Tests in the closing run of stage 32 (2026-12-24, debug build):
+Tests in the closing run of stage 33 (2026-12-25, debug build):
 
-- **Roast**: all 547 files of the passing list (`spectest.rakukit`, including 4 stress files) pass, 48493 assertions. Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
-- **Swift tests**: 5236 run, no failures, 54 known-issue reports (under `xcodebuild`: 8 skipped, 23 expected failures). The collector stress mode passes on the test suites of this stage, on the core tests and on the sanity programs.
+- **Roast**: all 579 files of the passing list (`spectest.rakukit`, including 4 stress files) pass, 49111 assertions. Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
+- **Swift tests**: 5352 run, no failures, 77 known-issue reports (under `xcodebuild`: 8 skipped, 34 expected failures). The collector stress mode passes on the test suites of this stage, on the core tests and on the sanity programs.
 
 ## The `rakuswift` tool
 
@@ -48,7 +48,7 @@ Options, all before the program:
 - `-h`, `--help` — prints help and exits.
 - `--` — end of options; the program and its arguments follow.
 
-Everything after the program is passed to it as `@*ARGS`. Exit codes: the status passed to `exit`; 0 when the program ends normally; 1 when it does not compile or ends with an uncaught exception; 2 for an invalid command line. Errors go to standard error. The tool gives the program full access to the system (files, processes, environment).
+Everything after the program is passed to it as `@*ARGS`; a program with a `MAIN` routine receives these arguments through it, and `USAGE` is printed when they do not fit. Exit codes: the status passed to `exit`; 0 when the program ends normally; 1 when it does not compile or ends with an uncaught exception; 2 for an invalid command line. Errors go to standard error. The tool gives the program full access to the system (files, processes, environment).
 
 ```
 rakuswift -e 'say "Hello"'

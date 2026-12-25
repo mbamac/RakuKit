@@ -1,0 +1,3 @@
+# Changing the precedence of a declared operator works: the inherited todo is
+# lifted.
+~~ is !1**2, 9, "'is tighter' on prefix works";

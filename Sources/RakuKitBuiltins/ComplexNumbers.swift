@@ -140,6 +140,15 @@ enum ComplexNumbers {
 			}
 			return try runtime.numifyAny(answer)
 		}
+		// The method `Numeric` of a class can give what is no number yet:
+		// a string, another object, or a `Failure`, which is the answer. A
+		// real number of a class of its own gives itself, and the number
+		// it stands for is found below.
+		if value.isObject, runtime.types.isClass(runtime.heap.typeID(of: value)),
+			let answer = try Support.ownAnswer(&runtime, "Numeric", of: value), answer != value
+		{
+			return runtime.isFailure(answer) ? answer : try numberOrFailure(&runtime, answer)
+		}
 		return try runtime.numifyAny(value)
 	}
 

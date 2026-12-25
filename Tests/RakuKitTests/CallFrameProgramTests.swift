@@ -89,7 +89,7 @@ struct CallFrameProgramTests {
 
 	@Test("the variables of a frame are a Stash", arguments: CallFrameProgramTests.stashCases)
 	func stash(_ testCase: PrintedCase) {
-		withKnownIssue("the variables are a Map until the stage of names (38)") {
+		withKnownIssue("the variables are a Map, not a Stash") {
 			try expectListProgram(testCase)
 		}
 	}

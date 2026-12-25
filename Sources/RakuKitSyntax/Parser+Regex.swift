@@ -441,6 +441,10 @@ extension Parser {
 		let name = lexer.source.text(in: nameStart..<nameEnd)
 		lexer.position = nameEnd
 		try lexer.skipWhitespace()
+		var customTraits: [CustomTrait] = []
+		if !isProto, lexer.peek() != "{", lexer.peek() != "(" {
+			customTraits = try parseRegexTraits()
+		}
 		guard lexer.peek() == "{" || (lexer.peek() == "(" && !isProto) else {
 			throw notYetImplemented(isProto ? "Signatures and traits of proto regexes" : "Traits of regexes", at: lexer.position)
 		}
@@ -482,6 +486,9 @@ extension Parser {
 		if lexer.peek() == "(" {
 			signature = try parseSignature(ofMethod: true)
 			try lexer.skipWhitespace()
+			if lexer.peek() != "{" {
+				customTraits += try parseRegexTraits()
+			}
 			guard lexer.peek() == "{" else {
 				throw notYetImplemented("Traits of regexes", at: lexer.position)
 			}
@@ -505,17 +512,51 @@ extension Parser {
 		let range = SourceRange(start, lexer.position)
 		var declaration = RegexMethodDeclaration(
 			declarator: declarator, name: name, nameRange: nameRange, symbol: symbol, regex: literal)
+		if !customTraits.isEmpty {
+			declaration.customTraits = customTraits
+		}
 		if signature != nil || Parser.regexNeedsProgram(literal.pattern) {
 			// The class gets a method that makes the regex anew for every
 			// call, over the variables of that call.
 			var inner = declaration
 			inner.isBody = true
+			inner.customTraits = []
 			let statement = Statement(kind: .expression(Expr(kind: .regexMethod(inner), range: literal.range)), range: literal.range)
 			declaration.method = MethodDeclaration(
 				keyword: .method, scope: nil, multiplicity: .single, name: name, nameRange: nameRange, signature: signature,
 				body: Block(statements: [statement], scope: methodScope, range: literal.range))
 		}
 		return TermResult(expression: Expr(kind: .regexMethod(declaration), range: range), acceptsPostfix: false)
+	}
+
+	/// Parses the traits between the head of a regex declared as a method
+	/// and its pattern, and the space after them; the cursor is where the
+	/// first would start.
+	///
+	/// The language has none that is handled here. A trait the program
+	/// declared a routine for is kept as written; any other word that is
+	/// no type is an unknown trait.
+	@inline(never)
+	mutating func parseRegexTraits() throws -> [CustomTrait] {
+		var traits: [CustomTrait] = []
+		while let word = lexer.peekIdentifier(), word.text == "is", isKeywordEnd(at: word.end) {
+			let traitStart = lexer.position
+			var probe = lexer
+			probe.position = word.end
+			try probe.skipWhitespace()
+			guard let written = probe.peekIdentifier(), !LanguageTraits.of(.method).knows(written.text),
+				!isTypeName(Name(written.text))
+			else {
+				break
+			}
+			guard let custom = try parseCustomTrait(traitStart: traitStart) else {
+				throw unknownTrait(
+					written.text, declaring: "regex", expecting: LanguageTraits.of(.method), at: written.end)
+			}
+			traits.append(custom)
+			try lexer.skipWhitespace()
+		}
+		return traits
 	}
 
 	/// True when a pattern needs values of the program when it runs: code,
@@ -556,8 +597,37 @@ extension Parser {
 		closeScope()
 		let range = SourceRange(start, lexer.position)
 		let literal = RegexLiteral(pattern: pattern, scope: scope, range: range)
+		// Where the regex is asked for its truth it is matched against
+		// the topic and leaves its result in the match variable
+		// (``matchedForTruth(_:)``); whether it stands in such a place
+		// shows only later, so the code around it is told of both now.
+		noteRegexCode()
+		_ = environment.isDeclared(Variable(sigil: .scalar, name: "_", range: SourceRange(start, start)))
 		return TermResult(expression: Expr(kind: .regex(literal), range: range))
 	}
+
+	/// What an expression is when its truth is asked for: a regex written
+	/// out where it stands, in parentheses or not, is matched against the
+	/// topic there, like one written with `m`. A regex held by a variable
+	/// is not known here and is left to the code that runs.
+	static func matchedForTruth(_ expression: Expr) -> Expr {
+		switch expression.kind {
+		case .regex(let literal):
+			return Expr(kind: .match(literal), range: expression.range)
+		case .parentheses(let statements):
+			guard statements.count == 1, statements[0].labels.isEmpty, case .expression(let inner) = statements[0].kind,
+				case .regex(let literal) = inner.kind
+			else {
+				return expression
+			}
+			return Expr(kind: .match(literal), range: inner.range)
+		default:
+			return expression
+		}
+	}
+
+	/// The prefix operators that ask their operand for its truth.
+	static let truthPrefixes: Set<String> = ["so", "not", "?", "!"]
 
 	/// Parses the whole source as one pattern: a regex written without
 	/// delimiters, as a string interpolated into another regex is.

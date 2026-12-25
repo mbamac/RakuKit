@@ -65,7 +65,7 @@ Where the program reads its standard input from (`$*IN`, `get`, `lines`, `prompt
 
 Compiles and runs Raku code and returns the value of the last statement (`@discardableResult`). There is also an `async throws` variant with the same name and signature (see "`async` variants").
 
-Each call is a separate compilation unit in the same interpreter: what earlier calls declared with `our`, and the types and routines they defined, remain; their `my` variables do not. The call returns when the program ends; the program's text is delivered to `output` and `errorOutput` before it returns.
+Each call is a separate compilation unit in the same interpreter: what earlier calls declared with `our`, and the types, routines and user-defined operators they defined, remain (except operators declared as `constant term:<…>` or `my &infix:<…>`); their `my` variables do not. The call returns when the program ends; the program's text is delivered to `output` and `errorOutput` before it returns.
 
 Nothing is printed on behalf of an error: the error is thrown, after the blocks the program queued for its end (`END`) have run. A program that ends through `exit` has no value; the call returns `Nil`. The `exit` status is available through `run(_:sourceName:)`. The same interpreter must not be called from a host procedure or a handler (the process ends with a message).
 

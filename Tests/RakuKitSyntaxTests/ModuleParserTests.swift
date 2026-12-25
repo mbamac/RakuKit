@@ -287,7 +287,7 @@ struct UnitModuleParserTests {
 	}
 
 	@Test("forms of unit that are not yet implemented", arguments: [
-		"unit class K;", "unit role R;", "unit grammar G;", "unit sub MAIN;", "unit module M { }",
+		"unit class K;", "unit role R;", "unit grammar G;", "unit module M { }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")

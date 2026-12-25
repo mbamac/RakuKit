@@ -1,0 +1,9 @@
+# Binding a block to a lexical &infix:<plus> in BEGIN works: the inherited skip is
+# lifted.
+~~6 {
+# A lexical infix:<Z> works with every associativity: the inherited skips of the
+# four blocks are lifted.
+~~11 {
+~~12 {
+~~13 {
+~~14 {

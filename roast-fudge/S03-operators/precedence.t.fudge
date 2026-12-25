@@ -1,6 +1,3 @@
 # The superscript exponent works: the inherited todo markers are lifted.
 ~~ is(++$i², 9, "++ bind tighter than superscript exponent");
 ~~ is(2²**3, 256, "mixed exponent does right associative");
-# A multi infix declaration with the is tighter trait.
-@@16 {
-#?rakukit skip 'stage 33: operator declaration with is tighter'

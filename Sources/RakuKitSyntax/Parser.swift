@@ -21,6 +21,13 @@ public struct Parser {
 	/// A statement followed by another is never read, whatever this says.
 	public var sinksFinalStatement = false
 
+	/// True when a routine declared for an operator stands behind every
+	/// spelling of that operator, as the routines of the library do: one
+	/// `infix:<(elem)>` there serves `∈` as well. False when it stands
+	/// behind the spelling it is named with alone, as in a program, where
+	/// `sub infix:<*>` leaves `×` what it was. Set before parsing.
+	public var sharesOperatorSpellings = false
+
 	/// Errors that did not stop the parse; they make the program invalid and
 	/// are reported when the parse ends.
 	var sorrows: [SyntaxError] = []
@@ -106,6 +113,32 @@ public struct Parser {
 	/// a word and go on with what no word holds, so from then on the table
 	/// is asked before a word is read where a term is expected.
 	var declaresSymbolTerms = false
+
+	/// Set once the program has declared delimiters around an expression
+	/// (`sub circumfix:<⌊ ⌋>`): the opening one may start like a word, a
+	/// variable or a number, so from then on the table is asked before
+	/// any other term is tried.
+	var declaresCircumfixes = false
+
+	/// Set once the program has declared delimiters that stand after an
+	/// operand (`sub postcircumfix:<⌊ ⌋>`): only then is the table asked
+	/// for them after every term.
+	var declaresPostcircumfixes = false
+
+	/// Set once the program has declared a routine under the name
+	/// `trait_mod:<is>`: from then on a trait the language does not define
+	/// is read and kept in the tree for that routine to judge.
+	var declaresTraitModifiers = false
+
+	/// The traits the language does not define that the traits of a
+	/// routine read last held; whoever asked for those traits takes them
+	/// from here at once.
+	var collectedCustomTraits: [CustomTrait] = []
+
+	/// The traits of the language kept as written
+	/// (``RoutineDeclaration/builtinTraits``) that the traits of a routine
+	/// read last held; taken from here the same way.
+	var collectedBuiltinTraits: [CustomTrait] = []
 
 	/// A character that ends the expression being parsed where an infix
 	/// operator could start with it: the `>` that closes `<name: args>` in
@@ -320,6 +353,28 @@ public struct Parser {
 		if enclosingObject != nil {
 			// The whole text is part of the body of a method.
 			selfDepth = 1
+		}
+		adoptOperators(environment.visibleOperators())
+		declaresTraitModifiers = environment.traitModifiersAreVisible()
+	}
+
+	/// Adds operators that code outside of this text declared: those of
+	/// the place a text is compiled at while a program runs, and those a
+	/// module exports. A use of such an operator has to find its routine
+	/// by name, like one the text declares itself.
+	mutating func adoptOperators(_ entries: [OperatorEntry]) {
+		for var entry in entries {
+			entry.isDeclaredInProgram = true
+			operators.add(entry)
+			if entry.category == .term {
+				declaresSymbolTerms = true
+			}
+			if entry.category == .postcircumfix {
+				declaresPostcircumfixes = true
+			}
+			if entry.category == .circumfix {
+				declaresCircumfixes = true
+			}
 		}
 	}
 
@@ -945,7 +1000,10 @@ public struct Parser {
 			throw notYetImplemented("The statement modifier '\(found.word.text)'", at: found.start)
 		}
 		lexer.position = found.word.end
-		let expression = try parseExpression()
+		var expression = try parseExpression()
+		if keyword == .if || keyword == .unless || keyword == .while || keyword == .until {
+			expression = Parser.matchedForTruth(expression)
+		}
 		if keyword == .when {
 			// The expression is matched against the topic, which the
 			// modifier uses without naming it.
@@ -1010,7 +1068,7 @@ public struct Parser {
 
 	/// Parses a `while` or `until` loop; the cursor is just past the keyword.
 	mutating func parseWhileLoop(keyword: LoopKeyword, start: Int) throws -> Statement {
-		let condition = try parseExpression()
+		let condition = Parser.matchedForTruth(try parseExpression())
 		let block = try parsePointyBlock()
 		let loop = WhileLoop(
 			keyword: keyword, condition: condition, testsAfterBody: false, signature: block.signature, body: block.body)
@@ -1025,7 +1083,7 @@ public struct Parser {
 		try lexer.skipWhitespace()
 		if let word = lexer.peekIdentifier(), let keyword = LoopKeyword(rawValue: word.text), isKeywordEnd(at: word.end) {
 			lexer.position = word.end
-			let condition = try parseExpression()
+			let condition = Parser.matchedForTruth(try parseExpression())
 			let block = try parsePointyBlock()
 			let loop = WhileLoop(
 				keyword: keyword, condition: condition, testsAfterBody: true, signature: block.signature,
@@ -1043,7 +1101,7 @@ public struct Parser {
 			throw makeError(.missing(what: "\"while\" or \"until\""), at: afterBody)
 		}
 		lexer.position = word.end
-		let condition = try parseExpression()
+		let condition = Parser.matchedForTruth(try parseExpression())
 		var probe = lexer
 		try probe.skipWhitespace()
 		if probe.matches("->") || probe.matches("<->") {
@@ -1456,6 +1514,14 @@ public struct Parser {
 			}
 		}
 		try environment.use(statement)
+		if keyword == .use || keyword == .import {
+			// What the module exports as operators is part of the
+			// grammar from here to the end of the block.
+			adoptOperators(environment.importedOperators(by: statement))
+			if environment.traitModifiersAreVisible() {
+				declaresTraitModifiers = true
+			}
+		}
 		if case .module(let name) = target, name.parts == ["fatal"], keyword == .use || keyword == .no {
 			worriesAreFatal = keyword == .use
 		}
@@ -1525,7 +1591,14 @@ public struct Parser {
 			throw makeError(.malformed(what: "unit"), at: unitEnd)
 		}
 		guard let keyword = PackageKeyword(rawValue: word.text) else {
-			if ["class", "role", "grammar", "sub", "multi", "proto"].contains(word.text) {
+			if ["sub", "multi", "proto"].contains(word.text) {
+				// `unit sub MAIN(…);`: the routine is declared the way it
+				// is without `unit`; a semicolon in place of its body
+				// gives it the rest of the file.
+				let expression = try parseExpression()
+				return Statement(kind: .expression(expression), range: SourceRange(start, lexer.position))
+			}
+			if ["class", "role", "grammar"].contains(word.text) {
 				throw notYetImplemented("Unit-scoped \(word.text) declarations", at: start)
 			}
 			throw makeError(.malformed(what: "unit"), at: unitEnd)
@@ -1600,7 +1673,11 @@ public struct Parser {
 		var branchStart = start
 
 		while true {
-			let condition = try parseExpression()
+			var condition = try parseExpression()
+			if branchKeyword == .if || branchKeyword == .unless || branchKeyword == .elsif {
+				// `with` and its kin ask whether the value is defined.
+				condition = Parser.matchedForTruth(condition)
+			}
 			let block = try parsePointyBlock()
 			branches.append(
 				ConditionalBranch(
@@ -1730,6 +1807,24 @@ public struct Parser {
 		return Block(
 			statements: statements, scope: scope, range: SourceRange(start, lexer.position), placeholders: placeholders,
 			phases: facts.phases)
+	}
+
+	/// Parses the rest of the file as the body of a routine whose head
+	/// ends in a semicolon, as in `sub MAIN($a, $b);`; the cursor is on
+	/// the semicolon. The scope of the routine is open and stays open.
+	@inline(never)
+	mutating func parseUnitBody(scope: ScopeID) throws -> Block {
+		let start = lexer.position
+		lexer.advance()
+		let statements = try parseBlockStatementList()
+		guard lexer.isAtEnd else {
+			// Nothing opened a bracket that could close here.
+			throw makeError(.confused(reason: "Unexpected closing bracket"), at: lexer.position)
+		}
+		let facts = scopeFacts[scopeFacts.count - 1]
+		return Block(
+			statements: statements, scope: scope, range: SourceRange(start, lexer.position),
+			placeholders: Parser.placeholderParameters(facts.placeholders), phases: facts.phases)
 	}
 
 	/// Where a placeholder stands in the signature it is part of:

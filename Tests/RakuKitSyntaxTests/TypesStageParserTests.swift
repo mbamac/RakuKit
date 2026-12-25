@@ -33,10 +33,12 @@ struct DoubledBracketOperatorParserTests {
 		#expect(!shown.contains("X::NYI"), "\(shown)")
 	}
 
-	@Test("an ampersand that starts a name is an interpolation and is refused")
-	func interpolation() {
-		let rejected = failure(of: "&infix:<<&foo>>", declared: syntaxVariables)
-		#expect(rejected != nil)
+	// A `&` without brackets does not interpolate in `<< >>`; whether such
+	// a routine exists is for the compiler to say.
+	@Test("an ampersand that starts a symbol is part of the name")
+	func ampersandFirst() throws {
+		let shown = try tree("&infix:<<&foo>>", declared: syntaxVariables)
+		#expect(shown == "(var &infix:<&foo>)", "\(shown)")
 	}
 }
 
@@ -165,10 +167,17 @@ struct DeprecatedTraitParserTests {
 		#expect(shown.contains("R"), "\(shown)")
 	}
 
+	@Test("a trait the language does not define is unknown", arguments: [
+		"sub a is nosuch { }",
+		"class A { method m is nosuch { } }",
+		"class A { has $.x is nosuch }",
+	])
+	func unknownTraits(code: String) {
+		#expect(failure(of: code, declared: syntaxVariables)?.typeName == "X::Comp::Trait::Unknown", "parsing \(code)")
+	}
+
 	@Test("other traits are still refused", arguments: [
-		("sub a is nosuch { }", "Traits on routines"),
 		("class A is repr('CUnion') { }", "Traits on classes"),
-		("class A { has $.x is nosuch }", "Traits on attributes"),
 	])
 	func otherTraits(code: String, what: String) {
 		let rejected = failure(of: code, declared: syntaxVariables)

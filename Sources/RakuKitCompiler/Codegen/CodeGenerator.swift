@@ -205,6 +205,10 @@ struct CodeGenerator {
 	// `is rw`), by the scope that declares them. Every other parameter is
 	// a value: an assignment to it is refused when it is compiled.
 	var writableParameters: [ScopeID: Set<String>] = [:]
+	// The scalar parameters of a native type that are not declared
+	// `is copy` or `is rw`, by the scope that declares them: an assignment
+	// to one is an error of the compilation.
+	var readonlyNativeParameters: [ScopeID: Set<String>] = [:]
 	// The named routines each scope entered so far declares, by name, as
 	// they are written: what a call by name is checked against while it is
 	// compiled.
@@ -423,6 +427,10 @@ struct CodeGenerator {
 	// True for the unit of a script: the value of its last statement is
 	// read by nobody. A unit evaluated for a host hands that value over.
 	var unitValueIsUnread = false
+	// True for the unit of a script that declares `MAIN` in its outermost
+	// scope: the unit enters it behind its last statement; see
+	// `emitMainEntry`.
+	var entersMain = false
 	// The class whose body, methods or default values are being generated;
 	// nil outside of any class. It follows the text, not the frames: a
 	// block or a routine nested in a method still belongs to the class.
@@ -431,6 +439,11 @@ struct CodeGenerator {
 	// of each name in its declaration. They are declared before any code
 	// is generated; see `declareClasses`.
 	var classTypes: [Int: TypeID] = [:]
+	// The traits of the program written on declarations that only
+	// announce a class, by the position of the name in the declaration
+	// that defines the class: that one applies them, in front of its own.
+	// Filled where the classes are declared; see `declareClasses`.
+	var announcedClassTraits: [Int: [CustomTrait]] = [:]
 	// The scopes of packages and classes whose variables, routines and
 	// methods were made at the entry of the scope around them, and whose
 	// statements are still to come. See `preEnterPackages`.
@@ -973,13 +986,27 @@ struct CodeGenerator {
 				builder.emit(.loadConst, register, pooled)
 			}
 		}
-		try emitRoutines(of: scope, surveyed.routines, at: position, &runtime)
+		// A routine an `import` took over from the block of a package of
+		// this unit is one routine under two names, and both names get one
+		// register: the block finds its name placed when it is entered
+		// below, and makes the routine there.
+		for imported in environment.localImports(in: scope) {
+			if let home = registers["&" + imported.name] {
+				variableRegisters[imported.package, default: [:]]["&" + imported.name] = home
+			}
+		}
+		let traited = try emitRoutines(of: scope, surveyed.routines, constants: surveyed.constants, at: position, &runtime)
 		try emitEndPhasers(surveyed.endPhasers, at: position, &runtime)
 		try emitInitPhasers(surveyed.initPhasers, &runtime)
 		try preEnterRoles(surveyed.packageBlocks, &runtime)
 		try preEnterPackages(surveyed.packageBlocks, &runtime)
 		try emitConstants(of: scope, surveyed.constants, &runtime)
 		try emitEnumValues(of: scope, surveyed.enums, &runtime)
+		// The traits of the routines of the scope come last: an argument
+		// of a trait may name a constant or a value of an enumeration.
+		for entry in traited {
+			try emitRoutineTraits(entry.declaration, on: entry.object, &runtime)
+		}
 	}
 
 	// Tells whether a name with its sigil has the twigil of a dynamic
@@ -1306,7 +1333,15 @@ struct CodeGenerator {
 		}
 		builder.emit(.loadNil, result)
 		valueIsUnread = unitValueIsUnread
-		try emitScopeBody(program.statements, into: result, &runtime)
+		if entersMain {
+			// A script that declares `MAIN` enters it behind its last
+			// statement, as one more statement of the unit.
+			var statements = program.statements
+			statements.append(mainEntryStatement(at: program.range.upperBound))
+			try emitScopeBody(statements, into: result, &runtime)
+		} else {
+			try emitScopeBody(program.statements, into: result, &runtime)
+		}
 		valueIsUnread = false
 		if let initLabels {
 			let finish = builder.newLabel()
@@ -1450,7 +1485,51 @@ struct CodeGenerator {
 			emitLoad(routine, into: window.advanced(by: 2))
 			builder.emitCallNative(runtime.intrinsics.exportRoutine, window, argumentCount: 3)
 			release(to: mark)
+			if module == Compiler.sessionModule, let entry = environment.declaredOperator(routineNamed: name, in: environment.unitScope) {
+				try emitSessionOperator(entry, named: name, at: position, &runtime)
+			}
 		}
+		guard module == Compiler.sessionModule, !onlyOur else {
+			return
+		}
+		// An operator made of a constant (`constant &infix:<x> = …`) has no
+		// declaration of a routine; what the constant holds is left
+		// behind as the routine, with how the operator binds.
+		for (name, entry) in environment.constantOperatorsOfUnit() where !exported.contains(name) {
+			guard let routine = locate("&" + name) else {
+				continue
+			}
+			exported.insert(name)
+			let mark = nextRegister
+			let window = try allocate(3, at: position)
+			let moduleName = builder.constant(string: module)
+			builder.emit(.loadConst, window, moduleName)
+			let routineName = builder.constant(string: name)
+			builder.emit(.loadConst, window.advanced(by: 1), routineName)
+			emitLoad(routine, into: window.advanced(by: 2))
+			builder.emitCallNative(runtime.intrinsics.exportRoutine, window, argumentCount: 3)
+			release(to: mark)
+			try emitSessionOperator(entry, named: name, at: position, &runtime)
+		}
+	}
+
+	// Leaves how an operator binds with the runtime, behind the routine of
+	// the operator, for the units of the program compiled after this one:
+	// the number of the entry, under the name of the routine with a mark
+	// in front that no name of a program has. The number means something
+	// in this process only, so only a unit of a program leaves one; the
+	// state a unit of the library leaves may be kept for another process.
+	@inline(never)
+	mutating func emitSessionOperator(_ entry: OperatorEntry, named name: String, at position: Int, _ runtime: inout Runtime) throws {
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		let moduleName = builder.constant(string: Compiler.sessionModule)
+		builder.emit(.loadConst, window, moduleName)
+		let exportName = builder.constant(string: CompilerEnvironment.operatorExportPrefix + "&" + name)
+		builder.emit(.loadConst, window.advanced(by: 1), exportName)
+		builder.emitLoadInt(window.advanced(by: 2), Int64(OperatorRegistry.shared.number(of: entry)))
+		builder.emitCallNative(runtime.intrinsics.exportRoutine, window, argumentCount: 3)
+		release(to: mark)
 	}
 
 	// MARK: Statements
@@ -1544,9 +1623,13 @@ struct CodeGenerator {
 			try emitCountedLoop(loop, label: label, collecting: collecting, at: statement.range.lowerBound, into: target, &runtime)
 		case .modified(let modified):
 			try emitModified(modified, collecting: collecting, at: statement.range.lowerBound, into: target, &runtime)
-		case .use, .unit:
+		case .use(let statement):
 			// The environment acted on the statement while the program was
-			// read; where it stands it has no effect and no value.
+			// read; where it stands it has no value, and an effect only
+			// when it made routines of the methods of a class.
+			try emitImportedMethods(of: statement, &runtime)
+			builder.emit(.loadNil, target)
+		case .unit:
 			builder.emit(.loadNil, target)
 		case .handler:
 			// The block was made a handler of the whole scope when the

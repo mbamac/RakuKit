@@ -4,8 +4,8 @@
 // value, the constructors of `Nil` and `HyperWhatever`, the routine that
 // looks a type or a routine up by its name at run time (`::("Int")`),
 // `.clone` of a pair, what `Bool` answers as an enumeration (`.key`,
-// `.value`, `.enums`, `Bool.pick`, `Bool.roll`, `Bool.new`), and the type
-// `Macro`.
+// `.value`, `.enums`, `Bool.pick`, `Bool.roll`, `Bool.new`), and the types
+// `Macro`, `Operator` and `OperatorProperties`.
 
 import RakuKitCore
 
@@ -77,6 +77,17 @@ enum LateForms {
 	}
 
 	static let macroName = "Macro"
+
+	// `Operator`, the kind of routine an operator is, and the type of what
+	// describes one exist as types a program can name. No routine is of
+	// the first, and nothing makes the second.
+	static func installOperatorTypes(into runtime: inout Runtime) {
+		let name = "Operator"
+		if runtime.findType(named: name) == nil, let type = try? runtime.defineType(name: name, parents: [.sub]) {
+			runtime.addMethod("new", to: type, cannotNew)
+		}
+		runtime.declareStubType(name: "OperatorProperties", feature: "OperatorProperties")
+	}
 
 	// MARK: Routine forms
 

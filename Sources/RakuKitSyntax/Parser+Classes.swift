@@ -49,6 +49,8 @@ extension Parser {
 		var deprecation: DeprecationTrait?
 		/// The scope of the body, which is open.
 		var bodyScope: ScopeID
+		/// The traits the language does not define.
+		var customTraits: [CustomTrait] = []
 	}
 
 	/// Closes the scope of a class whose body has been read, checks the
@@ -72,6 +74,9 @@ extension Parser {
 			export: head.value.export)
 		if let deprecation = head.value.deprecation {
 			declaration.deprecation = deprecation
+		}
+		if !head.value.customTraits.isEmpty {
+			declaration.customTraits = head.value.customTraits
 		}
 		if !head.value.isAnonymous {
 			try environment.typeCompleted(.classDeclaration(declaration))
@@ -133,6 +138,7 @@ extension Parser {
 		var roles: [TypeConstraint] = []
 		var export: ExportTrait? = nil
 		var deprecation: DeprecationTrait? = nil
+		var customTraits: [CustomTrait] = []
 		while true {
 			try lexer.skipWhitespace()
 			guard let trait = lexer.peekIdentifier(), Parser.traitKeywords.contains(trait.text),
@@ -144,6 +150,10 @@ extension Parser {
 				lexer.position = trait.end
 				try lexer.skipWhitespace()
 				roles.append(try parseComposedRole(refusing: nil))
+				continue
+			}
+			if trait.text == "is", declaresTraitModifiers, let custom = try parseTypeCustomTrait() {
+				customTraits.append(custom)
 				continue
 			}
 			guard trait.text == "is" else {
@@ -234,8 +244,37 @@ extension Parser {
 		return Boxed(
 			ClassHead(
 				scope: scope, name: name, nameRange: nameRange, isAnonymous: isAnonymous, parents: parents, roles: roles,
-				export: export, deprecation: deprecation, bodyScope: bodyScope))
+				export: export, deprecation: deprecation, bodyScope: bodyScope, customTraits: customTraits))
 	}
+
+	/// Parses a trait of the program's own in the head of a type, as in
+	/// `class C is described('short')`; the cursor is on the `is` of the
+	/// trait and ends up just past the trait.
+	///
+	/// A word that starts with a small letter and is neither a type nor a
+	/// trait the language has for types is taken for one; the routine the
+	/// program declared for such traits judges it.
+	/// - Returns: The trait, or nil (with the cursor unmoved) for a parent or a trait of the language.
+	@inline(never)
+	mutating func parseTypeCustomTrait() throws -> CustomTrait? {
+		let traitStart = lexer.position
+		guard let keyword = lexer.peekIdentifier() else {
+			return nil
+		}
+		var probe = lexer
+		probe.position = keyword.end
+		try probe.skipWhitespace()
+		guard let written = probe.peekIdentifier(), let first = written.text.unicodeScalars.first,
+			first.value >= 0x61, first.value <= 0x7A, !Parser.languageTypeTraits.contains(written.text),
+			environment.classify(Name(written.text)) != .type
+		else {
+			return nil
+		}
+		return try parseCustomTrait(traitStart: traitStart)
+	}
+
+	/// The words the language knows after `is` in the head of a type.
+	static let languageTypeTraits: Set<String> = ["export", "repr", "rw", "required", "hidden", "nodal", "pure"]
 
 	/// The attributes the roles of the given names bring along, or nil
 	/// when one of the roles was not read by this parser, so that what it
@@ -537,6 +576,9 @@ extension Parser {
 		}
 
 		try declare(.type(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
+		if let export {
+			environment.typeExported(name, enumKeys: [], export: export)
+		}
 		let declaration = SubsetDeclaration(
 			scope: scope, name: name, nameRange: nameRange, baseType: baseType, constraint: constraint,
 			export: export)
@@ -805,6 +847,10 @@ extension Parser {
 				// declared; it sees what is declared around the class. It
 				// has a scope of its own, so that it can be compiled apart
 				// from the body of the class, like the value after `=`.
+				if traits.defaultValue != nil {
+					// The later default is the one that counts.
+					worries.append(makeError(.adHoc(payload: "Duplicate 'is default' trait"), at: traitStart))
+				}
 				lexer.position = written.end
 				let scope = openScope(.attributeDefault)
 				let value = try parseParenthesizedTerm().expression
@@ -822,6 +868,18 @@ extension Parser {
 				lexer.position = written.end
 			} else if sigil == .array || sigil == .hash, let type = try parseContainerType(at: probe.position) {
 				try setContainerType(type, in: &traits, at: traitStart)
+			} else if declaresTraitModifiers {
+				// A trait of the program's own: the routine the program
+				// declared for such traits is asked about it.
+				lexer.position = traitStart
+				guard let custom = try parseCustomTrait(traitStart: traitStart) else {
+					throw notYetImplemented("Traits on attributes", at: traitStart)
+				}
+				traits.customTraits.append(custom)
+			} else if !LanguageTraits.of(.attribute).knows(written.text), !isTypeName(Name(written.text)) {
+				throw unknownTrait(
+					written.text, declaring: "an attribute", expecting: LanguageTraits.of(.attribute),
+					at: written.end)
 			} else {
 				throw notYetImplemented("Traits on attributes", at: traitStart)
 			}
@@ -878,6 +936,8 @@ extension Parser {
 		var signature: Signature?
 		var traits: RoutineTraits
 		var deprecation: DeprecationTrait?
+		var customTraits: [CustomTrait] = []
+		var builtinTraits: [CustomTrait] = []
 	}
 
 	/// Closes the scope of a method whose body has been read and builds
@@ -903,6 +963,12 @@ extension Parser {
 			declaration.deprecation = deprecation
 		}
 		declaration.detachedName = head.value.detachedName
+		if !head.value.customTraits.isEmpty {
+			declaration.customTraits = head.value.customTraits
+		}
+		if !head.value.builtinTraits.isEmpty {
+			declaration.builtinTraits = head.value.builtinTraits
+		}
 		return TermResult(expression: Expr(kind: .method(declaration), range: SourceRange(start, lexer.position)))
 	}
 
@@ -1009,7 +1075,11 @@ extension Parser {
 		var associativity: Associativity? = nil
 		let (traits, export, deprecation) = try parseRoutineTraits(
 			unsupported: "Traits on methods", returnType: &returnType, associativity: &associativity,
-			routineName: name ?? "")
+			routineName: name ?? "", declaring: keyword == .submethod ? "submethod" : "method")
+		let customTraits = collectedCustomTraits
+		let builtinTraits = collectedBuiltinTraits
+		collectedCustomTraits = []
+		collectedBuiltinTraits = []
 		if associativity != nil {
 			// A method is never applied to a list of operands.
 			throw notYetImplemented("Traits on methods", at: traitsStart)
@@ -1031,6 +1101,6 @@ extension Parser {
 		return Boxed(
 			MethodHead(
 				name: name, nameRange: nameRange, detachedName: detachedName, scope: methodScope, signature: signature,
-				traits: traits, deprecation: deprecation))
+				traits: traits, deprecation: deprecation, customTraits: customTraits, builtinTraits: builtinTraits))
 	}
 }

@@ -245,7 +245,10 @@ struct AsyncValueTests {
 		#expect(Set(hashPairs.map { brief($0.key) }) == ["a", "b"])
 	}
 
-	@Test("an iterator walks a sequence without an end element by element", .timeLimit(.minutes(1)))
+	// The limit guards against fetching elements without end. It also counts
+	// the wait for the only slot of the asynchronous pool, which takes most of
+	// the time of a full run.
+	@Test("an iterator walks a sequence without an end element by element", .timeLimit(.minutes(5)))
 	func iterator() async throws {
 		let host = try await CollectedInterpreter()
 		let sequence = try await host.interpreter.evaluate("gather { for 1..* { take $_ * 10 } }")

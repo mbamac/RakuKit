@@ -53,18 +53,16 @@ enum Captures {
 	///
 	/// - Parameters:
 	///   - positional: The positional arguments, stored as they are.
-	///   - named: The named arguments, in order; a name given twice keeps
-	///     the last value.
+	///   - named: The named arguments, in order, stored as they are: one
+	///     that is a container stays that variable. A name given twice
+	///     keeps the last value.
 	///   - type: The type to make, `Capture` when left out.
 	/// - Returns: The capture; not rooted.
-	///   - keepsContainers: Whether a named argument that is a container
-	///     stays that variable; otherwise its value is stored.
 	static func make(
 		_ runtime: inout Runtime,
 		positional: [Value],
 		named: [(name: String, value: Value)],
-		type: TypeID? = nil,
-		keepsContainers: Bool = false
+		type: TypeID? = nil
 	) -> Value {
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -74,7 +72,7 @@ enum Captures {
 		let list = runtime.heap.keep(runtime.makeList(positional))
 		let hash = runtime.heap.keep(runtime.makeHash(type: .map))
 		for argument in named {
-			runtime.hashBind(hash.ref, key: argument.name, keepsContainers ? argument.value : runtime.heap.decont(argument.value))
+			runtime.hashBind(hash.ref, key: argument.name, argument.value)
 		}
 		guard let type, type != runtime.captureType() else {
 			return runtime.makeCapture(positional: list, named: hash)
@@ -149,7 +147,11 @@ enum Captures {
 
 	// MARK: Methods
 
-	// `Capture.new(:list(POSITIONAL), :hash(NAMED))`.
+	// `Capture.new(:list(POSITIONAL), :hash(NAMED))`. The elements of the
+	// hash are the arguments as they are: one that is a variable, or was
+	// bound to one, stays that variable. This is also how an object hands
+	// out an attribute that can be assigned to from outside when it is
+	// taken apart.
 	static func captureNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
 		let scope = runtime.heap.openScope()
@@ -161,20 +163,11 @@ enum Captures {
 		}
 		var named: [(name: String, value: Value)] = []
 		let hash = runtime.heap.decont(runtime.namedArgument("hash", of: arguments))
-		// `:as-given`: the elements of the hash are the arguments as they
-		// are, so one that was bound to a variable stays that variable.
-		// This is how an object hands out an attribute that can be
-		// assigned to from outside when it is taken apart.
-		let asGiven = !runtime.namedArgument(asGivenName, of: arguments).isAbsent
 		if runtime.heap.isHash(hash) {
-			named = asGiven ? givenEntries(runtime, of: hash) : entries(runtime, of: hash)
+			named = givenEntries(runtime, of: hash)
 		}
-		return make(&runtime, positional: positional, named: named, type: type, keepsContainers: asGiven)
+		return make(&runtime, positional: positional, named: named, type: type)
 	}
-
-	// The named argument of `Capture.new` that keeps the elements of the
-	// hash as they are.
-	static let asGivenName = "as-given"
 
 	// The entries of a hash as named arguments, each as its slot holds it.
 	// An element bound to a plain value lies in a read-only container of
@@ -281,8 +274,10 @@ enum Captures {
 			list.append(try argumentText(&runtime, element, itemized: slot.isContainer))
 			index += 1
 		}
+		// So does a named one: `\(:foo(Bool::True))` for the value of a
+		// variable, `\(:foo)` for one that was written as a value.
 		let pairs = try HashMethods.sortedTexts(&runtime, named(runtime, value), limit: nil) { (runtime: inout Runtime, key: Value, slot: Value) throws(Raise) -> String in
-			try ObjectForms.pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: false, shortBoolean: true)
+			try ObjectForms.pairText(&runtime, key: key, runtime.heap.decont(slot), itemized: ObjectForms.isHeld(runtime, slot))
 		}.texts
 		let type = runtime.heap.typeID(of: value)
 		if type == captureType(runtime) {
@@ -335,7 +330,7 @@ enum Captures {
 			if runtime.heap.isPair(element) {
 				let key = runtime.heap.decont(runtime.heap.pairKey(element.ref))
 				let name = runtime.heap.isStr(key) ? runtime.heap.string(of: key) : try runtime.stringify(key)
-				named.append((name: name, value: runtime.heap.decont(runtime.heap.pairValue(element.ref))))
+				named.append((name: name, value: runtime.heap.pairValue(element.ref)))
 				continue
 			}
 			positional.append(element)
@@ -521,7 +516,7 @@ enum Captures {
 			throw Rationals.noAttributes(&runtime, value)
 		}
 		let key = runtime.heap.decont(runtime.heap.pairKey(value.ref))
-		let content = runtime.heap.decont(runtime.heap.pairValue(value.ref))
+		let content = runtime.heap.pairValue(value.ref)
 		return make(&runtime, positional: [], named: [(name: "key", value: key), (name: "value", value: content)])
 	}
 
@@ -540,6 +535,6 @@ enum Captures {
 			let pairs = runtime.heap.keep(runtime.hashPairs(value.ref))
 			return try capture(ofList: pairs, &runtime)
 		}
-		return make(&runtime, positional: [], named: entries(runtime, of: value))
+		return make(&runtime, positional: [], named: givenEntries(runtime, of: value))
 	}
 }

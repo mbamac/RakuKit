@@ -975,14 +975,20 @@ struct VMLoopTests {
 		#expect(outcome == .value(.bool(true)))
 	}
 
-	@Test func aBoolMethodThatDoesNotReturnABoolIsRejected() throws {
+	@Test func aBoolMethodThatDoesNotReturnABoolDecidesByTheTruthOfWhatItReturns() throws {
 		var runtime = try makeVMRuntime(.plain)
-		let odd = try runtime.defineType(name: "Odd", parents: [.any])
-		runtime.addMethod("Bool", to: odd) { _, _ in Value.int(1) }
-		let instance = makeInstance(&runtime, of: odd)
+		let one = try runtime.defineType(name: "One", parents: [.any])
+		runtime.addMethod("Bool", to: one) { _, _ in Value.int(1) }
+		let zero = try runtime.defineType(name: "Zero", parents: [.any])
+		runtime.addMethod("Bool", to: zero) { _, _ in Value.int(0) }
+		let text = try runtime.defineType(name: "Text", parents: [.any])
+		runtime.addMethod("Bool", to: text) { inner, _ in inner.heap.makeStr("x") }
 		let toBool = try assembleUnary(&runtime, .toBool)
-		let outcome = runCode(&runtime, toBool, [instance])
-		#expect(outcome.failure?.code == .invalidOperand)
+		for (type, expected) in [(one, true), (zero, false), (text, true)] {
+			let instance = makeInstance(&runtime, of: type)
+			let outcome = runCode(&runtime, toBool, [instance])
+			#expect(outcome == .value(.bool(expected)), "type \(type.raw)")
+		}
 	}
 
 	@Test(arguments: HeapMode.allCases)

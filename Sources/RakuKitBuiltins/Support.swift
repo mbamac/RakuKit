@@ -105,6 +105,130 @@ enum Support {
 		}
 	}
 
+	/// The answer of a method an operator asks an operand for, when the
+	/// operand is an object, or a type object, whose class was written in
+	/// the language and says itself what the method gives. `nil` for every
+	/// other operand, whose value the operator computes without the call.
+	///
+	/// - Parameter name: The name of the method.
+	/// - Returns: The answer, outside of a container; not rooted.
+	/// - Throws: ``Raise`` when the method fails.
+	static func ownAnswer(_ runtime: inout Runtime, _ name: String, of operand: Value) throws(Raise) -> Value? {
+		let value = runtime.heap.decont(operand)
+		guard value.isObject, let method = runtime.symbols.lookup(name), runtime.findMethod(method, on: value).kind == .code else {
+			return nil
+		}
+		return runtime.heap.decont(try runtime.callMethod(method, on: value))
+	}
+
+	/// The text of an operand of a string operator: a string as it is, an
+	/// object of a class with a method `Stringy` what that gives, and
+	/// anything else through its `.Str`. A place that takes a value for
+	/// its text without being an operator (`.join`, a key) asks
+	/// ``Runtime/stringify(_:)``, which knows only `.Str`.
+	///
+	/// - Throws: ``Raise`` when the value has no usable text.
+	@inline(__always)
+	static func operandText(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> String {
+		// The common case is read in place, without a call.
+		let value = runtime.heap.decont(operand)
+		if runtime.heap.isStr(value) {
+			return runtime.heap.string(of: value)
+		}
+		return try textOfOther(&runtime, value)
+	}
+
+	// ``operandText(_:_:)`` for a value that is no string.
+	@inline(never)
+	static func textOfOther(_ runtime: inout Runtime, _ value: Value) throws(Raise) -> String {
+		if let answer = try ownAnswer(&runtime, "Stringy", of: value) {
+			return try runtime.stringify(answer)
+		}
+		return try runtime.stringify(value)
+	}
+
+	/// Tells whether ``operand(_:_:by:)`` has anything to ask an operand:
+	/// it is an object, or a type object, of a class, and not a string.
+	/// For every other operand, the numbers above all, that function gives
+	/// the operand itself, so an operator asks this first and spares them
+	/// the call and the root for its result.
+	@inline(__always)
+	static func isOfClass(_ runtime: borrowing Runtime, _ operand: Value) -> Bool {
+		let value = runtime.heap.decont(operand)
+		return value.isObject && !runtime.heap.isStr(value) && runtime.types.isClass(runtime.heap.typeID(of: value))
+	}
+
+	/// An operand of an operator that takes its operands by a narrower
+	/// method than `Numeric`: `Int` for one that computes with whole
+	/// numbers (`div`, the count of `x`), `Real` for one that needs an
+	/// order (`<=>`, `mod`, `%%`). An object of a class with that method
+	/// counts as what it gives; any other value is the operand itself.
+	///
+	/// - Parameter name: The name of the method.
+	/// - Returns: The operand; it can be a fresh object and is not rooted.
+	/// - Throws: ``Raise`` when the method fails, and of class
+	///   `X::Multi::NoMatch` for an object without it, even when it has a
+	///   `Numeric`.
+	static func operand(_ runtime: inout Runtime, _ operand: Value, by name: String) throws(Raise) -> Value {
+		guard isOfClass(runtime, operand) else {
+			return operand
+		}
+		let value = runtime.heap.decont(operand)
+		if let answer = try ownAnswer(&runtime, name, of: value) {
+			return answer
+		}
+		if !isTypeObject(runtime, value), !runtime.findMethod(runtime.symbols.intern(name), on: value).isPresent {
+			let type = runtime.typeName(of: value)
+			throw runtime.raise(
+				.multiNoMatch, "Cannot resolve caller \(name)(\(type):D: ); none of these signatures matches:\n    (Mu:U \\v:: *%_)")
+		}
+		return operand
+	}
+
+	/// The real number of an operand of such an operator: what
+	/// ``Runtime/numify(_:)`` makes of what ``operand(_:_:by:)`` gives.
+	///
+	/// - Parameter name: The name of the method.
+	/// - Returns: The number; it can be a fresh object and is not rooted.
+	/// - Throws: ``Raise`` as both of these do.
+	@inline(__always)
+	static func operandNumber(_ runtime: inout Runtime, _ operand: Value, by name: String) throws(Raise) -> Value {
+		if isOfClass(runtime, operand) {
+			return try numberOfObject(&runtime, operand, by: name)
+		}
+		return try runtime.numify(operand)
+	}
+
+	// ``operandNumber(_:_:by:)`` for an object of a class.
+	@inline(never)
+	static func numberOfObject(_ runtime: inout Runtime, _ object: Value, by name: String) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let given = runtime.heap.keep(try operand(&runtime, object, by: name))
+		return try runtime.numify(given)
+	}
+
+	/// Registers the routine form of a method of texts: `uc($x)` is what
+	/// `$x.uc` gives. An object of a class is asked for the method, so
+	/// that one without it is refused although it has a text; for every
+	/// other value the function computes the answer.
+	///
+	/// - Parameters:
+	///   - name: The name of the routine and of the method.
+	///   - body: The function; it gets the arguments of the routine.
+	static func registerTextRoutine(_ name: String, into runtime: inout Runtime, _ body: @escaping NativeFunction) {
+		let method = runtime.symbols.intern(name)
+		runtime.registerRoutine(name) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			if arguments.count == 1 {
+				let value = runtime.heap.decont(arguments[0])
+				if value.isObject, !runtime.heap.isStr(value), runtime.types.isClass(runtime.heap.typeID(of: value)) {
+					return try runtime.callMethod(method, on: value)
+				}
+			}
+			return try body(&runtime, arguments)
+		}
+	}
+
 	/// True for `Nil`.
 	static func isNil(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
 		value == runtime.nilValue

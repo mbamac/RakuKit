@@ -124,6 +124,10 @@ public func installBuiltins(into runtime: inout Runtime) {
 	TextForms.installRoutine(into: &runtime)
 	CodeIntrospection.installCandidates(into: &runtime)
 	Captures.installViews(into: &runtime)
+	VariableForms.install(into: &runtime)
+	LateForms.installOperatorTypes(into: &runtime)
 	// After every routine it describes is registered; it registers none.
 	RoutineDescriptions.install(into: &runtime)
+	// A type with methods only, after everything that numbers matter to.
+	Ordering.installEndian(into: &runtime)
 }

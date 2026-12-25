@@ -43,7 +43,9 @@ extension CodeGenerator {
 		// refine a class. The attributes last: one may be typed with a
 		// subset, whose base may in turn be a class of the unit.
 		try declareRoles(statements, &runtime)
-		let declarations = definingClasses(TreeSurvey.classes(in: statements))
+		let written = TreeSurvey.classes(in: statements)
+		try keepAnnouncedTraits(written)
+		let declarations = definingClasses(written)
 		var declared: [(type: TypeID, fullName: String)] = []
 		declared.reserveCapacity(declarations.count)
 		for declaration in declarations {
@@ -163,6 +165,48 @@ extension CodeGenerator {
 			}
 		}
 		return result
+	}
+
+	// The traits of the program on a declaration that only announces a
+	// class (`class C is cached { ... }`) belong to the class, which the
+	// declaration that defines it builds: they are kept for that one, the
+	// declaration `definingClasses` puts in the place of the announcement.
+	// Where the class is defined in no declaration of the same scope, there
+	// is nobody to apply them, and the unit is refused instead of losing
+	// them.
+	@inline(never)
+	mutating func keepAnnouncedTraits(_ written: [ClassDeclaration]) throws {
+		// Collected apart and stored whole, so that declaring the same
+		// classes again keeps each trait once.
+		var kept: [Int: [CustomTrait]] = [:]
+		defer {
+			for (place, traits) in kept {
+				announcedClassTraits[place] = traits
+			}
+		}
+		for (index, declaration) in written.enumerated() where !declaration.customTraits.isEmpty {
+			let position = declaration.nameRange.lowerBound
+			guard environment.isAnnouncedType(at: position) else {
+				continue
+			}
+			let outer = environment.parent(of: declaration.body.scope)
+			var defining: Int?
+			for later in written[(index + 1)...] {
+				let place = later.nameRange.lowerBound
+				if later.name.text == declaration.name.text, !environment.isAnnouncedType(at: place),
+					environment.parent(of: later.body.scope) == outer
+				{
+					defining = place
+					break
+				}
+			}
+			guard let defining else {
+				throw notYetImplemented(
+					"A trait on the class '\(declaration.name.text)', which is announced here and defined in another scope",
+					at: declaration.customTraits[0].range.lowerBound)
+			}
+			kept[defining, default: []] += declaration.customTraits
+		}
 	}
 
 	// A declaration that only announces a type, where it stands: nothing
@@ -409,6 +453,17 @@ extension CodeGenerator {
 		setLine(position)
 		try emitBuiltinRoleParents(of: type, at: position, &runtime)
 		try emitClassCall(runtime.classIntrinsics.beginClass, type, at: position)
+		let customTraits = (announcedClassTraits[position] ?? []) + declaration.customTraits
+		if !customTraits.isEmpty {
+			// The traits of the program on the class itself, in front of
+			// everything its body gives it: first those written where the
+			// class was only announced.
+			let mark = nextRegister
+			let object = try allocate(at: position)
+			try emitClassObject(type, into: object, at: position)
+			try emitProgramTraits(customTraits, on: object, declaring: "class", expecting: "", &runtime)
+			release(to: mark)
+		}
 		try enterScope(block.scope, block.statements, at: block.range.lowerBound, &runtime)
 		try emitPackageRoutines(of: block.scope, block.statements, at: position, &runtime)
 		// The roles in front of the members of the class: a method the
@@ -477,7 +532,22 @@ extension CodeGenerator {
 			}
 			// A method the class declares under the name takes the place
 			// of the accessor.
-			if attribute.hasAccessor && !declaredNames.contains(attribute.variable.name) {
+			if !attribute.traits.customTraits.isEmpty {
+				// The traits of the program run first: they say which
+				// accessor the attribute gets.
+				var accessors: (value: CompiledFunction, container: CompiledFunction)?
+				if attribute.hasAccessor && !declaredNames.contains(attribute.variable.name) {
+					declaredNames.insert(attribute.variable.name)
+					var plain = attribute
+					plain.isRW = false
+					var writable = attribute
+					writable.isRW = true
+					let value = try compileAccessor(plain, type, index, &runtime)
+					let container = try compileAccessor(writable, type, index, &runtime)
+					accessors = (value: value, container: container)
+				}
+				try emitAttributeTraits(attribute, type, index, accessors: accessors, &runtime)
+			} else if attribute.hasAccessor && !declaredNames.contains(attribute.variable.name) {
 				declaredNames.insert(attribute.variable.name)
 				let function = try compileAccessor(attribute, type, index, &runtime)
 				setLine(position)
@@ -626,8 +696,12 @@ extension CodeGenerator {
 				singles.insert(key)
 				native = method.keyword == .submethod ? runtime.classIntrinsics.addSubmethod : runtime.classIntrinsics.addMethod
 			}
-			let function = try compileMethod(method, &runtime)
+			let function = try compileMethod(method, handlesTraits: true, &runtime)
 			setLine(position)
+			if CodeGenerator.hasLateTraits(custom: method.customTraits, builtin: method.builtinTraits, signature: method.signature) {
+				try emitMethodWithTraits(method, function, native, type, name: name, at: position, &runtime)
+				continue
+			}
 			try emitClassCall(native, type, name: name, function: function, at: position)
 		}
 		// The regexes declared as methods: `token`, `rule`, `regex`.
@@ -637,7 +711,12 @@ extension CodeGenerator {
 
 	// MARK: Methods
 
-	mutating func compileMethod(_ declaration: MethodDeclaration, _ runtime: inout Runtime) throws -> CompiledFunction {
+	// `handlesTraits`: see `compileRoutine`.
+	mutating func compileMethod(_ declaration: MethodDeclaration, handlesTraits: Bool = false, _ runtime: inout Runtime) throws -> CompiledFunction {
+		if !handlesTraits {
+			try refuseCustomTraits(declaration.customTraits, on: "a method")
+			try refuseBuiltinTraits(declaration.builtinTraits, on: "a method")
+		}
 		let role: RoutineRole
 		switch declaration.multiplicity {
 		case .single:
@@ -651,7 +730,7 @@ extension CodeGenerator {
 			kind: .routine,
 			name: declaration.name ?? declaration.detachedName ?? "",
 			body: declaration.body,
-			signature: declaration.signature,
+			signature: handlesTraits ? CodeGenerator.withoutParameterTraits(declaration.signature) : declaration.signature,
 			closureType: .method,
 			role: role,
 			isMethod: true,
@@ -685,9 +764,12 @@ extension CodeGenerator {
 		var binds = false
 		if let invocant {
 			try refuseUnsupportedForms(of: invocant, asInvocant: true)
-			if invocant.type?.name.text == CodeGenerator.composingClassTypeName {
-				// The class the method stands in: the type the invocant
-				// has anyway.
+			if invocant.type?.name.text == CodeGenerator.composingClassTypeName
+				|| invocant.type?.name.text == CodeGenerator.currentRoleTypeName
+			{
+				// The class the method stands in, or the role it is
+				// written in, which that class does: the type the
+				// invocant has anyway.
 			} else if let type = try parameterType(invocant, runtime) {
 				info.type = type
 			}

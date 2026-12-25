@@ -1,0 +1,2 @@
+# The array candidate of MAIN is selected: the inherited todo is lifted.
+~~2 is_run 'multi MAIN(:$foo) { print "Scalar" }; multi MAIN(:@foo) { print "Array" }',

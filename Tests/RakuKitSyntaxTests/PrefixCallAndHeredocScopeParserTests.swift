@@ -27,10 +27,26 @@ struct PrefixCallParserTests {
 		#expect(rejected?.typeName == "X::Undeclared::Symbols")
 	}
 
-	@Test("an operator found only when the program runs is not yet implemented")
+	@Test("an operator whose name is not known while the program is read is too complex")
 	func computedOperator() {
 		let rejected = failure(of: "42.:[$x]")
-		#expect(rejected?.typeName == "X::NYI")
+		#expect(rejected?.typeName == "X::Syntax::Extension::TooComplex")
+	}
+
+	@Test("a constant and an expression name the operator when their value is known", arguments: [
+		(code: "constant $s = \"-\"; 5.:[$s]", value: "-", tree: "(prefix - (int 5))"),
+		(code: "5.:['+' ~ '^']", value: "+^", tree: "(prefix +^ (int 5))"),
+	])
+	func knownValue(code: String, value: String, tree: String) throws {
+		let environment = TestEnvironment()
+		environment.compileTimeAnswer = value
+		let shown = try Parser.parse(code, environment: environment).treeDescription
+		#expect(shown.hasSuffix(tree), "\(shown)")
+	}
+
+	@Test("a name that is no operator is an undeclared symbol")
+	func unknownName() {
+		#expect(failure(of: "5.:[\"nope\"]")?.typeName == "X::Undeclared::Symbols")
 	}
 }
 

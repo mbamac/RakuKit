@@ -93,6 +93,21 @@ extension CodeGenerator {
 			names.append(CompilerEnvironment.contextEvalConsentName)
 			locations.append(.constant(runtime.nilValue))
 		}
+		// The operators the program has declared or imported around the
+		// place, for the parser of a text compiled from here. A unit of
+		// the library carries none: the numbers mean nothing in another
+		// process, and the state such a unit leaves may be kept for one.
+		seen.insert(CompilerEnvironment.contextOperatorsName)
+		if !extendsCoreTypes {
+			let operators = environment.operators(visibleFrom: lexicalScope)
+			if !operators.isEmpty {
+				// Held by the scope of roots of the whole generation.
+				let listed = runtime.heap.makeStr(OperatorRegistry.shared.text(of: operators))
+				runtime.heap.protect(listed)
+				names.append(CompilerEnvironment.contextOperatorsName)
+				locations.append(.constant(listed))
+			}
+		}
 		var scope: ScopeID? = lexicalScope
 		while let current = scope {
 			for declared in environment.declarations(in: current) where !seen.contains(declared.name) {
@@ -110,6 +125,20 @@ extension CodeGenerator {
 					// from here can call.
 					names.append(declared.name)
 					locations.append(routine)
+				}
+			}
+			// A type the place knows under another name than the runtime
+			// does (an imported class, a class of a package) goes along
+			// under the name of the place.
+			for known in environment.typesKnown(in: current) {
+				let entry = CompilerEnvironment.contextTypePrefix + known.name
+				guard !seen.contains(entry) else {
+					continue
+				}
+				seen.insert(entry)
+				if runtime.findType(named: known.name) != known.type {
+					names.append(entry)
+					locations.append(.constant(.object(runtime.types.typeObject(of: known.type))))
 				}
 			}
 			scope = environment.parent(of: current)

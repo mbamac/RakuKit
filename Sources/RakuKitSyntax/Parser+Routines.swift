@@ -71,7 +71,9 @@ extension Parser {
 		let head = try parseRoutineHead(
 			start: start, scope: scope, multiplicity: multiplicity, returnType: returnType, isDetached: isDetached)
 		let body: Block
-		if multiplicity == .proto, let dispatch = try parseDispatchBody(scope: head.value.scope) {
+		if lexer.peek() == ";" {
+			body = try parseUnitBody(scope: head.value.scope)
+		} else if multiplicity == .proto, let dispatch = try parseDispatchBody(scope: head.value.scope) {
 			body = dispatch
 		} else {
 			body = try parseBraces(scope: head.value.scope)
@@ -105,6 +107,11 @@ extension Parser {
 		var traits: RoutineTraits
 		var export: ExportTrait?
 		var deprecation: DeprecationTrait?
+		var customTraits: [CustomTrait]
+		var builtinTraits: [CustomTrait] = []
+		/// The operator the routine is, as its traits left it; nil for a
+		/// routine that is no operator of the table.
+		var changedOperator: OperatorEntry?
 	}
 
 	/// Parses a routine from its name to the brace that opens its body:
@@ -129,6 +136,7 @@ extension Parser {
 		if let word = lexer.peekIdentifier() {
 			var nameEnd = word.end
 			var qualifiedName: Name? = nil
+			var modifierName: String? = nil
 			if lexer.scalar(at: word.end) == ":", let qualified = peekQualifiedName(), qualified.name.parts.count > 1 {
 				// `Pkg::name`: the routine belongs to the package named in
 				// front of its own name. The name has one part for every
@@ -142,7 +150,25 @@ extension Parser {
 					declaredOperator = declared
 					nameEnd = declared.end
 				} else if let extended = nameExtensionEnd(from: word.end) {
+					// Behind the name of a category of operators the pair is
+					// part of a name like any other: `term:sym<self>`.
+					if OperatorCategory(rawValue: word.text) == nil,
+						lexer.source.text(in: word.end..<min(word.end + 5, lexer.source.count)) == ":sym<"
+					{
+						throw makeError(
+							.custom(
+								typeName: "X::Syntax::Reserved",
+								fields: [
+									SyntaxError.Field("reserved", .string(":sym<> colonpair")),
+									SyntaxError.Field("instead", .string("")),
+								],
+								message: "The :sym<> colonpair is reserved"),
+							at: extended)
+					}
 					nameEnd = extended
+				} else if let modifier = try traitModifierName(word) {
+					modifierName = modifier.name
+					nameEnd = modifier.end
 				} else {
 					let feature = lexer.scalar(at: word.end + 1) == ":" ? "Package-qualified routine names" : "Operator declarations"
 					throw notYetImplemented(feature, at: lexer.position)
@@ -151,7 +177,8 @@ extension Parser {
 			let range = SourceRange(lexer.position, nameEnd)
 			// An operator is named the way a use of it looks for its
 			// routine, however the declaration brackets the symbol.
-			let routineName = qualifiedName ?? Name(declaredOperator?.name ?? lexer.source.text(in: lexer.position..<nameEnd))
+			let routineName = qualifiedName
+				?? Name(declaredOperator?.name ?? modifierName ?? lexer.source.text(in: lexer.position..<nameEnd))
 			name = routineName
 			nameRange = range
 			lexer.position = nameEnd
@@ -194,39 +221,152 @@ extension Parser {
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
 		}
+		if let signature, name?.text == "MAIN", multiplicity != .proto {
+			worryAboutEntryPointParameters(signature, at: nameRange?.lowerBound ?? start)
+		}
+		if let declaredOperator, !declaredOperator.isNew, multiplicity == .single, let signature {
+			// A candidate added to the routines of the language leaves the
+			// operator as it is; a routine alone stands for all of it.
+			settleListAssociativity(of: declaredOperator, taking: signature)
+		}
 		let hasTypeInFront = returnType != nil
 		var returnType = returnType
 		var associativity: Associativity? = nil
 		let (traits, export, deprecation) = try parseRoutineTraits(
 			unsupported: "Traits on routines", returnType: &returnType, associativity: &associativity,
 			operator: declaredOperator, routineName: name?.text ?? "")
-		guard lexer.peek() == "{" else {
-			if lexer.peek() == ";" {
-				// A semicolon in place of the body would make the rest of
-				// the file the body, which only the entry point may ask for.
-				if name?.text == "MAIN" {
-					throw notYetImplemented("Unit-scoped sub declarations", at: start)
-				}
-				let suggestion = "Please use the block form. If you did not mean to declare a unit-scoped sub,\n"
-					+ "perhaps you accidentally placed a semicolon after routine's definition?"
-				throw makeError(
-					.custom(
-						typeName: "X::UnitScope::Invalid",
-						fields: [
-							SyntaxError.Field("what", .string("sub")),
-							SyntaxError.Field("where", .string("except on a MAIN sub")),
-							SyntaxError.Field("suggestion", .string(suggestion)),
-						],
-						message: "A unit-scoped sub definition is not allowed except on a MAIN sub;\n" + suggestion),
-					at: lexer.position + 1)
-			}
+		let customTraits = collectedCustomTraits
+		let builtinTraits = collectedBuiltinTraits
+		collectedCustomTraits = []
+		collectedBuiltinTraits = []
+		if lexer.peek() == ";" {
+			// A semicolon in place of the body makes the rest of the
+			// file the body, which only the entry point may ask for, at
+			// the top of a file that has no package yet.
+			try checkUnitRoutine(named: name?.text, multiplicity: multiplicity)
+			hasDeclaredPackage = true
+		} else if lexer.peek() != "{" {
 			throw makeError(.missing(what: "block"), at: headEnd)
+		}
+		var changedOperator: OperatorEntry? = nil
+		if let declaredOperator {
+			// What the traits made of the operator, for the environment
+			// to hear once the scope of the routine is closed.
+			changedOperator = operators.entry(declaredOperator.category, declaredOperator.symbol)
 		}
 		return Boxed(
 			RoutineHead(
 				name: name, nameRange: nameRange, detachedName: detachedName, scope: routineScope, signature: signature,
 				hasTypeInFront: hasTypeInFront, returnType: returnType, associativity: associativity, traits: traits,
-				export: export, deprecation: deprecation))
+				export: export, deprecation: deprecation, customTraits: customTraits, builtinTraits: builtinTraits,
+				changedOperator: changedOperator))
+	}
+
+	/// Records a worry about the entry point of a program taking the
+	/// container of its caller: the arguments come from the command line
+	/// as values, so such a parameter can hardly ever be bound.
+	/// - Parameter position: Where the name of the routine starts.
+	@inline(never)
+	mutating func worryAboutEntryPointParameters(_ signature: Signature, at position: Int) {
+		guard signature.parameters.contains(where: { $0.traits.contains(.rw) }) else {
+			return
+		}
+		let text = "'is rw' on parameters of 'sub MAIN' usually cannot be satisfied.\nDid you mean 'is copy'?"
+		worries.append(makeError(.adHoc(payload: text), at: position))
+	}
+
+	/// Makes a routine for an infix operator of the language that takes
+	/// all its operands at once, as `Z` and `X` do, group to the left when
+	/// the routine takes exactly two values: a use with three operands is
+	/// then two calls, not one call the routine could not accept. A trait
+	/// read after the signature may still say otherwise.
+	@inline(never)
+	mutating func settleListAssociativity(of declared: DeclaredOperator, taking signature: Signature) {
+		guard declared.category == .infix, var entry = operators.entry(.infix, declared.symbol),
+			entry.associativity == .list, entry.role == .ordinary, signature.invocant == nil,
+			signature.parameters.count == 2
+		else {
+			return
+		}
+		for parameter in signature.parameters {
+			guard case .positional = parameter.kind, !parameter.isOptional else {
+				return
+			}
+		}
+		entry.associativity = .left
+		operators.add(entry)
+	}
+
+	/// Reads the name of a routine that judges traits, as in
+	/// `trait_mod:<is>`; the cursor is on the word and is not moved.
+	///
+	/// Such a routine is one like any other, declared and called under
+	/// this name. A word in front of a colon and a symbol in brackets that
+	/// is neither this nor a category of operators names nothing a
+	/// program can add to.
+	/// - Returns: The name of the routine and the offset just past the
+	///   closing bracket, or nil when no symbol in brackets follows the word.
+	@inline(never)
+	mutating func traitModifierName(_ word: IdentifierToken) throws -> (name: String, end: Int)? {
+		guard let written = writtenOperatorWords(colonAt: word.end) else {
+			return nil
+		}
+		guard word.text == "trait_mod" else {
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::Extension::Category",
+					fields: [SyntaxError.Field("category", .string(word.text))],
+					message: "Cannot add tokens of category '\(word.text)'"),
+				at: written.end)
+		}
+		guard written.words.count == 1 else {
+			return nil
+		}
+		if written.words[0] == "is" {
+			declaresTraitModifiers = true
+		}
+		return ("trait_mod:<\(written.words[0])>", written.end)
+	}
+
+	/// Checks that a routine whose head ends in a semicolon may take the
+	/// rest of the file as its body; the cursor is on the semicolon. The
+	/// scope of the routine is open.
+	@inline(never)
+	func checkUnitRoutine(named name: String?, multiplicity: RoutineMultiplicity) throws {
+		// The name is judged first, then whether the file already has a
+		// package or a routine holding the rest of it, and only then the
+		// kind of routine and where it stands.
+		var place: String? = nil
+		var suggestion = "Please use the block form."
+		if name != "MAIN" {
+			place = "except on a MAIN sub"
+			suggestion += " If you did not mean to declare a unit-scoped sub,\n"
+				+ "perhaps you accidentally placed a semicolon after routine's definition?"
+		} else if hasDeclaredPackage {
+			throw makeError(
+				.custom(
+					typeName: "X::UnitScope::TooLate",
+					fields: [SyntaxError.Field("what", .string("sub"))],
+					message: "Too late for unit-scoped sub definition;\nPlease use the block form."),
+				at: lexer.position + 1)
+		} else if multiplicity != .single {
+			place = "on a \(multiplicity.rawValue) sub"
+		} else if scopeFacts.count > 2 {
+			// The scope of the routine itself is the second one.
+			place = "in a subscope"
+		}
+		if let place {
+			throw makeError(
+				.custom(
+					typeName: "X::UnitScope::Invalid",
+					fields: [
+						SyntaxError.Field("what", .string("sub")),
+						SyntaxError.Field("where", .string(place)),
+						SyntaxError.Field("suggestion", .string(suggestion)),
+					],
+					message: "A unit-scoped sub definition is not allowed \(place);\n" + suggestion),
+				at: lexer.position + 1)
+		}
 	}
 
 	/// Closes the scope of a routine whose body has been read and builds
@@ -298,6 +438,17 @@ extension Parser {
 		}
 		declaration.associativity = associativity
 		declaration.detachedName = detachedName
+		if !head.value.customTraits.isEmpty {
+			declaration.customTraits = head.value.customTraits
+		}
+		if !head.value.builtinTraits.isEmpty {
+			declaration.builtinTraits = head.value.builtinTraits
+		}
+		if let changed = head.value.changedOperator {
+			// Once more, now that the traits have said how it binds, in
+			// the scope the operator belongs to.
+			environment.operatorDeclared(changed)
+		}
 		if name != nil {
 			environment.routineCompleted(declaration)
 		}
@@ -433,6 +584,7 @@ extension Parser {
 	///   - declared: The operator the routine is, when its name is one: the
 	///     traits that say how an operator binds may stand among the others,
 	///     in any order.
+	///   - declaring: The keyword of the declaration, as the error for an unknown trait names it.
 	/// - Returns: The traits that were written, `is export` with its tags
 	///   when it is among them, and `is DEPRECATED` when it is.
 	mutating func parseRoutineTraits(
@@ -440,11 +592,15 @@ extension Parser {
 		returnType: inout TypeConstraint?,
 		associativity: inout Associativity?,
 		operator declared: DeclaredOperator? = nil,
-		routineName: String = ""
+		routineName: String = "",
+		declaring: String = "sub"
 	) throws -> (traits: RoutineTraits, export: ExportTrait?, deprecation: DeprecationTrait?) {
 		var traits: RoutineTraits = []
 		var export: ExportTrait? = nil
 		var deprecation: DeprecationTrait? = nil
+		var seenTraits: Set<String> = []
+		var customTraits: [CustomTrait] = []
+		var builtinTraits: [CustomTrait] = []
 		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
 			let traitStart = lexer.position
 			var probe = lexer
@@ -474,6 +630,9 @@ extension Parser {
 				continue
 			}
 			if word.text == "is", let written = probe.peekIdentifier(), Parser.operatorTraitWords.contains(written.text) {
+				if !seenTraits.insert(written.text).inserted {
+					worries.append(makeError(.adHoc(payload: "Duplicate 'is \(written.text)' trait"), at: traitStart))
+				}
 				guard
 					try parseBindingTrait(written, traitStart: traitStart, operator: declared, associativity: &associativity)
 				else {
@@ -484,6 +643,24 @@ extension Parser {
 			guard word.text == "is", let written = probe.peekIdentifier(),
 				let known = RoutineTraits.words.first(where: { $0.word == written.text })
 			else {
+				if word.text == "is", let written = probe.peekIdentifier(), Parser.keptRoutineTraits.contains(written.text),
+					let kept = try parseCustomTrait(traitStart: traitStart, ofLanguage: true)
+				{
+					builtinTraits.append(kept)
+					try lexer.skipWhitespace()
+					continue
+				}
+				if word.text == "is", let custom = try parseCustomTrait(traitStart: traitStart) {
+					customTraits.append(custom)
+					try lexer.skipWhitespace()
+					continue
+				}
+				if word.text == "is", let written = probe.peekIdentifier(),
+					!LanguageTraits.of(.routine).knows(written.text), !isTypeName(Name(written.text))
+				{
+					throw unknownTrait(
+						written.text, declaring: declaring, expecting: LanguageTraits.of(.routine), at: written.end)
+				}
 				throw notYetImplemented(feature, at: traitStart)
 			}
 			let after = lexer.scalar(at: written.end)
@@ -491,8 +668,8 @@ extension Parser {
 				// An argument after any other trait is not handled.
 				throw notYetImplemented(feature, at: traitStart)
 			}
-			if known.trait == .default && traits.contains(.default) {
-				let worry = makeError(.adHoc(payload: "Duplicate 'is default' trait"), at: traitStart)
+			if Parser.traitsWorthOne.contains(known.trait) && traits.contains(known.trait) {
+				let worry = makeError(.adHoc(payload: "Duplicate 'is \(known.word)' trait"), at: traitStart)
 				worries.append(worry)
 			}
 			traits.insert(known.trait)
@@ -502,7 +679,86 @@ extension Parser {
 			}
 			try lexer.skipWhitespace()
 		}
+		collectedCustomTraits = customTraits
+		collectedBuiltinTraits = builtinTraits
 		return (traits, export, deprecation)
+	}
+
+	/// The traits of the language on a routine that are kept in the tree
+	/// as written (``RoutineDeclaration/builtinTraits``).
+	static let keptRoutineTraits: Set<String> = ["hidden-from-USAGE", "nodal", "implementation-detail"]
+
+	/// The error for a word after `is` that is no trait the language has
+	/// for the kind of declaration and that no routine of the program
+	/// judges. A word the language does know and that is not handled is
+	/// reported as such instead.
+	/// - Parameters:
+	///   - word: The word after `is`.
+	///   - declaring: What is being declared, as the message names it.
+	///   - expecting: The traits the language has for it.
+	@inline(never)
+	func unknownTrait(_ word: String, declaring: String, expecting: LanguageTraits, at position: Int) -> SyntaxError {
+		return makeError(
+			.custom(
+				typeName: "X::Comp::Trait::Unknown",
+				fields: [
+					SyntaxError.Field("type", .string("is")),
+					SyntaxError.Field("subtype", .string(word)),
+					SyntaxError.Field("declaring", .string(declaring)),
+					SyntaxError.Field("highexpect", .string(expecting.listed)),
+				],
+				message: "Can't use unknown trait 'is' -> '\(word)' in \(declaring) declaration."),
+			at: position)
+	}
+
+	/// The traits of a routine that say the same when written twice; the
+	/// second one is worth a warning.
+	static let traitsWorthOne: [RoutineTraits] = [.default, .rw, .raw, .pure]
+
+	/// Parses a trait the language does not define, as in `is cached(5)`
+	/// and `is described<short>`; the cursor is on the `is` of the trait
+	/// and ends up just past the trait.
+	///
+	/// Such a trait means something only to a routine the program has
+	/// declared under the name `trait_mod:<is>`, which is called with what
+	/// is being declared and the trait as a named argument. So it is read
+	/// only once such a routine has been declared in the text.
+	/// - Parameter traitStart: Where the `is` of the trait starts.
+	/// - Returns: The trait, or nil (with the cursor unmoved) when the
+	///   program declares no such routine or no word follows `is`.
+	@inline(never)
+	mutating func parseCustomTrait(traitStart: Int, ofLanguage: Bool = false) throws -> CustomTrait? {
+		// A trait of the language that is kept as written is read the
+		// same way, whatever the program declares.
+		guard ofLanguage || declaresTraitModifiers, let keyword = lexer.peekIdentifier(), keyword.text == "is" else {
+			return nil
+		}
+		var probe = lexer
+		probe.position = keyword.end
+		try probe.skipWhitespace()
+		lexer.position = probe.position
+		guard let (name, nameEnd) = peekQualifiedName() else {
+			lexer.position = traitStart
+			return nil
+		}
+		let nameRange = SourceRange(probe.position, nameEnd)
+		lexer.position = nameEnd
+		var argument: Expr? = nil
+		if lexer.peek() == "(" {
+			argument = try parseParenthesizedTerm().expression
+		} else if lexer.peek() == "[" {
+			argument = try parseArrayComposer().expression
+		} else if lexer.peek() == "<" && !CharacterClass.isWhitespace(lexer.peek(1)) {
+			let open = lexer.position
+			let words = try scanAngleWords()
+			argument = Expr(kind: .wordList(WordList(words: words)), range: SourceRange(open, lexer.position))
+		} else if lexer.peek() == "{" && !ofLanguage {
+			// Braces directly after the word are its argument, a block or
+			// a hash, also where the body of a routine could follow: that
+			// one stands after space.
+			argument = try parseBlockTerm().expression
+		}
+		return CustomTrait(name: name, nameRange: nameRange, argument: argument, range: SourceRange(traitStart, lexer.position))
 	}
 
 	/// The error for a routine that says twice what it gives back.
@@ -545,24 +801,11 @@ extension Parser {
 		operator declared: DeclaredOperator?,
 		associativity: inout Associativity?
 	) throws -> Bool {
-		if let declared {
-			if let written = try parseOperatorTraits(of: declared) {
-				associativity = written
-			}
-			return lexer.position != traitStart
+		let read = try parseOperatorTrait(word, traitStart: traitStart, of: declared)
+		if let written = read.associativity {
+			associativity = written
 		}
-		guard word.text == "assoc" else {
-			return false
-		}
-		var probe = lexer
-		probe.position = word.end
-		guard let written = Parser.scanAssociativity(&probe) else {
-			return false
-		}
-		associativity = written
-		lexer.position = probe.position
-		try lexer.skipWhitespace()
-		return true
+		return read.handled
 	}
 
 	/// The word of the trait that marks a declaration as one not to be used any more.
@@ -605,6 +848,10 @@ extension Parser {
 	///   - existing: The trait as written earlier on the same declaration;
 	///     the tags add up.
 	mutating func parseExportTrait(traitStart: Int, adding existing: ExportTrait?) throws -> ExportTrait {
+		if existing != nil {
+			// Whatever is being declared, the second one is worth a warning.
+			worries.append(makeError(.adHoc(payload: "Duplicate 'is export' trait"), at: traitStart))
+		}
 		var tags: [String] = []
 		if lexer.peek() == "(" {
 			let line = lexer.source.line(at: lexer.position)
@@ -1658,14 +1905,16 @@ extension Parser {
 	@inline(never)
 	mutating func parseCompileTimeType() throws -> TypeConstraint {
 		let start = lexer.position
-		let written = "::?CLASS"
+		// `::?ROLE` is the role around the signature, the same way.
+		let isRole = lexer.matches("::?ROLE")
+		let written = isRole ? "::?ROLE" : "::?CLASS"
 		let length = written.unicodeScalars.count
 		guard lexer.matches(written), !CharacterClass.isWord(lexer.peek(length)) else {
 			throw notYetImplemented("Type captures and compile-time types in signatures", at: start)
 		}
 		var range = SourceRange(start, start + length)
 		// Outside of every class the name stands for nothing; the term reports it.
-		_ = try compileTimeTypeReference("CLASS", written: written, range: range)
+		_ = try compileTimeTypeReference(isRole ? "ROLE" : "CLASS", written: written, range: range)
 		lexer.advance(length)
 		// A colon and one of the three letters say whether the value has
 		// to be defined; a colon alone marks the invocant and is left.
@@ -2233,9 +2482,23 @@ extension Parser {
 				if word.text == "is", let traitWord = probe.peekIdentifier(),
 					!Parser.unsupportedParameterTraits.contains(traitWord.text), !isTypeName(Name(traitWord.text))
 				{
+					if declaresTraitModifiers {
+						// A trait of the program's own, for the routine the
+						// program declared for such traits to judge.
+						lexer.position = traitStart
+						if let custom = try parseCustomTrait(traitStart: traitStart) {
+							parameter.customTraits.append(custom)
+							continue
+						}
+					}
 					throw unknownParameterTrait(traitWord.text, at: traitWord.end)
 				}
 				throw notYetImplemented("Traits on parameters", at: traitStart)
+			}
+			if parameter.traits.contains(trait) && trait != .copy {
+				// Said twice, the trait says nothing new. A second copy
+				// is as quiet as the first.
+				worries.append(makeError(.adHoc(payload: "Duplicate 'is \(traitWord.text)' trait"), at: traitStart))
 			}
 			parameter.traits.append(trait)
 			lexer.position = traitWord.end
@@ -2259,6 +2522,27 @@ extension Parser {
 				],
 				message: "Can't use unknown trait 'is' -> '\(word)' in a parameter declaration."),
 			at: position)
+	}
+
+	/// The operators that give one of their operands as it is, so that
+	/// code made from a star on either side is what the whole gives.
+	static let operandGivingOperators: Set<String> = ["or", "and", "xor", "orelse", "andthen", "||", "&&", "^^", "//"]
+
+	/// True when the value of an expression is, or may be, code that a
+	/// Whatever star made: such code itself, or operands joined by the
+	/// operators that give one of their operands. Parentheses hide it.
+	static func givesCodeFromStar(_ expression: Expr) -> Bool {
+		switch expression.kind {
+		case .whateverCode:
+			return true
+		case .infix(let reference, let left, let right):
+			return operandGivingOperators.contains(reference.canonicalSymbol)
+				&& (givesCodeFromStar(left) || givesCodeFromStar(right))
+		case .listInfix(let reference, let members):
+			return operandGivingOperators.contains(reference.canonicalSymbol) && members.contains { givesCodeFromStar($0) }
+		default:
+			return false
+		}
 	}
 
 	/// Parses the conditions of a parameter, each after `where`; the
@@ -2288,8 +2572,20 @@ extension Parser {
 			// The arrow in front of what the routine gives back ends the condition.
 			let outerStopper = expressionStopper
 			expressionStopper = .returnArrow
-			parameter.constraints.append(try parseWhereClause(tighterThan: .itemAssignment))
+			let conditionStart = lexer.position
+			let condition = try parseWhereClause(tighterThan: .itemAssignment)
 			expressionStopper = outerStopper
+			if case .block(let block) = condition.expression.kind, block.statements.count == 1,
+				case .expression(let written) = block.statements[0].kind, Parser.givesCodeFromStar(written)
+			{
+				// A star already makes code of the expression it stands
+				// in; the braces around it would make code that gives
+				// code, which is true whatever the argument is.
+				let what = "double closure; WhateverCode is already a closure without curlies, "
+					+ "so either remove the curlies or use valid parameter syntax instead of *"
+				throw makeError(.malformed(what: what), at: conditionStart)
+			}
+			parameter.constraints.append(condition)
 		}
 		if hasWhere, parameter.subSignature == nil, parameter.variable != nil || parameter.anonymousSigil != nil,
 			CharacterClass.isWhitespace(lexer.peek())
@@ -2917,7 +3213,7 @@ extension Parser {
 					SyntaxError.Field("type", .string("is")),
 					SyntaxError.Field("subtype", .string("rw")),
 					SyntaxError.Field("declaring", .string(declaring)),
-					SyntaxError.Field("name", variable.map { .string($0.text) } ?? .undefined),
+					SyntaxError.Field("name", .string(variable?.text ?? "")),
 				],
 				message: "Cannot use 'is rw' on \(subject)."),
 			at: lexer.position)

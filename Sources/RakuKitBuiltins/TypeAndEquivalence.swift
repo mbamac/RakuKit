@@ -356,6 +356,10 @@ enum TypeAndEquivalence {
 			runtime.markHandled(content)
 			return .bool(false)
 		}
+		// A class can answer with a method `defined` of its own.
+		if let answer = try Support.ownAnswer(&runtime, "defined", of: content) {
+			return answer
+		}
 		return .bool(runtime.heap.isDefined(content))
 	}
 

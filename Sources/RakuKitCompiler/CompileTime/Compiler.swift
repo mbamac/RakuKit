@@ -216,6 +216,9 @@ public enum Compiler {
 			// a unit whose value is asked for, a text compiled while a
 			// program runs and a pattern do not.
 			parser.sinksFinalStatement = valueIsUnread && isProgram && !asRegexPattern
+			// The library writes each of its operators once, for all of
+			// the operator's spellings.
+			parser.sharesOperatorSpellings = asCorePrelude
 			// A text that is a pattern is one regex from its first
 			// character to its last; any other text is statements.
 			let program = try asRegexPattern ? parser.parseRegexProgram() : parser.parseProgram()
@@ -231,10 +234,24 @@ public enum Compiler {
 				throw ParseFailure(panic: error, sorrows: [], worries: worries)
 			}
 
+			// A script that declares `MAIN` in its outermost scope enters
+			// it when its statements have run. What enters it comes from
+			// the library, in a unit that is loaded here, the first time
+			// a program needs it, while the runtime is still free.
+			let entersMain = valueIsUnread && isProgram && !asRegexPattern && module == nil && context == nil
+				&& environment.declaresMain
+			if entersMain {
+				do {
+					try environment.loadMainSupport()
+				} catch let error as SyntaxError {
+					throw ParseFailure(panic: error, sorrows: [], worries: worries)
+				}
+			}
 			var generator = CodeGenerator(source: source, environment: environment)
 			generator.exportingModule = module
 			generator.leavesRoutinesToSession = keepingRoutines
 			generator.unitValueIsUnread = valueIsUnread
+			generator.entersMain = entersMain
 			if asCorePrelude {
 				// A unit of the core prelude leaves its routines to every
 				// unit, modules included, and may add methods to the
@@ -274,6 +291,17 @@ public enum Compiler {
 	/// (``CompilerEnvironment/coreRoutine(named:)``). No module of a
 	/// program can have this name.
 	public static let coreModule = "RakuKit core"
+
+	/// The name under which a runtime keeps the unit of the library that
+	/// enters `MAIN` (``mainUnit``), once a program has needed it. No
+	/// module of a program can have this name.
+	public static let mainModule = "RakuKit main"
+
+	/// The unit of the library that enters `MAIN`: asked of the provider
+	/// of the modules shipped with the library under this name, and of
+	/// nobody else. It exports the routine `RUN-MAIN`; see
+	/// ``mainScopeLookupRoutineName`` for what that routine is given.
+	public static let mainUnit = "Main"
 
 	/// What the name of a class in a unit of the core prelude starts with
 	/// when the class stands for a type of the runtime: the methods of

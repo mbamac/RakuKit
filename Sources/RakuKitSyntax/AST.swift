@@ -123,6 +123,41 @@ public struct UnitDeclaration: Equatable, Sendable {
 	}
 }
 
+/// A trait the language does not define, written with `is` on a
+/// declaration, as in `sub f is cached(5) { … }` and `has $.x is noted`.
+///
+/// The parser reads such a trait only where the text has declared a
+/// routine under the name `trait_mod:<is>` further up. What the trait
+/// means is up to that routine: when the declaration takes effect, the
+/// routine is called with what is being declared (the routine, the
+/// attribute, the variable) as its first argument and the trait as a
+/// named argument, whose name is ``name`` and whose value is
+/// ``argument``, or `True` without one. When no candidate of the routine
+/// takes that call, the trait is unknown and the declaration is an error.
+///
+/// The same trait written twice on one declaration is listed twice.
+public struct CustomTrait: Equatable, Sendable {
+	/// The word after `is`.
+	public var name: Name
+	/// The source covered by the word.
+	public var nameRange: SourceRange
+	/// What is written directly after the word: an expression in
+	/// parentheses (``ExprKind/parentheses(_:)``) or words in angle
+	/// brackets (``ExprKind/wordList(_:)``); nil when nothing is. It is
+	/// read in the scope the declaration stands in.
+	public var argument: Expr?
+	/// The source covered by the whole trait, from `is` on.
+	public var range: SourceRange
+
+	/// Creates a trait node.
+	public init(name: Name, nameRange: SourceRange, argument: Expr?, range: SourceRange) {
+		self.name = name
+		self.nameRange = nameRange
+		self.argument = argument
+		self.range = range
+	}
+}
+
 /// `is export` on a declaration: a program that loads the module the
 /// declaration stands in can get what is declared under its name.
 public struct ExportTrait: Equatable, Sendable {
@@ -1251,14 +1286,25 @@ public struct EnumDeclaration: Equatable, Sendable {
 	/// words are the keys, or ``ExprKind/parentheses(_:)`` around a list in
 	/// which a string is a key and a pair is a key with its value.
 	public var values: Expr
+	/// `is export`, when written; it stands between the name and the
+	/// keys. The trait exports the name of the enumeration and every key.
+	public var export: ExportTrait?
 
 	/// Creates an enumeration declaration node.
-	public init(scope: DeclarationScope?, name: Name, nameRange: SourceRange, keys: [String], values: Expr) {
+	public init(
+		scope: DeclarationScope?,
+		name: Name,
+		nameRange: SourceRange,
+		keys: [String],
+		values: Expr,
+		export: ExportTrait? = nil
+	) {
 		self.scope = scope
 		self.name = name
 		self.nameRange = nameRange
 		self.keys = keys
 		self.values = values
+		self.export = export
 	}
 }
 
@@ -1287,6 +1333,10 @@ public struct DeclaredVariable: Equatable, Sendable {
 	}
 	/// Holds ``defaultValue``: empty or one element.
 	private var defaultValueStorage: [Expr]
+	/// The traits the language does not define, written after this
+	/// variable inside the list, in source order; see ``CustomTrait``.
+	/// Those written after the whole list are in the traits of the list.
+	public var customTraits: [CustomTrait] = []
 
 	/// Creates an element of a declaration list.
 	public init(
@@ -2135,6 +2185,10 @@ public struct VariableTraits: Equatable, Sendable {
 	/// Holds ``containerType``, ``constraint`` and ``shape``: empty or one element.
 	private var rareStorage: [RareTraits]
 
+	/// The traits the language does not define, in source order; see
+	/// ``CustomTrait``. Empty for nearly every declaration.
+	public var customTraits: [CustomTrait] = []
+
 	/// Stores the rare traits; nothing is stored when there are none, so
 	/// that two nodes without them compare equal.
 	private mutating func setRareTraits(containerType: TypeConstraint?, constraint: WhereClause?, shape: ShapeDeclaration?) {
@@ -2181,6 +2235,7 @@ public struct VariableTraits: Equatable, Sendable {
 	/// True when no trait and no shape is written.
 	public var isEmpty: Bool {
 		return defaultValue == nil && phasers.isEmpty && keyType == nil && !isDynamic && rareStorage.isEmpty
+			&& customTraits.isEmpty
 	}
 }
 
@@ -2368,6 +2423,10 @@ public struct ClassDeclaration: Equatable, Sendable {
 	/// Holds ``deprecation``: empty or one element. The node is copied by
 	/// value and the trait is seldom written, so it is kept out of line.
 	private var deprecationStorage: [DeprecationTrait] = []
+
+	/// The traits the language does not define, written among the parents
+	/// and roles, in source order; see ``CustomTrait``.
+	public var customTraits: [CustomTrait] = []
 
 	/// Creates a class declaration node.
 	public init(
@@ -2757,6 +2816,15 @@ public struct MethodDeclaration: Equatable, Sendable {
 	/// reason ``deprecation`` is.
 	private var detachedNameStorage: [String] = []
 
+	/// The traits the language does not define, in source order; see
+	/// ``CustomTrait``. Empty for nearly every method.
+	public var customTraits: [CustomTrait] = []
+
+	/// The traits of the language that change nothing about how the
+	/// method is parsed and are kept as written, in source order; see
+	/// ``RoutineDeclaration/builtinTraits``.
+	public var builtinTraits: [CustomTrait] = []
+
 	/// True when `is default` is written after the signature: among `multi`
 	/// candidates that fit a call equally well, this one is chosen.
 	public var isDefault: Bool {
@@ -3040,6 +3108,17 @@ public struct RoutineDeclaration: Equatable, Sendable {
 	/// The fact belongs to the code and not to the name: the routine keeps
 	/// it when it is passed around as a value.
 	public var associativity: Associativity? = nil
+
+	/// The traits the language does not define, in source order; see
+	/// ``CustomTrait``. Empty for nearly every routine.
+	public var customTraits: [CustomTrait] = []
+
+	/// The traits of the language that change nothing about how the
+	/// routine is parsed and are kept as written, in source order:
+	/// `is hidden-from-USAGE`, `is nodal`, `is implementation-detail`,
+	/// each with its name and what stands directly after it. They are no
+	/// business of a `trait_mod:<is>` routine of the program.
+	public var builtinTraits: [CustomTrait] = []
 
 	/// True when `is default` is written after the signature: among `multi`
 	/// candidates that fit a call equally well, this one is chosen.
@@ -3584,6 +3663,9 @@ public struct Parameter: Equatable, Sendable {
 	public var defaultValue: Expr?
 	/// The traits, in source order.
 	public var traits: [ParameterTrait]
+	/// The traits the language does not define, in source order; see
+	/// ``CustomTrait``. Empty for nearly every parameter.
+	public var customTraits: [CustomTrait] = []
 	/// The conditions written after `where`, in source order; the argument
 	/// has to meet all of them, after it has passed the type. Each sees the
 	/// parameters in front of this one and this one itself.

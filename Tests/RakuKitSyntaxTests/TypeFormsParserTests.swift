@@ -139,10 +139,15 @@ struct AttributeTraitParserTests {
 	}
 
 	@Test("traits of attributes that the parser does not know are not yet implemented", arguments: [
-		"class A { has $.x is required }", "class A { has $.x is nonsense }",
+		"class A { has $.x is required }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a trait of an attribute nobody defines is unknown")
+	func unknownTrait() {
+		#expect(failure(of: "class A { has $.x is nonsense }")?.typeName == "X::Comp::Trait::Unknown")
 	}
 
 	@Test("a condition in front of a trait is not a form of the language")

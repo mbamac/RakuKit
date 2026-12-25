@@ -414,7 +414,7 @@ struct MinusSignProgramTests {
 
 @Suite("Programs: a literal operand that nothing reads")
 struct UselessUseProgramTests {
-	/// The lines of the error output that carry the warning, as the Roast file filters them.
+	/// The lines of the error output that carry the warning.
 	private func warningLines(_ text: String) -> [String] {
 		text.split(separator: "\n").map(String.init).filter { $0.contains("Useless") }
 	}

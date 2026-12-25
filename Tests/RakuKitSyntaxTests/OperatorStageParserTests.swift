@@ -42,8 +42,8 @@ struct DeclaredOperatorParserTests {
 		("sub postfix:<‼>($x) { 1 }", "postfix:<‼>"),
 		("sub term:<zz>() { 1 }", "term:<zz>"),
 		("sub circumfix:<⟦ ⟧>(*@a) { 1 }", "circumfix:<⟦ ⟧>"),
-		// Another spelling of a standard operator declares the standard routine
-		("sub infix:<∪>($a, $b) { 1 }", "infix:<(|)>"),
+		// Another spelling of a standard operator is a routine of its own
+		("sub infix:<∪>($a, $b) { 1 }", "infix:<∪>"),
 		("multi sub infix:<<(<=)>>($a, $b) { 1 }", "infix:«(<=)»"),
 	])
 	func names(code: String, name: String) throws {
@@ -142,9 +142,21 @@ struct DeclaredOperatorParserTests {
 		#expect(try lastTree(testCase.code) == testCase.tree, "parsing \(testCase.code)")
 	}
 
-	@Test("a declaration of a postcircumfix operator is not yet implemented")
-	func postcircumfix() {
-		#expect(failure(of: "sub postcircumfix:<[ ]>($a, $b) { 1 }")?.typeName == "X::NYI")
+	@Test("a declared postcircumfix is a call of its routine with the operand and the inside", arguments: [
+		"sub postcircumfix:<⌊ ⌋>($a, $b) { 1 }; $a⌊1⌋",
+		"sub postcircumfix:<⌊ ⌋>($a, $b) { 1 }; 1⌊1⌋",
+		"sub postcircumfix:<⌊ ⌋>($a, $b) { 1 }; $a⌊1, 2⌋",
+		"sub postcircumfix:<⌊ ⌋>($a, $b) { 1 }; $a⌊⌋",
+	])
+	func postcircumfix(code: String) throws {
+		let shown = try lastTree(code)
+		#expect(shown.contains("postcircumfix:<⌊ ⌋>"), "parsing \(code): \(shown)")
+	}
+
+	@Test("a standard postcircumfix may be declared again")
+	func standardPostcircumfix() throws {
+		let shown = try tree("sub postcircumfix:<[ ]>($a, $b) { 1 }", declared: syntaxVariables)
+		#expect(shown.contains("postcircumfix:<[ ]>"), "\(shown)")
 	}
 
 	@Test("an operator declared in a block is used inside that block")

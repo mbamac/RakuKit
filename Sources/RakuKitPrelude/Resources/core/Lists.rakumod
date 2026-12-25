@@ -907,7 +907,7 @@ class RakuKit::Core::Mu {
 				}
 			}
 		}
-		Capture.new(hash => %hash, :as-given)
+		Capture.new(hash => %hash)
 	}
 }
 

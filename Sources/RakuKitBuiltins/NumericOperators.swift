@@ -338,9 +338,9 @@ enum NumericOperators {
 		try Support.expect(2, arguments, "infix:<div>", &runtime)
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let leftNumber = try NumberConversions.integerOperand(&runtime, arguments[0])
+		let leftNumber = try divOperand(&runtime, arguments[0])
 		runtime.heap.protect(leftNumber)
-		let rightNumber = try NumberConversions.integerOperand(&runtime, arguments[1])
+		let rightNumber = try divOperand(&runtime, arguments[1])
 		runtime.heap.protect(rightNumber)
 		let left = try NumberConversions.truncatedInteger(&runtime, leftNumber)
 		runtime.heap.protect(left)
@@ -351,9 +351,48 @@ enum NumericOperators {
 		return runtime.intFloorDivide(left, right)
 	}
 
+	// The real number of an operand of `div`, not rooted.
+	@inline(__always)
+	static func divOperand(_ runtime: inout Runtime, _ operand: Value) throws(Raise) -> Value {
+		if Support.isOfClass(runtime, operand) {
+			return try divOperandOfObject(&runtime, operand)
+		}
+		return try NumberConversions.integerOperand(&runtime, operand)
+	}
+
+	// An object of a class counts as its `Int`, not as its `Numeric`.
+	@inline(never)
+	static func divOperandOfObject(_ runtime: inout Runtime, _ object: Value) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let given = runtime.heap.keep(try Support.operand(&runtime, object, by: "Int"))
+		return try NumberConversions.integerOperand(&runtime, given)
+	}
+
 	static func infixMod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "infix:<mod>", &runtime)
-		switch try runtime.numericOperands(arguments[0], arguments[1]) {
+		if Support.isOfClass(runtime, arguments[0]) || Support.isOfClass(runtime, arguments[1]) {
+			return try moduloOfObjects(&runtime, arguments[0], arguments[1])
+		}
+		return try modulo(&runtime, arguments[0], arguments[1])
+	}
+
+	// `mod` with an object of a class among the operands: it counts as its
+	// `Real`, not as its `Numeric`.
+	@inline(never)
+	static func moduloOfObjects(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Value {
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let left = runtime.heap.keep(try Support.operand(&runtime, lhs, by: "Real"))
+		let right = runtime.heap.keep(try Support.operand(&runtime, rhs, by: "Real"))
+		return try modulo(&runtime, left, right)
+	}
+
+	// `mod` of two operands taken as numbers as they are. Inlined, so that
+	// the way of the numbers has no call more than it needs.
+	@inline(__always)
+	static func modulo(_ runtime: inout Runtime, _ lhs: Value, _ rhs: Value) throws(Raise) -> Value {
+		switch try runtime.numericOperands(lhs, rhs) {
 		case .ints(let left, let right):
 			if right == 0 {
 				// The language reports this through the division it uses.

@@ -27,8 +27,6 @@ enum StubTypes {
 		("Uni", "Uni"),
 		// The class of `$*RAKU`.
 		("Raku", "Raku"),
-		// What a trait on a variable is given.
-		("Variable", "Variable"),
 	]
 
 	// The name of each routine and the feature its failure names.

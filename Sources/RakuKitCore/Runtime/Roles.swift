@@ -65,9 +65,13 @@ public enum AttributeObjectLayout {
 	/// The key of the attribute, see ``Runtime/attributeKey(declaredBy:index:)``.
 	@inlinable @inline(__always)
 	public static var key: Int { 4 }
+	/// Whether the accessor gives the container of the attribute, a
+	/// `Bool`.
+	@inlinable @inline(__always)
+	public static var readWrite: Int { 5 }
 	/// Number of fields.
 	@inlinable @inline(__always)
-	public static var fieldCount: Int { 5 }
+	public static var fieldCount: Int { 6 }
 }
 
 /// The native functions compiled code calls for roles, mixins, subsets and
@@ -1438,6 +1442,25 @@ extension Runtime {
 			}
 			return .object(copy)
 		}
+		if header.payloadKind == .null, types.slotCount(of: type) == 0,
+			types.isSubtype(header.typeID, of: classSupport.attributeType) || isVariableObjectType(header.typeID)
+		{
+			// The object of an attribute is a row of fields the runtime
+			// reads by their numbers: a role without attributes changes
+			// what the object answers to and nothing it holds.
+			if inPlace {
+				heap.headerPointer(Int(subject.ref.index)).pointee.typeID = type
+				return subject
+			}
+			// The original is rooted by the caller.
+			let copy = heap.allocate(type: type, fieldCount: Int(header.fieldCount))
+			var field = 0
+			while field < Int(header.fieldCount) {
+				heap.setField(copy, field, heap.field(subject.ref, field))
+				field += 1
+			}
+			return .object(copy)
+		}
 		guard header.payloadKind == .null, let info = types.classInfo(type), info.pointee.isInstantiable else {
 			throw raise(.notYetImplemented, "Mixing a role into a value of type \(types.name(of: header.typeID)) not yet implemented. Sorry.")
 		}
@@ -1524,7 +1547,10 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(subject)
-		let slots = types.slotCount(of: type)
+		// A value that keeps fields of its own beside its payload (the
+		// number of an allomorph) keeps them all.
+		let own = subject.isObject ? Int(heap.header(of: subject.ref).fieldCount) : 0
+		let slots = max(types.slotCount(of: type), own)
 		let made: ObjRef
 		if heap.isStr(subject) {
 			made = heap.allocateWithPayload(
@@ -1815,6 +1841,7 @@ extension Runtime {
 		heap.setField(object, AttributeObjectLayout.hasAccessor, .bool(declaration.isPublic))
 		heap.setField(object, AttributeObjectLayout.package, .object(types.typeObject(of: owner)))
 		heap.setField(object, AttributeObjectLayout.key, .int(Runtime.attributeKey(declaredBy: owner, index: index)))
+		heap.setField(object, AttributeObjectLayout.readWrite, .bool(false))
 		return .object(object)
 	}
 

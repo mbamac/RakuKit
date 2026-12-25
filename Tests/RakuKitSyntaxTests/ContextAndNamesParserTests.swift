@@ -369,23 +369,29 @@ struct RoutineTraitsParserTests {
 		#expect(parser.worries.map { $0.message } == ["Duplicate 'is default' trait"])
 	}
 
-	@Test("a trait written twice other than is default is read once, without a note")
-	func duplicateOther() throws {
+	@Test("is export written twice is noted and counts once")
+	func duplicateExport() throws {
 		var parser = Parser(
 			source: Source("sub f is export is export { }"), environment: TestEnvironment(declared: commonVariables))
 		let program = try parser.parseProgram()
 		#expect(program.treeDescription == "(sub f (is export) (block))")
-		#expect(parser.worries.isEmpty)
+		#expect(parser.worries.map { $0.message } == ["Duplicate 'is export' trait"])
 	}
 
-	@Test("a trait with an argument and a trait the parser does not know are not yet implemented", arguments: [
+	@Test("a trait with an argument that is not supported is not yet implemented", arguments: [
 		"sub f is test-assertion(1) { }",
-		"sub f is nonsense { }", "sub f is default(True) { }",
-		"sub f is export is nonsense { }", "sub f is nonsense is export { }",
+		"sub f is default(True) { }",
 		"class A { method m is export(:ALL) { } }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	}
+
+	@Test("a trait nobody defines is unknown wherever it stands", arguments: [
+		"sub f is nonsense { }", "sub f is export is nonsense { }", "sub f is nonsense is export { }",
+	])
+	func unknownTrait(code: String) {
+		#expect(failure(of: code)?.typeName == "X::Comp::Trait::Unknown", "parsing \(code)")
 	}
 
 	@Test("the words returns and of name the type of the value a routine gives, like the arrow", arguments: [

@@ -40,7 +40,9 @@ extension Runtime {
 		if type == .null || source == .null {
 			throw fail(.invalidOperand, "\(Runtime.coercionRoutineName) needs a type and a value")
 		}
-		if typeConforms(source, to: type) {
+		// The type table is asked first: the general question is one the
+		// whole runtime structure is copied for.
+		if types.isSubtype(source, of: type) || typeConforms(source, to: type) {
 			return given
 		}
 		let scope = heap.openScope()
@@ -55,7 +57,55 @@ extension Runtime {
 			let answer = heap.keep(try callMethod(general, on: wanted, [given]))
 			return try checkCoerced(answer, from: source, to: type, by: "COERCE")
 		}
+		// Last, a constructor the class has written itself, with the
+		// value as its one argument. The constructor every class has
+		// takes no value and is not asked, and neither is a written one
+		// that does not take the one value.
+		if hasConstructor(of: wanted, taking: given) {
+			let answer = heap.keep(try callMethod(symbols.intern("new"), on: wanted, [given]))
+			return try checkCoerced(answer, from: source, to: type, by: "new")
+		}
 		throw impossibleCoercion(from: source, to: type, "no acceptable coercion method found")
+	}
+
+	// Tells whether a type has a method `new` other than the one every
+	// class starts with, and whether that method takes the type object and
+	// the one value: by the rule a `multi` candidate is chosen with, so the
+	// conditions of constrained parameters are left to the call. A
+	// constructor written in Swift checks its arguments itself and is not
+	// counted. Both values are in rooted memory.
+	@inline(never)
+	mutating func hasConstructor(of wanted: Value, taking given: Value) -> Bool {
+		let name = symbols.intern("new")
+		let entry = findMethod(name, on: wanted)
+		guard entry.kind == .code else {
+			return false
+		}
+		let general = types.findMethod(name, in: .mu)
+		if general.kind == .code && general.code == entry.code {
+			return false
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let first = heap.protect(wanted)
+		heap.protect(given)
+		let call = CallArguments(
+			positional: UnsafePointer(heap.scopedRootPointer(first)),
+			positionalCount: 2,
+			names: nil,
+			named: nil,
+			namedCount: 0
+		)
+		let method = Value.object(entry.code)
+		guard heap.isDispatcher(method) else {
+			return accepts(entry.code, call)
+		}
+		for candidate in candidates(of: method) where candidate.isObject {
+			if accepts(candidate.ref, call) {
+				return true
+			}
+		}
+		return false
 	}
 
 	// What a coercion method answered, when it is of the wanted type or a
@@ -95,16 +145,77 @@ extension Runtime {
 	}
 }
 
+extension Runtime {
+	/// The name of the routine that checks what is assigned to a variable
+	/// written with `&`: two arguments, the value and the name of the
+	/// variable. An instance of a class of the program that does not do
+	/// `Callable` is refused with `X::TypeCheck::Assignment`; the value
+	/// comes back otherwise. No program can write the name.
+	public static let callableCheckRoutineName = "callable check"
+
+	// The failure of that check. `stored` is kept alive by the caller.
+	@inline(never)
+	mutating func callableAssignmentFailure(_ stored: Value, to name: String, _ callable: TypeID) -> Raise {
+		let shown = describeAsWritten(stored, expected: callable)
+		let message = "Type check failed in assignment to \(name); expected Callable but got \(shown)"
+		guard types.classInfo(defineExceptionType(.typeCheckAssignment)) != nil else {
+			return fail(.typeCheckFailed, message)
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(stored)
+		let symbol = heap.keep(heap.makeStr(name))
+		let made = heap.keep(
+			makeException(
+				.typeCheckAssignment,
+				message: message,
+				fields: [
+					(name: "got", value: stored),
+					(name: "expected", value: .object(types.typeObject(of: callable))),
+					(name: "symbol", value: symbol),
+				]
+			))
+		return raise(exception: made)
+	}
+}
+
 enum CoreCoercions {
+	// See `Runtime.callableCheckRoutineName`.
+	static func callableCheck(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(2, arguments, Runtime.callableCheckRoutineName, &runtime)
+		let value = runtime.heap.decont(arguments[0])
+		guard CoreOperators.asksForReal(runtime, value), let callable = runtime.findType(named: "Callable"),
+			!runtime.typeConforms(runtime.heap.typeID(of: value), to: callable)
+		else {
+			return arguments[0]
+		}
+		let name = try runtime.stringify(arguments[1])
+		throw runtime.callableAssignmentFailure(value, to: name, callable)
+	}
+
 	// See `Runtime.coercionRoutineName`.
 	static func coerce(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		guard arguments.count >= 1 else {
 			throw runtime.fail(.wrongArgumentCount, "\(Runtime.coercionRoutineName) needs a type")
 		}
-		let wanted = runtime.heap.decont(arguments[0])
-		let type = runtime.heap.typeID(of: wanted)
+		var wanted = runtime.heap.decont(arguments[0])
+		var type = runtime.heap.typeID(of: wanted)
 		guard wanted.isObject, type != .null, runtime.heap.header(of: wanted.ref).isTypeObject else {
 			throw runtime.fail(.invalidOperand, "\(Runtime.coercionRoutineName) needs a type object")
+		}
+		if runtime.types.isRole(type), runtime.types.roleInfo(type) != nil {
+			// A role called like a routine is the class that stands in
+			// for it, which the calling code has composed. Type objects
+			// are kept alive by their types.
+			type = try runtime.punType(of: type)
+			wanted = .object(runtime.types.typeObject(of: type))
+		}
+		// The type is at hand: the lookup goes to the type table, whose
+		// cache answers for a type without the method as well.
+		if runtime.types.findMethod(runtime.classSupport.callMe, in: type).isPresent {
+			// A type that can be called is called, with the arguments
+			// as they are written: nothing is turned into anything.
+			return try callType(&runtime, wanted, arguments)
 		}
 		if runtime.namedArgumentCount(of: arguments) > 0 {
 			// Only values can be turned into a type.
@@ -124,5 +235,26 @@ enum CoreCoercions {
 			index += 1
 		}
 		return try runtime.coerce(values, to: wanted)
+	}
+
+	// The call of the method `CALL-ME` of a type object with the
+	// arguments of a call of the type's name, those passed by name
+	// included. The arguments lie in the registers of the caller.
+	@inline(never)
+	static func callType(_ runtime: inout Runtime, _ type: Value, _ arguments: Arguments) throws(Raise) -> Value {
+		var positional: [Value] = []
+		var index = 1
+		while index < arguments.count {
+			positional.append(arguments[index])
+			index += 1
+		}
+		var named: [(name: String, value: Value)] = []
+		let count = runtime.namedArgumentCount(of: arguments)
+		index = 0
+		while index < count {
+			named.append((name: runtime.namedArgumentName(at: index, of: arguments), value: runtime.namedArgumentValue(at: index, of: arguments)))
+			index += 1
+		}
+		return try runtime.callMethod(runtime.classSupport.callMe, on: type, positional, named: named)
 	}
 }

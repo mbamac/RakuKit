@@ -1,4 +1,0 @@
-# The block declares an operator with the assoc and pure traits (32nd line that
-# holds only an opening brace).
-@@32 {
-#?rakukit skip 'stage 33: operator traits is assoc and is pure'

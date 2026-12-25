@@ -17,7 +17,7 @@ enum StringMethods {
 		runtime.addMethod("starts-with", to: .cool, coolStartsWith)
 		runtime.addMethod("ends-with", to: .cool, coolEndsWith)
 		runtime.addMethod("flip", to: .cool, coolFlip)
-		runtime.registerRoutine("flip", coolFlip)
+		Support.registerTextRoutine("flip", into: &runtime, coolFlip)
 	}
 
 	// `.flip` and `flip(TEXT)`: the characters of the text in reverse

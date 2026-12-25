@@ -1,0 +1,4 @@
+# A class derived from Str: the declaration does not compile, so the whole block
+# is skipped.
+@@2 {
+#?rakukit skip 'stage 34: class ... is Str'

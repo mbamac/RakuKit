@@ -964,9 +964,14 @@ extension Runtime {
 	mutating func elementPosition(_ index: Value) throws(Raise) -> Int64 {
 		var number = heap.decont(index)
 		if !number.isInt {
-			// An `Int` object that fits the small form is one a role was
-			// mixed into.
-			number = heap.plainInt(try numify(number))
+			if CoreOperators.asksForReal(self, number) {
+				number = try ownInt(of: number)
+			}
+			if !number.isInt {
+				// An `Int` object that fits the small form is one a role
+				// was mixed into.
+				number = heap.plainInt(try numify(number))
+			}
 		}
 		let position: Int64
 		if number.isInt {
@@ -981,6 +986,18 @@ extension Runtime {
 			position = whole
 		}
 		return position
+	}
+
+	// The index an instance of a class of the program stands for: what
+	// its method `Int` gives, or the instance itself when it has none.
+	// Not rooted.
+	@inline(never)
+	mutating func ownInt(of value: Value) throws(Raise) -> Value {
+		let name = symbols.intern("Int")
+		guard findMethod(name, on: value).isPresent else {
+			return value
+		}
+		return heap.decont(try callMethod(name, on: value))
 	}
 
 	// MARK: Elements that do not exist yet

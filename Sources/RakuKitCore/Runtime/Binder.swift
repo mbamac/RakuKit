@@ -953,6 +953,14 @@ extension Runtime {
 				}
 				return
 			}
+			if parameter.pointee.flags & ParameterBinding.wantsContainer != 0 && argument.isContainer {
+				// Declared `is rw`: the routine writes to the place it is
+				// given, which has to be a native one of the same kind.
+				let family = nativeFamily(ofArgument: argument)
+				if family != Runtime.nativeFamily(native) {
+					throw nativePlaceFailure(argument, family, native, code, slot)
+				}
+			}
 			// A native parameter takes a value of exactly its kind.
 			try checkUnboxes(value, as: ParameterInfo.Native(rawValue: native) ?? .none)
 			return
@@ -998,6 +1006,31 @@ extension Runtime {
 			// any number of times.
 			try keepSeq(value)
 		}
+	}
+
+	// The failure of a native parameter declared `is rw` that is given a
+	// variable it cannot write to as its own: a variable of no native type
+	// (`family` 0) is no place for a native value at all, a native one of
+	// another kind is of the wrong type.
+	@inline(never)
+	mutating func nativePlaceFailure(_ argument: Value, _ family: UInt8, _ native: UInt8, _ code: ObjRef, _ slot: Int) -> Raise {
+		let value = heap.decont(argument)
+		let wanted = "\(ParameterInfo.Native(rawValue: native) ?? .int)"
+		guard family == 0 else {
+			return argumentTypeFailure(code, slot, expected: wanted, type: nil, value)
+		}
+		let name = heap.codePayload(code).pointee.owner.parameters[slot].name
+		let type = typeName(of: value)
+		let shown = writtenForm(of: value)
+		return raise(
+			.parameterRW,
+			// One whole sentence, broken into lines at its spaces.
+			Runtime.wrapWords(
+				"Parameter '\(name)' expects a writable native container of type \(wanted) as an argument, but got a variable that holds '\(shown)' (\(type)) and is of no native type."),
+			fields: [
+				FaultField("symbol", .string(name))
+			]
+		)
 	}
 
 	// The failure of an array parameter of a native type given anything

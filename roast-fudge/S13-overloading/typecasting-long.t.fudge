@@ -1,0 +1,4 @@
+# The metaobject type of a coercion type is missing; naming it ends the file, so
+# the two assertions are skipped.
+@@ isa-ok A().HOW, Metamodel::CoercionHOW, 'A() is a type coercion literal';
+#?rakukit 2 skip 'stage 36: Metamodel::CoercionHOW'

@@ -446,16 +446,6 @@ extension Runtime {
 		return false
 	}
 
-	// Tells whether an argument is a variable of a native type.
-	@inline(__always)
-	func isNativeContainer(_ argument: Value) -> Bool {
-		guard argument.isContainer, heap.typeID(of: argument) == .scalar else {
-			return false
-		}
-		let flags = DescriptorFlags(rawValue: heap.aux(of: heap.field(argument.ref, ScalarLayout.descriptor).ref))
-		return flags.contains(.nativeInt) || flags.contains(.nativeNum) || flags.contains(.nativeStr)
-	}
-
 	// The kind of native variable an argument is: 0 for none, 1 for an
 	// integer with a sign, 2 for one without, 3 for a number, 4 for a
 	// string.

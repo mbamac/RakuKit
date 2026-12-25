@@ -1,0 +1,13 @@
+# Loading a module at run time.
+@@ lives-ok { require HasMain }, 'MAIN in a module did not get executed';
+#?rakukit todo 'stage 47: require'
+# The type name of an enum value and enum values as MAIN arguments. A todo
+# marker would reach only the first assertion inside the subtest, so the todo is
+# emitted in front of the subtest itself.
+@@ subtest 'MAIN can take type-constraint using Enums' => {
+#?rakukit emit todo('stage 36: typed enum values', 1);
+@@ subtest 'MAIN can take type-constraint using Enums that contain values that shadow CORE types' => {
+#?rakukit emit todo('stage 36: typed enum values', 1);
+# The same for an enum imported from a package.
+@@ subtest 'MAIN can take type-constraint using an Enum declared in a separate scope' => {
+#?rakukit emit todo('stage 36: typed enum values', 1);

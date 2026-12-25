@@ -114,6 +114,72 @@ extension Compiler {
 			let name = runtime.symbols.intern(CodeGenerator.callerContextName)
 			return runtime.dynamicVariable(named: name) ?? runtime.nilValue
 		}
+		// What the routine of the library that enters `MAIN` reads the
+		// outermost scope of the program with.
+		runtime.registerRoutine(mainScopeLookupRoutineName) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try Compiler.mainScopeLookupRoutine(&runtime, arguments)
+		}
+		runtime.registerRoutine(mainScopeNamesRoutineName) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try Compiler.mainScopeNamesRoutine(&runtime, arguments)
+		}
+	}
+
+	/// The name of the routine that tells what a name stands for in the
+	/// outermost scope of a program that enters `MAIN`.
+	///
+	/// Two arguments: the scope, as the routine that enters `MAIN` gets
+	/// it under the name `scope`, and the name as a program writes it:
+	/// with its sigil for a variable and for a routine (`&USAGE`),
+	/// without one for a name declared without (a value of an
+	/// enumeration, a constant). The result is what the name stands for
+	/// when `MAIN` is entered, without its container; for a name the
+	/// scope does not have, the type of that name when the runtime knows
+	/// one, and `Nil` otherwise.
+	public static let mainScopeLookupRoutineName = "MAIN-SCOPE-LOOKUP"
+
+	/// The name of the routine that lists the names of the outermost
+	/// scope of a program that enters `MAIN`: one argument, the scope;
+	/// the result is a list of the names, each as
+	/// ``mainScopeLookupRoutineName`` takes it.
+	public static let mainScopeNamesRoutineName = "MAIN-SCOPE-NAMES"
+
+	static func mainScopeLookupRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 2 else {
+			throw runtime.fail(.wrongArgumentCount, "\(mainScopeLookupRoutineName) takes 2 arguments, but got \(arguments.count)")
+		}
+		// The name is copied out of the heap; the scope stays in its
+		// register, which keeps what it holds alive.
+		let name = try runtime.stringify(arguments[1])
+		if let entries = contextEntries(arguments[0], runtime) {
+			for entry in entries where entry.name == name {
+				return runtime.heap.decont(entry.value)
+			}
+		}
+		if let type = runtime.findType(named: name) {
+			return .object(runtime.types.typeObject(of: type))
+		}
+		return runtime.nilValue
+	}
+
+	static func mainScopeNamesRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count == 1 else {
+			throw runtime.fail(.wrongArgumentCount, "\(mainScopeNamesRoutineName) takes 1 argument, but got \(arguments.count)")
+		}
+		let entries = contextEntries(arguments[0], runtime) ?? []
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var names: [Value] = []
+		for entry in entries {
+			// What the generator carries along under names of its own, and
+			// the variables every routine has, are no names of the program.
+			if entry.name.contains(" ") || entry.name == "$_" || entry.name == "$/" || entry.name == "$!"
+				|| entry.name == CompilerEnvironment.contextSelfName
+			{
+				continue
+			}
+			names.append(runtime.heap.keep(runtime.heap.makeStr(entry.name)))
+		}
+		return runtime.makeList(names)
 	}
 
 	// `EVAL`: one argument, the text or a value that has one.

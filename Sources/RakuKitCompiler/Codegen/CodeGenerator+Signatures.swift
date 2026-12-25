@@ -82,6 +82,10 @@ extension CodeGenerator {
 			// In a class the type is the class itself.
 			return type
 		}
+		if constraint.name.text == CodeGenerator.currentRoleTypeName, let role = currentRoleType(runtime) {
+			// In a role: the role the signature stands in.
+			return role
+		}
 		if !isNotLate, lateType(constraint, runtime) != nil {
 			// Known only when the code runs: the binding takes what a
 			// parameter without a type takes, and the code of the callee
@@ -126,6 +130,10 @@ extension CodeGenerator {
 		let name = constraint.name.text
 		if name == CodeGenerator.composingClassTypeName {
 			return currentClass == nil ? .composingClass : nil
+		}
+		if name == CodeGenerator.currentRoleTypeName, currentRoleType(runtime) != nil {
+			// The role around is known while the code is generated.
+			return nil
 		}
 		if environment.isTypeCapture(named: name, from: lexicalScope) || typeID(named: name, runtime) == nil {
 			return .capture(name)
@@ -371,6 +379,19 @@ extension CodeGenerator {
 	// The name the parser gives the type written `::?CLASS`.
 	static let composingClassTypeName = "::?CLASS"
 
+	// The name the parser gives the type written `::?ROLE`.
+	static let currentRoleTypeName = "::?ROLE"
+
+	// The role whose body is the nearest block of a package, a class or a
+	// role around the place being generated: what `::?ROLE` stands for
+	// there. Nil outside of a role.
+	func currentRoleType(_ runtime: borrowing Runtime) -> TypeID? {
+		guard case .roleBody(let name)? = environment.nearestPackage(from: lexicalScope) else {
+			return nil
+		}
+		return typeID(named: name.text, runtime)
+	}
+
 	// The same for one parameter. Every place that compiles a parameter
 	// asks this first.
 	//
@@ -383,6 +404,7 @@ extension CodeGenerator {
 			// Neither a class nor a role stands around the signature.
 			throw notYetImplemented("The type '\(type.name.text)' outside of a class and a role", at: type.range.lowerBound)
 		}
+		try refuseCustomTraits(parameter.customTraits, on: "a parameter")
 	}
 
 	// Tells whether a parameter written with `*` in front of a scalar
@@ -832,7 +854,9 @@ extension CodeGenerator {
 			if parameter.sigilless == nil {
 				try emitParameterValue(parameter, from: register, into: register, scope: scope, refusingJunctions: refusingJunctions, &runtime)
 				if startsRoutine, parameter.traits.contains(.rw), !parameter.isOptional, parameter.defaultValue == nil,
-					let variable = parameter.variable, variable.sigil == .scalar,
+					// A parameter without a name takes a variable all
+					// the same.
+					(parameter.variable?.sigil ?? parameter.anonymousSigil) == .scalar,
 					// What a coercion made is a value without a container,
 					// which the parameter then holds: only an assignment
 					// to it fails.
@@ -840,7 +864,7 @@ extension CodeGenerator {
 				{
 					// Only the parameter of a call: a loop hands its block
 					// whatever its source holds.
-					try emitWritableCheck(register, name: variable.text, at: position, &runtime)
+					try emitWritableCheck(register, name: parameter.variable?.text ?? "$", at: position, &runtime)
 				}
 			} else if refusingJunctions {
 				try emitJunctionRefusal(register, at: position)
@@ -1924,6 +1948,11 @@ extension CodeGenerator {
 		if (isCopy || keepsArgument), !name.isEmpty {
 			writableParameters[scope, default: []].insert(name)
 		}
+		if parameter.type?.native != nil, !isCopy, !parameter.traits.contains(.rw), !name.isEmpty,
+			(parameter.variable?.sigil ?? .scalar) == .scalar
+		{
+			readonlyNativeParameters[scope, default: []].insert(name)
+		}
 		switch parameter.variable?.sigil ?? .scalar {
 		case .scalar:
 			if refusingJunctions && (isCopy || keepsArgument) {
@@ -1949,9 +1978,10 @@ extension CodeGenerator {
 					defaultType: initial,
 					name: name
 				)
-				if let written = parameter.type, written.native != nil, coreNative(written).isSized {
-					// The copy is a variable of the native type: a step
-					// wraps around at the ends of its size.
+				if let written = parameter.type, written.native != nil {
+					// The copy is a variable of the native type: it
+					// holds what the type makes of a value (`True` is 1),
+					// and a step wraps around at the ends of its size.
 					descriptor = builder.constant(nativeDescriptor: coreNative(written), name: name)
 				}
 				let mark = nextRegister
@@ -2189,15 +2219,15 @@ extension CodeGenerator {
 			}
 			if let native = constraint.native {
 				// A native parameter takes a literal of its own kind. A
-				// string never is a number and an `Int` never a `num` or a
-				// `str`; a `Rat` or a `Num` is refused only when the call
-				// runs.
+				// string never is a number, an `Int` never a `num` or a
+				// `str`, and a `Num` never an `int` or a `str`; a `Rat`
+				// is refused only when the call runs.
 				guard let passed = argument.type, !argument.isTypeObject else {
 					return .unknown
 				}
 				switch native {
 				case .int:
-					if passed == .str {
+					if passed == .str || passed == .num {
 						return .never
 					}
 				case .num:
@@ -2205,7 +2235,7 @@ extension CodeGenerator {
 						return .never
 					}
 				case .str:
-					if passed == .int {
+					if passed == .int || passed == .num {
 						return .never
 					}
 				}

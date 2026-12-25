@@ -1,0 +1,3 @@
+# An explicit readonly trait is not overridden by <->: the inherited todo is
+# lifted.
+~~ dies-ok({ $anon2($x, $x) }, '<-> does not override explicit traints');

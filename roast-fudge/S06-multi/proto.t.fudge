@@ -1,3 +1,3 @@
-# A proto of an operator that takes over the metaoperator is stage 33.
+# A proto of an operator takes over the metaoperator: the inherited todo is
+# lifted.
 ~~ is ([+] 1,2,3), 12, "[+] overloaded by proto definition";
-#?rakukit todo 'stage 33: operator protos'
