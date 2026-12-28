@@ -577,9 +577,13 @@ extension Runtime {
 			try checkArgumentCount(target.ref, arguments.positionalCount)
 			// Asked about the dispatcher first: a candidate it chose
 			// goes past with that one comparison.
-			if chooser.isAbsent, previous.isAbsent, info.pointee.signatureFlags & SignatureFlags.typesUnchecked.rawValue != 0 {
+			if chooser.isAbsent, previous.isAbsent,
+				info.pointee.signatureFlags & (SignatureFlags.typesUnchecked.rawValue | SignatureFlags.invocantUnchecked.rawValue) != 0
+			{
 				// A `multi` candidate called as a value: no dispatcher
-				// has looked at the types of the arguments.
+				// has looked at the types of the arguments. Or a method
+				// that may have been called as one: no search by type
+				// is known to have found it.
 				try checkUnchosenCandidate(code, arguments)
 			}
 			if arguments.namedCount > 0 && info.pointee.signatureFlags & SignatureFlags.ignoresNamed.rawValue == 0 {
@@ -655,7 +659,11 @@ extension Runtime {
 			if !flags.contains(.onlyStar) {
 				return (callee: proto.ref, runsProto: true)
 			}
-			if flags.contains(.binds) {
+			if types.isMethodType(heap.codePayload(code).pointee.closureType) {
+				// The `proto` of a method counts the arguments and leaves
+				// their types, and the names, to the candidates.
+				try checkMethodProtoCount(code, flags, arguments.positionalCount)
+			} else if flags.contains(.binds) {
 				try bindSignature(code, arguments, into: nil, dispatcher: .absent, chooser: .absent, previous: .absent)
 			} else {
 				try checkArgumentCount(proto.ref, arguments.positionalCount)
@@ -666,6 +674,19 @@ extension Runtime {
 		}
 		let candidate = try chooseCandidate(dispatcher, arguments)
 		return (callee: candidate, runsProto: false)
+	}
+
+	// What the `proto` of a method whose body is `{*}` alone asks of a
+	// call: a number of positional arguments its signature takes.
+	@inline(never)
+	mutating func checkMethodProtoCount(_ code: ObjRef, _ flags: SignatureFlags, _ passed: Int) throws(Raise) {
+		let info = heap.codePayload(code)
+		let fewest = Int(info.pointee.requiredParameterCount)
+		let most = Int(info.pointee.positionalCount)
+		let takesRest = flags.contains(.slurpyPositional) || flags.contains(.capture)
+		if passed < fewest || (!takesRest && passed > most) {
+			throw wrongPositionalCount(passed, fewest: fewest, most: most, takesRest: takesRest)
+		}
 	}
 
 	// MARK: Binding a signature
@@ -772,9 +793,7 @@ extension Runtime {
 							// candidates.
 							heap.setField(record.ref, CallRecordLayout.outer, previous)
 						}
-						if !dispatcher.isObject && callee.isObject && info.pointee.closureType.raw != 0
-							&& types.isSubtype(info.pointee.closureType, of: .method)
-						{
+						if !dispatcher.isObject && callee.isObject && types.isMethodType(info.pointee.closureType) {
 							// A method always has somewhere to go on to:
 							// the classes behind the one that declares it.
 							// Nothing was allocated since the record was.
@@ -1370,6 +1389,8 @@ extension Runtime {
 		let routine = heap.name(ofCode: code)
 		let wanted = types.name(of: parameter.type)
 		let got = typeName(of: value)
+		// A parameter that is a type alone has no name to show.
+		let shownName = parameter.name.isEmpty ? "<anon>" : parameter.name
 		// One whole sentence for each of the four cases, so that each can
 		// be worded, and translated, on its own.
 		let sentence: String
@@ -1379,9 +1400,9 @@ extension Runtime {
 		case (true, false):
 			sentence = "Invocant of method '\(routine)' must be a type object of type '\(wanted)', not an object instance of type '\(got)'. Did you forget a 'multi'?"
 		case (false, true):
-			sentence = "Parameter '\(parameter.name)' of routine '\(routine)' must be an object instance of type '\(wanted)', not a type object of type '\(got)'. Did you forget a '.new'?"
+			sentence = "Parameter '\(shownName)' of routine '\(routine)' must be an object instance of type '\(wanted)', not a type object of type '\(got)'. Did you forget a '.new'?"
 		case (false, false):
-			sentence = "Parameter '\(parameter.name)' of routine '\(routine)' must be a type object of type '\(wanted)', not an object instance of type '\(got)'. Did you forget a 'multi'?"
+			sentence = "Parameter '\(shownName)' of routine '\(routine)' must be a type object of type '\(wanted)', not an object instance of type '\(got)'. Did you forget a 'multi'?"
 		}
 		let type = defineExceptionType(.invalidConcreteness)
 		if types.classInfo(type) != nil {
@@ -1391,9 +1412,19 @@ extension Runtime {
 			defer { heap.closeScope(scope) }
 			let expected = heap.keep(heap.makeStr(wanted))
 			let passed = heap.keep(heap.makeStr(got))
+			let routineName = heap.keep(heap.makeStr(routine))
+			let parameterName = heap.keep(heap.makeStr(shownName))
 			let made = heap.keep(
 				makeException(
-					.invalidConcreteness, message: Runtime.wrapWords(sentence), fields: [(name: "expected", value: expected), (name: "got", value: passed)]))
+					.invalidConcreteness, message: Runtime.wrapWords(sentence),
+					fields: [
+						(name: "expected", value: expected),
+						(name: "got", value: passed),
+						(name: "routine", value: routineName),
+						(name: "param", value: parameterName),
+						(name: "should-be-concrete", value: .bool(parameter.definedness == .defined)),
+						(name: "param-is-invocant", value: .bool(parameter.isInvocant)),
+					]))
 			return raise(exception: made)
 		}
 		return raiseTypeCheck(.invalidConcreteness, Runtime.wrapWords(sentence), expected: parameter.type, got: value)
@@ -1614,7 +1645,7 @@ extension Runtime {
 			"Type check failed in binding to parameter '\(name)'; expected \(expected) but got \(shown)",
 			expected: type,
 			got: value,
-			symbol: symbol
+			symbol: symbol ?? name
 		)
 	}
 
@@ -2195,6 +2226,14 @@ extension Runtime {
 		defer { heap.closeScope(scope) }
 		let record = heap.keep(makeCallRecord(arguments, dispatcher: .absent))
 		heap.setField(record.ref, CallRecordLayout.callee, callee)
+		if previous.isObject {
+			// A call that named a class keeps to the order of that class
+			// in every routine it goes on to.
+			let place = heap.field(previous.ref, CallRecordLayout.methodNext)
+			if place.isInt, place.intValue >> DeferralSupport.qualifierShift > 0 {
+				heap.setField(record.ref, CallRecordLayout.methodNext, place)
+			}
+		}
 		if chooser.isObject {
 			heap.setField(record.ref, CallRecordLayout.dispatcher, chooser)
 			let cell = heap.makeBytes(candidatesBehind(code, of: chooser.ref, arguments))
@@ -2333,6 +2372,18 @@ extension Runtime {
 			}
 			return pc
 
+		case .selfItem:
+			let given = regs[Instruction.b(word)]
+			// A container is the item already, and stays the one the
+			// method gave; nearly every other value is its own item.
+			if given.isContainer || !heap.needsItemCare(given) {
+				regs[a] = given
+				return pc
+			}
+			// The value stays in its register over the allocation.
+			regs[a] = try makeItem(given, holding: given, mode: ItemMode.always)
+			return pc
+
 		case .callWith:
 			let record = task.pointee.frames[task.pointee.frameCount - 1]
 			let site = record.constants[Instruction.wide(word)]
@@ -2455,7 +2506,13 @@ extension Runtime {
 					case .native:
 						native = entry.native
 					case .absent:
-						throw methodNotFound(name, heap.decont(registers[base]))
+						// `handles *` or `FALLBACK` of a class of the
+						// invocant, called with the arguments as they are.
+						guard let answer = try answerForMissing(name, on: heap.decont(registers[base])) else {
+							throw methodNotFound(name, heap.decont(registers[base]))
+						}
+						callee = answer
+						registers[base - 1] = callee
 					}
 				}
 			}

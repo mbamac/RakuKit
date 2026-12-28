@@ -35,10 +35,8 @@ struct NumericParentProgramTests {
 	]
 
 	@Test("new of an integer subclass calls a private method", arguments: NumericParentProgramTests.intPrivateCases)
-	func integerPrivate(_ testCase: PrintedCase) {
-		withKnownIssue("private methods are not supported") {
-			try expectListProgram(testCase)
-		}
+	func integerPrivate(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let intFailureCases: [RaisedCase] = [

@@ -219,7 +219,7 @@ extension CodeGenerator {
 	// assigned to it. The value of the term is the invocant.
 	@inline(never)
 	mutating func emitMethodCallAssignment(_ call: MethodCall, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
-		try emitExpression(call.invocant, into: target, &runtime)
+		try emitAssignmentTarget(call.invocant, into: target, &runtime)
 		let mark = nextRegister
 		let value = try allocate(at: position)
 		// The method call is generated like any other, with a name in the
@@ -243,30 +243,62 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
-	// `target .= "name"(arguments)`, which arrives as an assignment to the
-	// target of a call, by a computed name, on that very target: one
+	// The name that stands for the target of an assignment while the call
+	// on that very target is generated.
+	static func assignedInvocant(_ target: Expr) -> Expr {
+		let alias = Variable(sigil: .scalar, name: CodeGenerator.assignmentInvocantName, range: target.range)
+		return Expr(kind: .variable(alias), range: target.range)
+	}
+
+	// The call `target .= …` assigns the result of, when an assignment is
+	// one of those: a call, by a computed or a qualified name or of a
+	// piece of code, on the target itself. The target is the same
+	// expression at the same place of the source in both; in the call
+	// returned `assignedInvocant` stands for it. Nil for any other
+	// assignment.
+	@inline(never)
+	static func callOnTarget(of assignment: Assignment) -> Expr? {
+		let target = assignment.target
+		let kind: ExprKind
+		switch assignment.value.kind {
+		case .indirectMethodCall(var call) where call.invocant == target:
+			call.invocant = assignedInvocant(target)
+			kind = .indirectMethodCall(call)
+		case .qualifiedMethodCall(var call) where call.invocant == target:
+			call.invocant = assignedInvocant(target)
+			kind = .qualifiedMethodCall(call)
+		case .invocation(var call) where call.hasInvocantArgument && call.arguments.arguments.first == Argument.positional(target):
+			call.arguments.arguments[0] = .positional(assignedInvocant(target))
+			kind = .invocation(call)
+		case .call(var call) where call.hasInvocantArgument && call.arguments.arguments.first == Argument.positional(target):
+			call.arguments.arguments[0] = .positional(assignedInvocant(target))
+			kind = .call(call)
+		default:
+			return nil
+		}
+		return Expr(kind: kind, range: assignment.value.range)
+	}
+
+	// `target .= "name"(arguments)`, `target .= Type::name`, `target .= $code`
+	// and `target .= &routine`, which arrive as an assignment to the
+	// target of a call on that very target (`callOnTarget`): one
 	// expression in two places of the tree. It is evaluated once, to its
 	// container, like the invocant of `.=` with a written name; what it is
 	// (a declaration, a block) may not be run twice.
 	@inline(never)
-	mutating func emitIndirectMethodAssignment(
+	mutating func emitAssignedCall(
 		_ assignment: Assignment,
-		_ call: IndirectMethodCall,
+		_ call: Expr,
 		at position: Int,
 		into target: Register,
 		_ runtime: inout Runtime
 	) throws {
-		try emitExpression(assignment.target, into: target, &runtime)
+		try emitAssignmentTarget(assignment.target, into: target, &runtime)
 		let mark = nextRegister
 		let value = try allocate(at: position)
-		let alias = Variable(sigil: .scalar, name: CodeGenerator.assignmentInvocantName, range: call.invocant.range)
-		let rewritten = IndirectMethodCall(
-			invocant: Expr(kind: .variable(alias), range: call.invocant.range),
-			name: call.name,
-			arguments: call.arguments
-		)
+		let alias = Variable(sigil: .scalar, name: CodeGenerator.assignmentInvocantName, range: assignment.target.range)
 		pushName(alias.text, target)
-		try emitExpression(Expr(kind: .indirectMethodCall(rewritten), range: assignment.value.range), into: value, &runtime)
+		try emitExpression(call, into: value, &runtime)
 		popTopic()
 		if assignment.kind == .item {
 			builder.emit(.decont, value, value)

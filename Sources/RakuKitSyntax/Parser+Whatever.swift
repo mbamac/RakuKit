@@ -221,6 +221,32 @@ extension Parser {
 		case .methodCallAssignment(var call):
 			call.invocant = curryingWhatever(call.invocant, issues)
 			return Expr(kind: .methodCallAssignment(call), range: range)
+		case .dispatchCall, .privateMethodCall:
+			return curryingMarkedMethodCall(expression, issues)
+		default:
+			return expression
+		}
+	}
+
+	/// A method call with a mark (`*.?m`, `*!m`): what it is called on is
+	/// taken over, like the invocant of any other method call.
+	///
+	/// A function of its own, so that the closures do not lie in the
+	/// frame of the walk above.
+	@inline(never)
+	private static func curryingMarkedMethodCall(_ expression: Expr, _ issues: WhateverIssues?) -> Expr {
+		let range = expression.range
+		switch expression.kind {
+		case .dispatchCall(var call):
+			return curried([call.invocant], .both, range: range, issues: issues) {
+				call.invocant = $0[0]
+				return Expr(kind: .dispatchCall(call), range: range)
+			}
+		case .privateMethodCall(var call):
+			return curried([call.invocant], .both, range: range, issues: issues) {
+				call.invocant = $0[0]
+				return Expr(kind: .privateMethodCall(call), range: range)
+			}
 		default:
 			return expression
 		}
@@ -562,6 +588,12 @@ extension Parser {
 		case .qualifiedMethodCall(var call):
 			call.invocant = renumbered(call.invocant, by: offset)
 			return Expr(kind: .qualifiedMethodCall(call), range: range)
+		case .dispatchCall(var call):
+			call.invocant = renumbered(call.invocant, by: offset)
+			return Expr(kind: .dispatchCall(call), range: range)
+		case .privateMethodCall(var call):
+			call.invocant = renumbered(call.invocant, by: offset)
+			return Expr(kind: .privateMethodCall(call), range: range)
 		case .subscripted(var node):
 			node.base = renumbered(node.base, by: offset)
 			return Expr(kind: .subscripted(node), range: range)

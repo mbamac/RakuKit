@@ -611,8 +611,10 @@ extension Runtime {
 
 	// Whether a call of the method `entry` on `invocant` is a call on
 	// each value of a junction: the junction has no method of the name,
-	// or only the one that refuses.
-	func threadsOverInvocant(_ entry: MethodEntry, _ invocant: Value) -> Bool {
+	// or only the one that refuses. `mutating` although it changes
+	// nothing: a method that only reads is handed a copy of the whole
+	// runtime by every caller that is not inlined into.
+	mutating func threadsOverInvocant(_ entry: MethodEntry, _ invocant: Value) -> Bool {
 		guard heap.isJunction(invocant) else {
 			return false
 		}

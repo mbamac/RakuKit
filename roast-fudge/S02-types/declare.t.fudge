@@ -29,8 +29,6 @@
 #?rakukit skip 'excluded: type absent from the language'
 @@14 {
 #?rakukit skip 'stage 44: Buf'
-@@48 {
-#?rakukit skip 'stage 35: Submethod'
 # utf8 is not declared yet; the declaration and the type check go.
 @@ my utf8 $ubi;
 #?rakukit emit my $ubi; #

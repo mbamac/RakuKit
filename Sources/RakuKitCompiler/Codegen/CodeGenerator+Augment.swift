@@ -187,6 +187,35 @@ extension CodeGenerator {
 			// `has Int &.f`: code that returns the type.
 			throw notYetImplemented("An attribute with the sigil '&' declared with the type '\(constraint.text)'", at: constraint.range.lowerBound)
 		}
+		try refuseUnsupportedDelegation(of: attribute)
+	}
+
+	// Method calls with a mark, calls of private methods and `trusts`:
+	// each kind has a function of its own, so that the frame of
+	// `emitExpression` does not grow with what they will need.
+	@inline(never)
+	mutating func emitMethodFormExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		let position = expression.range.lowerBound
+		switch expression.kind {
+		case .dispatchCall(let call):
+			try emitDispatchCall(call, at: position, into: target, &runtime)
+		case .privateMethodCall(let call):
+			try emitPrivateMethodCall(call, at: position, into: target, &runtime)
+		case .trustDeclaration(let declaration):
+			try emitTrustDeclaration(declaration, at: position, into: target, &runtime)
+		default:
+			throw misplacedExpression(at: position)
+		}
+	}
+
+	// Refuses the forms of a method declaration the generator has no code
+	// for.
+	@inline(never)
+	func refuseUnsupportedForms(of method: MethodDeclaration) throws {
+		if method.name == nil, let handled = method.handles.first {
+			throw notYetImplemented("The trait 'handles' on a method without a name", at: handled.range.lowerBound)
+		}
+		_ = try delegatedNames(of: method)
 	}
 
 	// MARK: The traits of a class as a whole
@@ -263,12 +292,22 @@ extension CodeGenerator {
 		case method
 		case submethod
 		case multi
+		// `method !name`: a name of its own kind, see
+		// `Runtime.addPrivateMethodRoutineName`.
+		case privateMethod
 	}
 
 	// The native that gives a type a member: one of those that build a
 	// class, or, in a body written with `augment`, of those that add to a
 	// type whose declaration is complete.
 	func memberNative(_ kind: MemberKind, at position: Int, _ runtime: borrowing Runtime) throws -> NativeID {
+		if kind == .privateMethod {
+			let name = isAugmenting ? Runtime.augmentPrivateMethodRoutineName : Runtime.addPrivateMethodRoutineName
+			guard let native = runtime.findRoutine(name) else {
+				throw internalError("The runtime cannot give a type a private method", at: position)
+			}
+			return native
+		}
 		guard isAugmenting else {
 			switch kind {
 			case .method:
@@ -277,6 +316,8 @@ extension CodeGenerator {
 				return runtime.classIntrinsics.addSubmethod
 			case .multi:
 				return runtime.classIntrinsics.addMultiMethod
+			case .privateMethod:
+				throw internalError("The runtime cannot give a type a private method", at: position)
 			}
 		}
 		let name: String
@@ -287,6 +328,8 @@ extension CodeGenerator {
 			name = Runtime.augmentSubmethodRoutineName
 		case .multi:
 			name = Runtime.augmentMultiMethodRoutineName
+		case .privateMethod:
+			name = Runtime.augmentPrivateMethodRoutineName
 		}
 		guard let native = runtime.findRoutine(name) else {
 			throw internalError("The runtime cannot add to a type that is complete", at: position)
@@ -332,6 +375,7 @@ extension CodeGenerator {
 				)
 			}
 			augmentedTypes[position] = type
+			try notePrivateParts(of: augmentation.body, roles: augmentation.roles, named: augmentation.name, type, from: outer, &runtime)
 			let attributes = TreeSurvey.attributes(in: augmentation.body.statements, declaring: augmentation.attributeCount)
 			guard !attributes.isEmpty else {
 				continue

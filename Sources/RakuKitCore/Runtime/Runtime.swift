@@ -518,6 +518,13 @@ public struct Runtime: ~Copyable {
 		// Three native functions behind all others, and no type: the
 		// constructor every class inherits and what goes with it.
 		installCoreConstruction()
+		// Native functions alone, behind all others: private methods and
+		// the forms of a method call.
+		installCorePrivateMethods()
+		installCoreMethodForms()
+		installCoreSubmethods()
+		installCoreFallbacks()
+		installCoreSelfItems()
 	}
 
 	deinit {
@@ -702,6 +709,7 @@ public struct Runtime: ~Copyable {
 		defineCoreType("RakuKit::ForIterator", parents: [.mu], as: .forIterator)
 		defineCoreType("Failure", parents: [.nilType], as: .failure)
 		defineCoreType("Complex", parents: [.cool], as: .complex)
+		defineCoreType("Submethod", parents: [.routine], as: .submethod)
 
 		core.nilObject = types.typeObject(of: .nilType)
 		core.anyObject = types.typeObject(of: .any)
@@ -1081,6 +1089,10 @@ public struct Runtime: ~Copyable {
 				// means: its method `STORE` is given the value.
 				_ = try callMethod(symbols.intern("STORE"), on: target, [value])
 				return
+			}
+			// A type object says that it is one.
+			if target != nilValue, target.isObject, heap.header(of: target.ref).isTypeObject {
+				throw fail(.readOnlyAssignment, "Cannot modify an immutable '\(typeName(of: target))' type object")
 			}
 			// `Nil` is what an element that is not there reads as; it is
 			// named without the form a value is shown in.

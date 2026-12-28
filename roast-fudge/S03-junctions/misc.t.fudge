@@ -5,5 +5,3 @@
 # stops the file on the last assertion.
 @@ is-deeply "foo".substr-eq("f"|"b"), (True | False),   'substr-eq';
 #?rakukit skip 'stage 43: substr-eq method'
-@@ is_run "$routine (1|(2|3)):", %expected, "$routine as method-prefix";
-#?rakukit 1 todo 'stage 35: indirect method call notation'

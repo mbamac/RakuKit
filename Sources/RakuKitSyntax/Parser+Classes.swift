@@ -694,6 +694,93 @@ extension Parser {
 			acceptsPostfix: false)
 	}
 
+	/// Refuses a parameter of a method named `%_` that does not collect the
+	/// named arguments, as in `method m(:%_)`: the method takes those under
+	/// this very name without saying so. A method that collects them under
+	/// another name, or that refuses them, may use the name. The scope of
+	/// the method is the current one.
+	/// - Parameter position: Where the name of the method starts.
+	@inline(never)
+	func refuseOwnNamedRest(of signature: Signature, methodAt position: Int) throws {
+		guard !scopeFacts[scopeFacts.count - 1].takesNamedRest,
+			signature.parameters.contains(where: { $0.variable?.text == "%_" })
+		else {
+			return
+		}
+		throw makeError(
+			.custom(
+				typeName: "X::Redeclaration",
+				fields: [
+					SyntaxError.Field("symbol", .string("%_")),
+					SyntaxError.Field("postfix", .string("")),
+					SyntaxError.Field("what", .string("symbol")),
+				],
+				message: "Redeclaration of symbol '%_'."),
+			at: position)
+	}
+
+	// MARK: Trust
+
+	/// Parses `trusts Name` in a class: the type named may call the
+	/// private methods of the class. The cursor is on the keyword, which
+	/// ends at `keywordEnd`.
+	///
+	/// The word is the keyword while the program declares nothing under
+	/// it. The statement belongs to the innermost class or role around
+	/// it, wherever in the body it stands; only a class can trust. One
+	/// name follows, which has to be known: a type, also one that is only
+	/// announced, or the package every program starts in.
+	/// - Returns: The term, or nil (with the cursor unmoved) where the
+	///   word is no keyword.
+	@inline(never)
+	mutating func parseTrustDeclaration(start: Int, keywordEnd: Int) throws -> TermResult? {
+		guard environment.classify(Name("trusts")) == .unknown else {
+			return nil
+		}
+		let following = lexer.scalar(at: keywordEnd)
+		guard CharacterClass.isWhitespace(following) || following == "#" else {
+			throw makeError(.adHoc(payload: "Whitespace required after keyword 'trusts'"), at: keywordEnd)
+		}
+		guard let context = classContexts.last, context.kind == .class else {
+			throw makeError(.adHoc(payload: "Could not find target for 'trusts'"), at: keywordEnd)
+		}
+		lexer.position = keywordEnd
+		try lexer.skipWhitespace()
+		guard let (name, nameEnd) = peekQualifiedName() else {
+			throw makeError(.malformed(what: "trusts"), at: lexer.position)
+		}
+		guard isTypeName(name) || name.text == Parser.globalPackageName || standsInPackage(name) else {
+			throw makeError(.undeclared(what: "Type", symbol: name.text), at: nameEnd)
+		}
+		let type = TypeConstraint(name: name, range: SourceRange(lexer.position, nameEnd))
+		lexer.position = nameEnd
+		var probe = lexer
+		try probe.skipWhitespace()
+		if probe.peek() == "," {
+			// One statement trusts one type.
+			throw makeError(.confused(reason: "Confused"), at: nameEnd)
+		}
+		let declaration = TrustDeclaration(trusted: type, truster: context.name)
+		return TermResult(
+			expression: Expr(kind: .trustDeclaration(declaration), range: SourceRange(start, nameEnd)),
+			acceptsPostfix: false)
+	}
+
+	/// True inside the block of a package declared under the name, as in
+	/// `module M { class A { trusts M } }`: the code of the package may be
+	/// trusted although the name stands for no type.
+	func standsInPackage(_ name: Name) -> Bool {
+		return scopeFacts.contains { facts in
+			if case .package(let declared)? = facts.kind {
+				return declared == name
+			}
+			return false
+		}
+	}
+
+	/// The package every program starts in, as a type that may be trusted.
+	static let globalPackageName = "GLOBAL"
+
 	// MARK: Augmentation
 
 	/// Parses `augment class Name { … }`; the cursor is just past
@@ -1031,6 +1118,33 @@ extension Parser {
 		}
 	}
 
+	/// Notes a private method declared directly in the body of a class or
+	/// a role, and refuses a second one of its name: a type has one
+	/// private method of a name, with or without `multi` in front of it.
+	///
+	/// Private methods have names of their own: one may share its name
+	/// with a method called with a dot. They are kept among the members
+	/// with their mark in front.
+	/// - Parameters:
+	///   - name: The name of the method, without the mark.
+	///   - position: Where the name stands.
+	@inline(never)
+	mutating func notePrivateMember(_ name: String, at position: Int) throws {
+		guard !classContexts.isEmpty else {
+			return
+		}
+		let last = classContexts.count - 1
+		let key = "!" + name
+		if classContexts[last].members[key] != nil || classContexts[last].earlierSingles.contains(key) {
+			let typeName = enclosedTypeName(of: classContexts[last])
+			throw makeError(
+				.adHoc(payload: "Private method '\(name)' already declared in package \(typeName)"), at: position)
+		}
+		var use = MemberUse()
+		use.hasSingle = true
+		classContexts[last].members[key] = use
+	}
+
 	/// Reports, when the body of a class has closed, what its members
 	/// cannot share: a name that a `multi` and a method declared alone both
 	/// have, and an accessor two attributes ask for.
@@ -1216,6 +1330,7 @@ extension Parser {
 			scope: scope, name: name, nameRange: nameRange, signature: signature, roles: roles, body: body,
 			export: export)
 		declaration.isRW = context.traits.isRW
+		declaration.isHidden = context.traits.isHidden
 		declaration.attributeCount = context.attributeCount
 		declaration.adverbs = adverbs
 		declaration.parents = context.traits.parents
@@ -1275,6 +1390,11 @@ extension Parser {
 		}
 		if trait.text == "is", let wordEnd = traitWordEnd("rw", after: trait.end), lexer.scalar(at: wordEnd) != "(" {
 			traits.isRW = true
+			lexer.position = wordEnd
+			return true
+		}
+		if trait.text == "is", let wordEnd = traitWordEnd("hidden", after: trait.end), lexer.scalar(at: wordEnd) != "(" {
+			traits.isHidden = true
 			lexer.position = wordEnd
 			return true
 		}
@@ -1568,6 +1688,9 @@ extension Parser {
 		if let buildMode = rareTraits.buildMode {
 			declaration.buildMode = buildMode
 		}
+		if !rareTraits.handles.isEmpty {
+			declaration.handles = rareTraits.handles
+		}
 		if variable.sigil == .scalar, let type, type.definedness == .defined, defaultValue == nil,
 			traitDefault == nil, rareTraits.requirement == nil
 		{
@@ -1667,6 +1790,8 @@ extension Parser {
 		var elementType: TypeConstraint? = nil
 		/// What `is built` says.
 		var buildMode: AttributeBuildMode? = nil
+		/// What stands after `handles`: empty or one term.
+		var handles: [Expr] = []
 	}
 
 	/// The error for a value given to an attribute that is an array with
@@ -1842,7 +1967,9 @@ extension Parser {
 		let traits = try parseAttributeTraits(
 			sigil: .scalar, variableStart: groupStart, traitDefault: &traitDefault, isRW: &isRW,
 			deprecation: &deprecation, rare: &rareTraits)
-		if !traits.isEmpty || traitDefault != nil || rareTraits.elementType != nil || rareTraits.buildMode != nil {
+		if !traits.isEmpty || traitDefault != nil || rareTraits.elementType != nil || rareTraits.buildMode != nil
+			|| !rareTraits.handles.isEmpty
+		{
 			throw notYetImplemented("Traits other than 'is rw', 'is readonly' and 'is required' on several attributes at once", at: groupStart)
 		}
 		for index in declarations.indices {
@@ -1898,8 +2025,9 @@ extension Parser {
 	@inline(never)
 	func setReturnType(inFront type: TypeConstraint, ofMethod signature: inout Signature?, named name: String) throws {
 		guard let written = signature else {
-			throw notYetImplemented(
-				"A return type in front of a method without a signature of its own", at: type.range.lowerBound)
+			// Without a signature the method takes its invocant alone.
+			signature = Signature(parameters: [], returnType: type, range: type.range)
+			return
 		}
 		if written.returnType != nil || written.returnValue != nil {
 			throw returnTypeRedeclared(of: name, previous: type.text, at: type.range.lowerBound)
@@ -1908,18 +2036,20 @@ extension Parser {
 	}
 
 	/// Puts the return type a trait of a method gives where `-->` in its
-	/// signature would put it. A method without a signature of its own,
-	/// and one whose signature names a return type already, are not
-	/// handled.
+	/// signature would put it. A method without a signature of its own gets
+	/// one that takes the invocant alone. One whose signature names a
+	/// return type already is not handled.
 	@inline(never)
 	func setReturnType(_ type: TypeConstraint?, ofMethod signature: inout Signature?) throws {
 		guard let type else {
 			return
 		}
-		guard signature != nil, signature?.returnType == nil, signature?.returnValue == nil else {
+		if signature == nil {
+			signature = Signature(parameters: [], range: type.range)
+		}
+		guard signature?.returnType == nil, signature?.returnValue == nil else {
 			throw notYetImplemented(
-				"A return type given by a trait of a method without a signature of its own",
-				at: type.range.lowerBound)
+				"A return type given by a trait of a method whose signature names one", at: type.range.lowerBound)
 		}
 		signature?.returnType = type
 	}
@@ -1953,7 +2083,7 @@ extension Parser {
 			var probe = lexer
 			try probe.skipWhitespace()
 			guard let word = probe.peekIdentifier(), Parser.traitKeywords.contains(word.text),
-				isKeywordEnd(at: word.end)
+				isTraitKeywordEnd(word)
 			else {
 				break
 			}
@@ -1982,6 +2112,12 @@ extension Parser {
 				}
 				rare.elementType = type
 				lexer.position = type.range.upperBound
+				continue
+			}
+			if word.text == "handles" {
+				// The methods handed on to the value of the attribute.
+				lexer.position = probe.position
+				rare.handles.append(try parseHandlesTerm(traitStart: traitStart))
 				continue
 			}
 			guard word.text == "is", let written = probe.peekIdentifier() else {
@@ -2107,6 +2243,10 @@ extension Parser {
 		var deprecation: DeprecationTrait?
 		var customTraits: [CustomTrait] = []
 		var builtinTraits: [CustomTrait] = []
+		/// `!` stands in front of the name.
+		var isPrivate = false
+		/// What stands after `handles`: empty or one term.
+		var handles: [Expr] = []
 	}
 
 	/// Closes the scope of a method whose body has been read and builds
@@ -2138,6 +2278,12 @@ extension Parser {
 		if !head.value.builtinTraits.isEmpty {
 			declaration.builtinTraits = head.value.builtinTraits
 		}
+		if head.value.isPrivate {
+			declaration.isPrivate = true
+		}
+		if !head.value.handles.isEmpty {
+			declaration.handles = head.value.handles
+		}
 		return TermResult(expression: Expr(kind: .method(declaration), range: SourceRange(start, lexer.position)))
 	}
 
@@ -2156,8 +2302,13 @@ extension Parser {
 	) throws -> Boxed<MethodHead> {
 		var headEnd = lexer.position
 		try lexer.skipWhitespace()
+		var isPrivate = false
 		if lexer.peek() == "!" && CharacterClass.isIdentifierStart(lexer.peek(1)) {
-			throw notYetImplemented("Private methods", at: lexer.position)
+			// A private method: the mark is no part of its name. With a
+			// declarator or after `anon` no class gets the method, so
+			// there is nothing private about it: the mark says nothing.
+			isPrivate = scope == nil && !isDetached
+			lexer.advance()
 		}
 		if lexer.peek() == "^" && CharacterClass.isIdentifierStart(lexer.peek(1)) {
 			throw notYetImplemented("Methods of the metaobject", at: lexer.position)
@@ -2166,6 +2317,9 @@ extension Parser {
 		var name: String? = nil
 		var nameRange: SourceRange? = nil
 		var detachedName: String? = nil
+		// A method no class gets: worth a warning once its signature is
+		// read, whose errors are reported without it.
+		var isUseless = false
 		if let word = lexer.peekIdentifier() {
 			// Any word names a method, also one that is a keyword elsewhere.
 			var nameEnd = word.end
@@ -2201,6 +2355,9 @@ extension Parser {
 				name = nil
 				nameRange = nil
 			} else if let scope {
+				if scope == .our {
+					try checkPackageScope(scope, declaring: keyword.rawValue, at: range.lowerBound)
+				}
 				// With a declarator the method is a routine of the block:
 				// it is called by its name, with the invocant as an argument.
 				let symbol = RoutineSymbol(
@@ -2222,14 +2379,13 @@ extension Parser {
 						at: range.upperBound)
 				}
 			} else if isRegexMethodHome {
-				try noteMember(methodName, kind: keyword.rawValue, multiplicity: multiplicity, at: range.lowerBound)
+				if isPrivate {
+					try notePrivateMember(methodName, at: range.lowerBound)
+				} else {
+					try noteMember(methodName, kind: keyword.rawValue, multiplicity: multiplicity, at: range.lowerBound)
+				}
 			} else if classContexts.isEmpty {
-				let worry = makeError(
-					.adHoc(
-						payload: "Useless declaration of a has-scoped method in the mainline. "
-							+ "Did you mean 'my method \(methodName)'?"),
-					at: range.lowerBound)
-				worries.append(worry)
+				isUseless = true
 			}
 		} else if multiplicity != .single {
 			throw makeError(
@@ -2247,13 +2403,30 @@ extension Parser {
 		let methodScope = openScope(.method)
 		selfDepth += 1
 		callerContextUses.append(false)
+		if let context = classContexts.last, context.traits.isHidden {
+			scopeFacts[scopeFacts.count - 1].takesNamedRest = true
+		}
 		var signature: Signature? = nil
 		if lexer.peek() == "(" {
-			readsConstructorSignature = keyword == .submethod && name == "BUILD"
+			readsConstructorSignature = keyword == .submethod
 			signature = try parseSignature(ofMethod: true)
 			readsConstructorSignature = false
+			if let signature, signature.parameters.contains(where: { $0.kind == .capture || $0.collectsNamed }) {
+				scopeFacts[scopeFacts.count - 1].takesNamedRest = true
+			}
+			if let signature, let nameRange {
+				try refuseOwnNamedRest(of: signature, methodAt: nameRange.lowerBound)
+			}
 			headEnd = lexer.position
 			try lexer.skipWhitespace()
+		}
+		if isUseless, let name, let nameRange {
+			let worry = makeError(
+				.adHoc(
+					payload: "Useless declaration of a has-scoped method in the mainline. "
+						+ "Did you mean 'my method \(name)'?"),
+				at: nameRange.lowerBound)
+			worries.append(worry)
 		}
 		let traitsStart = lexer.position
 		var returnType: TypeConstraint? = typeInFront
@@ -2263,8 +2436,10 @@ extension Parser {
 			routineName: name ?? "", declaring: keyword == .submethod ? "submethod" : "method")
 		let customTraits = collectedCustomTraits
 		let builtinTraits = collectedBuiltinTraits
+		let handles = collectedHandles
 		collectedCustomTraits = []
 		collectedBuiltinTraits = []
+		collectedHandles = []
 		if associativity != nil {
 			// A method is never applied to a list of operands.
 			throw notYetImplemented("Traits on methods", at: traitsStart)
@@ -2286,6 +2461,7 @@ extension Parser {
 		return Boxed(
 			MethodHead(
 				name: name, nameRange: nameRange, detachedName: detachedName, scope: methodScope, signature: signature,
-				traits: traits, deprecation: deprecation, customTraits: customTraits, builtinTraits: builtinTraits))
+				traits: traits, deprecation: deprecation, customTraits: customTraits, builtinTraits: builtinTraits,
+				isPrivate: isPrivate, handles: handles))
 	}
 }

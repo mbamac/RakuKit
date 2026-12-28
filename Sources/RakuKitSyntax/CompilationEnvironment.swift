@@ -218,6 +218,16 @@ public protocol CompilationEnvironment: AnyObject {
 	/// - Returns: What the pragma in effect says, or nil without one.
 	func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness?
 
+	/// Tells the environment that a block of a method uses `%_`, which
+	/// stands for the named arguments of the method nobody asked for.
+	///
+	/// The variable becomes a parameter of the innermost method around
+	/// the current scope, the way ``Declaration/placeholder(_:)`` makes it
+	/// one of the current scope, and is known in every scope inside the
+	/// method from here on. The parser calls this once for a method, and
+	/// only with nothing but blocks between the two scopes.
+	func methodPlaceholderUsed(_ variable: Variable)
+
 	/// Tells the environment that the constant just declared in the
 	/// current scope has one literal as its initializer.
 	///
@@ -447,6 +457,10 @@ extension CompilationEnvironment {
 	/// Nothing: an environment that keeps no pragmas leaves every type as written.
 	public func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness? {
 		return nil
+	}
+
+	/// Does nothing: the parser keeps track of the parameters itself.
+	public func methodPlaceholderUsed(_ variable: Variable) {
 	}
 
 	/// Does nothing: an environment that judges no values ahead of the run

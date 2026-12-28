@@ -414,6 +414,9 @@ enum CoreRoles {
 		try CoreOperators.expect(1, arguments, "finish-composed-class", &runtime)
 		let type = try CoreClasses.typeArgument(&runtime, arguments[0], "finish-composed-class")
 		if let info = runtime.types.classInfo(type), !info.pointee.isComposed {
+			if info.pointee.mixinBase != .null {
+				try runtime.refuseTiedRoleMultis(in: type)
+			}
 			runtime.composeClass(type)
 		}
 		return arguments[0]
@@ -466,10 +469,17 @@ enum CoreRoles {
 			return .int(0)
 		}
 		switch step.kind {
-		case .initialize, .build, .require:
+		case .initialize, .require:
 			// A mixin is given no values from outside: an attribute its
 			// roles require has none it could be checked against.
 			return .int(0)
+		case .build:
+			// The `BUILD` its roles brought runs, without arguments; one
+			// the class inherits has run when the object was made.
+			let own = runtime.types.findMethod(runtime.classSupport.build, in: type)
+			return .int(own.owner == type ? 1 : 0)
+		case .buildTied, .tweakTied:
+			return .int(try runtime.tiedConstructorRuns(step, on: object, named: .absent) ? 1 : 0)
 		case .tweak:
 			// A `TWEAK` the class inherits has run when the object was
 			// made.
@@ -579,9 +589,46 @@ enum CoreRoles {
 	}
 
 	static func setMemberRole(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try CoreOperators.expect(2, arguments, "set-member-role", &runtime)
+		// A third argument, true, says that the body of the role in the
+		// second has come to its end.
+		guard arguments.count == 2 || arguments.count == 3 else {
+			throw runtime.fail(.invalidOperand, "set-member-role needs a class and a role")
+		}
 		let type = try CoreClasses.typeArgument(&runtime, arguments[0], "set-member-role")
-		runtime.types.classInfo(type)?.pointee.memberRole = roleArgument(&runtime, arguments[1]) ?? .null
+		guard let info = runtime.types.classInfo(type) else {
+			return arguments[0]
+		}
+		guard let written = roleArgument(&runtime, arguments[1]) else {
+			info.pointee.memberRole = .null
+			return arguments[0]
+		}
+		// The body of a role is compiled once for every parameterization
+		// and knows the role only by its name. The one it runs for is the
+		// innermost of that name among the roles being composed.
+		var place = info.pointee.composing.count - 1
+		while place >= 0 {
+			let running = info.pointee.composing[place]
+			if running == written || runtime.types.roleGroup(of: running) == written {
+				break
+			}
+			place -= 1
+		}
+		if arguments.count == 3 && arguments[2] == .bool(true) {
+			info.pointee.memberRole = .null
+			if place >= 0 {
+				info.pointee.composing.removeSubrange(place...)
+			}
+			return arguments[0]
+		}
+		var role = written
+		if place >= 0 {
+			role = info.pointee.composing[place]
+		} else if let last = info.pointee.composedRoles.last(where: { $0 == written || runtime.types.roleGroup(of: $0) == written }) {
+			// Composed by a caller that keeps no account of the bodies
+			// that run: the one composed last is the nearest guess.
+			role = last
+		}
+		info.pointee.memberRole = role
 		return arguments[0]
 	}
 
@@ -598,7 +645,11 @@ enum CoreRoles {
 	}
 
 	static func qualifiedMethod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try CoreOperators.expect(3, arguments, "qualified-method", &runtime)
+		// A fourth argument is the class the call is written in, a fifth
+		// the role, when the call stands in the body of one.
+		guard arguments.count >= 3 && arguments.count <= 5 else {
+			throw runtime.fail(.invalidOperand, "qualified-method needs an invocant, a type and a name")
+		}
 		let name = try CoreClasses.nameArgument(&runtime, arguments[2], "qualified-method")
 		let written = runtime.heap.decont(arguments[1])
 		if runtime.heap.isStr(written) {
@@ -609,7 +660,15 @@ enum CoreRoles {
 			)
 		}
 		let qualifier = try CoreClasses.typeArgument(&runtime, arguments[1], "qualified-method")
-		return try runtime.qualifiedMethod(named: name, of: qualifier, on: arguments[0])
+		var caller: TypeID?
+		if arguments.count >= 4 {
+			caller = runtime.heap.typeID(of: runtime.heap.decont(arguments[3]))
+		}
+		var callerRole: TypeID?
+		if arguments.count == 5 {
+			callerRole = roleArgument(&runtime, arguments[4])
+		}
+		return try runtime.qualifiedMethod(named: name, of: qualifier, on: arguments[0], from: caller, inRole: callerRole)
 	}
 
 	// MARK: Methods of every object
@@ -703,6 +762,10 @@ enum CoreRoles {
 	// `.^methods`, with `:local` and `:all`.
 	static func howMethods(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let type = CoreClasses.subject(&runtime, arguments)
+		if flag(&runtime, arguments[2], "private") {
+			// Private methods are no methods this question knows of.
+			throw runtime.raise(.adHoc, "Unexpected named argument 'private' passed")
+		}
 		let local = flag(&runtime, arguments[2], "local")
 		let all = flag(&runtime, arguments[2], "all")
 		var methods: [Value] = []
@@ -1138,6 +1201,16 @@ extension Runtime {
 		guard let info = types.classInfo(type) else {
 			throw fail(.invalidOperand, "A role can only be composed into a class")
 		}
+		if isDirect {
+			// The class asks itself: no body of a role is running for it.
+			info.pointee.composing = []
+		} else if let asker = info.pointee.composing.last, asker != role,
+			!info.pointee.roleAskers.contains(where: { $0.role == role && $0.asker == asker })
+		{
+			// Remembered also for a role the class has composed before:
+			// the role that asks does it all the same.
+			info.pointee.roleAskers.append((role: role, asker: asker))
+		}
 		if info.pointee.composedRoles.contains(role) {
 			return .absent
 		}
@@ -1163,6 +1236,9 @@ extension Runtime {
 		// of the class, unless they are already.
 		try adoptParents(of: role, into: type)
 		info.pointee.composedRoles.append(role)
+		// The body runs next, and says when it has ended
+		// (`CoreRoles.setMemberRole`).
+		info.pointee.composing.append(role)
 		if isDirect {
 			info.pointee.roles.append(role)
 		}
@@ -1229,55 +1305,412 @@ extension Runtime {
 	///   the class has replaced it since.
 	/// - Throws: ``Raise`` when the invocant does not pass for the type,
 	///   when there is no such method, and for a method written in Swift.
-	public mutating func qualifiedMethod(named name: String, of written: TypeID, on invocant: Value) throws(Raise) -> Value {
+	///
+	/// A role is looked for in the class the call is written in first
+	/// (`caller`: that class, or the class the role around the call was
+	/// composed into), when that class does the role, and in the type of
+	/// the invocant otherwise. In a class the search goes: the role
+	/// itself among the roles composed directly; a parameterization of
+	/// it among them, which has to be the only one; the roles those
+	/// roles do; then the parents of the class, in their order.
+	///
+	/// A call written in the body of a role (`callerRole`, the role by its
+	/// name) looks before all that among the roles its own role does, as
+	/// that role was composed into `caller`: the role itself, then a
+	/// parameterization of it, which again has to be the only one.
+	public mutating func qualifiedMethod(
+		named name: String,
+		of written: TypeID,
+		on invocant: Value,
+		from caller: TypeID? = nil,
+		inRole callerRole: TypeID? = nil
+	) throws(Raise) -> Value {
 		let subject = heap.decont(invocant)
 		let type = heap.typeID(of: subject)
 		// One of the built-in roles that stand in as types names the role
-		// that brought its methods, for an invocant that composed it.
+		// that brought its methods, for an invocant that composed it. The
+		// table is asked here first: nearly no qualifier is such a role,
+		// and the question behind it is not a cheap one.
 		var qualifier = written
-		if type != .null, let companion = builtinRoleCompanion(of: written), types.isSubtype(type, of: companion) {
+		if types.isSubset(qualifier) {
+			// A subset has no methods of its own: it names those of the
+			// type it narrows.
+			qualifier = types.subsetBase(of: qualifier)
+		}
+		if type != .null, builtinRoles[written.raw] != nil, let companion = builtinRoleCompanion(of: written),
+			types.isSubtype(type, of: companion)
+		{
 			qualifier = companion
 		}
 		guard type != .null, types.isSubtype(type, of: qualifier) else {
-			throw raise(
-				.invalidQualifier,
-				"Cannot dispatch to method \(name) on \(types.name(of: qualifier)) because it is not inherited or done by \(typeName(of: subject))"
-			)
-		}
-		// A type the invocant has, but without such a method, fails the
-		// same way as a type it has not.
-		let missing = "Cannot dispatch to method \(name) on \(types.name(of: qualifier)) because it is not inherited or done by \(typeName(of: subject))"
-		guard let symbol = symbols.lookup(name) else {
-			throw raise(.invalidQualifier, missing)
-		}
-		if types.isRole(qualifier) {
-			for member in types.mro(of: type) {
-				guard let info = types.classInfo(member) else {
-					continue
-				}
-				// The last one a role added under the name is the one a
-				// call would have found.
-				for entry in info.pointee.roleMethods.reversed() where entry.name == symbol {
-					if entry.role == qualifier || types.roleGroup(of: entry.role) == qualifier {
-						return .object(entry.code)
-					}
-				}
+			if type != .null, let method = methodOfBuiltinRole(qualifier, named: name, on: type) {
+				return method
 			}
-			throw raise(.invalidQualifier, missing)
+			throw invalidQualifier(name, qualifier, subject)
 		}
-		let entry = types.findMethod(symbol, in: qualifier)
+		// Also a name no method has: a `FALLBACK` answers for it.
+		let symbol = symbols.intern(name)
+		if types.isRole(qualifier) {
+			var start = type
+			if let caller, caller != .null, types.isSubtype(caller, of: qualifier), types.isSubtype(type, of: caller) {
+				start = caller
+			} else if types.isRole(type) {
+				// The role itself as the invocant: its methods are those
+				// of the class that stands in for it.
+				start = try composedPun(of: type)
+			}
+			var found: (owner: TypeID, role: TypeID)? = nil
+			if let callerRole, callerRole != .null, start == caller {
+				found = try concretization(of: qualifier, askedBy: callerRole, in: start)
+			}
+			if found == nil {
+				found = try concretization(of: qualifier, in: start, depth: 0)
+			}
+			// A type the invocant has, but without such a method, fails
+			// the same way as a type it has not.
+			guard let found, let method = try roleMethodOrInherited(symbol, named: name, broughtBy: found.role, to: found.owner) else {
+				throw invalidQualifier(name, qualifier, subject)
+			}
+			return method
+		}
+		var entry = types.findMethod(symbol, in: qualifier)
+		if !entry.isPresent, builtinRoles[qualifier.raw] != nil {
+			// A built-in role that stands in as a type has no methods of
+			// its own here: what it brings is what the type of the
+			// invocant, which does it, has under the name.
+			entry = types.findMethod(symbol, in: type)
+			if entry.kind == .code {
+				return .object(entry.code)
+			}
+		}
 		guard entry.kind == .code else {
 			if entry.kind == .native {
 				// A method written in Swift: code that hands the invocant
 				// and the arguments on to it.
-				guard let callable = callableValue(of: entry.native, named: name) else {
+				guard let callable = callableValue(of: entry.native, named: name, ofMethod: true) else {
 					throw raise(.notYetImplemented, "The built-in method '\(name)' called by a qualified name not yet implemented. Sorry.")
 				}
 				return callable
 			}
-			throw raise(.invalidQualifier, missing)
+			if let answer = try answerForMissing(symbol, in: qualifier, on: subject) {
+				return answer
+			}
+			throw invalidQualifier(name, qualifier, subject)
 		}
-		return .object(entry.code)
+		return qualifiedCallee(.object(entry.code), of: qualifier, on: type)
+	}
+
+	// The method one of the built-in roles that stand in as types brings to
+	// a built-in type that does it (`@a.Positional::of`, `5.Real::Num`): what
+	// the type has under the name, when the name is one of the role's own.
+	// Nil for any other name, for a type that does not do the role, and for
+	// a method a class of the program declares, which is not the role's.
+	@inline(never)
+	mutating func methodOfBuiltinRole(_ role: TypeID, named name: String, on type: TypeID) -> Value? {
+		guard let builtin = builtinRoles[role.raw], Runtime.builtinRole(builtin, brings: name), typeConforms(type, to: role),
+			let symbol = symbols.lookup(name)
+		else {
+			return nil
+		}
+		let entry = types.findMethod(symbol, in: type)
+		guard entry.isPresent, !types.isClass(entry.owner) else {
+			return nil
+		}
+		if entry.kind == .code {
+			return .object(entry.code)
+		}
+		return callableValue(of: entry.native, named: name, ofMethod: true)
+	}
+
+	// Whether a method of a built-in type is one a built-in role brings: the
+	// methods every object has, and those the type declares beside its
+	// roles, are not reached through the name of the role.
+	static func builtinRole(_ role: BuiltinRole, brings name: String) -> Bool {
+		switch role {
+		case .positional:
+			return name == "of"
+		case .associative:
+			return name == "of" || name == "keyof"
+		case .callable:
+			return name == "of" || name == "returns"
+		case .iterable:
+			return name == "flat" || name == "lazy" || name == "hyper" || name == "race"
+		case .stringy:
+			return false
+		case .numeric:
+			return numericRoleMethods.contains(name)
+		case .real:
+			return numericRoleMethods.contains(name) || realRoleMethods.contains(name)
+		case .rational:
+			return numericRoleMethods.contains(name) || realRoleMethods.contains(name) || rationalRoleMethods.contains(name)
+		}
+	}
+
+	static let numericRoleMethods: Set<String> = ["FatRat", "exp", "log", "log10", "log2", "pred", "succ", "roots"]
+	static let realRoleMethods: Set<String> = [
+		"Bridge", "Complex", "Int", "Num", "Rat", "abs", "base", "ceiling", "cis", "conj", "floor", "isNaN", "polymod",
+		"rand", "round", "sign", "truncate", "unpolar", "sin", "cos", "tan", "sec", "cosec", "cotan", "asin", "acos",
+		"atan", "atan2", "asec", "acosec", "acotan", "sinh", "cosh", "tanh", "sech", "cosech", "cotanh", "asinh",
+		"acosh", "atanh", "asech", "acosech", "acotanh",
+	]
+	static let rationalRoleMethods: Set<String> = ["Range", "base-repeating", "is-prime", "narrow", "norm", "nude"]
+
+	// The class that stands in for a role, with the role composed into
+	// it: a call that names the role on the role itself can be the first
+	// use of that class, before any code the compiler wrote has composed
+	// it. The body of the role runs here then.
+	@inline(never)
+	mutating func composedPun(of role: TypeID) throws(Raise) -> TypeID {
+		let pun = try punType(of: role)
+		guard let info = types.classInfo(pun), !info.pointee.isComposed else {
+			return pun
+		}
+		try requireNativeStack()
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let body = heap.keep(try beginComposition(of: role, into: pun))
+		if !body.isAbsent {
+			// The arguments of the role are kept alive by the role.
+			var arguments: [Value] = [.object(types.typeObject(of: pun))]
+			arguments.append(contentsOf: roleArguments(of: role))
+			_ = try call(body, arguments)
+		}
+		if let info = types.classInfo(pun), !info.pointee.isComposed {
+			composeClass(pun)
+		}
+		return pun
+	}
+
+	// Refuses a class made for a mixin in which two roles that know
+	// nothing of each other brought a `multi` candidate with one
+	// signature: such a class has no body that could settle the tie, and
+	// no compiler saw its roles together. `BUILD` and `TWEAK` do not tie:
+	// the construction of an object calls the one of every role.
+	@inline(never)
+	mutating func refuseTiedRoleMultis(in type: TypeID) throws(Raise) {
+		guard let info = types.classInfo(type), !info.pointee.roleMethods.isEmpty else {
+			return
+		}
+		var dispatchers: [(name: Symbol, code: ObjRef)] = []
+		for name in info.pointee.submethodOrder {
+			if let entry = info.pointee.submethods[name], entry.kind == .code, heap.isDispatcher(.object(entry.code)) {
+				dispatchers.append((name: name, code: entry.code))
+			}
+		}
+		for name in types.ownMethodNames(of: type) {
+			let entry = types.ownMethod(name, of: type)
+			if entry.kind == .code, heap.isDispatcher(.object(entry.code)) {
+				dispatchers.append((name: name, code: entry.code))
+			}
+		}
+		for (name, dispatcher) in dispatchers where name != classSupport.build && name != classSupport.tweak {
+			let list = heap.field(dispatcher, DispatcherLayout.candidates).ref
+			let count = heap.listCount(list)
+			var left = 0
+			while left < count {
+				let first = heap.listSlot(list, Int64(left))
+				left += 1
+				guard first.isObject, heap.isInvocable(first),
+					let bringer = info.pointee.roleMethods.first(where: { $0.name == name && $0.code == first.ref })?.role
+				else {
+					continue
+				}
+				let parameters = heap.parameters(of: heap.codeObject(of: first.ref))
+				var right = left
+				while right < count {
+					let second = heap.listSlot(list, Int64(right))
+					right += 1
+					guard second.isObject, heap.isInvocable(second),
+						let other = info.pointee.roleMethods.first(where: { $0.name == name && $0.code == second.ref })?.role,
+						other != bringer, !types.isSubtype(other, of: bringer), !types.isSubtype(bringer, of: other),
+						Runtime.haveSameSignature(parameters, heap.parameters(of: heap.codeObject(of: second.ref)), ignoringInvocant: true)
+					else {
+						continue
+					}
+					let owner = types.name(of: type)
+					throw raise(
+						ExceptionName("X::Role::Unresolved::Multi"),
+						"Multi method '\(symbols.name(of: name))' with signature :\(describeSignature(second.ref))' must be resolved by class \(owner) because it exists in multiple roles (\(types.name(of: other)), \(types.name(of: bringer)))"
+					)
+				}
+			}
+		}
+	}
+
+	// The failure of a call that names a type the invocant has nothing to
+	// do with, or one without the method. The sentence is made here, on
+	// the way of the failure alone.
+	@inline(never)
+	mutating func invalidQualifier(_ name: String, _ qualifier: TypeID, _ subject: Value) -> Raise {
+		let message =
+			"Cannot dispatch to method \(name) on \(types.name(of: qualifier)) because it is not inherited or done by \(typeName(of: subject))"
+		guard !subject.isAbsent else {
+			return raise(.invalidQualifier, message)
+		}
+		// The invocant lies in a register of the call, or in a container
+		// one of them holds.
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let method = heap.keep(heap.makeStr(name))
+		let made = heap.keep(
+			makeException(
+				.invalidQualifier, message: message,
+				fields: [
+					(name: "method", value: method),
+					(name: "invocant", value: subject),
+					(name: "qualifier-type", value: .object(types.typeObject(of: qualifier))),
+				]))
+		return raise(exception: made)
+	}
+
+	// The method a role brought to a class under a name, or, when it
+	// brought none, the one a role it does brought, the nearest first.
+	@inline(never)
+	mutating func roleMethodOrInherited(_ symbol: Symbol, named name: String, broughtBy role: TypeID, to owner: TypeID) throws(Raise) -> Value? {
+		var waiting = [role]
+		var seen: [TypeID] = []
+		while !waiting.isEmpty {
+			let next = waiting.removeFirst()
+			if seen.contains(next) {
+				continue
+			}
+			seen.append(next)
+			if let method = try roleMethod(symbol, named: name, broughtBy: next, to: owner) {
+				return method
+			}
+			guard let info = types.classInfo(owner) else {
+				return nil
+			}
+			for link in info.pointee.roleAskers where link.asker == next {
+				waiting.append(link.role)
+			}
+		}
+		return nil
+	}
+
+	// The role a qualifier stands for among the roles another role does:
+	// `callerRole` is that other role by its name, and `type` the class
+	// its body ran for. Nil when the class has not composed exactly one
+	// role of that name, or that one asked for nothing the qualifier
+	// names: the search of the class decides then.
+	@inline(never)
+	mutating func concretization(of qualifier: TypeID, askedBy callerRole: TypeID, in type: TypeID) throws(Raise) -> (owner: TypeID, role: TypeID)? {
+		guard let info = types.classInfo(type), !info.pointee.roleAskers.isEmpty else {
+			return nil
+		}
+		var asker = TypeID.null
+		for role in info.pointee.composedRoles where role == callerRole || types.roleGroup(of: role) == callerRole {
+			if asker != .null {
+				// Two parameterizations of the role share the code of
+				// the call, which cannot tell them apart.
+				return nil
+			}
+			asker = role
+		}
+		guard asker != .null else {
+			return nil
+		}
+		var only = TypeID.null
+		for link in info.pointee.roleAskers where link.asker == asker {
+			if link.role == qualifier {
+				return (owner: type, role: qualifier)
+			}
+			if types.roleGroup(of: link.role) == qualifier {
+				if only != .null && only != link.role {
+					throw raise(.adHoc, "Ambiguous concretization lookup for \(types.name(of: qualifier))")
+				}
+				only = link.role
+			}
+		}
+		return only == .null ? nil : (owner: type, role: only)
+	}
+
+	// The role a qualifier stands for in a class, and the class that
+	// composed it: see `qualifiedMethod`. Nil when neither the class nor
+	// anything it inherits from has composed the role.
+	@inline(never)
+	mutating func concretization(of qualifier: TypeID, in type: TypeID, depth: Int) throws(Raise) -> (owner: TypeID, role: TypeID)? {
+		guard depth < 64 else {
+			return nil
+		}
+		if let info = types.classInfo(type) {
+			let direct = info.pointee.roles
+			if direct.contains(qualifier) {
+				return (owner: type, role: qualifier)
+			}
+			// The role named without arguments stands for the one
+			// parameterization the class has composed.
+			var only = TypeID.null
+			for role in direct where types.roleGroup(of: role) == qualifier {
+				if only != .null && only != role {
+					throw raise(.adHoc, "Ambiguous concretization lookup for \(types.name(of: qualifier))")
+				}
+				only = role
+			}
+			if only != .null {
+				return (owner: type, role: only)
+			}
+			// The roles the roles of the class asked for, in the order
+			// they were composed.
+			for role in info.pointee.composedRoles where role == qualifier || types.roleGroup(of: role) == qualifier {
+				return (owner: type, role: role)
+			}
+		}
+		for parent in types.parents(of: type) {
+			if let found = try concretization(of: qualifier, in: parent, depth: depth + 1) {
+				return found
+			}
+		}
+		return nil
+	}
+
+	// The method a role brought to a class under a name, whether or not
+	// the class still has it: the code, or, for `multi` candidates, a
+	// dispatcher of the candidates of that role alone. Nil when the role
+	// brought nothing under the name. The result is not rooted.
+	@inline(never)
+	mutating func roleMethod(_ symbol: Symbol, named name: String, broughtBy role: TypeID, to owner: TypeID) throws(Raise) -> Value? {
+		guard let info = types.classInfo(owner) else {
+			return nil
+		}
+		var codes: [ObjRef] = []
+		for entry in info.pointee.roleMethods where entry.name == symbol && entry.role == role {
+			if !codes.contains(entry.code) {
+				codes.append(entry.code)
+			}
+		}
+		if codes.isEmpty {
+			// Methods remembered under the name of the role alone, or
+			// under a parameterization the class composed in place of the
+			// role as it was named.
+			let group = types.roleGroup(of: role)
+			for entry in info.pointee.roleMethods where entry.name == symbol {
+				guard entry.role == group || (group == role && types.roleGroup(of: entry.role) == role) else {
+					continue
+				}
+				if !codes.contains(entry.code) {
+					codes.append(entry.code)
+				}
+			}
+		}
+		guard let last = codes.last else {
+			return nil
+		}
+		// The last one a role added under the name is the one a call
+		// would have found, unless the name is a `multi` of the class.
+		let own = types.ownMethod(symbol, of: owner)
+		guard codes.count > 1, own.kind == .code, heap.isDispatcher(.object(own.code)) else {
+			return .object(last)
+		}
+		// Several under one name are the candidates of a `multi`; the
+		// class keeps each of them alive.
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let dispatcher = heap.keep(makeDispatcher(name: name))
+		for code in codes {
+			try addCandidate(.object(code), to: dispatcher)
+		}
+		return dispatcher
 	}
 
 	// MARK: Mixins and puns
@@ -1446,6 +1879,7 @@ extension Runtime {
 			}
 			if inPlace {
 				heap.headerPointer(Int(subject.ref.index)).pointee.typeID = type
+				try callThroughMixin(subject, was: header.typeID)
 				return subject
 			}
 			// The original is rooted by the caller.
@@ -1461,7 +1895,18 @@ extension Runtime {
 				heap.setField(copy, field, heap.field(subject.ref, field))
 				field += 1
 			}
-			return .object(copy)
+			let scope = heap.openScope()
+			defer { heap.closeScope(scope) }
+			let mixed = heap.keep(.object(copy))
+			try callThroughMixin(mixed, was: header.typeID)
+			return mixed
+		}
+		if header.payloadKind == .dispatcher, inPlace, types.slotCount(of: type) == 0 {
+			// A `multi` routine as a whole: like a closure, it is what it
+			// holds.
+			heap.headerPointer(Int(subject.ref.index)).pointee.typeID = type
+			try callThroughMixin(subject, was: header.typeID)
+			return subject
 		}
 		if header.payloadKind == .null, types.slotCount(of: type) == 0,
 			types.isSubtype(header.typeID, of: classSupport.attributeType) || isVariableObjectType(header.typeID)

@@ -230,12 +230,24 @@ extension CodeGenerator {
 				}
 			}
 			classTypes[position] = type
+			if declaration.isGrammar {
+				grammarTypes.insert(type.raw)
+			}
 			declared.append((type: type, fullName: fullName))
 			try declareClassTraits(declaration, type, from: outer, &runtime)
 			try declareTypeVersion(declaration.adverbs, of: type, &runtime)
 			try checkRoles(of: declaration, type, from: outer, &runtime)
+			try refuseMixedCandidates(of: declaration, type, from: outer, runtime)
 		}
 		try settleRoleParents(isFinal: true, &runtime)
+		// The private methods and the trust of each class: a call may
+		// stand in front of the class it names.
+		for (index, declaration) in declarations.enumerated() {
+			guard let outer = environment.parent(of: declaration.body.scope) else {
+				continue
+			}
+			try notePrivateParts(of: declaration.body, roles: declaration.roles, named: declaration.name, declared[index].type, from: outer, &runtime)
+		}
 		try declareSubsets(survey.subsets, &runtime)
 		for index in declarations.indices where declarations[index].attributeCount > 0 {
 			let made = declared[index]
@@ -510,11 +522,15 @@ extension CodeGenerator {
 				declared.definedness = CodeGenerator.descriptorDefinedness(of: constraint)
 			}
 		}
-		if runtime.declareAttribute(declared, in: type) == nil {
+		guard let index = runtime.declareAttribute(declared, in: type) else {
 			throw internalError(
 				"Package '\(className)' already has an attribute named '\(attribute.storageName)'",
 				at: attribute.variable.range.lowerBound
 			)
+		}
+		if !attribute.handles.isEmpty {
+			// `handles *`, the one form that is not refused above.
+			runtime.delegateAll(toAttribute: index, of: type)
 		}
 	}
 
@@ -627,8 +643,47 @@ extension CodeGenerator {
 		let position = block.range.lowerBound
 		try enterScope(block.scope, block.statements, at: position, &runtime)
 		try emitPackageRoutines(of: block.scope, block.statements, at: position, &runtime)
+		try emitPackageMethods(of: block.scope, block.statements, &runtime)
 		scopeChain.removeLast()
 		preEntered.insert(block.scope)
+	}
+
+	// The methods a package that is no class declares with `our`: routines
+	// of its block, made with the others at its entry, and known under its
+	// name as well. No class asks anything of their invocant.
+	@inline(never)
+	mutating func emitPackageMethods(of scope: ScopeID, _ statements: [Statement], _ runtime: inout Runtime) throws {
+		let prefix = packagePrefix(of: scope)
+		guard !prefix.isEmpty else {
+			return
+		}
+		let outerClass = currentClass
+		currentClass = nil
+		defer { currentClass = outerClass }
+		for method in TreeSurvey.methods(in: statements) where method.scope == .our && method.multiplicity == .single {
+			guard let name = method.name, let home = variableRegisters[scope]?["&" + name],
+				filledMethodHomes.insert(method.body.range.lowerBound).inserted
+			else {
+				continue
+			}
+			let function = try compileMethod(method, &runtime)
+			setLine(method.body.range.lowerBound)
+			emitClosure(function, into: home)
+			try emitPackageMethod(named: name, prefix: prefix, from: home, at: method.body.range.lowerBound, &runtime)
+		}
+	}
+
+	// Puts a method declared with `our` into the variable of its package
+	// that a call written with the package reads.
+	@inline(never)
+	mutating func emitPackageMethod(named name: String, prefix: String, from home: Register, at position: Int, _ runtime: inout Runtime) throws {
+		let container = runtime.globalVariable("&" + prefix + name)
+		let mark = nextRegister
+		let holder = try allocate(at: position)
+		let pooled = builder.constant(rooted: container)
+		builder.emit(.loadConst, holder, pooled)
+		builder.emit(.assign, holder, home)
+		release(to: mark)
 	}
 
 	// The routines a package or a class declares with `our` are known under
@@ -888,14 +943,25 @@ extension CodeGenerator {
 		_ runtime: inout Runtime
 	) throws -> Set<String> {
 		let methods = TreeSurvey.methods(in: statements)
+		directMethodPlaces.formUnion(methods.map { $0.body.range.lowerBound })
+		let outerNested = nestedMethods
+		nestedMethods = type.map { NestedMethods(owner: $0) }
+		defer { nestedMethods = outerNested }
 		var declaredNames: Set<String> = []
 		var singles: Set<String> = []
+		// The names declared `our multi method`, each as often as it was.
+		var packageMultiNames: [(name: String, position: Int)] = []
 
 		for method in methods where method.scope != nil {
 			guard let name = method.name else {
 				continue
 			}
 			let position = method.nameRange?.lowerBound ?? method.body.range.lowerBound
+			if CodeGenerator.isPackageMulti(method) {
+				// A candidate of the class like any other; the package
+				// gets the dispatcher below.
+				continue
+			}
 			guard method.multiplicity == .single else {
 				throw notYetImplemented("A multi method declared with 'my' or 'our'", at: position)
 			}
@@ -910,13 +976,7 @@ extension CodeGenerator {
 			if method.scope == .our, !prefix.isEmpty {
 				// Known under the name of its package too, like a
 				// routine declared with `our` (`emitPackageRoutines`).
-				let container = runtime.globalVariable("&" + prefix + name)
-				let mark = nextRegister
-				let holder = try allocate(at: position)
-				let pooled = builder.constant(rooted: container)
-				builder.emit(.loadConst, holder, pooled)
-				builder.emit(.assign, holder, home)
-				release(to: mark)
+				try emitPackageMethod(named: name, prefix: prefix, from: home, at: position, &runtime)
 			}
 		}
 
@@ -925,8 +985,14 @@ extension CodeGenerator {
 				continue
 			}
 			let position = method.nameRange?.lowerBound ?? method.body.range.lowerBound
-			guard method.keyword == .method else {
-				throw notYetImplemented("A proto submethod", at: position)
+			// A `proto submethod` is the `proto` of a dispatcher of the
+			// class's own, which starts without candidates.
+			var dispatcherNative = runtime.classIntrinsics.methodDispatcher
+			if method.keyword == .submethod {
+				dispatcherNative = try submethodNative(Runtime.submethodDispatcherRoutineName, at: position, runtime)
+			}
+			guard !method.isPrivate else {
+				throw notYetImplemented("A private proto method", at: position)
 			}
 			if type != nil {
 				// The candidates join a dispatcher that is made here.
@@ -940,31 +1006,57 @@ extension CodeGenerator {
 			try emitClassObject(type, into: window, at: position)
 			let text = builder.constant(string: name)
 			builder.emit(.loadConst, window.advanced(by: 1), text)
-			builder.emitCallNative(runtime.classIntrinsics.methodDispatcher, window, argumentCount: 2)
+			builder.emitCallNative(dispatcherNative, window, argumentCount: 2)
 			emitClosure(function, into: window.advanced(by: 1))
 			builder.emitCallNative(runtime.intrinsics.setProto, window, argumentCount: 2)
 			release(to: mark)
 		}
 
-		for method in methods where method.scope == nil && method.multiplicity != .proto {
+		for method in methods where (method.scope == nil || CodeGenerator.isPackageMulti(method)) && method.multiplicity != .proto {
 			guard let name = method.name else {
 				continue
 			}
 			let position = method.nameRange?.lowerBound ?? method.body.range.lowerBound
+			defer {
+				if CodeGenerator.isPackageMulti(method) {
+					// The statement of the declaration has nothing left
+					// to make.
+					filledMethodHomes.insert(method.body.range.lowerBound)
+					if type != nil {
+						packageMultiNames.append((name: name, position: position))
+					}
+				}
+			}
 			if type == nil && CodeGenerator.isStub(method) {
 				// A method a role only asks for: the class gets it from
 				// elsewhere, which was checked when the class was declared.
 				continue
 			}
+			if method.isPrivate {
+				try emitPrivateMethod(method, named: name, type, at: position, &runtime)
+				continue
+			}
+			if !method.handles.isEmpty {
+				try emitDelegates(
+					of: method, in: statements, type, packageName: packageName, singles: &singles, taken: &declaredNames, &runtime)
+			}
 			declaredNames.insert(name)
 			let native: NativeID
 			if method.multiplicity == .multi {
-				guard method.keyword == .method else {
-					throw notYetImplemented("A multi submethod", at: position)
+				if method.keyword == .submethod {
+					native = try submethodNative(Runtime.addMultiSubmethodRoutineName, at: position, runtime)
+					if type != nil {
+						// The candidates join a dispatcher that is made
+						// when the first of them is added.
+						spoilEarlyBuild()
+					}
+				} else {
+					native = try memberNative(.multi, at: position, runtime)
 				}
-				native = try memberNative(.multi, at: position, runtime)
 			} else {
-				let key = method.keyword.rawValue + " " + name
+				// Methods and submethods of a class share their names;
+				// the failure names the kind of the second one.
+				let key = name
 				if singles.contains(key) {
 					throw SyntaxError(
 						.custom(
@@ -996,6 +1088,13 @@ extension CodeGenerator {
 			try emitClassCall(native, type, name: name, function: function, at: position)
 			noteEarlyMember(native, type, name: name, function, at: position, runtime)
 		}
+		var packaged: Set<String> = []
+		for entry in packageMultiNames where packaged.insert(entry.name).inserted {
+			try emitPackageMultiMethod(entry.name, of: scope, type, at: entry.position, &runtime)
+		}
+		if let type {
+			try emitNestedMethods(of: type, &runtime)
+		}
 		// The regexes declared as methods: `token`, `rule`, `regex`.
 		let regexNames = try emitRegexMethods(statements, type, &runtime)
 		if type != nil, !regexNames.isEmpty {
@@ -1009,6 +1108,7 @@ extension CodeGenerator {
 
 	// `handlesTraits`: see `compileRoutine`.
 	mutating func compileMethod(_ declaration: MethodDeclaration, handlesTraits: Bool = false, _ runtime: inout Runtime) throws -> CompiledFunction {
+		try refuseUnsupportedForms(of: declaration)
 		if !handlesTraits {
 			try refuseCustomTraits(declaration.customTraits, on: "a method")
 			try refuseBuiltinTraits(declaration.builtinTraits, on: "a method")
@@ -1022,14 +1122,18 @@ extension CodeGenerator {
 		case .proto:
 			role = .proto
 		}
+		let outerIsPrivate = generatesPrivateMethod
+		generatesPrivateMethod = declaration.isPrivate
+		defer { generatesPrivateMethod = outerIsPrivate }
 		return try compileFunction(
 			kind: .routine,
 			name: declaration.name ?? declaration.detachedName ?? "",
 			body: declaration.body,
 			signature: handlesTraits ? CodeGenerator.withoutParameterTraits(declaration.signature) : declaration.signature,
-			closureType: .method,
+			closureType: declaration.keyword == .submethod ? .submethod : .method,
 			role: role,
 			isMethod: true,
+			isLexicalMethod: declaration.scope != nil && !CodeGenerator.isPackageMulti(declaration),
 			isDefault: declaration.isDefault,
 			marks: CodeGenerator.marks(of: declaration.traits, usesCallerContext: declaration.usesCallerContext),
 			returnsRaw: declaration.traits.returnsContainer,
@@ -1051,23 +1155,64 @@ extension CodeGenerator {
 	// method by the type of the invocant, so nothing is checked on the way
 	// in, and a method whose signature needs no binding keeps the short
 	// way; only an invocant that has to be an instance, or a type object,
-	// asks for the binding.
+	// asks for the binding. The method called as a value is another
+	// matter: the code is marked (`invocantIsFoundByType`), and such a call
+	// has its first argument checked without the method call paying.
+	//
+	// A method declared with `my` or `our` (`isRoutine`) is called with
+	// whatever stands first among the arguments, so its class is asked for.
 	//
 	// Returns whether it does.
-	mutating func emitInvocant(_ invocant: Parameter?, scope: ScopeID, isCandidate: Bool, at position: Int, _ runtime: inout Runtime) throws -> Bool {
-		var info = ParameterInfo(name: invocant?.variable?.text ?? invocant?.sigilless?.name ?? "", type: currentClass ?? .mu)
+	mutating func emitInvocant(
+		_ invocant: Parameter?,
+		scope: ScopeID,
+		isCandidate: Bool,
+		isRoutine: Bool,
+		at position: Int,
+		_ runtime: inout Runtime
+	) throws -> Bool {
+		var home = currentClass ?? .mu
+		if !isCandidate, grammarTypes.contains(home.raw) {
+			// The methods of a grammar say nothing about their invocant.
+			home = .mu
+		}
+		var info = ParameterInfo(name: invocant?.variable?.text ?? invocant?.sigilless?.name ?? "", type: home)
 		info.isInvocant = true
-		var binds = false
+		var binds = isRoutine && !isCandidate && info.name.isEmpty && home != .mu
 		if let invocant {
 			try refuseUnsupportedForms(of: invocant, asInvocant: true)
+			try refuseInvocantTraits(invocant)
+			if !isCandidate, !info.name.isEmpty, invocant.type == nil, home == .mu || runtime.types.isSubtype(home, of: .any) {
+				// An invocant with a name of its own and no type takes
+				// anything.
+				info.type = .any
+			}
+			// `method m(@s:)`: the class has to pass for what the sigil
+			// asks, which only the binding looks at.
+			switch invocant.variable?.sigil ?? invocant.anonymousSigil ?? .scalar {
+			case .scalar, .code:
+				break
+			case .array:
+				info.sigil = .array
+				binds = true
+			case .hash:
+				info.sigil = .hash
+				binds = true
+			}
 			if invocant.type?.name.text == CodeGenerator.composingClassTypeName
 				|| invocant.type?.name.text == CodeGenerator.currentRoleTypeName
 			{
 				// The class the method stands in, or the role it is
 				// written in, which that class does: the type the
 				// invocant has anyway.
+				info.type = home
 			} else if let type = try parameterType(invocant, runtime) {
 				info.type = type
+				// A type the class does not pass for is not known to
+				// hold from the way the method was found.
+				if !isCandidate, type != .mu, isRoutine || !(currentClass.map { runtime.types.isSubtype($0, of: type) } ?? false) {
+					binds = true
+				}
 			}
 			info.definedness = definedness(of: invocant.type)
 			if info.definedness != .any && !isCandidate {
@@ -1076,10 +1221,21 @@ extension CodeGenerator {
 		}
 		info.absentType = info.type
 		builder.declareParameter(0, info)
+		if !isCandidate, !extendsCoreTypes, !generatesPrivateMethod, info.sigil == .scalar, info.type != .mu, info.type != .any {
+			// The method can be held as a value (`A.^find_method("m")`)
+			// and called with anything in front. Such a call, and no
+			// method call, goes the way on which the invocant is checked.
+			// The units the runtime starts with give their methods to
+			// types other than the class they are written in.
+			builder.invocantIsFoundByType = true
+		}
 		// A method takes any named argument: the ones it has no parameter
 		// for are passed over. Not so in a class declared `is hidden`,
 		// whose methods take what they declare and nothing else.
 		builder.ignoresUnexpectedNamed = !isHiddenClass(currentClass, runtime)
+		if currentClass == nil, let role = pendingRole, role.isHidden {
+			builder.ignoresUnexpectedNamed = false
+		}
 		var names = variableRegisters[scope] ?? [:]
 		names[CodeGenerator.selfName] = Register(0)
 		if let variable = invocant?.variable {
@@ -1100,11 +1256,46 @@ extension CodeGenerator {
 		// A method call passes the invocant without its container; a call
 		// of the method as a routine may not.
 		builder.emit(.decont, Register(0), Register(0))
+		if let invocant, let variable = invocant.variable, invocant.traits.contains(.copy) {
+			// `method m($me is copy:)`: the name is a variable of the
+			// method that starts with the invocant; `self` stays what it
+			// is whatever is assigned to the name.
+			let own = try allocate(at: position)
+			let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: variable.text)
+			builder.emit(.newScalar, own, descriptor)
+			builder.emit(.assign, own, Register(0))
+			variableRegisters[scope]?[variable.text] = own
+			writableParameters[scope, default: []].insert(variable.text)
+		}
 		if let capture = invocant?.typeCapture {
 			// `method m(::T: …)`: the type of the invocant, under a name.
 			try emitCapturedType(capture, of: Register(0), scope: scope, &runtime)
 		}
 		return binds
+	}
+
+	// Refuses what a trait asks of an invocant and the call cannot give.
+	//
+	// A method call hands the invocant over without its container, so the
+	// name of an invocant declared `is rw` or `is raw` could not be the
+	// variable of the caller, and a call on a value could not be told from
+	// one on a variable. A copy needs neither; of an array or a hash it is
+	// not made yet.
+	@inline(never)
+	func refuseInvocantTraits(_ invocant: Parameter) throws {
+		let position = invocant.range.lowerBound
+		for trait in invocant.traits {
+			switch trait {
+			case .rw, .raw:
+				throw notYetImplemented("The trait 'is \(trait.rawValue)' on an invocant", at: position)
+			case .copy:
+				guard let variable = invocant.variable, variable.sigil == .scalar else {
+					throw notYetImplemented("The trait 'is copy' on an invocant that is not written with '$'", at: position)
+				}
+			case .readonly:
+				break
+			}
+		}
 	}
 
 	// The accessor of an attribute declared with a dot: a method of the
@@ -1122,6 +1313,9 @@ extension CodeGenerator {
 		var info = ParameterInfo(name: "", type: type)
 		info.isInvocant = true
 		info.absentType = type
+		// As the signature shows it. A call is not bound: on a type object
+		// the natives below fail.
+		info.definedness = .defined
 		builder.declareParameter(0, info)
 		builder.ignoresUnexpectedNamed = true
 		let window = try allocate(2, at: position)
@@ -1281,9 +1475,20 @@ extension CodeGenerator {
 		if declaration.scope == nil, try emitMethodOfContextClass(declaration, named: name, at: position, into: target, &runtime) {
 			return
 		}
+		if declaration.scope == nil, try emitNestedMethod(declaration, named: name, at: position, into: target, &runtime) {
+			return
+		}
 		if declaration.scope == nil, usesValue(ofMethodAt: declaration.body.range.lowerBound),
 			try emitDeclaredMethod(named: name, at: position, into: target, &runtime)
 		{
+			return
+		}
+		if declaration.scope == nil, declaration.multiplicity == .single, currentClass == nil, pendingRole == nil {
+			// Outside of every class nothing else has the method: its
+			// value is the method itself.
+			let function = try compileMethod(declaration, &runtime)
+			setLine(position)
+			emitClosure(function, into: target)
 			return
 		}
 		builder.emit(.loadNil, target)
@@ -1359,13 +1564,24 @@ extension CodeGenerator {
 		isAugmenting = true
 		defer { isAugmenting = wasAugmenting }
 		let native: NativeID
-		if declaration.multiplicity == .multi {
-			guard declaration.keyword == .method else {
-				throw notYetImplemented("A multi submethod", at: position)
+		if declaration.isPrivate {
+			try emitPrivateMethod(declaration, named: name, type, at: position, &runtime)
+			builder.emit(.loadNil, target)
+			return true
+		} else if declaration.multiplicity == .multi {
+			if declaration.keyword == .submethod {
+				native = try submethodNative(Runtime.addMultiSubmethodRoutineName, at: position, runtime)
+			} else {
+				native = try memberNative(.multi, at: position, runtime)
 			}
-			native = try memberNative(.multi, at: position, runtime)
 		} else {
 			native = try memberNative(declaration.keyword == .submethod ? .submethod : .method, at: position, runtime)
+		}
+		if !declaration.handles.isEmpty {
+			var singles: Set<String> = [name]
+			var taken: Set<String> = []
+			try emitDelegates(
+				of: declaration, in: [], type, packageName: runtime.types.name(of: type), singles: &singles, taken: &taken, &runtime)
 		}
 		let function = try compileMethod(declaration, &runtime)
 		setLine(position)
@@ -1386,6 +1602,50 @@ extension CodeGenerator {
 		let function = try compileMethod(declaration, &runtime)
 		setLine(position)
 		emitClosure(function, into: home)
+	}
+
+	// Tells whether a method is declared `our multi method`: a candidate
+	// of the class whose dispatcher the package holds under `&name` too.
+	static func isPackageMulti(_ method: MethodDeclaration) -> Bool {
+		method.scope == .our && method.multiplicity == .multi && method.keyword == .method && !method.isPrivate
+	}
+
+	// One of the native functions of submethods with candidates, by its
+	// name. A body written with `augment` uses the same ones: they note
+	// what was added late themselves.
+	func submethodNative(_ name: String, at position: Int, _ runtime: borrowing Runtime) throws -> NativeID {
+		guard let native = runtime.findRoutine(name) else {
+			throw internalError("The runtime cannot give a type a submethod with candidates", at: position)
+		}
+		return native
+	}
+
+	// `our multi method name` in a class, once for the name however many
+	// candidates were declared: the dispatcher of the class, which holds
+	// them all, becomes what the package and the scope have as `&name`.
+	@inline(never)
+	mutating func emitPackageMultiMethod(_ name: String, of scope: ScopeID, _ type: TypeID?, at position: Int, _ runtime: inout Runtime) throws {
+		spoilEarlyBuild()
+		setLine(position)
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		try emitClassObject(type, into: window, at: position)
+		let text = builder.constant(string: name)
+		builder.emit(.loadConst, window.advanced(by: 1), text)
+		// The class has the dispatcher by now; nothing is made here.
+		builder.emitCallNative(runtime.classIntrinsics.methodDispatcher, window, argumentCount: 2)
+		if let home = variableRegisters[scope]?["&" + name] {
+			builder.emit(.move, home, window)
+		}
+		let prefix = packagePrefix(of: scope)
+		if !prefix.isEmpty {
+			let container = runtime.globalVariable("&" + prefix + name)
+			let holder = window.advanced(by: 1)
+			let pooled = builder.constant(rooted: container)
+			builder.emit(.loadConst, holder, pooled)
+			builder.emit(.assign, holder, window)
+		}
+		release(to: mark)
 	}
 
 	// MARK: self and attributes
@@ -1468,6 +1728,13 @@ extension CodeGenerator {
 	// own; a built-in one, and a name no method has, go to the native that
 	// calls a method by name, which also words the failure.
 	mutating func emitIndirectMethodCall(_ call: IndirectMethodCall, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if !CodeGenerator.isAllPositional(call.arguments) {
+			// Arguments passed by name or flattened: the lookup and the
+			// call are one native function.
+			try emitFormCall(
+				Runtime.callMethodByNameRoutineName, leading: [call.name, call.invocant], call.arguments, at: position, into: target, &runtime)
+			return
+		}
 		let arguments = try positionalArguments(call.arguments)
 		let mark = nextRegister
 		// The name or the callee, the invocant, the arguments; and above

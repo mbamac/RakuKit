@@ -269,7 +269,10 @@ extension CodeGenerator {
 		throw SyntaxError(
 			.custom(
 				typeName: "X::Parameter::Default::TypeCheck",
-				fields: [SyntaxError.Field("what", .string("variable")), SyntaxError.Field("expected", .string(type.name.text))],
+				fields: [
+					SyntaxError.Field("what", .string("variable")), SyntaxError.Field("got", .string(text)),
+					SyntaxError.Field("expected", .type(type.name.text)),
+				],
 				message: "Default value '\(text)' will never bind to a variable of type \(type.name.text)"
 			),
 			at: value.range.lowerBound,

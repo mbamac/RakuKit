@@ -90,11 +90,24 @@ struct OperatorRoutineBracketParserTests {
 @Suite("Parser: the hyper marks with a call, a method name or dimensions")
 struct HyperCallParserTests {
 	@Test("a call of a routine after the marks is applied to each leaf", arguments: [
-		"$x».&f", "$x».&f(1)", "$x».&{ $_ }", "$x».&($f)", "$x».()",
+		"$x».&f", "$x».&f(1)", "$x».()",
 	])
 	func leaves(code: String) throws {
 		let text = try tree(code, declared: syntaxVariables)
 		#expect(text.hasPrefix("(call METAOP_HYPER_POSTFIX (whatever-code 1 "), "parsing \(code): \(text)")
+	}
+
+	@Test("code written after the marks is handed to the library with the call", arguments: ["$x».&{ $_ }", "$x».&($f)"])
+	func handedCode(code: String) throws {
+		let text = try tree(code, declared: syntaxVariables)
+		#expect(text.hasPrefix("(call METAOP_HYPER_CALLED (var $x) "), "parsing \(code): \(text)")
+		#expect(text.contains("(whatever-code 2 "), "parsing \(code): \(text)")
+	}
+
+	@Test("a routine the program declares is handed over as a value")
+	func declaredRoutine() throws {
+		let text = try tree("$x».&f", declared: syntaxVariables + ["&f"])
+		#expect(text.hasPrefix("(call METAOP_HYPER_CALLED (var $x) (var &f) (whatever-code 1 "), "\(text)")
 	}
 
 	@Test("a call of elems is applied to each node, not to the leaves", arguments: ["@a».&elems", "@a>>.&elems"])

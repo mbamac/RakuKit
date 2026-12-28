@@ -257,6 +257,10 @@ struct CodeGenerator {
 	// was passed, somebody else's, and is handed on like a variable bound
 	// with `:=`. A unit without such a parameter never looks further.
 	var keptArgumentParameters: [ScopeID: Set<String>] = [:]
+	// Those of them declared `is raw`: they take an argument that is no
+	// container too, so an assignment to one may meet a value. A unit
+	// without such a parameter never looks further.
+	var rawParameters: [ScopeID: Set<String>] = [:]
 	// Whether a variable bound with `:=`, and a name without a sigil, is
 	// handed on through the instruction that asks a container which runs
 	// code when it is read (a `Proxy`) for what it holds now. False until
@@ -266,6 +270,15 @@ struct CodeGenerator {
 	// next instruction (`emitValue`): that read asks such a container
 	// itself, so the load does not.
 	var containerIsReadNext = false
+	// True while `emitValue` is entered for an operand whose user takes a
+	// list and the same list as one item for the same thing: a `$.name`
+	// there is the call alone (`emitSelfItemValue`). Meant for that very
+	// operand and for nothing nested in it.
+	var selfItemIsReadNext = false
+	// Where the `$.name` stands that the body of the routine being
+	// generated ends in, when the end of the routine makes it an item; -1
+	// for every other body. See `endingSelfItem`.
+	var routineResultStart = -1
 	// Whether the unit asks for the frames of calls: its code then lists
 	// every variable it declares, so that a frame can tell which it has.
 	var listsLexicals = false
@@ -460,6 +473,11 @@ struct CodeGenerator {
 	// themselves, by the position their bodies start at: nobody reads the
 	// value of such a declaration (`usesValue(ofMethodAt:)`).
 	var methodStatements: Set<Int> = []
+	// The methods declared directly in the body of a class or a role, by the
+	// position their bodies start at, and what was found inside the methods
+	// of the class being generated; see `CodeGenerator+NestedMethods.swift`.
+	var directMethodPlaces: Set<Int> = []
+	var nestedMethods: NestedMethods?
 	// The roles a class names as parents (`class A is R`), by the position
 	// of the name of the class: the class that stands in for each is given
 	// what the role brings in front of the body of the class.
@@ -488,6 +506,10 @@ struct CodeGenerator {
 	// The role whose body is the function being generated, from the start
 	// of that function until its members are emitted.
 	var pendingRole: RoleDeclaration?
+	// True while the method being generated is a private one: it is called
+	// from the class it belongs to and those it trusts, which name it, and
+	// no search hands it out as a value to call with a foreign invocant.
+	var generatesPrivateMethod = false
 	// The name the runtime keeps the named routines of the unit under for
 	// the units compiled after it.
 	var sessionModuleName = Compiler.sessionModule
@@ -520,6 +542,18 @@ struct CodeGenerator {
 	// The types the bodies written with `augment` add to, by where the
 	// name stands in each; see `declareAugmentations`.
 	var augmentedTypes: [Int: TypeID] = [:]
+	// The names of the private methods the unit gives each of its classes,
+	// by the number of the type: the ones the class declares, the ones of
+	// its roles and the ones bodies written with `augment` add. A class in
+	// `openPrivateNames` does a role the unit does not show, so the list
+	// is not all it may have. See `notePrivateParts`.
+	var privateNames: [UInt32: Set<String>] = [:]
+	var openPrivateNames: Set<UInt32> = []
+	// The types the unit declares with the word `grammar`, by number.
+	var grammarTypes: Set<UInt32> = []
+	// The packages that are no types and that a class trusts, by the
+	// number of the class: their full names. See `declareTrust`.
+	var trustedPackages: [UInt32: Set<String>] = [:]
 	// The attributes such bodies add that this generator has declared in
 	// the runtime, by where each stands.
 	var augmentedAttributes: Set<Int> = []
@@ -2046,7 +2080,9 @@ struct CodeGenerator {
 				let mark = nextRegister
 				let left = try allocate(at: condition.range.lowerBound)
 				let right = try allocate(at: condition.range.lowerBound)
+				noteChainOperand(chain, 0)
 				try emitValue(chain.operands[0], into: left, &runtime)
+				noteChainOperand(chain, 1)
 				try emitValue(chain.operands[1], into: right, &runtime)
 				builder.emitJump(outcome ? row.jumpIf : row.jumpUnless, left, right, to: label)
 				release(to: mark)
@@ -2058,7 +2094,12 @@ struct CodeGenerator {
 		let mark = nextRegister
 		let value = try allocate(at: condition.range.lowerBound)
 		fatalExemptPosition = condition.range.lowerBound
-		try emitExpression(condition, into: value, &runtime)
+		if isSelfItem(condition) {
+			// An item is as true as what it holds.
+			try emitBareSelfCall(condition, into: value, &runtime)
+		} else {
+			try emitExpression(condition, into: value, &runtime)
+		}
 		builder.emitJump(outcome ? .jumpIfTrue : .jumpIfFalse, value, to: label)
 		release(to: mark)
 	}

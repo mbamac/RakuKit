@@ -23,6 +23,14 @@ enum CodeIntrospection {
 	static func installGist(into runtime: inout Runtime) {
 		runtime.addMethod("gist", to: .routine, routineGist)
 		runtime.addMethod("gist", to: .method, methodGist)
+		runtime.addMethod("gist", to: .submethod, methodGist)
+	}
+
+	// Installed after the other built-ins, so that the native functions
+	// registered before keep their numbers.
+	static func installPackage(into runtime: inout Runtime) {
+		runtime.addMethod("package", to: .method, methodPackage)
+		runtime.addMethod("package", to: .submethod, methodPackage)
 	}
 
 	// Installed after the other built-ins, so that the native functions
@@ -235,12 +243,36 @@ enum CodeIntrospection {
 	}
 
 	// `.dispatcher`: the routine a candidate belongs to; the type object
-	// `Mu` for any other routine.
+	// `Mu` for any other routine, and `Nil` for a method.
 	static func routineDispatcher(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		if let owner = try ownerOfCandidate(&runtime, arguments, "dispatcher") {
 			return owner
 		}
+		if isMethod(runtime, runtime.heap.decont(arguments[0])) {
+			return runtime.nilValue
+		}
 		return .object(runtime.types.typeObject(of: .mu))
+	}
+
+	// Whether a value is a `Method` or a `Submethod`.
+	static func isMethod(_ runtime: borrowing Runtime, _ value: Value) -> Bool {
+		let type = runtime.heap.typeID(of: value)
+		return runtime.types.isSubtype(type, of: .method) || runtime.types.isSubtype(type, of: .submethod)
+	}
+
+	// `.package` of a method: the class or the role it was declared in.
+	static func methodPackage(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "package", &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, "package", "Routine", invocant)
+		}
+		guard let type = runtime.declaringType(ofMethod: invocant) else {
+			// A method made as a value belongs to no class, and neither
+			// does what a method written in Swift says of itself.
+			return .object(runtime.types.typeObject(of: .mu))
+		}
+		return .object(runtime.types.typeObject(of: type))
 	}
 
 	static func ownerOfCandidate(_ runtime: inout Runtime, _ arguments: Arguments, _ method: String) throws(Raise) -> Value? {
@@ -249,7 +281,10 @@ enum CodeIntrospection {
 		if Support.isTypeObject(runtime, invocant) {
 			throw Support.typeObjectInvocant(&runtime, method, "Routine", invocant)
 		}
-		return runtime.dispatcher(ofCandidate: invocant)
+		if let owner = runtime.dispatcher(ofCandidate: invocant) {
+			return owner
+		}
+		return runtime.dispatcher(ofMethodCandidate: invocant)
 	}
 
 	// MARK: Text
@@ -281,7 +316,11 @@ enum CodeIntrospection {
 		}
 		if runtime.heap.isDispatcher(invocant) || isBuiltin(&runtime, invocant, named: name) {
 			// Several candidates stand behind it, and what is declared is
-			// their `proto`; so it is with a routine written in Swift.
+			// their `proto`; so it is with a routine written in Swift. A
+			// `proto` of a method nobody wrote takes any invocant.
+			if parameters == "|" && (kind == "Method" || kind == "Submethod") {
+				parameters = "::T  $:: |"
+			}
 			return runtime.heap.makeStr("proto \(word) \(name) (\(parameters)) {*}")
 		}
 		let body: String
@@ -296,7 +335,7 @@ enum CodeIntrospection {
 		if kind == "Block" {
 			return runtime.heap.makeStr("-> \(parameters) \(body)")
 		}
-		var declared = word
+		var declared = runtime.dispatcher(ofMethodCandidate: invocant) == nil ? word : "multi " + word
 		if !name.isEmpty {
 			declared += " " + name
 		}
@@ -476,7 +515,12 @@ enum CodeIntrospection {
 	// code that has none.
 	static func codeName(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "name", &runtime)
-		let invocant = runtime.heap.decont(arguments[0])
+		var invocant = runtime.heap.decont(arguments[0])
+		// What `nextcallee` gives goes by the name of the routine it calls.
+		let target = runtime.deferredTarget(of: invocant)
+		if target.isObject {
+			invocant = target
+		}
 		if runtime.heap.isDispatcher(invocant) {
 			return runtime.heap.field(invocant.ref, DispatcherLayout.name)
 		}

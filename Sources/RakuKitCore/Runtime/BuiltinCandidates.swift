@@ -82,8 +82,31 @@ extension Runtime {
 	// are checked against its parameters as a binding checks them, and
 	// nothing is bound. Kept out of line: no call a dispatcher makes
 	// comes here.
+	//
+	// A method that is no candidate has its invocant checked and nothing
+	// else: called as a value (`$m(5)`, `5.$m`) it is handed whatever
+	// stands first, where a method call would have found it by the type
+	// of the invocant. The number of arguments has been judged already.
 	@inline(never)
 	mutating func checkUnchosenCandidate(_ code: ObjRef, _ arguments: CallArguments) throws(Raise) {
+		let info = heap.codePayload(code)
+		if info.pointee.signatureFlags & SignatureFlags.typesUnchecked.rawValue == 0 {
+			if arguments.positionalCount > 0 && info.pointee.slotCount > 0 {
+				// Most calls that come here found the method by the type
+				// of the invocant after all (a call by a computed name,
+				// a call handed on to a parent class): the class itself
+				// or one derived from it, told from the table of types
+				// alone. The rule of the binding, which also words the
+				// failure, is asked only when that does not settle it.
+				let wanted = info.pointee.bindings[0].type
+				let type = heap.typeID(of: heap.decont(arguments.positional[0]))
+				if type.raw == wanted || (type.raw != 0 && types.isSubtype(type, of: TypeID(raw: wanted))) {
+					return
+				}
+				try checkArgument(arguments.positional[0], UnsafePointer(info.pointee.bindings), code, 0)
+			}
+			return
+		}
 		try bindSignature(code, arguments, into: nil, dispatcher: .absent, chooser: .absent, previous: .absent)
 	}
 

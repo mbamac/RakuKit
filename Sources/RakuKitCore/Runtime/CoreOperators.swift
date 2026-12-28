@@ -1075,7 +1075,8 @@ enum CoreOperators {
 			let method = delta > 0 ? runtime.names.succ : runtime.names.pred
 			let answer: Value
 			do {
-				answer = try runtime.callMethod(method, on: old)
+				// A `FALLBACK` answers for a class without the method.
+				answer = try runtime.callWrittenMethod(method, on: old)
 			} catch {
 				// A step that has no result (`'a'.pred`) gives a failure,
 				// which the target then holds.

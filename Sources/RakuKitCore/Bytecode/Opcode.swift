@@ -128,13 +128,22 @@ public enum ControlOpcode: UInt8, CaseIterable, Sendable {
 	/// not survive. Only the code the runtime makes for a call that goes
 	/// on holds it. `b` is not used.
 	case deferredEntry
+	/// `r[a] =` what `r[b]` holds, as the one item `$.name` stands for
+	/// where the method gave it: a container stays the container it is,
+	/// with whatever it holds; a value outside of one that can be walked
+	/// (a list, a hash, a sequence, a range) is put in a read-only
+	/// container; any other value is the value. Unlike ``Opcode/item`` the
+	/// instruction never takes a value out of its container, so what the
+	/// method gave to be written to can still be written to by whoever is
+	/// handed the result.
+	case selfItem
 
 	/// How the instruction uses its operands.
 	public var shape: ControlOperandShape {
 		switch self {
 		case .callWith:
 			return .registerConstant
-		case .returnFrom, .dispatch, .endHandler, .leaveReturn, .endLeave, .definedness, .deferredEntry:
+		case .returnFrom, .dispatch, .endHandler, .leaveReturn, .endLeave, .definedness, .deferredEntry, .selfItem:
 			return .registerPair
 		case .jumpIfPresent, .leaveTo, .jumpIfSunk:
 			return .registerJump

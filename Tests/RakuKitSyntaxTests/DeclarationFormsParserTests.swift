@@ -21,7 +21,12 @@ struct MethodAssignmentParserTests {
 		try expectParsed(testCase)
 	}
 
-	@Test("the assignment before anything but a method name is not yet implemented", arguments: ["$x .= 1", "$x .= $a"])
+	@Test("the assignment of code in a variable is written out")
+	func codeInVariable() throws {
+		try expectParsed(TreeCase("$x .= $a", "(assign item (var $x) (invoke (var $a) (var $x)))"))
+	}
+
+	@Test("the assignment before anything but a method name is not yet implemented", arguments: ["$x .= 1"])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
 	}

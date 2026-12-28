@@ -376,6 +376,7 @@ struct RedispatchDeclaratorParserTests {
 
 	static let acceptedCases = [
 		"class A { has method m() { } }",
+		"class A { has Str method m { } }",
 		"sub foo { }; anon sub foo() { }",
 		"anon method m { }",
 		"only sub f { }",
@@ -403,7 +404,6 @@ struct RedispatchDeclaratorParserTests {
 
 	static let refusedCases: [RefusedFormCase] = [
 		RefusedFormCase("class A { has Str method m(--> Int) { } }", "X::Redeclaration"),
-		RefusedFormCase("class A { has Str method m { } }", "X::NYI"),
 		RefusedFormCase("anon multi sub f() { }", "X::Declaration::Scope::Multi", ["scope": "anon", "declaration": "multi"]),
 		RefusedFormCase("only sub {}", "X::Anon::Multi", ["multiness": "only", "routine-type": "routine"]),
 		RefusedFormCase("only {}", "X::Anon::Multi", ["multiness": "only", "routine-type": "routine"]),

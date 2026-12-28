@@ -262,6 +262,14 @@ public struct CodeBuilder {
 	/// way, where its types are checked.
 	public var isChosenByTypes = false
 
+	/// True for a method whose first parameter, the invocant, has a type
+	/// that only the way a method call finds the method vouches for. When
+	/// the signature is not bound, a method call still enters the code the
+	/// short way, and a call of the code as a value goes the long way,
+	/// where the invocant is checked. A signature that is bound checks it
+	/// in every call.
+	public var invocantIsFoundByType = false
+
 	/// What the declaration of the routine says about it beyond its
 	/// signature: the traits that change nothing in a call. They are kept
 	/// in the code object, where ``Heap/marks(ofCode:)`` reads them.
@@ -1256,6 +1264,17 @@ public struct CodeBuilder {
 		append(.control, sub: ControlOpcode.definedness.rawValue, a: answer.index, b: value.index)
 	}
 
+	/// Emits the instruction that makes one item of what a method called
+	/// as `$.name` gave; see ``ControlOpcode/selfItem``.
+	///
+	/// - Parameters:
+	///   - target: The register that receives the item.
+	///   - value: The register of what the method gave, which may be the
+	///     same one.
+	public mutating func emitSelfItem(_ target: Register, of value: Register) {
+		append(.control, sub: ControlOpcode.selfItem.rawValue, a: target.index, b: value.index)
+	}
+
 	/// Emits the end of a handler block: the instruction the code of a
 	/// `CATCH` or `CONTROL` block ends with on every way out that is not a
 	/// throw, a `return` or a `.resume`.
@@ -1390,7 +1409,7 @@ public struct CodeBuilder {
 				case .callWith?:
 					reach = a + 1 + b
 					precondition(Int(instruction.wide) < constants.count, "instruction \(position) (callWith) names a constant outside the pool")
-				case .returnFrom?, .dispatch?, .definedness?:
+				case .returnFrom?, .dispatch?, .definedness?, .selfItem?:
 					reach = max(reach, b + 1)
 				case .leaveTo?, .endLeave?:
 					// Names no register.
@@ -1675,6 +1694,12 @@ public struct CodeBuilder {
 		if isChosenByTypes && !bindsSignature {
 			flags.insert(.typesUnchecked)
 		}
+		// Whether the two kinds of call are to be told apart: a method
+		// call takes the short way, a call as a value does not.
+		let checksInvocantOfValue = invocantIsFoundByType && !bindsSignature && !isChosenByTypes && parameterCount > 0
+		if checksInvocantOfValue {
+			flags.insert(.invocantUnchecked)
+		}
 		if parameters.contains(where: { $0.isConstrained }) {
 			flags.insert(.constrained)
 		}
@@ -1807,8 +1832,11 @@ public struct CodeBuilder {
 				// A signature that is bound stores a count no call passes,
 				// which sends every call the long way.
 				// So does a `multi` candidate, which checks nothing
-				// itself.
-				parameterCount: bindsSignature || isChosenByTypes ? -1 : Int32(parameterCount)
+				// itself. A method whose invocant is known by the way
+				// it was found keeps the count for a method call alone.
+				parameterCount: bindsSignature || isChosenByTypes
+					? -1
+					: CodeEntry.counts(value: checksInvocantOfValue ? -1 : parameterCount, method: parameterCount)
 			),
 			instructionCount: Int32(wordCount),
 			requiredParameterCount: Int32(requiredCount),

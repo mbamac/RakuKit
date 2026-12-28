@@ -1,0 +1,2 @@
+# A colon after the parentheses adds arguments: the inherited marker goes.
+~~ is (.doit(1): 2, 3),    'a:1|b:2!3',    'list op with colon';

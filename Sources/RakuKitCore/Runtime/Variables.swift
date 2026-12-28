@@ -428,6 +428,14 @@ enum CoreVariables {
 		arguments.base[1] = invocant
 		let entry = runtime.findMethod(name, on: invocant)
 		guard entry.isPresent else {
+			// The arguments are in rooted memory already; what answers was
+			// made just now and is not.
+			if let answer = try runtime.answerForMissing(name, on: invocant) {
+				let scope = runtime.heap.openScope()
+				defer { runtime.heap.closeScope(scope) }
+				let callee = runtime.heap.keep(answer)
+				return try runtime.call(callee, with: Arguments(base: arguments.base + 1, count: arguments.count - 1))
+			}
 			throw runtime.methodNotFound(name, invocant)
 		}
 		return try runtime.invoke(entry, Arguments(base: arguments.base + 1, count: arguments.count - 1))

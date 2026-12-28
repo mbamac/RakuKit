@@ -1403,7 +1403,8 @@ enum TreeSurvey {
 			visit(contextualizer.content, reach: reach, body, each: each)
 		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup, .enumDeclaration,
 			.match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .signatureBinding, .signatureLiteral,
-			.dimensionSubscript, .typeAugmentation, .alsoTrait, .attributeGroup:
+			.dimensionSubscript, .typeAugmentation, .alsoTrait, .attributeGroup, .dispatchCall, .privateMethodCall,
+			.trustDeclaration:
 			// Kept out of this function, like the expressions of roles.
 			visitLaterExpression(expression, reach: reach, body, each: each)
 		case .phaser(let phaser):
@@ -1571,8 +1572,27 @@ enum TreeSurvey {
 			if reach == .unit {
 				visit(literal.signature, reach: reach, body, each: each)
 			}
+		case .dispatchCall(let call):
+			visit(call.invocant, reach: reach, body, each: each)
+			visitCalledMethod(call.method, reach: reach, body, each: each)
+			visit(call.arguments, reach: reach, body, each: each)
+		case .privateMethodCall(let call):
+			visit(call.invocant, reach: reach, body, each: each)
+			visitCalledMethod(call.method, reach: reach, body, each: each)
+			visit(call.arguments, reach: reach, body, each: each)
 		default:
 			break
+		}
+	}
+
+	// What names the method of a call with a mark, when it is computed.
+	@inline(never)
+	static func visitCalledMethod(_ method: CalledMethod, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void) {
+		switch method {
+		case .name:
+			break
+		case .text(let expression), .code(let expression):
+			visit(expression, reach: reach, body, each: each)
 		}
 	}
 }

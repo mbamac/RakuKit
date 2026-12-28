@@ -119,6 +119,15 @@ enum TextForms {
 			}
 			return runtime.heap.makeStr(try ObjectForms.instanceForm(&runtime, invocant))
 		}
+		// A value of a built-in type gets here when this very method is
+		// named (`1.Mu::gist`): it shows as its `.raku` does. The code a
+		// Whatever star stands for has no such form, and must not fail here:
+		// a test that is given one as its condition prints it.
+		let value = runtime.heap.decont(invocant)
+		let entry = runtime.findMethod(raku, on: value)
+		if entry.isPresent && entry.owner != .mu && runtime.typeName(of: value) != Runtime.whateverCodeTypeName {
+			return runtime.heap.decont(try runtime.callMethod(raku, on: value))
+		}
 		return runtime.heap.makeStr("\(runtime.typeName(of: invocant)).new")
 	}
 

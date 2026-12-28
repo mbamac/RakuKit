@@ -246,10 +246,8 @@ struct AugmentProgramTests {
 	]
 
 	@Test("private methods across augment", arguments: AugmentProgramTests.privateMethodCases)
-	func privateMethods(_ testCase: PrintedCase) {
-		withKnownIssue("private methods are not supported") {
-			try expectListProgram(testCase)
-		}
+	func privateMethods(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let fallbackCases: [PrintedCase] = [
@@ -258,10 +256,8 @@ struct AugmentProgramTests {
 	]
 
 	@Test("FALLBACK and augment", arguments: AugmentProgramTests.fallbackCases)
-	func fallback(_ testCase: PrintedCase) {
-		withKnownIssue("FALLBACK written in the language is not called") {
-			try expectListProgram(testCase)
-		}
+	func fallback(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let metaMethodCases: [PrintedCase] = [

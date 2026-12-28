@@ -2565,6 +2565,23 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		return known
 	}
 
+	/// Declares `%_` in the scope of the method around the blocks being
+	/// read: a parameter of the method like one a use outside of the
+	/// blocks declares.
+	public func methodPlaceholderUsed(_ variable: Variable) {
+		var index = current
+		while index >= 0 {
+			if case .method? = scopes[index].kind {
+				if indexOfVariable(variable.text, in: index) == nil {
+					scopes[index].variables.append(
+						DeclaredVariable(name: variable.text, scope: .my, range: variable.range, role: .parameter))
+				}
+				return
+			}
+			index = scopes[index].parent
+		}
+	}
+
 	/// Remembers, in the scope being read, that a constant just declared
 	/// there has a value written out as a literal.
 	public func constantDeclared(_ name: String, as literal: ConstantLiteral) {

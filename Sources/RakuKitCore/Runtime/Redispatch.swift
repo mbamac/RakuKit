@@ -167,7 +167,12 @@ enum CoreRedispatch {
 			// The candidates of a method are chosen for an invocant, which
 			// the word leaves out.
 			let invocant = runtime.heap.listSlot(positional, 0)
-			return runtime.makeDeferredCallee(dispatcher, state: .absent, record: .absent, invocant: invocant)
+			// The candidates are those of the class the word is written
+			// in, whatever class the call was made on: a class derived
+			// from it adds nothing to them. Its class keeps that
+			// dispatcher alive.
+			let declared = runtime.dispatcher(ofMethodCandidate: routine) ?? dispatcher
+			return runtime.makeDeferredCallee(declared, state: .absent, record: .absent, invocant: invocant)
 		}
 		return dispatcher
 	}
@@ -246,6 +251,14 @@ extension DeferralSupport {
 	// The register of the driver's own record of its arguments: its
 	// second parameter.
 	static let recordRegister = 1
+
+	// `CallRecordLayout.methodNext` of a call that named a class: the
+	// number of that class plus one above `qualifierShift`, and the place
+	// in the order of that class below it, `placeMask` while nobody has
+	// asked. A place by the invocant's own classes has nothing above the
+	// shift.
+	static let qualifierShift: Int64 = 32
+	static let placeMask: Int64 = 0xFFFF_FFFF
 }
 
 extension Runtime {
@@ -262,13 +275,13 @@ extension Runtime {
 	}
 
 	// Tells whether a routine is a method: code whose closures are of the
-	// type `Method`, or of a type derived from it.
+	// type `Method` or `Submethod`, or of a type derived from either.
 	mutating func isMethodRoutine(_ routine: Value) -> Bool {
 		guard heap.isInvocable(routine) else {
 			return false
 		}
 		let type = heap.codePayload(heap.codeObject(of: routine.ref)).pointee.closureType
-		return type.raw != 0 && types.isSubtype(type, of: .method)
+		return types.isMethodType(type)
 	}
 
 	// The register in which a frame of the code keeps the record of its
@@ -364,6 +377,12 @@ extension Runtime {
 			// argument, writes it.
 			invocant = first
 		}
+		if word == .nextcallee && isMethodRoutine(next.target) {
+			// The value a program holds stands for the method: it is of
+			// the method's type and answers to its name.
+			let type = heap.codePayload(heap.codeObject(of: next.target.ref)).pointee.closureType
+			return makeDeferredMethod(next.target, state: next.state, invocant: invocant, type: type)
+		}
 		return makeDeferredCallee(
 			next.target,
 			state: next.state,
@@ -452,6 +471,12 @@ extension Runtime {
 		}
 		let method = nextMethod(record, invocant: invocant)
 		if !method.isAbsent {
+			let place = heap.field(record, CallRecordLayout.methodNext)
+			if method.isObject, place.isInt, place.intValue >> DeferralSupport.qualifierShift > 0 {
+				// The method entered goes on by the order of the class
+				// the call named, from behind its own place.
+				return (target: method, state: qualifiedState(place))
+			}
 			return (target: method, state: .absent)
 		}
 		// Nothing is left of this call: what is left of the call it is a
@@ -461,6 +486,38 @@ extension Runtime {
 			return try nextDeferral(outer.ref, invocant: invocant)
 		}
 		return (target: .absent, state: .absent)
+	}
+
+	// What a method reached by a call that named a class starts from: a
+	// cell laid out like a record that holds the place in the order of
+	// that class and nothing else. Not rooted.
+	mutating func qualifiedState(_ place: Value) -> Value {
+		let state = heap.allocate(type: .storage, fieldCount: CallRecordLayout.fieldCount)
+		heap.setField(state, CallRecordLayout.methodNext, place)
+		return .object(state)
+	}
+
+	// Something to call that enters a method found by the name of a class
+	// (`$o.A::m`) so that it goes on by the order of that class. The
+	// method itself is answered where that changes nothing: the class is
+	// the invocant's own, or the method keeps no record to go on from.
+	// Not rooted; `method` is kept alive by its class.
+	mutating func qualifiedCallee(_ method: Value, of qualifier: TypeID, on type: TypeID) -> Value {
+		guard qualifier != type, method.isObject else {
+			return method
+		}
+		if heap.isInvocable(method) {
+			guard recordSlot(ofCode: heap.codeObject(of: method.ref)) >= 0 else {
+				return method
+			}
+		} else if !heap.isDispatcher(method) {
+			return method
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let place = (Int64(qualifier.raw) + 1) << DeferralSupport.qualifierShift | DeferralSupport.placeMask
+		let state = heap.keep(qualifiedState(.int(place)))
+		return makeDeferredCallee(method, state: state, record: .absent, invocant: .absent)
 	}
 
 	// The name a routine, or a dispatcher, is a method under.
@@ -518,11 +575,22 @@ extension Runtime {
 			return .absent
 		}
 		let name = symbols.intern(methodName(of: current))
-		let members = types.mro(of: type)
+		// A call that named a class (`$o.A::m`) goes on by the order of
+		// that class, not by that of the invocant's own.
+		var qualifier: Int64 = 0
+		var placed = false
 		var start = -1
 		if marker.isInt {
-			start = Int(marker.intValue)
-		} else {
+			qualifier = marker.intValue >> DeferralSupport.qualifierShift
+			let place = marker.intValue & DeferralSupport.placeMask
+			if qualifier == 0 || place != DeferralSupport.placeMask {
+				start = Int(place)
+				placed = true
+			}
+		}
+		let members = types.mro(of: qualifier == 0 ? type : TypeID(raw: UInt32(qualifier - 1)))
+		let marked = qualifier << DeferralSupport.qualifierShift
+		if !placed {
 			for (index, member) in members.enumerated() {
 				let entry = types.ownMethod(name, of: member)
 				if entry.kind == .code && entry.code == current.ref {
@@ -559,14 +627,14 @@ extension Runtime {
 			case .absent:
 				continue
 			case .native:
-				heap.setField(record, CallRecordLayout.methodNext, .int(Int64(position)))
+				heap.setField(record, CallRecordLayout.methodNext, .int(marked | Int64(position)))
 				return .int(Int64(entry.native.raw))
 			case .code:
 				if heap.isDispatcher(.object(entry.code)), heap.isDispatcher(current), sharesCandidates(entry.code, current.ref) {
 					// Its candidates were in the list already.
 					continue
 				}
-				heap.setField(record, CallRecordLayout.methodNext, .int(Int64(position)))
+				heap.setField(record, CallRecordLayout.methodNext, .int(marked | Int64(position)))
 				return .object(entry.code)
 			}
 		}
@@ -584,6 +652,53 @@ extension Runtime {
 		}
 		let code = heap.permanentRoot(root)
 		return makeClosure(of: code.ref, capturing: [target, state, record, invocant])
+	}
+
+	// What `nextcallee` answers with when the next routine is a method:
+	// a closure of the same code, entered the same way, whose cell says
+	// the type of the method (`Method`, `Submethod`) where a closure of
+	// the driver would say `Sub`. Everything that asks whether code is a
+	// method asks the code object, which is still the driver's; the type
+	// of the cell is what a program sees. It is called with the arguments
+	// written at the call. The values are protected here; the result is
+	// not rooted.
+	@inline(never)
+	mutating func makeDeferredMethod(_ target: Value, state: Value, invocant: Value, type: TypeID) -> Value {
+		guard let root = deferralSupport.calleeDriver else {
+			fatalError("RakuKit: the code a call goes on through was never assembled")
+		}
+		let code = heap.permanentRoot(root).ref
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		heap.protect(target)
+		heap.protect(state)
+		heap.protect(invocant)
+		let closure = heap.allocate(
+			type: type,
+			fieldCount: ClosureLayout.firstCapture + DeferralSupport.captureCount,
+			payloadBytes: MemoryLayout<CodeEntry>.stride,
+			payloadKind: .closure
+		)
+		heap.payloadPointer(closure).storeBytes(of: heap.codePayload(code).pointee.entry, as: CodeEntry.self)
+		heap.setField(closure, ClosureLayout.code, .object(code))
+		heap.setField(closure, ClosureLayout.firstCapture + DeferralSupport.targetCapture, target)
+		heap.setField(closure, ClosureLayout.firstCapture + DeferralSupport.stateCapture, state)
+		heap.setField(closure, ClosureLayout.firstCapture + DeferralSupport.invocantCapture, invocant)
+		return .object(closure)
+	}
+
+	/// The routine a value made by a word that goes on to the next routine
+	/// (`nextcallee`) stands for: what a call of the value enters. Absent
+	/// for any other value, and for one that stands for a method written
+	/// in Swift. The name of such a value is the name of this routine.
+	public mutating func deferredTarget(of value: Value) -> Value {
+		guard let root = deferralSupport.calleeDriver, value.isObject, heap.isClosure(value),
+			heap.codeObject(of: value.ref) == heap.permanentRoot(root).ref
+		else {
+			return .absent
+		}
+		let target = heap.field(value.ref, ClosureLayout.firstCapture + DeferralSupport.targetCapture)
+		return target.isObject ? target : .absent
 	}
 
 	// A record of the arguments of another with an invocant in front. Not

@@ -124,6 +124,10 @@ struct AttributeRecord {
 	// empty for none.
 	var isRequired = false
 	var requiredReason = ""
+	// Whether the attribute was declared `handles *`: a call of a method
+	// the class does not have goes to the value of the attribute when
+	// that has the method.
+	var delegatesAll = false
 }
 
 /// One step of the construction of an object.
@@ -160,6 +164,15 @@ public struct ConstructionStep: Sendable, Equatable {
 		/// come behind the `BUILD` of a class, or behind the step that
 		/// takes the named arguments, and before its default values.
 		case require = 5
+		/// Calls ``ConstructionStep/callee``, a `multi` candidate of the
+		/// `BUILD` of ``ConstructionStep/type`` that a role brought with
+		/// the very signature a candidate of another role has, when the
+		/// `BUILD` step before it chose that other candidate.
+		/// ``ConstructionStep/attribute`` is the index of the pair among
+		/// those the class remembers.
+		case buildTied = 6
+		/// The same for `TWEAK`.
+		case tweakTied = 7
 	}
 
 	/// What the step does.
@@ -221,6 +234,19 @@ struct LateMember: BitwiseCopyable {
 	var code: ObjRef
 }
 
+// A private method of a class.
+struct PrivateMethod: BitwiseCopyable {
+	var name: Symbol
+	// A closure or a code object; the class keeps it alive.
+	var code: ObjRef
+	// The role whose body gave the class the method, null for one the
+	// class declares itself: that one stays when a role brings the name.
+	var role: TypeID
+	// Given while the body of the class was not running, so the body
+	// leaves it when it runs again; see `LateMember`.
+	var isLate: Bool
+}
+
 struct ClassRecord {
 	var attributes: [AttributeRecord] = []
 	// Methods that answer for this class alone.
@@ -254,6 +280,22 @@ struct ClassRecord {
 	// class still has it under its name: a call that names the role
 	// (`$o.R::m`) finds it here. The class keeps the code alive.
 	var roleMethods: [(role: TypeID, name: Symbol, code: ObjRef)] = []
+	// The roles whose bodies are running for the class right now, the
+	// innermost last: a role that does another runs the body of that one
+	// inside its own. Empty at any other time, and never kept in a
+	// snapshot.
+	var composing: [TypeID] = []
+	// Which role asked for which: `role` was composed because the body of
+	// `asker` does it. A call that names a role from inside the body of
+	// another (`self.R::m`) looks among the roles its own role asked for
+	// first.
+	var roleAskers: [(role: TypeID, asker: TypeID)] = []
+	// The `multi` candidates of `BUILD` and `TWEAK` that a role brought
+	// with the signature of a candidate another role had brought: `code`
+	// is no candidate of the dispatcher, where it would tie with `first`,
+	// and is called behind `first` whenever construction chooses that.
+	// Empty for nearly every class.
+	var tiedConstructors: [(name: Symbol, first: ObjRef, code: ObjRef)] = []
 	// For the class that stands in for a role used as a class: the role.
 	var punOf: TypeID = .null
 	// For a class made by mixing roles into a value: the type of that
@@ -319,6 +361,28 @@ struct ClassRecord {
 	var planClassEpoch: UInt64 = 0
 	var plan: [ConstructionStep] = []
 
+	// The private methods of the class (`method !name`), in the order they
+	// were added: names of their own, which no method call by name, no
+	// derived class and no introspection of methods sees. A row and not a
+	// table, because a class has few and a call of one walks it each time.
+	var privateMethods: [PrivateMethod] = []
+	// The types whose code may call the private methods of the class by a
+	// qualified name (`trusts Type`), and whether code outside of every
+	// package may.
+	var trusted: [TypeID] = []
+	var trustsGlobal = false
+
+	// Set when the class was given a method `FALLBACK` by a call of
+	// `add_method` after its declaration: such a one answers for no name
+	// but its own. The method outlives the body of the class run again,
+	// and so does this.
+	var ignoresFallback = false
+	// Whether some class of the linearization answers for the methods
+	// this one does not have (`FallbackMethods.swift`), valid while
+	// `missingEpoch` is the method epoch of the table. In no image.
+	var answersMissing = false
+	var missingEpoch = UInt64.max
+
 	init(firstSlot: Int, isInstantiable: Bool) {
 		self.firstSlot = firstSlot
 		self.isInstantiable = isInstantiable
@@ -356,11 +420,22 @@ struct ClassRecord {
 			index += 1
 		}
 		index = 0
+		while index < info.pointee.tiedConstructors.count {
+			heap.markRoot(.object(info.pointee.tiedConstructors[index].first))
+			heap.markRoot(.object(info.pointee.tiedConstructors[index].code))
+			index += 1
+		}
+		index = 0
 		while index < info.pointee.lateMembers.count {
 			let code = info.pointee.lateMembers[index].code
 			if !code.isNull {
 				heap.markRoot(.object(code))
 			}
+			index += 1
+		}
+		index = 0
+		while index < info.pointee.privateMethods.count {
+			heap.markRoot(.object(info.pointee.privateMethods[index].code))
 			index += 1
 		}
 	}
@@ -470,6 +545,73 @@ extension TypeTable {
 		}
 	}
 
+	// Takes the submethod of a name from a class: a method the class
+	// declares itself under the name has hidden the one a role brought.
+	mutating func removeSubmethod(_ name: Symbol, of type: TypeID) {
+		guard let info = classInfo(type), info.pointee.submethods.removeValue(forKey: name) != nil else {
+			return
+		}
+		info.pointee.submethodOrder.removeAll { $0 == name }
+		info.pointee.tiedConstructors.removeAll { $0.name == name }
+		storage.pointee.epoch &+= 1
+		classesChanged()
+	}
+
+	// Takes the method a type declares itself under a name from it: a
+	// submethod the class declares itself under the name has hidden the
+	// one a role brought.
+	mutating func removeOwnMethod(_ name: Symbol, of type: TypeID) {
+		let target = record(type)
+		guard let previous = target.pointee.ownMethods.removeValue(forKey: name) else {
+			return
+		}
+		target.pointee.ownMethodOrder.removeAll { $0 == name }
+		if previous.kind == .code {
+			target.pointee.codeMethodCount -= 1
+		}
+		// What every cache remembers under the name may now be missing.
+		storage.pointee.epoch &+= 1
+		classesChanged()
+	}
+
+	// The private method a class has under a name: its own, or the one a
+	// role gave it. Nothing is inherited.
+	func privateMethod(_ name: Symbol, of type: TypeID) -> ObjRef {
+		guard let info = classInfo(type) else {
+			return .null
+		}
+		var index = 0
+		while index < info.pointee.privateMethods.count {
+			if info.pointee.privateMethods[index].name == name {
+				return info.pointee.privateMethods[index].code
+			}
+			index += 1
+		}
+		return .null
+	}
+
+	// Gives a class a private method. One the class declares takes the
+	// place of whatever stands under the name; one a role brings (`role`
+	// is not null) stays out when the class has declared the name itself.
+	mutating func addPrivateMethod(_ code: ObjRef, named name: Symbol, to type: TypeID, from role: TypeID, isLate: Bool) {
+		precondition(name.id != 0, "a method needs a name")
+		guard let info = classInfo(type) else {
+			preconditionFailure("a private method added to a type that is not a class")
+		}
+		let added = PrivateMethod(name: name, code: code, role: role, isLate: isLate)
+		var index = 0
+		while index < info.pointee.privateMethods.count {
+			if info.pointee.privateMethods[index].name == name {
+				if role == .null || info.pointee.privateMethods[index].role != .null {
+					info.pointee.privateMethods[index] = added
+				}
+				return
+			}
+			index += 1
+		}
+		info.pointee.privateMethods.append(added)
+	}
+
 	// Takes from a class everything its body gives it while it runs: the
 	// methods, the submethods and the default values. What was declared
 	// while the program was compiled, the attributes, stays, and so does
@@ -488,11 +630,15 @@ extension TypeTable {
 		target.pointee.codeMethodCount = 0
 		info.pointee.submethods = [:]
 		info.pointee.submethodOrder = []
+		info.pointee.privateMethods.removeAll { !$0.isLate }
 		// The bodies of the roles run again with the body of the class.
 		info.pointee.roles = []
 		info.pointee.composedRoles = []
 		info.pointee.memberRole = .null
 		info.pointee.roleMethods = []
+		info.pointee.composing = []
+		info.pointee.roleAskers = []
+		info.pointee.tiedConstructors = []
 		var index = 0
 		while index < info.pointee.attributes.count {
 			info.pointee.attributes[index].defaultThunk = .null
@@ -559,12 +705,16 @@ extension TypeTable {
 		}
 		info.pointee.submethods = keptSubmethods
 		info.pointee.submethodOrder = keptSubmethodOrder
+		info.pointee.privateMethods.removeAll { !$0.isLate }
 		// A role that stays is not composed again by the body: what it
 		// brought is among the methods that stay.
 		info.pointee.roles = info.pointee.roles.filter { roles.contains($0.raw) }
 		info.pointee.composedRoles = info.pointee.composedRoles.filter { roles.contains($0.raw) }
 		info.pointee.memberRole = .null
 		info.pointee.roleMethods = info.pointee.roleMethods.filter { roles.contains($0.role.raw) }
+		info.pointee.composing = []
+		info.pointee.roleAskers = info.pointee.roleAskers.filter { roles.contains($0.role.raw) && roles.contains($0.asker.raw) }
+		info.pointee.tiedConstructors = info.pointee.tiedConstructors.filter { keptSubmethods[$0.name] != nil }
 		var index = 0
 		while index < info.pointee.attributes.count {
 			if !attributes.contains(index) {
@@ -926,6 +1076,27 @@ extension TypeTable {
 
 	// MARK: The plan of construction
 
+	// The steps behind the `BUILD` or the `TWEAK` of a class whose roles
+	// brought candidates with one signature: one step for each candidate
+	// that stands outside the dispatcher, in the order of the roles.
+	@inline(never)
+	static func appendTied(
+		_ kind: ConstructionStep.Kind,
+		named name: Symbol,
+		of member: TypeID,
+		_ declared: UnsafeMutablePointer<ClassRecord>,
+		to plan: inout [ConstructionStep]
+	) {
+		var index = 0
+		while index < declared.pointee.tiedConstructors.count {
+			let tied = declared.pointee.tiedConstructors[index]
+			if tied.name == name {
+				plan.append(ConstructionStep(kind: kind, type: member, attribute: index, callee: tied.code))
+			}
+			index += 1
+		}
+	}
+
 	// Computes the plan of a class, unless the remembered one is current.
 	// `build` and `tweak` are the names of the two methods the plan looks
 	// for.
@@ -960,6 +1131,9 @@ extension TypeTable {
 			let builder = findMethod(build, in: member)
 			if builder.kind == .code {
 				plan.append(ConstructionStep(kind: .build, type: member, callee: builder.code))
+				if !declared.pointee.tiedConstructors.isEmpty {
+					TypeTable.appendTied(.buildTied, named: build, of: member, declared, to: &plan)
+				}
 			} else if declared.pointee.attributes.contains(where: { $0.declaration.isPublic }) {
 				plan.append(ConstructionStep(kind: .initialize, type: member))
 			}
@@ -981,6 +1155,9 @@ extension TypeTable {
 			let tweaker = findMethod(tweak, in: member)
 			if tweaker.kind == .code {
 				plan.append(ConstructionStep(kind: .tweak, type: member, callee: tweaker.code))
+				if !declared.pointee.tiedConstructors.isEmpty {
+					TypeTable.appendTied(.tweakTied, named: tweak, of: member, declared, to: &plan)
+				}
 			}
 		}
 		info.pointee.plan = plan

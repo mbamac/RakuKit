@@ -174,7 +174,9 @@ extension Parser {
 			// it applies to the topic. The term is the topic itself, with
 			// no width; the dot is left for the postfix that follows.
 			let after = lexer.peek(1)
-			guard CharacterClass.isIdentifierStart(after) || CharacterClass.isOne(after, of: "([{<^?+*&!=") else {
+			guard CharacterClass.isIdentifierStart(after) || CharacterClass.isOne(after, of: "([{<^?+*&!=")
+				|| (after == ":" && lexer.peek(2) == ":")
+			else {
 				throw notYetImplemented("Method calls on the topic", at: start)
 			}
 			let topic = Variable(sigil: .scalar, name: "_", range: SourceRange(start, start))
@@ -410,6 +412,11 @@ extension Parser {
 				// that is wrong.
 				throw makeError(.illegalDecimal, at: end + 1)
 			}
+			if after == ":" && lexer.peek(2) == ":" {
+				// `5.::Int::abs`: a number cannot be the invocant of a
+				// call written this way, and nothing else is wrong.
+				throw makeError(.illegalDecimal, at: end + 1)
+			}
 			if !atEnd && CharacterClass.isWhitespace(after) {
 				// The point is wrong, but a method call written with
 				// space after its dot may follow; the parse goes on.
@@ -505,7 +512,30 @@ extension Parser {
 		if Sigil(scalar: lexer.peek(1)) != nil, let contextualized = try parseContextualizedVariable() {
 			return contextualized
 		}
+		if lexer.peek() == "$" && lexer.peek(1) == "." && lexer.peek(2) == "^" && CharacterClass.isIdentifierStart(lexer.peek(3)) {
+			return TermResult(expression: try parseSelfMetaMethodCall(start: start))
+		}
 		return nil
+	}
+
+	/// Parses `$.^name`: the method `name` of the metaobject, called for
+	/// the invocant as `self.^name` calls it, with arguments that may
+	/// follow. The cursor is on the sigil at `start`.
+	@inline(never)
+	mutating func parseSelfMetaMethodCall(start: Int) throws -> Expr {
+		guard selfDepth > 0 else {
+			let end = lexer.identifierEnd(from: start + 3) ?? start + 3
+			let name = lexer.source.text(in: (start + 2)..<end)
+			throw noSelfError(Variable(sigil: .scalar, twigil: .accessor, name: name, range: SourceRange(start, end)))
+		}
+		lexer.advance(3)
+		let suffix = try parseMethodCallSuffix(dotStart: start + 1)
+		if suffix.qualifier != nil {
+			throw notYetImplemented("Package-qualified names of metaobject methods", at: start)
+		}
+		// The invocant is not written: it has no width.
+		let invocant = Expr(kind: .selfReference, range: SourceRange(start, start))
+		return Parser.apply(.metaMethodCall(suffix), to: invocant)
 	}
 
 	/// Parses a variable with a name, or a sigil alone; the cursor is on
@@ -1072,6 +1102,9 @@ extension Parser {
 	/// variable as a parameter of that scope, which must not have a
 	/// signature of its own. Any other scope takes no parameters.
 	mutating func placeholderReference(_ variable: Variable) throws -> Expr {
+		if variable.sigil == .hash, variable.twigil == nil, let method = methodAroundBlocks() {
+			return try methodHashReference(variable, ofScopeAt: method)
+		}
 		let start = variable.range.lowerBound
 		let facts = scopeFacts[scopeFacts.count - 1]
 		let fields = [SyntaxError.Field("placeholder", .string(variable.text))]
@@ -1113,8 +1146,11 @@ extension Parser {
 		}
 		// A method takes the named arguments nobody asked for whatever its
 		// signature says, so `%_` stands for them there.
+		// Where the method refuses them, there is no `%_`, with or without
+		// a signature.
 		let isMethodHash = kind == .method && variable.sigil == .hash && variable.twigil == nil
-		if facts.hasSignature && !isMethodHash {
+		let isTaken = isMethodHash ? facts.takesNamedRest : facts.hasSignature
+		if isTaken {
 			throw makeError(
 				.custom(
 					typeName: "X::Signature::Placeholder", fields: fields,
@@ -1141,6 +1177,54 @@ extension Parser {
 			}
 			try declare(.placeholder(variable))
 			scopeFacts[scopeFacts.count - 1].placeholders.append(variable)
+		}
+		return Expr(kind: .variable(variable), range: variable.range)
+	}
+
+	/// The method around the current scope with nothing but blocks between
+	/// them, as an index into ``scopeFacts``; nil when the current scope is
+	/// the method itself, or when a routine or a package stands between.
+	@inline(never)
+	mutating func methodAroundBlocks() -> Int? {
+		var index = scopeFacts.count - 1
+		while index > 0 {
+			switch scopeFacts[index].kind {
+			case .method?:
+				return index == scopeFacts.count - 1 ? nil : index
+			case .block?, .handler?, .constraint?:
+				index -= 1
+			default:
+				return nil
+			}
+		}
+		return nil
+	}
+
+	/// Builds the node for `%_` in a block of a method: the named arguments
+	/// of the method nobody asked for, not those of the block. The first
+	/// use makes it a parameter of the method, like a use outside of the
+	/// blocks.
+	/// - Parameter index: The method, as an index into ``scopeFacts``.
+	@inline(never)
+	mutating func methodHashReference(_ variable: Variable, ofScopeAt index: Int) throws -> Expr {
+		if scopeFacts[index].takesNamedRest {
+			throw makeError(
+				.custom(
+					typeName: "X::Signature::Placeholder",
+					fields: [SyntaxError.Field("placeholder", .string(variable.text))],
+					message: "Placeholder variable '\(variable.text)' cannot override existing signature"),
+				at: variable.range.lowerBound)
+		}
+		if !scopeFacts[index].placeholders.contains(where: { $0.text == variable.text }) {
+			environment.methodPlaceholderUsed(variable)
+			scopeFacts[index].declares = true
+			scopeFacts[index].placeholders.append(variable)
+			// The use that gives the method its parameter counts as a
+			// declaration where it stands as well, so the braces around
+			// it are a block and compose no hash, as they are around the
+			// first `%_` of any other scope. A later use finds the
+			// variable declared and leaves the braces a hash.
+			scopeFacts[scopeFacts.count - 1].declares = true
 		}
 		return Expr(kind: .variable(variable), range: variable.range)
 	}
@@ -1474,7 +1558,9 @@ extension Parser {
 			lexer.position = end
 			return try parseDeclaration(scope: .state, start: start)
 		}
-		if word.text == "self" && isKeywordEnd(at: end) {
+		if word.text == "self" && (isKeywordEnd(at: end) || lexer.scalar(at: end) == "\\") {
+			// A backslash hides the space in front of what is applied, as
+			// in `self\ !name`.
 			guard selfDepth > 0 else {
 				throw selfWithoutObjectError(at: start)
 			}
@@ -1617,6 +1703,12 @@ extension Parser {
 		case "augment" where CharacterClass.isWhitespace(next):
 			lexer.position = end
 			return try parseAugmentation(start: start)
+		// Without space after it this one is an error, unless the program
+		// has declared the word; `trusts(…)` never gets here.
+		case "trusts":
+			if let trust = try parseTrustDeclaration(start: start, keywordEnd: end) {
+				return trust
+			}
 		// Space has to follow these two for them to be the keywords: a
 		// method call on a name the program declared, as in
 		// `proto.candidates`, is no declaration.
@@ -2184,7 +2276,9 @@ extension Parser {
 			if isAtListEnd() {
 				lexer.position = end
 			} else {
-				let expression = try parseExpression(tighterThan: .listPrefix)
+				// A name of one part may be that of a method, called on
+				// the value in front of a colon.
+				let expression = try parseExpression(tighterThan: .listPrefix, mayBeInvocant: name.parts.count == 1)
 				if let invoked = try parseListInvocantCall(name, nameRange: nameRange, invocant: expression) {
 					return invoked
 				}
@@ -2565,7 +2659,7 @@ extension Parser {
 		} else if lexer.peek() != ")" {
 			let outerStopper = expressionStopper
 			expressionStopper = nil
-			let expression = try parseExpression(tighterThan: .listPrefix)
+			let expression = try parseExpression(tighterThan: .listPrefix, mayBeInvocant: takesInvocant)
 			expressionStopper = outerStopper
 			try lexer.skipWhitespace()
 			if lexer.peek() == ";" {
@@ -2649,9 +2743,23 @@ extension Parser {
 			let call = MethodCall(invocant: invocant, name: name.text, nameRange: nameRange, arguments: arguments)
 			return TermResult(expression: Expr(kind: .methodCall(call), range: range))
 		}
+		if Parser.objectQuestionWords.contains(name.text), arguments.arguments.count == 1,
+			case .positional(let object) = arguments.arguments[0], environment.classify(name) == .unknown
+		{
+			// `WHAT($x)` asks what `$x.WHAT` asks: no routine of that
+			// name exists, the question is answered about the argument.
+			let asked = MethodCall(
+				invocant: object, name: name.text, nameRange: nameRange,
+				arguments: ArgumentList(arguments: [], range: SourceRange(range.upperBound, range.upperBound)))
+			return TermResult(expression: Expr(kind: .methodCall(asked), range: range))
+		}
 		let call = Call(name: name, nameRange: nameRange, arguments: arguments)
 		return TermResult(expression: Expr(kind: .call(call), range: range))
 	}
+
+	/// The questions about an object that may be written like a call of a
+	/// routine with the object as its only argument, as in `WHAT($x)`.
+	static let objectQuestionWords: Set<String> = ["WHAT", "HOW", "WHO", "VAR"]
 
 	/// Parses the rest of an argument list in parentheses that semicolons
 	/// cut into parts, as in `f(1, 2; 3)`; the cursor is on the first
@@ -2870,6 +2978,21 @@ extension Parser {
 		throw makeError(.malformed(what: "postfix call"), at: position)
 	}
 
+	/// The error for an arrow directly after a term, which calls a method
+	/// or reaches an element in another language.
+	@inline(never)
+	mutating func refusePostfixArrow(at position: Int) throws -> Never {
+		if lexer.scalar(at: position + 2) == "[" {
+			throw makeError(
+				.obsolete(old: "->[] as postfix dereferencer", replacement: ".[] to deref", when: "in Raku"), at: position + 2)
+		}
+		throw makeError(
+			.obsolete(
+				old: "-> as postfix", replacement: "either . to call a method, or whitespace to delimit a pointy block",
+				when: "in Raku"),
+			at: position + 2)
+	}
+
 	/// Parses what a dot and a mark after it call on the term: a prefix
 	/// operator applied like a method, a method of the metaobject after
 	/// `^`, a routine or code after `&`, code held by a variable. The
@@ -2900,6 +3023,11 @@ extension Parser {
 		if after == "&" && (lexer.peek(2) == "{" || lexer.peek(2) == "(") {
 			return try parseCodeCall(dotStart: start)
 		}
+		if after == "$" && lexer.peek(2) == "(" {
+			// `$x.$( … )`: what the parentheses give is code, taken as one
+			// item, which changes nothing about it.
+			return try parseCodeCall(dotStart: start)
+		}
 		if after == "$", let call = try parseVariableCodeCall(dotStart: start) {
 			return call
 		}
@@ -2921,8 +3049,28 @@ extension Parser {
 			lexer.advance(1 + match.length)
 			return .symbol(match.entry, SourceRange(start + 1, lexer.position))
 		}
-		if CharacterClass.isOne(after, of: "?+*&!") {
+		if CharacterClass.isOne(after, of: "?+*@") {
+			// A mark that says how many methods of the name run, or a
+			// list of candidates to choose from.
+			return try parseDispatchCall(start: start, mark: after == "@" ? nil : after)
+		}
+		if after == "&" && lexer.peek(2) == "$" {
+			// `.&$f`: the code a variable holds, called like `.$f`.
+			lexer.advance()
+			if let call = try parseVariableCodeCall(dotStart: start) {
+				return call
+			}
+			lexer.position = start
+		}
+		if after == "&" {
 			throw notYetImplemented("The method call form .\(after)", at: start)
+		}
+		if after == "!" {
+			// A private method is called without the dot.
+			try refuseDottedPrivateCall(start: start)
+		}
+		if after == ":" && lexer.peek(2) == ":" {
+			return try parseClassQualifiedCall(start: start)
 		}
 		switch after {
 		case "(":
@@ -2965,6 +3113,285 @@ extension Parser {
 			name: quoted.expression, arguments: arguments, range: SourceRange(start, lexer.position))
 	}
 
+	/// The error for a private method written with a dot in front of the
+	/// `!`. A dot with nothing in front of it stands for a call on the
+	/// topic, and the message then says what such a call may be.
+	@inline(never)
+	mutating func refuseDottedPrivateCall(start: Int) throws -> Never {
+		var what = "postfix call"
+		let before: Unicode.Scalar = start == 0 ? " " : lexer.scalar(at: start - 1)
+		if CharacterClass.isWhitespace(before) || CharacterClass.isOne(before, of: "([{;,") {
+			what = "postfix call (only basic method calls that exclusively use a dot can be detached)"
+		}
+		throw makeError(.malformed(what: what), at: start + 1)
+	}
+
+	/// Parses the string in parentheses that names the type of a method
+	/// call, as in `$x.::("Int")::abs`, and the `::` behind it. The cursor
+	/// is on the opening parenthesis and ends up on the name of the method.
+	/// - Parameter start: Where the dot of the call stands.
+	@inline(never)
+	mutating func parseTextQualifier(start: Int) throws -> TypeConstraint {
+		let nameStart = lexer.position
+		var expression = try parseParenthesizedTerm().expression
+		let range = SourceRange(nameStart, lexer.position)
+		while case .parentheses(let statements) = expression.kind, statements.count == 1,
+			case .expression(let inner) = statements[0].kind
+		{
+			expression = inner
+		}
+		guard lexer.peek() == ":" && lexer.peek(1) == ":" else {
+			throw makeError(.malformed(what: "class-qualified postfix call"), at: start + 1)
+		}
+		guard case .string(let text) = expression.kind else {
+			throw notYetImplemented("A method call with a type named by a computed string", at: nameStart)
+		}
+		lexer.advance(2)
+		return TypeConstraint(name: Name(parts: Name.split(text)), range: range)
+	}
+
+	/// Parses a method call with `::` after the dot: `$x.::Int::abs`,
+	/// which says what `$x.Int::abs` says, `$x.::abs`, which says what
+	/// `$x.abs` says, and `$x.::("Int")::abs`, whose type is named by a
+	/// string. The cursor is on the dot at `start`, and `::` follows it.
+	@inline(never)
+	mutating func parseClassQualifiedCall(start: Int) throws -> PostfixOperation {
+		var named: TypeConstraint? = nil
+		if lexer.peek(3) == "(" {
+			lexer.advance(3)
+			named = try parseTextQualifier(start: start)
+		} else {
+			lexer.advance(3)
+		}
+		guard CharacterClass.isIdentifierStart(lexer.peek()) else {
+			throw makeError(.malformed(what: "class-qualified postfix call"), at: start + 1)
+		}
+		var suffix = try parseMethodCallSuffix(dotStart: start)
+		if var type = named {
+			if let further = suffix.qualifier {
+				// `.::("A")::B::m`: the words behind the parentheses go on
+				// with the name of the type.
+				type.name = Name(parts: type.name.parts + further.name.parts)
+			}
+			suffix.qualifier = type
+		}
+		if adverbFollows(at: lexer.position) {
+			try parseAttachedPairArguments(into: &suffix)
+		}
+		return .methodCall(suffix)
+	}
+
+	/// The methods that are answered while the program is read and never
+	/// looked up in a type: no mark after the dot applies to them.
+	static let macroMethodNames: Set<String> = ["WHAT", "HOW", "WHO", "WHERE", "VAR", "REPR", "DEFINITE"]
+
+	/// Parses a method call with a mark after the dot that says how many
+	/// methods of the name run (`.?m`, `.*m`, `.+m`), or a call through a
+	/// list of candidates (`.@c`), which may follow a mark as well. The
+	/// cursor is on the dot at `start`.
+	///
+	/// The method is named by a name, with or without a type in front of
+	/// it, or by a quoted string, which needs parentheses after it; or
+	/// what is called is given as code (``parseMarkedCallee()``).
+	/// - Parameter mark: The mark after the dot; nil when a variable
+	///   with the sigil `@` follows the dot at once.
+	@inline(never)
+	mutating func parseDispatchCall(start: Int, mark: Unicode.Scalar?) throws -> PostfixOperation {
+		var mode = DispatchMode.first
+		if let mark {
+			guard let written = DispatchMode(rawValue: String(mark)) else {
+				throw makeError(.malformed(what: "postfix call"), at: start + 1)
+			}
+			mode = written
+		}
+		lexer.advance(mark == nil ? 1 : 2)
+		let next = lexer.peek()
+		if next == "\"" || next == "'" {
+			return .markedMethodCall(try parseQuotedMarkedCall(start: start, mode: mode, site: nil))
+		}
+		if CharacterClass.isOne(next, of: "$@&") {
+			let nameStart = lexer.position
+			let callee = try parseMarkedCallee()
+			var suffix = MethodCallSuffix(
+				name: "", nameRange: SourceRange(nameStart, lexer.position),
+				arguments: ArgumentList(arguments: [], range: SourceRange(lexer.position, lexer.position)),
+				range: SourceRange(start, lexer.position))
+			try parseCallArguments(into: &suffix)
+			return .markedMethodCall(MarkedCallSuffix(mode: mode, method: .code(callee), suffix: suffix))
+		}
+		guard lexer.peekIdentifier() != nil else {
+			throw makeError(.malformed(what: "postfix call"), at: start + 1)
+		}
+		var suffix = try parseMethodCallSuffix(dotStart: start)
+		if suffix.qualifier == nil, Parser.macroMethodNames.contains(suffix.name), let mark {
+			throw makeError(
+				.adHoc(payload: "Cannot use .\(mark) on a non-identifier method call"), at: suffix.nameRange.lowerBound)
+		}
+		if adverbFollows(at: lexer.position) {
+			try parseAttachedPairArguments(into: &suffix)
+		}
+		return .markedMethodCall(MarkedCallSuffix(mode: mode, method: .name(suffix.name), suffix: suffix))
+	}
+
+	/// Parses the code a call with a mark is given in the place of a
+	/// name: a variable (`.?$m`, `.?&f`, `.?&$m`, `.*@c`), a block
+	/// (`.?&{ … }`), or an expression in parentheses that gives the code
+	/// (`.?$( … )`, `.?&( … )`). The cursor is on the sigil and ends up
+	/// where the arguments would start.
+	@inline(never)
+	mutating func parseMarkedCallee() throws -> Expr {
+		let start = lexer.position
+		let sigil = lexer.peek()
+		let following = lexer.peek(1)
+		if sigil == "&" && following == "{" {
+			lexer.advance()
+			let block = try parseBlock()
+			return Expr(kind: .block(block), range: block.range)
+		}
+		if sigil != "@" && following == "(" {
+			lexer.advance()
+			return try parseParenthesizedTerm(runsStatements: true).expression
+		}
+		if sigil == "&" && following == "$" {
+			// The variable holds the code already.
+			lexer.advance()
+		}
+		guard var variable = lexer.scanVariable() else {
+			throw makeError(.malformed(what: "postfix call"), at: start)
+		}
+		if let named = try operatorVariable(variable, addsOperator: false) {
+			// `.?&infix:<+>`: the routine behind an operator.
+			variable = named
+		}
+		return try variableReference(variable)
+	}
+
+	/// Refuses arguments after a method that asks about the object itself
+	/// (``macroMethodNames``), as in `$x.WHAT(1)`: the question takes none.
+	@inline(never)
+	mutating func refuseQuestionArguments(_ suffix: MethodCallSuffix) throws {
+		guard suffix.qualifier == nil, !suffix.arguments.arguments.isEmpty,
+			Parser.macroMethodNames.contains(suffix.name)
+		else {
+			return
+		}
+		throw makeError(
+			.custom(
+				typeName: "X::Syntax::Argument::MOPMacro",
+				fields: [SyntaxError.Field("macro", .string(suffix.name))],
+				message: "Cannot give arguments to \(suffix.name)"),
+			at: suffix.nameRange.lowerBound)
+	}
+
+	/// Parses the quoted string that names the method of a call with a
+	/// mark, and the parentheses that must follow it; the cursor is on
+	/// the opening quote.
+	/// - Parameters:
+	///   - start: Where the call starts: at the dot, or at the `!` of a private call.
+	///   - mode: The mark after the dot; nil for a private call.
+	///   - site: For a private call: the class or role it stands in.
+	@inline(never)
+	mutating func parseQuotedMarkedCall(
+		start: Int,
+		mode: DispatchMode?,
+		site: PrivateCallSite?
+	) throws -> MarkedCallSuffix {
+		let nameStart = lexer.position
+		let quoted = lexer.peek() == "'" ? try parseSingleQuoted() : try parseDoubleQuoted()
+		let nameEnd = lexer.position
+		guard lexer.peek() == "(" else {
+			throw makeError(.adHoc(payload: Parser.quotedMethodNameWithoutArguments), at: lexer.position)
+		}
+		let arguments = try parseParenthesizedArguments()
+		let suffix = MethodCallSuffix(
+			name: "", nameRange: SourceRange(nameStart, nameEnd), arguments: arguments,
+			range: SourceRange(start, lexer.position))
+		return MarkedCallSuffix(mode: mode, method: .text(quoted.expression), suffix: suffix, site: site)
+	}
+
+	/// Reads the arguments of a call whose method is not named by a name:
+	/// in parentheses directly after what names it, also past hidden
+	/// whitespace, or after a colon and space. The cursor is just past
+	/// what names the method and stays there without arguments.
+	@inline(never)
+	mutating func parseCallArguments(into suffix: inout MethodCallSuffix) throws {
+		if lexer.hidesWhitespace(at: lexer.position) {
+			var probe = lexer
+			try probe.skipWhitespace()
+			if probe.peek() == "(" {
+				lexer.position = probe.position
+			}
+		}
+		if lexer.peek() == "(" {
+			suffix.arguments = try parseParenthesizedArguments()
+		} else if try colonArgumentsFollow() {
+			let expression = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
+			suffix.arguments = try argumentList(from: expression)
+		}
+		suffix.range = SourceRange(suffix.range.lowerBound, lexer.position)
+	}
+
+	/// The innermost class or role around the cursor, for a call of a
+	/// private method; nil outside of all of them. Text that is compiled
+	/// while a method runs stands in the type of that method.
+	///
+	/// `mutating` although it changes nothing, so that no copy of the
+	/// parser is made for the call.
+	@inline(never)
+	mutating func privateCallSite() -> PrivateCallSite? {
+		if let context = classContexts.last {
+			return PrivateCallSite(name: context.name, isRole: context.kind == .role)
+		}
+		if let enclosingObject {
+			return PrivateCallSite(name: enclosingObject.name, isRole: enclosingObject.isRole)
+		}
+		return nil
+	}
+
+	/// Parses a call of a private method: `!` and a name, with or without
+	/// a type in front of it, or `!` and a quoted string with parentheses
+	/// after it. The cursor is on the `!` at `start`.
+	///
+	/// A private method belongs to the type whose body the call stands
+	/// in, unless the call names another type. Outside of every class and
+	/// role there is no such type, and the call has to name one.
+	@inline(never)
+	mutating func parsePrivateCall(start: Int) throws -> PostfixOperation {
+		let site = privateCallSite()
+		lexer.advance()
+		if lexer.peek() == "\"" || lexer.peek() == "'" {
+			let call = try parseQuotedMarkedCall(start: start, mode: nil, site: site)
+			if site == nil {
+				// The name as written, without its quotes.
+				let written = call.suffix.nameRange
+				throw unqualifiedPrivateCall(
+					of: lexer.source.text(in: (written.lowerBound + 1)..<(written.upperBound - 1)), at: written.upperBound)
+			}
+			return .markedMethodCall(call)
+		}
+		var suffix = try parseMethodCallSuffix(dotStart: start)
+		if suffix.qualifier == nil && site == nil {
+			throw unqualifiedPrivateCall(of: suffix.name, at: suffix.nameRange.upperBound)
+		}
+		if adverbFollows(at: lexer.position) {
+			try parseAttachedPairArguments(into: &suffix)
+		}
+		return .markedMethodCall(MarkedCallSuffix(mode: nil, method: .name(suffix.name), suffix: suffix, site: site))
+	}
+
+	/// The error for a call of a private method that names no type,
+	/// outside of every class and role.
+	@inline(never)
+	func unqualifiedPrivateCall(of name: String, at position: Int) -> SyntaxError {
+		return makeError(
+			.custom(
+				typeName: "X::Method::Private::Unqualified",
+				fields: [SyntaxError.Field("method", .string(name))],
+				message: "Calling private method '\(name)' must be fully qualified with the package containing "
+					+ "that private method."),
+			at: position)
+	}
+
 	/// Parses a method call by name after a dot, or what a dot and hidden
 	/// space stand in front of; the cursor is on the dot at `start`.
 	@inline(never)
@@ -2979,6 +3406,7 @@ extension Parser {
 		if adverbFollows(at: lexer.position) {
 			try parseAttachedPairArguments(into: &suffix)
 		}
+		try refuseQuestionArguments(suffix)
 		return .methodCall(suffix)
 	}
 
@@ -3029,10 +3457,13 @@ extension Parser {
 			// around the term decides what it is passed to.
 			return nil
 		case "!":
-			// A name directly after the mark calls a private method.
-			if CharacterClass.isIdentifierStart(lexer.peek(1)) {
-				throw notYetImplemented("Calls of private methods", at: start)
+			// A name or a quoted string directly after the mark calls a
+			// private method.
+			if CharacterClass.isIdentifierStart(lexer.peek(1)) || lexer.peek(1) == "\"" || lexer.peek(1) == "'" {
+				return try parsePrivateCall(start: start)
 			}
+		case "-" where lexer.peek(1) == ">":
+			try refusePostfixArrow(at: start)
 		default:
 			break
 		}
@@ -3055,7 +3486,9 @@ extension Parser {
 	///
 	/// Arguments follow in parentheses directly after the name, or after a
 	/// colon and then whitespace or the brace of a block, in which case
-	/// they run to the next loose operator.
+	/// they run to the next loose operator. A colon behind the parentheses
+	/// adds to them, except where ``callEndsAtParentheses`` says that it
+	/// belongs to something else.
 	mutating func parseMethodCallSuffix(dotStart: Int) throws -> MethodCallSuffix {
 		// On the stack while the arguments are parsed: the name is read
 		// by a function of its own, and so is everything else that needs
@@ -3063,12 +3496,25 @@ extension Parser {
 		var suffix = try parseMethodName(dotStart: dotStart)
 		if lexer.peek() == "(" {
 			suffix.arguments = try parseParenthesizedArguments()
+			if !callEndsAtParentheses, try colonArgumentsFollow() {
+				try parseFurtherArguments(into: &suffix)
+			}
 		} else if try colonArgumentsFollow() {
 			let expression = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
 			suffix.arguments = try argumentList(from: expression)
 		}
 		suffix.range = SourceRange(dotStart, lexer.position)
 		return suffix
+	}
+
+	/// Reads the arguments written after a colon behind the parentheses
+	/// of a method call, as in `.m(1): 2, 3`: they follow those in the
+	/// parentheses. The cursor is where they start.
+	@inline(never)
+	mutating func parseFurtherArguments(into suffix: inout MethodCallSuffix) throws {
+		let expression = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
+		suffix.arguments.arguments += try self.arguments(from: expression)
+		suffix.arguments.range = suffix.arguments.range.union(expression.range)
 	}
 
 	/// True when a colon stands at the cursor that opens the arguments
@@ -3188,9 +3634,6 @@ extension Parser {
 			throw notYetImplemented("The .= operator in front of anything but a method name", at: operatorStart)
 		}
 		var suffix = try parseMethodCallSuffix(dotStart: operatorStart)
-		if suffix.qualifier != nil {
-			throw notYetImplemented("The .= operator with a package-qualified method name", at: operatorStart)
-		}
 		try parseAdverbArguments(into: &suffix)
 		let invocant: Expr
 		if let type {
@@ -3206,9 +3649,16 @@ extension Parser {
 		} else {
 			invocant = Expr(kind: .typeName(Name(defaultType)), range: SourceRange(operatorStart, operatorStart))
 		}
-		let call = MethodCall(
-			invocant: invocant, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
-		return Expr(kind: .methodCall(call), range: SourceRange(invocant.range.lowerBound, lexer.position))
+		return initializingCall(suffix, on: invocant)
+	}
+
+	/// The call behind the `.=` of a declaration, by a plain name or by one
+	/// with a type in front of it; the cursor is just past it.
+	@inline(never)
+	mutating func initializingCall(_ suffix: MethodCallSuffix, on invocant: Expr) -> Expr {
+		var call = Parser.apply(.methodCall(suffix), to: invocant)
+		call.range = SourceRange(invocant.range.lowerBound, lexer.position)
+		return call
 	}
 
 	/// Parses a positional subscript; the cursor is on the opening bracket.
@@ -4517,14 +4967,8 @@ extension Parser {
 			throw notYetImplemented("The .= operator in front of anything but a method name", at: operatorStart)
 		}
 		var suffix = try parseMethodCallSuffix(dotStart: operatorStart)
-		if suffix.qualifier != nil {
-			throw notYetImplemented("The .= operator with a package-qualified method name", at: operatorStart)
-		}
 		try parseAdverbArguments(into: &suffix)
-		let invocant = try variableReference(variable)
-		let call = MethodCall(
-			invocant: invocant, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
-		return Expr(kind: .methodCall(call), range: SourceRange(variable.range.lowerBound, lexer.position))
+		return initializingCall(suffix, on: try variableReference(variable))
 	}
 
 	/// Reports a declaration whose `=` or `:=` has no value after it; the

@@ -116,10 +116,8 @@ struct WrapProgramTests {
 	]
 
 	@Test("wrapping a private method", arguments: WrapProgramTests.privateMethodCases)
-	func privateMethod(_ testCase: PrintedCase) {
-		withKnownIssue("private methods come with the stage of methods (35)") {
-			try expectListProgram(testCase)
-		}
+	func privateMethod(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let builtinCases: [PrintedCase] = [

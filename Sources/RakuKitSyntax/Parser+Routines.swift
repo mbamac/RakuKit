@@ -529,7 +529,9 @@ extension Parser {
 	func requireNameAfterOnly(routineType: String) throws {
 		var probe = lexer
 		try probe.skipWhitespace()
-		guard probe.peekIdentifier() == nil else {
+		// The name of a private method stands behind its mark.
+		let isPrivateName = probe.peek() == "!" && CharacterClass.isIdentifierStart(probe.peek(1))
+		guard probe.peekIdentifier() == nil, !isPrivateName else {
 			return
 		}
 		throw makeError(
@@ -623,7 +625,7 @@ extension Parser {
 		var seenTraits: Set<String> = []
 		var customTraits: [CustomTrait] = []
 		var builtinTraits: [CustomTrait] = []
-		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
+		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isTraitKeywordEnd(word) {
 			let traitStart = lexer.position
 			var probe = lexer
 			probe.position = word.end
@@ -648,6 +650,13 @@ extension Parser {
 			if word.text == "is", let written = probe.peekIdentifier(), written.text == Parser.deprecationTraitWord {
 				lexer.position = written.end
 				deprecation = try parseDeprecationTrait(traitStart: traitStart)
+				try lexer.skipWhitespace()
+				continue
+			}
+			if word.text == "handles" && declaring == "method" {
+				// The methods handed on to what this method returns.
+				lexer.position = probe.position
+				collectedHandles.append(try parseHandlesTerm(traitStart: traitStart))
 				try lexer.skipWhitespace()
 				continue
 			}
@@ -686,6 +695,15 @@ extension Parser {
 				throw notYetImplemented(feature, at: traitStart)
 			}
 			let after = lexer.scalar(at: written.end)
+			if after == "(", known.trait == .default, declaring != "sub" {
+				// `is default(5)` on a method: the candidate is the
+				// default one whatever the value, which nothing reads.
+				lexer.position = written.end
+				_ = try parseParenthesizedArguments()
+				traits.insert(known.trait)
+				try lexer.skipWhitespace()
+				continue
+			}
 			if CharacterClass.isOne(after, of: ":<[") || (after == "(" && known.trait != .export) {
 				// An argument after any other trait is not handled.
 				throw notYetImplemented(feature, at: traitStart)
@@ -704,6 +722,31 @@ extension Parser {
 		collectedCustomTraits = customTraits
 		collectedBuiltinTraits = builtinTraits
 		return (traits, export, deprecation)
+	}
+
+	/// True when a word among the traits of a declaration ends where a
+	/// keyword ends. The parentheses of `handles("a", "b")` may touch it.
+	func isTraitKeywordEnd(_ word: IdentifierToken) -> Bool {
+		return isKeywordEnd(at: word.end) || (word.text == "handles" && lexer.scalar(at: word.end) == "(")
+	}
+
+	/// Parses what follows `handles` among the traits of a method or an
+	/// attribute: one term, kept as written. The cursor is on the term
+	/// and ends up just past it.
+	///
+	/// Nothing applied to the term belongs to the trait, so the brace
+	/// that opens the body of a method is not taken for a subscript.
+	/// - Parameter traitStart: Where the word `handles` starts.
+	@inline(never)
+	mutating func parseHandlesTerm(traitStart: Int) throws -> Expr {
+		if lexer.peek() == "{" {
+			// The body would be taken for what the trait names.
+			throw makeError(.missing(what: "block (apparently claimed by expression)"), at: lexer.position)
+		}
+		guard !isAtListEnd(), let term = try parseTerm() else {
+			throw makeError(.malformed(what: "handles trait"), at: traitStart)
+		}
+		return term.expression
 	}
 
 	/// The traits of the language on a routine that are kept in the tree
@@ -2189,6 +2232,10 @@ extension Parser {
 		let text = variable.text
 		switch variable.twigil {
 		case .attribute:
+			if classContexts.isEmpty && enclosingObject == nil {
+				// A method outside of every class has no attributes.
+				throw noSelfError(variable)
+			}
 			_ = try attributeReference(variable)
 		case .accessor:
 			guard selfDepth > 0 else {
@@ -2205,6 +2252,11 @@ extension Parser {
 							+ "(maybe you mean \(variable.sigil.rawValue)!\(variable.name) for direct attribute access here?)"),
 					at: start)
 			}
+			// The argument goes to the attribute of that name, which has
+			// to exist like one named with `!`.
+			var attribute = variable
+			attribute.twigil = .attribute
+			_ = try attributeReference(attribute)
 		case .positionalPlaceholder, .namedPlaceholder:
 			let isNamed = variable.twigil == .namedPlaceholder
 			let plain = variable.sigil.rawValue + variable.name
@@ -2757,6 +2809,19 @@ extension Parser {
 		let parameterEnd = lexer.position
 		parts.hasInvocantMarker = hasInvocantMarker
 
+		if asInvocant && hasInvocantMarker, let written = parameter.sigilless, written.name == "self" {
+			// Every method has its invocant under this name already.
+			throw makeError(
+				.custom(
+					typeName: "X::Redeclaration",
+					fields: [
+						SyntaxError.Field("symbol", .string("self")),
+						SyntaxError.Field("postfix", .string("")),
+						SyntaxError.Field("what", .string("symbol")),
+					],
+					message: "Redeclaration of symbol 'self'."),
+				at: written.range.upperBound)
+		}
 		if !parts.isDeclared {
 			// An invocant without a sigil is declared like any parameter
 			// without one: only a variable has a declaration of its own

@@ -129,7 +129,6 @@ struct SubroutineErrorTests {
 
 	static let notImplemented: [String] = [
 		"sub f(**%x) { 1 }",
-		"my $n = 'abs'; 5.\"$n\"(a => 1)",
 	]
 
 	@Test("a return outside of any routine is an error of the running program, with the line of the return")

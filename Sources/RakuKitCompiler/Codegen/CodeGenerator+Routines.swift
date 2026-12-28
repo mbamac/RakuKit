@@ -159,6 +159,7 @@ extension CodeGenerator {
 		closureType: TypeID,
 		role: RoutineRole = .single,
 		isMethod: Bool = false,
+		isLexicalMethod: Bool = false,
 		isDefault: Bool = false,
 		takesClass: Bool = false,
 		marks: RoutineMarks = [],
@@ -330,7 +331,8 @@ extension CodeGenerator {
 			let written = signature ?? Signature(parameters: [], range: body.range)
 			var bindsInvocant = false
 			if isMethod {
-				bindsInvocant = try emitInvocant(written.invocant, scope: body.scope, isCandidate: role == .candidate, at: position, &runtime)
+				bindsInvocant = try emitInvocant(
+					written.invocant, scope: body.scope, isCandidate: role == .candidate, isRoutine: isLexicalMethod, at: position, &runtime)
 			} else if takesClass {
 				builder.declareParameter(0, ParameterInfo(name: "$?CLASS", type: .mu))
 				variableRegisters[body.scope, default: [:]][CodeGenerator.composingClassName] = Register(0)
@@ -435,7 +437,17 @@ extension CodeGenerator {
 			handled = label
 			handlerCaughtTarget = label
 		}
+		// A routine whose body ends in `$.name` makes the item with the
+		// instruction it ends with. A type to check the value against
+		// would come in between.
+		let outerResultStart = routineResultStart
+		var endsInSelfItem = false
+		if kind == .routine && !returnsRaw && !valueIsUnread && signature?.returnType == nil {
+			routineResultStart = endingSelfItem(of: body.statements)
+			endsInSelfItem = routineResultStart >= 0
+		}
 		try emitScopeBody(body.statements, into: result, &runtime)
+		routineResultStart = outerResultStart
 		valueIsUnread = false
 		if let value = signature?.returnValue {
 			try emitReturnValue(value, into: result, &runtime)
@@ -454,7 +466,7 @@ extension CodeGenerator {
 				try emitReturnTypeCheck(result, returnType, at: position, &runtime)
 			}
 			if !returnsRaw {
-				builder.emit(.item, result, result, immediate: 1)
+				builder.emit(.item, result, result, immediate: endsInSelfItem ? ItemMode.always : ItemMode.onlyFromContainer)
 			}
 		} else if kind == .block, let returnType = signature?.returnType {
 			// A block that says of which type its value is
@@ -701,7 +713,12 @@ extension CodeGenerator {
 			builder.emit(.move, window, home)
 			emitClosure(function, into: window.advanced(by: 1))
 			if let kept {
-				builder.emit(.move, kept, window.advanced(by: 1))
+				// The routines of a program that judge a trait on a
+				// `proto` get what `&name` holds: what they mix into it
+				// or wrap it with is there for every call.
+				let isWhole = declaration.multiplicity == .proto && !declaration.customTraits.isEmpty && declaration.builtinTraits.isEmpty
+					&& declaration.deprecation == nil && markedTellingTraits(declaration).isEmpty
+				builder.emit(.move, kept, isWhole ? window : window.advanced(by: 1))
 			}
 			let native = declaration.multiplicity == .proto ? runtime.intrinsics.setProto : runtime.intrinsics.addCandidate
 			builder.emitCallNative(native, window, argumentCount: 2)
@@ -1298,6 +1315,14 @@ extension CodeGenerator {
 		/// looked up before the arguments are computed; the value of the
 		/// invocant is the first argument of the call.
 		case qualifiedMethod(invocant: Expr, qualifier: TypeConstraint, name: String)
+		/// A private method (`invocant!name`), found in the class the
+		/// call names before the arguments are computed; the value of
+		/// the invocant is the first argument of the call.
+		case privateMethod(PrivateMethodCall)
+		/// A method as `method`, called only when the invocant has one
+		/// (`invocant.?name`): without one the arguments are computed
+		/// all the same and the call gives `Nil`.
+		case maybeMethod(invocant: Expr, name: String)
 	}
 
 	// A call of a callable value: the callee and the arguments, as they
@@ -1330,8 +1355,22 @@ extension CodeGenerator {
 		if case .qualifiedMethod = callee {
 			lead = 1
 		}
+		if case .privateMethod = callee {
+			lead = 1
+		}
+		if case .maybeMethod = callee {
+			lead = 1
+		}
 		let window = try allocate(arguments.count + 1 + lead, at: position)
 		switch callee {
+		case .privateMethod(let call):
+			try emitPrivateCallee(call, into: window, at: position, &runtime)
+		case .maybeMethod(let invocant, let name):
+			selfItemIsReadNext = true
+			try emitValue(invocant, into: window.advanced(by: 1), &runtime)
+			builder.emit(.decont, window.advanced(by: 1), window.advanced(by: 1))
+			try emitPunOfWrittenRole(invocant, named: name, in: window.advanced(by: 1), at: position, &runtime)
+			builder.emitLoadInt(window, Int64(runtime.symbols.intern(name).id))
 		case .qualifiedMethod(let invocant, let qualifier, let name):
 			try emitQualifiedCallee(invocant: invocant, qualifier: qualifier, name: name, into: window, at: position, &runtime)
 		case .located(let location):
@@ -1345,6 +1384,7 @@ extension CodeGenerator {
 			}
 		case .method(let invocant, let name):
 			// The invocant goes without its container.
+			selfItemIsReadNext = true
 			try emitValue(invocant, into: window.advanced(by: 1), &runtime)
 			builder.emit(.decont, window.advanced(by: 1), window.advanced(by: 1))
 			if isWrittenAsRole(invocant, runtime) && !CodeGenerator.methodsOfRoleItself.contains(name) {
@@ -1361,6 +1401,7 @@ extension CodeGenerator {
 		case .metaMethod(let subject, let name):
 			let object = window.advanced(by: 2)
 			let how = window.advanced(by: 1)
+			selfItemIsReadNext = true
 			try emitValue(subject, into: object, &runtime)
 			builder.emit(.decont, object, object)
 			if CodeGenerator.metaMethodsOfPun.contains(name) {
@@ -1404,11 +1445,11 @@ extension CodeGenerator {
 		// to call can take the plain call instruction.
 		var calleeKind = CallSiteCallee.value
 		switch callee {
-		case .method, .metaMethod:
+		case .method, .metaMethod, .maybeMethod:
 			calleeKind = .methodName
 		case .native:
 			calleeKind = .native
-		case .located, .value, .packageRoutine, .qualifiedMethod:
+		case .located, .value, .packageRoutine, .qualifiedMethod, .privateMethod:
 			break
 		}
 		if positionalCount == arguments.count && calleeKind == .value {
@@ -1455,7 +1496,14 @@ extension CodeGenerator {
 		}
 		let described = builder.constant(callSite: site + names, callee: calleeKind)
 		setLine(position)
+		var skipped: Label?
+		if case .maybeMethod = callee {
+			skipped = try emitMethodQuestion(window, at: position, &runtime)
+		}
 		builder.emitCallWith(window, argumentCount: arguments.count + lead, callSite: described)
+		if let skipped {
+			builder.bind(skipped)
+		}
 		builder.emit(.move, target, window)
 		release(to: mark)
 	}
@@ -1961,6 +2009,11 @@ extension CodeGenerator {
 			try emitReturnValue(value, into: target, &runtime)
 		} else if arguments.isEmpty {
 			builder.emit(.loadNil, target)
+		} else if arguments.count == 1, returnsSelfItem(arguments[0]) {
+			// The instruction the return ends with makes the item.
+			try emitBareSelfCall(arguments[0], into: target, &runtime)
+			try emitReturnOfValue(at: position, into: target, itemMode: ItemMode.always, &runtime)
+			return
 		} else if arguments.count == 1 {
 			try emitExpression(arguments[0], into: target, &runtime)
 		} else {
@@ -1977,9 +2030,12 @@ extension CodeGenerator {
 	// with the failure it made.
 	//
 	// `keepingContainer` says that the value goes out with the container
-	// it sits in, whatever the routine is declared with.
+	// it sits in, whatever the routine is declared with. `itemMode` says
+	// which lists leave as one item: those that lie in a container, or,
+	// for a value that is an item by the way it is written, every one.
 	mutating func emitReturnOfValue(
-		at position: Int, into target: Register, keepingContainer: Bool = false, _ runtime: inout Runtime
+		at position: Int, into target: Register, keepingContainer: Bool = false, itemMode: Int = ItemMode.onlyFromContainer,
+		_ runtime: inout Runtime
 	) throws {
 		setLine(position)
 		if let written = returnTypes.last, let returnType = written {
@@ -1991,7 +2047,7 @@ extension CodeGenerator {
 		if functionKind == .routine && !returnsThroughToken {
 			// As at the end of the body: a value, and an item as an item.
 			if !returnsRaw {
-				builder.emit(.item, target, target, immediate: 1)
+				builder.emit(.item, target, target, immediate: itemMode)
 			}
 			emitReturnLeaving(target)
 			return
@@ -2005,7 +2061,7 @@ extension CodeGenerator {
 			// routine handed its token over with everything else the
 			// text can see.
 			if isEvaluatedText, let token = locateRoutineVariable(CodeGenerator.returnTokenName) {
-				builder.emit(.item, target, target, immediate: 1)
+				builder.emit(.item, target, target, immediate: itemMode)
 				let mark = nextRegister
 				let holder = try materialize(token, at: position)
 				builder.emitReturnFrom(target, token: holder)
@@ -2019,7 +2075,7 @@ extension CodeGenerator {
 			throw internalError("The routine around a return keeps no activation token", at: position)
 		}
 		if !returnsRaw {
-			builder.emit(.item, target, target, immediate: 1)
+			builder.emit(.item, target, target, immediate: itemMode)
 		}
 		let mark = nextRegister
 		let holder = try materialize(token, at: position)

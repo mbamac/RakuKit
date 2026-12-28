@@ -8,7 +8,7 @@ RakuKit is an interpreter of the Raku language written in Swift: a library for e
 ## Project status
 
 > [!IMPORTANT]
-> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–34 are done (as of 2026-12-25). The library version is 0.1.0, and the API may still change.
+> **RakuKit is a work in progress.** It is built in 66 planned stages (0–65); stages 0–35 are done (as of 2026-12-28). The library version is 0.1.0, and the API may still change.
 
 Done so far:
 
@@ -22,14 +22,14 @@ Done so far:
 - **Arrays**: slices and subscript adverbs, `splice`, autovivification of nested containers, typed, packed native, shaped and multi-dimensional arrays.
 - **Hashes**: slices and subscript adverbs, `Map`, object hashes, iteration (`keys`, `values`, `kv`, `pairs`, `antipairs`, `invert`), `push` and `append`.
 
-The latest addition is stage 34, classes and object construction: `augment`, `also is`, stub classes, `new`, `bless`, `BUILD`, `TWEAK`, `is required`, `clone`, `DESTROY`, and classes that inherit from built-in types; all 28 Roast files of the stage pass. Stage 33 added traits, user-defined operators and overloading: the program's own `trait_mod` candidates, user operators that are also visible in `EVAL`, after `use` and in the next `evaluate` (except `constant term:<…>` and `my &infix:<…>`), overloading of conversion to string, number and boolean, and `MAIN` with `USAGE`. Stage 32 added redispatch (`callsame`, `nextsame`, `callwith`, `nextwith`, `samewith`), `.wrap`, `Proxy`, `return-rw`, `callframe` and `.assuming`.
+The latest addition is stage 35, methods: private methods and `trusts`, `.?`, `.*` and `.+`, qualified method calls, `FALLBACK`, `multi submethod` and part of `handles`; all 27 Roast files of the stage pass. Stage 34 added classes and object construction: `augment`, `also is`, stub classes, `new`, `bless`, `BUILD`, `TWEAK`, `is required`, `clone`, `DESTROY`, and classes that inherit from built-in types; all 28 Roast files of the stage pass. Stage 33 added traits, user-defined operators and overloading: the program's own `trait_mod` candidates, user operators that are also visible in `EVAL`, after `use` and in the next `evaluate` (except `constant term:<…>` and `my &infix:<…>`), overloading of conversion to string, number and boolean, and `MAIN` with `USAGE`. Stage 32 added redispatch (`callsame`, `nextsame`, `callwith`, `nextwith`, `samewith`), `.wrap`, `Proxy`, `return-rw`, `callframe` and `.assuming`.
 
 Next: classes and roles in full, regexes and grammars in full, strings and Unicode, compilation units, I/O and system variables, time, concurrency (`Promise`, `Channel`, `Supply`), Pod, integration tests and Unicode collation.
 
-Tests in the latest full run (2026-12-25, debug build):
+Tests in the latest full run (2026-12-28, debug build):
 
-- **Roast**: all 607 files of the passing list (`spectest.rakukit`, including 4 stress files) pass, 49483 assertions. Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
-- **Swift tests**: 5786 run, no failures, 191 known-issue reports (under `xcodebuild`: 8 skipped and 82 expected failures). The collector stress mode passes on the full test suite (5785 tests, one long test left out) and on the sanity programs.
+- **Roast**: all 634 files of the passing list (`spectest.rakukit`, including 4 stress files) pass (47893 assertions, plus 2070 in the stress files). Roast at the pinned revision has 1454 `.t` files; the target is 1372 of them (6 advisory, in `APPENDICES`). The first full run over all files (2026-12-05, before stages 13–17) passed 120 of 1313.
+- **Swift tests**: 6157 run, no failures, 169 known-issue reports (under `xcodebuild`: 7 skipped and 74 expected failures). The collector stress mode passes on the full test suite (6156 tests, one long test left out) and on the sanity programs.
 
 ## The `rakuswift` tool
 

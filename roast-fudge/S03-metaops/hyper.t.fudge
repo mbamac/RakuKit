@@ -1,17 +1,7 @@
 # Hyper method call on the nested array: .Supply is not in the library yet.
 @@ is [[2, 3], [4, [5, 6]]]».Supply.elems, 2, ".Supply is nodal";
 #?rakukit skip 'stage 54: Supply'
-# Method call variants of the hyper operator (&, $var, ::, ?, + and *). The method
-# lookup through the metaobject is not there yet (stage 35): emit turns the
-# declaration into a comment, and the assertions that use the variable are skipped.
-@@ my $var = ().^lookup: 'elems';
-#?rakukit emit my $var; #
-@@ is-deeply @a».&elems,     (2, 3), '».&';
-#?rakukit 3 skip 'stage 35: hyper call of a routine, a code variable and a qualified method'
-@@ is-deeply @a».?elems,      (2, 3), '».?';
-#?rakukit 15 skip 'stage 35: hyper calls with the ? + and * method call forms'
-# The block with the atomic integer; it also uses the method call forms of
-# stage 35.
+# The block with the atomic integer.
 @@26 {
 #?rakukit skip 'stage 53: atomicint'
 @@ throws-like { with ^1 .hyper { .iterator; .iterator.pull-one } },

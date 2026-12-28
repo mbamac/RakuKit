@@ -106,10 +106,13 @@ extension Runtime {
 
 	/// Makes a dispatcher without candidates.
 	///
-	/// - Parameter name: The name the candidates are declared under, for
-	///   messages.
-	/// - Returns: The dispatcher, an object of type `Sub`; not rooted.
-	public mutating func makeDispatcher(name: String) -> Value {
+	/// - Parameters:
+	///   - name: The name the candidates are declared under, for
+	///     messages.
+	///   - type: The type of the object: `Sub`, or the type of the
+	///     routines the dispatcher stands for.
+	/// - Returns: The dispatcher; not rooted.
+	public mutating func makeDispatcher(name: String, type: TypeID = .sub) -> Value {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let nameValue = heap.keep(heap.makeStr(name))
@@ -120,7 +123,7 @@ extension Runtime {
 		// dispatcher found there then fails the test for the short way
 		// and is called the long way, where it chooses its candidate.
 		let dispatcher = heap.allocate(
-			type: .sub,
+			type: type,
 			fieldCount: DispatcherLayout.fieldCount,
 			payloadBytes: MemoryLayout<CodeEntry>.stride,
 			payloadKind: .dispatcher
@@ -191,9 +194,13 @@ extension Runtime {
 	// Tells whether two signatures take exactly the same calls as far as
 	// their parameters say: the same kinds, types, sigils and names in the
 	// same order, and no condition on either side.
-	static func haveSameSignature(_ left: [ParameterInfo], _ right: [ParameterInfo]) -> Bool {
-		let own = left.filter { $0.kind != .arguments }
-		let other = right.filter { $0.kind != .arguments }
+	//
+	// `ignoringInvocant` leaves the invocants out: a method a role brought
+	// and one the class declares differ in the type of the invocant alone
+	// (`Mu` and the class), and still take the same calls on the class.
+	static func haveSameSignature(_ left: [ParameterInfo], _ right: [ParameterInfo], ignoringInvocant: Bool = false) -> Bool {
+		let own = left.filter { $0.kind != .arguments && !(ignoringInvocant && $0.isInvocant) }
+		let other = right.filter { $0.kind != .arguments && !(ignoringInvocant && $0.isInvocant) }
 		guard own.count == other.count else {
 			return false
 		}
@@ -608,7 +615,11 @@ extension Runtime {
 	// Declared `mutating` though it changes nothing: it asks the rule of
 	// the binding, which is, so that neither is handed a copy of the
 	// runtime.
-	mutating func accepts(_ candidate: ObjRef, _ call: CallArguments) -> Bool {
+	//
+	// `givenVariables` answers as if every argument were a variable: the
+	// failure of a dispatch asks so, to tell the candidates that only
+	// want something to write to from those that do not fit at all.
+	mutating func accepts(_ candidate: ObjRef, _ call: CallArguments, givenVariables: Bool = false) -> Bool {
 		let code = heap.codeObject(of: candidate)
 		let info = heap.codePayload(code)
 		let flags = SignatureFlags(rawValue: info.pointee.signatureFlags)
@@ -674,7 +685,7 @@ extension Runtime {
 					return false
 				}
 			}
-			if bits & ParameterBinding.wantsContainer != 0 && !argument.isContainer {
+			if bits & ParameterBinding.wantsContainer != 0 && !argument.isContainer && !givenVariables {
 				return false
 			}
 			position += 1
@@ -1212,6 +1223,29 @@ extension Runtime {
 		return true
 	}
 
+	// The class a role gave this very candidate to; null when no role
+	// brought it. The classes are walked one by one: this runs when the
+	// order of a dispatcher is computed, which is once for a set of
+	// candidates, and only for a candidate whose invocant has no type.
+	// Declared `mutating` though it changes nothing, so that it is not
+	// handed a copy of the runtime.
+	@inline(never)
+	mutating func roleCandidateHome(_ candidate: ObjRef) -> TypeID {
+		var raw: UInt32 = 1
+		let last = UInt32(types.count)
+		while raw <= last {
+			let type = TypeID(raw: raw)
+			raw += 1
+			guard let info = types.classInfo(type), !info.pointee.roleMethods.isEmpty else {
+				continue
+			}
+			for entry in info.pointee.roleMethods where entry.code == candidate {
+				return type
+			}
+		}
+		return .null
+	}
+
 	// `asSource` reads a coercing parameter as one of the type the
 	// coercion starts from; without it, as one of the type it ends in.
 	mutating func candidateShape(_ candidate: ObjRef, asSource: Bool = true) -> CandidateShape {
@@ -1231,6 +1265,16 @@ extension Runtime {
 				continue
 			}
 			var type = parameter.sigil == .scalar ? parameter.type : sigilRole(parameter.sigil.rawValue)
+			var isOpenInvocant = parameter.isInvocant && parameter.type == .mu
+			if isOpenInvocant {
+				// A method a role brought is ordered as one of the class
+				// the role was composed into.
+				let home = roleCandidateHome(candidate)
+				if home != .null {
+					type = home
+					isOpenInvocant = false
+				}
+			}
 			if let record = coercion(of: parameter) {
 				// A coercion is ordered as a type a value can have:
 				// the one it starts from, or the one it ends in.
@@ -1245,7 +1289,7 @@ extension Runtime {
 				isConstrained: (parameter.isConstrained && !onlyCoerces(parameter)) || parameter.checksElements
 					|| (parameter.sigil == .code && parameter.subSignature >= 0),
 				isRW: parameter.isRW,
-				isOpenInvocant: parameter.isInvocant && parameter.type == .mu
+				isOpenInvocant: isOpenInvocant
 			))
 		}
 		return CandidateShape(
@@ -1406,7 +1450,9 @@ extension Runtime {
 	// routine, whatever its code was built as: a parameter that takes
 	// `Any` is written without its type.
 	func describeSignature(_ candidate: ObjRef) -> String {
-		signatureText(ofCode: heap.codeObject(of: candidate), depth: 0, leavesOut: .any, asGist: true)
+		signatureText(
+			ofCode: heap.codeObject(of: candidate), depth: 0, leavesOut: .any, asGist: true,
+			invocant: heap.isClosure(.object(candidate)) ? classGiven(roleMethod: candidate) : .null)
 	}
 
 	// The named arguments of a call as the failures of a dispatch show
@@ -1448,7 +1494,8 @@ extension Runtime {
 			return shown.joined(separator: ", ")
 		}
 		let rest = shown.dropFirst().joined(separator: ", ")
-		return rest.isEmpty ? "\(invocant):" : "\(invocant): \(rest)"
+		// The space behind the colon stays when nothing follows it.
+		return "\(invocant): \(rest)"
 	}
 
 	@inline(never)
@@ -1501,16 +1548,97 @@ extension Runtime {
 		// dispatcher without one cannot come out of a program; made by
 		// other means, it lists the candidates it has: none.
 		if all.isEmpty && heap.field(dispatcher, DispatcherLayout.proto).isObject {
-			return raise(
+			return multiFailure(
 				.multiNoMatch,
-				"Cannot resolve caller \(name)(\(passed)); Routine does not have any candidates.  Is only the proto defined?"
+				"Cannot resolve caller \(name)(\(passed)); Routine does not have any candidates.  Is only the proto defined?",
+				dispatcher, call, ambiguous: nil
 			)
 		}
-		var message = "Cannot resolve caller \(name)(\(passed)); none of these signatures matches:"
+		// The candidates that take the arguments by type and only miss a
+		// variable to write to are listed apart from the rest.
+		var unwritable: [ObjRef] = []
+		var others: [ObjRef] = []
 		for candidate in all {
-			message += "\n    " + describeSignature(candidate.ref)
+			if !accepts(candidate.ref, call) && accepts(candidate.ref, call, givenVariables: true) {
+				unwritable.append(candidate.ref)
+			} else {
+				others.append(candidate.ref)
+			}
 		}
-		return raise(.multiNoMatch, message)
+		var message = "Cannot resolve caller \(name)(\(passed)); "
+		if unwritable.isEmpty {
+			message += "none of these signatures matches:"
+		} else {
+			message += "the following candidates\nmatch the type but require mutable arguments:"
+			for candidate in unwritable {
+				message += "\n    " + describeSignature(candidate)
+			}
+			if !others.isEmpty {
+				message += "\n\nThe following do not match for other reasons:"
+			}
+		}
+		for candidate in others {
+			message += "\n    " + describeSignature(candidate)
+		}
+		return multiFailure(.multiNoMatch, message, dispatcher, call, ambiguous: nil)
+	}
+
+	// The failure of a dispatch as an object that tells what was called
+	// and with what: the dispatcher, the arguments as a `Capture`, and,
+	// for an ambiguity, the candidates that tie. The dispatcher and the
+	// arguments are rooted by the caller.
+	@inline(never)
+	mutating func multiFailure(
+		_ name: ExceptionName, _ message: String, _ dispatcher: ObjRef, _ call: CallArguments, ambiguous: [Int]?
+	) -> Raise {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let positional = heap.keep(makeEmptyList(type: .list, capacity: call.positionalCount))
+		var index = 0
+		while index < call.positionalCount {
+			listPush(positional, call.positional[index])
+			index += 1
+		}
+		let named = heap.keep(makeHash(type: .map))
+		if let names = call.names, let values = call.named {
+			index = 0
+			while index < call.namedCount {
+				hashBind(named.ref, key: symbols.name(of: Symbol(id: names[index])), values[index])
+				index += 1
+			}
+		}
+		let capture = heap.keep(makeCapture(positional: positional, named: named))
+		let made = heap.keep(
+			makeException(
+				name, message: message,
+				fields: [
+					(name: "dispatcher", value: .object(dispatcher)),
+					(name: "capture", value: capture),
+				]))
+		guard let ambiguous else {
+			return raise(exception: made)
+		}
+		let tied = heap.keep(makeEmptyList(type: .list, capacity: ambiguous.count))
+		let candidates = heap.field(dispatcher, DispatcherLayout.candidates).ref
+		for number in ambiguous where number >= 0 && number < heap.listCount(candidates) {
+			listPush(tied, heap.listSlot(candidates, Int64(number)))
+		}
+		// The class keeps them in an array attribute.
+		for member in types.mro(of: heap.typeID(of: made)) {
+			guard let slot = types.attributeIndex(named: "ambiguous", sigil: .array, in: member) else {
+				continue
+			}
+			let suspended = suspendFailure()
+			do {
+				let target = try attribute(of: made, declaredBy: member, index: slot)
+				try assign(tied, to: target)
+			} catch {
+				clearPendingFailure()
+			}
+			restoreFailure(suspended)
+			break
+		}
+		return raise(exception: made)
 	}
 
 	@inline(never)
@@ -1532,6 +1660,6 @@ extension Runtime {
 				message += " is default"
 			}
 		}
-		return raise(.multiAmbiguous, message)
+		return multiFailure(.multiAmbiguous, message, dispatcher, call, ambiguous: accepted)
 	}
 }

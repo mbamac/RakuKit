@@ -303,9 +303,15 @@ extension Runtime {
 	@inline(never)
 	mutating func notCallable(_ value: Value) -> Raise {
 		// Calling a value is calling its `CALL-ME` method, which only code
-		// has.
-		let type = typeName(of: heap.decont(value))
-		let error = fail(.notCallable, "No such method 'CALL-ME' for invocant of type '\(type)'")
+		// has. A string is named by its text, as in `methodNotFound`.
+		let callee = heap.decont(value)
+		let type = typeName(of: callee)
+		let error: Raise
+		if heap.isStr(callee) {
+			error = fail(.notCallable, "No such method 'CALL-ME' for string '\(heap.string(of: callee))'")
+		} else {
+			error = fail(.notCallable, "No such method 'CALL-ME' for invocant of type '\(type)'")
+		}
 		// The attributes of `X::Method::NotFound`, as `methodNotFound`
 		// describes them.
 		pendingFault?.fields = [
@@ -840,7 +846,9 @@ extension Runtime {
 					case .code:
 						let base = (regs - registers) + a
 						let entry = heap.payloadPointer(method.code)
-						if Instruction.b(word) == CodeEntry.parameterCount(entry) {
+						// The count of a method call: the method was found
+						// by the type of the invocant.
+						if Instruction.b(word) == CodeEntry.methodParameterCount(entry) {
 							pc = try pushFrame(task, callee: method.code, entry: entry, base: base, argumentCount: Instruction.b(word), resultSlot: base, returnPC: pc)
 						} else {
 							pc = try enterFrame(task, .object(method.code), base: base, argumentCount: Instruction.b(word), resultSlot: base, returnPC: pc)

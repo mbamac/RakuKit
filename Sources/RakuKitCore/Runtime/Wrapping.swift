@@ -342,6 +342,11 @@ extension Runtime {
 				heap.setField(state.ref, CallRecordLayout.outer, previous)
 			} else {
 				// The first of the candidates left is the routine.
+				let place = heap.field(previous.ref, CallRecordLayout.methodNext)
+				if place.isInt, place.intValue >> DeferralSupport.qualifierShift > 0 {
+					// A call that named a class keeps to its order.
+					heap.setField(state.ref, CallRecordLayout.methodNext, place)
+				}
 				heap.setField(state.ref, CallRecordLayout.dispatcher, heap.field(previous.ref, CallRecordLayout.dispatcher))
 				heap.setField(state.ref, CallRecordLayout.outer, heap.field(previous.ref, CallRecordLayout.outer))
 				let remaining = heap.field(previous.ref, CallRecordLayout.remaining)

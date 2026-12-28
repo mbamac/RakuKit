@@ -380,6 +380,10 @@ struct SignatureFlags: OptionSet, BitwiseCopyable {
 	// The `clone` every class inherits, told the same way: a positional
 	// argument passed to it finds no candidate.
 	static let defaultClone = SignatureFlags(rawValue: 1 << 25)
+	// A method whose signature is not bound and whose invocant has the
+	// type of its class: a method call has found it by that type, and a
+	// call that reaches it as a value has its first argument checked.
+	static let invocantUnchecked = SignatureFlags(rawValue: 1 << 26)
 }
 
 /// What the declaration of a routine says about the routine beyond its
@@ -825,7 +829,22 @@ struct CodeEntry: BitwiseCopyable {
 	// The number of positional arguments a call has to pass to take the
 	// short way in. A signature that is not "exactly this many positionals"
 	// stores -1, a count no call can pass, and is bound on the long way.
+	//
+	// Two counts lie in the field, one in each half, and each kind of call
+	// reads its own: the lower half is asked by a call of the code as a
+	// value, the upper half by a method call, which has found the code by
+	// the type of the invocant. They differ for a method whose invocant
+	// only the way it was found vouches for: called as a value it goes the
+	// long way, where its first argument is checked. A field of -1 is -1
+	// in both halves.
 	var parameterCount: Int32
+
+	// The field that holds both counts.
+	static func counts(value: Int, method: Int) -> Int32 {
+		let low = UInt32(UInt16(bitPattern: Int16(truncatingIfNeeded: value)))
+		let high = UInt32(UInt16(bitPattern: Int16(truncatingIfNeeded: method)))
+		return Int32(bitPattern: high << 16 | low)
+	}
 
 	// The first instruction of the code.
 	@inline(__always)
@@ -844,9 +863,16 @@ struct CodeEntry: BitwiseCopyable {
 		Int(entry.load(fromByteOffset: 16, as: Int32.self))
 	}
 
+	// The count a call of the code as a value compares with.
 	@inline(__always)
 	static func parameterCount(_ entry: UnsafeMutableRawPointer) -> Int {
-		Int(entry.load(fromByteOffset: 20, as: Int32.self))
+		Int(entry.load(fromByteOffset: 20, as: Int16.self))
+	}
+
+	// The count a method call compares with.
+	@inline(__always)
+	static func methodParameterCount(_ entry: UnsafeMutableRawPointer) -> Int {
+		Int(entry.load(fromByteOffset: 22, as: Int16.self))
 	}
 
 	// Stops the process when the fields do not lie where the accessors

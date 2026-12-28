@@ -1216,6 +1216,7 @@ extension Parser {
 		if let dot = hyperMethodDot(at: start) {
 			lexer.position = dot + 1
 			let suffix = try parseMethodCallSuffix(dotStart: start)
+			try refuseQuestionArguments(suffix)
 			if suffix.qualifier == nil {
 				return PostfixOperation.hyperMethodCall(suffix)
 			}
@@ -1225,14 +1226,33 @@ extension Parser {
 		// Whitespace hidden with a backslash between the marks and what
 		// they apply changes nothing, as in `@a»\ .++`.
 		try lexer.skipHiddenWhitespace()
+		if lexer.peek() == "." && lexer.peek(1) == "=" && CharacterClass.isIdentifierStart(lexer.peek(2)) {
+			return .hyper(try parseHyperMethodAssignment())
+		}
+		if lexer.peek() == "." && CharacterClass.isOne(lexer.peek(1), of: "?*+") && lexer.peek(2) == "=" {
+			// No mark goes with `.=`: nothing that could be applied
+			// starts here, not even a call that is written wrong.
+			throw makeError(.malformed(what: "postfix"), at: lexer.position)
+		}
 		if let power = parseHyperPower() {
 			return .hyper(power)
 		}
 		if let subscripted = try parseHyperSubscript() {
 			return .hyper(subscripted)
 		}
+		if lexer.peek() == "." && lexer.peek(1) == "$" && lexer.peek(2) == "(" {
+			// `@a».$( * + 1 )`: what the parentheses give is code, taken
+			// as one item, which changes nothing about it.
+			return .hyper(try parseCodeCall(dotStart: lexer.position))
+		}
+		// Told by the dot: declared delimiters after an operand are the
+		// call of a routine too, but not one the program named.
+		let followsDot = lexer.peek() == "."
 		if let operation = try parseAttachedPostfix(afterNumber: false) {
-			return .hyper(operation)
+			if case .markedMethodCall(let call) = operation, call.mode == .first {
+				throw notYetImplemented("A list of candidates called on every element", at: start)
+			}
+			return .hyper(followsDot ? notingProgramRoutine(operation) : operation)
 		}
 		let next = lexer.peek()
 		if CharacterClass.isWhitespace(next) {
@@ -1242,6 +1262,52 @@ extension Parser {
 			throw makeError(.missing(what: "dot on method call"), at: lexer.position)
 		}
 		throw makeError(.malformed(what: "postfix"), at: lexer.position)
+	}
+
+	/// A call of a routine by its name on every element (`».&f`, `».?&f`)
+	/// with a note whether the program has declared the routine so far; any
+	/// other operation as it is.
+	///
+	/// The library is given a routine of the program as a value, to see
+	/// what the program says about it. Any other name goes the way without
+	/// the value: not every built-in routine has one, and an unknown name
+	/// has to fail as the call it is.
+	@inline(never)
+	mutating func notingProgramRoutine(_ operation: PostfixOperation) -> PostfixOperation {
+		switch operation {
+		case .routineCall(var suffix):
+			guard suffix.qualifier == nil else {
+				return operation
+			}
+			suffix.namesProgramRoutine = environment.isDeclared(
+				Variable(sigil: .code, name: suffix.name, range: suffix.nameRange))
+			return .routineCall(suffix)
+		case .markedMethodCall(var call):
+			guard case .code(let callee) = call.method, case .variable(let variable) = callee.kind, variable.sigil == .code,
+				!variable.isQualified
+			else {
+				return operation
+			}
+			// With a twigil it is a variable and no name of a routine.
+			call.suffix.namesProgramRoutine = variable.twigil != nil || environment.isDeclared(variable)
+			return .markedMethodCall(call)
+		default:
+			return operation
+		}
+	}
+
+	/// Parses `.=` and a method after the marks that apply what follows
+	/// to every element, as in `@a».=abs`: every element is assigned what
+	/// the method gives when called on it. The cursor is on the dot.
+	@inline(never)
+	mutating func parseHyperMethodAssignment() throws -> PostfixOperation {
+		let start = lexer.position
+		lexer.advance(2)
+		let suffix = try parseMethodCallSuffix(dotStart: start)
+		if suffix.qualifier != nil {
+			throw notYetImplemented("The .= operator with a package-qualified method name", at: start)
+		}
+		return .methodCallAssignment(suffix)
 	}
 
 	/// Parses a positional subscript after the marks that apply what
@@ -1285,7 +1351,8 @@ extension Parser {
 	/// argument: `.&` and a block, or an expression in parentheses that
 	/// gives the code, and after either the further arguments in
 	/// parentheses, as in `$x.&{ $_ + 1 }` and `$x.&(&f)(2)`. The cursor
-	/// is on the dot.
+	/// is on the dot; the `&` behind it may be a `$` in front of
+	/// parentheses.
 	@inline(never)
 	mutating func parseCodeCall(dotStart: Int) throws -> PostfixOperation {
 		lexer.advance(2)

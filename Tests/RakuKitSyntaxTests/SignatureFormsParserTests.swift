@@ -175,7 +175,7 @@ struct SignatureMarkParserTests {
 		"class C { has $!a; method m($!a) { } }",
 		"class C { has $!a; method m(:$!a) { } }",
 		"class C { has $.a; method m($.a) { } }",
-		"class C { method m($.nope) { } }",
+		"class C { has $!a; method m($.a) { } }",
 	]
 
 	@Test("an attribute can be a parameter of a method", arguments: SignatureMarkParserTests.twigilCases)

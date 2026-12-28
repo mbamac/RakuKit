@@ -229,7 +229,6 @@ struct ProcedureErrorTests {
 
 	static let notImplemented: [String] = [
 		"sub f(**%x) { 1 }",
-		"my $n = 'abs'; 5.\"$n\"(a => 1)",
 		"my %h; %h<a>:delete",
 		"my $x = &EVAL",
 	]

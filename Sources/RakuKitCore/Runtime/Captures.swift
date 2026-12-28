@@ -581,9 +581,19 @@ enum CoreLateTypes {
 			defer { runtime.heap.closeScope(scope) }
 			let expected = runtime.heap.keep(runtime.heap.makeStr(wanted))
 			let passed = runtime.heap.keep(runtime.heap.makeStr(got))
+			let routineName = runtime.heap.keep(runtime.heap.makeStr(routine))
+			let parameterName = runtime.heap.keep(runtime.heap.makeStr(parameter))
 			let made = runtime.heap.keep(
 				runtime.makeException(
-					.invalidConcreteness, message: Runtime.wrapWords(sentence), fields: [(name: "expected", value: expected), (name: "got", value: passed)]))
+					.invalidConcreteness, message: Runtime.wrapWords(sentence),
+					fields: [
+						(name: "expected", value: expected),
+						(name: "got", value: passed),
+						(name: "routine", value: routineName),
+						(name: "param", value: parameterName),
+						(name: "should-be-concrete", value: .bool(definedness == .defined)),
+						(name: "param-is-invocant", value: .bool(false)),
+					]))
 			return runtime.raise(exception: made)
 		}
 		return runtime.raiseTypeCheck(.invalidConcreteness, Runtime.wrapWords(sentence), expected: type, got: value)

@@ -1861,9 +1861,11 @@ extension Runtime {
 	func signatureText(of signature: Value, asGist: Bool) -> String {
 		let flags = heap.field(signature.ref, SignatureLayout.flags)
 		let isOfRoutine = flags.isInt && flags.intValue & Runtime.signatureIsOfRoutine != 0
+		let carrier = heap.field(signature.ref, SignatureLayout.code)
 		return signatureText(
-			ofCode: heap.codeObject(of: heap.field(signature.ref, SignatureLayout.code).ref),
-			depth: 0, leavesOut: isOfRoutine ? .any : .mu, asGist: asGist)
+			ofCode: heap.codeObject(of: carrier.ref),
+			depth: 0, leavesOut: isOfRoutine ? .any : .mu, asGist: asGist,
+			invocant: heap.isClosure(carrier) ? classGiven(roleMethod: carrier.ref) : .null)
 	}
 
 	// A signature as it is written between its parentheses, with them:
@@ -1875,8 +1877,12 @@ extension Runtime {
 	// takes when none is written, `Any` in a routine and `Mu` elsewhere;
 	// nil takes it from what the code is. Behind a parameter it is always
 	// `Mu`. `asGist` leaves out the sigil of a scalar without a name behind
-	// a type whose name ends in a letter or a digit: `(Int)`.
-	func signatureText(ofCode code: ObjRef, depth: Int, leavesOut: TypeID? = nil, asGist: Bool = false) -> String {
+	// a type whose name ends in a letter or a digit: `(Int)`. `invocant` is
+	// the class a role gave the method to, which stands where the code of
+	// the role says `Mu`; null for any other code.
+	func signatureText(
+		ofCode code: ObjRef, depth: Int, leavesOut: TypeID? = nil, asGist: Bool = false, invocant: TypeID = .null
+	) -> String {
 		if depth > Runtime.maximumSignatureDepth {
 			return "(...)"
 		}
@@ -1912,6 +1918,9 @@ extension Runtime {
 			var one = parameterText(parameter, of: code, leavesOut: common, depth: depth)
 			if asGist && one.hasSuffix(" $"), let last = one.dropLast(2).last, last.isLetter || last.isNumber || last == "_" {
 				one.removeLast(2)
+			}
+			if parameter.isInvocant, invocant != .null, parameter.type == .mu, one.hasPrefix("Mu ") {
+				one = types.name(of: invocant) + String(one.dropFirst(2))
 			}
 			text += one
 			if parameter.isInvocant {

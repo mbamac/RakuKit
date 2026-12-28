@@ -1016,8 +1016,13 @@ extension Parser {
 		// height of the expression alone: whoever reads the parts of a
 		// text counts each part from zero.
 		var height = nestedHeight
+		// A colon behind the parentheses of a call is text, as in
+		// `"$x.name(): $y"`.
+		let outerCallEnds = callEndsAtParentheses
+		callEndsAtParentheses = true
 		defer {
 			nestedHeight = max(nestedHeight, height)
+			callEndsAtParentheses = outerCallEnds
 		}
 		while true {
 			let start = lexer.position
@@ -1065,6 +1070,10 @@ extension Parser {
 				guard methodCallFollows(at: start) else {
 					return expression
 				}
+				if CharacterClass.isOne(lexer.peek(1), of: "?*+") {
+					operation = try parseDispatchCall(start: start, mark: lexer.peek(1))
+					break
+				}
 				lexer.advance()
 				if lexer.peek() == "^" {
 					// A method of the metaobject.
@@ -1075,7 +1084,9 @@ extension Parser {
 					}
 					operation = .metaMethodCall(suffix)
 				} else {
-					operation = .methodCall(try parseMethodCallSuffix(dotStart: start))
+					let suffix = try parseMethodCallSuffix(dotStart: start)
+					try refuseQuestionArguments(suffix)
+					operation = .methodCall(suffix)
 				}
 			default:
 				return expression
@@ -1143,9 +1154,11 @@ extension Parser {
 	func methodCallFollows(at index: Int) -> Bool {
 		var position = index
 		var sawMethod = false
-		// A caret after the dot calls a method of the metaobject: `.^name()`.
+		// A caret after the dot calls a method of the metaobject: `.^name()`;
+		// `?`, `*` and `+` there say how many methods of the name run.
 		while lexer.scalar(at: position) == ".",
-			let end = lexer.identifierEnd(from: position + (lexer.scalar(at: position + 1) == "^" ? 2 : 1))
+			let end = lexer.identifierEnd(
+				from: position + (CharacterClass.isOne(lexer.scalar(at: position + 1), of: "^?*+") ? 2 : 1))
 		{
 			position = end
 			// A type in front of the name, as in `.Foo::bar`, is part of the call.

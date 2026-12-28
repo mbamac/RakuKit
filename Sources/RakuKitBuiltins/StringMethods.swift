@@ -391,6 +391,12 @@ enum StringMethods {
 			// `Mu.new` and `Any.new` have no attributes to show.
 			return runtime.heap.makeStr("\(runtime.typeName(of: invocant)).new")
 		}
+		if type == .scalar && invocant.isObject && !Support.isTypeObject(runtime, invocant) {
+			// What `.VAR` gave shows as what it holds, without the mark of
+			// an item.
+			let held = runtime.heap.field(invocant.ref, ScalarLayout.value)
+			return runtime.heap.makeStr(try ObjectForms.rakuText(&runtime, held, itemized: false))
+		}
 		guard Support.isTypeObject(runtime, invocant) else {
 			throw runtime.fail(.methodNotFound, "No such method 'raku' for invocant of type '\(runtime.typeName(of: invocant))'")
 		}

@@ -49,10 +49,8 @@ struct SignatureKnownGapProgramTests {
 	]
 
 	@Test("assigning to a captured type", arguments: SignatureKnownGapProgramTests.captureAssignmentCases)
-	func captureAssignment(_ testCase: RaisedCase) {
-		withKnownIssue("the message does not name a captured type as a type object") {
-			try expectRaised(testCase)
-		}
+	func captureAssignment(_ testCase: RaisedCase) throws {
+		try expectRaised(testCase)
 	}
 
 	static let captureMuCases: [RaisedCase] = [
@@ -171,8 +169,16 @@ struct SignatureKnownGapProgramTests {
 
 	private static let immutable = "Cannot assign to an immutable value"
 
-	static let immutableCases: [RaisedCase] = [
+	static let rawCases: [RaisedCase] = [
 		RaisedCase(#"sub f($x is raw) { $x = 5 }; f(3)"#, "X::AdHoc", immutable),
+	]
+
+	@Test("assigning to a raw parameter that was given a bare value", arguments: SignatureKnownGapProgramTests.rawCases)
+	func rawValue(_ testCase: RaisedCase) throws {
+		try expectRaised(testCase)
+	}
+
+	static let immutableCases: [RaisedCase] = [
 		RaisedCase(#"sub f($x is copy where { $_ = 3; True }) { }; f(5)"#, "X::AdHoc", immutable),
 		RaisedCase(#"sub f(Int() $x is rw) { $x = 9 }; my $a = '5'; f($a)"#, "X::AdHoc", immutable),
 		RaisedCase(#"sub f(Int() $x) { $x = 3 }; f('5')"#, "X::AdHoc", immutable),

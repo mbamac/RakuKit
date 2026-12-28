@@ -148,7 +148,7 @@ enum ExceptionForms {
 
 	// `WHAT(value)`: the type object of the value, as `.WHAT` gives it.
 	static func whatRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try Support.expect(1, arguments, "WHAT", &runtime)
+		try Support.expectOne(upTo: 1, arguments, &runtime)
 		return runtime.typeObject(of: arguments[0])
 	}
 

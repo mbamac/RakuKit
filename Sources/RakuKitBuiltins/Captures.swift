@@ -22,7 +22,7 @@ enum Captures {
 		runtime.addMethod("hash", to: type, captureHash)
 		runtime.addMethod("Capture", to: type, captureCapture)
 		runtime.addMethod("elems", to: type, captureElems)
-		runtime.addMethod("Numeric", to: type, captureElems)
+		runtime.addMethod("Numeric", to: type, captureNumeric)
 		runtime.addMethod("Bool", to: type, captureBool)
 		runtime.addMethod("Str", to: type, captureStr)
 		runtime.addMethod("gist", to: type, captureGist)
@@ -206,8 +206,21 @@ enum Captures {
 		try invocant(&runtime, arguments, "Capture")
 	}
 
-	// `.elems` and `.Numeric`: the number of positional arguments.
+	// `.Numeric`: the number of positional arguments. The type object is a
+	// value without a number, as for `Mu`.
+	static func captureNumeric(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if Support.isTypeObject(runtime, runtime.heap.decont(arguments[0])) {
+			return try Numification.muNumeric(&runtime, arguments)
+		}
+		return try captureElems(&runtime, arguments)
+	}
+
+	// `.elems`: the number of positional arguments.
 	static func captureElems(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if arguments.count == 1, Support.isTypeObject(runtime, runtime.heap.decont(arguments[0])) {
+			// A type object is one value, as for every other type.
+			return .int(1)
+		}
 		let value = try invocant(&runtime, arguments, "elems")
 		return .int(Int64(runtime.heap.listCount(positional(runtime, value).ref)))
 	}
@@ -388,20 +401,19 @@ enum Captures {
 
 	// `.keys`, `.values`, `.kv` and `.pairs` of a capture: the positional
 	// arguments under their positions, then the named ones under their
-	// names, as a `Seq`. The type object is one value under the position 0.
+	// names, as a `Seq`. The type object has none, and gives an empty list.
 	static func captureView(
 		_ runtime: inout Runtime, _ arguments: Arguments, _ method: String, _ view: View
 	) throws(Raise) -> Value {
 		try Support.expect(1, arguments, method, &runtime)
 		let value = runtime.heap.decont(arguments[0])
+		guard isCapture(&runtime, value) else {
+			return runtime.makeEmptyList(type: .list)
+		}
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
 		runtime.heap.protect(value)
 		let result = runtime.heap.keep(runtime.makeEmptyList(type: .list))
-		if !isCapture(&runtime, value) {
-			add(value, under: .int(0), view, to: result, &runtime)
-			return runtime.makeSeq(of: result)
-		}
 		let list = positional(runtime, value)
 		var index = 0
 		while index < runtime.heap.listCount(list.ref) {

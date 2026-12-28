@@ -507,6 +507,10 @@ extension Parser {
 	static let hyperPrefixRoutineName = "METAOP_HYPER_PREFIX"
 	static let hyperPostfixRoutineName = "METAOP_HYPER_POSTFIX"
 	static let hyperApplyRoutineName = "METAOP_HYPER_APPLY"
+	/// The routine of the library that makes a call on every element and
+	/// is told what is called, so that it can say itself whether the call
+	/// asks about a list as a whole or reaches into nested lists.
+	static let hyperCalledRoutineName = "METAOP_HYPER_CALLED"
 
 	/// A routine by its name, as a value.
 	static func routineValue(_ name: String, range: SourceRange) -> Expr {
@@ -1057,9 +1061,14 @@ extension Parser {
 	/// to every element as it is: `@a»[0]` reads
 	/// `METAOP_HYPER_APPLY(@a, *.[0])`. A call, of the element or of a
 	/// routine with the element, is applied like a postfix operator:
-	/// `@a».&f` reads `METAOP_HYPER_POSTFIX(*.&f, @a)`.
+	/// `@a».&f` reads `METAOP_HYPER_POSTFIX(*.&f, @a)`. A call that says
+	/// what it calls in a way the library can look at is made by
+	/// ``hyperCalled(_:on:)``.
 	@inline(never)
 	static func hyperPostfix(_ operation: PostfixOperation, on expression: Expr) -> Expr {
+		if let call = hyperCallee(of: operation) {
+			return hyperCalled(call, on: expression)
+		}
 		switch operation {
 		case .symbol(let entry, let range):
 			let routine = routineValue(entry.routineName, range: range)
@@ -1082,10 +1091,15 @@ extension Parser {
 				range: expression.range.union(range))
 		case .routineCall(let suffix) where suffix.qualifier == nil && wholeListRoutines.contains(suffix.name):
 			return hyperApplication(operation, on: expression, routine: hyperApplyRoutineName)
-		case .routineCall, .codeCall, .invocation:
+		case .markedMethodCall(let call) where asksWholeList(call):
+			return hyperApplication(operation, on: expression, routine: hyperApplyRoutineName)
+		case .routineCall, .codeCall, .invocation, .markedMethodCall:
 			// A call works on single values, so it reaches the elements of
 			// nested lists like a postfix operator does, and an array
-			// gives an array.
+			// gives an array. Here are the calls ``hyperCallee(of:)`` has
+			// nothing to hand over for: of the element itself, of a
+			// private method, and of a routine the program has not
+			// declared.
 			return hyperApplication(operation, on: expression, routine: hyperPostfixRoutineName)
 		default:
 			return hyperApplication(operation, on: expression, routine: hyperApplyRoutineName)
@@ -1096,6 +1110,114 @@ extension Parser {
 	/// like a method on every element, as in `@a».&elems`, such a routine
 	/// gets the elements as they are and is not handed down into them.
 	static let wholeListRoutines: Set<String> = ["elems"]
+
+	/// True for a call with a mark of one of ``wholeListRoutines``
+	/// (`.?&elems`).
+	@inline(never)
+	static func asksWholeList(_ call: MarkedCallSuffix) -> Bool {
+		guard call.mode != nil, case .code(let callee) = call.method, case .variable(let variable) = callee.kind else {
+			return false
+		}
+		return variable.sigil == .code && wholeListRoutines.contains(variable.name)
+	}
+
+	/// A call on every element that says what it calls.
+	struct HyperCallee {
+		/// What is called: the name of a method as a string, or the code.
+		var callee: Expr
+		/// The call to make on an element. When the callee has to be worked
+		/// out, the second parameter of the code around the call stands in
+		/// its place.
+		var operation: PostfixOperation
+		/// Whether that code takes the callee as a second argument.
+		var takesCallee: Bool
+	}
+
+	/// What a postfix operation calls, for the calls on every element that
+	/// ``hyperCalledRoutineName`` makes: `».?m`, `».T::m`, `»."…"()`,
+	/// `».$v`, `».&{ … }`, `».&f`, the ones that take a mark also with one.
+	///
+	/// A name written out, a variable and a routine of the program stay
+	/// where they are written: reading them again for every element changes
+	/// nothing. Anything else (a string that names a method, an expression
+	/// that gives code, a block) is worked out once, by the call of the
+	/// library, which hands it on.
+	/// - Returns: The call, or nil for every other operation, and for one
+	///   that calls a routine the program has not declared or goes through
+	///   a list of candidates.
+	@inline(never)
+	static func hyperCallee(of operation: PostfixOperation) -> HyperCallee? {
+		switch operation {
+		case .methodCall(let suffix) where suffix.qualifier != nil:
+			let name = Expr(kind: .string(suffix.name), range: suffix.nameRange)
+			return HyperCallee(callee: name, operation: operation, takesCallee: false)
+		case .indirectMethodCall(let name, let arguments, let range):
+			let handed = PostfixOperation.indirectMethodCall(
+				name: handedCallee(for: name), arguments: arguments, range: range)
+			return HyperCallee(callee: name, operation: handed, takesCallee: true)
+		case .codeCall(let callee, let arguments, let range):
+			if isPlainVariable(callee) {
+				return HyperCallee(callee: callee, operation: operation, takesCallee: false)
+			}
+			let handed = PostfixOperation.codeCall(
+				callee: handedCallee(for: callee), arguments: arguments, range: range)
+			return HyperCallee(callee: callee, operation: handed, takesCallee: true)
+		case .routineCall(let suffix) where suffix.namesProgramRoutine:
+			let routine = routineValue(suffix.name, range: suffix.nameRange)
+			return HyperCallee(callee: routine, operation: operation, takesCallee: false)
+		case .markedMethodCall(let call) where call.mode != nil:
+			return markedHyperCallee(of: call)
+		default:
+			return nil
+		}
+	}
+
+	/// ``hyperCallee(of:)`` for a method call with a mark after the dot.
+	@inline(never)
+	static func markedHyperCallee(of call: MarkedCallSuffix) -> HyperCallee? {
+		var handed = call
+		switch call.method {
+		case .name(let name):
+			let text = Expr(kind: .string(name), range: call.suffix.nameRange)
+			return HyperCallee(callee: text, operation: .markedMethodCall(call), takesCallee: false)
+		case .text(let name):
+			handed.method = .text(handedCallee(for: name))
+			return HyperCallee(callee: name, operation: .markedMethodCall(handed), takesCallee: true)
+		case .code(let callee):
+			if case .variable(let variable) = callee.kind {
+				// A list of candidates is told by the sigil of the variable,
+				// which therefore has to stay in the call.
+				guard variable.sigil == .scalar || (variable.sigil == .code && call.suffix.namesProgramRoutine) else {
+					return nil
+				}
+				return HyperCallee(callee: callee, operation: .markedMethodCall(call), takesCallee: false)
+			}
+			handed.method = .code(handedCallee(for: callee))
+			return HyperCallee(callee: callee, operation: .markedMethodCall(handed), takesCallee: true)
+		}
+	}
+
+	/// The second parameter of the code that calls on an element, in the
+	/// place of the expression whose value it is given.
+	static func handedCallee(for callee: Expr) -> Expr {
+		return Expr(kind: .whateverParameter(1), range: callee.range)
+	}
+
+	/// The node for a call on every element that says what it calls:
+	/// `@a».?m` reads `METAOP_HYPER_CALLED(@a, 'm', *.?m)`, and
+	/// `@a»."$n"()` hands over code of two parameters, the element and the
+	/// name: `METAOP_HYPER_CALLED(@a, "$n", *."{*}"())`.
+	@inline(never)
+	static func hyperCalled(_ call: HyperCallee, on expression: Expr) -> Expr {
+		let end = expression.range.upperBound
+		let parameter = Expr(kind: .whateverParameter(0), range: SourceRange(end, end))
+		let body = apply(call.operation, to: parameter)
+		let made = WhateverCode(body: body, parameterCount: call.takesCallee ? 2 : 1)
+		let code = Expr(kind: .whateverCode(made), range: body.range)
+		return libraryCall(
+			hyperCalledRoutineName, [.positional(expression), .positional(call.callee), .positional(code)],
+			range: expression.range.union(body.range))
+	}
 
 	/// The node for a postfix operation written as code of one argument
 	/// that a routine of the library calls for the values of an expression.

@@ -340,6 +340,7 @@ extension SnapshotWriter {
 		flag(attribute.isRequired)
 		text(attribute.requiredReason)
 		plain(attribute.declaration.definedness.rawValue)
+		flag(attribute.delegatesAll)
 	}
 
 	mutating func classRecord(_ info: ClassRecord) {
@@ -361,6 +362,17 @@ extension SnapshotWriter {
 			plain(method.role)
 			plain(method.name)
 			plain(method.code)
+		}
+		int(info.roleAskers.count)
+		for link in info.roleAskers {
+			plain(link.role)
+			plain(link.asker)
+		}
+		int(info.tiedConstructors.count)
+		for tied in info.tiedConstructors {
+			plain(tied.name)
+			plain(tied.first)
+			plain(tied.code)
 		}
 		plain(info.punOf)
 		plain(info.mixinBase)
@@ -393,6 +405,16 @@ extension SnapshotWriter {
 			plain(member.number)
 			plain(member.code)
 		}
+		int(info.privateMethods.count)
+		for method in info.privateMethods {
+			plain(method.name)
+			plain(method.code)
+			plain(method.role)
+			flag(method.isLate)
+		}
+		list(info.trusted)
+		flag(info.trustsGlobal)
+		flag(info.ignoresFallback)
 	}
 
 	mutating func typesByText(_ table: [String: TypeID]) {
@@ -461,6 +483,7 @@ extension SnapshotReader {
 			throw SnapshotCodingFailure()
 		}
 		record.declaration.definedness = definedness
+		record.delegatesAll = try flag()
 		return record
 	}
 
@@ -497,6 +520,23 @@ extension SnapshotReader {
 			let name = try plain(Symbol.self)
 			let code = try plain(ObjRef.self)
 			info.roleMethods.append((role: role, name: name, code: code))
+			index += 1
+		}
+		total = try length()
+		index = 0
+		while index < total {
+			let role = try plain(TypeID.self)
+			let asker = try plain(TypeID.self)
+			info.roleAskers.append((role: role, asker: asker))
+			index += 1
+		}
+		total = try length()
+		index = 0
+		while index < total {
+			let name = try plain(Symbol.self)
+			let first = try plain(ObjRef.self)
+			let code = try plain(ObjRef.self)
+			info.tiedConstructors.append((name: name, first: first, code: code))
 			index += 1
 		}
 		info.punOf = try plain(TypeID.self)
@@ -547,6 +587,19 @@ extension SnapshotReader {
 			info.lateMembers.append(LateMember(kind: kind, name: name, number: number, code: code))
 			index += 1
 		}
+		total = try length()
+		index = 0
+		while index < total {
+			let name = try plain(Symbol.self)
+			let code = try plain(ObjRef.self)
+			let role = try plain(TypeID.self)
+			let isLate = try flag()
+			info.privateMethods.append(PrivateMethod(name: name, code: code, role: role, isLate: isLate))
+			index += 1
+		}
+		info.trusted = try list(TypeID.self)
+		info.trustsGlobal = try flag()
+		info.ignoresFallback = try flag()
 		return info
 	}
 

@@ -546,7 +546,8 @@ class RakuKit::Core::Any {
 	# The last value, or with a count the Seq of that many last values
 	# (all of them when there are fewer). A list without a known end has no
 	# last values to give. Code (`*-2`) is given 0 and says how many values
-	# to pass over at the start: the rest are given as they are read.
+	# to pass over at the start: the rest are given as they are read. A
+	# `Seq` has a method of its own in front of this one.
 	method tail($count?) {
 		if $count ~~ Callable {
 			my $passed = -($count(0).Int);
@@ -560,8 +561,9 @@ class RakuKit::Core::Any {
 		if !$count.defined {
 			return $total > 0 ?? $values[$total - 1] !! Nil;
 		}
-		my $wanted = $count ~~ Whatever ?? $total !! ($count < 0 ?? 0 !! $count.Int);
-		my $from = $wanted >= $total ?? 0 !! $total - $wanted;
+		# Compared before it is made an `Int`: the count may be `Inf`.
+		my $wanted = $count ~~ Whatever || $count >= $total ?? $total !! ($count < 0 ?? 0 !! $count.Int);
+		my $from = $total - $wanted;
 		my @last;
 		while $from < $total {
 			@last.push($values[$from]);
@@ -735,6 +737,27 @@ class RakuKit::Core::Seq {
 		my \predictor = SEQUENCE-PREDICTOR(self);
 		return predictor.count-only if predictor ~~ PredictiveIterator;
 		self.elems
+	}
+
+	# The last value of a sequence over an iterator that knows how many
+	# values it has left is the only one asked for. The question is asked
+	# here and not in the `tail` of any value, so that a list and an array
+	# do not pay for it. Without a count the values are read here as well:
+	# a call that names a class costs more than a sequence of a few values.
+	method tail($count?) {
+		return self.Any::tail($count) if $count.defined;
+		if SEQUENCE-PREDICTOR(self) ~~ PredictiveIterator {
+			my \iterator = self.iterator;
+			die X::Cannot::Lazy.new(action => 'tail') if iterator.is-lazy;
+			my $left = iterator.count-only;
+			return Nil unless $left > 0;
+			my \last-value = iterator.skip-at-least-pull-one($left - 1);
+			return last-value =:= IterationEnd ?? Nil !! last-value;
+		}
+		my $values = self.list;
+		die X::Cannot::Lazy.new(action => 'tail') if $values.is-lazy;
+		my $total = $values.elems;
+		$total > 0 ?? $values[$total - 1] !! Nil
 	}
 
 	# A lazy sequence is not produced for its text: it is `...`.

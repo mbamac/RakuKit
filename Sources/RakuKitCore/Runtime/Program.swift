@@ -606,7 +606,13 @@ extension Runtime {
 	// function. Made once for each function and kept. A built-in routine
 	// by its name, and a built-in method called by a qualified name
 	// (`self.Mu::WHICH`), whose first argument is the invocant.
-	mutating func callableValue(of native: NativeID, named name: String) -> Value? {
+	//
+	// `ofMethod` says that the function is a method. It is then handed its
+	// invocant without a container, as a call by name hands it over: a
+	// native method asks its first argument what it is and reads no
+	// container. A routine gets every argument as it was passed. The two
+	// never share a function, so the value kept for one is right for it.
+	mutating func callableValue(of native: NativeID, named name: String, ofMethod: Bool = false) -> Value? {
 		if let root = operatorValues[native.raw] {
 			return heap.permanentRoot(root)
 		}
@@ -625,6 +631,9 @@ extension Runtime {
 		let window = builder.newRegisters(2)
 		builder.emitLoadInt(window, Int64(native.raw))
 		builder.emit(.move, window.advanced(by: 1), builder.parameter(1))
+		if ofMethod, let bare = findRoutine(Runtime.bareInvocantRoutineName) {
+			builder.emitCallNative(bare, window.advanced(by: 1), argumentCount: 1)
+		}
 		let site = builder.constant(callSite: [.flattened], callee: .native)
 		builder.emitCallWith(window, argumentCount: 1, callSite: site)
 		builder.emit(.ret, window)

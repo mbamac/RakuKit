@@ -159,14 +159,13 @@ struct ClassRedeclarationProgramTests {
 	}
 
 	static let multiSubmethodCases: [RaisedCase] = [
-		RaisedCase(#"class A { multi method m { }; multi submethod m($x) { } }"#, "X::Method::Duplicate", "Package 'A' already has a submethod 'm' (did you mean to declare a multi method?)")
+		RaisedCase(#"class A { multi method m { }; multi submethod m($x) { } }"#, "X::Method::Duplicate", "Package 'A' already has a submethod 'm' (did you mean to declare a multi method?)"),
+		RaisedCase(#"class A { multi submethod m($x) { }; multi method m { } }"#, "X::Method::Duplicate", "Package 'A' already has a method 'm' (did you mean to declare a multi method?)"),
 	]
 
 	@Test("a multi method and a multi submethod share a name", arguments: ClassRedeclarationProgramTests.multiSubmethodCases)
-	func multiSubmethod(_ testCase: RaisedCase) {
-		withKnownIssue("multi submethods are not supported") {
-			try expectRaised(testCase)
-		}
+	func multiSubmethod(_ testCase: RaisedCase) throws {
+		try expectRaised(testCase)
 	}
 
 	static let privateDuplicateCases: [RaisedCase] = [
@@ -175,10 +174,8 @@ struct ClassRedeclarationProgramTests {
 	]
 
 	@Test("a private method is declared once", arguments: ClassRedeclarationProgramTests.privateDuplicateCases)
-	func privateDuplicate(_ testCase: RaisedCase) {
-		withKnownIssue("private methods are not supported") {
-			try expectRaised(testCase)
-		}
+	func privateDuplicate(_ testCase: RaisedCase) throws {
+		try expectRaised(testCase)
 	}
 
 	static let privateNameCases: [PrintedCase] = [
@@ -186,10 +183,8 @@ struct ClassRedeclarationProgramTests {
 	]
 
 	@Test("a private and a public method share a name", arguments: ClassRedeclarationProgramTests.privateNameCases)
-	func privateName(_ testCase: PrintedCase) {
-		withKnownIssue("private methods are not supported") {
-			try expectListProgram(testCase)
-		}
+	func privateName(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let metaDuplicateCases: [RaisedCase] = [

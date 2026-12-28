@@ -38,6 +38,17 @@ enum ListMethods {
 		runtime.registerRoutine("flat", flatRoutine)
 	}
 
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	//
+	// `List` declares `elems` beside `Any`, so that a call of every method
+	// of the name (`(1, 2).*elems`) finds both. The function is the same
+	// one, which asks what it is given, so the usual call answers as
+	// before, for an array and a class derived from a list as well.
+	static func installCount(into runtime: inout Runtime) {
+		runtime.addMethod("elems", to: .list, anyElems)
+	}
+
 	// MARK: Items
 
 	// `.item`: the invocant as one item, what `$(…)` makes of it: put in a

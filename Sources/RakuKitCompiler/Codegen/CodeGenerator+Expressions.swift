@@ -133,6 +133,11 @@ extension CodeGenerator {
 	// read, so that instructions find their operands in the form their
 	// inline paths handle.
 	mutating func emitValue(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
+		if isSelfItem(expression) {
+			try emitSelfItemValue(expression, into: target, &runtime)
+			return
+		}
+		selfItemIsReadNext = false
 		if case .attributeVariable(let variable) = expression.kind {
 			// Read without making the container of an attribute nobody
 			// has touched.
@@ -203,7 +208,7 @@ extension CodeGenerator {
 		case .assignment, .compoundAssignment:
 			try emitAssignmentExpression(expression, into: target, &runtime)
 		case .methodCall:
-			try emitMethodCallExpression(expression, into: target, &runtime)
+			try emitMethodCallOrItem(expression, into: target, &runtime)
 		case .declaration:
 			try emitDeclarationExpression(expression, into: target, &runtime)
 		case .wordList, .arrayComposer, .block:
@@ -226,6 +231,8 @@ extension CodeGenerator {
 			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary, .dimensionSubscript, .stub,
 			.stubWithMessage, .typeAugmentation, .alsoTrait, .attributeGroup:
 			try emitLaterExpression(expression, into: target, &runtime)
+		case .dispatchCall, .privateMethodCall, .trustDeclaration:
+			try emitMethodFormExpression(expression, into: target, &runtime)
 		}
 		if tryDepth > 0 || environment.usesFatal {
 			// Where a `Failure` counts as thrown, a call that gave one
@@ -539,9 +546,9 @@ extension CodeGenerator {
 				try emitAssignmentExpression(Expr(kind: .assignment(named), range: expression.range), into: target, &runtime)
 				break
 			}
-			if case .indirectMethodCall(let call) = assignment.value.kind, call.invocant == assignment.target {
+			if let call = CodeGenerator.callOnTarget(of: assignment) {
 				// `target .= "name"()`: the target is written once.
-				try emitIndirectMethodAssignment(assignment, call, at: position, into: target, &runtime)
+				try emitAssignedCall(assignment, call, at: position, into: target, &runtime)
 				break
 			}
 			if case .item = assignment.kind {
@@ -566,6 +573,7 @@ extension CodeGenerator {
 			let value = try allocate(at: position)
 			switch assignment.kind {
 			case .item:
+				selfItemIsReadNext = isSelfItem(assignment.value) && isPlainScalarTarget(assignment.target)
 				try emitValue(assignment.value, into: value, &runtime)
 			case .list:
 				// The right side goes as it is: whether a value on it sits
@@ -659,7 +667,7 @@ extension CodeGenerator {
 		guard case .subscripted(let subscripted) = expression.kind, subscripted.adverbs.isEmpty, let index = subscripted.index,
 			!CodeGenerator.isEmptyWordList(index)
 		else {
-			try emitExpression(expression, into: target, &runtime)
+			try emitAssignmentTarget(expression, into: target, &runtime)
 			return .none
 		}
 		let position = expression.range.lowerBound
@@ -730,6 +738,7 @@ extension CodeGenerator {
 		if (call.name == "WHAT" || call.name == "HOW") && call.arguments.arguments.isEmpty {
 			// Not method calls: a class cannot give these words another
 			// meaning.
+			selfItemIsReadNext = true
 			try emitValue(call.invocant, into: target, &runtime)
 			builder.emit(.decont, target, target)
 			setLine(call.nameRange.lowerBound)
@@ -875,7 +884,12 @@ extension CodeGenerator {
 			let mark = nextRegister
 			// The invocant, then the arguments, in one window.
 			let window = try allocate(arguments.count + 1, at: position)
-			try emitExpression(call.invocant, into: window, &runtime)
+			if isSelfItem(call.invocant) {
+				// The call takes the invocant out of its container.
+				try emitBareSelfCall(call.invocant, into: window, &runtime)
+			} else {
+				try emitExpression(call.invocant, into: window, &runtime)
+			}
 			try emitPunForCall(expression, window, &runtime)
 			var mayBeEmptyVariable = false
 			switch call.invocant.kind {
@@ -972,6 +986,8 @@ extension CodeGenerator {
 						// As in a list assignment: the right side as it is.
 						try emitExpression(initial, into: value, &runtime)
 					} else {
+						// A variable nobody binds is a container of its own.
+						selfItemIsReadNext = declaration.variable.sigil == .scalar && !boxed
 						try emitValue(initial, into: value, &runtime)
 					}
 					setLine(position)
@@ -1886,7 +1902,7 @@ extension CodeGenerator {
 			// its right operand; otherwise the right side is not evaluated
 			// and the target keeps its content.
 			let end = builder.newLabel()
-			try emitExpression(compound.target, into: target, &runtime)
+			try emitAssignmentTarget(compound.target, into: target, &runtime)
 			setLine(position)
 			let skip: Opcode = row == .and ? .jumpIfFalse : (row == .or ? .jumpIfTrue : .jumpIfDefined)
 			builder.emitJump(skip, target, to: end)
@@ -1942,12 +1958,13 @@ extension CodeGenerator {
 			identity = runtime.identity(of: native)
 		}
 
-		try emitExpression(compound.target, into: target, &runtime)
+		try emitAssignmentTarget(compound.target, into: target, &runtime)
 		let mark = nextRegister
 		// The two operands in consecutive registers on top, as a call of
 		// the routine takes them; an instruction is content with that too.
 		let left = try allocate(2, at: position)
 		let right = left.advanced(by: 1)
+		selfItemIsReadNext = opcode != nil
 		try emitValue(compound.value, into: right, &runtime)
 		setLine(position)
 		builder.emit(.decont, left, target)
@@ -1999,8 +2016,9 @@ extension CodeGenerator {
 	// MARK: Stores
 
 	// Tells whether the target of an assignment is a name that may stand
-	// for a value instead of a container: a variable the program binds, or
-	// the `$_` a loop or a smartmatch has given its meaning.
+	// for a value instead of a container: a variable the program binds, a
+	// parameter declared `is raw`, or the `$_` a loop or a smartmatch has
+	// given its meaning.
 	func mayNameAValue(_ expression: Expr) -> Bool {
 		guard case .variable(let variable) = expression.kind else {
 			return false
@@ -2019,7 +2037,7 @@ extension CodeGenerator {
 			}
 			return scope.rawValue < 0
 		}
-		return false
+		return !rawParameters.isEmpty && isParameter(variable.text, in: rawParameters)
 	}
 
 	// Emits the store of an assignment: the value in `value` into what
@@ -2029,7 +2047,7 @@ extension CodeGenerator {
 	// When the target is the result of an expression, the failure names
 	// the value that cannot be modified, and the instruction reports it.
 	// When the target is a name that stands for a value, the failure is
-	// that of the name. Only the two kinds of name that can stand for a
+	// that of the name. Only the kinds of name that can stand for a
 	// value take the second way, through a native call; every other store
 	// is the instruction with its inline path.
 	//
@@ -2045,11 +2063,12 @@ extension CodeGenerator {
 			builder.emit(.assign, target, value)
 			return
 		}
+		let routine = storeRoutine(forName: expression, runtime)
 		let mark = nextRegister
 		let window = try allocate(2, at: position)
 		builder.emit(.move, window, target)
 		builder.emit(.move, window.advanced(by: 1), value)
-		builder.emitCallNative(runtime.intrinsics.assignVariable, window, argumentCount: 2)
+		builder.emitCallNative(routine, window, argumentCount: 2)
 		release(to: mark)
 	}
 
@@ -2161,6 +2180,7 @@ extension CodeGenerator {
 		if let row = rows[reference.canonicalSymbol] {
 			switch row {
 			case .instruction(let opcode):
+				selfItemIsReadNext = true
 				try emitValue(operand, into: target, &runtime)
 				setLine(position)
 				builder.emit(opcode, target, target)
@@ -2183,6 +2203,9 @@ extension CodeGenerator {
 				throw unknownOperator(reference)
 			}
 			try emitOperatorCode(code, [operand], at: position, into: target, &runtime)
+			return
+		}
+		if try emitOperatorOnSelfItem(reference, native, [operand], into: target, &runtime) {
 			return
 		}
 		try emitRoutineCall(native, [operand], at: position, into: target, &runtime)
@@ -2212,9 +2235,11 @@ extension CodeGenerator {
 		if let row = OperatorLowering.infix[reference.canonicalSymbol] {
 			switch row {
 			case .instruction(let opcode):
+				selfItemIsReadNext = true
 				try emitValue(left, into: target, &runtime)
 				let mark = nextRegister
 				let operand = try allocate(at: position)
+				selfItemIsReadNext = true
 				try emitValue(right, into: operand, &runtime)
 				setLine(position)
 				builder.emit(opcode, target, target, operand)
@@ -2256,6 +2281,10 @@ extension CodeGenerator {
 				throw unknownOperator(reference)
 			}
 			try emitOperatorCode(code, [left, right], at: position, into: target, &runtime)
+			return
+		}
+		if try emitOperatorOnSelfItem(reference, native, [left, right], into: target, &runtime) {
+			// Never native arithmetic: a call is no native operand.
 			return
 		}
 		try emitRoutineCall(native, [left, right], at: position, into: target, &runtime)
@@ -2396,6 +2425,7 @@ extension CodeGenerator {
 			// right side assigned to the topic is what it is asked about.
 			matched = holder
 		} else {
+			noteChainOperand(chain, 0)
 			try emitValue(chain.operands[0], into: left, &runtime)
 		}
 		for (index, reference) in chain.operators.enumerated() {
@@ -2437,6 +2467,7 @@ extension CodeGenerator {
 				let misused = CodeGenerator.isWrittenValue(chain.operands[index]) && CodeGenerator.isWrittenValue(chain.operands[index + 1])
 				try emitComparison(reference, left, right, into: target, knowsMisuse: misused, runtime)
 			} else {
+				noteChainOperand(chain, index + 1)
 				try emitValue(chain.operands[index + 1], into: right, &runtime)
 				try emitComparison(reference, left, right, into: target, runtime)
 			}
@@ -2531,6 +2562,7 @@ extension CodeGenerator {
 					started = true
 				}
 			case .expression(let inner):
+				selfItemIsReadNext = true
 				try emitValue(inner, into: piece, &runtime)
 				setLine(position)
 				builder.emit(.concat, target, target, piece)

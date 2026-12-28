@@ -224,11 +224,7 @@ struct CodeRakuFormProgramTests {
 		PrintedCase("class C { submethod s { } }; say C.can('s')[0].raku.starts-with('submethod s ')", "True\n")
 	]
 
-	@Test(
-		"a submethod shows that it is one",
-		.disabled("a submethod is kept as a method, and one outside a class is no value yet"),
-		arguments: CodeRakuFormProgramTests.submethodCases
-	)
+	@Test("a submethod shows that it is one", arguments: CodeRakuFormProgramTests.submethodCases)
 	func submethod(_ testCase: PrintedCase) throws {
 		try expectListProgram(testCase)
 	}

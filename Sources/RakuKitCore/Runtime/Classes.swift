@@ -602,6 +602,8 @@ enum CoreClasses {
 			return .int(0)
 		case .build, .tweak:
 			return .int(1)
+		case .buildTied, .tweakTied:
+			return .int(try runtime.tiedConstructorRuns(step, on: object, named: arguments[1]) ? 1 : 0)
 		case .applyDefault:
 			let isSet = try runtime.isAttributeSet(of: object, declaredBy: step.type, index: step.attribute)
 			return .int(isSet ? 0 : 2)
@@ -749,15 +751,30 @@ enum CoreClasses {
 	}
 
 	// `.^find_method(name)`: the method as something to call with an
-	// invocant; the type object `Mu` when there is none.
+	// invocant; the type object `Mu` when there is none. For a name the
+	// type has no method for but answers with `FALLBACK`, something that
+	// calls that one.
 	static func howFindMethod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try findMethod(&runtime, arguments, asksFallback: true)
+	}
+
+	// `.^lookup(name)`: the same without the `FALLBACK`, which is no
+	// method of the name.
+	static func howLookup(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try findMethod(&runtime, arguments, asksFallback: false)
+	}
+
+	static func findMethod(_ runtime: inout Runtime, _ arguments: Arguments, asksFallback: Bool) throws(Raise) -> Value {
 		try CoreOperators.expect(3, arguments, "find_method", &runtime)
 		let text = try runtime.stringify(arguments[2])
 		let missing = Value.object(runtime.types.typeObject(of: .mu))
-		guard let name = runtime.symbols.lookup(text) else {
-			return missing
-		}
 		let type = subject(&runtime, arguments)
+		guard let name = runtime.symbols.lookup(text) else {
+			guard asksFallback, runtime.hasAnswerer(type) else {
+				return missing
+			}
+			return try runtime.answerForMissing(runtime.symbols.intern(text), in: type, on: .absent) ?? missing
+		}
 		let entry = runtime.types.findMethod(name, in: type)
 		switch entry.kind {
 		case .code:
@@ -766,12 +783,15 @@ enum CoreClasses {
 			// Code that hands whatever it is called with, the invocant
 			// first, the arguments passed by name included, to the
 			// function: made once for each function and kept.
-			guard let callable = runtime.callableValue(of: entry.native, named: text) else {
+			guard let callable = runtime.callableValue(of: entry.native, named: text, ofMethod: true) else {
 				throw runtime.raise(.notYetImplemented, "The built-in method '\(text)' as a value not yet implemented. Sorry.")
 			}
 			return callable
 		case .absent:
-			return missing
+			guard asksFallback else {
+				return missing
+			}
+			return try runtime.answerForMissing(name, in: type, on: .absent) ?? missing
 		}
 	}
 
@@ -1222,6 +1242,20 @@ extension Runtime {
 	public mutating func addCodeMethod(_ name: String, to type: TypeID, _ callable: Value) throws(Raise) {
 		let code = try methodCode(callable, name)
 		let symbol = symbols.intern(name)
+		if let info = types.classInfo(type), let other = info.pointee.submethods[symbol] {
+			// A method and a submethod under one name, one of them from
+			// a role: what the class declares itself stays, in whichever
+			// order the two arrive.
+			let role = info.pointee.memberRole
+			let isBrought = other.kind == .code && info.pointee.roleMethods.contains { $0.name == symbol && $0.code == other.code }
+			if role == .null && isBrought {
+				types.removeSubmethod(symbol, of: type)
+			} else if role != .null && !isBrought {
+				// A call that names the role still finds it.
+				noteRoleMethod(code, named: name, in: type)
+				return
+			}
+		}
 		types.addMethod(.codeObject(code), named: symbol, to: type)
 		noteRoleMethod(code, named: name, in: type)
 		noteLateMember(.method, name: symbol, in: type)
@@ -1271,6 +1305,18 @@ extension Runtime {
 			throw fail(.invalidOperand, "The submethod '\(name)' has to be added to a class")
 		}
 		let symbol = symbols.intern(name)
+		let other = types.ownMethod(symbol, of: type)
+		if other.kind == .code, let info = types.classInfo(type) {
+			// As in `addCodeMethod`, the other way round.
+			let role = info.pointee.memberRole
+			let isBrought = info.pointee.roleMethods.contains { $0.name == symbol && $0.code == other.code }
+			if role == .null && isBrought {
+				types.removeOwnMethod(symbol, of: type)
+			} else if role != .null && !isBrought {
+				noteRoleMethod(code, named: name, in: type)
+				return
+			}
+		}
 		types.addSubmethod(.codeObject(code), named: symbol, to: type)
 		noteRoleMethod(code, named: name, in: type)
 		noteLateMember(.submethod, name: symbol, in: type)
@@ -1296,11 +1342,12 @@ extension Runtime {
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
-		let dispatcher = heap.keep(makeDispatcher(name: name))
+		let dispatcher = heap.keep(makeDispatcher(name: name, type: .method))
 		// What the class inherits under the name is what the nearest
 		// ancestor that declares the name has: a dispatcher hands on its
 		// `proto` and its candidates, which include the ones it inherited
-		// itself; a method that is no dispatcher hides everything behind it.
+		// itself; a method of a program's class that is no dispatcher is
+		// passed over on the way to that dispatcher.
 		let members = types.mro(of: type)
 		var position = 1
 		while inheriting && position < members.count {
@@ -1333,12 +1380,25 @@ extension Runtime {
 				// beside `multi method gist(A:D:)`) still reaches it. A
 				// method of a class of a program that is no dispatcher is
 				// different: it has one body, which the candidates hide.
+				// So do the built-in methods of one number that are
+				// declared with one body: a call none of the candidates
+				// takes fails instead of reaching them.
+				if Runtime.oneBodyBuiltinMethods.contains(name) {
+					break
+				}
 				if inherited.kind == .code {
 					try startFromBuiltin(.object(inherited.code), dispatcher)
-				} else if let whole = callableValue(of: inherited.native, named: name) {
+				} else if let whole = callableValue(of: inherited.native, named: name, ofMethod: true) {
 					let routine = heap.keep(whole)
 					try startFromBuiltin(routine, dispatcher)
 				}
+			} else {
+				// A method of a class of a program that is no dispatcher
+				// has one body, which the candidates hide: a call none
+				// of them takes does not reach it. The candidates the
+				// class inherits are those of the nearest dispatcher
+				// behind it all the same.
+				continue
 			}
 			break
 		}
@@ -1358,14 +1418,136 @@ extension Runtime {
 	public mutating func addMultiMethod(_ name: String, to type: TypeID, _ candidate: Value) throws(Raise) -> Value {
 		let dispatcher = try methodDispatcher(named: name, in: type)
 		// The class keeps the dispatcher alive.
-		try addCandidate(candidate, to: dispatcher)
 		let code = heap.decont(candidate)
+		let symbol = symbols.intern(name)
+		if heap.isInvocable(code), yieldsToCandidate(code.ref, named: symbol, in: type, dispatcher) {
+			// A call that names the role still finds it.
+			noteRoleMethod(code.ref, named: name, in: type)
+			return dispatcher
+		}
+		try addCandidate(candidate, to: dispatcher)
 		if code.isObject {
 			noteRoleMethod(code.ref, named: name, in: type)
-			noteLateMember(.candidate, name: symbols.intern(name), code: code.ref, in: type)
+			noteLateMember(.candidate, name: symbol, code: code.ref, in: type)
 		}
-		types.classInfo(type)?.pointee.candidatesChanged = true
+		if let info = types.classInfo(type) {
+			if info.pointee.memberRole == .null && !info.pointee.roleMethods.isEmpty {
+				putInFrontOfRoleCandidates(dispatcher.ref, named: symbol, info)
+			}
+			info.pointee.candidatesChanged = true
+		}
 		return dispatcher
+	}
+
+	// The built-in methods that have one body and no candidates: `multi`
+	// candidates a class declares under such a name hide the method, as
+	// they hide a method of a parent class that is no dispatcher. Every
+	// other built-in method stands behind the candidates of the class.
+	static let oneBodyBuiltinMethods: Set<String> = [
+		"abs", "sign", "floor", "ceiling", "truncate", "conj", "succ", "pred", "is-prime", "narrow", "lsb", "msb",
+		"polymod", "isNaN", "norm", "nude", "cis", "polar", "unpolar", "log10", "log2", "cosec", "cotan",
+	]
+
+	// Settles a `multi` candidate that has the very signature of one the
+	// class has under the name already, before it is added. Returns true
+	// when the candidate does not join the dispatcher.
+	//
+	// What the class declares itself hides what a role brought, and what
+	// a role declares hides what the roles it does brought, in whichever
+	// order they arrive. Two roles that know nothing of each other both
+	// stay, and so do two candidates of the class: a call that reaches
+	// them is ambiguous. A candidate the class inherits is left alone:
+	// the type of its invocant tells it apart.
+	@inline(never)
+	mutating func yieldsToCandidate(_ code: ObjRef, named symbol: Symbol, in type: TypeID, _ dispatcher: Value) -> Bool {
+		guard let info = types.classInfo(type), info.pointee.memberRole != .null || !info.pointee.roleMethods.isEmpty else {
+			return false
+		}
+		let role = info.pointee.memberRole
+		let added = heap.parameters(of: heap.codeObject(of: code))
+		let list = heap.field(dispatcher.ref, DispatcherLayout.candidates).ref
+		let count = heap.listCount(list)
+		var hidden: [Int] = []
+		var index = 0
+		while index < count {
+			let other = heap.listSlot(list, Int64(index))
+			index += 1
+			guard other.isObject, heap.isInvocable(other) else {
+				continue
+			}
+			let parameters = heap.parameters(of: heap.codeObject(of: other.ref))
+			guard Runtime.haveSameSignature(added, parameters, ignoringInvocant: true) else {
+				continue
+			}
+			var source = TypeID.null
+			for entry in info.pointee.roleMethods where entry.name == symbol && entry.code == other.ref {
+				source = entry.role
+			}
+			if source == .null {
+				// The class's own, unless it came down from a parent.
+				guard let first = parameters.first, first.isInvocant, first.type == type else {
+					continue
+				}
+				if role != .null {
+					return true
+				}
+				continue
+			}
+			if role == .null {
+				hidden.append(index - 1)
+				continue
+			}
+			if source == role {
+				continue
+			}
+			if types.isSubtype(source, of: role) {
+				// That of a role built on this one.
+				return true
+			}
+			if types.isSubtype(role, of: source) {
+				hidden.append(index - 1)
+			}
+		}
+		if !hidden.isEmpty {
+			dropCandidates(hidden, of: dispatcher.ref, in: info)
+		}
+		return false
+	}
+
+	// Moves the candidate added last in front of the first one a role
+	// brought: the candidates a class declares come before those of its
+	// roles, whichever body ran first. `dispatcher` lies in rooted memory.
+	@inline(never)
+	mutating func putInFrontOfRoleCandidates(_ dispatcher: ObjRef, named symbol: Symbol, _ info: UnsafeMutablePointer<ClassRecord>) {
+		let old = heap.field(dispatcher, DispatcherLayout.candidates).ref
+		let count = heap.listCount(old)
+		var place = -1
+		var index = 0
+		while index < count - 1 && place < 0 {
+			let other = heap.listSlot(old, Int64(index))
+			if other.isObject, info.pointee.roleMethods.contains(where: { $0.name == symbol && $0.code == other.ref }) {
+				place = index
+			}
+			index += 1
+		}
+		guard place >= 0 else {
+			return
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let fresh = heap.keep(makeEmptyList(type: .list, capacity: count))
+		index = 0
+		while index < count - 1 {
+			if index == place {
+				listPush(fresh, heap.listSlot(old, Int64(count - 1)))
+			}
+			listPush(fresh, heap.listSlot(old, Int64(index)))
+			index += 1
+		}
+		heap.setField(dispatcher, DispatcherLayout.candidates, fresh)
+		// Both tables describe the old order.
+		heap.setField(dispatcher, DispatcherLayout.order, .absent)
+		heap.setField(dispatcher, DispatcherLayout.cache, .absent)
 	}
 
 	/// Gives an attribute the code of its default value.

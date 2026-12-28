@@ -158,8 +158,8 @@ extension Runtime {
 			addMethod("of", to: callable, CoreParameterizedContainers.callableOf)
 		}
 		// `.^lookup(name)`: the method of that name, found as
-		// `.^find_method` finds it.
-		addMethod("lookup", to: classSupport.metaType, CoreClasses.howFindMethod)
+		// `.^find_method` finds it, a `FALLBACK` left out.
+		addMethod("lookup", to: classSupport.metaType, CoreClasses.howLookup)
 	}
 }
 

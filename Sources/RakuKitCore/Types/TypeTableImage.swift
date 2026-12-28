@@ -260,6 +260,7 @@ extension TypeTable {
 			hasher.combine(attribute.isRequired)
 			hasher.combine(attribute.requiredReason)
 			hasher.combine(Int(attribute.declaration.definedness.rawValue))
+			hasher.combine(attribute.delegatesAll)
 		}
 		TypeTable.digest(info.pointee.submethods, order: info.pointee.submethodOrder, into: &hasher)
 		hasher.combine(info.pointee.isComposed)
@@ -276,6 +277,17 @@ extension TypeTable {
 			hasher.combine(method.name.id)
 			hasher.combine(method.code.index)
 		}
+		hasher.combine(info.pointee.roleAskers.count)
+		for link in info.pointee.roleAskers {
+			hasher.combine(link.role.raw)
+			hasher.combine(link.asker.raw)
+		}
+		hasher.combine(info.pointee.tiedConstructors.count)
+		for tied in info.pointee.tiedConstructors {
+			hasher.combine(tied.name.id)
+			hasher.combine(tied.first.index)
+			hasher.combine(tied.code.index)
+		}
 		hasher.combine(info.pointee.punOf.raw)
 		hasher.combine(info.pointee.mixinBase.raw)
 		hasher.combine(info.pointee.isLaidOut)
@@ -290,6 +302,16 @@ extension TypeTable {
 			hasher.combine(member.number)
 			hasher.combine(member.code.index)
 		}
+		hasher.combine(info.pointee.privateMethods.count)
+		for method in info.pointee.privateMethods {
+			hasher.combine(method.name.id)
+			hasher.combine(method.code.index)
+			hasher.combine(method.role.raw)
+			hasher.combine(method.isLate)
+		}
+		TypeTable.digest(info.pointee.trusted, into: &hasher)
+		hasher.combine(info.pointee.trustsGlobal)
+		hasher.combine(info.pointee.ignoresFallback)
 	}
 
 	static func digest(_ info: UnsafeMutablePointer<RoleRecord>, into hasher: inout StateHasher) {

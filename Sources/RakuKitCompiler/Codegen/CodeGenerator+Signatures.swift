@@ -882,17 +882,19 @@ extension CodeGenerator {
 		if let sigilless = parameter.sigilless {
 			try emitSigillessParameter(sigilless, register, scope: scope, &runtime)
 		}
-		if let variable = parameter.variable, variable.twigil == .attribute || variable.twigil == .accessor {
-			// No variable of the routine: the argument is assigned to
-			// the attribute of the invocant.
-			try emitAttributiveParameter(variable, register, at: position, &runtime)
-		} else if let variable = parameter.variable {
+		// `$!name` is no variable of the routine: the argument is assigned
+		// to the attribute of the invocant, further down.
+		let isAttributive = parameter.variable?.twigil == .attribute || parameter.variable?.twigil == .accessor
+		if let variable = parameter.variable, !isAttributive {
 			variableRegisters[scope]?[variable.text] = register
 			if variable.sigil == .scalar, parameter.traits.contains(.rw) || parameter.traits.contains(.raw) {
 				// The parameter is the container that was passed: where
 				// it goes on as it is, one that runs code when it is
 				// read is asked for what it holds now.
 				keptArgumentParameters[scope, default: []].insert(variable.text)
+				if parameter.traits.contains(.raw), variable.twigil == nil {
+					rawParameters[scope, default: []].insert(variable.text)
+				}
 			}
 			try emitParameterCell(parameter, variable, register, scope: scope, &runtime)
 			if let written = parameter.type, coreNative(written) == .int {
@@ -913,6 +915,11 @@ extension CodeGenerator {
 		}
 		if !isUnconstrained {
 			try emitConstraints(parameter, register, record: dispatchRecord, shapeOf: shaped, &runtime)
+		}
+		if isAttributive, let variable = parameter.variable {
+			// Behind the conditions: an argument they refuse leaves the
+			// attribute as it was.
+			try emitAttributiveParameter(variable, register, at: position, &runtime)
 		}
 		if let inner = parameter.subSignature, let unpacked {
 			var pooled = descriptor
@@ -940,13 +947,20 @@ extension CodeGenerator {
 	// declaration of the name, in the function being generated or in one
 	// around it, is such a parameter.
 	func keepsArgument(_ name: String) -> Bool {
+		isParameter(name, in: keptArgumentParameters)
+	}
+
+	// Tells whether the nearest declaration of a name is one of the
+	// parameters of a table, which lists them by the scope that declares
+	// them.
+	func isParameter(_ name: String, in parameters: [ScopeID: Set<String>]) -> Bool {
 		if let scope = CodeGenerator.declaringScope(name, scopeChain, variableRegisters) {
-			return keptArgumentParameters[scope]?.contains(name) ?? false
+			return parameters[scope]?.contains(name) ?? false
 		}
 		var level = enclosing.count - 1
 		while level >= 0 {
 			if let scope = CodeGenerator.declaringScope(name, enclosing[level].scopeChain, enclosing[level].variableRegisters) {
-				return keptArgumentParameters[scope]?.contains(name) ?? false
+				return parameters[scope]?.contains(name) ?? false
 			}
 			level -= 1
 		}
@@ -995,13 +1009,11 @@ extension CodeGenerator {
 
 	// A parameter written as an attribute (`method m($!x)`, `@!a`): what
 	// was bound is assigned to the attribute of the invocant, an array or
-	// a hash getting the elements. One written with a dot (`$.x`) takes
-	// its argument and sets nothing.
+	// a hash getting the elements. One written with a dot (`$.x`) is the
+	// same attribute, which the reader of the program has found in the
+	// class.
 	@inline(never)
 	mutating func emitAttributiveParameter(_ variable: Variable, _ register: Register, at position: Int, _ runtime: inout Runtime) throws {
-		guard variable.twigil == .attribute else {
-			return
-		}
 		// An attribute with the sigil `&` is a container of one value, as
 		// one with `$` is; its descriptor asks for something to call.
 		let mark = nextRegister
@@ -1532,7 +1544,7 @@ extension CodeGenerator {
 	@inline(never)
 	mutating func noteCallableType(_ runtime: inout Runtime) throws {
 		let kind = builder.closureType
-		guard !extendsCoreTypes, builder.returnType != .mu, kind == .sub || kind == .method || kind == .block else {
+		guard !extendsCoreTypes, builder.returnType != .mu, kind == .sub || kind == .method || kind == .submethod || kind == .block else {
 			return
 		}
 		// A type that cannot be made leaves the code what it was.

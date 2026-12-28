@@ -220,8 +220,8 @@ struct AmpersandMethodParserTests {
 		#expect(text.contains("(var $x)"), "parsing \(code): \(text)")
 	}
 
-	@Test("a variable after the ampersand is not yet implemented", arguments: ["$x.&$f"])
-	func notYetImplemented(code: String) {
-		#expect(failure(of: code, declared: syntaxVariables)?.typeName == "X::NYI", "parsing \(code)")
+	@Test("a variable after the ampersand is called with the invocant as its first argument")
+	func variableAfterAmpersand() throws {
+		#expect(try tree("$x.&$f", declared: syntaxVariables) == "(invoke (var $f) (var $x))")
 	}
 }

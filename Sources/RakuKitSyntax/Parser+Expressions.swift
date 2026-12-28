@@ -58,6 +58,27 @@ extension Parser {
 		var range: SourceRange
 		/// The type written in front of the name and `::`, as in `.Foo::bar`.
 		var qualifier: TypeConstraint? = nil
+		/// The routine called with `.&f` or `.?&f` is one the program has a
+		/// variable `&f` for, so that it can be handed over as a value;
+		/// only found out after the marks that apply what follows to every
+		/// element (``Parser/notingProgramRoutine(_:)``).
+		var namesProgramRoutine = false
+	}
+
+	/// A method call with a mark after its invocant: `.?m`, `.*m`, `.+m`,
+	/// a call through a list of candidates (`.@c`), or a private call
+	/// (`!m`).
+	struct MarkedCallSuffix {
+		/// The mark after the dot; nil for a private call.
+		var mode: DispatchMode?
+		/// What names the method. When it is not a name, the name of
+		/// ``suffix`` is empty and its name range covers what is written.
+		var method: CalledMethod
+		/// The name, the type in front of it and the arguments; the range
+		/// runs from the dot or the `!` to the end of the arguments.
+		var suffix: MethodCallSuffix
+		/// For a private call: the class or role it stands in.
+		var site: PrivateCallSite? = nil
 	}
 
 	/// Something applied to the term in front of it.
@@ -104,19 +125,31 @@ extension Parser {
 		/// what follows to every element, as in `@a»²`: the operator `**`
 		/// with the number the digits spell; the range covers the digits.
 		case power(OperatorEntry, exponent: Expr, range: SourceRange)
+		/// A method call with a mark, as in `$o.?m`, `$o.@c()` and
+		/// `self!m`.
+		case markedMethodCall(MarkedCallSuffix)
+		/// A method called on the term, whose result is assigned to the
+		/// term; only made after the marks that apply what follows to
+		/// every element, as in `@a».=abs`. On a single term `.=` is an
+		/// infix operator.
+		case methodCallAssignment(MethodCallSuffix)
 
 		var precedence: Precedence {
 			switch self {
 			case .symbol(let entry, _): return entry.precedence
 			case .hyper(let operation): return operation.precedence
 			case .methodCall, .metaMethodCall, .subscripted, .dimensionSubscript, .invocation,
-				.indirectMethodCall, .routineCall, .prefixCall, .hyperMethodCall, .codeCall, .power:
+				.indirectMethodCall, .routineCall, .prefixCall, .hyperMethodCall, .codeCall, .power,
+				.markedMethodCall, .methodCallAssignment:
 				return .methodCall
 			}
 		}
 
 		var symbol: String {
 			switch self {
+			case .markedMethodCall(let call):
+				return (call.mode.map { "." + $0.rawValue } ?? "!") + call.suffix.name
+			case .methodCallAssignment(let suffix): return ".=" + suffix.name
 			case .symbol(let entry, _): return entry.symbol
 			case .hyper(let operation): return ">>" + operation.symbol
 			case .codeCall: return ".&"
@@ -164,11 +197,14 @@ extension Parser {
 	///   - leading: A term that has been parsed already and is the first of the expression; the cursor is just past it.
 	///   - adverbsAreTooLoose: The expression is the middle of a conditional operator: a pair written with a
 	///     colon after an operand binds looser than anything that may stand there, so it is left for the caller.
+	///   - mayBeInvocant: The expression is what a routine called by its name is given, in parentheses or without:
+	///     until its first comma, a colon behind a method call with parentheses is left for the caller.
 	mutating func parseExpression(
 		tighterThan limit: Precedence? = nil,
 		afterInfix: Bool = false,
 		leading: TermResult? = nil,
-		adverbsAreTooLoose: Bool = false
+		adverbsAreTooLoose: Bool = false,
+		mayBeInvocant: Bool = false
 	) throws -> Expr {
 		var operands: [Operand] = []
 		var pending: [PendingOperator] = []
@@ -181,6 +217,8 @@ extension Parser {
 		if leading == nil {
 			nestedHeight = 0
 		}
+		let outerCallEnds = callEndsAtParentheses
+		callEndsAtParentheses = mayBeInvocant
 		// A pair written with a colon binds like an item assignment; only
 		// where that still belongs to this expression can the pair go to an
 		// operator instead of to the subscript in front of it.
@@ -220,6 +258,7 @@ extension Parser {
 				}
 			}
 		}
+		callEndsAtParentheses = outerCallEnds
 		return try finishExpression(&operands, &pending, outerHeight: outerHeight)
 	}
 
@@ -376,6 +415,10 @@ extension Parser {
 		}
 		lexer.advance(match.length)
 		expectsRightOperand = true
+		if entry.role == .comma {
+			// A list is no invocant, so no colon from here on marks one.
+			callEndsAtParentheses = false
+		}
 
 		if match.meta != nil {
 			pending.append(.infix(try metaPendingInfix(match, range: range)))
@@ -520,6 +563,7 @@ extension Parser {
 				at: lexer.position)
 		}
 		let suffix = try parseMethodCallSuffix(dotStart: dotStart)
+		try refuseQuestionArguments(suffix)
 		if let target = operands.popLast() {
 			let expression = Parser.apply(.methodCall(suffix), to: target.expression)
 			operands.append(Operand(expression: expression, isItemTarget: target.isItemTarget, openChain: nil))
@@ -670,13 +714,19 @@ extension Parser {
 			return
 		}
 		if lexer.peekIdentifier() == nil {
-			throw notYetImplemented("The .= operator in front of anything but a method name", at: operatorStart)
+			guard let operation = try parseAssignedCodeCall(operatorStart: operatorStart) else {
+				throw notYetImplemented("The .= operator in front of anything but a method name", at: operatorStart)
+			}
+			try assignOperation(operation, operatorStart: operatorStart, operatorRange: operatorRange, into: &operands)
+			return
 		}
 		var suffix = try parseMethodCallSuffix(dotStart: operatorStart)
-		if suffix.qualifier != nil {
-			throw notYetImplemented("The .= operator with a package-qualified method name", at: operatorStart)
-		}
 		try parseAdverbArguments(into: &suffix)
+		if suffix.qualifier != nil {
+			try assignOperation(
+				.methodCall(suffix), operatorStart: operatorStart, operatorRange: operatorRange, into: &operands)
+			return
+		}
 		if let target = operands.popLast() {
 			let call = MethodCall(
 				invocant: target.expression, name: suffix.name, nameRange: suffix.nameRange,
@@ -686,6 +736,71 @@ extension Parser {
 			operands.append(Operand(expression: expression, isItemTarget: target.isItemTarget, openChain: nil))
 			try raiseTop(&operands, above: target.height)
 		}
+	}
+
+	/// Parses the code a `.=` calls in the place of a method, as in
+	/// `$x.=$m` and `$x.=&abs`: the forms that may follow a dot. The
+	/// cursor is on the sigil.
+	/// - Returns: The operation, or nil (with the cursor unmoved) when no
+	///   such form stands there.
+	@inline(never)
+	mutating func parseAssignedCodeCall(operatorStart: Int) throws -> PostfixOperation? {
+		let start = lexer.position
+		let sigil = lexer.peek()
+		let following = lexer.peek(1)
+		guard sigil == "$" || sigil == "&" else {
+			return nil
+		}
+		if sigil == "&" && CharacterClass.isIdentifierStart(following) {
+			lexer.advance()
+			var suffix = try parseMethodCallSuffix(dotStart: operatorStart)
+			try parseAdverbArguments(into: &suffix)
+			return .routineCall(suffix)
+		}
+		// The functions below start on the scalar in front of the sigil,
+		// where the dot of a call without the `=` stands.
+		lexer.position = start - 1
+		if following == "(" || (sigil == "&" && following == "{") {
+			return try parseCodeCall(dotStart: start - 1)
+		}
+		if sigil == "&" {
+			// `&$m`: the variable holds the code already.
+			lexer.position = start
+		}
+		if let call = try parseVariableCodeCall(dotStart: lexer.position) {
+			return call
+		}
+		lexer.position = start
+		return nil
+	}
+
+	/// Puts the assignment of what an operation gives in the place of the
+	/// operand it is applied to, for a `.=` whose method is not a plain
+	/// name. The node is that assignment written out, with the operand as
+	/// the target and under the operation; the code generator tells by
+	/// the one place both have in the source that it is evaluated once.
+	@inline(never)
+	mutating func assignOperation(
+		_ operation: PostfixOperation,
+		operatorStart: Int,
+		operatorRange: SourceRange,
+		into operands: inout [Operand]
+	) throws {
+		guard let target = operands.last else {
+			throw makeError(.malformed(what: ".="), at: operatorStart)
+		}
+		let value = Parser.apply(operation, to: target.expression)
+		let whole = target.expression.range.union(SourceRange(operatorStart, lexer.position))
+		let assignment = Assignment(
+			kind: target.isItemTarget ? .item : .list, target: target.expression, value: value,
+			operatorRange: operatorRange)
+		operands.removeLast()
+		operands.append(
+			Operand(
+				expression: Expr(kind: .assignment(assignment), range: whole),
+				isItemTarget: target.isItemTarget, openChain: nil))
+		// The assignment and the call under it.
+		try raiseTop(&operands, above: target.height + 1)
 	}
 
 	/// Parses a `.=` in front of a subscript, as in `@a .= [1, 2]`; the
@@ -1678,6 +1793,30 @@ extension Parser {
 		case .indirectMethodCall(let name, let arguments, let range):
 			let node = IndirectMethodCall(invocant: expression, name: name, arguments: arguments)
 			return Expr(kind: .indirectMethodCall(node), range: expression.range.union(range))
+		case .markedMethodCall(let call):
+			return markedMethodCall(call, on: expression)
+		case .methodCallAssignment(let suffix):
+			let call = MethodCall(
+				invocant: expression, name: suffix.name, nameRange: suffix.nameRange, arguments: suffix.arguments)
+			return Expr(kind: .methodCallAssignment(call), range: expression.range.union(suffix.range))
 		}
+	}
+
+	/// The node for a method call with a mark on an expression: a private
+	/// call without a mark after a dot, a dispatch call with one.
+	@inline(never)
+	static func markedMethodCall(_ call: MarkedCallSuffix, on expression: Expr) -> Expr {
+		let suffix = call.suffix
+		let range = expression.range.union(suffix.range)
+		guard let mode = call.mode else {
+			let node = PrivateMethodCall(
+				invocant: expression, method: call.method, nameRange: suffix.nameRange, qualifier: suffix.qualifier,
+				arguments: suffix.arguments, site: call.site)
+			return Expr(kind: .privateMethodCall(node), range: range)
+		}
+		let node = DispatchCall(
+			invocant: expression, mode: mode, method: call.method, nameRange: suffix.nameRange,
+			qualifier: suffix.qualifier, arguments: suffix.arguments)
+		return Expr(kind: .dispatchCall(node), range: range)
 	}
 }

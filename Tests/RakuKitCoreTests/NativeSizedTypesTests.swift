@@ -175,7 +175,7 @@ struct NativeSizedTypesTests {
 		// others follow it, wherever later types of the core are defined.
 		let firstFound = runtime.findType(named: names[0])
 		let first = try #require(firstFound)
-		#expect(first.raw > 35)
+		#expect(first.raw > TypeID.submethod.raw)
 		for (index, entry) in Runtime.nativeTypeNames.enumerated() {
 			let found = runtime.findType(named: entry.name)
 			let id = try #require(found, "\(entry.name)")

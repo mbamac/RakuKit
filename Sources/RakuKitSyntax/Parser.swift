@@ -293,6 +293,18 @@ public struct Parser {
 	/// read last held; taken from here the same way.
 	var collectedBuiltinTraits: [CustomTrait] = []
 
+	/// What stood after `handles` among the traits of the method read
+	/// last: empty or one term; taken from here the same way.
+	var collectedHandles: [Expr] = []
+
+	/// Set while a colon behind the parentheses of a method call is no
+	/// part of that call. In the first argument of a call written without
+	/// parentheses the colon marks the invocant, as in `f $o.m(): 1`, and
+	/// in a string it is text. Everywhere else it adds arguments, as in
+	/// `$o.m(1): 2, 3`. Every expression sets this for itself
+	/// (``parseExpression(tighterThan:afterInfix:leading:adverbsAreTooLoose:mayBeInvocant:)``).
+	var callEndsAtParentheses = false
+
 	/// A character that ends the expression being parsed where an infix
 	/// operator could start with it: the `>` that closes `<name: args>` in
 	/// a regex. Inside parentheses and braces it does not count.
@@ -356,9 +368,9 @@ public struct Parser {
 	/// `CONTROL` block. The block that opens next takes the flag down.
 	var nextBlockTakesNoPlaceholders = false
 
-	/// True while the signature of `submethod BUILD` is read: the object
-	/// it gets is still being built, so a parameter cannot stand for a
-	/// call of one of its methods (`$.x`).
+	/// True while the signature of a submethod is read. Submethods are
+	/// what builds an object, which may not be complete when they run, so
+	/// a parameter cannot stand for a call of one of its methods (`$.x`).
 	var readsConstructorSignature = false
 
 	/// How many open scopes have a signature that names the value given
@@ -505,6 +517,11 @@ public struct Parser {
 		/// The scope is a block that takes no arguments wherever it runs,
 		/// so a placeholder variable in it has nothing to stand for.
 		var refusesPlaceholders = false
+		/// The scope is a method without a `%_` of its own: its signature
+		/// takes every remaining named argument itself (`*%h`, `|c`), or
+		/// it stands in a class that `is hidden`, whose methods refuse
+		/// the named arguments they do not ask for.
+		var takesNamedRest = false
 		/// The names of the classes declared directly in the scope, and
 		/// of those declared in a scope inside it that are still known,
 		/// as ``Parser/classRecords`` has them. A name may stand here

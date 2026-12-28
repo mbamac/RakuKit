@@ -303,7 +303,12 @@ extension CodeGenerator {
 		guard let native = runtime.findRoutine(routine) else {
 			return false
 		}
-		try emitExpression(subject, into: target, &runtime)
+		if call.name == "VAR" {
+			// `$.name.VAR` is a `Scalar` whatever the method gives.
+			try emitVariableSubject(subject, into: target, &runtime)
+		} else {
+			try emitExpression(subject, into: target, &runtime)
+		}
 		setLine(call.nameRange.lowerBound)
 		builder.emitCallNative(native, target, argumentCount: 1)
 		return true

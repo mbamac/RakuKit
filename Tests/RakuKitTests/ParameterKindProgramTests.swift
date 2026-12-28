@@ -166,8 +166,8 @@ struct ParameterKindAttributeProgramTests {
 		PrintedCase(#"class C { has $.z; method s($!z) { self } }; say C.new.s(6).z"#, "6\n"),
 		PrintedCase(#"class C { has $!z; submethod BUILD(:$!z) { }; method z { $!z } }; say C.new(z => 5).z"#, "5\n"),
 		PrintedCase(#"class C { has @.z; method s(@!z) { self } }; say C.new.s([1, 2]).z"#, "[1 2]\n"),
-		PrintedCase(#"class C { has $.z; method s($.z) { } }; my $c = C.new; $c.s(6); say $c.raku"#, "C.new(z => Any)\n"),
-		PrintedCase(#"class C { method s($.nope) { } }; say C.^lookup('s').signature.params[1].twigil"#, ".\n"),
+		PrintedCase(#"class C { has $.z; method s($.z) { } }; my $c = C.new; $c.s(6); say $c.raku"#, "C.new(z => 6)\n"),
+		PrintedCase(#"class C { has $!z; method s($.z) { } }; say C.^lookup('s').signature.params[1].twigil"#, ".\n"),
 		PrintedCase(#"sub f($*a) { g() }; sub g { $*a }; say f(5)"#, "5\n"),
 	]
 
@@ -181,6 +181,7 @@ struct ParameterKindAttributeProgramTests {
 		RaisedCase(#"class C { has $.z; method s($!z where 5) { self } }; C.new.s(6)"#, "X::TypeCheck::Binding::Parameter", "Constraint type check failed in binding to parameter '$!z'; expected anonymous constraint to be met but got Int (6)"),
 		RaisedCase(#"say 'x'; sub f($!a) { }"#, "X::Syntax::NoSelf", "Variable $!a used where no 'self' is available"),
 		RaisedCase(#"say 'x'; class C { method m($!nope) { } }"#, "X::Attribute::Undeclared", "Attribute $!nope not declared in class C"),
+		RaisedCase(#"say 'x'; class C { method m($.nope) { } }"#, "X::Attribute::Undeclared", "Attribute $!nope not declared in class C"),
 		RaisedCase(#"say 'x'; class C { has $.x; submethod BUILD(:$.x) { } }; C.new(x => 1)"#, "X::Syntax::VirtualCall", nil),
 	]
 

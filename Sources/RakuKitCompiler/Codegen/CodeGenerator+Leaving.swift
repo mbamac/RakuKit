@@ -325,7 +325,7 @@ extension CodeGenerator {
 			let native = isPositional ? runtime.intrinsics.localizeAtPosition : runtime.intrinsics.localizeAtKey
 			builder.emitCallNative(native, window, argumentCount: 4)
 		} else {
-			try emitExpression(localized.target, into: window.advanced(by: 1), &runtime)
+			try emitLocalizedTarget(localized.target, into: window.advanced(by: 1), &runtime)
 			builder.emitLoadBool(window.advanced(by: 2), isLet)
 			setLine(position)
 			builder.emit(.move, window, scope.list)

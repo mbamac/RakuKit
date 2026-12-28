@@ -6,8 +6,7 @@
 # embedded comment closed on its own line, because emit joins its text with
 # the next line and a trailing line comment would swallow it.
 @@ plan 7 + 4 * ( @normal + @exception + @concurrent + @moar ) + 2*@definite;
-#?rakukit emit my %cut-names; %cut-names{$_} = True for <Submethod>; #`('stage 35: Submethod')
-#?rakukit emit %cut-names{$_} = True for <Metamodel::Primitives>; #`('stage 37: Metamodel::Primitives')
+#?rakukit emit my %cut-names; %cut-names{$_} = True for <Metamodel::Primitives>; #`('stage 37: Metamodel::Primitives')
 #?rakukit emit %cut-names{$_} = True for <Slang ScalarVAR>; #`('stage 38: Slang, ScalarVAR')
 #?rakukit emit %cut-names{$_} = True for <StrDistance>; #`('stage 40: StrDistance')
 #?rakukit emit %cut-names{$_} = True for <SignedBlob UnsignedBlob utf16 utf32 utf8 NFC NFD NFKC NFKD>; #`('stage 44: buffer roles, encodings, normalization types')
@@ -31,9 +30,9 @@
 #?rakukit emit skip('stage 54: start and supply blocks', 1); #`{{
 @@ # https://github.com/Raku/old-issue-tracker/issues/5860
 #?rakukit emit }}#`('stage 54: end of the skipped subtest');
-# The second subtest names Submethod, an undeclared type, and mixes a role into
-# type objects; the same technique cuts it out.
+# The second subtest mixes a role into type objects; the same technique cuts it
+# out.
 @@ subtest 'Mixins to Code:U objects do not cause crash on .WHICH' => {
-#?rakukit emit skip('stage 37: but on type objects (Submethod: stage 35)', 1); #`{{
+#?rakukit emit skip('stage 37: but on type objects', 1); #`{{
 @@ # vim: expandtab shiftwidth=4
 #?rakukit emit }}#`('stage 37: end of the skipped subtest');

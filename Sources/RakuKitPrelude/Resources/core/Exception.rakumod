@@ -634,6 +634,16 @@ class X::Method::Duplicate is Exception does X::Comp {
 	has $.typename;
 }
 
+class X::Method::Private::Permission is Exception does X::Comp {
+	has $.method;
+	has $.source-package;
+	has $.calling-package;
+}
+
+class X::Method::Private::Unqualified is Exception does X::Comp {
+	has $.method;
+}
+
 class X::Method::InvalidQualifier is Exception {
 	has $.method;
 	has $.invocant;
@@ -1313,6 +1323,12 @@ class X::Syntax::NoSelf is Exception does X::Syntax {
 # in the signature of `BUILD`.
 class X::Syntax::VirtualCall is Exception does X::Syntax {
 	has $.call;
+}
+
+# Arguments after a method that asks about the object itself, as in
+# `$x.WHAT(1)`; `macro` is its name.
+class X::Syntax::Argument::MOPMacro is Exception does X::Syntax {
+	has $.macro;
 }
 
 # A variable of Perl that means nothing here; `identifier-name` is what

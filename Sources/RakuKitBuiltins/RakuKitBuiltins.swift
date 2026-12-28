@@ -134,4 +134,6 @@ public func installBuiltins(into runtime: inout Runtime) {
 	HashMethods.installDerivedForms(into: &runtime)
 	LateForms.installRefusedConstructors(into: &runtime)
 	AttributeForms.install(into: &runtime)
+	ListMethods.installCount(into: &runtime)
+	CodeIntrospection.installPackage(into: &runtime)
 }

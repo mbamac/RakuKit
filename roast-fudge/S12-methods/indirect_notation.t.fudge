@@ -1,0 +1,23 @@
+# The block with .@ calls on a list of methods runs: the inherited marker goes.
+~~4 {
+# The block with .*@ .+@ and .?@ runs, without the inherited marker.
+~~5 {
+# Eight assertions of that block expect Num to accept a Rat and an Int, which
+# other tests of the suite forbid. The .+ call with a Rat finds no candidate and
+# throws, so it is skipped; it calls no method, so the counter is not affected.
+@@ is ~$o.*@cand-num(3.4).sort, 'm-Num n-Num', '$o.*@cand(arg) (1)';
+#?rakukit todo 'debt: Num does not accept a Rat'
+@@ is ~$o.*@cand-num(3).sort, 'm-Int m-Num n-Int n-Num', '$o.*@cand(arg) (2)';
+#?rakukit todo 'debt: Num does not accept an Int'
+@@ is $o.called, 6, 'right number of method calls';
+#?rakukit todo 'debt: fewer methods match, as Num does not accept a Rat or an Int'
+@@ is ~$o.+@cand-num(3.4).sort, 'm-Num n-Num', '$o.+@cand(arg) (1)';
+#?rakukit skip 'debt: Num does not accept a Rat, so .+ finds no candidate and throws'
+@@ is ~$o.+@cand-num(3).sort, 'm-Int m-Num n-Int n-Num', '$o.+@cand(arg) (2)';
+#?rakukit todo 'debt: Num does not accept an Int'
+@@2 is $o.called, 6, 'right number of method calls';
+#?rakukit todo 'debt: fewer methods match, as Num does not accept an Int'
+@@ is ~$o.?@cand-num(3.4).sort, 'm-Num', '$o.?@cand(arg) (1)';
+#?rakukit todo 'debt: Num does not accept a Rat'
+@@ is $o.called, 2, 'right number of method calls';
+#?rakukit todo 'debt: fewer methods match, as Num does not accept a Rat'

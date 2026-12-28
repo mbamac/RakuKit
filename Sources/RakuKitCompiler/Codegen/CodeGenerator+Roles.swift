@@ -169,8 +169,17 @@ extension CodeGenerator {
 				}
 			}
 		}
-		for method in TreeSurvey.methods(in: declaration.body.statements) where method.scope == nil && method.multiplicity == .single {
+		// A private method goes under its name with the `!`: the two
+		// kinds of names never meet.
+		for method in TreeSurvey.methods(in: declaration.body.statements)
+		where method.scope == nil && (method.multiplicity == .single || method.isPrivate) {
 			if let name = method.name, !CodeGenerator.isStub(method) {
+				given[method.isPrivate ? "!" + name : name] = role
+			}
+		}
+		for method in TreeSurvey.methods(in: declaration.body.statements) where !method.handles.isEmpty {
+			// A term that is no name is refused where the body is compiled.
+			for name in (try? delegatedNames(of: method)) ?? [] {
 				given[name] = role
 			}
 		}
@@ -203,7 +212,9 @@ extension CodeGenerator {
 				required.formUnion(methodsRequired(by: inner, runtime, depth: depth + 1))
 			}
 		}
-		for method in TreeSurvey.methods(in: declaration.body.statements) where CodeGenerator.isStub(method) {
+		// A private method a role only asks for is no demand on the class:
+		// a call of it fails when it runs.
+		for method in TreeSurvey.methods(in: declaration.body.statements) where CodeGenerator.isStub(method) && !method.isPrivate {
 			if let name = method.name {
 				required.insert(name)
 			}
@@ -219,8 +230,9 @@ extension CodeGenerator {
 		var own: Set<String> = []
 		for method in TreeSurvey.methods(in: declaration.body.statements) {
 			if let name = method.name {
-				own.insert(name)
+				own.insert(method.isPrivate ? "!" + name : name)
 			}
+			own.formUnion((try? delegatedNames(of: method)) ?? [])
 		}
 		for attribute in TreeSurvey.attributes(in: declaration.body.statements, declaring: declaration.attributeCount) where attribute.hasAccessor {
 			own.insert(attribute.variable.name)
@@ -228,6 +240,17 @@ extension CodeGenerator {
 		var seen: [String: (origin: TypeID, role: String)] = [:]
 		var attributesSeen: [String: String] = [:]
 		var multisSeen: [String: String] = [:]
+		// A `multi` the class declares itself with the very signature
+		// settles what two roles would tie over.
+		var ownMultis: Set<String> = []
+		for method in TreeSurvey.methods(in: declaration.body.statements)
+		where method.scope == nil && method.multiplicity == .multi && !method.isPrivate {
+			guard let name = method.name else {
+				continue
+			}
+			let inner = signatureGist(method.signature)
+			ownMultis.insert(name + " " + String(inner.dropFirst().dropLast()))
+		}
 		for declared in declaration.roles {
 			if environment.isTypeCapture(named: declared.name.text, from: outer) {
 				continue
@@ -263,14 +286,20 @@ extension CodeGenerator {
 					}
 					attributesSeen[attribute.storageName] = written.text
 				}
-				for method in TreeSurvey.methods(in: declarations[0].body.statements) where method.scope == nil && method.multiplicity == .multi {
+				for method in TreeSurvey.methods(in: declarations[0].body.statements)
+				where method.scope == nil && method.multiplicity == .multi && !method.isPrivate {
 					guard let name = method.name else {
+						continue
+					}
+					if method.keyword == .submethod && (name == "BUILD" || name == "TWEAK") {
+						// No conflict: the construction of an object
+						// calls the one of every role.
 						continue
 					}
 					var inner = signatureGist(method.signature)
 					inner = String(inner.dropFirst().dropLast())
 					let key = name + " " + inner
-					if let earlier = multisSeen[key], earlier != written.text {
+					if let earlier = multisSeen[key], earlier != written.text, !ownMultis.contains(key) {
 						let shown = inner.isEmpty ? "\(declaration.name.text) $: *%_" : "\(declaration.name.text) $:: \(inner), *%_"
 						throw compileTimeError(
 							"X::Role::Unresolved::Multi",
@@ -287,9 +316,10 @@ extension CodeGenerator {
 					continue
 				}
 				if let earlier = seen[name], earlier.origin != origin {
+					let shown = name.hasPrefix("!") ? String(name.dropFirst()) : name
 					throw compileTimeError(
 						"X::Role::Unresolved::Method",
-						"Method '\(name)' must be resolved by class \(declaration.name.text) because it exists in multiple roles (\(written.text), \(earlier.role))",
+						"Method '\(shown)' must be resolved by class \(declaration.name.text) because it exists in multiple roles (\(written.text), \(earlier.role))",
 						at: declaration.nameRange.lowerBound
 					)
 				}
@@ -531,6 +561,9 @@ extension CodeGenerator {
 			builder.emitCallNative(runtime.roleIntrinsics.declareRoleAttribute, window, argumentCount: 5)
 			builder.emit(.move, key, window)
 			release(to: mark)
+			if !attribute.handles.isEmpty {
+				try emitAttributeDelegation(key: key, at: declared, runtime)
+			}
 			variableRegisters[scope, default: [:]][CodeGenerator.roleKeyName(attribute.variable.name, sigil)] = key
 		}
 
@@ -549,8 +582,12 @@ extension CodeGenerator {
 			if attribute.hasAccessor && !declaredNames.contains(attribute.variable.name) {
 				declaredNames.insert(attribute.variable.name)
 				let function = try compileRoleAccessor(attribute, keyName, &runtime)
+				// An accessor is a method of the class, not one the role
+				// brought: a call that names the role does not find it.
+				try emitMemberRole(nil, at: declared, &runtime)
 				setLine(declared)
 				try emitClassCall(runtime.classIntrinsics.addMethod, nil, name: attribute.variable.name, function: function, at: declared)
+				try emitMemberRole(type, at: declared, &runtime)
 			}
 			if attribute.requirement != nil {
 				try emitAttributeRequirement(attribute, key: key, &runtime)
@@ -573,14 +610,16 @@ extension CodeGenerator {
 				release(to: mark)
 			}
 		}
-		try emitMemberRole(nil, at: position, &runtime)
+		try emitMemberRole(type, ends: true, at: position, &runtime)
 	}
 
 	// Tells the class being composed into whose methods are added to it
-	// from now on: those of a role, or, without one, nobody's.
-	mutating func emitMemberRole(_ role: TypeID?, at position: Int, _ runtime: inout Runtime) throws {
+	// from now on: those of a role, or, without one, nobody's. `ends` says
+	// that the body of the role is over: the runtime, which keeps account
+	// of the bodies that run for the class, takes this one off.
+	mutating func emitMemberRole(_ role: TypeID?, ends: Bool = false, at position: Int, _ runtime: inout Runtime) throws {
 		let mark = nextRegister
-		let window = try allocate(2, at: position)
+		let window = try allocate(3, at: position)
 		try emitClassObject(nil, into: window, at: position)
 		if let role {
 			let pooled = builder.constant(typeObject: role)
@@ -588,7 +627,10 @@ extension CodeGenerator {
 		} else {
 			builder.emit(.loadNil, window.advanced(by: 1))
 		}
-		builder.emitCallNative(runtime.roleIntrinsics.setMemberRole, window, argumentCount: 2)
+		if ends {
+			builder.emitLoadBool(window.advanced(by: 2), true)
+		}
+		builder.emitCallNative(runtime.roleIntrinsics.setMemberRole, window, argumentCount: ends ? 3 : 2)
 		release(to: mark)
 	}
 
@@ -745,9 +787,9 @@ extension CodeGenerator {
 	// `invocant.Type::name(arguments)`: the method the type has, or the
 	// role brought, called on the invocant like any code.
 	//
-	// A qualifier that names no type is no mistake the compiler reports:
-	// the call fails when it runs, as one that names a type the invocant
-	// has nothing to do with does.
+	// A qualifier that names no type is reported while the unit is
+	// compiled; one that names a type the invocant has nothing to do with
+	// fails when the call runs.
 	mutating func emitQualifiedMethodCall(
 		invocant: Expr,
 		qualifier: TypeConstraint,
@@ -795,24 +837,49 @@ extension CodeGenerator {
 		at position: Int,
 		_ runtime: inout Runtime
 	) throws {
-		let mark = nextRegister
-		let lookup = try allocate(3, at: position)
-		try emitValue(invocant, into: window.advanced(by: 1), &runtime)
-		builder.emit(.decont, window.advanced(by: 1), window.advanced(by: 1))
-		builder.emit(.move, lookup, window.advanced(by: 1))
 		let isKnown = qualifier.arguments != nil
 			|| environment.isTypeCapture(named: qualifier.name.text, from: lexicalScope)
 			|| typeID(named: qualifier.name.text, runtime) != nil
-		if isKnown {
-			try emitRoleValue(qualifier, into: lookup.advanced(by: 1), &runtime)
+		// A name without a sigil that holds a type (`my \T = A`) stands
+		// for that type.
+		let holder = isKnown ? nil : locate(qualifier.name.text)
+		guard isKnown || holder != nil else {
+			// A qualifier that names nothing is reported where it is
+			// written, like any other name nobody declared.
+			throw undeclaredName(qualifier.name.text, hasArguments: false, at: qualifier.range.lowerBound)
+		}
+		let mark = nextRegister
+		let lookup = try allocate(5, at: position)
+		try emitValue(invocant, into: window.advanced(by: 1), &runtime)
+		builder.emit(.decont, window.advanced(by: 1), window.advanced(by: 1))
+		builder.emit(.move, lookup, window.advanced(by: 1))
+		if let holder {
+			emitLoad(holder, into: lookup.advanced(by: 1))
 		} else {
-			let written = builder.constant(string: qualifier.name.text)
-			builder.emit(.loadConst, lookup.advanced(by: 1), written)
+			try emitRoleValue(qualifier, into: lookup.advanced(by: 1), &runtime)
 		}
 		let text = builder.constant(string: name)
 		builder.emit(.loadConst, lookup.advanced(by: 2), text)
+		// The class the call is written in, or the one the role around
+		// it is being composed into: a role named by the call is looked
+		// for there first.
+		var count = 3
+		if let type = currentClass {
+			try emitClassObject(type, into: lookup.advanced(by: 3), at: position)
+			count = 4
+		} else if locate(CodeGenerator.composingClassName) != nil {
+			try emitClassObject(nil, into: lookup.advanced(by: 3), at: position)
+			count = 4
+			if let role = currentRoleType(runtime) {
+				// The role the call is written in: what that role does
+				// itself comes before what the class does.
+				let pooled = builder.constant(typeObject: role)
+				builder.emit(.loadConst, lookup.advanced(by: 4), pooled)
+				count = 5
+			}
+		}
 		setLine(position)
-		builder.emitCallNative(runtime.roleIntrinsics.qualifiedMethod, lookup, argumentCount: 3)
+		builder.emitCallNative(runtime.roleIntrinsics.qualifiedMethod, lookup, argumentCount: count)
 		builder.emit(.move, window, lookup)
 		release(to: mark)
 	}

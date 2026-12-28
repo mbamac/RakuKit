@@ -370,6 +370,7 @@ struct BytecodeTests {
 		builder.emitEndLeave()
 		builder.emitDefinedness(t2, of: p0)
 		builder.emitDeferredEntry(t0)
+		builder.emitSelfItem(t2, of: p0)
 		// The nested code of a closure is a constant of the enclosing code, a
 		// value that exists before the enclosing code is finished.
 		var nested = CodeBuilder(name: "nested", parameterCount: 0)
@@ -457,6 +458,7 @@ struct BytecodeTests {
 			"endLeave r0, r0",
 			"definedness r4, r0",
 			"deferredEntry r2, r0",
+			"selfItem r4, r0",
 			"closure r2, k7 (<Code>)",
 			"loadCapture r2, 0",
 			"newArray r2, k3 (<ContainerDescriptor>)",

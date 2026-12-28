@@ -122,10 +122,8 @@ struct BuildTweakProgramTests {
 	]
 
 	@Test("multi submethods", arguments: BuildTweakProgramTests.multiCases)
-	func multi(_ testCase: PrintedCase) {
-		withKnownIssue("multi and proto submethods are not supported") {
-			try expectListProgram(testCase)
-		}
+	func multi(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let noCandidateCases: [RaisedCase] = [
@@ -133,10 +131,8 @@ struct BuildTweakProgramTests {
 	]
 
 	@Test("no candidate of a multi submethod", arguments: BuildTweakProgramTests.noCandidateCases)
-	func noCandidate(_ testCase: RaisedCase) {
-		withKnownIssue("multi submethods are not supported") {
-			try expectRaised(testCase)
-		}
+	func noCandidate(_ testCase: RaisedCase) throws {
+		try expectRaised(testCase)
 	}
 
 	static let multiFailureCases: [RaisedCase] = [

@@ -308,12 +308,55 @@ sub METAOP_HYPER_APPLY(Mu \value, &code) {
 		my @values;
 		my $index = 0;
 		while $index < items.elems {
-			@values.push(code(items[$index]));
+			# Bound, not pushed: a `Slip` the code gives is one result and
+			# is not spread among the others, and `Nil` stays `Nil`.
+			@values[$index] := code(items[$index]);
 			$index++;
 		}
 		return @values.List;
 	}
 	code(value)
+}
+
+# The calls on every element that name what they call in any other way than
+# `x».name`: `x».$code(…)`, `x».&f(…)`, `x»."name"(…)`, `x».Type::name(…)`,
+# and all of them with a mark (`x».?name`, `x».+$code`, `x».*"name"()`).
+# `callee` is the name of the method as a string, or the code itself; it
+# says whether the call asks about a list as a whole and stops at the
+# elements of the operand, or reaches the elements of nested lists too.
+# `code` makes the call for one element, its first argument. When it takes
+# a second one it is given `callee`, so that a name or code that has to be
+# worked out (`x»."{ … }"()`) is worked out once for all the elements.
+sub METAOP_HYPER_CALLED(Mu \value, Mu \callee, &code) {
+	my &call = &code.count > 1 ?? -> Mu \element { code(element, callee) } !! &code;
+	# The weights of a set, a bag or a mix are no lists.
+	!quanthash(value) && asks-whole-list(callee)
+		?? METAOP_HYPER_APPLY(value, &call)
+		!! METAOP_HYPER_POSTFIX(&call, value)
+}
+
+# True for what a hyper call does not hand down into nested lists: the name
+# of a method that asks about a list as a whole, that method itself as the
+# language has it, and any code declared `is nodal`. A routine of the
+# program that only has such a name is not one of them.
+my sub asks-whole-list(Mu \callee) {
+	if callee ~~ Str {
+		return callee.defined && nodal-method(callee);
+	}
+	unless callee ~~ Routine && callee.defined {
+		return False;
+	}
+	if callee.can('nodal') || callee === &elems {
+		return True;
+	}
+	my $name = callee.name;
+	unless nodal-method($name) {
+		return False;
+	}
+	for List, Array, Hash, Seq, Range, Any -> Mu \type {
+		return True if type.^lookup($name) === callee;
+	}
+	False
 }
 
 # `x».[i; j; …]`: the element of `value` at `i`, then the element of that at

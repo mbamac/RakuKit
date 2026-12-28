@@ -1,0 +1,2 @@
+# A read-only accessor returns a read-only value: the inherited marker goes.
+~~ throws-like { A.new.bb }, X::AdHoc,

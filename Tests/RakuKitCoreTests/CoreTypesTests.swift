@@ -53,6 +53,7 @@ private let coreTypeCases: [CoreTypeCase] = [
 	CoreTypeCase(name: "RakuKit::ForIterator", id: .forIterator, raw: 34, parents: [.mu], mro: [.forIterator, .mu]),
 	CoreTypeCase(name: "Failure", id: .failure, raw: 35, parents: [.nilType], mro: [.failure, .nilType, .cool, .any, .mu]),
 	CoreTypeCase(name: "Complex", id: .complex, raw: 36, parents: [.cool], mro: [.complex, .cool, .any, .mu]),
+	CoreTypeCase(name: "Submethod", id: .submethod, raw: 37, parents: [.routine], mro: [.submethod, .routine, .block, .code, .any, .mu]),
 ]
 
 /// The exception classes the core defines after the fixed types, each with

@@ -55,6 +55,10 @@ enum RangeMethods {
 	// `.elems`: the number of values. A range without an end has none it
 	// could give: the answer is a failure, which throws when it is used.
 	static func elems(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if Support.isTypeObject(runtime, runtime.heap.decont(arguments[0])) {
+			// A type object is one value, as for every other type.
+			return .int(1)
+		}
 		let invocant = try range(&runtime, arguments, "elems")
 		if runtime.isInfiniteRange(invocant.ref) {
 			throw runtime.asFailure(

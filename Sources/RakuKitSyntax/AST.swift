@@ -968,6 +968,37 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// the same way, and the text of its exception is the value of the
 	/// expression, the first argument written after the term.
 	case stubWithMessage(StubKind, Expr)
+	/// A method call with `?`, `*` or `+` after the dot, or through a list
+	/// of candidates: `$o.?m`, `$o.*m(1)`, `$o.+"$n"()`, `$o.@c()`.
+	case dispatchCall(DispatchCall)
+	/// A call of a private method: `self!m`, `$o!Other::m(1)`.
+	case privateMethodCall(PrivateMethodCall)
+	/// `trusts Name` in a class, also one after `augment`: the type named
+	/// may call the private methods of the class. The term does nothing
+	/// when it runs and has no value.
+	case trustDeclaration(TrustDeclaration)
+}
+
+/// `trusts Name`: the innermost class around the statement lets the type
+/// named call its private methods.
+///
+/// The statement may stand anywhere in the class, also in a block or a
+/// method of its body, and counts from the moment it is read, whether or
+/// not the code around it ever runs. The parser has checked that it
+/// stands in a class and that the name is known as a type, which one only
+/// announced is, or is `GLOBAL`, the package of the code outside of all
+/// packages.
+public struct TrustDeclaration: Equatable, Sendable {
+	/// The type that is trusted; its range covers the name.
+	public var trusted: TypeConstraint
+	/// The name of the class that trusts, as declared.
+	public var truster: Name
+
+	/// Creates a trust declaration node.
+	public init(trusted: TypeConstraint, truster: Name) {
+		self.trusted = trusted
+		self.truster = truster
+	}
 }
 
 /// The terms that stand for code still to be written, by what running
@@ -2079,6 +2110,137 @@ public struct IndirectMethodCall: Equatable, Sendable {
 	}
 }
 
+/// How the method of a ``DispatchCall`` or a ``PrivateMethodCall`` is named.
+public enum CalledMethod: Equatable, Sendable {
+	/// A name written out, as in `.?foo`; a long name such as `a:b<c>` is
+	/// one name, kept as written.
+	case name(String)
+	/// A quoted string that gives the name when the program runs, as in
+	/// `.?"$n"()` and `self!"b"()`.
+	case text(Expr)
+	/// What is called is given itself: a variable that holds it, as in
+	/// `.?$m`, `.?&f`, `.*@c` and `.@c` (code, or a list of code to choose
+	/// from), a block (`.?&{ … }`), or an expression in parentheses
+	/// (`.?$( … )`). Nothing is looked up in the type of the invocant then.
+	case code(Expr)
+}
+
+/// Which of the methods that a name stands for a ``DispatchCall`` runs.
+public enum DispatchMode: String, Equatable, Sendable {
+	/// No mark: the first one that takes the arguments. Only a call
+	/// through a list of candidates, as in `$o.@c(1)`, is written as this
+	/// node without a mark; every other call without one has a node of
+	/// its own.
+	case first = ""
+	/// `.?`: the first one, and nothing at all when there is none.
+	case maybe = "?"
+	/// `.*`: every one, from the type of the invocant up through its
+	/// parents; an empty list when there is none.
+	case all = "*"
+	/// `.+`: every one like `.*`, and an error when there is none.
+	case some = "+"
+}
+
+/// A method call with a mark between the dot and the name that says how
+/// many methods of that name run: `$o.?m`, `$o.*m(1)`, `$o.+m: 1, 2`; and
+/// a call through a list of candidates, with or without a mark: `$o.@c()`.
+///
+/// What the parser does not judge: whether the type exists, whether any
+/// method is found, and what the marks give back. A call applied to every
+/// element (`@a».?m`) is this node inside code of one argument handed to
+/// the library, like every other postfix operation applied that way.
+public struct DispatchCall: Equatable, Sendable {
+	/// The object the methods are called on.
+	public var invocant: Expr
+	/// The mark.
+	public var mode: DispatchMode
+	/// What names the method.
+	public var method: CalledMethod
+	/// The source covered by the name, the quoted string or the variable.
+	public var nameRange: SourceRange
+	/// The type written in front of a name and `::`, as in `.?Foo::bar`;
+	/// nil without one, and always nil unless ``method`` is a name.
+	public var qualifier: TypeConstraint?
+	/// The arguments; the list is empty when none are written.
+	public var arguments: ArgumentList
+
+	/// Creates a dispatch call node.
+	public init(
+		invocant: Expr,
+		mode: DispatchMode,
+		method: CalledMethod,
+		nameRange: SourceRange,
+		qualifier: TypeConstraint? = nil,
+		arguments: ArgumentList
+	) {
+		self.invocant = invocant
+		self.mode = mode
+		self.method = method
+		self.nameRange = nameRange
+		self.qualifier = qualifier
+		self.arguments = arguments
+	}
+}
+
+/// The type whose body a ``PrivateMethodCall`` stands in.
+public struct PrivateCallSite: Equatable, Sendable {
+	/// The name of the type as declared.
+	public var name: Name
+	/// True when the type is a role: its private methods become those of
+	/// the class the role is added to.
+	public var isRole: Bool
+
+	/// Creates a call site.
+	public init(name: Name, isRole: Bool) {
+		self.name = name
+		self.isRole = isRole
+	}
+}
+
+/// A call of a private method: `self!m`, `$o!m(1)`, `$o!m: 1, 2`,
+/// `self!"m"()`, `$o!Other::m()`.
+///
+/// A private method is not looked for in the type of the invocant: without
+/// a type in front of the name it is a method of the type whose body the
+/// call stands in (``site``), with one it is a method of that type, which
+/// must trust the type the call stands in. The parser refuses a call
+/// without such a type outside of every class and role; whether the
+/// method exists and whether the trust was given is for the compiler,
+/// which knows the types of other units as well.
+public struct PrivateMethodCall: Equatable, Sendable {
+	/// The object the method is called on.
+	public var invocant: Expr
+	/// What names the method: a name or a quoted string, never a variable.
+	public var method: CalledMethod
+	/// The source covered by the name or the quoted string.
+	public var nameRange: SourceRange
+	/// The type written in front of the name and `::`, as in
+	/// `$o!Other::m()`; nil without one.
+	public var qualifier: TypeConstraint?
+	/// The arguments; the list is empty when none are written.
+	public var arguments: ArgumentList
+	/// The innermost class or role the call stands in; nil outside of
+	/// all of them, which only a call with ``qualifier`` can be.
+	public var site: PrivateCallSite?
+
+	/// Creates a private method call node.
+	public init(
+		invocant: Expr,
+		method: CalledMethod,
+		nameRange: SourceRange,
+		qualifier: TypeConstraint? = nil,
+		arguments: ArgumentList,
+		site: PrivateCallSite?
+	) {
+		self.invocant = invocant
+		self.method = method
+		self.nameRange = nameRange
+		self.qualifier = qualifier
+		self.arguments = arguments
+		self.site = site
+	}
+}
+
 /// The scope a declarator gives a variable.
 public enum DeclarationScope: String, Equatable, Sendable {
 	/// `my`: visible in the enclosing block.
@@ -2618,6 +2780,10 @@ public struct RoleDeclaration: Equatable, Sendable {
 	/// the body: every attribute of the role that has an accessor is
 	/// declared as if with `is rw`, unless it says `is readonly`.
 	public var isRW = false
+	/// True when `is hidden` is written among the traits or after `also`
+	/// in the body: the methods of the role take only the named arguments
+	/// they ask for.
+	public var isHidden = false
 	/// The types written with `is` in the head or after `also` in the
 	/// body, in source order: every class the role is added to gets
 	/// them as parents, behind its own.
@@ -2899,6 +3065,15 @@ public struct AttributeDeclaration: Equatable, Sendable {
 	/// without an accessor does not.
 	public var buildMode: AttributeBuildMode? = nil
 
+	/// What is written after `handles` among the traits, as in
+	/// `has $.inner handles <a b>`: the methods named there are handed on
+	/// to the value of the attribute. One term for every `handles`, in
+	/// source order, each as written: words in angle brackets, a text, a
+	/// pair, a list in parentheses, the name of a type, a regex, or `*`;
+	/// what it means is not judged here. It is read in the scope of the
+	/// body of the class. Empty for nearly every attribute.
+	public var handles: [Expr] = []
+
 	/// Stores the parts; nothing is stored when there are none, so that
 	/// two nodes without traits compare equal.
 	private mutating func setTraitParts(traits: VariableTraits, traitDefault: AttributeDefault?, isRW: Bool) {
@@ -3014,6 +3189,26 @@ public struct MethodDeclaration: Equatable, Sendable {
 	/// method is parsed and are kept as written, in source order; see
 	/// ``RoutineDeclaration/builtinTraits``.
 	public var builtinTraits: [CustomTrait] = []
+
+	/// True for a private method, declared with `!` in front of its name
+	/// as in `method !m { … }`: only ``ExprKind/privateMethodCall(_:)``
+	/// reaches it, and no call with a dot does. ``name`` is the name
+	/// without the mark. A type has one private method of a name, so
+	/// `multi` in front of one changes nothing but ``multiplicity``.
+	/// Always false with a declarator and after `anon`: `my method !m`
+	/// declares the routine `m` of the block, as it does without the mark.
+	public var isPrivate = false
+
+	/// What is written after `handles` among the traits, as in
+	/// `method m() handles <a b> { … }`: the methods named there are
+	/// handed on to what this method returns. One term for every
+	/// `handles`, in source order, each as written: words in angle
+	/// brackets, a text, a pair, a list in parentheses, the name of a
+	/// type, a regex, or `*`; what it means is not judged here. It is
+	/// read in the scope of the method, in front of the body. Only a
+	/// `method` in a class or a role takes the trait; empty for nearly
+	/// every method.
+	public var handles: [Expr] = []
 
 	/// True when `is default` is written after the signature: among `multi`
 	/// candidates that fit a call equally well, this one is chosen.

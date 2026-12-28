@@ -363,6 +363,9 @@ extension Expr {
 				// `(is built)`, `(is built notBuilt)`, `(is built bound)`.
 				parts.append(buildMode == .built ? "(is built)" : "(is built \(buildMode.rawValue))")
 			}
+			for handled in attribute.handles {
+				parts.append("(handles \(handled.treeDescription))")
+			}
 			if let defaultValue = attribute.defaultValue {
 				parts.append("(= \(defaultValue.expression.treeDescription))")
 			}
@@ -391,7 +394,8 @@ extension Expr {
 			}
 			head.append(method.keyword.rawValue)
 			if let name = method.name ?? method.detachedName {
-				head.append(name)
+				// A private method shows its mark: `(method !name …)`.
+				head.append(method.isPrivate ? "!" + name : name)
 			}
 			var parts: [String] = []
 			if let signature = method.signature {
@@ -400,6 +404,9 @@ extension Expr {
 			parts += TreeText.traits(method.traits)
 			parts += TreeText.deprecation(method.deprecation)
 			parts += TreeText.customTraits(method.customTraits)
+			for handled in method.handles {
+				parts.append("(handles \(handled.treeDescription))")
+			}
 			parts.append(method.body.treeDescription)
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .selfReference:
@@ -431,6 +438,9 @@ extension Expr {
 			}
 			if declaration.isRW {
 				head.append("is rw")
+			}
+			if declaration.isHidden {
+				head.append("is hidden")
 			}
 			var parts = TreeText.adverbs(declaration.adverbs) + TreeText.export(declaration.export)
 			if let signature = declaration.signature {
@@ -595,6 +605,33 @@ extension Expr {
 			case .floating(let floating): part = .floating(floating)
 			}
 			return "(imaginary \(Expr(kind: part, range: range).treeDescription))"
+		case .dispatchCall(let call):
+			// `(method? name invocant arguments…)`; the type in front of
+			// the name as `Foo::name`.
+			let qualifier = call.qualifier.map { $0.text + "::" } ?? ""
+			return TreeText.list(
+				"method\(call.mode.rawValue) \(qualifier)\(TreeText.calledMethod(call.method))",
+				[call.invocant.treeDescription] + TreeText.arguments(call.arguments))
+		case .privateMethodCall(let call):
+			// `(method! name invocant arguments…)`.
+			let qualifier = call.qualifier.map { $0.text + "::" } ?? ""
+			return TreeText.list(
+				"method! \(qualifier)\(TreeText.calledMethod(call.method))",
+				[call.invocant.treeDescription] + TreeText.arguments(call.arguments))
+		case .trustDeclaration(let declaration):
+			return "(trusts \(declaration.trusted.text))"
+		}
+	}
+}
+
+extension TreeText {
+	/// What names the method of a call: the name as written, or the
+	/// expression that gives it.
+	static func calledMethod(_ method: CalledMethod) -> String {
+		switch method {
+		case .name(let name): return name
+		case .text(let text): return text.treeDescription
+		case .code(let code): return code.treeDescription
 		}
 	}
 }

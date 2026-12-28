@@ -571,9 +571,13 @@ struct DefaultCandidateParserTests {
 		#expect(failure(of: "sub f is nonsense { }")?.typeName == "X::Comp::Trait::Unknown")
 	}
 
-	@Test("a type named by returns after a method without a signature of its own is not yet implemented")
-	func methodReturnTypeWithoutSignature() {
-		#expect(failure(of: "class A { method m returns Int { 1 } }")?.typeName == "X::NYI")
+	@Test("returns and of name the type of a method without a signature of its own", arguments: [
+		TreeCase("class A { method m returns Int { 1 } }", "(class A (block (method m (sig (returns Int)) (block (int 1)))))"),
+		TreeCase("class A { method m of Int { 1 } }", "(class A (block (method m (sig (returns Int)) (block (int 1)))))"),
+		TreeCase("class A { submethod s returns Str:D { } }", "(class A (block (submethod s (sig (returns Str:D)) (block))))"),
+	])
+	func methodReturnTypeWithoutSignature(_ testCase: TreeCase) throws {
+		try expectTree(testCase)
 	}
 }
 

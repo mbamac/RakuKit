@@ -953,7 +953,6 @@ struct ErrorTests {
 
 	@Test("constructs that are outside the supported language are reported as not yet implemented", arguments: [
 		"my $y ::= 1",
-		"$x.?name",
 		"QUIT { }",
 		"Foo::",
 	])

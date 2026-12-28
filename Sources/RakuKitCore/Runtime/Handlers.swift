@@ -298,6 +298,14 @@ extension Runtime {
 				return next
 			}
 		}
+		if pendingThrowDepth < 0 && pendingFault?.code == .methodNotFound {
+			// A call of a method the invocant does not have: a class of
+			// it may answer for the name, with an attribute or with
+			// `FALLBACK`, and the loop goes on in the frame of that.
+			if let next = answerMissingMethod(task, pc) {
+				return next
+			}
+		}
 		if failureIsPending {
 			// What native code threw is to be a `Failure`: the result of
 			// the instruction that made the call, which then goes on.
@@ -1054,7 +1062,9 @@ extension Runtime {
 			file = String(file[file.index(after: slash)...])
 		}
 		var kind = "block"
-		if types.isSubtype(type, of: .method) {
+		if types.isSubtype(type, of: .submethod) {
+			kind = "submethod"
+		} else if types.isSubtype(type, of: .method) {
 			kind = "method"
 		} else if types.isSubtype(type, of: .routine) {
 			kind = "sub"
