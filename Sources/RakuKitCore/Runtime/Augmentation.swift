@@ -562,16 +562,144 @@ extension Runtime {
 			return
 		}
 		info.pointee.parents = parents
+		info.pointee.parentVariants = []
+	}
+
+	/// Records the classes one body of a role was declared to inherit
+	/// from. Several bodies under one name (`role R is A`, `role R[::T]
+	/// is B`) each have parents of their own; a use of the role brings
+	/// those of the first body recorded here that takes as many
+	/// arguments as the use gives. Two bodies that take the same number
+	/// of arguments and differ in the types they ask for are not told
+	/// apart.
+	///
+	/// The role without arguments passes for the parents of the body that
+	/// takes none, for what they inherit from and for the roles they do:
+	/// `R ~~ A`. Recorded twice, the same parents for the same numbers
+	/// change nothing.
+	///
+	/// - Parameters:
+	///   - parents: The classes, in declaration order.
+	///   - role: A role; for a parameterization, the role it was made
+	///     from is given the parents. Any other type is left alone.
+	///   - minimum: The fewest arguments the body takes.
+	///   - maximum: The most arguments the body takes; `nil` for a body
+	///     that takes any number.
+	public mutating func addRoleParents(_ parents: [TypeID], of role: TypeID, minimum: Int, maximum: Int?) {
+		let group = types.roleGroup(of: role)
+		guard group != .null, let info = types.roleInfo(group), !parents.isEmpty else {
+			return
+		}
+		let lowest = UInt32(clamping: minimum)
+		let highest = maximum.map { UInt32(clamping: $0) } ?? UInt32.max
+		if info.pointee.parentVariants.isEmpty, !info.pointee.parents.isEmpty {
+			// Parents given before without a body: they stay those of
+			// every use no body recorded later answers for.
+			let all = RoleParentVariant(minimum: 0, maximum: UInt32.max, first: 0, count: UInt32(info.pointee.parents.count))
+			info.pointee.parentVariants.append(all)
+		}
+		for variant in info.pointee.parentVariants where variant.minimum == lowest && variant.maximum == highest {
+			let known = info.pointee.parents[Int(variant.first) ..< Int(variant.first + variant.count)]
+			if Array(known) == parents {
+				return
+			}
+		}
+		let variant = RoleParentVariant(
+			minimum: lowest, maximum: highest, first: UInt32(info.pointee.parents.count), count: UInt32(parents.count))
+		info.pointee.parents.append(contentsOf: parents)
+		info.pointee.parentVariants.append(variant)
+		if lowest == 0, roleParents(of: group) == parents {
+			passFor(parents: parents, group)
+			// A choice among `multi` candidates remembered for the type
+			// object of the role may have been another before.
+			forgetDispatcherChoices()
+		}
+	}
+
+	/// Records what the text of a role shows it gives and asks for; `nil`
+	/// takes the record away, for a role given another body since.
+	///
+	/// - Parameters:
+	///   - facts: What the compiler that declares the role has found.
+	///   - role: A role; for a parameterization, the role it was made
+	///     from. Any other type is left alone.
+	public mutating func setRoleFacts(_ facts: RoleFacts?, of role: TypeID) {
+		let group = types.roleGroup(of: role)
+		guard group != .null, let info = types.roleInfo(group) else {
+			return
+		}
+		info.pointee.facts = facts
+	}
+
+	/// What ``setRoleFacts(_:of:)`` recorded for a role; `nil` for a role
+	/// nobody described and for a type that is not a role.
+	public func roleFacts(of role: TypeID) -> RoleFacts? {
+		let group = types.roleGroup(of: role)
+		guard group != .null, let info = types.roleInfo(group) else {
+			return nil
+		}
+		return info.pointee.facts
+	}
+
+	// Makes a role pass for the classes it was declared to inherit from:
+	// each of them, what it inherits from, and the roles it does. Only the
+	// role itself is changed; a class that does it has the parents as its
+	// own.
+	func passFor(parents: [TypeID], _ role: TypeID) {
+		for parent in parents {
+			for member in types.mro(of: parent) where member != .any && member != .mu && member != role {
+				types.appendConformance(member, to: role)
+			}
+			for done in types.conformances(of: parent) where done != role {
+				types.appendConformance(done, to: role)
+			}
+		}
 	}
 
 	/// The classes a role was declared to inherit from; empty for a role
-	/// declared with none and for a type that is not a role.
+	/// declared with none and for a type that is not a role. For a role
+	/// with several bodies, the parents of the body that takes as many
+	/// arguments as the role has: none for the role as declared, those it
+	/// was made with for a parameterization.
 	public func roleParents(of role: TypeID) -> [TypeID] {
+		let given = role == types.roleGroup(of: role) ? 0 : (types.roleInfo(role)?.pointee.arguments.count ?? 0)
+		return roleParents(of: role, argumentCount: given)
+	}
+
+	/// The classes a role brings as parents when it is used with a number
+	/// of arguments: see ``addRoleParents(_:of:minimum:maximum:)``.
+	///
+	/// - Parameters:
+	///   - role: A role or a parameterization of one; any other type has
+	///     no parents to bring.
+	///   - argumentCount: How many arguments the use gives.
+	public func roleParents(of role: TypeID, argumentCount: Int) -> [TypeID] {
 		let group = types.roleGroup(of: role)
 		guard group != .null, let info = types.roleInfo(group) else {
 			return []
 		}
-		return info.pointee.parents
+		if info.pointee.parentVariants.isEmpty {
+			return info.pointee.parents
+		}
+		let given = UInt32(clamping: argumentCount)
+		for variant in info.pointee.parentVariants where variant.minimum <= given && given <= variant.maximum {
+			return Array(info.pointee.parents[Int(variant.first) ..< Int(variant.first + variant.count)])
+		}
+		return []
+	}
+
+	/// The parents one role brings to a class that does it with a number
+	/// of arguments: those of the role, then those of the roles it does.
+	/// What a compiler asks while the role with its arguments is not made
+	/// yet; for roles that exist, ``parentsBrought(byRoles:)``.
+	public func parentsBrought(byRole role: TypeID, argumentCount: Int) -> [TypeID] {
+		var result = roleParents(of: role, argumentCount: argumentCount)
+		for source in types.conformances(of: role) {
+			for parent in roleParents(of: source) where !result.contains(parent) {
+				result.append(parent)
+			}
+		}
+		return result
 	}
 
 	/// The parents some roles bring to a class that does them: those of
@@ -599,9 +727,21 @@ extension Runtime {
 	// sound while nothing depends on the old one: no class inherits from
 	// this one, and no object of it can exist.
 	mutating func adoptParents(of role: TypeID, into type: TypeID) throws(Raise) {
+		try adoptParents(parentsBrought(byRoles: [role]), into: type)
+	}
+
+	// The same for parents named one by one: those of a role, or the type
+	// a role takes as a parameter and inherits from (`role R[::T] is T`),
+	// which is known only where the body of the role runs.
+	mutating func adoptParents(_ brought: [TypeID], into type: TypeID) throws(Raise) {
 		let members = types.mro(of: type)
+		if let mixed = types.classInfo(type)?.pointee.mixinBase, mixed != .null, brought.contains(mixed) {
+			// A role that inherits from the very type it is mixed into:
+			// the mixin would name that type as a parent twice.
+			throw raise(.adHoc, "Package '\(types.name(of: type))' already has parent '\(types.name(of: mixed))'")
+		}
 		var missing: [TypeID] = []
-		for parent in parentsBrought(byRoles: [role]) where !members.contains(parent) && !missing.contains(parent) {
+		for parent in brought where !members.contains(parent) && !missing.contains(parent) {
 			missing.append(parent)
 		}
 		guard !missing.isEmpty, let info = types.classInfo(type) else {

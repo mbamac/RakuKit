@@ -475,14 +475,21 @@ struct BuiltinParentTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func doesWithAttributesOnAPlainArrayIsNotYetImplemented(mode: HeapMode) throws {
+	func doesWithAttributesOnAPlainArrayKeepsTheObject(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
 		let array = rootedArray(&runtime, [1])
 		let mixin = try mixinClass(&runtime, .array, "R", attribute: "y")
-		let fault = caughtFault(&runtime) { (inner: inout Runtime) throws(Raise) -> Void in
-			_ = try inner.applyMixin(array, type: mixin, inPlace: true)
-		}
-		#expect(fault?.typeName == "X::NYI")
+		let y = try attributeIndex(&runtime, "y", mixin)
+		let made = try mixed(&runtime, array, mixin, inPlace: true)
+		try attributeWrite(&runtime, made, mixin, y, .int(5))
+		runtime.heap.collect()
+		let madeType = runtime.heap.typeID(of: made)
+		let elements = elementsOf(&runtime, made)
+		let read = try attributeRead(&runtime, made, mixin, y)
+		#expect(made == array)
+		#expect(madeType == mixin)
+		#expect(elements == [.int(1)])
+		#expect(read == .int(5))
 	}
 
 	@Test(arguments: HeapMode.allCases)

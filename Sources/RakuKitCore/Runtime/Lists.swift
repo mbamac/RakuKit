@@ -252,8 +252,10 @@ enum CoreLists {
 			}
 			return value
 		}
-		if runtime.classSupport.subscriptMethodCount != 0 {
-			// An object whose class answers the subscript itself.
+		if runtime.classSupport.subscriptMethodCount != 0 || runtime.holdsRoleItself(target) {
+			// An object whose class answers the subscript itself, or a
+			// role, whose methods no class has before the role is first
+			// used as one.
 			let receiver = runtime.heap.decont(target)
 			let forStore = instruction & Instruction.storeMark != 0
 			if runtime.classMayAnswer(receiver, positional: true),

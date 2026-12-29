@@ -293,7 +293,14 @@ enum NumericOperators {
 		defer { runtime.heap.closeScope(scope) }
 		let low = runtime.heap.keep(try runtime.callNative(divide, [runtime.rangeLowerEnd(range.ref), divisor]))
 		let high = runtime.heap.keep(try runtime.callNative(divide, [runtime.rangeUpperEnd(range.ref), divisor]))
-		return try runtime.makeRange(from: low, to: high, flags: runtime.rangeFlags(range.ref))
+		let divided = try runtime.makeRange(from: low, to: high, flags: runtime.rangeFlags(range.ref))
+		let type = runtime.heap.typeID(of: range)
+		guard type != .range else {
+			return divided
+		}
+		// As `+`, `-` and `*` do: a range of a class derived from `Range`
+		// gives one of that class.
+		return try runtime.makeInstance(of: type, holding: runtime.heap.keep(divided))
 	}
 
 	// `/`: two Ints make a Rat, also when the division leaves nothing over

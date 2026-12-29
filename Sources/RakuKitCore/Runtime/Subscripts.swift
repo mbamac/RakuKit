@@ -106,6 +106,18 @@ extension Runtime {
 		return receiver.isObject && types.isClass(heap.typeID(of: receiver))
 	}
 
+	// Tells whether a value, in a container or not, is a role itself: the
+	// type object of a role, not an object of a class that does one.
+	// Mutating only so that the call copies nothing.
+	mutating func holdsRoleItself(_ value: Value) -> Bool {
+		let held = heap.decont(value)
+		guard held.isObject else {
+			return false
+		}
+		let header = heap.header(of: held.ref)
+		return header.isTypeObject && types.isRole(header.typeID)
+	}
+
 	// Tells whether a value, outside of a container, is an object or a
 	// type object of a class that has the method `name` written in the
 	// language.
@@ -216,6 +228,15 @@ extension Runtime {
 			return nil
 		}
 		guard hasSubscriptMethod(reader, receiver) else {
+			if holdsRoleItself(receiver) {
+				// A role as a value: the class that stands in for it
+				// answers the subscript with the method the role brought.
+				try refuseUnmetRequirements(of: heap.typeID(of: receiver))
+				let pun = Value.object(types.typeObject(of: try composedPun(of: heap.typeID(of: receiver))))
+				if hasSubscriptMethod(reader, pun) {
+					return try elementThroughMethod(pun, key, positional: positional, forStore: forStore)
+				}
+			}
 			return nil
 		}
 		let place = heap.keep(try subscriptArgument(key, of: receiver, positional: positional))

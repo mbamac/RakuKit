@@ -256,6 +256,11 @@ public struct CodeBuilder {
 	/// candidates that take a call equally well, it is the one called.
 	public var isDefaultCandidate = false
 
+	/// True for code that only gives a value written out as a literal: a
+	/// number, a string, a truth value. Whoever asks for the default of an
+	/// attribute gets that value in place of the code.
+	public var givesLiteral = false
+
 	/// True for a `multi` candidate: code a dispatcher enters after it
 	/// has looked at the types of the arguments. When the signature is
 	/// not bound, a call that names the candidate itself goes the long
@@ -1690,6 +1695,9 @@ public struct CodeBuilder {
 		}
 		if isDefaultCandidate {
 			flags.insert(.isDefault)
+		}
+		if givesLiteral {
+			flags.insert(.givesLiteral)
 		}
 		if isChosenByTypes && !bindsSignature {
 			flags.insert(.typesUnchecked)

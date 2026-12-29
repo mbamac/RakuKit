@@ -89,10 +89,8 @@ struct ClassTraitProgramTests {
 	]
 
 	@Test("a role with an argument named after is", arguments: ClassTraitProgramTests.parametricRoleAsParentCases)
-	func parametricRoleAsParent(_ testCase: PrintedCase) {
-		withKnownIssue("a class cannot inherit from a role with arguments") {
-			try expectListProgram(testCase)
-		}
+	func parametricRoleAsParent(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let hiddenCases: [PrintedCase] = [
@@ -151,7 +149,7 @@ struct ClassTraitProgramTests {
 		RaisedCase(#"package K { }; class A is K { }"#, "X::Inheritance::Unsupported", "K does not support inheritance, so A cannot inherit from it"),
 		RaisedCase(#"class A is int { }"#, "X::Inheritance::Unsupported", "int does not support inheritance, so A cannot inherit from it"),
 		RaisedCase(#"class A is Int:D { }"#, "X::Inheritance::Unsupported", "Int:D does not support inheritance, so A cannot inherit from it"),
-		RaisedCase(#"role R { method r { ... } }; class A is R { method r { 2 } }"#, "X::Comp::AdHoc", "Class A can't pun role R because it has required methods: r. Did you mean to use \"does\" instead?"),
+		RaisedCase(#"role R { method r { ... } }; class A is R { method r { 2 } }"#, "X::AdHoc", "Class A can't pun role R because it has required methods: r. Did you mean to use \"does\" instead?"),
 		RaisedCase(#"class A is 5 { }"#, "X::Comp::AdHoc", "Invalid name"),
 	]
 

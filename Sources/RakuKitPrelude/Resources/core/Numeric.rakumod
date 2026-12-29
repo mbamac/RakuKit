@@ -10,6 +10,9 @@
 # works through that one: `Numeric` for a class that does `Numeric`, `Bridge`
 # (or `Num`) for one that does `Real`. The methods are written so that a
 # method of the class, `multi` or not, takes the place of the one here.
+#
+# The roles of containers, code and iteration are done the same way; they
+# are at the end of the unit.
 
 # A number of any kind. The role gives no `Numeric`: it is what the class
 # has to say. What only some numbers have (`log`, `Rat`, `Complex`) is asked
@@ -228,4 +231,28 @@ role RakuKit::Rational[::NuT = Int, ::DeT = Int] does RakuKit::Real {
 	method base(|c) { self.Numeric.base(|c) }
 	method base-repeating(|c) { self.Numeric.base-repeating(|c) }
 	method polymod(|c) { self.Numeric.polymod(|c) }
+}
+
+# What a class gets from `Positional`, `Associative` and `Callable`: the
+# types of what it holds or returns, as the arguments of the role say them.
+# Indexing and calling are left to the class, so these bring nothing else.
+# A class that does two of these roles gets `of` from both and has to say
+# which it means.
+role RakuKit::Positional[::T = Mu] {
+	method of() { T }
+}
+
+role RakuKit::Associative[::TValue = Mu, ::TKey = Str(Any)] {
+	method of() { TValue }
+	method keyof() { TKey }
+}
+
+role RakuKit::Callable[::T = Mu] {
+	method of() { T }
+	method returns() { T }
+}
+
+# Gives no method: `iterator` is the one of `Any` until the class writes its
+# own. The role is here so that a class lists `Iterable` among its roles.
+role RakuKit::Iterable {
 }

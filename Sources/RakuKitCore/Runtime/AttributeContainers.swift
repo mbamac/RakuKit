@@ -49,6 +49,12 @@ extension Runtime {
 			throw fail(.invalidOperand, "A type for an attribute needs an attribute of the class and a type object")
 		}
 		let sigil = info.pointee.attributes[index].declaration.sigil
+		if sigil == .scalar || sigil == .code {
+			// `has $.x does R`: the type is `Scalar` with the roles on
+			// it, and stands for the containers of the attribute.
+			try setContainerRoles(heap.typeID(of: object), forAttribute: index, of: type)
+			return
+		}
 		guard sigil == .array || sigil == .hash else {
 			throw fail(.invalidOperand, "Only an attribute with the sigil '@' or '%' is an object of a type of its own")
 		}
@@ -83,6 +89,24 @@ extension Runtime {
 	) throws(Raise) {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
+		if isContainerCell(wanted) {
+			// No type but a container with roles on it, the model of the
+			// containers of the attribute (`ContainerMixins.swift`): the
+			// attribute is a container like it, which takes the value by
+			// an assignment.
+			let cell = heap.keep(makeScalar(like: wanted.ref, declaredBy: owner, index: index))
+			if containerHoldsItself(wanted.ref) {
+				// Declared with the roles: the attributes they brought
+				// are those of this container alone, and start with
+				// their default values.
+				try applyRoleDefaults(to: .object(cell.ref))
+			}
+			if !initial.isAbsent {
+				try assign(initial, to: cell)
+			}
+			try bindAttribute(of: object, declaredBy: owner, index: index, to: cell)
+			return
+		}
 		if wanted.isObject, heap.isShaped(wanted) || isShapeModel(wanted) {
 			// No type but a model of arrays with a shape: the attribute
 			// is an empty array made from it, with the sizes read now,
@@ -114,8 +138,23 @@ extension Runtime {
 			try bindAttribute(of: object, declaredBy: owner, index: index, to: hash)
 			return
 		}
-		let made = heap.keep(heap.decont(try makeObject(ofOwnType: wanted, from: initial, isFirstAssignment: isFirstAssignment)))
-		if made.isObject, let info = types.classInfo(heap.typeID(of: made)), info.pointee.mixinBase != .null {
+		// An array or a hash with roles on it, the model a trait left
+		// (`ContainerMixins.swift`): the attribute is an object of its
+		// type, and what the attributes of the roles hold is shared with
+		// the model.
+		var ownType = wanted
+		var model = Value.absent
+		if isMixedContainerModel(wanted) {
+			model = wanted
+			ownType = .object(types.typeObject(of: heap.typeID(of: model)))
+		}
+		let made = heap.keep(heap.decont(try makeObject(ofOwnType: ownType, from: initial, isFirstAssignment: isFirstAssignment)))
+		if !model.isAbsent {
+			if initial.isAbsent, heap.isList(made) || heap.isHash(made) {
+				heap.setAux(of: made.ref, to: heap.aux(of: made.ref) | AttributeMark.unassigned)
+			}
+			try shareRoleSlots(of: model, with: made)
+		} else if made.isObject, let info = types.classInfo(heap.typeID(of: made)), info.pointee.mixinBase != .null {
 			// An array or a hash with roles on it (`has @.a does R`). The
 			// constructor of the array knows nothing of the attributes
 			// the roles brought: they are given their default values

@@ -1028,6 +1028,12 @@ class X::Role::Unresolved::Multi is X::Role::Unresolved {
 class X::Role::Unresolved::Method is X::Role::Unresolved {
 }
 
+# A `multi` a role only asks for, and the class does not give.
+class X::Role::Unimplemented::Multi is Exception does X::RoleApplier does X::RoleApplier::Method {
+	has $.method;
+	has $.target;
+}
+
 class X::Role::Attribute::Exists is Exception does X::Role::Attribute {
 	has $.attribute;
 	has $.target;
@@ -1043,6 +1049,28 @@ class X::Role::Attribute::Conflicts is Exception does X::Role::Attribute {
 class X::Role::Parametric::NoSuchCandidate is Exception {
 	has $.role;
 	has $.hint;
+}
+
+# A statement in the body of a role failed when the role was composed. The
+# interpreter gives the message, which quotes the one of `exception`.
+class X::Role::Instantiation is Exception {
+	has $.role;
+	has $.exception;
+}
+
+# What is wrong with the `EXPORTHOW` package of a module a program uses. The
+# compiler throws all three where the `use` is, and gives the message.
+class X::EXPORTHOW::InvalidDirective is Exception does X::Comp {
+	has $.directive;
+}
+
+class X::EXPORTHOW::NothingToSupersede is Exception does X::Comp {
+	has $.declarator;
+}
+
+class X::EXPORTHOW::Conflict is Exception does X::Comp {
+	has $.directive;
+	has $.declarator;
 }
 
 class X::Trait::Invalid is Exception does X::Trait {

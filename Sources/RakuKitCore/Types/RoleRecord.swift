@@ -43,6 +43,33 @@ struct RoleRecord {
 	// (`role R is P`). A role inherits nothing itself; a class that does
 	// the role, and the class that stands in for it, get them as parents.
 	var parents: [TypeID] = []
+	// For a group: which of `parents` belong to which body. Several
+	// bodies under one name may each name parents of their own (`role R
+	// is A`, `role R[::T] is B`); a body is told from the others by the
+	// number of arguments it takes. Empty while no body was declared with
+	// a parent, and for parents given without saying to which body they
+	// belong: every use of the role brings all of `parents` then.
+	var parentVariants: [RoleParentVariant] = []
+	// For a group: what the compiler that declared the role saw it give,
+	// kept for the compilers of later units; nil for a role nobody
+	// described, and for one with several bodies.
+	var facts: RoleFacts?
+	// For a group: the types that stand for its bodies one by one, in the
+	// order of the bodies; null in the place of a body nobody has asked
+	// for. Empty for nearly every role: such a type is made the first
+	// time a program looks at one body alone.
+	var variants: [TypeID] = []
+	// For a type that stands for one body of its group: the place of the
+	// body among the bodies, counted from 1; 0 for every other role.
+	var variantPlace: UInt32 = 0
+	// For a group: the methods its bodies were given after they were
+	// declared, each kept alive by the role.
+	var lateMethods: [RoleLateMethod] = []
+	// For a parameterization: the arguments given by name, in the order
+	// of their names, and the names; `arguments` holds none of them. Each
+	// value is kept alive by the role.
+	var namedArguments: [Value] = []
+	var argumentNames: [Symbol] = []
 
 	init(group: TypeID) {
 		self.group = group
@@ -57,7 +84,69 @@ struct RoleRecord {
 			heap.markRoot(info.pointee.arguments[index])
 			index += 1
 		}
+		index = 0
+		while index < info.pointee.namedArguments.count {
+			heap.markRoot(info.pointee.namedArguments[index])
+			index += 1
+		}
+		index = 0
+		while index < info.pointee.lateMethods.count {
+			heap.markRoot(.object(info.pointee.lateMethods[index].code))
+			index += 1
+		}
 	}
+}
+
+// A method a body of a role was given after its declaration: every class
+// that takes the body in from then on gets the method when the body has run.
+struct RoleLateMethod: BitwiseCopyable {
+	var name: Symbol
+	// A closure, a code object or a dispatcher.
+	var code: ObjRef
+	// The place of the body among the bodies of the group, from 1.
+	var place: UInt32
+	// Whether the method is one candidate of a `multi`.
+	var isMulti: Bool
+}
+
+// The parents of one body of a role: a run of `RoleRecord.parents`, and the
+// numbers of arguments the body takes.
+struct RoleParentVariant: BitwiseCopyable, Hashable {
+	// The fewest and the most arguments the body takes; `UInt32.max` for
+	// a body that takes any number.
+	var minimum: UInt32
+	var maximum: UInt32
+	// Where the parents of the body start in `RoleRecord.parents`, and
+	// how many they are.
+	var first: UInt32
+	var count: UInt32
+}
+
+/// What the text of a role shows about the role: the names it gives a
+/// class and the names it asks for. A compiler records it where it declares
+/// the role (``Runtime/setRoleFacts(_:of:)``), so that a unit compiled
+/// later, which has no text of the role, can still refuse a class that
+/// does the role wrongly before any code runs.
+public struct RoleFacts {
+	/// The methods the role gives, those of the roles it does included:
+	/// a private one under its name with `!` in front.
+	public var given: [String] = []
+	/// For each name of ``given``, the role that declares the method.
+	public var givenOrigins: [TypeID] = []
+	/// The methods the role only asks for.
+	public var required: [String] = []
+	/// The attributes the role declares, as methods name them (`$!x`).
+	public var attributes: [String] = []
+	/// The `multi` methods the role gives with a body: the name, a blank,
+	/// and the signature without its parentheses.
+	public var multis: [String] = []
+	/// The `multi` methods the role only asks for, written the same way.
+	public var stubbedMultis: [String] = []
+	/// The names of the types the role takes as parameters (`::T`).
+	public var typeParameters: [String] = []
+
+	/// Creates facts that say the role gives and asks for nothing.
+	public init() {}
 }
 
 struct SubsetRecord {
@@ -176,7 +265,10 @@ extension TypeTable {
 			let entry = record(candidate)
 			var inherits = false
 			var position = 0
-			while position < entry.pointee.mroCount {
+			// What passes for the type without inheriting from it counts
+			// as well: a role declared with a parent passes for that
+			// class, and for the roles the class does later.
+			while position < entry.pointee.conformCount {
 				if entry.pointee.mro[position] == type {
 					inherits = true
 					break

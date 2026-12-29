@@ -369,6 +369,10 @@ extension Parser {
 			throw notYetImplemented("Signatures and traits of regexes", at: lexer.position)
 		}
 		let variable = Parser.regexVariable(named: name, range: nameRange)
+		if scope == .our {
+			// The body of a role has no package for the regex.
+			try checkPackageScope(scope, declaring: keyword, at: nameRange.lowerBound)
+		}
 		try declare(.variable(scope: scope, variable: variable))
 
 		lexer.advance()

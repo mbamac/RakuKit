@@ -118,6 +118,8 @@ struct AttributeDoesProgramTests {
 		PrintedCase(#"role F { method f { 7 } }; class A { has &.a does F }; say A.new.a.f"#, "7\n"),
 		// Every object has its own container and its own attributes of the role.
 		PrintedCase(#"role F { has $.n is rw = 3 }; class A { has @.a does F }; my $o = A.new; $o.a.n = 9; say $o.a.n, A.new.a.n"#, "93\n"),
+		// A trait of the program that mixes a role into the container of an attribute.
+		PrintedCase(#"role doc { has $.doc is rw }; multi trait_mod:<is>(Attribute $a, doc, $arg) { $a.container.VAR does doc($arg) }; class A { has $.d is doc("b"); has @.e is doc("t") }; my $o = A.new; say $o.d.VAR.doc, $o.e.doc"#, "bt\n"),
 	]
 
 	@Test("the role is on the container, not on the value", arguments: AttributeDoesProgramTests.cases)
@@ -132,15 +134,11 @@ struct AttributeDoesProgramTests {
 		PrintedCase(#"role F { method f { 7 } }; class A { has $.a does F = 5 }; say A.new.a, A.new.a.VAR.f"#, "57\n"),
 		PrintedCase(#"role F { method f { 7 } }; class A { has $.a does F is rw }; my $o = A.new; $o.a = 5; say $o.a, $o.a.VAR.f"#, "57\n"),
 		PrintedCase(#"role F { has $.n is rw = 3 }; class A { has $.a does F }; my $o = A.new; my $p = A.new; $o.a.VAR.n = 9; say $o.a.VAR.n, $p.a.VAR.n, " ", $o.a.VAR =:= $p.a.VAR"#, "93 False\n"),
-		// A trait of the program that mixes a role into the container of an attribute.
-		PrintedCase(#"role doc { has $.doc is rw }; multi trait_mod:<is>(Attribute $a, doc, $arg) { $a.container.VAR does doc($arg) }; class A { has $.d is doc("b"); has @.e is doc("t") }; my $o = A.new; say $o.d.VAR.doc, $o.e.doc"#, "bt\n"),
 	]
 
 	@Test("a role on the scalar container of an attribute", arguments: AttributeDoesProgramTests.scalarContainerCases)
-	func scalarContainer(_ testCase: PrintedCase) {
-		withKnownIssue("a role is not yet put on the scalar container of an attribute") {
-			try expectListProgram(testCase)
-		}
+	func scalarContainer(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let refusedCases: [RaisedCase] = [

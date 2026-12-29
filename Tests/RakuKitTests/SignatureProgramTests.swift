@@ -38,7 +38,8 @@ struct SignatureHostTests {
 	func dynamicVariableDoesNotStay() throws {
 		let host = try CollectedInterpreter()
 		try host.evaluate("my $*level = 1")
-		let error = try raisedError(host.interpreter, "$*level")
+		// The error is thrown where the value is used.
+		let error = try raisedError(host.interpreter, "$*level + 1")
 		#expect(error.typeName == "X::Dynamic::NotFound", "\(error)")
 		#expect(error.message == "Dynamic variable $*level not found", "\(error.message)")
 	}
@@ -48,7 +49,7 @@ struct SignatureHostTests {
 		let first = try CollectedInterpreter()
 		let second = try CollectedInterpreter(sharingSlotWith: first)
 		#expect(try first.evaluate("my $*x = 4; sub f { $*x }; f()").int == 4)
-		let error = try raisedError(second.interpreter, "sub f { $*x }; f()")
+		let error = try raisedError(second.interpreter, "sub f { $*x }; f() + 1")
 		#expect(error.typeName == "X::Dynamic::NotFound", "\(error)")
 	}
 

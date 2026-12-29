@@ -782,14 +782,17 @@ struct RegexEmitter {
 			emitCaptureEvent(.aliasOpen, key: .named(alias))
 		}
 		let call = beginRegexCall()
+		// A regex that is no method has a match in progress only when it
+		// was called on one; matched on its own it makes one for the call.
+		let cursorFlags = (call.isResumable ? RegexCursorFlags.resumable : 0) | (isRule ? 0 : RegexCursorFlags.makesOwn)
 		if let block = subrule.call {
 			// The arguments find the match so far in `$/`.
 			try emitMatchSoFar(for: block, at: node)
 			builder.emitLoadCapture(windowRegister(0), try captureIndex(block.range.lowerBound, at: node))
-			builder.emitRegex(.rxCursor, window + 1, call.isResumable ? 1 : 0)
+			builder.emitRegex(.rxCursor, window + 1, cursorFlags)
 			builder.emitCall(windowRegister(0), argumentCount: 1)
 		} else {
-			builder.emitRegex(.rxCursor, window, call.isResumable ? 1 : 0)
+			builder.emitRegex(.rxCursor, window, cursorFlags)
 			builder.emitCallMethod(
 				try symbolConstant(subrule.name, at: node.range.lowerBound), windowRegister(0), argumentCount: 1)
 		}
@@ -1201,7 +1204,15 @@ struct RegexEmitter {
 			return
 		}
 		guard let rule = known else {
-			throw notYetImplemented("Subrules other than the built-in rules", at: node)
+			// A name that is neither a regex in lexical scope nor a
+			// built-in rule is a method of whatever the regex is matched
+			// for: of the grammar when the regex was added to one as a
+			// method, of a plain match otherwise, which has none.
+			if subrule.arguments != nil && subrule.call == nil {
+				throw notYetImplemented("Arguments of subrules in regexes", at: node)
+			}
+			try emitMethodSubrule(subrule, builtin: nil, at: node)
+			return
 		}
 		if subrule.arguments != nil {
 			throw notYetImplemented("Arguments of subrules in regexes", at: node)
@@ -1717,6 +1728,17 @@ enum RegexAnalysis {
 		}
 	}
 
+	/// True for a name in angle brackets that calls code of the program:
+	/// a regex in lexical scope, in a regex that is a method any name but
+	/// `at`, and elsewhere a name no built-in rule has, which is a method
+	/// of what the regex is matched for.
+	static func callsProgram(_ subrule: RegexSubrule, inRule: Bool) -> Bool {
+		if subrule.callee != nil {
+			return true
+		}
+		return subrule.name != "at" && (inRule || RegexRuleCode(name: subrule.name) == nil)
+	}
+
 	/// True for a node that is one call of a regex of the program: a regex
 	/// called by name, a variable or a block whose value is matched.
 	///
@@ -1731,7 +1753,7 @@ enum RegexAnalysis {
 			if case .lookahead = subrule.binding {
 				return false
 			}
-			return subrule.callee != nil || (inRule && subrule.name != "at")
+			return callsProgram(subrule, inRule: inRule)
 		case .modified(_, let inner):
 			return isCall(inner, inRule: inRule)
 		default:
@@ -1749,7 +1771,7 @@ enum RegexAnalysis {
 		case .subrule(let subrule):
 			// The match can go back into a call of a regex of the
 			// program for its next way to match; a built-in rule has one.
-			return subrule.callee != nil || (inRule && subrule.name != "at")
+			return callsProgram(subrule, inRule: inRule)
 		case .interpolation:
 			return true
 		case .modified(_, let inner), .group(let inner):
@@ -1795,7 +1817,7 @@ enum RegexAnalysis {
 			if case .lookahead = subrule.binding {
 				return true
 			}
-			if subrule.callee != nil || (inRule && subrule.name != "at") {
+			if callsProgram(subrule, inRule: inRule) {
 				// What a regex of the program matches is not known here.
 				return true
 			}

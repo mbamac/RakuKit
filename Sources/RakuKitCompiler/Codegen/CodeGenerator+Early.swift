@@ -99,6 +99,9 @@ extension CodeGenerator {
 		let position = declaration.nameRange.lowerBound
 		guard remoteTypePlaces.contains(position), !earlyBuilds.contains(where: { $0.position == position }),
 			declaration.scope != .my, declaration.name != ClassDeclaration.anonymousName, !declaration.isGrammar,
+			// A class a metaclass of the program builds is given its
+			// members where the body runs, each through the metaclass.
+			declaration.declarator == nil,
 			declaration.roles.isEmpty, declaration.customTraits.isEmpty, announcedClassTraits[position] == nil,
 			roleParents[position] == nil, announcedClassRoles[position] == nil
 		else {

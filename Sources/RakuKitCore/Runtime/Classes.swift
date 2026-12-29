@@ -36,6 +36,10 @@ enum AttributeMark {
 	/// The mark of an instance whose slots were moved out of it: its one
 	/// remaining field refers to the cell that holds them.
 	static let relocated: UInt16 = 1 << 14
+	/// The mark of an instance whose fields are those of its form and
+	/// cannot move: the slots of its attributes are in a cell the runtime
+	/// keeps beside it (`SlotExtensions.swift`).
+	static let extended: UInt16 = 1 << 13
 }
 
 /// Field indices of the box around a `Num`: the instance of a class
@@ -361,9 +365,23 @@ enum CoreClasses {
 	}
 
 	static func addMethod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try CoreOperators.expect(3, arguments, "add-method", &runtime)
+		// A fourth argument, true, says that the method is the accessor
+		// of an attribute a role declares.
+		if arguments.count != 4 {
+			try CoreOperators.expect(3, arguments, "add-method", &runtime)
+		}
 		let type = try typeArgument(&runtime,arguments[0], "add-method")
 		let name = try nameArgument(&runtime,arguments[1], "add-method")
+		if arguments.count == 4, arguments[3] == .bool(true), runtime.roleMethodStands(name, in: type) {
+			return arguments[2]
+		}
+		// A class built by a metaclass of the program has a metaobject
+		// from its declaration on; that one is told, and does the step.
+		if !runtime.types.metaObject(of: type).isNull,
+			try runtime.handToMetaclass("add_method", of: type, [arguments[0], arguments[1], arguments[2]])
+		{
+			return arguments[2]
+		}
 		try runtime.addCodeMethod(name, to: type, arguments[2])
 		return arguments[2]
 	}
@@ -372,6 +390,13 @@ enum CoreClasses {
 		try CoreOperators.expect(3, arguments, "add-submethod", &runtime)
 		let type = try typeArgument(&runtime,arguments[0], "add-submethod")
 		let name = try nameArgument(&runtime,arguments[1], "add-submethod")
+		// A metaclass of the program is told of a submethod as of a
+		// method; the code says which of the two it is.
+		if !runtime.types.metaObject(of: type).isNull,
+			try runtime.handToMetaclass("add_method", of: type, [arguments[0], arguments[1], arguments[2]])
+		{
+			return arguments[2]
+		}
 		try runtime.addSubmethod(name, to: type, arguments[2])
 		return arguments[2]
 	}
@@ -380,6 +405,12 @@ enum CoreClasses {
 		try CoreOperators.expect(3, arguments, "add-multi-method", &runtime)
 		let type = try typeArgument(&runtime,arguments[0], "add-multi-method")
 		let name = try nameArgument(&runtime,arguments[1], "add-multi-method")
+		if !runtime.types.metaObject(of: type).isNull,
+			try runtime.handToMetaclass("add_multi_method", of: type, [arguments[0], arguments[1], arguments[2]])
+		{
+			// The dispatcher the step has put the candidate in.
+			return try runtime.methodDispatcher(named: name, in: type)
+		}
 		return try runtime.addMultiMethod(name, to: type, arguments[2])
 	}
 
@@ -404,6 +435,14 @@ enum CoreClasses {
 	static func composeClass(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(1, arguments, "compose-class", &runtime)
 		let type = try typeArgument(&runtime,arguments[0], "compose-class")
+		if !runtime.types.metaObject(of: type).isNull, try runtime.handToMetaclass("compose", of: type, [arguments[0]]) {
+			// A metaclass that never reaches the built-in step leaves the
+			// body open: the class is complete all the same.
+			if let info = runtime.types.classInfo(type), info.pointee.bodyIsOpen {
+				try runtime.finishClassBody(type)
+			}
+			return arguments[0]
+		}
 		try runtime.finishClassBody(type)
 		return arguments[0]
 	}
@@ -497,7 +536,14 @@ enum CoreClasses {
 	// nothing is made and no value is the answer: the constructor calls
 	// that method.
 	static func createUnlessBlessed(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		let type = try typeArgument(&runtime, arguments[0], "new")
+		var type = try typeArgument(&runtime, arguments[0], "new")
+		if runtime.types.isRole(type) {
+			// A role that reached `new` as a value (`type.new`, with the
+			// role in a variable): the object is one of the class that
+			// stands in for the role, as when the role is written out.
+			try runtime.refuseUnmetRequirements(of: type)
+			type = try runtime.composedPun(of: type)
+		}
 		if runtime.classSupport.blessDeclared, runtime.hasOwnBless(type) {
 			return .absent
 		}
@@ -730,7 +776,12 @@ enum CoreClasses {
 	// `Mu.REPR`: the name of the representation. Every object answers
 	// with the one name programs test for.
 	static func muRepr(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		runtime.heap.makeStr("P6opaque")
+		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		if type != .null, let info = runtime.types.classInfo(type), info.pointee.primitive != 0 {
+			// What `create_type` or `new_type` was told.
+			return runtime.heap.makeStr(PrimitiveMark.representation(of: info.pointee.primitive))
+		}
+		return runtime.heap.makeStr("P6opaque")
 	}
 
 	// MARK: Methods of the metaobject
@@ -793,13 +844,32 @@ enum CoreClasses {
 		let text = try runtime.stringify(arguments[2])
 		let missing = Value.object(runtime.types.typeObject(of: .mu))
 		let type = subject(&runtime, arguments)
+		// `find_method` may be told to leave `FALLBACK` out; `lookup`
+		// never asks it.
+		var answers = asksFallback
+		if asksFallback, try runtime.namedFlag("no_fallback", of: arguments) {
+			answers = false
+		}
 		guard let name = runtime.symbols.lookup(text) else {
-			guard asksFallback, runtime.hasAnswerer(type) else {
+			guard answers, runtime.hasAnswerer(type) else {
 				return missing
 			}
 			return try runtime.answerForMissing(runtime.symbols.intern(text), in: type, on: .absent) ?? missing
 		}
-		let entry = runtime.types.findMethod(name, in: type)
+		var entry = runtime.types.findMethod(name, in: type)
+		// Unlike a call, `lookup` also sees the submethods of the classes
+		// inherited from, and the nearest class with either wins.
+		if !asksFallback {
+			for member in runtime.types.mro(of: type) {
+				if runtime.types.ownMethod(name, of: member).isPresent {
+					break
+				}
+				if let info = runtime.types.classInfo(member), let submethod = info.pointee.submethods[name] {
+					entry = submethod
+					break
+				}
+			}
+		}
 		switch entry.kind {
 		case .code:
 			return .object(entry.code)
@@ -812,7 +882,7 @@ enum CoreClasses {
 			}
 			return callable
 		case .absent:
-			guard asksFallback else {
+			guard answers else {
 				return missing
 			}
 			return try runtime.answerForMissing(name, in: type, on: .absent) ?? missing
@@ -828,13 +898,29 @@ enum CoreClasses {
 		}
 		let type = subject(&runtime, arguments)
 		// The metaobject answers with a number, unlike the method `isa`.
-		return .int(runtime.types.isSubtype(type, of: wanted) ? 1 : 0)
+		if runtime.types.isSubtype(type, of: wanted) {
+			return .int(1)
+		}
+		// A role with arguments answers for the parents its body names.
+		guard !runtime.types.isRole(wanted) else {
+			return .int(0)
+		}
+		return .int(try runtime.roleConforms(type, to: wanted) ? 1 : 0)
 	}
 
-	// `.^mro`: the type objects of the method resolution order.
+	// `.^mro`: the type objects of the method resolution order; with
+	// `:roles` each class followed by the roles it composed.
 	static func howMro(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let type = subject(&runtime, arguments)
-		let members = runtime.shownAncestors(runtime.types.mro(of: type), of: type)
+		var members = runtime.shownAncestors(runtime.types.mro(of: type), of: type)
+		if try runtime.namedFlag("roles", of: arguments) {
+			var withRoles: [TypeID] = []
+			for member in members {
+				withRoles.append(member)
+				withRoles.append(contentsOf: runtime.introspectRoles(of: member, local: true))
+			}
+			members = withRoles
+		}
 		return typeObjects(&runtime, members)
 	}
 
@@ -944,6 +1030,12 @@ extension Runtime {
 			// which code it is, empty in an instance a program makes.
 			firstSlot = ParameterLayout.fieldCount
 		}
+		if let fields = describingFieldCount(of: type) {
+			// A metaobject or the object of an attribute: what the
+			// runtime reads by its number lies in front of the
+			// attributes a role or a derived class adds.
+			firstSlot = fields
+		}
 		return (firstSlot: firstSlot, isInstantiable: instantiable, form: .slots, formBase: .null)
 	}
 
@@ -1014,6 +1106,7 @@ extension Runtime {
 			// and `CREATE` do.
 			|| types.isSubtype(type, of: .code)
 			|| type == findType(named: Runtime.parameterTypeName)
+			|| describingFieldCount(of: type) != nil
 	}
 
 	/// Declares an attribute of a class.
@@ -1289,6 +1382,23 @@ extension Runtime {
 		types.addMethod(.codeObject(code), named: symbol, to: type)
 		noteRoleMethod(code, named: name, in: type)
 		noteLateMember(.method, name: symbol, in: type)
+	}
+
+	// Whether a class has, under a name, a method a role wrote out: the
+	// accessor of an attribute of another role then gives way to it. A
+	// method the role only asks for does not count, since the accessor is
+	// what gives it.
+	@inline(never)
+	mutating func roleMethodStands(_ name: String, in type: TypeID) -> Bool {
+		guard let info = types.classInfo(type), let symbol = symbols.lookup(name) else {
+			return false
+		}
+		let own = types.ownMethod(symbol, of: type)
+		guard own.kind == .code, let brought = info.pointee.roleMethods.first(where: { $0.name == symbol && $0.code == own.code }) else {
+			return false
+		}
+		let asked = types.roleInfo(types.roleGroup(of: brought.role))?.pointee.facts?.required ?? []
+		return !asked.contains(name)
 	}
 
 	// Remembers a method as brought by the role whose body is adding its
@@ -1659,7 +1769,12 @@ extension Runtime {
 	// had no room for their attributes, the cell its slots were moved to.
 	@inline(__always)
 	func slotHolder(of object: ObjRef) -> ObjRef {
-		if heap.aux(of: object) & AttributeMark.relocated != 0 {
+		let aux = heap.aux(of: object)
+		if aux & (AttributeMark.relocated | AttributeMark.extended) != 0 {
+			if aux & AttributeMark.extended != 0 {
+				// An object whose own fields stay where they are.
+				return producers.slotExtension(of: object)
+			}
 			return heap.field(object, 0).ref
 		}
 		return object
@@ -1703,6 +1818,11 @@ extension Runtime {
 		let needed = types.slotCount(of: type)
 		guard needed > held else {
 			return holder
+		}
+		if header.aux & AttributeMark.extended != 0 {
+			// The slots lie beside the object already: a longer cell
+			// takes them over.
+			return extendSlots(of: object, type)
 		}
 		guard let info = types.classInfo(type), info.pointee.firstSlot == 0, header.payloadKind == .null, Int(header.fieldCount) >= 1 else {
 			// The fields in front of the attributes are read by their
@@ -1858,7 +1978,9 @@ extension Runtime {
 			return false
 		}
 		if content.isContainer {
-			guard heap.typeID(of: content) == .scalar else {
+			// A `Scalar` with roles mixed into it is of a class derived
+			// from that type.
+			guard types.isSubtype(heap.typeID(of: content), of: .scalar) else {
 				return true
 			}
 			let flags = DescriptorFlags(rawValue: heap.aux(of: heap.field(content.ref, ScalarLayout.descriptor).ref))
@@ -1976,6 +2098,14 @@ extension Runtime {
 			return heap.makeStr("")
 		}
 		guard type == .mu || type == .any || type == .cool else {
+			if let companion = classStandingIn(forBuiltinRole: type) {
+				// One of the built-in roles used as a class
+				// (`Positional.new`): the type becomes the class that
+				// stands in for the role that brings its methods, and is
+				// a class from here on.
+				_ = try composedPun(of: companion)
+				return try makeInstance(of: type)
+			}
 			throw raise(.notYetImplemented, "The default constructor of \(types.name(of: type)) not yet implemented. Sorry.")
 		}
 		return .object(heap.allocate(type: type))
@@ -1985,6 +2115,17 @@ extension Runtime {
 	// slots, or that can have none.
 	@inline(never)
 	mutating func makeUncommonInstance(of type: TypeID, _ info: UnsafeMutablePointer<ClassRecord>) throws(Raise) -> Value {
+		if info.pointee.primitive != 0 {
+			// A type made of a metaobject alone: it has instances once
+			// `compose_type` has said what they hold, when its
+			// representation is one that has any. A class `new_type`
+			// made with a representation without instances has none,
+			// composed or not.
+			guard info.pointee.isComposed || info.pointee.primitive & PrimitiveMark.made == 0 else {
+				throw raise(.adHoc, "P6opaque: must compose  before allocating")
+			}
+			throw raise(.adHoc, "You cannot create an instance of this type (\(types.name(of: type)))")
+		}
 		guard info.pointee.isInstantiable else {
 			throw raise(
 				.notYetImplemented,
@@ -2450,14 +2591,20 @@ extension Runtime {
 		// The copy holds its slots itself, wherever the original has them.
 		let holder = slotHolder(of: source.ref)
 		let count = Int(heap.header(of: holder).fieldCount)
+		// An object whose slots lie beside it keeps the fields of its
+		// form itself.
+		var own = 0
+		if header.aux & AttributeMark.extended != 0 && holder.index != source.ref.index {
+			own = min(Int(header.fieldCount), types.classInfo(header.typeID)?.pointee.firstSlot ?? 0)
+		}
 		let copy = heap.keep(.object(heap.allocate(
 			type: header.typeID,
 			fieldCount: count,
-			aux: header.aux & ~AttributeMark.relocated
+			aux: header.aux & ~(AttributeMark.relocated | AttributeMark.extended)
 		)))
 		var slot = 0
 		while slot < count {
-			let content = heap.field(holder, slot)
+			let content = slot < own ? heap.field(source.ref, slot) : heap.field(holder, slot)
 			if content.isContainer && heap.typeID(of: content) == .scalar {
 				let container = heap.allocate(type: .scalar, fieldCount: ScalarLayout.fieldCount)
 				// A container that stands for an element not yet in its
@@ -2500,10 +2647,12 @@ extension Runtime {
 		guard original.isObject, made.isObject, let info = types.classInfo(heap.typeID(of: made)) else {
 			return
 		}
-		let count = min(Int(heap.header(of: original.ref).fieldCount), Int(heap.header(of: made.ref).fieldCount))
+		// The attributes of the original lie in the object or beside it.
+		let holder = slotHolder(of: original.ref)
+		let count = min(Int(heap.header(of: holder).fieldCount), Int(heap.header(of: made.ref).fieldCount))
 		var slot = info.pointee.firstSlot
 		while slot < count {
-			let content = heap.field(original.ref, slot)
+			let content = heap.field(holder, slot)
 			if content.isContainer && heap.typeID(of: content) == .scalar {
 				let container = heap.allocate(type: .scalar, fieldCount: ScalarLayout.fieldCount)
 				heap.setField(container, ScalarLayout.value, heap.field(content.ref, ScalarLayout.value))
@@ -2571,15 +2720,14 @@ extension Runtime {
 		if !existing.isNull {
 			return .object(existing)
 		}
-		var metaType = classSupport.metaType
-		if types.isSubset(type) {
-			metaType = classSupport.subsetMetaType
-		} else if types.isRole(type) || builtinRoles[type.raw] != nil {
-			metaType = classSupport.roleMetaType
-		} else if type != classSupport.enumerationType && types.isSubtype(type, of: classSupport.enumerationType) {
-			metaType = classSupport.enumMetaType
-		}
-		let object = heap.allocate(type: metaType, fieldCount: MetaObjectLayout.fieldCount)
+		let metaType = metaClass(describing: type)
+		// The class of the metaobject may bring attributes, when a role
+		// was mixed into the metaobject it is inherited from: they get
+		// their slots behind the fields, empty.
+		// The kind of an enumeration has fields of its own, which `Bool`,
+		// with no keys on record, leaves empty.
+		let described = describingFieldCount(of: metaType) ?? MetaObjectLayout.fieldCount
+		let object = heap.allocate(type: metaType, fieldCount: max(described, types.slotCount(of: metaType)))
 		heap.setField(object, MetaObjectLayout.type, .object(types.typeObject(of: type)))
 		types.setMetaObject(object, of: type)
 		return .object(object)

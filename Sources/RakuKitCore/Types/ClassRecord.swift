@@ -162,6 +162,10 @@ struct AttributeRecord {
 	// the class does not have goes to the value of the attribute when
 	// that has the method.
 	var delegatesAll = false
+	// The object that describes the attribute to a program: the one a
+	// trait of the declaration is given and every `.^attributes` lists.
+	// Null until it is first asked for.
+	var object: ObjRef = .null
 }
 
 /// One step of the construction of an object.
@@ -335,6 +339,11 @@ struct ClassRecord {
 	// For a class made by mixing roles into a value: the type of that
 	// value.
 	var mixinBase: TypeID = .null
+	// For the class that holds the methods a type declares for its
+	// metaobject (`method ^name`): that type. The metaobject of the type
+	// is an instance of this class, and so is that of every class derived
+	// from the type that declares none of its own.
+	var metaOwner: TypeID = .null
 
 	// The layout of an instance, valid while `layoutEpoch` is the class
 	// epoch of the table: the classes of the linearization that have
@@ -406,11 +415,13 @@ struct ClassRecord {
 	var trusted: [TypeID] = []
 	var trustsGlobal = false
 
-	// Set when the class was given a method `FALLBACK` by a call of
-	// `add_method` after its declaration: such a one answers for no name
-	// but its own. The method outlives the body of the class run again,
-	// and so does this.
+	// Makes the `FALLBACK` of the class answer for no name but its own.
+	// Nothing sets it; it keeps its place in the stored image of a class.
 	var ignoresFallback = false
+	// Not zero for a type `Metamodel::Primitives.create_type` made: the
+	// bits of `PrimitiveMark`, and the number of the representation it
+	// was made with (`Primitives.swift`).
+	var primitive: UInt16 = 0
 	// Whether some class of the linearization answers for the methods
 	// this one does not have (`FallbackMethods.swift`), valid while
 	// `missingEpoch` is the method epoch of the table. In no image.
@@ -442,6 +453,10 @@ struct ClassRecord {
 			let container = info.pointee.attributes[index].containerType
 			if !container.isNull {
 				heap.markRoot(.object(container))
+			}
+			let described = info.pointee.attributes[index].object
+			if !described.isNull {
+				heap.markRoot(.object(described))
 			}
 			index += 1
 		}

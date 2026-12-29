@@ -235,6 +235,22 @@ private let snapshotProbes: [SnapshotProbe] = [
 		source: "role Greets { method greet { \"Hello from {self.^name}\" } }\nclass Person does Greets { }\nsay Person.new.greet;\nsay Person.new ~~ Greets;\n",
 		output: "Hello from Person\nTrue\n"),
 	SnapshotProbe(
+		label: "parametric roles, metaobjects and a built type",
+		source: """
+			role R[::T] { method t { T.^name } }
+			class C does R[Int] { has $.x = 1; method m { "m" } }
+			role M { method tag { "tag" } }
+			say C.new.t, " ", C.^roles.map(*.^name).join(" "), " ", C.^attributes[0].name;
+			say C.^attributes[0].get_value(C.new), " ", C.^can("m").elems, " ", C.^lookup("m")(C);
+			say (5 but M).tag, " ", C.new.WALK("m").invoke.join;
+			my $t = Metamodel::ClassHOW.new_type(:name<Built>);
+			$t.^add_method("greet", method () { "hi" });
+			$t.^compose;
+			say $t.greet, " ", $t.^name;
+
+			""",
+		output: "Int R[Int] $!x\n1 1 m\ntag m\nhi Built\n"),
+	SnapshotProbe(
 		label: "exception classes of the prelude",
 		source: """
 			try { my $r = 1 div 0; CATCH { default { say .^name } } }

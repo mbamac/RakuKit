@@ -68,6 +68,31 @@ enum SignatureIntrospection {
 			runtime.addMethod("of", to: callable, callableOf)
 			runtime.addMethod("returns", to: callable, callableOf)
 		}
+		// `Positional[Int].of`: every `Positional[T]` is below `Positional`
+		// and finds the method there, and so does `Associative[T]`. A class
+		// that does one of the roles gets its methods from the role of the
+		// prelude instead.
+		if let positional = runtime.findType(named: "Positional") {
+			runtime.addMethod("of", to: positional, argumentOf)
+		}
+		if let associative = runtime.findType(named: "Associative") {
+			runtime.addMethod("of", to: associative, argumentOf)
+			runtime.addMethod("keyof", to: associative, associativeKeyof)
+		}
+	}
+
+	// MARK: Roles of containers
+
+	// The type a role was written with, `Mu` for the role without one.
+	static func argumentOf(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		return .object(runtime.types.typeObject(of: runtime.containerElementType(of: type) ?? .mu))
+	}
+
+	// The keys of an `Associative[T]` that names no type for them.
+	static func associativeKeyof(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let keys = runtime.coercionType(target: .str, definedness: .any, source: .any)
+		return .object(runtime.types.typeObject(of: keys))
 	}
 
 	// MARK: Code

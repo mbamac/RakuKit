@@ -99,10 +99,8 @@ struct ClassBodyOrderProgramTests {
 	]
 
 	@Test("::?CLASS outside a class", arguments: ClassBodyOrderProgramTests.classOutsideCases)
-	func classOutside(_ testCase: RaisedCase) {
-		withKnownIssue("::?CLASS outside a class is reported as an undeclared variable") {
-			try expectRaised(testCase)
-		}
+	func classOutside(_ testCase: RaisedCase) throws {
+		try expectRaised(testCase)
 	}
 
 	static let unitPackageCases: [PrintedCase] = [
@@ -137,5 +135,29 @@ struct ClassBodyOrderProgramTests {
 		withKnownIssue("the variable $?MODULE is not supported") {
 			try expectRaised(testCase)
 		}
+	}
+}
+
+@Suite("Programs: classes and roles at BEGIN time")
+struct BeginTypeProgramTests {
+	static let cases: [PrintedCase] = [
+		PrintedCase(#"BEGIN { class C { method m { "m" } }; say C.m }"#, "m\n"),
+		PrintedCase(#"BEGIN { role R { method m { "r" } }; say R.m }"#, "r\n"),
+		PrintedCase(#"class C { BEGIN { say C.^name } }; say 1"#, "C\n1\n"),
+		PrintedCase(#"class C { method m { "m" } }; constant X = C.m; say X"#, "m\n"),
+	]
+
+	@Test("types declared there, a class named in its own body and in a constant", arguments: BeginTypeProgramTests.cases)
+	func made(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
+	}
+
+	static let errorCases: [RaisedCase] = [
+		RaisedCase(#"role R { }; BEGIN { say R.^name }"#, "X::NYI", nil)
+	]
+
+	@Test("a role of the unit used there is refused", arguments: BeginTypeProgramTests.errorCases)
+	func refused(_ testCase: RaisedCase) throws {
+		try expectRaised(testCase)
 	}
 }

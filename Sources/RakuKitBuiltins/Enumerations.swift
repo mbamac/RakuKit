@@ -296,6 +296,11 @@ enum Enumerations {
 		if runtime.typeConforms(own, to: type) {
 			return .bool(true)
 		}
+		if Support.isTypeObject(runtime, wanted), try runtime.roleConforms(own, to: type) {
+			// A role with arguments does what its body composes
+			// (`role R[::T] does T`), which only the body tells.
+			return .bool(true)
+		}
 		if Support.isTypeObject(runtime, wanted), runtime.types.isSubset(type) || runtime.isCoercionType(type) {
 			// A subset is done by the values that belong to it, its
 			// condition asked; a type that narrows or coerces by what its

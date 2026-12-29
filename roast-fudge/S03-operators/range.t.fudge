@@ -1,10 +1,3 @@
-# Mixing a role into a Range value (but) is stage 37 and aborts the file. The
-# 10 assertions that use it are hidden in an embedded comment with curly
-# brackets; the second emit closes the subtest, which the comment swallowed.
-@@ my $r := (2..^5) but Meows;
-#?rakukit emit skip('stage 37: but with a role on a Range value', 10); #`{assertions on a Range with a role:
-@@ # ranges can have an offset applied
-#?rakukit emit }
 # A single assertion: the method trans of Str is missing (the call is inside lives-ok).
 @@ lives-ok {("a".."b").map({.trans(""=>"")}).raku},
 #?rakukit todo 'stage 40: Str.trans'

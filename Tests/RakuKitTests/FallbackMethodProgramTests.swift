@@ -93,7 +93,6 @@ struct FallbackMethodProgramTests {
 	static let notCountedCases: [RaisedCase] = [
 		RaisedCase(#"class A { method !FALLBACK($name) { } }; A.x"#, "X::Method::NotFound", "No such method 'x' for invocant of type 'A'"),
 		RaisedCase(#"class A { our method FALLBACK($name) { } }; A.x"#, "X::Method::NotFound", "No such method 'x' for invocant of type 'A'"),
-		RaisedCase(#"class A { }; A.^add_method("FALLBACK", method ($n) { "added $n" }); A.x"#, "X::Method::NotFound", "No such method 'x' for invocant of type 'A'"),
 		RaisedCase(#"role R { method FALLBACK($n) { } }; role Q { method FALLBACK($n) { } }; class A does R does Q { }"#, "X::Role::Unresolved::Method", "Method 'FALLBACK' must be resolved by class A because it exists in multiple roles (Q, R)"),
 	]
 

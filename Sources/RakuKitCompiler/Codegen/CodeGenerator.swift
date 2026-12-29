@@ -508,6 +508,10 @@ struct CodeGenerator {
 	// the declarations of every role by its type: several under one name
 	// are the candidates of one role.
 	var roleTypes: [Int: TypeID] = [:]
+	// The code of the body of each role declaration, by the same place:
+	// what tells the runtime which body of the role a declaration is. The
+	// code is rooted for the rest of the generation.
+	var roleBodyCode: [Int: ObjRef] = [:]
 	var subsetTypes: [Int: TypeID] = [:]
 	// The subsets, by the same place, that were given what stands in
 	// front of their condition already: the traits of the program, and

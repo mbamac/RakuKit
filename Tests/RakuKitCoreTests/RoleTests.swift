@@ -202,7 +202,8 @@ struct RoleTests {
 		let ofText = try runtime.parameterizeRole(role, [text])
 		let bare = try runtime.parameterizeRole(role, [])
 		let spelled = names(runtime, [ofType, ofTwo, ofValue, ofText, bare])
-		#expect(spelled == ["R[Int]", "R[Int,Str]", "R[Int]", "R[Str]", "R[]"])
+		// Without arguments it is the role itself.
+		#expect(spelled == ["R[Int]", "R[Int,Str]", "R[Int]", "R[Str]", "R"])
 	}
 
 	@Test(arguments: HeapMode.allCases)
@@ -1422,5 +1423,255 @@ struct RoleTests {
 		}
 		#expect(notCode.fault?.code == .invalidOperand)
 		#expect(notSubset.fault?.code == .invalidOperand)
+	}
+}
+
+// MARK: Asking a parameterized role what it is
+
+// How the body of a role ends, when it does not return.
+enum BodyEnd: CaseIterable, Sendable {
+	case nestedTooDeep, ordinaryError
+}
+
+// A role whose one body takes an argument and fails in the way asked for.
+private func makeFailingRole(_ runtime: inout Runtime, _ end: BodyEnd) throws -> TypeID {
+	let native = runtime.registerRoutine("test:failing body") { (inner: inout Runtime, _: Arguments) throws(Raise) -> Value in
+		switch end {
+		case .nestedTooDeep:
+			throw inner.fail(.stackExhausted, "nested too deep")
+		case .ordinaryError:
+			throw inner.raise(.adHoc, "boom")
+		}
+	}
+	var builder = CodeBuilder(name: "failing role body", parameterCount: 2)
+	builder.declareParameter(0, name: "$class", type: .any)
+	builder.declareParameter(1, name: "$a", type: .any)
+	let window = builder.newRegister()
+	builder.emitCallNative(native, window, argumentCount: 0)
+	builder.emit(.ret, window)
+	let code = try assembleCode(&runtime, builder)
+	let body = makeRootedClosure(&runtime, of: code.ref)
+	let role = runtime.declareRole(name: "Failing")
+	try runtime.addRoleCandidate(body, to: role)
+	return role
+}
+
+@Suite("Roles: questions that run the body of a role")
+struct RoleConformanceQuestionTests {
+	@Test(arguments: HeapMode.allCases)
+	func aRoleWithArgumentsStandsForTheRoleItWasMadeOf(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let role = try declareRole(&runtime, "R", parameters: [.any])
+		let other = try declare(&runtime, "Other")
+		let ofInt = try runtime.parameterizeRole(role, [typeObjectValue(&runtime, .int)])
+		let toRole = try runtime.roleConforms(ofInt, to: role)
+		let toOther = try runtime.roleConforms(ofInt, to: other)
+		let toItself = try runtime.roleConforms(ofInt, to: ofInt)
+		#expect(toRole)
+		#expect(!toOther)
+		#expect(!toItself)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aRoleWithoutArgumentsAndAClassAreNotAsked(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let role = try declareRole(&runtime, "R")
+		let point = try declare(&runtime, "Point")
+		let ofRole = try runtime.roleConforms(role, to: point)
+		let ofClass = try runtime.roleConforms(point, to: role)
+		#expect(!ofRole)
+		#expect(!ofClass)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aBodyThatFailsWithAnOrdinaryErrorMeansNo(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let role = try makeFailingRole(&runtime, .ordinaryError)
+		let other = try declare(&runtime, "Other")
+		let ofInt = try runtime.parameterizeRole(role, [typeObjectValue(&runtime, .int)])
+		let answer = try runtime.roleConforms(ofInt, to: other)
+		let left = runtime.takeFault()
+		#expect(!answer)
+		#expect(left == nil)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func exhaustionOfTheStackIsPassedOn(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let role = try makeFailingRole(&runtime, .nestedTooDeep)
+		let other = try declare(&runtime, "Other")
+		let ofInt = try runtime.parameterizeRole(role, [typeObjectValue(&runtime, .int)])
+		let result = attempt(&runtime) { (runtime: inout Runtime) throws(Raise) -> Bool in
+			try runtime.roleConforms(ofInt, to: other)
+		}
+		#expect(result.value == nil)
+		#expect(result.fault?.code == .stackExhausted)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func argumentsNoBodyTakesArePassedOn(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let role = try declareRole(&runtime, "R", parameters: [.int])
+		let other = try declare(&runtime, "Other")
+		let ofNumber = try runtime.parameterizeRole(role, [.num(1.5)])
+		let result = attempt(&runtime) { (runtime: inout Runtime) throws(Raise) -> Bool in
+			try runtime.roleConforms(ofNumber, to: other)
+		}
+		#expect(result.fault?.typeName == "X::Role::Parametric::NoSuchCandidate")
+	}
+}
+
+// MARK: Built-in roles with an argument
+
+@Suite("Roles: the built-in role Associative")
+struct AssociativeRoleTests {
+	@Test(arguments: HeapMode.allCases)
+	func associativeTakesTheTypeOfValues(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let found = runtime.findType(named: "Associative")
+		let associative = try #require(found)
+		let takesValue = runtime.takesValueType(associative)
+		let takesElement = runtime.takesElementType(associative)
+		let ofInt = try runtime.parameterizeRole(associative, [typeObjectValue(&runtime, .int)])
+		let again = try runtime.parameterizeRole(associative, [typeObjectValue(&runtime, .int)])
+		let ofStr = try runtime.parameterizeRole(associative, [typeObjectValue(&runtime, .str)])
+		let name = runtime.types.name(of: ofInt)
+		#expect(takesValue)
+		#expect(!takesElement)
+		#expect(ofInt == again)
+		#expect(ofInt != ofStr)
+		#expect(name == "Associative[Int]")
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aHashOfATypePassesForAssociativeOfThatType(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let found = runtime.findType(named: "Associative")
+		let associative = try #require(found)
+		let ofInt = try runtime.parameterizeRole(associative, [typeObjectValue(&runtime, .int)])
+		let ofStr = try runtime.parameterizeRole(associative, [typeObjectValue(&runtime, .str)])
+		let intHash = try runtime.parameterizedContainerType(.hash, element: .int)
+		let toInt = runtime.typeConforms(intHash, to: ofInt)
+		let toStr = runtime.typeConforms(intHash, to: ofStr)
+		let plainHash = runtime.typeConforms(.hash, to: ofInt)
+		#expect(toInt)
+		#expect(!toStr)
+		#expect(!plainHash)
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aClassThatDoesAssociativeOfATypePassesForIt(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let found = runtime.findType(named: "Associative")
+		let associative = try #require(found)
+		let ofInt = try runtime.parameterizeRole(associative, [typeObjectValue(&runtime, .int)])
+		let ofStr = try runtime.parameterizeRole(associative, [typeObjectValue(&runtime, .str)])
+		let store = try declare(&runtime, "Store")
+		let composed = try runtime.beginComposition(of: ofInt, into: store)
+		runtime.composeClass(store)
+		let toInt = runtime.typeConforms(store, to: ofInt)
+		let toStr = runtime.typeConforms(store, to: ofStr)
+		// What does a built-in role without arguments is written down apart
+		// from the tables of the types, so the runtime is asked.
+		let toBare = runtime.typeConforms(store, to: associative)
+		#expect(composed == .absent)
+		#expect(toInt)
+		#expect(!toStr)
+		#expect(toBare)
+	}
+}
+
+// MARK: Arguments that are numbers
+
+@Suite("Roles: numbers as arguments")
+struct NumberArgumentRoleTests {
+	@Test(arguments: HeapMode.allCases)
+	func aNumberInTheArgumentsMatchesTheSameNumberOfAnotherKind(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let role = try declareRole(&runtime, "R", parameters: [.any])
+		let ofInt = try runtime.parameterizeRole(role, [.int(5)])
+		let ofNum = try runtime.parameterizeRole(role, [.num(5.0)])
+		let ofSix = try runtime.parameterizeRole(role, [.int(6)])
+		let same = runtime.typeConforms(ofInt, to: ofNum)
+		let different = runtime.typeConforms(ofInt, to: ofSix)
+		#expect(ofInt != ofNum)
+		#expect(same)
+		#expect(!different)
+	}
+}
+
+// MARK: A call site and a method that changes
+
+@Suite("Method lookup: a call site after the methods changed")
+struct CallSiteFreshnessTests {
+	// (receiver) -> receiver.greet()
+	private func callSite(_ runtime: inout Runtime, _ name: Symbol) throws -> Value {
+		var builder = CodeBuilder(name: "call site", parameterCount: 1)
+		let constant = builder.constant(symbol: name)
+		let window = builder.newRegister()
+		builder.emit(.move, window, builder.parameter(0))
+		builder.emitCallMethod(constant, window, argumentCount: 1)
+		builder.emit(.ret, window)
+		return try assembleCode(&runtime, builder)
+	}
+
+	private func instance(_ runtime: inout Runtime, _ type: TypeID) throws -> Value {
+		let made = try runtime.instantiate(type, [])
+		_ = runtime.heap.addPermanentRoot(made)
+		return made
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aMethodAddedAfterTheCallFailedIsFound(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let name = runtime.symbols.intern("greet")
+		let point = try declare(&runtime, "Point")
+		runtime.composeClass(point)
+		let site = try callSite(&runtime, name)
+		let object = try instance(&runtime, point)
+		let before = runCode(&runtime, site, [object])
+		let method = try makeMethod(&runtime, owner: point, tag: 1)
+		runtime.types.addMethod(.codeObject(method.ref), named: name, to: point)
+		let after = runCode(&runtime, site, [object])
+		#expect(before.failure?.typeName == "X::Method::NotFound")
+		#expect(after == .value(.int(1)))
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aMethodAddedToAChildAfterTheParentAnsweredWins(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let name = runtime.symbols.intern("greet")
+		let parent = try declare(&runtime, "Parent")
+		let child = try declare(&runtime, "Child", [parent])
+		let inherited = try makeMethod(&runtime, owner: parent, tag: 1)
+		runtime.types.addMethod(.codeObject(inherited.ref), named: name, to: parent)
+		runtime.composeClass(parent)
+		runtime.composeClass(child)
+		let site = try callSite(&runtime, name)
+		let object = try instance(&runtime, child)
+		let before = runCode(&runtime, site, [object])
+		let own = try makeMethod(&runtime, owner: child, tag: 2)
+		runtime.types.addMethod(.codeObject(own.ref), named: name, to: child)
+		let after = runCode(&runtime, site, [object])
+		#expect(before == .value(.int(1)))
+		#expect(after == .value(.int(2)))
+	}
+
+	@Test(arguments: HeapMode.allCases)
+	func aReplacedMethodIsTheOneCalled(mode: HeapMode) throws {
+		var runtime = try makeVMRuntime(mode)
+		let name = runtime.symbols.intern("greet")
+		let point = try declare(&runtime, "Point")
+		let first = try makeMethod(&runtime, owner: point, tag: 1)
+		runtime.types.addMethod(.codeObject(first.ref), named: name, to: point)
+		runtime.composeClass(point)
+		let site = try callSite(&runtime, name)
+		let object = try instance(&runtime, point)
+		let before = runCode(&runtime, site, [object])
+		let second = try makeMethod(&runtime, owner: point, tag: 2)
+		runtime.types.addMethod(.codeObject(second.ref), named: name, to: point)
+		let after = runCode(&runtime, site, [object])
+		#expect(before == .value(.int(1)))
+		#expect(after == .value(.int(2)))
 	}
 }

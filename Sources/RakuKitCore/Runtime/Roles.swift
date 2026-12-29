@@ -24,7 +24,9 @@
 // A mixin is a class made while the program runs: it inherits from the type
 // of the value and does the roles. An object changes its type in place; when
 // the roles bring attributes the object has no room for, its slots move to a
-// cell of their own (`AttributeMark.relocated`).
+// cell of their own (`AttributeMark.relocated`), or, for an object whose
+// fields cannot move (a hash, an array, a range, a routine), the slots of
+// the attributes go to a cell beside it (`AttributeMark.extended`).
 
 extension ExceptionName {
 	/// `X::Composition::NotComposable`.
@@ -71,9 +73,17 @@ public enum AttributeObjectLayout {
 	/// `Bool`.
 	@inlinable @inline(__always)
 	public static var readWrite: Int { 5 }
+	/// The array or hash `container` last handed out for an `@` or `%`
+	/// attribute; absent when it handed out none. Once the traits of the
+	/// attribute have run, one that got roles mixed in becomes the model
+	/// of the containers of the attribute. In an object `Attribute.new`
+	/// made that no class has taken yet, which has no container to hand
+	/// out: the code of the default value `set_build` was given.
+	@inlinable @inline(__always)
+	public static var probe: Int { 6 }
 	/// Number of fields.
 	@inlinable @inline(__always)
-	public static var fieldCount: Int { 6 }
+	public static var fieldCount: Int { 7 }
 }
 
 /// The native functions compiled code calls for roles, mixins, subsets and
@@ -268,10 +278,20 @@ enum CoreRoles {
 			return .absent
 		}
 		// A type that is no role is no value to mix in either: the way of
-		// the roles refuses it by its name (`$o does SomeClass`).
+		// the roles refuses it by its name (`$o does SomeClass`), `Nil`
+		// included.
 		let operand = runtime.heap.decont(arguments[1])
-		if operand.isObject, runtime.heap.header(of: operand.ref).isTypeObject, !runtime.isFailure(operand), operand != runtime.nilValue {
+		if operand.isObject, runtime.heap.header(of: operand.ref).isTypeObject, !runtime.isFailure(operand) {
 			return .absent
+		}
+		let subject = runtime.heap.decont(arguments[0])
+		if arguments[2] == .bool(true), subject.isInt || subject.isNum || runtime.heap.isBigInt(subject) || runtime.heap.isStr(subject) {
+			// A number or a string cannot change in place, and a value
+			// that is no role is mixed in with `but`.
+			let shown = runtime.typeName(of: subject)
+			let startsWithVowel = shown.first.map { "AEIOU".contains($0) } ?? false
+			let article = startsWithVowel ? "an" : "a"
+			throw runtime.raise(.adHoc, "Cannot use 'does' operator on \(article) \(shown), did you mean 'but'?")
 		}
 		return try runtime.mixInValue(arguments[0], value: arguments[1], inPlace: arguments[2] == .bool(true))
 	}
@@ -338,6 +358,12 @@ enum CoreRoles {
 		}
 		// The arguments lie in the registers of the call for as long as
 		// this runs.
+		if !runtime.types.isRole(role), runtime.hasWrittenMetaMethod("parameterize", of: role) {
+			// A class that says itself what `Class[…]` is
+			// (`method ^parameterize`): whatever the method gives.
+			let how = runtime.metaObject(of: role)
+			return try runtime.callMethod(runtime.symbols.intern("parameterize"), on: how, [arguments[0]] + values)
+		}
 		let made = try runtime.parameterizeRole(role, values)
 		return .object(runtime.types.typeObject(of: made))
 	}
@@ -363,7 +389,7 @@ enum CoreRoles {
 	static func roleArguments(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(1, arguments, "role-arguments", &runtime)
 		let role = try CoreClasses.typeArgument(&runtime, arguments[0], "role-arguments")
-		return runtime.makeList(runtime.roleArguments(of: role))
+		return runtime.bodyArguments(of: role)
 	}
 
 	static func declareRoleAttribute(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -415,9 +441,14 @@ enum CoreRoles {
 			throw runtime.fail(.invalidOperand, "mixin-type needs a value and a role")
 		}
 		let value = runtime.heap.decont(arguments[0])
-		let base = runtime.heap.typeID(of: value)
+		var base = runtime.heap.typeID(of: value)
 		guard base != .null else {
 			throw runtime.fail(.invalidOperand, "mixin-type needs a value")
+		}
+		if runtime.types.isRole(base) {
+			// A role on the left (`R but Q`): the mixin is made of the
+			// class that stands in for the role.
+			base = try runtime.composedPun(of: base)
 		}
 		var roles: [TypeID] = []
 		var index = 1
@@ -434,7 +465,12 @@ enum CoreRoles {
 			}
 		}
 		while index < arguments.count {
-			guard let role = roleArgument(&runtime, arguments[index]) else {
+			var named = roleArgument(&runtime, arguments[index])
+			if named == nil, let builtin = builtinRoleArgument(&runtime, arguments[index]), runtime.builtinRoleCompanion(of: builtin) != nil {
+				// One of the built-in roles that bring methods.
+				named = builtin
+			}
+			guard let role = named else {
 				throw runtime.raise(
 					.mixinNotComposable,
 					"Cannot mix in non-composable type \(runtime.typeName(of: runtime.heap.decont(arguments[index]))) into object of type \(runtime.types.name(of: base))"
@@ -496,9 +532,16 @@ enum CoreRoles {
 	}
 
 	static func punType(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try CoreOperators.expect(1, arguments, "pun-type", &runtime)
+		// A second argument, true, says that the role is the invocant of
+		// a call: a role that asks for a method nothing gives is refused.
+		if arguments.count != 2 {
+			try CoreOperators.expect(1, arguments, "pun-type", &runtime)
+		}
 		guard let role = roleArgument(&runtime, arguments[0]) else {
 			return .absent
+		}
+		if arguments.count == 2, arguments[1] == .bool(true) {
+			try runtime.refuseUnmetRequirements(of: role)
 		}
 		let pun = try runtime.punType(of: role)
 		return .object(runtime.types.typeObject(of: pun))
@@ -516,14 +559,30 @@ enum CoreRoles {
 		let type = runtime.heap.typeID(of: object)
 		// A type object has no attributes to give values to.
 		guard object.isObject, !runtime.heap.header(of: object.ref).isTypeObject,
-			let step = runtime.constructionStep(of: object, arguments[1]), step.type == type
+			let step = runtime.constructionStep(of: object, arguments[1])
 		else {
 			return .int(0)
 		}
+		if step.type != type {
+			// A class a role brought as a parent (`role R is P`) is new
+			// to the object as well, and is constructed with the roles;
+			// a class the object was an instance of before is not.
+			guard runtime.isBroughtToMixin(step.type, type) else {
+				return .int(0)
+			}
+			switch step.kind {
+			case .build, .tweak:
+				return .int(step.callee.isNull ? 0 : 1)
+			default:
+				break
+			}
+		}
 		switch step.kind {
 		case .initialize, .require:
-			// A mixin is given no values from outside: an attribute its
-			// roles require has none it could be checked against.
+			// A mixin is given no values by name. Whether an attribute
+			// its roles require has got one is asked when the value in
+			// the parentheses behind the role is in place
+			// (`requireMixinAttributes`).
 			return .int(0)
 		case .build:
 			// The `BUILD` its roles brought runs, without arguments; one
@@ -582,7 +641,14 @@ enum CoreRoles {
 		// The base of a subset of `Array[Int]` or `Positional[Int]`: an
 		// array is of plain type `Array` and passes by the type its
 		// elements are held to.
-		return .bool(runtime.isTypedContainer(runtime.heap.decont(arguments[0]), of: type))
+		if runtime.isTypedContainer(runtime.heap.decont(arguments[0]), of: type) {
+			return .bool(true)
+		}
+		// A role with arguments: what its body does and inherits.
+		guard actual != .null else {
+			return .bool(false)
+		}
+		return .bool(try runtime.roleConforms(actual, to: type))
 	}
 
 	static func constraintFailed(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -685,6 +751,16 @@ enum CoreRoles {
 			place -= 1
 		}
 		if arguments.count == 3 && arguments[2] == .bool(true) {
+			// What the body was given after its declaration comes with
+			// it, as brought by the same role.
+			let ended = place >= 0 ? info.pointee.composing[place] : written
+			info.pointee.memberRole = ended
+			do {
+				try runtime.giveLateRoleMethods(of: ended, to: type)
+			} catch {
+				info.pointee.memberRole = .null
+				throw error
+			}
 			info.pointee.memberRole = .null
 			if place >= 0 {
 				info.pointee.composing.removeSubrange(place...)
@@ -752,7 +828,10 @@ enum CoreRoles {
 		guard own != .null, wanted != .null else {
 			return .bool(false)
 		}
-		return .bool(runtime.typeConforms(own, to: wanted))
+		if runtime.typeConforms(own, to: wanted) {
+			return .bool(true)
+		}
+		return .bool(try runtime.roleConforms(own, to: wanted))
 	}
 
 	// MARK: Methods of the metaobject
@@ -792,28 +871,22 @@ enum CoreRoles {
 		return CoreClasses.typeObjects(&runtime, runtime.shownAncestors(parents, of: type))
 	}
 
-	// `.^roles`, with `:local` and `:!transitive`.
+	// `.^roles`, with `:local`, `:!transitive` and `:mro`, which lists
+	// every role once.
 	static func howRoles(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let type = CoreClasses.subject(&runtime, arguments)
+		if type != .null, runtime.types.isSubset(type) {
+			// A subset composes nothing.
+			throw runtime.methodNotFound(runtime.symbols.intern("roles"), arguments[0])
+		}
 		let local = flag(&runtime, arguments[2], "local")
+		let once = flag(&runtime, arguments[2], "mro")
 		var transitive = true
 		let named = runtime.heap.decont(arguments[2])
 		if runtime.heap.isHash(named), !runtime.hashFind(named.ref, "transitive").isAbsent {
 			transitive = flag(&runtime, arguments[2], "transitive")
 		}
-		// A role of the prelude that brings the methods of a built-in
-		// role is shown as that role, and a number of the core does the
-		// built-in roles of numbers without composing anything.
-		var shown: [TypeID] = []
-		for role in runtime.introspectRoles(of: type, local: local, transitive: transitive) {
-			let named = runtime.builtinRole(ofCompanion: role) ?? role
-			if !shown.contains(named) {
-				shown.append(named)
-			}
-		}
-		for role in runtime.numberRoles(ofCoreType: type) where !shown.contains(role) {
-			shown.append(role)
-		}
+		let shown = try runtime.rolesListed(of: type, local: local, transitive: transitive, repeats: !once)
 		return CoreClasses.typeObjects(&runtime, shown)
 	}
 
@@ -887,14 +960,19 @@ enum CoreRoles {
 		guard wanted != .null else {
 			return .bool(false)
 		}
-		return .bool(runtime.typeConforms(type, to: wanted))
+		if runtime.typeConforms(type, to: wanted) {
+			return .bool(true)
+		}
+		return .bool(try runtime.roleConforms(type, to: wanted))
 	}
 
 	// MARK: Methods of an attribute object
 
 	static func attributeField(_ runtime: inout Runtime, _ arguments: Arguments, _ field: Int) throws(Raise) -> Value {
 		let invocant = arguments[0]
-		guard invocant.isObject, Int(runtime.heap.header(of: invocant.ref).fieldCount) == AttributeObjectLayout.fieldCount else {
+		// A copy with a role mixed in (`but`) has the attributes of the
+		// role behind the fields.
+		guard invocant.isObject, Int(runtime.heap.header(of: invocant.ref).fieldCount) >= AttributeObjectLayout.fieldCount else {
 			throw runtime.raise(.adHoc, "Cannot look up attributes in an Attribute type object")
 		}
 		return runtime.heap.field(invocant.ref, field)
@@ -912,8 +990,27 @@ enum CoreRoles {
 		try attributeField(&runtime, arguments, AttributeObjectLayout.hasAccessor)
 	}
 
+	// `package`: the class the attribute lies in. An attribute of a role
+	// lies in the class that stands in for the role, and belongs to the
+	// body of the role that class took in: the type that stands for that
+	// body is the answer then.
 	static func attributePackage(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try attributeField(&runtime, arguments, AttributeObjectLayout.package)
+		let package = try attributeField(&runtime, arguments, AttributeObjectLayout.package)
+		let content = runtime.heap.decont(package)
+		guard content.isObject, runtime.heap.header(of: content.ref).isTypeObject else {
+			return package
+		}
+		let type = runtime.heap.typeID(of: content)
+		guard let info = runtime.types.classInfo(type), info.pointee.punOf != .null else {
+			return package
+		}
+		let role = info.pointee.punOf
+		let place = try runtime.bodyPlace(of: role, takenBy: type)
+		guard place > 0 else {
+			return package
+		}
+		let variant = try runtime.roleVariant(of: role, place: place)
+		return .object(runtime.types.typeObject(of: variant))
 	}
 
 	// Tells whether the invocant is the type object, which has no fields
@@ -945,12 +1042,22 @@ enum CoreRoles {
 		return runtime.heap.makeStr("\(runtime.typeName(of: type)) \(runtime.heap.string(of: name))")
 	}
 
-	// `get_value(object)`: what the attribute holds in an object.
+	// `.raku` of an attribute object: how one is made, without what it
+	// describes; the name of the type for the type object.
+	static func attributeRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		if attributeIsTypeObject(&runtime, arguments) {
+			return runtime.heap.makeStr(runtime.typeName(of: runtime.heap.decont(arguments[0])))
+		}
+		return runtime.heap.makeStr("Attribute.new")
+	}
+
+	// `get_value(object)`: what the attribute holds in an object, past
+	// any accessor: the container of a `$` attribute, which can be
+	// assigned to, the array or the hash of another.
 	static func attributeGetValue(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "get_value", &runtime)
-		let key = try attributeField(&runtime, arguments, AttributeObjectLayout.key)
-		let place = try CoreClasses.keyArgument(&runtime, key, "get_value")
-		return try runtime.attributeValue(of: runtime.heap.decont(arguments[1]), declaredBy: place.owner, index: place.index)
+		let place = try CoreMetaObjects.describedAttribute(&runtime, arguments, "get_value")
+		return try runtime.attribute(of: runtime.heap.decont(arguments[1]), declaredBy: place.owner, index: place.index)
 	}
 }
 
@@ -1007,6 +1114,17 @@ extension Runtime {
 		return .object(info.pointee.dispatcher)
 	}
 
+	/// Tells whether a role has been given a body yet
+	/// (``addRoleCandidate(_:to:)``); false for a type that is not a role.
+	public func roleHasBodies(_ role: TypeID) -> Bool {
+		let group = types.roleGroup(of: role)
+		guard group != .null, let info = types.roleInfo(group), !info.pointee.dispatcher.isNull else {
+			return false
+		}
+		let candidates = heap.field(info.pointee.dispatcher, DispatcherLayout.candidates)
+		return heap.isList(candidates) && heap.listCount(candidates.ref) > 0
+	}
+
 	/// Adds a body to a role.
 	///
 	/// - Parameters:
@@ -1049,6 +1167,14 @@ extension Runtime {
 		}
 		// The role keeps the dispatcher alive.
 		try addCandidate(body, to: dispatcher)
+		// The parents the role was declared with may have been classes
+		// still without their own parents then; by the time a body is
+		// handed over every class of the unit is declared.
+		let group = types.roleGroup(of: role)
+		let parents = roleParents(of: group)
+		if !parents.isEmpty {
+			passFor(parents: parents, group)
+		}
 	}
 
 	// A body of a role was given again, closed over a scope entered anew.
@@ -1096,6 +1222,16 @@ extension Runtime {
 		if heap.isStr(argument) {
 			return "S\(heap.string(of: argument).count):\(heap.string(of: argument))"
 		}
+		if heap.isRational(argument) {
+			// A rational is told by its value like any number, as long
+			// as both of its parts are small; a larger one is told by
+			// being that object.
+			let numerator = heap.numerator(of: argument)
+			let denominator = heap.denominator(of: argument)
+			if numerator.isInt && denominator.isInt {
+				return "R\(heap.isFatRational(argument) ? "F" : "")\(numerator.intValue)/\(denominator.intValue)"
+			}
+		}
 		return "O\(argument.holdsReference ? Int(argument.ref.index) : 0)"
 	}
 
@@ -1105,11 +1241,17 @@ extension Runtime {
 	/// - Parameters:
 	///   - role: A role declared with ``declareRole(name:)``.
 	///   - arguments: The arguments, without containers, in rooted memory.
+	///   - named: The arguments given by name (`R[:a(1)]`), the same way.
+	///     They tell one parameterization from another as the others do,
+	///     in whichever order they are written, and are not part of its
+	///     name. Only a role takes any.
 	/// - Returns: The parameterization. It passes for `role`, and is named
 	///   after it with the types of the arguments in brackets.
 	/// - Throws: ``Raise`` of class `X::NotParametric` when `role` is not a
 	///   role.
-	public mutating func parameterizeRole(_ role: TypeID, _ arguments: [Value]) throws(Raise) -> TypeID {
+	public mutating func parameterizeRole(
+		_ role: TypeID, _ arguments: [Value], named: [(name: String, value: Value)] = []
+	) throws(Raise) -> TypeID {
 		guard let info = types.roleInfo(role), info.pointee.group == role else {
 			// `Array[T]`, `Hash[T]`: no roles, but types with one
 			// argument, the type of the elements.
@@ -1172,6 +1314,34 @@ extension Runtime {
 						role, element: heap.typeID(of: element), definedness: wantsDefined ? .defined : .undefined)
 				}
 			}
+			if arguments.count == 1, takesValueType(role), arguments[0].isObject, heap.header(of: arguments[0].ref).isTypeObject {
+				// `Associative[Int]`: what is associative with values of
+				// the type; kept in the table of `Positional[T]`.
+				return try parameterizedPositionalType(role, element: heap.typeID(of: arguments[0]))
+			}
+			if arguments.count == 2, takesValueType(role), let companion = builtinRoleCompanion(of: role) {
+				// `Associative[Value, Key]`: the role that brings the
+				// methods, with both arguments.
+				return try parameterizeRole(companion, arguments)
+			}
+			if arguments.count == 1, arguments[0].isObject, heap.header(of: arguments[0].ref).isTypeObject,
+				types.classInfo(role) != nil, types.isSubtype(role, of: .array) || types.isSubtype(role, of: .hash)
+			{
+				// `A[Int]` for `class A is Array`, and the same for a
+				// class that is a `Hash`: a class of its own under `A`
+				// that holds its elements to the type, as `Array[Int]`
+				// is one under `Array`.
+				return try parameterizedContainerType(role, element: heap.typeID(of: arguments[0]))
+			}
+			if arguments.count == 2, types.classInfo(role) != nil, types.isSubtype(role, of: .hash),
+				let values = containerArgument(arguments[0]), let keys = containerArgument(arguments[1])
+			{
+				// `H[Value, Key]` for `class H is Hash`: a class under `H`
+				// whose hashes keep their keys as objects of the second
+				// type. The constructor `H` inherits finds the type of
+				// the keys under the class.
+				return try parameterizedObjectHashType(role, values: values, keys: keys)
+			}
 			if arguments.count == 1, isNativeArrayBase(role) {
 				// `array[int]`: the library keeps one type for each native
 				// element type.
@@ -1179,23 +1349,201 @@ extension Runtime {
 			}
 			throw raise(.notParametric, "\(types.name(of: role)) cannot be parameterized")
 		}
+		if arguments.isEmpty && named.isEmpty {
+			// `R[]` is the role as declared.
+			return role
+		}
 		var key = ""
-		var shown: [String] = []
 		for argument in arguments {
 			key += parameterKey(argument) + ";"
-			shown.append(typeName(of: argument))
+		}
+		// A name given twice keeps its last value, as in a call.
+		var byName: [(name: String, value: Value)] = []
+		for given in named {
+			byName.removeAll { $0.name == given.name }
+			byName.append(given)
+		}
+		byName.sort { $0.name < $1.name }
+		for given in byName {
+			key += ":\(given.name.count):\(given.name)=" + parameterKey(given.value) + ";"
 		}
 		if let existing = info.pointee.parameterizations[key] {
 			return existing
 		}
-		let name = "\(types.name(of: role))[\(shown.joined(separator: ","))]"
+		// The name is worked out only for a role made now: asking for it
+		// costs a copy of the runtime, which a role found again need not
+		// pay.
+		var shown: [String] = []
+		for argument in arguments {
+			shown.append(typeName(of: argument))
+		}
+		// Arguments given by name alone leave the name of the role as it
+		// is.
+		let name = shown.isEmpty && !byName.isEmpty ? types.name(of: role) : "\(types.name(of: role))[\(shown.joined(separator: ","))]"
 		let made = try defineUnnamedType(name: name, parents: [.any])
 		types.makeRole(made, group: role)
 		// From here on the new role keeps the arguments alive.
 		types.roleInfo(made)?.pointee.arguments = arguments
-		types.addConformance([role], to: made)
+		for given in byName {
+			let symbol = symbols.intern(given.name)
+			types.roleInfo(made)?.pointee.namedArguments.append(given.value)
+			types.roleInfo(made)?.pointee.argumentNames.append(symbol)
+		}
+		if info.pointee.parents.isEmpty {
+			types.addConformance([role], to: made)
+		} else {
+			// The role as declared passes for the parents of its body
+			// without parameters; this one passes for the parents of the
+			// body that takes its arguments, which may be others.
+			types.appendConformance(role, to: made)
+			for done in types.conformances(of: role) where !isBroughtByParent(done, of: role) {
+				types.appendConformance(done, to: made)
+			}
+			passFor(parents: roleParents(of: made), made)
+		}
 		info.pointee.parameterizations[key] = made
 		return made
+	}
+
+	// Whether a role passes for a type only because a class one of its
+	// bodies inherits from is, inherits from or does that type.
+	func isBroughtByParent(_ type: TypeID, of role: TypeID) -> Bool {
+		guard let info = types.roleInfo(types.roleGroup(of: role)) else {
+			return false
+		}
+		for parent in info.pointee.parents where types.isSubtype(parent, of: type) {
+			return true
+		}
+		return false
+	}
+
+	// MARK: Roles as subtypes of roles
+
+	// Whether a type passes for a role with arguments because it does the
+	// same role with arguments that are narrower: `R[B]` where `R[A]` is
+	// asked for and `B` is an `A`. A type as an argument is compared as a
+	// type, anything else has to be the same value. Asked only where the
+	// type tables have said no.
+	@inline(never)
+	func conformsByArguments(_ type: TypeID, to wanted: TypeID) -> Bool {
+		guard let asked = types.roleInfo(wanted), asked.pointee.group != wanted, !asked.pointee.arguments.isEmpty else {
+			return false
+		}
+		let group = asked.pointee.group
+		var candidates = [type]
+		candidates.append(contentsOf: types.conformances(of: type))
+		for candidate in candidates where candidate != wanted {
+			guard let done = types.roleInfo(candidate), done.pointee.group == group, candidate != group,
+				done.pointee.arguments.count == asked.pointee.arguments.count
+			else {
+				continue
+			}
+			var position = 0
+			var fits = true
+			while fits && position < done.pointee.arguments.count {
+				fits = argumentConforms(done.pointee.arguments[position], to: asked.pointee.arguments[position])
+				position += 1
+			}
+			if fits {
+				return true
+			}
+		}
+		return false
+	}
+
+	// One argument of a role against the argument asked for in its place.
+	func argumentConforms(_ given: Value, to asked: Value) -> Bool {
+		let givenIsType = given.isObject && heap.header(of: given.ref).isTypeObject
+		let askedIsType = asked.isObject && heap.header(of: asked.ref).isTypeObject
+		if askedIsType {
+			// A value given where a type is asked for is asked as a
+			// smartmatch would: whether it is of the type.
+			let wanted = heap.typeID(of: asked)
+			let own = heap.typeID(of: given)
+			return wanted == .mu || own != .null && typeConforms(own, to: wanted)
+		}
+		guard !givenIsType else {
+			return false
+		}
+		// Two numbers are asked the way a smartmatch asks them: by
+		// their value, whatever kind of number each is.
+		if let left = plainNumber(given), let right = plainNumber(asked) {
+			return left == right
+		}
+		return parameterKey(given) == parameterKey(asked)
+	}
+
+	// The value of an argument of a role that is a small integer, a
+	// floating-point number or a rational with small parts; nil for
+	// everything else, which is compared by its key.
+	func plainNumber(_ argument: Value) -> Double? {
+		if argument.isInt {
+			return Double(argument.intValue)
+		}
+		if argument.isNum {
+			return argument.numValue
+		}
+		if heap.isRational(argument) {
+			let numerator = heap.numerator(of: argument)
+			let denominator = heap.denominator(of: argument)
+			if numerator.isInt && denominator.isInt && denominator.intValue != 0 {
+				return Double(numerator.intValue) / Double(denominator.intValue)
+			}
+		}
+		return nil
+	}
+
+	/// Tells whether the type object of a role with arguments passes for
+	/// a type because of what the body of the role gives a class: the
+	/// roles the body does with the arguments in place (`role R[::T] does
+	/// Q[T]`), the parents it names. The type tables know neither until
+	/// the body has run; here it runs once, for the class that stands in
+	/// for the role, and that class answers.
+	///
+	/// What asks whether a value is of a type, and finds a role with
+	/// arguments on the left that the type tables refuse, asks this next.
+	/// A role whose body cannot run for such a class (it asks for methods
+	/// nobody gives) passes for nothing more than the tables say.
+	///
+	/// A body that cannot run for the class that stands in for the role
+	/// means no; passed on are the failures that are no answer
+	/// about the types: calls nested too deep, a `take` on its way to its
+	/// `gather`, and arguments no body of the role takes, which is an
+	/// error wherever the role with these arguments is first put to use.
+	///
+	/// - Parameters:
+	///   - role: Any type; only a role with arguments can pass.
+	///   - wanted: The type asked for.
+	///   - value: The value the question is about, when there is one; it
+	///     lies in rooted memory. Only a type made by
+	///     `Metamodel::Primitives.create_type` is told it; without one
+	///     such a type is asked about the type object of `role`.
+	/// - Throws: ``Raise`` for the failures named above, and what the
+	///   metaobject of a type made by `create_type` throws when asked.
+	@inline(never)
+	public mutating func roleConforms(_ role: TypeID, to wanted: TypeID, of value: Value = .absent) throws(Raise) -> Bool {
+		if types.hasPrimitiveMark(role) || types.hasPrimitiveMark(wanted) {
+			// A type with a metaobject of the program's own on either
+			// side: the metaobject answers.
+			return try primitiveConforms(role, to: wanted, of: value)
+		}
+		guard let info = types.roleInfo(role), info.pointee.group != role, role != wanted else {
+			return false
+		}
+		if info.pointee.pun != .null, let made = types.classInfo(info.pointee.pun), made.pointee.isComposed {
+			return typeConforms(info.pointee.pun, to: wanted)
+		}
+		do {
+			let pun = try composedPun(of: role)
+			return typeConforms(pun, to: wanted)
+		} catch {
+			if exhaustionIsPending || isTakePending || pendingFault?.typeName == ExceptionName.roleNoSuchCandidate.name {
+				// The failure stays the pending one.
+				throw Raise()
+			}
+			clearPendingFailure()
+			return false
+		}
 	}
 
 	// What an argument of `Hash[Value, Key]` names: a type object, or a
@@ -1221,9 +1569,25 @@ extension Runtime {
 		return (types.name(of: type) + (wantsDefined ? ":D" : ":U"), type)
 	}
 
-	/// The arguments of a parameterization; empty for a role without.
+	/// The arguments of a parameterization given by position; empty for a
+	/// role without.
 	public func roleArguments(of role: TypeID) -> [Value] {
 		types.roleInfo(role)?.pointee.arguments ?? []
+	}
+
+	/// The arguments of a parameterization given by name (`R[:a(1)]`), in
+	/// the order of the names; empty for a role without.
+	public func namedRoleArguments(of role: TypeID) -> [(name: String, value: Value)] {
+		guard let info = types.roleInfo(role), !info.pointee.namedArguments.isEmpty else {
+			return []
+		}
+		var result: [(name: String, value: Value)] = []
+		var index = 0
+		while index < info.pointee.namedArguments.count && index < info.pointee.argumentNames.count {
+			result.append((name: symbols.name(of: info.pointee.argumentNames[index]), value: info.pointee.namedArguments[index]))
+			index += 1
+		}
+		return result
 	}
 
 	// The failure of composing something that is not a role.
@@ -1267,6 +1631,17 @@ extension Runtime {
 			}
 			return .absent
 		}
+		if containerElementTypes[role.raw] != nil, let base = types.parents(of: role).first, isBuiltinRole(base) {
+			// Such a role written with its argument and without a role of
+			// the prelude behind it (`does Positional[Int]`): the class
+			// passes for the role, and for the role with that argument.
+			guard types.classInfo(type) != nil else {
+				throw fail(.invalidOperand, "A role can only be composed into a class")
+			}
+			declareBuiltinRole(base, doneBy: type)
+			types.addConformance([role], to: type)
+			return .absent
+		}
 		guard types.isRole(role) else {
 			throw raise(.notComposable, "\(types.name(of: role)) is not composable, so \(types.name(of: type)) cannot compose it")
 		}
@@ -1289,7 +1664,7 @@ extension Runtime {
 		let dispatcher = roleDispatcher(of: role)
 		var arguments: [Value] = [.object(types.typeObject(of: type))]
 		arguments.append(contentsOf: roleArguments(of: role))
-		let plan = try dispatchPlan(dispatcher, arguments)
+		let plan = try dispatchPlan(dispatcher, arguments, named: namedRoleArguments(of: role))
 		if plan.candidates.isEmpty {
 			let group = types.roleGroup(of: role)
 			var shown: [String] = []
@@ -1315,14 +1690,80 @@ extension Runtime {
 			info.pointee.roles.append(role)
 		}
 		noteLateMember(.role, number: role.raw, in: type)
-		types.addConformance([role], to: type)
+		// The arguments a body takes behind `;;` choose no body and are
+		// no part of what the class passes for: it passes for the role
+		// with the arguments in front of them.
+		let ordering = orderingArgumentCount(ofBody: plan.candidates[0], of: dispatcher)
+		let isCut = ordering < arguments.count - 1 && types.roleGroup(of: role) != role
+		if !isCut {
+			types.addConformance([role], to: type)
+		}
 		if info.pointee.isComposed {
 			// The class was complete: its instances pass for the role
 			// from now on, which a choice a dispatcher remembers by the
 			// types of the arguments may depend on.
 			forgetDispatcherChoices()
 		}
+		// Last: this may make a type, which may move the records
+		// `info` points into. The dispatcher is kept alive by the role.
+		try passForWrittenBuiltinRole(role, type)
+		if isCut {
+			let group = types.roleGroup(of: role)
+			let shorter = try ordering == 0 ? group : parameterizeRole(group, Array(arguments[1...ordering]))
+			types.addConformance([shorter], to: type)
+		}
 		return dispatcher
+	}
+
+	// How many of the arguments of a role one of its bodies is chosen
+	// by: its positional parameters in front of `;;`, without the class
+	// that leads them. `place` counts the bodies from 0.
+	func orderingArgumentCount(ofBody place: Int, of dispatcher: Value) -> Int {
+		let list = heap.field(dispatcher.ref, DispatcherLayout.candidates)
+		guard heap.isList(list), place >= 0, place < heap.listCount(list.ref) else {
+			return Int.max
+		}
+		let body = heap.listSlot(list.ref, Int64(place))
+		guard heap.isInvocable(body) else {
+			return Int.max
+		}
+		let info = heap.codePayload(heap.codeObject(of: body.ref))
+		var count = 0
+		var hasRest = false
+		for parameter in info.pointee.owner.parameters {
+			if parameter.kind == .positional, parameter.isMultiInvocant {
+				count += 1
+			}
+			if parameter.kind == .slurpyPositional || parameter.kind == .capture {
+				hasRest = true
+			}
+		}
+		// A body that takes whatever is left is chosen by all of it.
+		return hasRest ? Int.max : max(0, count - 1)
+	}
+
+	// A class that composes the role of the prelude that brings the
+	// methods of a built-in role, written with one argument that is a
+	// type (`does Positional[Int]`), passes for the built-in role with
+	// that argument as well: the type a parameter, a variable and a
+	// smartmatch name as `Positional[Int]`. Nothing is done for any other
+	// role.
+	@inline(never)
+	mutating func passForWrittenBuiltinRole(_ role: TypeID, _ type: TypeID) throws(Raise) {
+		let group = types.roleGroup(of: role)
+		guard group != .null, group != role else {
+			return
+		}
+		let arguments = roleArguments(of: role)
+		guard arguments.count == 1, arguments[0].isObject, heap.header(of: arguments[0].ref).isTypeObject,
+			let builtin = builtinRole(ofCompanion: group),
+			takesElementType(builtin) || takesReturnType(builtin) || takesValueType(builtin)
+		else {
+			return
+		}
+		// The argument is kept alive by the role.
+		let written = try parameterizeRole(builtin, arguments)
+		types.addConformance([written], to: type)
 	}
 
 	/// Declares an attribute a role brings to a class.
@@ -1545,12 +1986,44 @@ extension Runtime {
 			// The arguments of the role are kept alive by the role.
 			var arguments: [Value] = [.object(types.typeObject(of: pun))]
 			arguments.append(contentsOf: roleArguments(of: role))
-			_ = try call(body, arguments)
+			_ = try call(body, arguments, named: namedRoleArguments(of: role))
 		}
 		if let info = types.classInfo(pun), !info.pointee.isComposed {
 			composeClass(pun)
 		}
 		return pun
+	}
+
+	// Refuses a role used as a class while it asks for a method nothing
+	// gives: the class that stands in for it has no body that could have
+	// the method. A method the role itself or a role it does gives, an
+	// attribute of the name, and a method a parent of the class has
+	// (those every object inherits included) meet the demand. Asked every
+	// time the role is used so, also when the class exists already: what
+	// only asks about the role (its metaobject, a type check) makes the
+	// class without this question.
+	@inline(never)
+	mutating func refuseUnmetRequirements(of role: TypeID) throws(Raise) {
+		guard let info = types.roleInfo(types.roleGroup(of: role)), let facts = info.pointee.facts, !facts.required.isEmpty else {
+			return
+		}
+		let brought = parentsBrought(byRoles: [role])
+		let parents = brought.isEmpty ? [TypeID.any] : brought
+		for name in facts.required.sorted() where !facts.given.contains(name) {
+			if facts.attributes.contains(where: { $0.dropFirst(2) == name }) {
+				continue
+			}
+			let symbol = symbols.intern(name)
+			var isInherited = false
+			for parent in parents where types.findMethod(symbol, in: parent).isPresent {
+				isInherited = true
+			}
+			if isInherited {
+				continue
+			}
+			let shown = types.name(of: role)
+			throw raise(.adHoc, "Method '\(name)' must be implemented by \(shown) because it is required by roles: \(shown).")
+		}
 	}
 
 	// Refuses a class made for a mixin in which two roles that know
@@ -1806,12 +2279,26 @@ extension Runtime {
 		}
 		var key = "\(base.raw)"
 		var names: [String] = []
+		// The role that remembers the class: the first one, or for one of
+		// the built-in roles that stand in as types the role that brings
+		// its methods.
+		var keeper = first
 		for role in roles {
 			guard types.isRole(role) else {
-				throw raise(
-					.mixinNotComposable,
-					"Cannot mix in non-composable type \(types.name(of: role)) into object of type \(types.name(of: base))"
-				)
+				// A built-in role with methods is composed by its name
+				// (`5 but Positional`); the class is named after it.
+				guard let companion = builtinRoleCompanion(of: role) else {
+					throw raise(
+						.mixinNotComposable,
+						"Cannot mix in non-composable type \(types.name(of: role)) into object of type \(types.name(of: base))"
+					)
+				}
+				if role == first {
+					keeper = companion
+				}
+				key += ",\(role.raw)"
+				names.append(types.name(of: role))
+				continue
 			}
 			key += ",\(role.raw)"
 			// A role whose body was given again over a new scope makes
@@ -1822,14 +2309,14 @@ extension Runtime {
 			}
 			names.append(types.name(of: role))
 		}
-		if let existing = types.roleInfo(first)?.pointee.mixins[key] {
+		if let existing = types.roleInfo(keeper)?.pointee.mixins[key] {
 			return existing
 		}
 		let name = "\(types.name(of: base))+{\(names.joined(separator: ","))}"
 		let made = try defineUnnamedType(name: name, parents: [base])
 		makeClass(of: made)
 		types.classInfo(made)?.pointee.mixinBase = base
-		types.roleInfo(first)?.pointee.mixins[key] = made
+		types.roleInfo(keeper)?.pointee.mixins[key] = made
 		return made
 	}
 
@@ -1925,6 +2412,16 @@ extension Runtime {
 			// `5`: the mixin is always a new value. `does` on a variable
 			// puts that value into the variable, and nothing else that
 			// holds the number changes.
+			if subject.isObject, types.parents(of: type).count > 1,
+				!types.slotsStayInPlace(from: heap.header(of: subject.ref).typeID, to: type)
+			{
+				// A role brought a class whose attributes stand in front
+				// of those the value has from earlier mixins.
+				throw raise(
+					.notYetImplemented,
+					"Mixing a role that inherits from a class with attributes into a value of type \(typeName(of: subject)) not yet implemented. Sorry."
+				)
+			}
 			let scope = heap.openScope()
 			defer { heap.closeScope(scope) }
 			heap.protect(value)
@@ -1953,14 +2450,14 @@ extension Runtime {
 			// A closure is code by what it holds, not by its type: one
 			// with a role mixed in is called as before, and its methods
 			// are looked up on the mixin first. A closure has no slots
-			// for the attributes of a role.
-			guard types.slotCount(of: type) == 0 else {
-				throw raise(
-					.notYetImplemented,
-					"Mixing a role with attributes into code of type \(types.name(of: header.typeID)) not yet implemented. Sorry."
-				)
-			}
+			// for the attributes of a role: they lie in a cell beside
+			// it.
+			let hasSlots = types.slotCount(of: type) != 0
 			if inPlace {
+				// The object is rooted by the caller.
+				if hasSlots {
+					_ = extendSlots(of: subject.ref, type)
+				}
 				heap.headerPointer(Int(subject.ref.index)).pointee.typeID = type
 				try callThroughMixin(subject, was: header.typeID)
 				return subject
@@ -1981,17 +2478,25 @@ extension Runtime {
 			let scope = heap.openScope()
 			defer { heap.closeScope(scope) }
 			let mixed = heap.keep(.object(copy))
+			if hasSlots {
+				// What the attributes of the original hold goes to the
+				// copy, as `clone` would carry it.
+				copySlotExtension(of: subject.ref, to: copy, type)
+			}
 			try callThroughMixin(mixed, was: header.typeID)
 			return mixed
 		}
-		if header.payloadKind == .dispatcher, inPlace, types.slotCount(of: type) == 0 {
+		if header.payloadKind == .dispatcher, inPlace {
 			// A `multi` routine as a whole: like a closure, it is what it
 			// holds.
+			if types.slotCount(of: type) != 0 {
+				_ = extendSlots(of: subject.ref, type)
+			}
 			heap.headerPointer(Int(subject.ref.index)).pointee.typeID = type
 			try callThroughMixin(subject, was: header.typeID)
 			return subject
 		}
-		if header.payloadKind == .null, types.slotCount(of: type) == 0,
+		if header.payloadKind == .null, types.slotCount(of: type) == (types.classInfo(type)?.pointee.firstSlot ?? 0),
 			types.isSubtype(header.typeID, of: classSupport.attributeType) || isVariableObjectType(header.typeID)
 		{
 			// The object of an attribute is a row of fields the runtime
@@ -2015,29 +2520,59 @@ extension Runtime {
 		{
 			return try applyMixinKeepingForm(subject, to: type, inPlace: inPlace)
 		}
+		if header.payloadKind == .null, Int(header.fieldCount) >= ScalarLayout.fieldCount,
+			types.isSubtype(header.typeID, of: .scalar)
+		{
+			// The cell of a variable, which `.VAR` gave as an object
+			// (`isContainerCell`, asked here of the header at hand: the
+			// call would copy the runtime for every object mixed into).
+			return try applyMixinToContainer(subject, to: type, inPlace: inPlace)
+		}
 		guard header.payloadKind == .null, let info = types.classInfo(type), info.pointee.isInstantiable else {
 			throw raise(.notYetImplemented, "Mixing a role into a value of type \(types.name(of: header.typeID)) not yet implemented. Sorry.")
 		}
 		let needed = max(types.slotCount(of: type), 1)
 		let holder = slotHolder(of: subject.ref)
 		let held = Int(heap.header(of: holder).fieldCount)
-		if types.hasLateAttributes, !types.slotsStayInPlace(from: header.typeID, to: type) {
+		if types.hasLateAttributes || types.parents(of: type).count > 1, !types.slotsStayInPlace(from: header.typeID, to: type) {
 			// An attribute was added to a class of the object after its
-			// declaration: the slots of the mixin are not those of the
-			// object with more behind them.
+			// declaration, or a role brought a class with attributes
+			// that stands among those of the object: the slots of the
+			// mixin are not those of the object with more behind them.
 			return try applyMixinMovingSlots(subject, from: header.typeID, to: type, inPlace: inPlace)
 		}
 		if !inPlace {
 			let scope = heap.openScope()
 			defer { heap.closeScope(scope) }
 			heap.protect(subject)
-			let copy = heap.keep(try clone(subject))
+			var copy = Value.absent
+			let cloner = types.findMethod(symbols.intern("clone"), in: header.typeID)
+			if cloner.kind == .code,
+				!SignatureFlags(rawValue: heap.codePayload(heap.codeObject(of: cloner.code)).pointee.signatureFlags).contains(.defaultClone)
+			{
+				// A class with a `clone` of its own is asked for the
+				// copy. What is no fresh object of the same class is not
+				// taken for one.
+				let made = heap.keep(heap.decont(try callMethod(symbols.intern("clone"), on: subject)))
+				if made.isObject, made != subject, !heap.header(of: made.ref).isTypeObject,
+					heap.header(of: made.ref).typeID == header.typeID,
+					heap.header(of: made.ref).aux & (AttributeMark.extended | AttributeMark.relocated) == 0,
+					Int(heap.header(of: made.ref).fieldCount) == held
+				{
+					copy = made
+				}
+			}
+			if copy.isAbsent {
+				copy = heap.keep(try clone(subject))
+			}
 			if needed <= held {
 				heap.headerPointer(Int(copy.ref.index)).pointee.typeID = type
 				return copy
 			}
 			// The clone has the slots of the original; the mixin has more.
-			let grown = heap.allocate(type: type, fieldCount: needed)
+			// What the header says about the value (which ends of a
+			// range are left out) stays.
+			let grown = heap.allocate(type: type, fieldCount: needed, aux: heap.aux(of: copy.ref))
 			var slot = 0
 			while slot < held {
 				heap.setField(grown, slot, heap.field(copy.ref, slot))
@@ -2046,11 +2581,14 @@ extension Runtime {
 			return .object(grown)
 		}
 		if needed > held {
-			guard info.pointee.firstSlot == 0, Int(header.fieldCount) >= 1 else {
-				throw raise(
-					.notYetImplemented,
-					"Mixing a role with attributes into an existing object of type \(types.name(of: header.typeID)) not yet implemented. Sorry."
-				)
+			guard info.pointee.firstSlot == 0, Int(header.fieldCount) >= 1, header.aux & AttributeMark.extended == 0 else {
+				// The fields in front of the attributes are read by
+				// their numbers in the object itself (the ends of a
+				// range): the slots go to a cell beside it. The object
+				// is rooted by the caller.
+				_ = extendSlots(of: subject.ref, type)
+				heap.headerPointer(Int(subject.ref.index)).pointee.typeID = type
+				return subject
 			}
 			// The object is rooted by the caller.
 			let moved = heap.allocate(type: .storage, fieldCount: needed)
@@ -2085,12 +2623,26 @@ extension Runtime {
 			throw raise(.notYetImplemented, "Mixing a role into a value of type \(types.name(of: header.typeID)) not yet implemented. Sorry.")
 		}
 		let needed = types.slotCount(of: type)
+		if types.parents(of: type).count > 1, !types.slotsStayInPlace(from: header.typeID, to: type) {
+			// A role brought a class whose attributes stand in front of
+			// those the value has: its slots would have to move.
+			throw raise(
+				.notYetImplemented,
+				"Mixing a role that inherits from a class with attributes into a value of type \(types.name(of: header.typeID)) not yet implemented. Sorry."
+			)
+		}
 		if inPlace {
-			guard needed <= Int(header.fieldCount) || needed == info.pointee.firstSlot else {
-				throw raise(
-					.notYetImplemented,
-					"Mixing a role with attributes into an existing object of type \(types.name(of: header.typeID)) not yet implemented. Sorry."
-				)
+			if header.aux & AttributeMark.extended != 0 {
+				// The slots lie beside the object already; a longer
+				// cell takes them over when the mixin has more.
+				if needed > Int(heap.header(of: slotHolder(of: subject.ref)).fieldCount) {
+					_ = extendSlots(of: subject.ref, type)
+				}
+			} else if needed > Int(header.fieldCount) && needed != info.pointee.firstSlot {
+				// No room in the object, whose fields cannot move: the
+				// slots go to a cell beside it. The object is rooted by
+				// the caller.
+				_ = extendSlots(of: subject.ref, type)
 			}
 			heap.headerPointer(Int(subject.ref.index)).pointee.typeID = type
 			return subject
@@ -2392,9 +2944,170 @@ extension Runtime {
 	}
 
 	// The roles a role does itself, without the group it was made from.
+	// What a role passes for holds the classes its bodies inherit from as
+	// well: those are no roles of it.
 	func rolesDone(by role: TypeID) -> [TypeID] {
 		let group = types.roleGroup(of: role)
-		return types.conformances(of: role).filter { $0 != group }
+		return types.conformances(of: role).filter { $0 != group && isListedAsRole($0) }
+	}
+
+	// Whether a type a class or a role passes for is shown among its
+	// roles: a role, one of the built-in roles that stand in as types, or
+	// such a role with its argument (`Positional[Int]`).
+	func isListedAsRole(_ type: TypeID) -> Bool {
+		if types.isRole(type) || builtinRoles[type.raw] != nil {
+			return true
+		}
+		guard containerElementTypes[type.raw] != nil, let base = types.parents(of: type).first else {
+			return false
+		}
+		return builtinRoles[base.raw] != nil
+	}
+
+	// A role as `.^roles` shows it. A role of the prelude that brings the
+	// methods of a built-in role is shown as that role, and one made with
+	// a single type as its argument as the built-in role with that
+	// argument (`Positional[Int]`).
+	mutating func roleShown(_ role: TypeID) throws(Raise) -> TypeID {
+		guard let builtin = builtinRole(ofCompanion: role) else {
+			return role
+		}
+		let arguments = roleArguments(of: role)
+		if arguments.count == 1, arguments[0].isObject, heap.header(of: arguments[0].ref).isTypeObject,
+			takesElementType(builtin) || takesValueType(builtin)
+		{
+			return try parameterizedPositionalType(builtin, element: heap.typeID(of: arguments[0]))
+		}
+		return builtin
+	}
+
+	// The built-in roles a type of the core says it does itself, the
+	// narrowest first; its subclasses get them through it. A role that is
+	// no type of this runtime is left out.
+	func coreRoles(declaredBy type: TypeID) -> [TypeID] {
+		var wanted: [String] = []
+		switch type {
+		case .int, .num:
+			wanted = ["Real", "Numeric"]
+		case .rat, .fatRat:
+			wanted = ["Rational", "Real", "Numeric"]
+		case .complex:
+			wanted = ["Numeric"]
+		case .str:
+			wanted = ["Stringy"]
+		case .list, .range:
+			wanted = ["Positional", "Iterable"]
+		case .map:
+			wanted = ["Associative", "Iterable"]
+		case .pair:
+			wanted = ["Associative"]
+		case .seq:
+			wanted = ["Sequence", "PositionalBindFailover", "Iterable"]
+		case .code:
+			wanted = ["Callable"]
+		default:
+			return []
+		}
+		var found: [TypeID] = []
+		for name in wanted {
+			if let role = findType(named: name) {
+				found.append(role)
+			}
+		}
+		return found
+	}
+
+	/// The roles of a type as `.^roles` lists them, each once: for every
+	/// class from the type up, the roles it composed, from the one
+	/// composed last, each followed by the roles that role does; then the
+	/// built-in roles the class was said to do, and those a type of the
+	/// core does by itself. For a role, the roles it does.
+	///
+	/// - Parameters:
+	///   - type: The type.
+	///   - local: Without the roles of inherited classes.
+	///   - transitive: With the roles that roles do.
+	///   - repeats: With a role once for every place that composes it, as
+	///     `.^roles` shows them without `:mro`.
+	public mutating func rolesListed(
+		of type: TypeID, local: Bool = false, transitive: Bool = true, repeats: Bool = false
+	) throws(Raise) -> [TypeID] {
+		var shown: [TypeID] = []
+		// The built-in roles stand in as types, so what they do themselves
+		// is in no table.
+		if let builtin = builtinRoles[type.raw], builtin == .real || builtin == .rational {
+			let done = builtin == .rational ? ["Real", "Numeric"] : ["Numeric"]
+			for name in done {
+				if let role = findType(named: name) {
+					shown.append(role)
+				}
+			}
+			return shown
+		}
+		if types.isRole(type) {
+			for role in rolesDone(by: type) {
+				let listed = try roleShown(role)
+				if !shown.contains(listed) {
+					shown.append(listed)
+				}
+			}
+			return shown
+		}
+		// An enumeration tells of no role, though its values are numbers;
+		// `Bool` is one.
+		let enumeration = classSupport.enumerationType
+		let isQuiet = types.isSubtype(type, of: .bool) || (enumeration != .null && types.isSubtype(type, of: enumeration))
+		for member in local ? [type] : types.mro(of: type) {
+			if let element = containerElementTypes[member.raw], types.isSubtype(member, of: .array),
+				let positional = findType(named: "Positional"), builtinRoles[positional.raw] != nil
+			{
+				// `Array[Int]` is positional with elements of the type.
+				let listed = try parameterizedPositionalType(positional, element: element)
+				if !shown.contains(listed) {
+					shown.append(listed)
+				}
+			}
+			// One written role at a time, the one composed last first, with
+			// what it does: that two of them bring the same role shows with
+			// `repeats`, that one reaches a role twice does not.
+			for written in types.roles(of: member).reversed() {
+				var group: [TypeID] = []
+				for role in [written] + (transitive ? rolesDone(by: written) : []) {
+					let listed = try roleShown(role)
+					if !group.contains(listed) && (repeats || !shown.contains(listed)) {
+						group.append(listed)
+					}
+				}
+				shown.append(contentsOf: group)
+			}
+			// A built-in role written with its argument and no role of
+			// the prelude behind it is only something the class passes
+			// for.
+			for done in types.conformances(of: member)
+			where !types.isRole(done) && builtinRoles[done.raw] == nil && isListedAsRole(done) && !shown.contains(done) {
+				shown.append(done)
+			}
+			for doer in builtinRoleDoers where doer.type == member {
+				for (raw, role) in builtinRoles where role == doer.role && !shown.contains(TypeID(raw: raw)) {
+					// The role written with its argument (`Positional[Int]`)
+					// is listed already: the role alone says nothing more.
+					let bare = TypeID(raw: raw)
+					var isWritten = false
+					for listed in shown where containerElementTypes[listed.raw] != nil && types.parents(of: listed).first == bare {
+						isWritten = true
+					}
+					if !isWritten {
+						shown.append(bare)
+					}
+				}
+			}
+			if !isQuiet {
+				for role in coreRoles(declaredBy: member) where !shown.contains(role) {
+					shown.append(role)
+				}
+			}
+		}
+		return shown
 	}
 
 	/// The roles of a type as `.^roles` lists them: for a class, its own
@@ -2485,8 +3198,18 @@ extension Runtime {
 		return result
 	}
 
-	// The object that describes one attribute.
+	// The object that describes one attribute: made the first time it is
+	// asked for, and the same one from then on, so that what a trait or a
+	// program does to it (a role mixed in, `set_rw`) is there for whoever
+	// asks next. The class keeps it alive. An attribute a role brought
+	// has one object in every class it was composed into.
 	mutating func makeAttributeObject(declaredBy owner: TypeID, index: Int) -> Value {
+		if let info = types.classInfo(owner), index < info.pointee.attributes.count {
+			let existing = info.pointee.attributes[index].object
+			if !existing.isNull {
+				return .object(existing)
+			}
+		}
 		let declaration = types.attributes(of: owner)[index]
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
@@ -2503,7 +3226,10 @@ extension Runtime {
 		heap.setField(object, AttributeObjectLayout.hasAccessor, .bool(declaration.isPublic))
 		heap.setField(object, AttributeObjectLayout.package, .object(types.typeObject(of: owner)))
 		heap.setField(object, AttributeObjectLayout.key, .int(Runtime.attributeKey(declaredBy: owner, index: index)))
-		heap.setField(object, AttributeObjectLayout.readWrite, .bool(false))
+		heap.setField(object, AttributeObjectLayout.readWrite, .bool(declaration.isRW))
+		heap.setField(object, AttributeObjectLayout.probe, .absent)
+		// Nothing was allocated since the object was made.
+		types.classInfo(owner)?.pointee.attributes[index].object = object
 		return .object(object)
 	}
 
@@ -2656,6 +3382,8 @@ extension Runtime {
 		addMethod("has_accessor", to: attributeType, CoreRoles.attributeHasAccessor)
 		addMethod("package", to: attributeType, CoreRoles.attributePackage)
 		addMethod("gist", to: attributeType, CoreRoles.attributeGist)
+		addMethod("raku", to: attributeType, CoreRoles.attributeRaku)
+		addMethod("perl", to: attributeType, CoreRoles.attributeRaku)
 		addMethod("get_value", to: attributeType, CoreRoles.attributeGetValue)
 	}
 }

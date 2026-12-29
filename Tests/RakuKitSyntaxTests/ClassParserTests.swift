@@ -496,7 +496,7 @@ struct MethodParserTests {
 	@Test("outside of a class there is no current class")
 	func currentClassOutside() {
 		#expect(failure(of: "say $?CLASS")?.primary.kind == .undeclared(what: "Variable", symbol: "$?CLASS"))
-		#expect(failure(of: "say ::?CLASS")?.primary.kind == .undeclared(what: "Variable", symbol: "::?CLASS"))
+		#expect(failure(of: "say ::?CLASS")?.typeName == "X::NoSuchSymbol")
 	}
 
 	@Test("a method without a declarator outside of a class is useless but allowed")
@@ -526,13 +526,6 @@ struct MethodParserTests {
 	@Test("an anonymous method takes no multi declarator")
 	func anonymousMulti() {
 		#expect(failure(of: "class A { multi method { } }")?.typeName == "X::Anon::Multi")
-	}
-
-	@Test("forms of methods outside the supported subset are not yet implemented", arguments: [
-		"class A { method ^m($o) { } }",
-	])
-	func notYetImplemented(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
 	}
 
 	@Test("the class around a method names the type of its invocant", arguments: [

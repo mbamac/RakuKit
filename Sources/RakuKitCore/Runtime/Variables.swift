@@ -214,7 +214,9 @@ enum CoreVariables {
 				return made
 			}
 		}
-		throw runtime.raise(.dynamicNotFound, "Dynamic variable \(text) not found")
+		// A value the program can ask about (`$*FOO // 42`), which throws
+		// where it is used; an assignment to it throws the same error.
+		throw runtime.asFailure(runtime.raise(.dynamicNotFound, "Dynamic variable \(text) not found"))
 	}
 
 	// `target[index] := value`. Three arguments, as they are. The slot of
@@ -714,7 +716,12 @@ extension Runtime {
 			}
 			// `Array[T]`, `Hash[T]`: no object has such a type as its
 			// own; an array or a hash with elements of that type is one.
-			return isTypedContainer(value, of: constraint)
+			if isTypedContainer(value, of: constraint) {
+				return true
+			}
+			// `R[A]` asked for: an object of a class that does `R[B]`,
+			// where `B` is an `A`.
+			return types.isRole(constraint) && conformsByArguments(heap.typeID(of: value), to: constraint)
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
@@ -871,7 +878,11 @@ extension Runtime {
 		}
 		guard let role = builtinRoles[wanted.raw] else {
 			// `Positional[T]`: a type that says what its elements are.
-			return containerElementTypes[wanted.raw] != nil && conformsToPositional(type, wanted)
+			if containerElementTypes[wanted.raw] != nil {
+				return conformsToPositional(type, wanted)
+			}
+			// `R[A]` asked for, `R[B]` done, and `B` is an `A`.
+			return types.isRole(wanted) && conformsByArguments(type, to: wanted)
 		}
 		let builtin: Bool
 		switch role {

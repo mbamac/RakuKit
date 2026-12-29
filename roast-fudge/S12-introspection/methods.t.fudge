@@ -1,0 +1,5 @@
+# Checks method introspection through .^methods. The overlay is needed so that
+# the :tree, :private and :local with :private blocks run: they all pass.
+~~1 {
+~~2 {
+~~3 {

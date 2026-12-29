@@ -295,7 +295,8 @@ extension Expr {
 			}
 			head.append(package.keyword.rawValue)
 			head.append(package.name.text)
-			let parts = TreeText.adverbs(package.adverbs) + [package.body.treeDescription]
+			let parts = TreeText.adverbs(package.adverbs) + TreeText.customTraits(package.customTraits)
+				+ [package.body.treeDescription]
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .classDeclaration(let declaration), .anonymousClass(let declaration):
 			// The head lists what was written: a declarator, `class`, the
@@ -305,7 +306,8 @@ extension Expr {
 			if let scope = declaration.scope {
 				head.append(scope.rawValue)
 			}
-			head.append(declaration.isGrammar ? "grammar" : "class")
+			// A word a module added shows as written.
+			head.append(declaration.declarator?.word ?? (declaration.isGrammar ? "grammar" : "class"))
 			head.append(declaration.name.text)
 			for parent in declaration.parents {
 				head.append("is \(parent.text)")
@@ -397,8 +399,9 @@ extension Expr {
 			}
 			head.append(method.keyword.rawValue)
 			if let name = method.name ?? method.detachedName {
-				// A private method shows its mark: `(method !name …)`.
-				head.append(method.isPrivate ? "!" + name : name)
+				// A private method shows its mark, `(method !name …)`,
+				// and so does one of what describes the type, `^name`.
+				head.append(method.isPrivate ? "!" + name : method.isMeta ? "^" + name : name)
 			}
 			var parts: [String] = []
 			if let signature = method.signature {
@@ -446,6 +449,7 @@ extension Expr {
 				head.append("is hidden")
 			}
 			var parts = TreeText.adverbs(declaration.adverbs) + TreeText.export(declaration.export)
+				+ TreeText.customTraits(declaration.customTraits)
 			if let signature = declaration.signature {
 				parts.append(signature.treeDescription)
 			}

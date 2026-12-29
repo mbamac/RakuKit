@@ -287,12 +287,12 @@ struct PrivateMethodProgramTests {
 		try expectListProgram(testCase)
 	}
 
-	static let introspectionFailureCases: [RaisedCase] = [
-		RaisedCase(#"class A { method !p { } }; A.^methods(:private)"#, "X::AdHoc", "Unexpected named argument 'private' passed")
+	static let privateListCases: [PrintedCase] = [
+		PrintedCase(#"class A { method !p { 1 }; method r { } }; say A.^methods(:private).map(*.name).join(' ')"#, "r !p\n")
 	]
 
-	@Test("methods does not list private ones on request", arguments: PrivateMethodProgramTests.introspectionFailureCases)
-	func introspectionFailure(_ testCase: RaisedCase) throws {
-		try expectRaised(testCase)
+	@Test("methods lists private ones on request, under their name with !", arguments: PrivateMethodProgramTests.privateListCases)
+	func privateList(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 }

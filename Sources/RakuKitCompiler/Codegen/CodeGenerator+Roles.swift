@@ -94,6 +94,20 @@ extension CodeGenerator {
 			}
 			try declareTypeVersion(declaration.adverbs, of: type, &runtime)
 		}
+		// What each role of the unit gives and asks for, for the units
+		// compiled later: a class written there that does the role is
+		// checked against this. A role with several bodies is described
+		// by none of them.
+		for declaration in roles {
+			guard let type = roleTypes[declaration.nameRange.lowerBound], let declarations = roleDeclarations[type.raw] else {
+				continue
+			}
+			if declarations.count == 1, !runtime.roleHasBodies(type) {
+				runtime.setRoleFacts(surveyedFacts(of: type, declarations[0], runtime), of: type)
+			} else {
+				runtime.setRoleFacts(nil, of: type)
+			}
+		}
 		// The parents that are known already: types of the library and of
 		// earlier units.
 		try settleRoleParents(isFinal: false, &runtime)
@@ -223,7 +237,16 @@ extension CodeGenerator {
 	// with several candidates, or one declared elsewhere.
 	func methodsGiven(by role: TypeID, _ runtime: borrowing Runtime, depth: Int = 0) -> [String: TypeID] {
 		guard let declarations = roleDeclarations[role.raw], declarations.count == 1, depth < 32 else {
-			return [:]
+			// A role of an earlier unit: what the compiler of that unit
+			// recorded about it.
+			guard roleDeclarations[role.raw] == nil, let facts = runtime.roleFacts(of: role) else {
+				return [:]
+			}
+			var recorded: [String: TypeID] = [:]
+			for (index, name) in facts.given.enumerated() where index < facts.givenOrigins.count {
+				recorded[name] = facts.givenOrigins[index]
+			}
+			return recorded
 		}
 		let declaration = declarations[0]
 		var given: [String: TypeID] = [:]
@@ -278,10 +301,35 @@ extension CodeGenerator {
 		return true
 	}
 
+	// The names a role gives only as the accessor of an attribute it
+	// declares itself: no method of the role is written under them.
+	// Empty for a role of an earlier unit, whose record does not tell
+	// the two apart.
+	func accessorsGiven(by role: TypeID) -> Set<String> {
+		guard let declarations = roleDeclarations[role.raw], declarations.count == 1 else {
+			return []
+		}
+		let declaration = declarations[0]
+		var names: Set<String> = []
+		for attribute in TreeSurvey.attributes(in: declaration.body.statements, declaring: declaration.attributeCount)
+		where attribute.hasAccessor {
+			names.insert(attribute.variable.name)
+		}
+		for method in TreeSurvey.methods(in: declaration.body.statements) where method.scope == nil && !CodeGenerator.isStub(method) {
+			if let name = method.name, !method.isPrivate {
+				names.remove(name)
+			}
+		}
+		return names
+	}
+
 	// The methods a role asks its class for, the roles it does included.
 	func methodsRequired(by role: TypeID, _ runtime: borrowing Runtime, depth: Int = 0) -> Set<String> {
 		guard let declarations = roleDeclarations[role.raw], declarations.count == 1, depth < 32 else {
-			return []
+			guard roleDeclarations[role.raw] == nil, let facts = runtime.roleFacts(of: role) else {
+				return []
+			}
+			return Set(facts.required)
 		}
 		let declaration = declarations[0]
 		var required: Set<String> = []
@@ -298,6 +346,207 @@ extension CodeGenerator {
 			}
 		}
 		return required
+	}
+
+	// A name without the blanks: two ways of writing one role with
+	// arguments compare equal.
+	static func spaceless(_ text: String) -> String {
+		text.filter { !$0.isWhitespace }
+	}
+
+	// The text of a signature, without its parentheses, as two `multi`
+	// methods are compared by it: candidates tie, and one stands in for
+	// another that is only asked for, when they take the same things,
+	// whatever they call them. The names of the parameters passed by
+	// position are left out, and a parameter without a type is one of
+	// `Any`. Everything else stays as written: a parameter passed by name
+	// keeps its name, and a condition or a default value its text.
+	static func equivalenceForm(_ inner: String) -> String {
+		var parameters: [String] = []
+		var current = ""
+		var depth = 0
+		var quote: Character? = nil
+		let characters = Array(inner)
+		var index = 0
+		while index < characters.count {
+			let character = characters[index]
+			if let open = quote {
+				current.append(character)
+				if character == open {
+					quote = nil
+				}
+				index += 1
+				continue
+			}
+			switch character {
+			case "\"", "'":
+				quote = character
+			case "(", "[", "{":
+				depth += 1
+			case ")", "]", "}":
+				depth -= 1
+			default:
+				break
+			}
+			if depth == 0, character == ",", index + 1 < characters.count, characters[index + 1] == " " {
+				parameters.append(current)
+				current = ""
+				index += 2
+				continue
+			}
+			if depth == 0, character == ";", index + 2 < characters.count, characters[index + 1] == ";", characters[index + 2] == " " {
+				// What stands behind `;;` chooses no candidate, and is
+				// part of the signature all the same.
+				parameters.append(current + ";;")
+				current = ""
+				index += 3
+				continue
+			}
+			current.append(character)
+			index += 1
+		}
+		if !current.isEmpty {
+			parameters.append(current)
+		}
+		return parameters.map { equivalentParameter($0) }.joined(separator: ", ")
+	}
+
+	// One parameter of `equivalenceForm`.
+	private static func equivalentParameter(_ written: String) -> String {
+		let characters = Array(written)
+		var depth = 0
+		var index = 0
+		var sigilAt = -1
+		while index < characters.count && sigilAt < 0 {
+			let character = characters[index]
+			switch character {
+			case "(", "[", "{":
+				depth += 1
+			case ")", "]", "}":
+				depth -= 1
+			case "$", "@", "%", "&":
+				if depth == 0 {
+					sigilAt = index
+				}
+			default:
+				break
+			}
+			index += 1
+		}
+		guard sigilAt >= 0 else {
+			// A type or a value alone.
+			return written.hasPrefix(":") || written.isEmpty ? written : written + " $"
+		}
+		if sigilAt > 0, characters[sigilAt - 1] == ":" {
+			// Passed by name.
+			return written
+		}
+		var end = sigilAt + 1
+		while end < characters.count {
+			let character = characters[end]
+			guard character.isLetter || character.isNumber || character == "_" || character == "-" || character == "'" else {
+				break
+			}
+			end += 1
+		}
+		let text = String(characters[..<(sigilAt + 1)]) + String(characters[end...])
+		return text.hasPrefix("$") ? "Any " + text : text
+	}
+
+	// The names of the types a declaration of a role takes as parameters
+	// (`::T`).
+	static func typeParameters(of declaration: RoleDeclaration) -> [String] {
+		var captures: [String] = []
+		for parameter in declaration.signature?.parameters ?? [] {
+			if let capture = parameter.typeCapture {
+				captures.append(capture.name.text)
+			}
+		}
+		return captures
+	}
+
+	// Whether the text of a signature names one of the types a role takes
+	// as parameters.
+	static func mentionsParameter(_ signature: String, among captures: [String]) -> Bool {
+		guard !captures.isEmpty else {
+			return false
+		}
+		// Whole words only: `T` is no part of `Type`.
+		var word = ""
+		for character in signature {
+			if character.isLetter || character.isNumber || character == "_" || character == "-" {
+				word.append(character)
+				continue
+			}
+			if captures.contains(word) {
+				return true
+			}
+			word = ""
+		}
+		return captures.contains(word)
+	}
+
+	// The signature, without its parentheses, of the `multi` method a role
+	// only asks for under a name; nil for a method asked for alone.
+	func stubbedMulti(named name: String, in role: TypeID, _ runtime: borrowing Runtime) -> String? {
+		for written in roleMultis(of: role, runtime).stubbed where written.hasPrefix(name + " ") {
+			return String(written.dropFirst(name.count + 1))
+		}
+		return nil
+	}
+
+	// The `multi` methods of a role, each as its name, a blank and its
+	// signature without the parentheses: those with a body and those the
+	// role only asks for. `BUILD` and `TWEAK` are left out: the
+	// construction of an object calls the one of every role.
+	func roleMultis(of role: TypeID, _ runtime: borrowing Runtime) -> (given: [String], stubbed: [String]) {
+		guard let declarations = roleDeclarations[role.raw] else {
+			let facts = runtime.roleFacts(of: role)
+			return (facts?.multis ?? [], facts?.stubbedMultis ?? [])
+		}
+		guard declarations.count == 1 else {
+			return ([], [])
+		}
+		var given: [String] = []
+		var stubbed: [String] = []
+		for method in TreeSurvey.methods(in: declarations[0].body.statements)
+		where method.scope == nil && method.multiplicity == .multi && !method.isPrivate {
+			guard let name = method.name else {
+				continue
+			}
+			if method.keyword == .submethod && (name == "BUILD" || name == "TWEAK") {
+				continue
+			}
+			let inner = signatureGist(method.signature)
+			let written = name + " " + String(inner.dropFirst().dropLast())
+			if CodeGenerator.isStub(method) {
+				stubbed.append(written)
+			} else {
+				given.append(written)
+			}
+		}
+		return (given, stubbed)
+	}
+
+	// What the text of a role of this unit shows, for the compilers of
+	// later units (`Runtime.setRoleFacts`).
+	@inline(never)
+	func surveyedFacts(of role: TypeID, _ declaration: RoleDeclaration, _ runtime: borrowing Runtime) -> RoleFacts {
+		var facts = RoleFacts()
+		let given = methodsGiven(by: role, runtime)
+		for name in given.keys.sorted() {
+			facts.given.append(name)
+			facts.givenOrigins.append(given[name] ?? role)
+		}
+		facts.required = methodsRequired(by: role, runtime).sorted()
+		for attribute in TreeSurvey.attributes(in: declaration.body.statements, declaring: declaration.attributeCount) {
+			facts.attributes.append(attribute.storageName)
+		}
+		let multis = roleMultis(of: role, runtime)
+		facts.multis = multis.given
+		facts.stubbedMultis = multis.stubbed
+		facts.typeParameters = CodeGenerator.typeParameters(of: declaration)
+		return facts
 	}
 
 	// What the generator checks about the roles of a class before any code
@@ -334,19 +583,31 @@ extension CodeGenerator {
 			own.insert(String(variable.dropFirst()))
 		}
 		var seen: [String: (origin: TypeID, role: String)] = [:]
+		// The names among `seen` that are the accessor of an attribute:
+		// a method another role writes under the name takes its place.
+		var accessorsSeen: Set<String> = []
 		var attributesSeen: [String: String] = [:]
 		var multisSeen: [String: String] = [:]
+		// The role each `multi` candidate seen came from, and the names
+		// of the candidates the roles give with a body: what a role only
+		// asks for as a `multi` another role may give.
+		var multiOrigins: [String: TypeID] = [:]
+		var multiNamesGiven: Set<String> = []
 		// A `multi` the class declares itself with the very signature
-		// settles what two roles would tie over.
+		// settles what two roles would tie over. Spelling out signatures
+		// costs, and a class without roles has nothing to settle.
 		var ownMultis: Set<String> = []
-		for method in TreeSurvey.methods(in: declaration.body.statements)
+		let candidates = declaration.roles.isEmpty ? [] : TreeSurvey.methods(in: declaration.body.statements)
+		for method in candidates
 		where method.scope == nil && method.multiplicity == .multi && !method.isPrivate {
 			guard let name = method.name else {
 				continue
 			}
 			let inner = signatureGist(method.signature)
-			ownMultis.insert(name + " " + String(inner.dropFirst().dropLast()))
+			ownMultis.insert(name + " " + CodeGenerator.equivalenceForm(String(inner.dropFirst().dropLast())))
 		}
+		// The candidates the roles give with a body, as they are compared.
+		var multiFormsGiven: Set<String> = []
 		for declared in declaration.roles {
 			if declared.coercionSource != nil {
 				// `does R()`: a type that turns values into the role is
@@ -380,6 +641,13 @@ extension CodeGenerator {
 			if written.arguments == nil, runtime.declareBuiltinRole(found, doneBy: type) {
 				continue
 			}
+			// The same for one written with the type of its elements,
+			// values or results (`does Positional[Int]`); the class
+			// passes for the role with that argument once it is built.
+			if written.arguments != nil, runtime.takesElementType(found) || runtime.takesReturnType(found) || runtime.takesValueType(found) {
+				runtime.declareBuiltinRole(found, doneBy: type)
+				continue
+			}
 			guard runtime.types.isRole(found) else {
 				throw notComposable(written.name.text, by: declaration.name.text, at: written.range.lowerBound)
 			}
@@ -405,19 +673,44 @@ extension CodeGenerator {
 						}
 					}
 				}
-				for method in TreeSurvey.methods(in: declarations[0].body.statements)
-				where method.scope == nil && method.multiplicity == .multi && !method.isPrivate {
-					guard let name = method.name else {
+			} else if roleDeclarations[found.raw] == nil, let facts = runtime.roleFacts(of: found) {
+				// A role of an earlier unit: its attributes as the
+				// compiler of that unit recorded them.
+				for attribute in facts.attributes {
+					if let earlier = attributesSeen[attribute], earlier != written.text {
+						throw compileTimeError(
+							"X::Role::Attribute::Conflicts",
+							"Attribute '\(attribute)' conflicts in role '<anon|1>' composition: declared in both '\(written.text)' and '\(earlier)'",
+							at: declaration.nameRange.lowerBound
+						)
+					}
+					attributesSeen[attribute] = written.text
+				}
+			}
+			do {
+				// A candidate the role only asks for brings nothing that
+				// could tie, and is not among these.
+				let captures =
+					roleDeclarations[found.raw]?.first.map { CodeGenerator.typeParameters(of: $0) }
+					?? runtime.roleFacts(of: found)?.typeParameters ?? []
+				for given in roleMultis(of: found, runtime).given {
+					let parts = given.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
+					let name = String(parts[0])
+					let inner = parts.count > 1 ? String(parts[1]) : ""
+					// Two candidates tie when they take the same things,
+					// whatever they call their parameters.
+					let key = name + " " + CodeGenerator.equivalenceForm(inner)
+					multiNamesGiven.insert(name)
+					multiFormsGiven.insert(key)
+					if let earlier = multisSeen[key], CodeGenerator.spaceless(earlier) != CodeGenerator.spaceless(written.text),
+						multiOrigins[key] == found, CodeGenerator.mentionsParameter(inner, among: captures)
+					{
+						// One role done twice with other arguments, and
+						// the signature names a parameter of the role:
+						// the two candidates take different things.
 						continue
 					}
-					if method.keyword == .submethod && (name == "BUILD" || name == "TWEAK") {
-						// No conflict: the construction of an object
-						// calls the one of every role.
-						continue
-					}
-					var inner = signatureGist(method.signature)
-					inner = String(inner.dropFirst().dropLast())
-					let key = name + " " + inner
+					multiOrigins[key] = found
 					if let earlier = multisSeen[key], earlier != written.text, !ownMultis.contains(key) {
 						let shown = inner.isEmpty ? "\(declaration.name.text) $: *%_" : "\(declaration.name.text) $:: \(inner), *%_"
 						throw compileTimeError(
@@ -430,17 +723,42 @@ extension CodeGenerator {
 				}
 			}
 			let given = methodsGiven(by: found, runtime)
+			let accessors = accessorsGiven(by: found)
 			for name in given.keys.sorted() where !own.contains(name) {
 				guard let origin = given[name] else {
 					continue
 				}
-				if let earlier = seen[name], earlier.origin != origin {
-					let shown = name.hasPrefix("!") ? String(name.dropFirst()) : name
-					throw compileTimeError(
-						"X::Role::Unresolved::Method",
-						"Method '\(shown)' must be resolved by class \(declaration.name.text) because it exists in multiple roles (\(written.text), \(earlier.role))",
-						at: declaration.nameRange.lowerBound
-					)
+				// The same role done twice with other arguments gives the
+				// method twice: two methods made from one text.
+				let isGivenTwice = origin == found && seen[name]?.origin == origin
+					&& CodeGenerator.spaceless(seen[name]?.role ?? "") != CodeGenerator.spaceless(written.text)
+				let isAccessor = accessors.contains(name)
+				if let earlier = seen[name], earlier.origin != origin || isGivenTwice {
+					if isAccessor && accessorsSeen.contains(name) {
+						throw compileTimeError(
+							"X::Comp::AdHoc",
+							"Two or more attributes declared that both want an accessor method '\(name)'",
+							at: declaration.nameRange.lowerBound
+						)
+					}
+					if isAccessor {
+						// A method another role wrote is the method of
+						// the class; the attribute goes without one.
+						continue
+					}
+					if !accessorsSeen.contains(name) {
+						let shown = name.hasPrefix("!") ? String(name.dropFirst()) : name
+						throw compileTimeError(
+							"X::Role::Unresolved::Method",
+							"Method '\(shown)' must be resolved by class \(declaration.name.text) because it exists in multiple roles (\(written.text), \(earlier.role))",
+							at: declaration.nameRange.lowerBound
+						)
+					}
+					// The accessor seen before gives way to this method.
+					accessorsSeen.remove(name)
+				}
+				if isAccessor {
+					accessorsSeen.insert(name)
 				}
 				seen[name] = (origin: origin, role: written.text)
 			}
@@ -456,10 +774,76 @@ extension CodeGenerator {
 			guard let found = roleGroup(written, from: outer, runtime) else {
 				continue
 			}
+			if runtime.builtinRole(ofCompanion: found) == nil {
+				// A `multi` a role only asks for is given by a `multi` of
+				// the class or of another role that takes the same
+				// things, and by nothing else: no method that is no
+				// `multi`, and no candidate with another signature. A
+				// signature that names a parameter of the role, or the
+				// class, says what it takes only once the role is
+				// composed, and is passed over here; so are the roles
+				// behind the built-in ones, whose methods the core has.
+				let captures =
+					roleDeclarations[found.raw]?.first.map { CodeGenerator.typeParameters(of: $0) }
+					?? runtime.roleFacts(of: found)?.typeParameters ?? []
+				for asked in roleMultis(of: found, runtime).stubbed {
+					let parts = asked.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
+					let name = String(parts[0])
+					let inner = parts.count > 1 ? String(parts[1]) : ""
+					if CodeGenerator.mentionsParameter(inner, among: captures) || inner.contains("::?CLASS") {
+						continue
+					}
+					let key = name + " " + CodeGenerator.equivalenceForm(inner)
+					if ownMultis.contains(key) || multiFormsGiven.contains(key) {
+						continue
+					}
+					// What the roles give under the name may come from a
+					// role behind one of them, whose signatures are not
+					// looked at here; and a name nothing gives is refused
+					// below.
+					guard own.contains(name), seen[name] == nil, !multiNamesGiven.contains(name) else {
+						continue
+					}
+					let shown = inner.isEmpty ? "\(declaration.name.text) $: *%_" : "\(declaration.name.text) $:: \(inner), *%_"
+					throw compileTimeError(
+						"X::Role::Unimplemented::Multi",
+						"Multi method '\(name)' with signature :(\(shown)) must be implemented by \(declaration.name.text) because it is required by a role",
+						at: declaration.nameRange.lowerBound
+					)
+				}
+			}
 			for name in methodsRequired(by: found, runtime).sorted() where !own.contains(name) && seen[name] == nil {
+				if multiNamesGiven.contains(name) {
+					// Asked for as a `multi`, and another role gives
+					// candidates of the name.
+					continue
+				}
+				if let symbol = runtime.symbols.lookup(name), runtime.types.findMethod(symbol, in: .any).isPresent {
+					// A method every object inherits meets the demand
+					// (`method gist { ... }`).
+					continue
+				}
+				if let inner = stubbedMulti(named: name, in: found, runtime) {
+					let shown = inner.isEmpty ? "\(declaration.name.text) $: *%_" : "\(declaration.name.text) $:: \(inner), *%_"
+					throw compileTimeError(
+						"X::Role::Unimplemented::Multi",
+						"Multi method '\(name)' with signature :(\(shown)) must be implemented by \(declaration.name.text) because it is required by a role",
+						at: declaration.nameRange.lowerBound
+					)
+				}
+				// Every role of the class that asks for the method is
+				// named, the one written last first.
+				var asking: [String] = []
+				for other in declaration.roles.reversed() {
+					if let group = roleGroup(other, from: outer, runtime), methodsRequired(by: group, runtime).contains(name),
+						!asking.contains(other.name.text)
+					{
+						asking.append(other.name.text)
+					}
+				}
 				throw compileTimeError(
 					"X::Comp::AdHoc",
-					"Method '\(name)' must be implemented by \(declaration.name.text) because it is required by roles: \(written.name.text).",
+					"Method '\(name)' must be implemented by \(declaration.name.text) because it is required by roles: \(asking.joined(separator: ", ")).",
 					at: declaration.nameRange.lowerBound
 				)
 			}
@@ -490,6 +874,7 @@ extension CodeGenerator {
 			return
 		}
 		let function = try compileRoleBody(declaration, &runtime)
+		roleBodyCode[position] = function.code
 		setLine(position)
 		let mark = nextRegister
 		let window = try allocate(2, at: position)
@@ -758,6 +1143,27 @@ extension CodeGenerator {
 		)
 	}
 
+	// `role R[::T] is T`: the parent is the type the parameter stands
+	// for, known only here, where the body runs for one class. The class
+	// is given the parent in front of everything else the role brings.
+	@inline(never)
+	mutating func emitParameterParents(of declaration: RoleDeclaration, _ runtime: inout Runtime) throws {
+		let captures = CodeGenerator.typeParameters(of: declaration)
+		for parent in declaration.parents where captures.contains(parent.name.text) {
+			let position = parent.range.lowerBound
+			guard let native = runtime.findRoutine(Runtime.adoptRoleParentRoutineName) else {
+				throw internalError("The runtime cannot give a class the parent a role names by a parameter", at: position)
+			}
+			let mark = nextRegister
+			let window = try allocate(2, at: position)
+			try emitClassObject(nil, into: window, at: position)
+			try emitRoleValue(parent, into: window.advanced(by: 1), &runtime)
+			setLine(position)
+			builder.emitCallNative(native, window, argumentCount: 2)
+			release(to: mark)
+		}
+	}
+
 	// What the body of a role does before its statements: it composes the
 	// roles the role does, declares its attributes in the class, and adds
 	// its methods to the class.
@@ -768,6 +1174,7 @@ extension CodeGenerator {
 			throw internalError("The role '\(declaration.name.text)' was not declared", at: position)
 		}
 		setLine(position)
+		try emitParameterParents(of: declaration, &runtime)
 		for done in declaration.roles {
 			try emitComposition(of: composedRole(done, from: scope, runtime), into: nil, isDirect: false, &runtime)
 		}
@@ -781,9 +1188,6 @@ extension CodeGenerator {
 			let declared = attribute.variable.range.lowerBound
 			try refuseUnsupportedForms(of: attribute)
 			try refuseImpossibleDefault(of: attribute, scope: scope, runtime)
-			// The object of an attribute exists once a class has it; a
-			// role is not given the traits of the program.
-			try refuseCustomTraits(attribute.traits.customTraits, on: "an attribute of a role")
 			// The sigil takes two bits of the flags, `&` included.
 			let sigil = coreSigil(attribute.variable.sigil)
 			var flags = Int64(sigil.rawValue)
@@ -805,6 +1209,8 @@ extension CodeGenerator {
 			var typeObject = builder.constant(typeObject: .mu)
 			var typeLocation: Location?
 			var lateCoercion: TypeConstraint?
+			var typeWithArguments: TypeConstraint?
+			var typeOfComposingClass = false
 			// Two bits, see `RoleIntrinsics.declareRoleAttribute`.
 			flags |= Int64(CodeGenerator.coreBuild(of: attribute, addedLate: false).rawValue) << 10
 			if let constraint = attribute.type {
@@ -834,10 +1240,18 @@ extension CodeGenerator {
 					}
 					// Four bits, see `RoleIntrinsics.declareRoleAttribute`.
 					flags |= Int64(coreNative(constraint).rawValue) << 4
+				} else if constraint.name.text == CodeGenerator.composingClassTypeName {
+					// `has ::?CLASS $.a`: the class the body runs for.
+					typeOfComposingClass = true
+				} else if constraint.arguments != nil {
+					// `has TreeNode[T] @!children`, `has Array[T] $.x`:
+					// the type with its arguments is made where the body
+					// runs, with the parameters of the role in place.
+					typeWithArguments = constraint
 				} else if environment.isTypeCapture(named: constraint.name.text, from: scope) {
 					typeLocation = locate(CodeGenerator.typeCaptureName(constraint.name.text))
 				} else {
-					guard let found = typeID(named: constraint.name.text, from: scope, runtime), !runtime.types.isSubset(found), constraint.arguments == nil else {
+					guard let found = typeID(named: constraint.name.text, from: scope, runtime), !runtime.types.isSubset(found) else {
 						throw notYetImplemented("An attribute of the type '\(constraint.text)'", at: constraint.range.lowerBound)
 					}
 					typeObject = builder.constant(typeObject: found)
@@ -846,6 +1260,10 @@ extension CodeGenerator {
 			builder.emitLoadInt(window.advanced(by: 3), flags)
 			if let lateCoercion {
 				try emitLateCoercionType(lateCoercion, at: declared, into: window.advanced(by: 4), &runtime)
+			} else if let typeWithArguments {
+				try emitParameterizedType(typeWithArguments, into: window.advanced(by: 4), &runtime)
+			} else if typeOfComposingClass {
+				try emitClassObject(nil, into: window.advanced(by: 4), at: declared)
 			} else if let typeLocation {
 				emitLoad(typeLocation, into: window.advanced(by: 4))
 			} else {
@@ -893,13 +1311,28 @@ extension CodeGenerator {
 			}
 			if attribute.hasAccessor && !declaredNames.contains(attribute.variable.name) {
 				declaredNames.insert(attribute.variable.name)
-				let function = try compileRoleAccessor(attribute, keyName, &runtime)
+				let function = try compileRoleAccessor(CodeGenerator.givingContainerRoles(attribute), keyName, &runtime)
 				// An accessor is a method of the class, not one the role
 				// brought: a call that names the role does not find it.
 				try emitMemberRole(nil, at: declared, &runtime)
 				setLine(declared)
-				try emitClassCall(runtime.classIntrinsics.addMethod, nil, name: attribute.variable.name, function: function, at: declared)
+				do {
+					// The fourth argument tells the runtime that this is
+					// the accessor of a role: a method another role wrote
+					// under the name stays the method of the class.
+					let mark = nextRegister
+					let window = try allocate(4, at: declared)
+					try emitClassObject(nil, into: window, at: declared)
+					builder.emit(.loadConst, window.advanced(by: 1), builder.constant(string: attribute.variable.name))
+					emitClosure(function, into: window.advanced(by: 2))
+					builder.emitLoadBool(window.advanced(by: 3), true)
+					builder.emitCallNative(runtime.classIntrinsics.addMethod, window, argumentCount: 4)
+					release(to: mark)
+				}
 				try emitMemberRole(type, at: declared, &runtime)
+			}
+			if !attribute.traits.customTraits.isEmpty {
+				try emitRoleAttributeTraits(attribute, key: key, &runtime)
 			}
 			if attribute.requirement != nil {
 				try emitAttributeRequirement(attribute, key: key, &runtime)
@@ -929,6 +1362,98 @@ extension CodeGenerator {
 			}
 		}
 		try emitMemberRole(type, ends: true, at: position, &runtime)
+	}
+
+	// An attribute of a role with traits of the program: the object of
+	// an attribute exists once a class has it, so the traits are called
+	// where the body of the role runs for a class, each time with the
+	// object that stands for the attribute in that class, and the object
+	// is told its class afterwards (`apply_handles`). The accessor is
+	// the one the declaration asks for, whatever a trait says of it.
+	// `key` holds the key of the attribute in the class.
+	@inline(never)
+	mutating func emitRoleAttributeTraits(_ attribute: RakuKitSyntax.AttributeDeclaration, key: Register, _ runtime: inout Runtime) throws {
+		let position = attribute.variable.range.lowerBound
+		guard let make = runtime.findRoutine(Runtime.attributeObjectRoutineName) else {
+			throw notYetImplemented("Traits of the program on an attribute", at: position)
+		}
+		let mark = nextRegister
+		let object = try allocate(at: position)
+		let window = try allocate(3, at: position)
+		try emitClassObject(nil, into: window, at: position)
+		// The key in the place of the index: it names the class too.
+		builder.emit(.move, window.advanced(by: 1), key)
+		builder.emitLoadBool(window.advanced(by: 2), attribute.isRW)
+		setLine(position)
+		builder.emitCallNative(make, window, argumentCount: 3)
+		builder.emit(.move, object, window)
+		try emitProgramTraits(
+			attribute.traits.customTraits, on: object, declaring: "an attribute", expecting: CodeGenerator.attributeTraitWords, &runtime)
+		builder.emit(.move, window, object)
+		try emitClassObject(nil, into: window.advanced(by: 1), at: position)
+		let name = builder.constant(symbol: runtime.symbols.intern("apply_handles"))
+		setLine(position)
+		builder.emitCallMethod(name, window, argumentCount: 2)
+		release(to: mark)
+	}
+
+	// What the statements of the body of a role are protected with: where
+	// they begin, the container an exception of theirs is stored into,
+	// and the role.
+	struct RoleStatements {
+		var start: Label
+		var container: Register
+		var role: TypeID
+	}
+
+	// Stands between what the body of a role declares and its statements:
+	// an exception the statements throw is caught in the body itself and
+	// handed to the runtime, which throws one that names the role. Nil
+	// when the runtime has no such routine; the exception then goes on as
+	// it is.
+	@inline(never)
+	mutating func beginRoleStatements(of declaration: RoleDeclaration, _ runtime: inout Runtime) throws -> RoleStatements? {
+		let position = declaration.nameRange.lowerBound
+		guard let role = roleTypes[position], runtime.findRoutine(Runtime.roleBodyFailedRoutineName) != nil,
+			!declaration.body.statements.isEmpty
+		else {
+			return nil
+		}
+		// A container of its own, taken for the whole body: the `$!` of
+		// the body is left to its statements.
+		let container = try allocate(at: position)
+		let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .nilType, name: "")
+		builder.emit(.newScalar, container, descriptor)
+		let start = builder.newLabel()
+		builder.bind(start)
+		return RoleStatements(start: start, container: container, role: role)
+	}
+
+	// Ends what `beginRoleStatements` began, behind the last statement.
+	@inline(never)
+	mutating func endRoleStatements(_ statements: RoleStatements, at position: Int, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Runtime.roleBodyFailedRoutineName) else {
+			return
+		}
+		let end = builder.newLabel()
+		let caught = builder.newLabel()
+		let done = builder.newLabel()
+		builder.bind(end)
+		builder.emitJump(to: done)
+		// The handler has dropped every frame above this one and stored
+		// the exception. The call never returns.
+		builder.bind(caught)
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		builder.emit(.loadConst, window, builder.constant(typeObject: statements.role))
+		builder.emit(.move, window.advanced(by: 1), statements.container)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 2)
+		release(to: mark)
+		builder.bind(done)
+		// Added once the statements are complete, so that a `try` among
+		// them has its handler in front of this one.
+		builder.addHandler(from: statements.start, to: end, target: caught, storingInto: statements.container)
 	}
 
 	// Tells the class being composed into whose methods are added to it
@@ -999,7 +1524,7 @@ extension CodeGenerator {
 		else {
 			return
 		}
-		try emitPunIfRole(invocant, at: expression.range.lowerBound, &runtime)
+		try emitPunIfRole(invocant, at: expression.range.lowerBound, forCall: true, &runtime)
 	}
 
 	// The expressions only roles and subsets bring.
@@ -1277,6 +1802,17 @@ extension CodeGenerator {
 		builder.emit(.loadConst, target, pooled)
 	}
 
+	// Whether a class, or one it is derived from, declares
+	// `method ^parameterize`: in a body compiled in this unit, or in one
+	// that has run already.
+	@inline(never)
+	func parameterizesItself(_ type: TypeID, _ runtime: inout Runtime) -> Bool {
+		for member in runtime.types.mro(of: type) where environment.selfParameterizing.contains(member.raw) {
+			return true
+		}
+		return runtime.hasWrittenMetaMethod("parameterize", of: type)
+	}
+
 	// `R[Int, 5]`: the role with its arguments, the same type every time
 	// the arguments are the same.
 	mutating func emitParameterizedType(_ constraint: TypeConstraint, into target: Register, _ runtime: inout Runtime) throws {
@@ -1288,16 +1824,43 @@ extension CodeGenerator {
 		// the same: the type of their elements.
 		// So does a class that takes the type of its keys (`Bag[Str]`),
 		// and the array of native elements (`array[int]`).
-		if let type = typeID(named: constraint.name.text, runtime), !runtime.types.isRole(type), type != .array, type != .hash,
+		// And so does a class of a program that is an array or a hash
+		// (`class A is Array`, then `A[Int]`).
+		if let type = typeID(named: constraint.name.text, runtime), !runtime.types.isRole(type),
+			!runtime.types.isSubtype(type, of: .array), !runtime.types.isSubtype(type, of: .hash),
 			!runtime.takesKeyType(type), !runtime.isNativeArrayBase(type), !runtime.takesElementType(type),
+			// `Associative[T]`: what is associative with values of the
+			// type.
+			!runtime.takesValueType(type),
 			// `Callable[T]`: code that says it returns the type.
-			!runtime.takesReturnType(type)
+			!runtime.takesReturnType(type),
+			// A class that says itself what its arguments make of it.
+			!parameterizesItself(type, &runtime)
 		{
 			throw compileTimeError("X::NotParametric", "\(constraint.name.text) cannot be parameterized", at: position)
 		}
-		let expressions = try positionalArguments(arguments.list)
+		// The arguments given by name go in front of the others, each as
+		// its name and its value behind their number, to a native function
+		// of their own.
+		var expressions: [Expr] = []
+		var named: [NamedArgument] = []
+		for argument in arguments.list.arguments {
+			switch argument {
+			case .positional(let expression):
+				expressions.append(expression)
+			case .named(let given):
+				named.append(given)
+			case .flattened(let expression):
+				throw notYetImplemented("Arguments flattened with |", at: expression.range.lowerBound)
+			}
+		}
+		let byName = named.isEmpty ? nil : runtime.findRoutine(Runtime.parameterizeByNameRoutineName)
+		if let first = named.first, byName == nil {
+			throw notYetImplemented("Arguments passed by name", at: first.nameRange.lowerBound)
+		}
+		let lead = named.isEmpty ? 1 : 2 + 2 * named.count
 		let mark = nextRegister
-		let window = try allocate(expressions.count + 1, at: position)
+		let window = try allocate(lead + expressions.count, at: position)
 		// The role itself: a type, or what a type parameter holds.
 		if environment.isTypeCapture(named: constraint.name.text, from: lexicalScope),
 			let location = locate(CodeGenerator.typeCaptureName(constraint.name.text))
@@ -1310,13 +1873,66 @@ extension CodeGenerator {
 			let pooled = builder.constant(typeObject: type)
 			builder.emit(.loadConst, window, pooled)
 		}
+		if !named.isEmpty {
+			builder.emitLoadInt(window.advanced(by: 1), Int64(named.count))
+			for (index, given) in named.enumerated() {
+				builder.emit(.loadConst, window.advanced(by: 2 + 2 * index), builder.constant(string: given.name))
+				try emitValue(given.value, into: window.advanced(by: 3 + 2 * index), &runtime)
+			}
+		}
 		for (index, expression) in expressions.enumerated() {
-			try emitValue(expression, into: window.advanced(by: index + 1), &runtime)
+			try emitValue(expression, into: window.advanced(by: lead + index), &runtime)
 		}
 		setLine(position)
-		builder.emitCallNative(runtime.roleIntrinsics.parameterize, window, argumentCount: expressions.count + 1)
+		builder.emitCallNative(byName ?? runtime.roleIntrinsics.parameterize, window, argumentCount: lead + expressions.count)
 		builder.emit(.move, target, window)
 		release(to: mark)
+	}
+
+	// The role a constraint written with arguments stands for, made while
+	// the program is read: possible when every argument is a type known
+	// now, a whole number or a string written out (`is R[3]`,
+	// `is R[Int, "a"]`). Nil for anything else, and when the runtime
+	// refuses the arguments; whoever asks then falls back to what it did
+	// without an answer.
+	@inline(never)
+	mutating func writtenRoleParameterization(_ constraint: TypeConstraint, of role: TypeID, _ runtime: inout Runtime) -> TypeID? {
+		guard let arguments = constraint.arguments, runtime.types.isRole(role),
+			!environment.isTypeCapture(named: constraint.name.text, from: lexicalScope),
+			let expressions = try? positionalArguments(arguments.list)
+		else {
+			return nil
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var values: [Value] = []
+		for expression in expressions {
+			switch expression.kind {
+			case .typeName(let name):
+				guard !environment.isTypeCapture(named: name.text, from: lexicalScope), let type = typeID(named: name.text, runtime) else {
+					return nil
+				}
+				values.append(.object(runtime.types.typeObject(of: type)))
+			case .parameterizedType(let inner):
+				// `R[R[Int]]`, which is also `R of R of Int`.
+				guard let base = typeID(named: inner.name.text, runtime),
+					let made = writtenRoleParameterization(inner, of: base, &runtime)
+				else {
+					return nil
+				}
+				values.append(.object(runtime.types.typeObject(of: made)))
+			case .integer(let literal):
+				guard let number = literal.value else {
+					return nil
+				}
+				values.append(.int(Int64(number)))
+			case .string(let text):
+				values.append(runtime.heap.keep(runtime.heap.makeStr(text)))
+			default:
+				return nil
+			}
+		}
+		return try? runtime.parameterizeRole(role, values)
 	}
 
 	// MARK: Composition
@@ -1413,11 +2029,16 @@ extension CodeGenerator {
 	static let methodsOfRoleItself: Set<String> = [
 		"does", "isa", "ACCEPTS", "gist", "raku", "perl", "Str", "defined", "DEFINITE", "WHAT", "HOW", "WHO", "WHICH", "WHERE",
 		"Bool", "so", "not", "say", "put", "print", "note", "REPR",
+		// These too are answered by what every type inherits, also when
+		// the role declares a method of the name.
+		"DUMP", "item", "Numeric", "Real", "Stringy", "sink", "set_why", "WHY",
 	]
 
 	// The methods of the metaobject that tell about the class standing in
-	// for a role when they are asked about the role.
-	static let metaMethodsOfPun: Set<String> = ["methods", "attributes", "can", "find_method", "lookup", "mro", "parents"]
+	// for a role when they are asked about the role. The order of classes
+	// and the parents are not among them: a role has no order, and its
+	// parents are the ones written in it, which the role itself answers.
+	static let metaMethodsOfPun: Set<String> = ["methods", "attributes", "can", "find_method", "lookup"]
 
 	// The type object of the type written after `is` on a variable or an
 	// attribute with the sigil `@` or `%`: what `new` is called on to make
@@ -1554,16 +2175,20 @@ extension CodeGenerator {
 
 	// When the register holds the type object of a role: replaces it with
 	// the class that stands in for the role, composing the role into that
-	// class the first time. Anything else is left as it is.
-	mutating func emitPunIfRole(_ register: Register, at position: Int, _ runtime: inout Runtime) throws {
+	// class the first time. Anything else is left as it is. `forCall`
+	// says that the role is the invocant of a call: the runtime then
+	// refuses a role that asks for a method nothing gives.
+	mutating func emitPunIfRole(_ register: Register, at position: Int, forCall: Bool = false, _ runtime: inout Runtime) throws {
 		let mark = nextRegister
-		let pun = try allocate(at: position)
-		let window = try allocate(at: position)
+		// Two registers in a row: the role and what says how it is used.
+		let pun = try allocate(2, at: position)
+		let window = pun.advanced(by: 1)
 		let isRole = builder.newLabel()
 		let done = builder.newLabel()
 		builder.emit(.move, pun, register)
+		builder.emitLoadBool(window, forCall)
 		setLine(position)
-		builder.emitCallNative(runtime.roleIntrinsics.punType, pun, argumentCount: 1)
+		builder.emitCallNative(runtime.roleIntrinsics.punType, pun, argumentCount: 2)
 		builder.emitJumpIfPresent(pun, to: isRole)
 		builder.emitJump(to: done)
 		builder.bind(isRole)
@@ -1624,12 +2249,18 @@ extension CodeGenerator {
 			}
 		case .call(let call):
 			if let type = typeID(named: call.name.text, runtime), runtime.types.isRole(type) {
-				let arguments = try positionalArguments(call.arguments)
-				guard arguments.count == 1 else {
-					throw notYetImplemented("A role mixed in with other than one value for its attribute", at: position)
-				}
 				roles = [Expr(kind: .typeName(call.name), range: right.range)]
-				initial = arguments[0]
+				if call.arguments.arguments.count == 1, case .named(let named) = call.arguments.arguments[0] {
+					// `R(x => 3)`, `R(:x(3))`: the value of the pair is
+					// the value for the attribute.
+					initial = named.value
+				} else {
+					let arguments = try positionalArguments(call.arguments)
+					guard arguments.count == 1 else {
+						throw notYetImplemented("A role mixed in with other than one value for its attribute", at: position)
+					}
+					initial = arguments[0]
+				}
 			}
 		default:
 			break
@@ -1733,13 +2364,38 @@ extension CodeGenerator {
 			}
 		}
 		let operands = try mixinOperands(right, runtime)
-		let count = operands.roles.count
 		let mark = nextRegister
 		let subject = try allocate(at: position)
+		try emitExpression(left, into: subject, &runtime)
+		try emitRoleMixin(into: subject, roles: operands.roles, initial: operands.initial, inPlace: inPlace, at: position, &runtime)
+		if inPlace, case .variable(let variable) = left.kind, isReadonlyParameter(variable.text),
+			case .register(let home)? = locate(variable.text)
+		{
+			// A parameter that holds its argument without a container: a
+			// number or a string with the roles is a new value, which the
+			// parameter stands for from here on. The variable of the
+			// caller keeps what it had. An object changed in place is the
+			// same object, and the move changes nothing.
+			builder.emit(.move, home, subject)
+		}
+		builder.emit(.move, target, subject)
+		release(to: mark)
+	}
+
+	// The roles of a mixin given to what `subject` holds, a value or the
+	// variable it is in: see `emitMixin`. `subject` holds the object with
+	// the roles afterwards, and has to lie below every register allocated
+	// here.
+	@inline(never)
+	mutating func emitRoleMixin(
+		into subject: Register, roles written: [Expr], initial: Expr?, inPlace: Bool, at position: Int, _ runtime: inout Runtime
+	) throws {
+		let operands = (roles: written, initial: initial)
+		let count = operands.roles.count
+		let mark = nextRegister
 		let mixin = try allocate(at: position)
 		let roles = try allocate(count, at: position)
 		let window = try allocate(max(count + 1, 3), at: position)
-		try emitExpression(left, into: subject, &runtime)
 		for (index, role) in operands.roles.enumerated() {
 			try emitValue(role, into: roles.advanced(by: index), &runtime)
 			builder.emit(.decont, roles.advanced(by: index), roles.advanced(by: index))
@@ -1772,7 +2428,13 @@ extension CodeGenerator {
 			setLine(position)
 			builder.emitCallNative(runtime.roleIntrinsics.setMixinValue, window, argumentCount: 3)
 		}
-		builder.emit(.move, target, subject)
+		// An attribute the roles require is asked about now, with the
+		// value from the parentheses in place.
+		if let required = runtime.findRoutine(Runtime.requireMixinAttributesRoutineName) {
+			builder.emit(.move, window, subject)
+			setLine(position)
+			builder.emitCallNative(required, window, argumentCount: 1)
+		}
 		release(to: mark)
 	}
 
@@ -2081,6 +2743,7 @@ extension CodeGenerator {
 		guard let type = roleTypes[position] else {
 			throw internalError("The role '\(declaration.name.text)' was not declared", at: position)
 		}
+		try emitRoleTraits(declaration, type, &runtime)
 		let pooled = builder.constant(typeObject: type)
 		builder.emit(.loadConst, target, pooled)
 	}

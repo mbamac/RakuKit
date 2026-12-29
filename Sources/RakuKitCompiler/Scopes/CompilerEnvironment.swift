@@ -118,6 +118,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// brought into it, in the order they were announced; of several
 		// with one category and symbol only the one announced last.
 		var operators: [OperatorEntry] = []
+		// The words that declare a package the way a module asked for,
+		// which a `use` brought into this scope, in the order they came.
+		var declarators: [DeclaratorEntry] = []
 		// The routines declared here with `is export`, in source order,
 		// by name without `&`, each with the tags of all its declarations.
 		var exportedRoutines: [(name: String, tags: [String])] = []
@@ -206,6 +209,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// where it stands. The generator of the unit runs them once it has
 	// declared the classes (`CodeGenerator.runClassBegins`).
 	var classBegins: [(phaser: StatementPrefix, scope: ScopeID, value: Int, position: Int)] = []
+	// The classes whose body declares `method ^parameterize`, by the
+	// number of their type: the method exists only once the body has run,
+	// and `Class[…]` written in the same unit is compiled before that.
+	var selfParameterizing: Set<UInt32> = []
 	// The `END` blocks written in code that ran, or waits to run, while
 	// the unit is read: the closure of each, kept alive by one of the
 	// roots above, where it stands, and the module it belongs to. The
@@ -289,6 +296,12 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// The operators the statement `use` or `import` carried out last
 	// brought into its scope; see `importedOperators(by:)`.
 	var lastImportedOperators: [OperatorEntry] = []
+	// The same for the words that declare a package; see
+	// `importedDeclarators(by:)`.
+	var lastImportedDeclarators: [PackageDeclarator] = []
+	// False while an `import` is carried out: only `use` brings the
+	// declarators of a module.
+	var bringsDeclarators = true
 	/// True once the unit has declared or imported an operator, or was
 	/// handed one by the code it is compiled for: only then does the
 	/// generator ask whether a use of an operator means a routine of the
@@ -978,6 +991,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	///   that does not compile or fails while it is loaded.
 	public func use(_ statement: UseStatement) throws {
 		lastImportedOperators = []
+		lastImportedDeclarators = []
+		bringsDeclarators = statement.keyword == .use
+		defer { bringsDeclarators = true }
 		switch statement.target {
 		case .version(let version):
 			let number = version.hasPrefix("v") ? String(version.dropFirst()) : version
@@ -1378,6 +1394,22 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				}
 				continue
 			}
+			if entry.name.hasPrefix(CompilerEnvironment.contextDeclaratorPrefix) {
+				// No name of the calling code: a word that declares a
+				// package there, with its metaclass, for the parser of
+				// the text.
+				let written = Array(entry.name.dropFirst(CompilerEnvironment.contextDeclaratorPrefix.count).unicodeScalars)
+				if let runtime, written.count > 2, let origin = DeclaratorEntry.Origin(mark: written[0]) {
+					var word = ""
+					word.unicodeScalars.append(contentsOf: written[2...])
+					let metaclass = runtime.pointee.heap.decont(entry.value)
+					// A type object: the table of types keeps it alive.
+					compileTimeValues.append(metaclass)
+					record.declarators.append(
+						DeclaratorEntry(word: word, origin: origin, value: CompileTimeValueID(compileTimeValues.count - 1)))
+				}
+				continue
+			}
 			if entry.name.hasPrefix(CompilerEnvironment.contextTypePrefix) {
 				// A type the calling code names otherwise than the runtime
 				// does: the text names it the same way.
@@ -1607,7 +1639,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		if CompilerEnvironment.namesClassAround(phaser) {
 			return true
 		}
-		guard current >= 0, case .classBody? = scopes[current].kind else {
+		guard current >= 0 else {
+			return false
+		}
+		if namesUnbuiltClassAround(phaser) {
+			return true
+		}
+		guard case .classBody? = scopes[current].kind else {
 			return false
 		}
 		switch phaser.body {
@@ -1616,6 +1654,41 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		case .statement(let statement):
 			return TreeSurvey.callsEval([statement])
 		}
+	}
+
+	// Whether a construct that runs while the unit is read spells out the
+	// name of a class whose body it stands in, while the runtime has not
+	// been told about that class (`class A { BEGIN { A.^name } }`). Only
+	// a construct inside the body of a class pays for the look through
+	// its statements.
+	func namesUnbuiltClassAround(_ phaser: StatementPrefix) -> Bool {
+		var unbuilt: Set<String> = []
+		var next = current
+		while next >= 0 {
+			if case .classBody(let declared)? = scopes[next].kind, declaredClass(named: declared.text, from: ScopeID(next)) == nil {
+				unbuilt.insert(declared.text)
+			}
+			next = scopes[next].parent
+		}
+		guard !unbuilt.isEmpty else {
+			return false
+		}
+		let statements: [Statement]
+		switch phaser.body {
+		case .block(let block):
+			statements = block.statements
+		case .statement(let statement):
+			statements = [statement]
+		}
+		var found = false
+		TreeSurvey.visit(statements, reach: .unit) { expression in
+			if case .typeName(let name) = expression.kind, unbuilt.contains(name.text) {
+				found = true
+			}
+		}
+		// A construct that declares classes of its own is taken to mean
+		// one of those, as for `::?CLASS`.
+		return found && TreeSurvey.typeDeclarations(in: statements).classes.isEmpty
 	}
 
 	// Stores what a construct of `classBegins` gave when it ran at last.
@@ -2194,6 +2267,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// name inside finds the circle, and the unit's `END` blocks have
 		// somewhere to go.
 		runtime.pointee.beginModule(name, sourceName: module.name)
+		let typesBefore = runtime.pointee.types.count
 		let unit: CompiledUnit
 		do {
 			unit = try Compiler.compile(module.text, name: module.name, asModule: name, in: &runtime.pointee, modules: modules)
@@ -2240,6 +2314,11 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			throw SyntaxError(.adHoc(payload: message), at: place.position, in: place.source)
 		}
 		runtime.pointee.finishModule(name)
+		// The metaclasses the unit left in its package of declarators
+		// become exports of the module, for this `use` and every later
+		// one.
+		runtime.pointee.collectDeclaratorExports(
+			ofModule: name, prefix: CompilerEnvironment.declaratorExportPrefix, typesBefore: typesBefore)
 	}
 
 	// Declares what a loaded module exports under the tags a statement
@@ -2284,6 +2363,15 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				scopes[current].variables.append(DeclaredVariable(name: export.name, scope: .my, range: range, role: .variable))
 				scopes[current].importedValues[export.name] = export.value
 			case .constant:
+				if export.name.hasPrefix(CompilerEnvironment.declaratorExportPrefix) {
+					// A metaclass the module keeps for a word that
+					// declares a package: no name of the scope either.
+					if bringsDeclarators {
+						let written = String(export.name.dropFirst(CompilerEnvironment.declaratorExportPrefix.count))
+						try importDeclarator(written, metaclass: runtime.pointee.heap.decont(export.value), at: place)
+					}
+					continue
+				}
 				if export.name.hasPrefix(CompilerEnvironment.operatorExportPrefix) {
 					// How an operator the module exports binds: no name
 					// of the scope, an entry for the parser.
@@ -2394,6 +2482,204 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			next = scopes[next].parent
 		}
 		return false
+	}
+
+	// MARK: Words of modules that declare a package
+
+	// A word that declares a package in a scope, and how it came there.
+	struct DeclaratorEntry {
+		// What the module said about the word.
+		enum Origin {
+			// The word is one of the language, and the module takes it
+			// over; a second module that does so is refused.
+			case supersede
+			// The word is new.
+			case declare
+			// Stored under a plain key in the table of the package: a
+			// word of the language taken over without any check.
+			case plain
+
+			// The letter the origin travels under in the context of a
+			// text compiled while the program runs.
+			var mark: Unicode.Scalar {
+				switch self {
+				case .supersede: return "S"
+				case .declare: return "D"
+				case .plain: return "P"
+				}
+			}
+
+			init?(mark: Unicode.Scalar) {
+				switch mark {
+				case "S": self = .supersede
+				case "D": self = .declare
+				case "P": self = .plain
+				default: return nil
+				}
+			}
+		}
+
+		var word: String
+		var origin: Origin
+		// The metaclass, among `compileTimeValues`.
+		var value: CompileTimeValueID
+	}
+
+	// What the export that carries a metaclass is named with, in front of
+	// the name of the package inside `EXPORTHOW` (empty for a plain key),
+	// `::` and the word. No constant of a program has a space in its
+	// name.
+	static let declaratorExportPrefix = "declarator "
+
+	// What a declarator of the calling place is named with in its
+	// context, in front of the letter of its origin, a space and the
+	// word; see `adoptContext`.
+	public static let contextDeclaratorPrefix = "declarator "
+
+	// The declarators a scope sees, outermost first: those of the place a
+	// text is compiled at, then those of the scopes around and of the
+	// scope itself.
+	func declaratorEntries(visibleFrom scope: Int) -> [DeclaratorEntry] {
+		var chain: [Int] = []
+		var next = scope
+		while next >= 0 {
+			chain.append(next)
+			next = scopes[next].parent
+		}
+		var visible: [DeclaratorEntry] = []
+		if let contextScope, !chain.contains(contextScope) {
+			visible += scopes[contextScope].declarators
+		}
+		for index in chain.reversed() {
+			visible += scopes[index].declarators
+		}
+		return visible
+	}
+
+	// Takes one metaclass a module exports into the current scope, or
+	// refuses it. `written` is the name of the package inside `EXPORTHOW`,
+	// `::` and the word.
+	func importDeclarator(_ written: String, metaclass: Value, at place: Place) throws {
+		var directive = ""
+		var word = written
+		if let range = written.range(of: "::") {
+			directive = String(written[..<range.lowerBound])
+			word = String(written[range.upperBound...])
+		}
+		let visible = declaratorEntries(visibleFrom: current)
+		let origin: DeclaratorEntry.Origin
+		switch directive {
+		case "":
+			guard !word.isEmpty, word == word.lowercased() else {
+				throw unknownDeclaratorDirective(word, at: place)
+			}
+			origin = .plain
+		case "SUPERSEDE":
+			guard PackageDeclarator.languageWords.contains(word) || visible.contains(where: { $0.word == word }) else {
+				throw SyntaxError(
+					.custom(
+						typeName: "X::EXPORTHOW::NothingToSupersede",
+						fields: [SyntaxError.Field("declarator", .string(word))],
+						message: "There is no package declarator '\(word)' to supersede"),
+					at: place.position, in: place.source)
+			}
+			if visible.contains(where: { $0.word == word && $0.origin != .declare }) {
+				throw declaratorConflict(directive, word, at: place)
+			}
+			origin = .supersede
+		case "DECLARE":
+			if PackageDeclarator.languageWords.contains(word) || visible.contains(where: { $0.word == word }) {
+				throw declaratorConflict(directive, word, at: place)
+			}
+			if metaclassIsOfRole(metaclass) {
+				// The word would declare roles, and what it declares is
+				// built as a class.
+				throw SyntaxError(
+					.notYetImplemented(feature: "The package declarator '\(word)' with a metaclass of roles"),
+					at: place.position, in: place.source)
+			}
+			origin = .declare
+		default:
+			throw unknownDeclaratorDirective(directive, at: place)
+		}
+		// A type object: the table of types keeps it alive.
+		compileTimeValues.append(metaclass)
+		let value = CompileTimeValueID(compileTimeValues.count - 1)
+		scopes[current].declarators.append(DeclaratorEntry(word: word, origin: origin, value: value))
+		lastImportedDeclarators.append(PackageDeclarator(word: word, metaclass: value))
+	}
+
+	// Whether a metaclass is derived from one of the kinds of metaobject
+	// a role has.
+	func metaclassIsOfRole(_ metaclass: Value) -> Bool {
+		guard let runtime else {
+			return false
+		}
+		let type = runtime.pointee.heap.typeID(of: metaclass)
+		guard type != .null else {
+			return false
+		}
+		for kind in ["ParametricRoleHOW", "ParametricRoleGroupHOW", "CurriedRoleHOW", "ConcreteRoleHOW"] {
+			if let how = runtime.pointee.findType(named: "Perl6::Metamodel::" + kind), runtime.pointee.types.isSubtype(type, of: how) {
+				return true
+			}
+		}
+		return false
+	}
+
+	func unknownDeclaratorDirective(_ directive: String, at place: Place) -> SyntaxError {
+		SyntaxError(
+			.custom(
+				typeName: "X::EXPORTHOW::InvalidDirective",
+				fields: [SyntaxError.Field("directive", .string(directive))],
+				message: "Unknown EXPORTHOW directive '\(directive)' encountered during import"),
+			at: place.position, in: place.source)
+	}
+
+	func declaratorConflict(_ directive: String, _ word: String, at place: Place) -> SyntaxError {
+		SyntaxError(
+			.custom(
+				typeName: "X::EXPORTHOW::Conflict",
+				fields: [SyntaxError.Field("directive", .string(directive)), SyntaxError.Field("declarator", .string(word))],
+				message: "'EXPORTHOW::\(directive)::\(word)' conflicts with an existing meta-object imported into this lexical scope"),
+			at: place.position, in: place.source)
+	}
+
+	/// The words that declare a package which the statement carried out
+	/// last brought into its scope, each with its metaclass.
+	public func importedDeclarators(by statement: UseStatement) -> [PackageDeclarator] {
+		lastImportedDeclarators
+	}
+
+	/// The words that declare a package a unit starts with: those of the
+	/// place a text is compiled at while the program runs.
+	public func visibleDeclarators() -> [PackageDeclarator] {
+		guard let contextScope else {
+			return []
+		}
+		var visible: [PackageDeclarator] = []
+		for entry in scopes[contextScope].declarators {
+			visible.append(PackageDeclarator(word: entry.word, metaclass: entry.value))
+		}
+		return visible
+	}
+
+	/// The words that declare a package in a scope and the scopes around
+	/// it, outermost first, each as the name it travels under in the
+	/// context of a text compiled from that scope
+	/// (``contextDeclaratorPrefix``) with its metaclass.
+	public func declarators(visibleFrom scope: ScopeID) -> [(name: String, metaclass: Value)] {
+		var found: [(name: String, metaclass: Value)] = []
+		for entry in declaratorEntries(visibleFrom: scope.rawValue) {
+			guard let metaclass = compileTimeValue(entry.value) else {
+				continue
+			}
+			var name = CompilerEnvironment.contextDeclaratorPrefix
+			name.unicodeScalars.append(entry.origin.mark)
+			name += " " + entry.word
+			found.append((name: name, metaclass: metaclass))
+		}
+		return found
 	}
 
 	/// The operators the statement carried out last brought into its

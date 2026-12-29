@@ -192,10 +192,8 @@ struct ClassRedeclarationProgramTests {
 	]
 
 	@Test("a method of the metaobject is declared once", arguments: ClassRedeclarationProgramTests.metaDuplicateCases)
-	func metaDuplicate(_ testCase: RaisedCase) {
-		withKnownIssue("methods of the metaobject, declared with ^, are not supported") {
-			try expectRaised(testCase)
-		}
+	func metaDuplicate(_ testCase: RaisedCase) throws {
+		try expectRaised(testCase)
 	}
 
 	static let classAttributeCases: [PrintedCase] = [

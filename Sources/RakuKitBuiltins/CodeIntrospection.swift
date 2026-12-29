@@ -16,6 +16,11 @@ enum CodeIntrospection {
 		runtime.addMethod("count", to: .code, codeCount)
 		runtime.addMethod("arity", to: .code, codeArity)
 		runtime.addMethod("can", to: .mu, muCan)
+		// In the place of the method of the runtime, which has no list to
+		// give for a method written in Swift.
+		if let how = runtime.findType(named: "Perl6::Metamodel::ClassHOW") {
+			runtime.addMethod("can", to: how, howCan)
+		}
 	}
 
 	// Installed after the other built-ins, so that the native functions
@@ -527,33 +532,56 @@ enum CodeIntrospection {
 		guard runtime.heap.isClosure(invocant) || runtime.heap.isCode(invocant) else {
 			throw runtime.fail(.invalidOperand, "name needs code, not \(runtime.typeName(of: invocant))")
 		}
+		// A regex that is a method goes by the name of the method.
+		if let rule = runtime.ruleName(of: invocant) {
+			return runtime.heap.makeStr(rule)
+		}
 		let code = runtime.heap.code(of: invocant.ref)
 		return runtime.heap.makeStr(runtime.heap.name(ofCode: code))
 	}
 
 	// `$object.can('name')`, the same list `.^can` gives: the methods a call
-	// under the name could reach, the one it would run first. A method
-	// written in Swift is no value a program can hold, so when such methods
-	// are all there is the answer is `True`.
+	// under the name could reach, the one it would run first.
 	static func muCan(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "can", &runtime)
-		let text = try runtime.stringify(arguments[1])
-		guard let name = runtime.symbols.lookup(text) else {
-			return runtime.makeList([])
-		}
 		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
-		var methods: [Value] = []
-		var native = false
+		return try methodList(&runtime, arguments[1], of: type)
+	}
+
+	// `.^can('name')`: the metaobject, the object asked about, the name.
+	static func howCan(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(3, arguments, "can", &runtime)
+		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[1]))
+		return try methodList(&runtime, arguments[2], of: type)
+	}
+
+	// One method for every type that has one of the name. A method written
+	// in Swift is given as the code `.^lookup` of that type gives for it.
+	static func methodList(_ runtime: inout Runtime, _ wanted: Value, of type: TypeID) throws(Raise) -> Value {
+		let text = try runtime.stringify(wanted)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let list = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		guard let name = runtime.symbols.lookup(text) else {
+			return list
+		}
 		for entry in runtime.methodsAnswering(name, in: type) {
-			if entry.kind == .code {
-				methods.append(.object(entry.code))
-			} else {
-				native = true
-			}
+			runtime.listPush(list, try methodValue(&runtime, entry, text))
 		}
-		if methods.isEmpty && native {
-			return .bool(true)
+		return list
+	}
+
+	// A method of a type as a value a program can hold, the same one
+	// `.^lookup` gives. Code is kept alive by its type, the value of a
+	// method written in Swift by the runtime. Asked directly, not by a
+	// call of `lookup`: `.can` is asked inside `map` and `grep`.
+	static func methodValue(_ runtime: inout Runtime, _ entry: MethodEntry, _ text: String) throws(Raise) -> Value {
+		if entry.kind == .code {
+			return .object(entry.code)
 		}
-		return runtime.makeList(methods)
+		guard let value = runtime.callableValue(of: entry.native, named: text, ofMethod: true) else {
+			throw runtime.raise(.notYetImplemented, "The built-in method '\(text)' as a value not yet implemented. Sorry.")
+		}
+		return value
 	}
 }

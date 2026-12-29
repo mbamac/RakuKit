@@ -1,0 +1,3 @@
+# Checks mixins of parameterized roles. The overlay is needed so that the two
+# .does checks count as ordinary assertions: they pass.
+~~ ok !$d.HOW.does($d, InitialAttribBoth["type1", "name1"]),

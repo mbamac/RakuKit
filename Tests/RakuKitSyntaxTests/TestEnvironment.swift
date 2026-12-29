@@ -292,6 +292,30 @@ final class TestEnvironment: CompilationEnvironment {
 		return enclosing
 	}
 
+	/// The package declarators each module gives, by the name of the module.
+	var declaratorsByModule: [String: [PackageDeclarator]] = [:]
+
+	/// The package declarators in effect where the text is compiled.
+	var declaratorsAtStart: [PackageDeclarator] = []
+
+	/// Whether a `trait_mod:<is>` of another unit is in sight.
+	var traitModifiers = false
+
+	func visibleDeclarators() -> [PackageDeclarator] {
+		return declaratorsAtStart
+	}
+
+	func importedDeclarators(by statement: UseStatement) -> [PackageDeclarator] {
+		guard case .module(let name) = statement.target else {
+			return []
+		}
+		return declaratorsByModule[name.text] ?? []
+	}
+
+	func traitModifiersAreVisible() -> Bool {
+		return traitModifiers
+	}
+
 	/// The named sequences this environment knows, by name in capitals with single spaces.
 	static let namedSequences: [String: String] = [
 		"LATIN SMALL LETTER A WITH MACRON AND GRAVE": "\u{101}\u{300}",

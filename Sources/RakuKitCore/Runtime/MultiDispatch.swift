@@ -1165,7 +1165,7 @@ extension Runtime {
 			return false
 		}
 		for parameter in info.pointee.owner.parameters where parameter.isConstrained {
-			if !onlyCoerces(parameter) {
+			if !onlyCoerces(parameter) && !Runtime.onlyCapturesType(parameter) {
 				return true
 			}
 		}
@@ -1264,6 +1264,14 @@ extension Runtime {
 		return .null
 	}
 
+	// Whether what makes a parameter more than its type is only that it
+	// names the type of its argument (`::T`): that takes every argument
+	// the type takes, so it orders nothing among the candidates.
+	static func onlyCapturesType(_ parameter: ParameterInfo) -> Bool {
+		!parameter.typeCaptureNames.isEmpty && parameter.constraint < 0 && !parameter.isLiteral && !parameter.hasShape
+			&& !parameter.shown.contains(" where ")
+	}
+
 	// `asSource` reads a coercing parameter as one of the type the
 	// coercion starts from; without it, as one of the type it ends in.
 	mutating func candidateShape(_ candidate: ObjRef, asSource: Bool = true) -> CandidateShape {
@@ -1272,7 +1280,8 @@ extension Runtime {
 		let flags = SignatureFlags(rawValue: info.pointee.signatureFlags)
 		var positional: [CandidateShape.Position] = []
 		var declines = false
-		for parameter in info.pointee.owner.parameters where parameter.isConstrained && !onlyCoerces(parameter) {
+		for parameter in info.pointee.owner.parameters
+		where parameter.isConstrained && !onlyCoerces(parameter) && !Runtime.onlyCapturesType(parameter) {
 			declines = true
 		}
 		for parameter in info.pointee.owner.parameters.prefix(Int(info.pointee.positionalCount)) {
@@ -1304,7 +1313,8 @@ extension Runtime {
 				// A parameter that looks into its argument (`Int @a`,
 				// `&f:(Int)`) takes less than its sigil says, like one
 				// with a condition. A coercion alone is no condition.
-				isConstrained: (parameter.isConstrained && !onlyCoerces(parameter)) || parameter.checksElements
+				isConstrained: (parameter.isConstrained && !onlyCoerces(parameter) && !Runtime.onlyCapturesType(parameter))
+					|| parameter.checksElements
 					|| (parameter.sigil == .code && parameter.subSignature >= 0),
 				isRW: parameter.isRW,
 				isOpenInvocant: isOpenInvocant

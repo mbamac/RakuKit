@@ -601,18 +601,24 @@ extension Runtime {
 		return callableValue(of: native, named: name)
 	}
 
-	// A native function as a value that can be called: code that hands
-	// every argument it is called with, as it was passed, to the
-	// function. Made once for each function and kept. A built-in routine
-	// by its name, and a built-in method called by a qualified name
-	// (`self.Mu::WHICH`), whose first argument is the invocant.
-	//
-	// `ofMethod` says that the function is a method. It is then handed its
-	// invocant without a container, as a call by name hands it over: a
-	// native method asks its first argument what it is and reads no
-	// container. A routine gets every argument as it was passed. The two
-	// never share a function, so the value kept for one is right for it.
-	mutating func callableValue(of native: NativeID, named name: String, ofMethod: Bool = false) -> Value? {
+	/// A native function as a value that can be called: code that hands
+	/// every argument it is called with, as it was passed, to the
+	/// function. Made once for each function and kept. A built-in routine
+	/// by its name, and a built-in method called by a qualified name
+	/// (`self.Mu::WHICH`), whose first argument is the invocant.
+	///
+	/// - Parameters:
+	///   - native: The function.
+	///   - name: What the value goes by.
+	///   - ofMethod: Says that the function is a method. It is then handed
+	///     its invocant without a container, as a call by name hands it
+	///     over: a native method asks its first argument what it is and
+	///     reads no container. A routine gets every argument as it was
+	///     passed. The two never share a function, so the value kept for
+	///     one is right for it.
+	/// - Returns: The value, kept alive by the runtime; `nil` when no code
+	///   can be assembled.
+	public mutating func callableValue(of native: NativeID, named name: String, ofMethod: Bool = false) -> Value? {
 		if let root = operatorValues[native.raw] {
 			return heap.permanentRoot(root)
 		}
@@ -644,6 +650,14 @@ extension Runtime {
 		}
 		heap.protect(.object(code))
 		let closure = makeClosure(of: code)
+		if ofMethod {
+			// The value a program holds is a `Method`. The code stays that
+			// of a routine: it is handed its invocant like any argument
+			// and has no class to go on to, which is what the binder and
+			// the words that defer read from the code. Nothing is
+			// allocated between the closure and this.
+			heap.headerPointer(Int(closure.ref.index)).pointee.typeID = .method
+		}
 		operatorValues[native.raw] = heap.addPermanentRoot(closure)
 		return closure
 	}

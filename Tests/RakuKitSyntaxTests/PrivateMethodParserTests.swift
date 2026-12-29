@@ -367,8 +367,8 @@ struct PrivateMethodDeclarationParserTests {
 		#expect(rejected?.primary.message == "Private method 'p' already declared in package A")
 	}
 
-	@Test("a method of the metaobject is not implemented")
-	func metaobjectMethod() {
-		#expect(failure(of: "class A { method ^m($o) { } }")?.typeName == "X::NYI")
+	@Test("the mark of a method of the metaobject is not the mark of a private method")
+	func metaobjectMethod() throws {
+		#expect(try tree("class A { method ^m($o) { } }") == "(class A (block (method ^m (sig (param $o)) (block))))")
 	}
 }

@@ -65,15 +65,15 @@ struct DynamicVariableSemanticsTests {
 	}
 
 	static let errors: [RuntimeErrorCase] = [
-		RuntimeErrorCase("$*nope", "X::Dynamic::NotFound", "Dynamic variable $*nope not found"),
+		RuntimeErrorCase("$*nope; 1", "X::Dynamic::NotFound", "Dynamic variable $*nope not found"),
 		RuntimeErrorCase("$*nope + 1", "X::Dynamic::NotFound", "Dynamic variable $*nope not found"),
 		RuntimeErrorCase("$*nope = 5", "X::Dynamic::NotFound", "Dynamic variable $*nope not found"),
-		RuntimeErrorCase("sub f { $*nope }; f()", "X::Dynamic::NotFound", "Dynamic variable $*nope not found"),
-		RuntimeErrorCase("my $c; sub mk { my $*d = 'in'; $c = { $*d } }; mk(); $c()", "X::Dynamic::NotFound", "Dynamic variable $*d not found"),
+		RuntimeErrorCase("sub f { $*nope }; f() + 1", "X::Dynamic::NotFound", "Dynamic variable $*nope not found"),
+		RuntimeErrorCase("my $c; sub mk { my $*d = 'in'; $c = { $*d } }; mk(); $c() + 1", "X::Dynamic::NotFound", "Dynamic variable $*d not found"),
 		RuntimeErrorCase("sub f($*sig) { $*sig = 5 }; f(1)", "X::AdHoc", "Cannot assign to a readonly variable or a value"),
 	]
 
-	@Test("a dynamic variable nobody declared is an error when it is read, and a parameter of that kind is read-only", arguments: HeapMode.allCases, DynamicVariableSemanticsTests.errors)
+	@Test("a dynamic variable nobody declared is an error when its value is used, and a parameter of that kind is read-only", arguments: HeapMode.allCases, DynamicVariableSemanticsTests.errors)
 	func runtimeError(_ mode: HeapMode, _ testCase: RuntimeErrorCase) throws {
 		try expectFault(testCase, mode)
 	}

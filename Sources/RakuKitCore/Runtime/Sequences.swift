@@ -257,6 +257,12 @@ final class ProducerRegistry {
 	// to tell so (`forgetStoppedReaders`). A producer is held and not its
 	// `Seq`, which may be freed in between.
 	var stopped: [Producer] = []
+	// The cells that hold the slots of objects without room for them, by
+	// the place of the object, and the kind of their payload; see
+	// `SlotExtensions.swift`. They are here because they are reported in
+	// the same round as the tasks of the producers.
+	var extensions: [UInt32: UInt32] = [:]
+	var extensionKind = PayloadKind.null
 
 	// How many tasks are kept for reuse.
 	static let poolLimit = 64
@@ -1435,6 +1441,10 @@ extension Runtime {
 		while foundMore {
 			foundMore = false
 			heap.traceReported()
+			// The slots kept beside an object live as long as the object.
+			if registry.reportSlotExtensions(&heap) {
+				foundMore = true
+			}
 			for producer in registry.producers where !producer.isReported && !producer.isOrphaned {
 				guard let task = producer.task, heap.isMarked(producer.owner) else {
 					continue

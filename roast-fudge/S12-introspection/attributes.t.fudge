@@ -1,0 +1,4 @@
+# Checks attribute introspection through .^attributes. The overlay is needed so
+# that the :tree block and the container shape assertion run: both pass.
+~~ {
+~~ is-deeply RT131174.^attributes[0].container.shape, (2,),

@@ -1046,9 +1046,11 @@ struct VMLeaveSurroundingsTests {
 		let owner = try assembleOwner(&runtime, callee: scope)
 		let outcome = runCodeKeepingResult(&runtime, owner)
 		let result = try ownerResult(&runtime, outcome)
-		let message = runtime.exceptionMessage(of: result.error)
-		#expect(log.texts.isEmpty)
-		#expect(message == "Dynamic variable $*x not found")
+		let errorIsException = runtime.isException(result.error)
+		// What is found is no text: a `Failure` stands for a variable that
+		// is not there, and nothing is thrown while nobody uses it.
+		#expect(log.texts == ["?"])
+		#expect(!errorIsException)
 	}
 
 	@Test(arguments: HeapMode.allCases)

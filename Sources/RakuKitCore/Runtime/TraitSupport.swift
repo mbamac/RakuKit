@@ -16,6 +16,18 @@ extension Runtime {
 	/// returns the routine otherwise. No program can write the name.
 	public static let traitCheckRoutineName = "trait check"
 
+	/// The name of the routine that tells how a trait whose word names a
+	/// type is applied: seven arguments, the routine `trait_mod:<is>` in
+	/// sight or `False` when there is none, the object being declared,
+	/// the type object, the value written behind the word, whether one
+	/// was written, and the two texts of ``traitCheckRoutineName``. It
+	/// returns `True` when a candidate takes the object, the type and,
+	/// when one was written, the value by position; `False` when none
+	/// does and the type is a role, which is then mixed into the object;
+	/// and throws `X::Comp::Trait::Unknown` otherwise. No program can
+	/// write the name.
+	public static let typeTraitCheckRoutineName = "type trait check"
+
 	/// The name of the routine that makes the object that stands for an
 	/// attribute of a class being built: three arguments, the type object
 	/// of the class, the index of the attribute among those the class
@@ -238,13 +250,59 @@ enum CoreTraitSupport {
 		return arguments[0]
 	}
 
+	// See `Runtime.typeTraitCheckRoutineName`.
+	static func typeTraitCheck(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(7, arguments, Runtime.typeTraitCheckRoutineName, &runtime)
+		// The texts are copied out of the heap before anything is asked.
+		let declaring = try runtime.stringify(arguments[5])
+		let expecting = try runtime.stringify(arguments[6])
+		let routine = runtime.heap.decont(arguments[0])
+		let type = runtime.heap.decont(arguments[2])
+		if runtime.heap.isDispatcher(routine) || runtime.heap.isInvocable(routine) {
+			var given = [runtime.heap.decont(arguments[1]), type]
+			if runtime.heap.decont(arguments[4]) == .bool(true) {
+				given.append(runtime.heap.decont(arguments[3]))
+			}
+			// The arguments lie in registers of the caller.
+			if !(try runtime.acceptingCandidates(of: routine, given)).isEmpty {
+				return .bool(true)
+			}
+		}
+		let named = runtime.heap.typeID(of: type)
+		// A role nothing takes is mixed into what is declared, except into
+		// a type: a class or a role with a role mixed into its type
+		// object would pass without a word for a trait nothing knows.
+		if named != .null, runtime.types.isRole(named), declaring != "class", declaring != "role" {
+			return .bool(false)
+		}
+		let word = runtime.typeName(of: type)
+		throw runtime.raise(
+			ExceptionName("X::Comp::Trait::Unknown"),
+			"Can't use unknown trait 'is' -> '\(word)' in \(declaring) declaration.",
+			fields: [
+				FaultField("type", .string("is")),
+				FaultField("subtype", .string(word)),
+				FaultField("declaring", .string(declaring)),
+				FaultField("highexpect", .string(expecting)),
+			]
+		)
+	}
+
 	static func attributeObject(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(3, arguments, Runtime.attributeObjectRoutineName, &runtime)
-		let type = try CoreClasses.typeArgument(&runtime, arguments[0], Runtime.attributeObjectRoutineName)
-		guard arguments[1].isInt, Int(arguments[1].intValue) >= 0, Int(arguments[1].intValue) < runtime.types.attributes(of: type).count else {
+		var type = try CoreClasses.typeArgument(&runtime, arguments[0], Runtime.attributeObjectRoutineName)
+		var index = arguments[1].isInt ? Int(arguments[1].intValue) : -1
+		if index > Int(UInt32.max) {
+			// The key of the attribute in the place of its index, which
+			// is all the body of a role knows: it names the class too.
+			let place = try CoreClasses.keyArgument(&runtime, arguments[1], Runtime.attributeObjectRoutineName)
+			type = place.owner
+			index = place.index
+		}
+		guard index >= 0, index < runtime.types.attributes(of: type).count else {
 			throw runtime.fail(.invalidOperand, "\(Runtime.attributeObjectRoutineName) needs the index of an attribute")
 		}
-		let object = runtime.makeAttributeObject(declaredBy: type, index: Int(arguments[1].intValue))
+		let object = runtime.makeAttributeObject(declaredBy: type, index: index)
 		// Nothing is allocated between the making and the store.
 		runtime.heap.setField(object.ref, AttributeObjectLayout.readWrite, .bool(arguments[2] == .bool(true)))
 		return object
@@ -253,6 +311,24 @@ enum CoreTraitSupport {
 	static func accessorChoice(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(3, arguments, Runtime.accessorChoiceRoutineName, &runtime)
 		let flag = try CoreRoles.attributeField(&runtime, arguments, AttributeObjectLayout.readWrite)
+		if flag != .bool(true) {
+			// A container a trait mixed roles into is what the accessor
+			// gives, roles and all: without the container nothing could
+			// ask it for what the roles brought.
+			let key = runtime.heap.field(arguments[0].ref, AttributeObjectLayout.key)
+			if key.isInt {
+				let place = try CoreClasses.keyArgument(&runtime, key, Runtime.accessorChoiceRoutineName)
+				// Nearly every attribute has no model: that is asked of
+				// the record of the class, and the model only when
+				// there is one.
+				if let info = runtime.types.classInfo(place.owner), place.index >= 0, place.index < info.pointee.attributes.count {
+					let held = info.pointee.attributes[place.index].containerType
+					if !held.isNull, runtime.isContainerCell(.object(held)) {
+						return arguments[2]
+					}
+				}
+			}
+		}
 		return flag == .bool(true) ? arguments[2] : arguments[1]
 	}
 
@@ -310,9 +386,30 @@ enum CoreTraitSupport {
 
 	// `apply_handles`: called with the class once the accessor of the
 	// attribute is there. A role mixed into the attribute by a trait
-	// replaces it; by itself it does nothing.
+	// replaces it. By itself it settles what the traits did to the array
+	// or hash `container` handed out: one that got roles mixed in becomes
+	// the model of the containers of the attribute
+	// (`ContainerMixins.swift`).
 	static func attributeApplyHandles(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		runtime.nilValue
+		let described = arguments.count > 0 ? runtime.heap.decont(arguments[0]) : Value.absent
+		guard described.isObject, !runtime.heap.header(of: described.ref).isTypeObject,
+			runtime.heap.aux(of: described.ref) & AttributeMark.relocated == 0,
+			Int(runtime.heap.header(of: described.ref).fieldCount) > AttributeObjectLayout.probe
+		else {
+			return runtime.nilValue
+		}
+		let probe = runtime.heap.field(described.ref, AttributeObjectLayout.probe)
+		guard probe.isObject else {
+			return runtime.nilValue
+		}
+		runtime.heap.setField(described.ref, AttributeObjectLayout.probe, .absent)
+		let key = runtime.heap.field(described.ref, AttributeObjectLayout.key)
+		guard key.isInt, runtime.isMixedContainerModel(probe) else {
+			return runtime.nilValue
+		}
+		let place = try CoreClasses.keyArgument(&runtime, key, "apply_handles")
+		runtime.adoptContainerModel(probe.ref, forAttribute: place.index, of: place.owner)
+		return runtime.nilValue
 	}
 
 	// MARK: The object of a variable

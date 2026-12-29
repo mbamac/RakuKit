@@ -554,6 +554,19 @@ extension Parser {
 		return nil
 	}
 
+	/// Refuses `HOW` and `WHAT` as the name behind `.^`: these two are no
+	/// methods, they ask the value itself, so the metaobject has nothing
+	/// to call.
+	/// - Parameters:
+	///   - name: The name written behind the mark.
+	///   - position: Where the name starts.
+	@inline(never)
+	func refuseMacroOfMetaobject(_ name: String, at position: Int) throws {
+		if name == "HOW" || name == "WHAT" {
+			throw makeError(.adHoc(payload: "Cannot use .^ on a non-identifier method call"), at: position)
+		}
+	}
+
 	/// Parses `$.^name`: the method `name` of the metaobject, called for
 	/// the invocant as `self.^name` calls it, with arguments that may
 	/// follow. The cursor is on the sigil at `start`.
@@ -569,6 +582,7 @@ extension Parser {
 		if suffix.qualifier != nil {
 			throw notYetImplemented("Package-qualified names of metaobject methods", at: start)
 		}
+		try refuseMacroOfMetaobject(suffix.name, at: start + 3)
 		// The invocant is not written: it has no width.
 		let invocant = Expr(kind: .selfReference, range: SourceRange(start, start))
 		return Parser.apply(.metaMethodCall(suffix), to: invocant)
@@ -1077,6 +1091,15 @@ extension Parser {
 					enclosingObject.isRole ? .composingClass(enclosingObject.name) : .currentClass(enclosingObject.name)
 				return Expr(kind: kind, range: range)
 			}
+		}
+		if written.hasPrefix("::") {
+			// Written as the name of a type, it is a name nothing has.
+			throw makeError(
+				.custom(
+					typeName: "X::NoSuchSymbol",
+					fields: [SyntaxError.Field("symbol", .string(written))],
+					message: "No such symbol '\(written)'"),
+				at: range.lowerBound)
 		}
 		throw makeError(.undeclared(what: "Variable", symbol: written), at: range.lowerBound)
 	}
@@ -1854,7 +1877,16 @@ extension Parser {
 			lexer.position = end
 			return try parseEnumDeclaration(start: start, scope: nil)
 		default:
-			break
+			// A word a module added declares the way `class` does.
+			if let declarator = addedDeclarator(word) {
+				lexer.position = end
+				return try parseClassDeclaration(start: start, scope: nil, declarator: declarator)
+			}
+			if next == ";", !packageDeclarators.isEmpty, packageDeclarators[word.text] != nil,
+				!PackageDeclarator.languageWords.contains(word.text)
+			{
+				throw makeError(.adHoc(payload: "Whitespace required after keyword '\(word.text)'"), at: end)
+			}
 		}
 		return nil
 	}
@@ -2200,19 +2232,31 @@ extension Parser {
 	/// needed, and a subscript after the colons (`Foo::<&bar>`) is an
 	/// ordinary subscript of the table.
 	mutating func parsePackageTerm(_ name: Name, start: Int, nameEnd: Int) throws -> TermResult {
-		guard environment.classify(name) == .type else {
+		// A package or a module the text declared is asked the same
+		// question; it is named the way it is where it stands alone, as
+		// a call without arguments.
+		let isType = environment.classify(name) == .type
+		guard isType || declaredPackageKeywords[name.text] != nil else {
 			throw notYetImplemented("Packages that are not declared as values", at: start)
 		}
 		let end = nameEnd + 2
 		let after = lexer.scalar(at: end)
-		if after == "(" {
+		if after == "(" && isType {
 			return try parseComputedPackageMember(of: name, start: start, nameEnd: nameEnd)
 		}
-		if Sigil(scalar: after) != nil {
+		if Sigil(scalar: after) != nil || after == "(" {
 			throw notYetImplemented("Lookups in a package by a computed name", at: start)
 		}
 		lexer.position = end
-		let package = Expr(kind: .typeName(name), range: SourceRange(start, nameEnd))
+		let nameRange = SourceRange(start, nameEnd)
+		let package: Expr
+		if isType {
+			package = Expr(kind: .typeName(name), range: nameRange)
+		} else {
+			let named = Call(
+				name: name, nameRange: nameRange, arguments: ArgumentList(arguments: [], range: SourceRange(nameEnd, nameEnd)))
+			package = Expr(kind: .call(named), range: nameRange)
+		}
 		let call = MethodCall(
 			invocant: package, name: "WHO", nameRange: SourceRange(nameEnd, end),
 			arguments: ArgumentList(arguments: [], range: SourceRange(end, end)))
@@ -3207,6 +3251,10 @@ extension Parser {
 		if after == "^" {
 			// A method of the metaobject; the name follows the caret directly.
 			guard CharacterClass.isIdentifierStart(lexer.peek(2)) else {
+				if CharacterClass.isOne(lexer.peek(2), of: "$&\"'") {
+					// The name of the method held by a variable or a text.
+					throw notYetImplemented("Methods of the metaobject called by a computed name", at: start)
+				}
 				throw makeError(.malformed(what: "postfix call"), at: start + 1)
 			}
 			lexer.advance(2)
@@ -3214,6 +3262,7 @@ extension Parser {
 			if suffix.qualifier != nil {
 				throw notYetImplemented("Package-qualified names of metaobject methods", at: start)
 			}
+			try refuseMacroOfMetaobject(suffix.name, at: start + 2)
 			return .metaMethodCall(suffix)
 		}
 		if after == "&" && CharacterClass.isIdentifierStart(lexer.peek(2)) {
@@ -4389,6 +4438,11 @@ extension Parser {
 				start: start, keyword: word.text == "method" ? .method : .submethod, scope: scope,
 				multiplicity: .single)
 		default:
+			// A word a module added declares the way `class` does.
+			if let declarator = addedDeclarator(word) {
+				lexer.position = word.end
+				return try parseClassDeclaration(start: start, scope: scope, declarator: declarator)
+			}
 			return nil
 		}
 	}
@@ -4591,6 +4645,10 @@ extension Parser {
 				throw makeError(.malformed(what: scope.rawValue), at: keywordEnd)
 			}
 			throw notYetImplemented("Special variables in declarations", at: lexer.position)
+		}
+		if scope == .our {
+			// The body of a role has no package for the variable.
+			try checkPackageScope(scope, declaring: "variable", at: variable.range.lowerBound)
 		}
 		if variable.isQualified && type == nil && scope != .state {
 			// The variable of a package has one container whoever names
@@ -5021,10 +5079,12 @@ extension Parser {
 			} else if sigil == .array || sigil == .hash, let type = try parseContainerType(at: probe.position) {
 				try setContainerType(type, in: &traits, at: variableStart)
 			} else if declaresTraitModifiers, !Parser.variableTraitNames.contains(written.text),
-				environment.classify(Name(written.text)) != .type
+				environment.classify(Name(written.text)) != .type || typeTraitTakesValue(at: probe.position)
 			{
 				// A trait of the program's own: the routine the program
-				// declared for such traits is asked about it.
+				// declared for such traits is asked about it. A type as
+				// the word is one only with a value in parentheses; alone
+				// it is the type the variable is an object of.
 				lexer.position = traitStart
 				guard let custom = try parseCustomTrait(traitStart: traitStart) else {
 					throw notYetImplemented("Traits on variables", at: traitStart)
@@ -5092,6 +5152,26 @@ extension Parser {
 			throw makeError(Parser.conflictingTypes(outer: outer, inner: type), at: position)
 		}
 		traits.containerType = type
+	}
+
+	/// Whether the word after the `is` of a declared variable names a type
+	/// and takes a value in parentheses, as in `is doc('text')` with a
+	/// role `doc`: a trait for the routine the program declares for traits,
+	/// which gets the type and the value. Parentheses that hold a type
+	/// make a coercion type instead. The cursor is left where it was.
+	/// - Parameter position: Where the word after `is` starts.
+	@inline(never)
+	mutating func typeTraitTakesValue(at position: Int) -> Bool {
+		let saved = lexer.position
+		defer { lexer.position = saved }
+		lexer.position = position
+		guard let (name, nameEnd) = peekQualifiedName(), environment.classify(name) == .type,
+			lexer.scalar(at: nameEnd) == "("
+		else {
+			return false
+		}
+		lexer.position = nameEnd
+		return parseCoercionSuffix() == nil
 	}
 
 	/// Parses the name of a type after the `is` of a declared array or
@@ -6281,6 +6361,11 @@ extension Parser {
 	) throws -> TermResult {
 		let keywordEnd = lexer.position
 		let keywordStart = keywordEnd - "constant".unicodeScalars.count
+		if scope == nil || scope == .our {
+			// Without `my` a constant belongs to the package, and the
+			// body of a role has none.
+			try checkPackageScope(scope, declaring: "constant", at: keywordEnd)
+		}
 		let missingInitializer = SyntaxError.Kind.missing(what: "initializer on constant declaration")
 		try lexer.skipWhitespace()
 		let target: ConstantTarget

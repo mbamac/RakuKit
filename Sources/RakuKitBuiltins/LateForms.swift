@@ -45,6 +45,9 @@ enum LateForms {
 		runtime.addMethod("return", to: .mu, muReturn)
 		runtime.addMethod("return-rw", to: .mu, muReturn)
 		runtime.addMethod("Stringy", to: .mu, muStringy)
+		runtime.addMethod("Real", to: .any, anyReal)
+		runtime.addMethod("DUMP", to: .mu, muDump)
+		runtime.addMethod("WHY", to: .mu, muWhy)
 		runtime.addMethod("new", to: .nilType, nilNew)
 		if let hyper = runtime.findType(named: "HyperWhatever") {
 			runtime.addMethod("new", to: hyper, cannotNew)
@@ -231,6 +234,52 @@ enum LateForms {
 		return try runtime.callMethod(runtime.symbols.intern("Str"), on: invocant)
 	}
 
+	// `Any.Real`: the real number a type object stands for. It is asked
+	// for its number first; the number then answers with its own method. An
+	// object that is no `Cool` has no real value, not even one with a
+	// `Numeric` of its own: `$object < 1` is an error for it.
+	static func anyReal(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "Real", &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if runtime.heap.isJunction(invocant) {
+			// Answered through each value of the junction.
+			throw runtime.junctionRefused(invocant)
+		}
+		if runtime.heap.isDefined(invocant) {
+			let name = runtime.typeName(of: invocant)
+			throw runtime.raise(
+				.multiNoMatch,
+				"Cannot resolve caller Real(\(name):D: ); none of these signatures matches:\n    (Mu:U \\v:: *%_)"
+			)
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let number = runtime.heap.keep(runtime.heap.decont(try runtime.callMethod(runtime.symbols.intern("Numeric"), on: invocant)))
+		// Only a number has a method of its own to go on with: anything
+		// else would come back here.
+		guard runtime.types.isSubtype(runtime.heap.typeID(of: number), of: .cool), !Support.isTypeObject(runtime, number) else {
+			return number
+		}
+		return try runtime.callMethod(runtime.symbols.intern("Real"), on: number)
+	}
+
+	// `Mu.DUMP`: a text that shows the value to somebody who debugs: the
+	// name of a type object, and what `.raku` gives for an instance.
+	static func muDump(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			return runtime.heap.makeStr(runtime.typeName(of: invocant))
+		}
+		return try runtime.callMethod(runtime.symbols.intern("raku"), on: invocant)
+	}
+
+	// `Mu.WHY`: the documentation written at the declaration. Nothing
+	// keeps any yet, so every value answers that it has none.
+	static func muWhy(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "WHY", &runtime)
+		return .object(runtime.core.anyObject)
+	}
+
 	// MARK: Bool as an enumeration
 
 	// `.key` of `True` and `False`: the name of the value. The type
@@ -329,10 +378,13 @@ enum LateForms {
 		runtime.addMethod("new", to: .code, cannotNew)
 	}
 
-	// `.^pun` is a method of the metaobject of a role alone.
+	// `.^pun` is a method of the metaobject of a role alone: of the role
+	// as declared, and of the role with its arguments given (`R[3].^pun`).
 	static func installPun(into runtime: inout Runtime) {
-		if let how = runtime.findType(named: "Perl6::Metamodel::ParametricRoleGroupHOW") {
-			runtime.addMethod("pun", to: how, howPun)
+		for kind in ["ParametricRoleGroupHOW", "CurriedRoleHOW"] {
+			if let how = runtime.findType(named: "Perl6::Metamodel::" + kind) {
+				runtime.addMethod("pun", to: how, howPun)
+			}
 		}
 	}
 
@@ -356,7 +408,8 @@ enum LateForms {
 			// The arguments of the role are kept alive by the role.
 			var passed = [typeObject]
 			passed.append(contentsOf: runtime.roleArguments(of: role))
-			_ = try runtime.call(body, passed)
+			let named = runtime.namedRoleArguments(of: role)
+			_ = try runtime.call(body, passed, named: named)
 			runtime.composeClass(pun)
 		}
 		return typeObject

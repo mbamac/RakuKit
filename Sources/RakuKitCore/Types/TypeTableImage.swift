@@ -253,6 +253,7 @@ extension TypeTable {
 			hasher.combine(attribute.descriptor.index)
 			hasher.combine(attribute.freshDescriptor.index)
 			hasher.combine(attribute.defaultThunk.index)
+			hasher.combine(attribute.object.index)
 			hasher.combine(attribute.sourceRole.raw)
 			hasher.combine(attribute.containerType.index)
 			hasher.combine(attribute.declaration.isReadonly)
@@ -291,6 +292,7 @@ extension TypeTable {
 		}
 		hasher.combine(info.pointee.punOf.raw)
 		hasher.combine(info.pointee.mixinBase.raw)
+		hasher.combine(info.pointee.metaOwner.raw)
 		hasher.combine(info.pointee.isLaidOut)
 		hasher.combine(Int(info.pointee.declarationState.rawValue))
 		hasher.combine(info.pointee.isRW)
@@ -313,6 +315,7 @@ extension TypeTable {
 		TypeTable.digest(info.pointee.trusted, into: &hasher)
 		hasher.combine(info.pointee.trustsGlobal)
 		hasher.combine(info.pointee.ignoresFallback)
+		hasher.combine(Int(info.pointee.primitive))
 	}
 
 	static func digest(_ info: UnsafeMutablePointer<RoleRecord>, into hasher: inout StateHasher) {
@@ -335,5 +338,38 @@ extension TypeTable {
 		}
 		hasher.combine(info.pointee.bodyGeneration)
 		TypeTable.digest(info.pointee.parents, into: &hasher)
+		hasher.combine(info.pointee.parentVariants.count)
+		for variant in info.pointee.parentVariants {
+			hasher.combine(Int(variant.minimum))
+			hasher.combine(Int(variant.maximum))
+			hasher.combine(Int(variant.first))
+			hasher.combine(Int(variant.count))
+		}
+		hasher.combine(info.pointee.facts != nil)
+		if let facts = info.pointee.facts {
+			hasher.combine(facts.given)
+			TypeTable.digest(facts.givenOrigins, into: &hasher)
+			hasher.combine(facts.required)
+			hasher.combine(facts.attributes)
+			hasher.combine(facts.multis)
+			hasher.combine(facts.stubbedMultis)
+			hasher.combine(facts.typeParameters)
+		}
+		TypeTable.digest(info.pointee.variants, into: &hasher)
+		hasher.combine(Int(info.pointee.variantPlace))
+		hasher.combine(info.pointee.lateMethods.count)
+		for method in info.pointee.lateMethods {
+			hasher.combine(Int(method.name.id))
+			hasher.combine(method.code.index)
+			hasher.combine(Int(method.place))
+			hasher.combine(method.isMulti)
+		}
+		hasher.combine(info.pointee.namedArguments.count)
+		for argument in info.pointee.namedArguments {
+			hasher.combine(argument)
+		}
+		for name in info.pointee.argumentNames {
+			hasher.combine(Int(name.id))
+		}
 	}
 }

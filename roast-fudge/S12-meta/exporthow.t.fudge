@@ -1,0 +1,4 @@
+# Checks that a module can supersede or declare a package declarator through
+# EXPORTHOW. The overlay is needed so that both EVAL blocks run: they pass.
+~~2 {
+~~4 {

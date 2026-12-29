@@ -45,6 +45,54 @@ extension Runtime {
 		return dispatcher(ofMethodCandidate: value) == nil ? nil : invocantType(ofMethod: value)
 	}
 
+	/// Whether a role brought a class the method it has under a name. For
+	/// who knows the class already: ``declaringType(ofMethod:)`` asks every
+	/// type there is.
+	///
+	/// Mutating only so that the call does not copy the runtime.
+	///
+	/// - Parameters:
+	///   - code: The method, as the class holds it.
+	///   - name: The name it is held under.
+	///   - type: The class.
+	public mutating func isBroughtByRole(_ code: ObjRef, named name: Symbol, to type: TypeID) -> Bool {
+		guard let info = types.classInfo(type) else {
+			return false
+		}
+		return info.pointee.roleMethods.contains { $0.name == name && $0.code == code }
+	}
+
+	/// The name a regex is a method under (`token TOP` in a grammar).
+	///
+	/// The code of a regex is built without the name of the method, so
+	/// the types are asked which of them holds the regex, and under what
+	/// name. Only for a value a program looks at; no call needs it.
+	///
+	/// - Parameter callable: Any value without a container.
+	/// - Returns: The name; `nil` for anything that is no regex, and for
+	///   a regex no type has as a method.
+	public func ruleName(of callable: Value) -> String? {
+		guard callable.isObject, heap.isClosure(callable) || heap.isCode(callable),
+			heap.closureType(of: heap.code(of: callable.ref)) == .regex
+		else {
+			return nil
+		}
+		// The types of the core declare no regex.
+		var raw = TypeID.submethod.raw + 1
+		let last = UInt32(types.count)
+		while raw <= last {
+			let type = TypeID(raw: raw)
+			raw += 1
+			for name in types.ownMethodNames(of: type) {
+				let own = types.ownMethod(name, of: type)
+				if own.kind == .code && own.code == callable.ref {
+					return symbols.name(of: name)
+				}
+			}
+		}
+		return nil
+	}
+
 	/// The method a `multi` candidate declared in a class belongs to.
 	///
 	/// - Parameter candidate: A closure; a container is replaced by its

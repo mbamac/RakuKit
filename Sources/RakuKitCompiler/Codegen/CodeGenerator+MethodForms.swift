@@ -95,7 +95,7 @@ extension CodeGenerator {
 		guard isWrittenAsRole(invocant, runtime), !(name.map { CodeGenerator.methodsOfRoleItself.contains($0) } ?? false) else {
 			return
 		}
-		try emitPunIfRole(register, at: position, &runtime)
+		try emitPunIfRole(register, at: position, forCall: true, &runtime)
 	}
 
 	// The question `.?name` asks in front of its call instruction: the

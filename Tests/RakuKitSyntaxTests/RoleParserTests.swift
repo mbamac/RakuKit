@@ -337,9 +337,16 @@ struct CompileTimeTypeParserTests {
 		try expectTree(testCase)
 	}
 
-	@Test("the role is unknown outside of a role", arguments: ["$?ROLE", "::?ROLE", "class C { method m { $?ROLE } }"])
+	@Test("the role is unknown outside of a role", arguments: ["$?ROLE", "class C { method m { $?ROLE } }"])
 	func roleOutsideRole(code: String) {
 		#expect(failure(of: code)?.typeName == "X::Undeclared", "parsing \(code)")
+	}
+
+	@Test("written as the name of a type, a role that is not around is a symbol nothing has", arguments: [
+		"::?ROLE", "sub f { ::?ROLE }", "module M { ::?ROLE }",
+	])
+	func roleTypeOutsideRole(code: String) {
+		#expect(failure(of: code)?.typeName == "X::NoSuchSymbol", "parsing \(code)")
 	}
 }
 

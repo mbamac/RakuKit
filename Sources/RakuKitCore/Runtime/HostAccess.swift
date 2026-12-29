@@ -181,7 +181,7 @@ extension Runtime {
 		let entry = findMethod(name, on: receiver)
 		switch entry.kind {
 		case .absent:
-			throw methodNotFound(name, receiver)
+			return try callMissingMethod(name, on: receiver, positional, named: named)
 		case .code:
 			return try call(.object(entry.code), [receiver] + positional, named: named)
 		case .native:

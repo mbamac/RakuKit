@@ -275,11 +275,13 @@ extension CodeGenerator {
 
 	// `has @.a does R`: the array or the hash of every new object is one
 	// of the class `Array+{R}`, made here once and given to the attribute
-	// as the type it is an object of. `has $.x does R`: the attribute
-	// reads, until it is given a value, as the type object of its type
-	// with the role mixed in, so a method of the role answers on it. A
-	// natively typed attribute has nothing a role could be put on. `key`
-	// holds the key of the attribute.
+	// as the type it is an object of. `has $.x does R`: the same with
+	// `Scalar+{R}`, the class of the container of the attribute in every
+	// new object; the container reads as itself until it is given a
+	// value, so a method of the role answers on it. `has &.x does R`:
+	// the attribute reads, until it is given a value, as the type object
+	// with the role mixed in. A natively typed attribute has nothing a
+	// role could be put on. `key` holds the key of the attribute.
 	@inline(never)
 	mutating func emitAttributeRoles(_ attribute: RakuKitSyntax.AttributeDeclaration, key: Register, at position: Int, _ runtime: inout Runtime) throws {
 		let roles = attribute.roles
@@ -318,12 +320,15 @@ extension CodeGenerator {
 		case .hash:
 			base = .hash
 		case .scalar:
-			if let type = attribute.type {
-				base = try declaredVariableTypes(type, &runtime).initial
-			}
+			// The roles go on the container, whatever the type of the
+			// values it holds.
+			base = .scalar
 		case .code:
 			break
 		}
+		// Whether the class made here is the type of the container of
+		// the attribute: of its array, its hash or its `Scalar`.
+		let isOnContainer = holdsElements || attribute.variable.sigil == .scalar
 		if let elementType, let type = attribute.type {
 			base = try runtime.parameterizedContainerType(
 				base, element: elementType, definedness: CodeGenerator.descriptorDefinedness(of: type))
@@ -335,7 +340,7 @@ extension CodeGenerator {
 			try emitAttributeRoleChain(roles, on: base, key: key, at: position, &runtime)
 			return
 		}
-		let tells = holdsElements ? Runtime.attributeContainerRoutineName : Runtime.attributeTraitsRoutineName
+		let tells = isOnContainer ? Runtime.attributeContainerRoutineName : Runtime.attributeTraitsRoutineName
 		guard let native = runtime.findRoutine(tells) else {
 			throw notYetImplemented("An attribute declared with 'does \(roles[0].text)'", at: roles[0].range.lowerBound)
 		}
@@ -364,7 +369,7 @@ extension CodeGenerator {
 		builder.emit(.move, window, mixin)
 		builder.emitCallNative(runtime.roleIntrinsics.finishComposedClass, window, argumentCount: 1)
 		builder.emit(.move, window, key)
-		if holdsElements {
+		if isOnContainer {
 			builder.emit(.move, window.advanced(by: 1), mixin)
 			builder.emitCallNative(native, window, argumentCount: 2)
 		} else {
@@ -374,6 +379,25 @@ extension CodeGenerator {
 			builder.emitCallNative(native, window, argumentCount: 3)
 		}
 		release(to: mark)
+	}
+
+	// Whether the roles of an attribute are on its `Scalar`: `has $.x
+	// does R` on an attribute that is not natively typed.
+	static func hasContainerRoles(_ attribute: RakuKitSyntax.AttributeDeclaration) -> Bool {
+		attribute.variable.sigil == .scalar && attribute.type?.native == nil && !attribute.roles.isEmpty
+	}
+
+	// The attribute as its accessor is compiled: one with roles on its
+	// `Scalar` gives the container, roles and all, as one declared `is
+	// rw` does; without the container nothing could ask it for what the
+	// roles brought.
+	static func givingContainerRoles(_ attribute: RakuKitSyntax.AttributeDeclaration) -> RakuKitSyntax.AttributeDeclaration {
+		guard hasContainerRoles(attribute), !attribute.isRW else {
+			return attribute
+		}
+		var giving = attribute
+		giving.isRW = true
+		return giving
 	}
 
 	// `has @.a does F does G`: the class of the array or the hash made

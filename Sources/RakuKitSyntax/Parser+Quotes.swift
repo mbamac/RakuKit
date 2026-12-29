@@ -1082,6 +1082,7 @@ extension Parser {
 					if suffix.qualifier != nil {
 						throw notYetImplemented("Package-qualified names of metaobject methods", at: start)
 					}
+					try refuseMacroOfMetaobject(suffix.name, at: suffix.nameRange.lowerBound)
 					operation = .metaMethodCall(suffix)
 				} else {
 					let suffix = try parseMethodCallSuffix(dotStart: start)

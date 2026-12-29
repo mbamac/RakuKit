@@ -501,7 +501,11 @@ enum TypeAndEquivalence {
 		if runtime.types.isRole(target) && own != target {
 			return .bool(false)
 		}
-		return .bool(runtime.types.isSubtype(own, of: target))
+		if runtime.types.isSubtype(own, of: target) {
+			return .bool(true)
+		}
+		// A role with arguments is also what its body makes it inherit from.
+		return .bool(try runtime.roleConforms(own, to: target))
 	}
 
 	// The message of a call with the wrong number of arguments: the
@@ -580,7 +584,12 @@ enum TypeAndEquivalence {
 		}
 		// The built-in roles (`Positional`, `Associative`, `Numeric`...) are
 		// types of their own; what does them is decided by `typeConforms`.
-		return runtime.typeConforms(topicType, to: selfType)
+		if runtime.typeConforms(topicType, to: selfType) {
+			return true
+		}
+		// What a role with arguments does and inherits from is known only
+		// once its body has run.
+		return try runtime.roleConforms(topicType, to: selfType, of: content)
 	}
 
 	static func muAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {

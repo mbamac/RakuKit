@@ -78,7 +78,7 @@ struct MethodStateSnapshotTests {
 	}
 
 	@Test(arguments: HeapMode.allCases)
-	func aFallbackOfTheDeclarationAnswersAndAnAddedOneDoesNot(mode: HeapMode) throws {
+	func aFallbackOfTheDeclarationAndAnAddedOneBothAnswer(mode: HeapMode) throws {
 		try written(mode, { source -> (declared: TypeID, added: TypeID) in
 			let declared = try source.declareClass(name: "A")
 			try source.addCodeMethod("FALLBACK", to: declared, try fallbackReturning(&source, declared, 1))
@@ -92,12 +92,12 @@ struct MethodStateSnapshotTests {
 			try #require(outcome.failure == nil, "\(outcome)")
 			return (declared, added)
 		}, { copy, made in
-			let answering = try madeInstance(&copy, made.declared)
-			let silent = try madeInstance(&copy, made.added)
-			let answered = writtenCall(&copy, "x", on: answering)
-			let refused = writtenCall(&copy, "x", on: silent)
-			#expect(answered.returned == .int(1))
-			#expect(refused.failure?.typeName == "X::Method::NotFound")
+			let first = try madeInstance(&copy, made.declared)
+			let second = try madeInstance(&copy, made.added)
+			let ofDeclared = writtenCall(&copy, "x", on: first)
+			let ofAdded = writtenCall(&copy, "x", on: second)
+			#expect(ofDeclared.returned == .int(1))
+			#expect(ofAdded.returned == .int(2))
 		})
 	}
 

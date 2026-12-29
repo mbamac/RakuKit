@@ -358,6 +358,9 @@ enum CoreCaptures {
 			} else if runtime.heap.isHash(value) && runtime.heap.isDefined(value) {
 				// What a hash caches: the list of its pairs.
 				value = runtime.heap.keep(runtime.hashPairs(value.ref))
+			} else if value.isObject, runtime.doesDeclaredRole(runtime.heap.typeID(of: value), .positional) {
+				// An object of a class that does `Positional`: positional
+				// already, and not asked what it caches.
 			} else if runtime.findMethod(runtime.symbols.intern("cache"), on: value).kind == .code {
 				// An object whose class says what it caches.
 				var made = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("cache"), on: value))

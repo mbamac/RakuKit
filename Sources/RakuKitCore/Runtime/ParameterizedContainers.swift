@@ -60,6 +60,31 @@ extension Runtime {
 		return made
 	}
 
+	// The class `H[Value, Key]` under a class of a program that is a
+	// `Hash`, the same one every time: its hashes keep their keys as
+	// objects of `keys` and their values to `values`.
+	@inline(never)
+	mutating func parameterizedObjectHashType(
+		_ base: TypeID, values: (name: String, type: TypeID), keys: (name: String, type: TypeID)
+	) throws(Raise) -> TypeID {
+		// Kept in the table of `Array[T]` under the class with the type
+		// of values alone (`H[Value]`), which takes no argument itself:
+		// no other entry has such a base. The two bits above the argument
+		// hold a value no definedness has.
+		let inner = try parameterizedContainerType(base, element: values.type)
+		let key = UInt64(inner.raw) << 34 | UInt64(3) << 32 | UInt64(keys.type.raw)
+		if let made = containerParameterizations[key] {
+			return made
+		}
+		let made = try defineUnnamedType(name: "\(types.name(of: base))[\(values.name),\(keys.name)]", parents: [base])
+		objectHashKeyTypes[made.raw] = keys.type
+		// The type of the values, which a binding to `my T %h` is
+		// checked against.
+		containerElementTypes[made.raw] = values.type
+		containerParameterizations[key] = made
+		return made
+	}
+
 	/// The name the constructor of `Array[T]` and `Hash[T]` is registered
 	/// under; it is their method `new`, and no routine a program calls.
 	public static let typedContainerConstructorName = "typed container constructor"
@@ -142,6 +167,50 @@ extension Runtime {
 		return made
 	}
 
+	// MARK: `Associative[T]`
+
+	/// Tells whether a type takes the type of values as an argument
+	/// without being a role of the type tables: the built-in role
+	/// `Associative`. The type with its argument is kept the way
+	/// `Positional[T]` is (``parameterizedPositionalType(_:element:definedness:)``).
+	public func takesValueType(_ type: TypeID) -> Bool {
+		builtinRoles[type.raw] == .associative
+	}
+
+	// The type of values `Associative[T]` was made with; nil for every
+	// other type.
+	func associativeArgument(of type: TypeID) -> TypeID? {
+		guard let element = containerElementTypes[type.raw], let base = types.parents(of: type).first,
+			builtinRoles[base.raw] == .associative
+		else {
+			return nil
+		}
+		return element
+	}
+
+	// Whether a type passes for `Associative[T]`: it is `Hash[V]`, or a
+	// class that does `Associative[V]`, and `V` is `T` or passes for it.
+	// A type that says nothing of its values does not pass.
+	func conformsToAssociative(_ type: TypeID, _ asked: TypeID, _ wantsDefinedness: ParameterInfo.Definedness) -> Bool {
+		var members = types.mro(of: type)
+		members.append(contentsOf: types.conformances(of: type))
+		for member in members {
+			guard let held = containerElementTypes[member.raw], let base = types.parents(of: member).first,
+				base == .hash || builtinRoles[base.raw] == .associative
+			else {
+				continue
+			}
+			let holds = containerElementDefinedness[member.raw] ?? .any
+			if wantsDefinedness != .any && holds != wantsDefinedness {
+				continue
+			}
+			if held == asked || types.isSubtype(held, of: asked) || (builtinRoles[asked.raw] != nil && typeConforms(held, to: asked)) {
+				return true
+			}
+		}
+		return false
+	}
+
 	// MARK: `Callable[T]`
 
 	/// Tells whether a type takes the type code returns as an argument:
@@ -165,7 +234,11 @@ extension Runtime {
 	// to instances or to type objects when `T` is. Code that says nothing
 	// of what it returns passes for no `Callable[T]`.
 	func conformsToCallable(_ type: TypeID, _ asked: TypeID, _ wantsDefinedness: ParameterInfo.Definedness) -> Bool {
-		for member in types.mro(of: type) {
+		// The classes the type inherits from, and the types it passes for
+		// without inheriting: a class that does `Callable[T]`.
+		var members = types.mro(of: type)
+		members.append(contentsOf: types.conformances(of: type))
+		for member in members {
 			guard let held = callableArgument(of: member) else {
 				continue
 			}
@@ -243,6 +316,13 @@ extension Runtime {
 				return findType(named: String(name.dropFirst(prefix.count).dropLast()))
 			}
 		}
+		// A class that does `Positional[T]` passes for that type without
+		// inheriting from it.
+		for member in types.conformances(of: type) {
+			if let element = positionalArgument(of: member) {
+				return element
+			}
+		}
 		return nil
 	}
 
@@ -258,6 +338,11 @@ extension Runtime {
 		if let returned = callableArgument(of: wanted) {
 			// `Callable[T]`: asked of what the code says it returns.
 			return conformsToCallable(type, returned, containerElementDefinedness[wanted.raw] ?? .any)
+		}
+		if let values = associativeArgument(of: wanted) {
+			// `Associative[T]`: asked of what the type says its values
+			// are.
+			return conformsToAssociative(type, values, containerElementDefinedness[wanted.raw] ?? .any)
 		}
 		guard var asked = positionalArgument(of: wanted), var held = declaredElementType(ofType: type) else {
 			return false
@@ -339,7 +424,14 @@ extension Runtime {
 	///   - facade: Any type; the answer is false when it is no `Array[T]`
 	///     or `Hash[T]`.
 	public func isTypedContainer(_ value: Value, of facade: TypeID) -> Bool {
-		if let asked = positionalArgument(of: facade) {
+		// One look into each table for every kind of type: `Array[T]` and
+		// `Hash[T]`, the common ones, never reach the table of roles.
+		guard let asked = containerElementTypes[facade.raw], let base = types.parents(of: facade).first else {
+			return false
+		}
+		let direct = base == .array || base == .hash
+		let role = direct ? nil : builtinRoles[base.raw]
+		if role == .positional {
 			// `Positional[T]`: an array declared with a type of elements
 			// that passes for `T`, or an object of a type that says
 			// itself what its elements are (an array of a native type).
@@ -347,7 +439,9 @@ extension Runtime {
 				return false
 			}
 			guard heap.typeID(of: value) == .array else {
-				return conformsToPositional(heap.typeID(of: value), facade)
+				// Also an object of a class that does the role with this
+				// argument, which the type tables know.
+				return typeConforms(heap.typeID(of: value), to: facade)
 			}
 			let held = heap.field(value.ref, ListLayout.descriptor)
 			guard held.isObject else {
@@ -375,11 +469,45 @@ extension Runtime {
 			return element == wanted || types.isSubtype(element, of: wanted)
 				|| (builtinRoles[wanted.raw] != nil && typeConforms(element, to: wanted))
 		}
+		if role == .associative {
+			// `Associative[T]`: a hash declared with a type of values
+			// that passes for `T`, or an object of a class that says
+			// itself what its values are.
+			guard value.isObject, heap.isDefined(value) else {
+				return false
+			}
+			guard heap.typeID(of: value) == .hash else {
+				return typeConforms(heap.typeID(of: value), to: facade)
+			}
+			let held = heap.field(value.ref, HashLayout.descriptor)
+			guard held.isObject else {
+				return false
+			}
+			var element = heap.typeID(of: heap.field(held.ref, DescriptorLayout.constraint))
+			guard element != .null, element != .mu else {
+				return false
+			}
+			let wantsDefinedness = containerElementDefinedness[facade.raw] ?? .any
+			if wantsDefinedness != .any {
+				let flags = DescriptorFlags(rawValue: heap.aux(of: held.ref))
+				let holds: ParameterInfo.Definedness = flags.contains(.definite) ? .defined : flags.contains(.undefinite) ? .undefined : .any
+				guard holds == wantsDefinedness else {
+					return false
+				}
+			}
+			var wanted = asked
+			if types.isSubset(wanted) {
+				wanted = types.subsetBase(of: wanted)
+			}
+			if types.isSubset(element) {
+				element = types.subsetBase(of: element)
+			}
+			return element == wanted || types.isSubtype(element, of: wanted)
+				|| (builtinRoles[wanted.raw] != nil && typeConforms(element, to: wanted))
+		}
 		// `Hash[V,K]` keeps the type of its values in the same table, but
 		// its hashes are objects of its own type.
-		guard let element = containerElementTypes[facade.raw], objectHashKeyTypes[facade.raw] == nil, value.isObject,
-			heap.isDefined(value)
-		else {
+		guard direct, objectHashKeyTypes[facade.raw] == nil, value.isObject, heap.isDefined(value) else {
 			return false
 		}
 		let type = heap.typeID(of: value)
@@ -389,8 +517,8 @@ extension Runtime {
 		} else if type == .hash {
 			held = heap.field(value.ref, HashLayout.descriptor)
 		}
-		guard held.isObject, types.parents(of: facade).first == type,
-			heap.typeID(of: heap.field(held.ref, DescriptorLayout.constraint)) == element
+		guard held.isObject, base == type,
+			heap.typeID(of: heap.field(held.ref, DescriptorLayout.constraint)) == asked
 		else {
 			return false
 		}
@@ -572,8 +700,9 @@ extension Runtime {
 			guard let key = containerElementTypes[member.raw], let base = types.parents(of: member).first else {
 				continue
 			}
-			// `Array[T]` and `Hash[T]` are in the same table.
-			if base != TypeID.array && base != TypeID.hash {
+			// `Array[T]` and `Hash[T]` are in the same table, and so is
+			// `A[T]` of a class that is one of them.
+			if base != TypeID.array && base != TypeID.hash && !types.isSubtype(base, of: .array) && !types.isSubtype(base, of: .hash) {
 				return key
 			}
 		}
@@ -666,8 +795,11 @@ enum CoreParameterizedContainers {
 			guard let key = runtime.containerElementTypes[member.raw], let base = runtime.types.parents(of: member).first else {
 				continue
 			}
-			// `Array[T]` and `Hash[T]` are in the same table.
-			if base != TypeID.array && base != TypeID.hash {
+			// `Array[T]` and `Hash[T]` are in the same table, and so is
+			// `A[T]` of a class that is one of them.
+			if base != TypeID.array && base != TypeID.hash && !runtime.types.isSubtype(base, of: .array)
+				&& !runtime.types.isSubtype(base, of: .hash)
+			{
 				return key
 			}
 		}
@@ -751,6 +883,23 @@ enum CoreParameterizedContainers {
 			arguments.base[0] = .object(runtime.types.typeObject(of: type))
 			let typed = runtime.heap.keep(try CoreParameterizedContainers.new(&runtime, arguments))
 			return try runtime.makeInstance(of: asked, holding: typed)
+		}
+		if base != .array && base != .hash {
+			// `A[Int]` of a class that is an array or a hash: what
+			// `Array[Int]` makes of the arguments, taken over by an
+			// object of the class with its argument, which is its own
+			// type and what `.WHAT` answers with.
+			let root: TypeID = runtime.types.isSubtype(base, of: .array) ? .array : .hash
+			guard root == .array || runtime.types.isSubtype(base, of: .hash) else {
+				throw runtime.fail(.invalidOperand, "The constructor of a container with typed elements was called on something else")
+			}
+			let facade = try runtime.parameterizedContainerType(
+				root, element: element, definedness: runtime.containerElementDefinedness[type.raw] ?? .any)
+			let scope = runtime.heap.openScope()
+			defer { runtime.heap.closeScope(scope) }
+			arguments.base[0] = .object(runtime.types.typeObject(of: facade))
+			let typed = runtime.heap.keep(try CoreParameterizedContainers.new(&runtime, arguments))
+			return try runtime.makeInstance(of: type, holding: typed)
 		}
 		let name = runtime.symbols.intern("new")
 		let entry = runtime.types.findMethod(name, in: base)

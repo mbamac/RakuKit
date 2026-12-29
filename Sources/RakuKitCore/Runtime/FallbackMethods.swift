@@ -41,7 +41,12 @@ extension Runtime {
 		registerRoutine(Runtime.delegateTargetRoutineName, CoreDelegation.target)
 		registerRoutine(Runtime.delegateArgumentsRoutineName, CoreDelegation.arguments)
 		registerRoutine(Runtime.delegateAllRoutineName, CoreDelegation.delegateAll)
-		addMethod("add_method", to: classSupport.metaType, CoreFallbacks.howAddMethod)
+		addMethod("add_method", to: classSupport.metaType, CoreRoleVariants.howAddMethod)
+		addMethod("add_multi_method", to: classSupport.metaType, CoreRoleVariants.howAddMultiMethod)
+		addMethod("candidates", to: classSupport.roleMetaType, CoreRoleVariants.howCandidates)
+		registerRoutine(Runtime.roleVariantRoutineName, CoreRoleVariants.roleVariant)
+		registerRoutine(Runtime.definiteRoutineName, CoreMetaObjects.definite)
+		registerRoutine(Runtime.parameterizeByNameRoutineName, CoreRoleVariants.parameterizeByName)
 	}
 
 	// MARK: The question
@@ -54,6 +59,11 @@ extension Runtime {
 		// nearly every question ends there.
 		if let known = types.rememberedAnswerForMissing(asked) {
 			return known
+		}
+		if types.isRole(asked) {
+			// A role as the invocant: the class that stands in for it
+			// has the methods the role declares (`answerOfPun`).
+			return true
 		}
 		return types.mayAnswerForMissing(asked, symbols.lookup(Runtime.fallbackMethodName) ?? .null)
 	}
@@ -74,7 +84,15 @@ extension Runtime {
 		guard type != .null, name != classSupport.callMe, name != classSupport.sink, hasAnswerer(type) else {
 			return nil
 		}
+		if types.isRole(type) {
+			return try answerOfPun(name, for: type)
+		}
 		let fallback = symbols.lookup(Runtime.fallbackMethodName) ?? .null
+		if let info = types.classInfo(type), info.pointee.primitive & PrimitiveMark.made != 0 {
+			// A type with a metaobject of the program's own: that is
+			// asked, and nothing else.
+			return try methodOfPrimitive(name, in: type)
+		}
 		// A subset has no methods of its own.
 		for member in types.mro(of: types.isSubset(type) ? types.subsetBase(of: type) : type) {
 			if invocant.isObject, let index = try delegatingAttribute(of: invocant, declaredBy: member, for: name) {
@@ -86,6 +104,26 @@ extension Runtime {
 			}
 		}
 		return nil
+	}
+
+	// The answer for a role that is the invocant itself, whatever the
+	// call looks like (the role in a variable, a name computed when the
+	// call runs): the method of the class that stands in for the role,
+	// called on that class. The role has only the methods every type
+	// inherits, so a name the role declares always ends here. Nil when
+	// the class has no such method and nothing of it answers for one;
+	// fails when the role cannot be made a class. The result is not
+	// rooted.
+	@inline(never)
+	mutating func answerOfPun(_ name: Symbol, for role: TypeID) throws(Raise) -> Value? {
+		try refuseUnmetRequirements(of: role)
+		let pun = try composedPun(of: role)
+		guard types.findMethod(name, in: pun).isPresent || hasAnswerer(pun) else {
+			return nil
+		}
+		let code = answeringCode(Runtime.delegateArgumentsRoutineName, CoreFallbacks.assemblePunCall)
+		// The type object is kept alive by the table of types.
+		return makeClosure(of: code, capturing: [.object(types.typeObject(of: pun)), .int(Int64(name.id))])
 	}
 
 	// The same for the type of the invocant itself.
@@ -272,6 +310,10 @@ extension TypeTable {
 	}
 
 	func answersForMissing(_ type: TypeID, _ fallback: Symbol) -> Bool {
+		if let info = classInfo(type), info.pointee.primitive & PrimitiveMark.made != 0 {
+			// Its metaobject is asked for every method.
+			return true
+		}
 		for member in mro(of: type) {
 			if ownFallback(of: member, fallback).isPresent {
 				return true
@@ -336,6 +378,30 @@ enum CoreFallbacks {
 		return builder
 	}
 
+	// The code that hands a call on a role on to the class that stands in
+	// for it. The closure holds the type object of that class and the
+	// number of the symbol of the name; the arguments go on as they are,
+	// without the role in front.
+	static func assemblePunCall(_ runtime: inout Runtime) -> CodeBuilder {
+		var builder = CodeBuilder(name: "!pun", parameterCount: 2)
+		CoreFallbacks.declareAnyArguments(&builder)
+		let pun = builder.captureFresh()
+		let name = builder.captureFresh()
+		let rest = builder.newRegisters(1)
+		let window = builder.newRegisters(3)
+		builder.emit(.move, rest, builder.parameter(1))
+		if let shortener = runtime.findRoutine(Runtime.delegateArgumentsRoutineName) {
+			builder.emitCallNative(shortener, rest, argumentCount: 1)
+		}
+		builder.emitLoadCapture(window, name)
+		builder.emitLoadCapture(window.advanced(by: 1), pun)
+		builder.emit(.move, window.advanced(by: 2), rest)
+		let site = builder.constant(callSite: [.positional, .flattened], callee: .methodName)
+		builder.emitCallWith(window, argumentCount: 2, callSite: site)
+		builder.emit(.ret, window)
+		return builder
+	}
+
 	// Gives code its two parameters: one that lets every argument in and
 	// keeps none, and the record of the arguments as they were passed.
 	static func declareAnyArguments(_ builder: inout CodeBuilder) {
@@ -347,25 +413,6 @@ enum CoreFallbacks {
 		record.kind = .arguments
 		builder.declareParameter(1, record)
 		builder.bindsSignature = true
-	}
-
-	// `.^add_method(name, code)`: gives a type whose declaration is
-	// complete a method. A `FALLBACK` added like this is a method like any
-	// other and answers for no other name: what answers for a class is
-	// settled when its declaration is complete.
-	static func howAddMethod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		try CoreOperators.expect(4, arguments, "add_method", &runtime)
-		let type = CoreClasses.subject(&runtime, arguments)
-		let name = try runtime.stringify(arguments[2])
-		let callable = runtime.heap.decont(arguments[3])
-		guard !runtime.types.isRole(type) else {
-			throw runtime.raise(.notYetImplemented, "Adding a method to a role after its declaration not yet implemented. Sorry.")
-		}
-		try runtime.augmentMethod(name, to: type, callable)
-		if name == Runtime.fallbackMethodName {
-			runtime.types.classInfo(type)?.pointee.ignoresFallback = true
-		}
-		return callable
 	}
 }
 

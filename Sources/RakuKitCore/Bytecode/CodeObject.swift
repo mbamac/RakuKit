@@ -384,6 +384,10 @@ struct SignatureFlags: OptionSet, BitwiseCopyable {
 	// type of its class: a method call has found it by that type, and a
 	// call that reaches it as a value has its first argument checked.
 	static let invocantUnchecked = SignatureFlags(rawValue: 1 << 26)
+	// Code that gives a value written out as a literal: the same value
+	// whatever it is called with. Read only where the default of an
+	// attribute is asked for as a value; no call looks at it.
+	static let givesLiteral = SignatureFlags(rawValue: 1 << 27)
 }
 
 /// What the declaration of a routine says about the routine beyond its

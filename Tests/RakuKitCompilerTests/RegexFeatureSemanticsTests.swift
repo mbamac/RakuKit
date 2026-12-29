@@ -369,10 +369,22 @@ struct RegexRefusedFormsTests {
 		// A rule that looks around needs its pattern
 		RefusedCase("1;\n'ab' ~~ /a <before> b/", "X::Comp::AdHoc", "needs a pattern"),
 		RefusedCase("1;\n'ab' ~~ /a <after> b/", "X::Comp::AdHoc", "needs a pattern"),
-		// A rule that is neither built in nor a regex of the program is not done
-		RefusedCase("1;\n'ab' ~~ /a <commit> b/", "X::NYI", "Subrules other than the built-in rules"),
 		RefusedCase("1;\n'ab' ~~ /<:Latin>/", "X::NYI", "The Unicode property Latin in regexes"),
 	]
+
+	@Test("a rule nobody declares is a method call on the match, which fails when it is reached", arguments: [
+		"1;\n'ab' ~~ /a <commit> b/",
+		"1;\n'ab' ~~ /<?nosuch>/",
+		"1;\n'ab' ~~ /<.nosuch>/",
+		"1;\n'ab' ~~ /<nosuch>+/",
+	])
+	func unknownRule(source: String) throws {
+		let run = try runProgram(source)
+		let fault = try #require(run.fault, "\(source.debugDescription): \(run.summary)")
+		#expect(fault.typeName == "X::Method::NotFound", "\(source.debugDescription): \(fault.typeName)")
+		#expect(fault.message.contains("No such method '"), "\(source.debugDescription): \(fault.message)")
+		#expect(fault.line == 2, "\(source.debugDescription)")
+	}
 
 	@Test("a form that is not done yet or is wrong is a compile error with its class, its message and its line", arguments: RegexRefusedFormsTests.refused)
 	func refusedForm(_ testCase: RefusedCase) throws {

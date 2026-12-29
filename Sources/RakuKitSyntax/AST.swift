@@ -136,7 +136,16 @@ public struct UnitDeclaration: Equatable, Sendable {
 /// takes that call, the trait is unknown and the declaration is an error.
 ///
 /// The same trait written twice on one declaration is listed twice.
+///
+/// A trait whose word is the name of a type (``namesType``), as in
+/// `sub f is described('short')` with a role `described`, is handed over
+/// differently: the type itself is the second argument of the call and
+/// the value of ``argument``, when written, the third; nothing is passed
+/// by name.
 public struct CustomTrait: Equatable, Sendable {
+	/// True when the word after `is` stood for a type where the trait
+	/// was read.
+	public var namesType = false
 	/// The word after `is`.
 	public var name: Name
 	/// The source covered by the word.
@@ -2677,6 +2686,11 @@ public struct PackageDeclaration: Equatable, Sendable {
 	/// The adverbs written directly after the name, in source order, as in
 	/// `module M:ver<0.0.1> { … }`.
 	public var adverbs: [PairLiteral]
+	/// The traits the language does not define, written between the name
+	/// and the body, in source order; see ``CustomTrait``. The routine
+	/// the program declared for such traits is called with the package,
+	/// in front of what the body does.
+	public var customTraits: [CustomTrait] = []
 
 	/// Creates a package declaration node.
 	public init(
@@ -2815,6 +2829,19 @@ public struct ClassDeclaration: Equatable, Sendable {
 		set { changeRareTraits { $0.adverbs = newValue } }
 	}
 
+	/// The way a module asked for the class to be made, when the word
+	/// that declares it is one a module added or replaced in the scope
+	/// the declaration stands in
+	/// (``CompilationEnvironment/importedDeclarators(by:)``): the word as
+	/// written (`controller`, or `class` or `grammar` when replaced) and
+	/// what makes the type in place of what the language has for
+	/// classes. A new word is read the way `class` is, and
+	/// ``isGrammar`` is false for it. Nil for nearly every class.
+	public var declarator: PackageDeclarator? {
+		get { return rareStorage.first?.declarator }
+		set { changeRareTraits { $0.declarator = newValue } }
+	}
+
 	/// What few classes say. The node is copied by value, so the parts
 	/// are kept out of line.
 	private struct RareTraits: Equatable, Sendable {
@@ -2822,10 +2849,11 @@ public struct ClassDeclaration: Equatable, Sendable {
 		var isHidden = false
 		var hiddenParents: [TypeConstraint] = []
 		var adverbs: [PairLiteral] = []
+		var declarator: PackageDeclarator? = nil
 	}
 
-	/// Holds ``isRW``, ``isHidden``, ``hiddenParents`` and ``adverbs``:
-	/// empty or one element.
+	/// Holds ``isRW``, ``isHidden``, ``hiddenParents``, ``adverbs`` and
+	/// ``declarator``: empty or one element.
 	private var rareStorage: [RareTraits] = []
 
 	/// Changes the parts kept out of line; nothing is stored when there
@@ -2964,6 +2992,16 @@ public struct RoleDeclaration: Equatable, Sendable {
 	/// The variables declared in the body with `my` and a dot after the
 	/// sigil, as for a class (``ClassDeclaration/classVariables``).
 	public var classVariables: [String] = []
+	/// The traits the language does not define, written among the roles
+	/// and parents in the head or after `also` in the body, in source
+	/// order; see ``CustomTrait``. The routine the program declared for
+	/// such traits is called with the role declared here, not with all
+	/// the roles of its name together, in front of what the body adds.
+	public var customTraits: [CustomTrait] = []
+	/// The way a module asked for roles to be made, when a module
+	/// replaced `role` in the scope the declaration stands in; see
+	/// ``ClassDeclaration/declarator``. Nil for nearly every role.
+	public var declarator: PackageDeclarator? = nil
 
 	/// The start of the made-up names of roles written without one.
 	private static let anonymousPrefix = "<anon|"
@@ -3407,6 +3445,16 @@ public struct MethodDeclaration: Equatable, Sendable {
 	/// Always false with a declarator and after `anon`: `my method !m`
 	/// declares the routine `m` of the block, as it does without the mark.
 	public var isPrivate = false
+
+	/// True for a method of what describes the type, declared with `^`
+	/// in front of its name as in `method ^m($type) { … }`: the type
+	/// whose body it stands in answers it when asked with `.^m`, and no
+	/// call with a dot alone reaches it. The invocant is what describes
+	/// the type, and the type itself is the first argument, as in every
+	/// call written with `.^`. ``name`` is the name without the mark.
+	/// Only a method without a declarator and without `multi` in the
+	/// body of a class is one, and a class has one of a name.
+	public var isMeta = false
 
 	/// What is written after `handles` among the traits, as in
 	/// `method m() handles <a b> { … }`: the methods named there are

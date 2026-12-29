@@ -121,6 +121,15 @@ extension CodeGenerator {
 				locations.append(.constant(listed))
 			}
 		}
+		// The words that declare a package the way a module asked for,
+		// each with its metaclass: a text compiled from here declares
+		// with them too. The one nearest the place counts. A type object
+		// is kept alive by the table of types.
+		for declarator in environment.declarators(visibleFrom: lexicalScope).reversed() where !seen.contains(declarator.name) {
+			seen.insert(declarator.name)
+			names.append(declarator.name)
+			locations.append(.constant(declarator.metaclass))
+		}
 		var scope: ScopeID? = lexicalScope
 		while let current = scope {
 			for declared in environment.declarations(in: current) where !seen.contains(declared.name) {
@@ -449,6 +458,10 @@ extension CodeGenerator {
 			// or adverbs that do not go together, with a failure. A plain
 			// subscript as a statement does nothing and is not looked at.
 			return !subscripted.adverbs.isEmpty
+		case .variable(let variable):
+			// A dynamic variable nobody declared is a failure; any other
+			// variable as a statement does nothing.
+			return variable.twigil == .dynamic
 		default:
 			return false
 		}

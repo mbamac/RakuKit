@@ -120,15 +120,32 @@ struct TraitRefusalProgramTests {
 		try expectStageOutput(testCase)
 	}
 
-	// A trait of the program on a role is not there yet: it is refused, so
-	// that it does not get lost without a word.
-	static let unsupportedCases: [RaisedCase] = [
-		RaisedCase("multi trait_mod:<is>(Mu:U $t, :$foo!) { }; role R is foo {}", "X::NYI", nil),
-		RaisedCase("class A is repr('CUnion') { }", "X::NYI", nil),
+	static let roleTraitCases: [PrintedCase] = [
+		PrintedCase(#"multi trait_mod:<is>(Mu:U $t, :$foo!) { say $t.HOW.^name.split("::").tail, " ", $t.^name }; role R is foo {}"#, "ParametricRoleHOW R\n")
 	]
 
-	@Test("a trait of the program on a role and an unknown layout are refused", arguments: TraitRefusalProgramTests.unsupportedCases)
+	@Test("a trait of the program on a role gets the variant", arguments: TraitRefusalProgramTests.roleTraitCases)
+	func roleTrait(_ testCase: PrintedCase) throws {
+		try expectStageOutput(testCase)
+	}
+
+	static let unsupportedCases: [RaisedCase] = [
+		RaisedCase("class A is repr('CUnion') { }", "X::NYI", nil)
+	]
+
+	@Test("an unknown layout is refused", arguments: TraitRefusalProgramTests.unsupportedCases)
 	func unsupported(_ testCase: RaisedCase) throws {
+		try expectRaised(testCase)
+	}
+
+	static let packageTraitCases: [RaisedCase] = [
+		RaisedCase("module M is export { }", "X::NYI", nil),
+		RaisedCase("role R { }; module M does R { }", "X::NYI", nil),
+		RaisedCase("package P is export { }", "X::NYI", nil),
+	]
+
+	@Test("a trait on a module or a package is refused", arguments: TraitRefusalProgramTests.packageTraitCases)
+	func packageTrait(_ testCase: RaisedCase) throws {
 		try expectRaised(testCase)
 	}
 

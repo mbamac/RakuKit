@@ -552,6 +552,14 @@ extension CodeGenerator {
 			return (constraint: .mu, initial: .any)
 		}
 		if type.arguments != nil {
+			if type.native == nil, type.coercionSource == nil, let role = typeID(named: type.name.text, runtime),
+				runtime.types.isRole(role), let made = writtenRoleParameterization(type, of: role, &runtime)
+			{
+				// `my R[Int] $x`, `my R of Int $x`: a role with arguments
+				// that are written out. What the variable takes is asked
+				// of the role with its arguments, as a smartmatch asks.
+				return (constraint: made, initial: made)
+			}
 			let made = try writtenContainerType(type, &runtime)
 			return (constraint: made, initial: made)
 		}
@@ -611,7 +619,7 @@ extension CodeGenerator {
 		guard let arguments = type.arguments, type.native == nil, type.coercionSource == nil,
 			let base = typeID(named: type.name.text, runtime),
 			base == .array || base == .hash || runtime.takesKeyType(base) || runtime.isNativeArrayBase(base)
-				|| runtime.takesElementType(base) || runtime.takesReturnType(base),
+				|| runtime.takesElementType(base) || runtime.takesReturnType(base) || runtime.takesValueType(base),
 			arguments.list.arguments.count == 1, case .positional(let written) = arguments.list.arguments[0]
 		else {
 			throw notYetImplemented("The type '\(type.text)'", at: position)
@@ -654,9 +662,9 @@ extension CodeGenerator {
 			// type.
 			return try runtime.parameterizedPositionalType(base, element: found)
 		}
-		if runtime.takesReturnType(base) {
+		if runtime.takesReturnType(base) || runtime.takesValueType(base) {
 			// `Callable[Int]`: code that says it returns the type; kept
-			// in the same table.
+			// in the same table. So is `Associative[Int]`.
 			return try runtime.parameterizedPositionalType(base, element: found, definedness: definedness)
 		}
 		if base != .array, base != .hash {

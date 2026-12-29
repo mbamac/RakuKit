@@ -81,10 +81,8 @@ struct SignatureKnownGapProgramTests {
 	]
 
 	@Test("a class that does Positional[Int] fits Int @a", arguments: SignatureKnownGapProgramTests.positionalRoleCases)
-	func positionalRole(_ testCase: PrintedCase) {
-		withKnownIssue("a class cannot compose Positional") {
-			try expectListProgram(testCase)
-		}
+	func positionalRole(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let listBuiltinCases: [PrintedCase] = [
@@ -120,7 +118,10 @@ struct SignatureKnownGapProgramTests {
 	}
 
 	static let associativeCases: [PrintedCase] = [
-		PrintedCase(#"my Int %h{Str}; say %h ~~ Associative[Int,Str]"#, "True\n"),
+		PrintedCase(#"my Int %h{Str}; say %h ~~ Associative[Int,Str]"#, "True\n")
+	]
+
+	static let associativeMatchCases: [PrintedCase] = [
 		PrintedCase(#"my Int %h{Str}; say %h ~~ Associative[Str,Str]"#, "False\n"),
 		PrintedCase(#"my Int %h{Str}; say %h ~~ Associative[Int]"#, "True\n"),
 	]
@@ -138,9 +139,14 @@ struct SignatureKnownGapProgramTests {
 
 	@Test("the role Associative with the types of values and keys", arguments: SignatureKnownGapProgramTests.associativeCases)
 	func associative(_ testCase: PrintedCase) {
-		withKnownIssue("the role Associative takes no parameters") {
+		withKnownIssue("a typed hash does not match Associative with the types of both values and keys") {
 			try expectListProgram(testCase)
 		}
+	}
+
+	@Test("a typed hash against the role Associative", arguments: SignatureKnownGapProgramTests.associativeMatchCases)
+	func associativeMatch(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let outerCases: [PrintedCase] = [

@@ -40,6 +40,10 @@ extension CodeGenerator {
 	) throws {
 		for trait in traits {
 			let position = trait.range.lowerBound
+			if trait.namesType {
+				try emitTypeTrait(trait, on: object, declaring: declaring, expecting: expecting, &runtime)
+				continue
+			}
 			guard let routine = locate(CodeGenerator.traitModifierName) else {
 				throw SyntaxError(
 					.custom(
@@ -86,6 +90,69 @@ extension CodeGenerator {
 			builder.emitCallWith(window, argumentCount: 2, callSite: site)
 			release(to: mark)
 		}
+	}
+
+	// A trait whose word names a type (`is description('x')`, with a role
+	// `description` in sight): the routine `trait_mod:<is>` is called with
+	// the object, the type and, when one is written, the value behind the
+	// word, all by position. When no candidate takes them and the type is
+	// a role, the role is mixed into the object, with the value for its
+	// attribute. The runtime tells which of the two it is.
+	@inline(never)
+	mutating func emitTypeTrait(
+		_ trait: CustomTrait, on object: Register, declaring: String, expecting: String, _ runtime: inout Runtime
+	) throws {
+		let position = trait.range.lowerBound
+		guard let check = runtime.findRoutine(Runtime.typeTraitCheckRoutineName) else {
+			throw notYetImplemented("The trait '\(trait.name.text)' of the program", at: position)
+		}
+		let named = Expr(kind: .typeName(trait.name), range: trait.nameRange)
+		let mark = nextRegister
+		// Below the windows of the calls, which a called routine reuses.
+		let subject = try allocate(at: position)
+		// The call: the routine, the object, the type, the value. Behind
+		// it the arguments of the check that runs first.
+		let window = try allocate(11, at: position)
+		let type = window.advanced(by: 2)
+		let value = window.advanced(by: 3)
+		if let routine = locate(CodeGenerator.traitModifierName) {
+			emitLoad(routine, into: window)
+			builder.emit(.decont, window, window)
+		} else {
+			// No routine in sight: only the role can take the trait.
+			builder.emitLoadBool(window, false)
+		}
+		builder.emit(.move, window.advanced(by: 1), object)
+		try emitValue(named, into: type, &runtime)
+		builder.emit(.decont, type, type)
+		if let argument = trait.argument {
+			try emitExpression(argument, into: value, &runtime)
+			builder.emit(.decont, value, value)
+		} else {
+			builder.emitLoadBool(value, true)
+		}
+		let checked = window.advanced(by: 4)
+		builder.emit(.move, checked, window)
+		builder.emit(.move, checked.advanced(by: 1), object)
+		builder.emit(.move, checked.advanced(by: 2), type)
+		builder.emit(.move, checked.advanced(by: 3), value)
+		builder.emitLoadBool(checked.advanced(by: 4), trait.argument != nil)
+		builder.emit(.loadConst, checked.advanced(by: 5), builder.constant(string: declaring))
+		builder.emit(.loadConst, checked.advanced(by: 6), builder.constant(string: expecting))
+		setLine(position)
+		builder.emitCallNative(check, checked, argumentCount: 7)
+		let mixes = builder.newLabel()
+		let done = builder.newLabel()
+		builder.emitJump(.jumpIfFalse, checked, to: mixes)
+		let shape: [CallSiteArgument] = trait.argument != nil ? [.positional, .positional, .positional] : [.positional, .positional]
+		let site = builder.constant(callSite: shape, callee: .value)
+		builder.emitCallWith(window, argumentCount: shape.count, callSite: site)
+		builder.emitJump(to: done)
+		builder.bind(mixes)
+		builder.emit(.move, subject, object)
+		try emitRoleMixin(into: subject, roles: [named], initial: trait.argument, inPlace: true, at: position, &runtime)
+		builder.bind(done)
+		release(to: mark)
 	}
 
 	// `enum E does R <a b>`: the type of the values composes each role

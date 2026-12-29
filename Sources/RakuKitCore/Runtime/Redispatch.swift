@@ -55,6 +55,13 @@ struct DeferralSupport {
 	// The type `Proxy`; see `Proxies.swift`. The same in every runtime
 	// with the same baseline.
 	var proxyType = TypeID.null
+	// While the declaration of a class tells a metaclass of the program
+	// what its header says (`Runtime.handHeaderToMetaclass`): the class
+	// while its parents are told, which the declaration has set, and
+	// each role while it is told, which the body composes. Null
+	// otherwise. It lies here, behind a type and in front of a whole
+	// word, where it moves no other field of the runtime.
+	var declaredType = TypeID.null
 	// How many calls of the code of proxies are under way, one inside
 	// the other; see `Runtime.maximumProxyDepth`. Zero at rest.
 	var proxyDepth = 0
@@ -574,7 +581,7 @@ extension Runtime {
 		guard type.raw != 0 else {
 			return .absent
 		}
-		let name = symbols.intern(methodName(of: current))
+		var name = symbols.intern(methodName(of: current))
 		// A call that named a class (`$o.A::m`) goes on by the order of
 		// that class, not by that of the invocant's own.
 		var qualifier: Int64 = 0
@@ -596,6 +603,21 @@ extension Runtime {
 				if entry.kind == .code && entry.code == current.ref {
 					start = index + 1
 					break
+				}
+			}
+			if start < 0 {
+				// A class may have been given the code under a name that
+				// is not the code's own (`.^add_method('m', method () { })`):
+				// the name it is a method under is the one to go on by.
+				search: for (index, member) in members.enumerated() {
+					for candidate in types.ownMethodNames(of: member) where candidate != name {
+						let entry = types.ownMethod(candidate, of: member)
+						if entry.kind == .code && entry.code == current.ref {
+							name = candidate
+							start = index + 1
+							break search
+						}
+					}
 				}
 			}
 		}

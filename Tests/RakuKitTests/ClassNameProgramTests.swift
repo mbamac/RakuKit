@@ -131,10 +131,8 @@ struct ClassNameProgramTests {
 	]
 
 	@Test("a package as a value with a metaobject", arguments: ClassNameProgramTests.packageValueCases)
-	func packageValue(_ testCase: PrintedCase) {
-		withKnownIssue("a package is not a value with a metaobject") {
-			try expectListProgram(testCase)
-		}
+	func packageValue(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let shortNameCases: [PrintedCase] = [
@@ -142,10 +140,8 @@ struct ClassNameProgramTests {
 	]
 
 	@Test("the short name of a nested class", arguments: ClassNameProgramTests.shortNameCases)
-	func shortName(_ testCase: PrintedCase) {
-		withKnownIssue("the metamethod shortname is not supported") {
-			try expectListProgram(testCase)
-		}
+	func shortName(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let adverbFailureCases: [RaisedCase] = [

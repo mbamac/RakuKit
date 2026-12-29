@@ -314,7 +314,13 @@ extension Runtime {
 	// type every enumeration is derived from is how the runtime knows an
 	// enumeration and finds the methods of all of them, and is no parent
 	// a program declared.
+	// A match is also a `Capture`, which is no parent in the type tables:
+	// it is shown behind `Match`.
 	mutating func shownAncestors(_ members: [TypeID], of type: TypeID) -> [TypeID] {
+		var members = members
+		if let match = members.firstIndex(of: .match), let capture = findType(named: Runtime.captureTypeName) {
+			members.insert(capture, at: match + 1)
+		}
 		let hidden = classSupport.enumerationType
 		guard hidden != .null, type != hidden, members.contains(hidden) else {
 			return members

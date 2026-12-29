@@ -191,10 +191,8 @@ struct AttributeTraitUserProgramTests {
 	]
 
 	@Test("a role mixed into an attribute object by a trait", arguments: AttributeTraitUserProgramTests.mixedAttributeCases)
-	func mixedAttribute(_ testCase: PrintedCase) {
-		withKnownIssue("a role mixed into an attribute object by a trait does not stay") {
-			try expectListProgram(testCase)
-		}
+	func mixedAttribute(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let refusedCases: [RaisedCase] = [

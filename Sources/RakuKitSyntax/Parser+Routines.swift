@@ -207,6 +207,10 @@ extension Parser {
 				name = nil
 				nameRange = nil
 			} else {
+				if scope == .our && multiplicity != .multi {
+					// The body of a role has no package for the routine.
+					try checkPackageScope(scope, declaring: "sub", at: range.lowerBound)
+				}
 				try noteRoutineName(routineName.text, multiplicity: multiplicity, scope: scope, range: range)
 				// Declared before the signature and the body are read: the
 				// routine may call itself. A `proto` shares its name with the
@@ -505,6 +509,11 @@ extension Parser {
 			return try parseClassDeclaration(
 				start: start, scope: nil, isGrammar: word.text == "grammar", isDetached: true)
 		}
+		if let declarator = addedDeclarator(word) {
+			// A word a module added declares the way `class` does.
+			lexer.position = word.end
+			return try parseClassDeclaration(start: start, scope: nil, isDetached: true, declarator: declarator)
+		}
 		if word.text == "enum" {
 			// Only the keys are declared, as for one written without a name.
 			lexer.position = word.end
@@ -686,7 +695,7 @@ extension Parser {
 					try lexer.skipWhitespace()
 					continue
 				}
-				if word.text == "is", let custom = try parseCustomTrait(traitStart: traitStart) {
+				if word.text == "is", let custom = try parseCustomTrait(traitStart: traitStart, typeAlone: true) {
 					customTraits.append(custom)
 					try lexer.skipWhitespace()
 					continue
@@ -796,14 +805,22 @@ extension Parser {
 	/// declared under the name `trait_mod:<is>`, which is called with what
 	/// is being declared and the trait as a named argument. So it is read
 	/// only once such a routine has been declared in the text.
-	/// - Parameter traitStart: Where the `is` of the trait starts.
+	///
+	/// A word that names a type needs no such routine: a role as the word
+	/// is mixed into what is being declared when nothing else takes it.
+	/// - Parameters:
+	///   - traitStart: Where the `is` of the trait starts.
+	///   - ofLanguage: The trait is one of the language, kept as written.
+	///   - typeAlone: A word that names a type is read as a trait also
+	///     while the program declares no routine for traits.
 	/// - Returns: The trait, or nil (with the cursor unmoved) when the
 	///   program declares no such routine or no word follows `is`.
 	@inline(never)
-	mutating func parseCustomTrait(traitStart: Int, ofLanguage: Bool = false) throws -> CustomTrait? {
+	mutating func parseCustomTrait(traitStart: Int, ofLanguage: Bool = false, typeAlone: Bool = false) throws -> CustomTrait? {
 		// A trait of the language that is kept as written is read the
 		// same way, whatever the program declares.
-		guard ofLanguage || declaresTraitModifiers, let keyword = lexer.peekIdentifier(), keyword.text == "is" else {
+		guard ofLanguage || declaresTraitModifiers || typeAlone, let keyword = lexer.peekIdentifier(), keyword.text == "is"
+		else {
 			return nil
 		}
 		var probe = lexer
@@ -811,6 +828,10 @@ extension Parser {
 		try probe.skipWhitespace()
 		lexer.position = probe.position
 		guard let (name, nameEnd) = peekQualifiedName() else {
+			lexer.position = traitStart
+			return nil
+		}
+		if !ofLanguage && !declaresTraitModifiers && environment.classify(name) != .type {
 			lexer.position = traitStart
 			return nil
 		}
@@ -831,7 +852,11 @@ extension Parser {
 			// one stands after space.
 			argument = try parseBlockTerm().expression
 		}
-		return CustomTrait(name: name, nameRange: nameRange, argument: argument, range: SourceRange(traitStart, lexer.position))
+		var trait = CustomTrait(
+			name: name, nameRange: nameRange, argument: argument, range: SourceRange(traitStart, lexer.position))
+		// A type as the word is handed to the routine itself, not by name.
+		trait.namesType = !ofLanguage && environment.classify(name) == .type
+		return trait
 	}
 
 	/// The error for a routine that says twice what it gives back.
@@ -1121,8 +1146,14 @@ extension Parser {
 			throw notYetImplemented("Adverbs on the name of a package", at: lexer.position)
 		}
 		try lexer.skipWhitespace()
-		if let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
-			throw notYetImplemented("Traits on packages", at: lexer.position)
+		var customTraits: [CustomTrait] = []
+		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
+			// Only a trait of the program's own, for its routine to judge.
+			guard word.text == "is", let custom = try parseCustomTrait(traitStart: lexer.position) else {
+				throw notYetImplemented("Traits on packages", at: lexer.position)
+			}
+			customTraits.append(custom)
+			try lexer.skipWhitespace()
 		}
 		guard lexer.peek() == "{" else {
 			if lexer.peek() == ";" {
@@ -1136,6 +1167,7 @@ extension Parser {
 			}
 			throw makeError(.missing(what: "block"), at: end)
 		}
+		try checkPackageScope(scope, declaring: keyword.rawValue, at: nameStart)
 		try refuseTakenPackageName(name, at: end)
 		hasDeclaredPackage = true
 		declaredPackageKeywords[name.text] = keyword
@@ -1147,15 +1179,18 @@ extension Parser {
 		let isStub = Parser.isStubBody(body)
 		if isStub {
 			body.statements = []
-		} else if keyword == .module {
+		} else if keyword == .module && scope != .my {
 			// The scope of the block is closed: the prefix is that of the
-			// scope the declaration stands in.
+			// scope the declaration stands in. A module declared with `my`
+			// is gone with the block it stands in, where the name is free
+			// again; the list knows no blocks, so it leaves such a module out.
 			definedModuleNames.insert(openPackagePrefix() + name.text)
 		}
 		environment.packageRead(name, nameRange: nameRange, isStub: isStub)
 
-		let declaration = PackageDeclaration(
+		var declaration = PackageDeclaration(
 			keyword: keyword, scope: scope, name: name, nameRange: nameRange, body: body, adverbs: adverbs)
+		declaration.customTraits = customTraits
 		return TermResult(expression: Expr(kind: .package(declaration), range: SourceRange(start, lexer.position)))
 	}
 
@@ -2058,6 +2093,10 @@ extension Parser {
 				at: captureEnd)
 		}
 		let capture = TypeCapture(name: Name(text), range: SourceRange(start, captureEnd))
+		if CharacterClass.isOne(lexer.scalar(at: captureEnd), of: "?!") {
+			// The mark belongs behind a variable, not behind the type.
+			throw makeError(.malformed(what: "parameter"), at: captureEnd)
+		}
 		lexer.position = captureEnd
 		try declare(.typeCapture(capture))
 		scopeFacts[scopeFacts.count - 1].typeCaptures.append(text)

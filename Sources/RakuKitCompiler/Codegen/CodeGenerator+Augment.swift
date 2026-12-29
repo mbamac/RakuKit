@@ -127,10 +127,56 @@ extension CodeGenerator {
 	// for.
 	@inline(never)
 	func refuseUnsupportedForms(of declaration: RoleDeclaration) throws {
+		if let declarator = declaration.declarator {
+			throw notYetImplemented("A role declared with '\(declarator.word)' as a module defines it", at: declaration.nameRange.lowerBound)
+		}
+		if let trait = declaration.customTraits.first, environment.isAnnouncedType(at: declaration.nameRange.lowerBound) {
+			// The traits are called where the declaration stands
+			// (`emitRoleTraits`), and a role that is only announced gets
+			// its body elsewhere.
+			throw notYetImplemented("The trait '\(trait.name.text)' on a role that is only announced", at: trait.range.lowerBound)
+		}
 		try noteClassVariables(declaration.classVariables, of: declaration.body, inRole: true, at: declaration.nameRange.lowerBound)
 		for parent in declaration.parents where parent.arguments != nil {
 			throw notYetImplemented("A role declared with the parent '\(parent.text)'", at: parent.range.lowerBound)
 		}
+	}
+
+	// Refuses the forms of a package declaration the generator has no
+	// code for. A trait of the program is called with the package as an
+	// object, and a package or a module is none yet.
+	@inline(never)
+	func refuseUnsupportedForms(of declaration: PackageDeclaration) throws {
+		if let trait = declaration.customTraits.first {
+			throw notYetImplemented("Traits on packages ('is \(trait.name.text)')", at: trait.range.lowerBound)
+		}
+	}
+
+	// The traits of the program on a role, called where the declaration
+	// stands, the first time the code gets there and never again: the
+	// role is one type however often its scope is entered. They get the
+	// type that stands for the body of the declaration that carries them,
+	// not the role under its name, which is all of its declarations; a
+	// declaration without a body has only the name to give.
+	@inline(never)
+	mutating func emitRoleTraits(_ declaration: RoleDeclaration, _ type: TypeID, _ runtime: inout Runtime) throws {
+		guard !declaration.customTraits.isEmpty else {
+			return
+		}
+		let position = declaration.nameRange.lowerBound
+		setLine(position)
+		let done = try emitOnceGuard(at: position, &runtime)
+		let mark = nextRegister
+		let object = try allocate(2, at: position)
+		let pooled = builder.constant(typeObject: type)
+		builder.emit(.loadConst, object, pooled)
+		if let body = roleBodyCode[position], let variant = runtime.findRoutine(Runtime.roleVariantRoutineName) {
+			builder.emit(.loadConst, object.advanced(by: 1), builder.constant(rooted: .object(body)))
+			builder.emitCallNative(variant, object, argumentCount: 2)
+		}
+		try emitProgramTraits(declaration.customTraits, on: object, declaring: "role", expecting: "", &runtime)
+		release(to: mark)
+		builder.bind(done)
 	}
 
 	// Tells the runtime the parents of the roles declared with some, as
@@ -147,10 +193,27 @@ extension CodeGenerator {
 		for pending in pendingRoleParents {
 			var parents: [TypeID] = []
 			var unknown: TypeConstraint?
+			let captures = CodeGenerator.typeParameters(of: pending.declaration)
 			for parent in pending.declaration.parents {
+				if captures.contains(parent.name.text) {
+					// `role R[::T] is T`: known where the body of the role
+					// runs, which hands it to the class there
+					// (`emitParameterParents`).
+					continue
+				}
 				guard let type = typeID(named: parent.name.text, from: pending.outer, runtime) else {
 					unknown = parent
 					break
+				}
+				if type == pending.role {
+					throw SyntaxError(
+						.custom(
+							typeName: "X::Inheritance::SelfInherit",
+							fields: [SyntaxError.Field("name", .string(parent.name.text))],
+							message: "'\(parent.name.text)' cannot inherit from itself."),
+						at: parent.range.lowerBound,
+						in: source
+					)
 				}
 				guard !runtime.types.isRole(type), !runtime.types.isSubset(type) else {
 					throw notYetImplemented("A role declared with the parent '\(parent.text)', which is no class", at: parent.range.lowerBound)
@@ -175,9 +238,46 @@ extension CodeGenerator {
 				left.append(pending)
 				continue
 			}
-			runtime.setRoleParents(parents, of: pending.role)
+			// Several declarations under one name each have their own
+			// parents; the runtime tells them apart by how many
+			// arguments each takes.
+			let taken = CodeGenerator.argumentCounts(of: pending.declaration)
+			runtime.addRoleParents(parents, of: pending.role, minimum: taken.minimum, maximum: taken.maximum)
 		}
 		pendingRoleParents = left
+	}
+
+	// How many arguments a declaration of a role takes in brackets: the
+	// fewest, and the most; no most for one that takes the rest.
+	static func argumentCounts(of declaration: RoleDeclaration) -> (minimum: Int, maximum: Int?) {
+		var minimum = 0
+		var maximum: Int? = 0
+		for parameter in declaration.signature?.parameters ?? [] {
+			switch parameter.kind {
+			case .positional:
+				if !parameter.isOptional && parameter.defaultValue == nil {
+					minimum += 1
+				}
+				maximum = maximum.map { $0 + 1 }
+			case .slurpy, .capture:
+				maximum = nil
+			case .named:
+				break
+			}
+		}
+		return (minimum, maximum)
+	}
+
+	// How many arguments a role is written with where it is named after
+	// `does`: those given by position.
+	static func argumentCount(of written: TypeConstraint) -> Int {
+		var count = 0
+		for argument in written.arguments?.list.arguments ?? [] {
+			if case .positional = argument {
+				count += 1
+			}
+		}
+		return count
 	}
 
 	// Refuses the forms of an attribute declaration the generator has no
@@ -227,10 +327,69 @@ extension CodeGenerator {
 	// for.
 	@inline(never)
 	func refuseUnsupportedForms(of method: MethodDeclaration) throws {
+		if method.isMeta {
+			// `method ^name`: a method of what describes the type. The
+			// members of a class give it to the metaobject
+			// (`emitMetaMethod`); anywhere else it has no class to
+			// describe, and compiled like any method it would answer to
+			// `.name` instead.
+			throw notYetImplemented(
+				"A method of the metaobject ('method ^\(method.name ?? "")')", at: method.nameRange?.lowerBound ?? method.body.range.lowerBound)
+		}
 		if method.name == nil, let handled = method.handles.first {
 			throw notYetImplemented("The trait 'handles' on a method without a name", at: handled.range.lowerBound)
 		}
 		_ = try delegatedNames(of: method)
+	}
+
+	// `method ^name` among the members of a class, or of a body that adds
+	// to one: the code becomes a method of the metaobject of the class,
+	// called as `.^name` with the metaobject as its invocant and the type
+	// in front of the arguments. `type` is nil in the body of a role.
+	@inline(never)
+	mutating func emitMetaMethod(
+		_ method: MethodDeclaration,
+		named name: String,
+		_ type: TypeID?,
+		at position: Int,
+		_ runtime: inout Runtime
+	) throws {
+		guard type != nil else {
+			throw notYetImplemented("A method of the metaobject ('method ^\(name)') in a role", at: position)
+		}
+		guard method.multiplicity == .single, method.keyword != .submethod, method.handles.isEmpty else {
+			throw notYetImplemented("A method of the metaobject ('method ^\(name)') that is a multi or a submethod", at: position)
+		}
+		guard let native = runtime.findRoutine(Runtime.addMetaMethodRoutineName) else {
+			throw internalError("The runtime cannot give a metaobject a method", at: position)
+		}
+		if name == "parameterize", let type {
+			environment.selfParameterizing.insert(type.raw)
+		}
+		// Compiled as the method it is: only where it goes differs.
+		var plain = method
+		plain.isMeta = false
+		// Its invocant is the metaobject, and the type it is asked about
+		// is the first argument: an invocant the method does not write
+		// says nothing of a type, least of all the class around it.
+		invocantTakesAnything = true
+		let function: CompiledFunction
+		do {
+			function = try compileMethod(plain, handlesTraits: true, &runtime)
+		} catch {
+			invocantTakesAnything = false
+			throw error
+		}
+		invocantTakesAnything = false
+		setLine(position)
+		// The metaobject is made when the declaration runs, in the scope
+		// of the body.
+		spoilEarlyBuild()
+		if CodeGenerator.hasLateTraits(custom: method.customTraits, builtin: method.builtinTraits, signature: method.signature) {
+			try emitMethodWithTraits(plain, function, native, type, name: name, at: position, &runtime)
+			return
+		}
+		try emitClassCall(native, type, name: name, function: function, at: position)
 	}
 
 	// MARK: The traits of a class as a whole

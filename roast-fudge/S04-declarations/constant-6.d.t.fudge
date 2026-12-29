@@ -1,31 +1,3 @@
-# Composing Positional / Associative into a class is stage 37 (roles); the
-# error ends the file. The EVAL statement is hidden by an embedded comment with
-# doubled brackets, opened and closed by emit (the statement has inner
-# semicolons, so a plain skip cannot be used).
-@@2 EVAL ｢
-#?rakukit emit skip('stage 37: Positional as a composable role', 1); #`{{
-@@3 ｣;
-#?rakukit emit }}#`('end of the skipped EVAL'); #
-@@4 EVAL ｢
-#?rakukit emit skip('stage 37: Positional as a composable role', 1); #`{{
-@@5 ｣;
-#?rakukit emit }}#`('end of the skipped EVAL'); #
-@@6 EVAL ｢
-#?rakukit emit skip('stage 37: Positional as a composable role', 1); #`{{
-@@7 ｣;
-#?rakukit emit }}#`('end of the skipped EVAL'); #
-@@8 EVAL ｢
-#?rakukit emit skip('stage 37: Associative as a composable role', 1); #`{{
-@@9 ｣;
-#?rakukit emit }}#`('end of the skipped EVAL'); #
-@@10 EVAL ｢
-#?rakukit emit skip('stage 37: Associative as a composable role', 1); #`{{
-@@11 ｣;
-#?rakukit emit }}#`('end of the skipped EVAL'); #
-@@12 EVAL ｢
-#?rakukit emit skip('stage 37: Associative as a composable role', 1); #`{{
-@@13 ｣;
-#?rakukit emit }}#`('end of the skipped EVAL'); #
 # Symbol lookup by interpolated name (::('name')) is stage 38; it does not
 # compile, so each such assertion is skipped.
 @@ ok ::('iis3'), 'implied scope declarator behaves like `our`';

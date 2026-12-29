@@ -527,6 +527,22 @@ public struct Runtime: ~Copyable {
 		installCoreSelfItems()
 		installCoreEnumerations()
 		installCoreAttributeForms()
+		installCoreRoleParents()
+		// One native function more: what a fresh mixin is asked last.
+		installCoreMixinConstruction()
+		// No type and no native function: one kind of payload, behind
+		// those the core has registered so far.
+		installCoreSlotExtensions()
+		// The remaining kinds of metaobject, one routine and the methods
+		// of an attribute object that bind and build, behind all others.
+		installCoreMetaObjects()
+		// The methods of the metaobject that build a type, last of all.
+		installCoreBuiltTypes()
+		// One native function more: what the body of a role hands an
+		// exception of its statements to.
+		installCoreRoleInstantiation()
+		// And `.^mro` of a role, which a role does not have.
+		installCoreRoleOrders()
 	}
 
 	deinit {
@@ -930,7 +946,7 @@ public struct Runtime: ~Copyable {
 		let receiver = heap.decont(invocant)
 		let entry = findMethod(name, on: receiver)
 		guard entry.isPresent else {
-			throw methodNotFound(name, receiver)
+			return try callMissingMethod(name, on: receiver, arguments, named: [])
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }

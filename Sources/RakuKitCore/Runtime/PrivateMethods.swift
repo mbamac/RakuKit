@@ -52,6 +52,7 @@ extension Runtime {
 		let metaType = classSupport.metaType
 		addMethod("find_private_method", to: metaType, CorePrivateMethods.howFindPrivateMethod)
 		addMethod("private_methods", to: metaType, CorePrivateMethods.howPrivateMethods)
+		addMethod("add_private_method", to: metaType, CorePrivateMethods.howAddPrivateMethod)
 	}
 
 	/// Gives a class a private method. A method the class declares takes
@@ -194,8 +195,33 @@ enum CorePrivateMethods {
 		try CoreOperators.expect(3, arguments, "add-private-method", &runtime)
 		let type = try CoreClasses.typeArgument(&runtime, arguments[0], "add-private-method")
 		let name = try CoreClasses.nameArgument(&runtime, arguments[1], "add-private-method")
+		// A class built by a metaclass of the program has a metaobject
+		// from its declaration on; that one is told, and does the step.
+		if !runtime.types.metaObject(of: type).isNull,
+			try runtime.handToMetaclass("add_private_method", of: type, [arguments[0], arguments[1], arguments[2]])
+		{
+			return arguments[2]
+		}
 		try runtime.addPrivateMethod(name, to: type, arguments[2])
 		return arguments[2]
+	}
+
+	// `.^add_private_method(name, code)`: the step of a declaration while
+	// the body of the class runs, and a private method added to a
+	// complete class otherwise. Returns the code.
+	static func howAddPrivateMethod(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(4, arguments, "add_private_method", &runtime)
+		let type = CoreClasses.subject(&runtime, arguments)
+		let name = try runtime.stringify(arguments[2])
+		guard type != .null, runtime.types.isClass(type) else {
+			throw runtime.methodNotFound(runtime.symbols.intern("add_private_method"), arguments[0])
+		}
+		if let info = runtime.types.classInfo(type), info.pointee.bodyIsOpen || info.pointee.memberRole != .null {
+			try runtime.addPrivateMethod(name, to: type, arguments[3])
+		} else {
+			try runtime.augmentPrivateMethod(name, to: type, arguments[3])
+		}
+		return arguments[3]
 	}
 
 	// See `Runtime.augmentPrivateMethodRoutineName`.

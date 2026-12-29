@@ -162,17 +162,73 @@ extension Runtime {
 	}
 }
 
+extension Runtime {
+	// The code behind a default value `set_build` was given: the value
+	// itself when it is code, which is called with the object being
+	// constructed, and otherwise code that takes whatever it is called
+	// with and returns the value. `value` lies in rooted memory; the
+	// result is not rooted.
+	@inline(never)
+	mutating func buildThunk(giving value: Value) -> Value {
+		let given = heap.decont(value)
+		if heap.isInvocable(given) {
+			return given
+		}
+		var builder = CodeBuilder(name: "", parameterCount: 2)
+		CoreFallbacks.declareAnyArguments(&builder)
+		let held = builder.captureFresh()
+		let result = builder.newRegisters(1)
+		builder.emitLoadCapture(result, held)
+		builder.emit(.ret, result)
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let code: ObjRef
+		do {
+			code = try builder.finish(&self)
+		} catch {
+			fatalError("RakuKit: the code that returns a default value cannot be assembled: \(error)")
+		}
+		heap.protect(.object(code))
+		return makeClosure(of: code, capturing: [given])
+	}
+}
+
 enum CoreAttributeForms {
 	// `set_build(code)` on an attribute object: the code computes the
 	// value an object gets for the attribute when the constructor is given
 	// none, as the default written in the declaration would. It is called
 	// with the object being constructed. Returns the attribute.
+	//
+	// A value that is no code is the default itself. On an object
+	// `Attribute.new` made that no class has taken yet, what was given
+	// waits in the object until `add_attribute` (`takeWaitingBuild`).
 	static func setBuild(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "set_build", &runtime)
 		let key = try CoreRoles.attributeField(&runtime, arguments, AttributeObjectLayout.key)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let thunk = runtime.heap.keep(runtime.buildThunk(giving: arguments[1]))
+		guard key.isInt else {
+			// It describes no attribute, so it has handed out no
+			// container: the field for that one is free.
+			runtime.heap.setField(arguments[0].ref, AttributeObjectLayout.probe, thunk)
+			return arguments[0]
+		}
 		let place = try CoreClasses.keyArgument(&runtime, key, "set_build")
-		try runtime.setAttributeDefault(arguments[1], forAttribute: place.index, of: place.owner)
+		try runtime.setAttributeDefault(thunk, forAttribute: place.index, of: place.owner)
 		return arguments[0]
+	}
+
+	// Gives the attribute an object describes from now on the default
+	// `set_build` or `Attribute.new(:build)` left in the object while it
+	// described none. `attribute` lies in rooted memory.
+	static func takeWaitingBuild(_ runtime: inout Runtime, _ attribute: ObjRef, forAttribute index: Int, of type: TypeID) throws(Raise) {
+		let waiting = runtime.heap.field(attribute, AttributeObjectLayout.probe)
+		guard !waiting.isAbsent, runtime.heap.isInvocable(waiting) else {
+			return
+		}
+		try runtime.setAttributeDefault(waiting, forAttribute: index, of: type)
+		runtime.heap.setField(attribute, AttributeObjectLayout.probe, .absent)
 	}
 
 	// `is_built` on an attribute object: whether the default constructor

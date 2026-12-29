@@ -110,6 +110,14 @@ enum CoreItemForms {
 		guard !value.isContainer else {
 			return try variableObject(&runtime, arguments)
 		}
+		if value.isObject, runtime.isVariableObjectType(runtime.heap.typeID(of: value)),
+			!runtime.heap.header(of: value.ref).isTypeObject
+		{
+			// The object that stands for a variable in a trait: asked
+			// for its variable it answers itself, so that the name it
+			// gives is the name of the variable it stands for.
+			return value
+		}
 		// The argument lies in a register of the caller.
 		let container = runtime.makeScalar(descriptor: runtime.core.itemDescriptor)
 		runtime.heap.setField(container.ref, ScalarLayout.value, value)
@@ -165,7 +173,9 @@ enum CoreItemForms {
 	// The `Scalar` a method of it was called on; nil for the type object.
 	static func scalar(_ runtime: borrowing Runtime, _ arguments: Arguments) -> ObjRef? {
 		let invocant = arguments[0]
-		guard arguments.count >= 1, invocant.isObject, runtime.heap.typeID(of: invocant) == .scalar,
+		// With roles mixed into it, a `Scalar` is of a class derived
+		// from that type.
+		guard arguments.count >= 1, invocant.isObject, runtime.types.isSubtype(runtime.heap.typeID(of: invocant), of: .scalar),
 			!runtime.heap.header(of: invocant.ref).isTypeObject
 		else {
 			return nil

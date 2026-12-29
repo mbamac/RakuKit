@@ -727,7 +727,9 @@ extension CodeGenerator {
 	// MARK: Method calls
 
 	// The method names the generator compiles in a way of their own.
-	static let specialMethodNames: Set<String> = ["WHAT", "HOW", "EVAL", "lazy", "VAR", "raku", "perl", "new", "return", "return-rw"]
+	static let specialMethodNames: Set<String> = [
+		"WHAT", "HOW", "DEFINITE", "EVAL", "lazy", "VAR", "raku", "perl", "new", "return", "return-rw",
+	]
 
 	// A method call the generator has its own code for: the words no
 	// class can give another meaning, and the calls that are a construct
@@ -743,6 +745,17 @@ extension CodeGenerator {
 			builder.emit(.decont, target, target)
 			setLine(call.nameRange.lowerBound)
 			let native = call.name == "WHAT" ? runtime.classIntrinsics.what : runtime.classIntrinsics.how
+			builder.emitCallNative(native, target, argumentCount: 1)
+			return true
+		}
+		if call.name == "DEFINITE" && call.arguments.arguments.isEmpty,
+			let native = runtime.findRoutine(Runtime.definiteRoutineName)
+		{
+			// The same: a method a class declares under the word is
+			// called only by a name computed when the program runs.
+			selfItemIsReadNext = true
+			try emitValue(call.invocant, into: target, &runtime)
+			setLine(call.nameRange.lowerBound)
 			builder.emitCallNative(native, target, argumentCount: 1)
 			return true
 		}
@@ -1289,6 +1302,8 @@ extension CodeGenerator {
 			// of the block knows. Its variables and routines were made at
 			// the entry of the scope around it; when nothing has entered
 			// that scope in the usual way, they are made now.
+			try refuseUnsupportedForms(of: package)
+			try declarePackageObject(package, &runtime)
 			try preEnterPackage(package.body, &runtime)
 			try emitBlock(package.body, into: target, &runtime)
 

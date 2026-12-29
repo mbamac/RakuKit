@@ -261,10 +261,8 @@ struct AugmentProgramTests {
 	]
 
 	@Test("augment adds a method of the metaobject", arguments: AugmentProgramTests.metaMethodCases)
-	func metaMethod(_ testCase: PrintedCase) {
-		withKnownIssue("methods of the metaobject, declared with ^, are not supported") {
-			try expectListProgram(testCase)
-		}
+	func metaMethod(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	@Test("augment in a later evaluation is seen by the same call site")

@@ -411,8 +411,10 @@ extension CodeGenerator {
 			try emitCallerChainRegister(scope: body.scope, at: position, &runtime)
 		}
 		try emitFunctionEntry(body.statements, scope: body.scope, at: position, &runtime)
+		var roleStatements: RoleStatements?
 		if takesClass, let declaration = pendingRole, declaration.body.scope == body.scope {
 			try emitRoleMembers(declaration, &runtime)
+			roleStatements = try beginRoleStatements(of: declaration, &runtime)
 		}
 		if let deprecated {
 			try emitDeprecationNotice(deprecated, name: name, at: position, &runtime)
@@ -447,6 +449,9 @@ extension CodeGenerator {
 			endsInSelfItem = routineResultStart >= 0
 		}
 		try emitScopeBody(body.statements, into: result, &runtime)
+		if let roleStatements {
+			try endRoleStatements(roleStatements, at: position, &runtime)
+		}
 		routineResultStart = outerResultStart
 		valueIsUnread = false
 		if let value = signature?.returnValue {
@@ -1388,7 +1393,7 @@ extension CodeGenerator {
 			if isWrittenAsRole(expression, runtime) {
 				// A role called like a routine (`R.()`): the class that
 				// stands in for it is what is called.
-				try emitPunIfRole(window, at: position, &runtime)
+				try emitPunIfRole(window, at: position, forCall: true, &runtime)
 			}
 		case .method(let invocant, let name):
 			// The invocant goes without its container.
@@ -1398,7 +1403,7 @@ extension CodeGenerator {
 			if isWrittenAsRole(invocant, runtime) && !CodeGenerator.methodsOfRoleItself.contains(name) {
 				// A role used as a class: the method is called on the
 				// class that stands in for it.
-				try emitPunIfRole(window.advanced(by: 1), at: position, &runtime)
+				try emitPunIfRole(window.advanced(by: 1), at: position, forCall: true, &runtime)
 			}
 			// The name stands for the callee: the call looks the method
 			// up on the invocant, and calls one written in Swift with the

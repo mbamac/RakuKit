@@ -41,6 +41,13 @@ public struct Parser {
 	/// that exists be added to.
 	var allowsMonkeyTyping = false
 
+	/// The words that declare a package in a way a module asked for, from
+	/// the `use` that brought them to the end of the block it stands in:
+	/// new words read like `class`, and `class`, `grammar` and `role`
+	/// when their types are to be made differently. Empty for nearly
+	/// every program.
+	var packageDeclarators: [String: PackageDeclarator] = [:]
+
 	/// What the parser keeps about a class it has read, for the
 	/// declarations that name the class later.
 	struct ClassRecord {
@@ -622,6 +629,28 @@ public struct Parser {
 		}
 		adoptOperators(environment.visibleOperators())
 		declaresTraitModifiers = environment.traitModifiersAreVisible()
+		adoptDeclarators(environment.visibleDeclarators())
+	}
+
+	/// Puts the words a module declares packages with into effect from
+	/// here to the end of the block.
+	mutating func adoptDeclarators(_ entries: [PackageDeclarator]) {
+		for entry in entries {
+			packageDeclarators[entry.word] = entry
+		}
+	}
+
+	/// The word that declares a class the way a module asked for, when
+	/// the word under the cursor is a new one a module added and a
+	/// declaration can follow it: space stands after it, and the program
+	/// has not given the word another meaning.
+	func addedDeclarator(_ word: IdentifierToken) -> PackageDeclarator? {
+		guard !packageDeclarators.isEmpty, let entry = packageDeclarators[word.text],
+			!PackageDeclarator.languageWords.contains(word.text), CharacterClass.isWhitespace(lexer.scalar(at: word.end))
+		else {
+			return nil
+		}
+		return entry
 	}
 
 	/// Adds operators that code outside of this text declared: those of
@@ -1833,6 +1862,7 @@ public struct Parser {
 			// What the module exports as operators is part of the
 			// grammar from here to the end of the block.
 			adoptOperators(environment.importedOperators(by: statement))
+			adoptDeclarators(environment.importedDeclarators(by: statement))
 			if environment.traitModifiersAreVisible() {
 				declaresTraitModifiers = true
 			}
@@ -1918,7 +1948,8 @@ public struct Parser {
 				let expression = try parseExpression()
 				return Statement(kind: .expression(expression), range: SourceRange(start, lexer.position))
 			}
-			if ["class", "role", "grammar"].contains(word.text) {
+			let added = addedDeclarator(word)
+			if ["class", "role", "grammar"].contains(word.text) || added != nil {
 				// `unit class Name;`: the type is declared the way it is
 				// without `unit`; a semicolon in place of its body gives
 				// it the rest of the file.
@@ -1928,7 +1959,7 @@ public struct Parser {
 					declared = try parseRoleDeclaration(start: start, scope: nil, isUnit: true)
 				} else {
 					declared = try parseClassDeclaration(
-						start: start, scope: nil, isGrammar: word.text == "grammar", isUnit: true)
+						start: start, scope: nil, isGrammar: word.text == "grammar", isUnit: true, declarator: added)
 				}
 				return Statement(kind: .expression(declared.expression), range: SourceRange(start, lexer.position))
 			}
@@ -2131,6 +2162,7 @@ public struct Parser {
 		let outerOperators = operators
 		let outerFatal = worriesAreFatal
 		let outerMonkeyTyping = allowsMonkeyTyping
+		let outerDeclarators = packageDeclarators
 		let outerStopper = expressionStopper
 		expressionStopper = nil
 		let outerBraces = bracesAreValues
@@ -2162,6 +2194,7 @@ public struct Parser {
 		operators = outerOperators
 		worriesAreFatal = outerFatal
 		allowsMonkeyTyping = outerMonkeyTyping
+		packageDeclarators = outerDeclarators
 		markStatementEnd()
 		// The scope of the braces is the innermost open one again: every
 		// scope opened between them has been closed. Its placeholders are

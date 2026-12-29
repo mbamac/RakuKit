@@ -1,0 +1,3 @@
+# Checks traits applied to routines. The overlay is needed so that the check of
+# a wrapper installed by a trait counts as an ordinary assertion: it passes.
+~~ is $recorder, 'wrap', 'and the wrapper has been called once';

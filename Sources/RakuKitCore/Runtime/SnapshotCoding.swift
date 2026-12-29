@@ -342,6 +342,7 @@ extension SnapshotWriter {
 		plain(attribute.declaration.definedness.rawValue)
 		flag(attribute.delegatesAll)
 		plain(attribute.declaration.build.rawValue)
+		plain(attribute.object)
 	}
 
 	mutating func classRecord(_ info: ClassRecord) {
@@ -377,6 +378,7 @@ extension SnapshotWriter {
 		}
 		plain(info.punOf)
 		plain(info.mixinBase)
+		plain(info.metaOwner)
 		plain(info.layoutEpoch)
 		list(info.layoutTypes)
 		int(info.layoutBases.count)
@@ -416,6 +418,7 @@ extension SnapshotWriter {
 		list(info.trusted)
 		flag(info.trustsGlobal)
 		flag(info.ignoresFallback)
+		plain(info.primitive)
 	}
 
 	mutating func typesByText(_ table: [String: TypeID]) {
@@ -435,6 +438,28 @@ extension SnapshotWriter {
 		typesByText(info.mixins)
 		plain(info.bodyGeneration)
 		list(info.parents)
+		list(info.parentVariants)
+		plain(info.facts != nil)
+		if let facts = info.facts {
+			texts(facts.given)
+			list(facts.givenOrigins)
+			texts(facts.required)
+			texts(facts.attributes)
+			texts(facts.multis)
+			texts(facts.stubbedMultis)
+			texts(facts.typeParameters)
+		}
+		list(info.variants)
+		plain(info.variantPlace)
+		int(info.lateMethods.count)
+		for method in info.lateMethods {
+			plain(method.name)
+			plain(method.code)
+			plain(method.place)
+			flag(method.isMulti)
+		}
+		list(info.namedArguments)
+		list(info.argumentNames)
 	}
 
 	mutating func typeVersions(_ table: [UInt32: TypeVersion]) {
@@ -489,6 +514,7 @@ extension SnapshotReader {
 			throw SnapshotCodingFailure()
 		}
 		record.declaration.build = build
+		record.object = try plain(ObjRef.self)
 		return record
 	}
 
@@ -546,6 +572,7 @@ extension SnapshotReader {
 		}
 		info.punOf = try plain(TypeID.self)
 		info.mixinBase = try plain(TypeID.self)
+		info.metaOwner = try plain(TypeID.self)
 		info.layoutEpoch = try plain(UInt64.self)
 		info.layoutTypes = try list(UInt32.self)
 		total = try length()
@@ -605,6 +632,7 @@ extension SnapshotReader {
 		info.trusted = try list(TypeID.self)
 		info.trustsGlobal = try flag()
 		info.ignoresFallback = try flag()
+		info.primitive = try plain(UInt16.self)
 		return info
 	}
 
@@ -630,6 +658,32 @@ extension SnapshotReader {
 		info.mixins = try typesByText()
 		info.bodyGeneration = try plain(UInt32.self)
 		info.parents = try list(TypeID.self)
+		info.parentVariants = try list(RoleParentVariant.self)
+		if try plain(Bool.self) {
+			var facts = RoleFacts()
+			facts.given = try texts()
+			facts.givenOrigins = try list(TypeID.self)
+			facts.required = try texts()
+			facts.attributes = try texts()
+			facts.multis = try texts()
+			facts.stubbedMultis = try texts()
+			facts.typeParameters = try texts()
+			info.facts = facts
+		}
+		info.variants = try list(TypeID.self)
+		info.variantPlace = try plain(UInt32.self)
+		let lateCount = try length()
+		var lateIndex = 0
+		while lateIndex < lateCount {
+			let name = try plain(Symbol.self)
+			let code = try plain(ObjRef.self)
+			let place = try plain(UInt32.self)
+			let isMulti = try flag()
+			info.lateMethods.append(RoleLateMethod(name: name, code: code, place: place, isMulti: isMulti))
+			lateIndex += 1
+		}
+		info.namedArguments = try list(Value.self)
+		info.argumentNames = try list(Symbol.self)
 		return info
 	}
 

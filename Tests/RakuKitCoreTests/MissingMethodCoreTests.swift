@@ -293,7 +293,7 @@ struct MissingMethodCoreTests {
 	// MARK: The metaobject
 
 	@Test(arguments: HeapMode.allCases)
-	func aFallbackAddedByTheMetaobjectAnswersForNoOtherName(mode: HeapMode) throws {
+	func aFallbackAddedByTheMetaobjectAnswersForOtherNames(mode: HeapMode) throws {
 		var runtime = try makeVMRuntime(mode)
 		let type = try composedClass(&runtime, "A")
 		let code = try fallbackReturning(&runtime, type, 1)
@@ -304,7 +304,7 @@ struct MissingMethodCoreTests {
 		let object = try madeInstance(&runtime, type)
 		let other = writtenOutcome(&runtime, "x", on: object)
 		#expect(added.failure == nil)
-		#expect(other.failure?.typeName == "X::Method::NotFound")
+		#expect(other.returned == .int(1))
 	}
 
 	@Test(arguments: HeapMode.allCases)

@@ -230,6 +230,20 @@ extension Runtime {
 		regs[RegexFrame.flags] = .int(flags)
 	}
 
+	// The prologue of a regex that is no method when its first argument is
+	// not a text: called on a match in progress, as a method added to a
+	// grammar after the fact is, the frame becomes that of a method.
+	//
+	// - Returns: False when the argument is no match in progress.
+	@inline(never)
+	mutating func enterRegexOnCursor(_ regs: UnsafeMutablePointer<Value>) throws(Raise) -> Bool {
+		guard isMatch(heap.decont(regs[0])) else {
+			return false
+		}
+		try enterRegexMethod(regs)
+		return true
+	}
+
 	// Puts the registers a frame saved when it stopped back into the
 	// frame that takes its place.
 	//

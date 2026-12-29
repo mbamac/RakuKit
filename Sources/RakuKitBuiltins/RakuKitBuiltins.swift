@@ -141,4 +141,5 @@ public func installBuiltins(into runtime: inout Runtime) {
 	LateForms.installPun(into: &runtime)
 	CharacterMethods.installTitleCase(into: &runtime)
 	ListFormatting.installSingleForm(into: &runtime)
+	MetaIntrospection.install(into: &runtime)
 }

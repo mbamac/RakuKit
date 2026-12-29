@@ -32,17 +32,21 @@ extension Parser {
 	///     nothing is declared for it.
 	///   - isUnit: `unit` stands in front: a semicolon in place of the
 	///     body gives the class the rest of the file.
+	///   - declarator: The word a module added that stands in place of
+	///     `class`; nil for the words of the language.
 	mutating func parseClassDeclaration(
 		start: Int,
 		scope: DeclarationScope?,
 		isGrammar: Bool = false,
 		isDetached: Bool = false,
-		isUnit: Bool = false
+		isUnit: Bool = false,
+		declarator: PackageDeclarator? = nil
 	) throws -> TermResult {
 		// On the stack while the body is parsed, so it keeps one
 		// reference to what stands in front of the body; the head is read
 		// and the node is built by functions of their own.
-		let head = try parseClassHead(scope: scope, isGrammar: isGrammar, isDetached: isDetached, isUnit: isUnit)
+		let head = try parseClassHead(
+			scope: scope, isGrammar: isGrammar, isDetached: isDetached, isUnit: isUnit, declarator: declarator)
 		let body: Block
 		if lexer.peek() == "{" {
 			body = try parseBraces(scope: head.value.bodyScope)
@@ -66,6 +70,9 @@ extension Parser {
 		var bodyScope: ScopeID
 		/// The adverbs written directly after the name.
 		var adverbs: [PairLiteral] = []
+		/// The way a module asked for the class to be made, as it holds
+		/// where the head stands.
+		var declarator: PackageDeclarator? = nil
 	}
 
 	/// Closes the scope of a class whose body has been read, checks the
@@ -114,6 +121,9 @@ extension Parser {
 		if !head.value.adverbs.isEmpty {
 			declaration.adverbs = head.value.adverbs
 		}
+		if let declarator = head.value.declarator {
+			declaration.declarator = declarator
+		}
 		if !head.value.isAnonymous {
 			let completed = CompletedType.classDeclaration(declaration)
 			// A class that is only announced has no parents and no
@@ -151,10 +161,14 @@ extension Parser {
 		scope: DeclarationScope?,
 		isGrammar: Bool,
 		isDetached: Bool = false,
-		isUnit: Bool = false
+		isUnit: Bool = false,
+		declarator: PackageDeclarator? = nil
 	) throws -> Boxed<ClassHead> {
 		let keywordEnd = lexer.position
 		let keyword = isGrammar ? "grammar" : "class"
+		// What holds where the head stands counts: a module loaded in
+		// the body changes the declarations after it.
+		let declarator = declarator ?? (packageDeclarators.isEmpty ? nil : packageDeclarators[keyword])
 		try lexer.skipWhitespace()
 		var nameStart = lexer.position
 		// Without a name the class is a value and nothing else: it is
@@ -230,7 +244,7 @@ extension Parser {
 		let nameRange = SourceRange(nameStart, nameEnd)
 		let hadPackage = hasDeclaredPackage
 		if !isAnonymous {
-			try checkPackageScope(scope, declaring: "class", at: nameStart)
+			try checkPackageScope(scope, declaring: keyword, at: nameStart)
 			try refuseTakenPackageName(name, at: nameEnd, isClass: true)
 			try declare(.type(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
 			hasDeclaredPackage = true
@@ -266,7 +280,7 @@ extension Parser {
 		return Boxed(
 			ClassHead(
 				scope: scope, name: name, nameRange: nameRange, isAnonymous: isAnonymous, bodyScope: bodyScope,
-				adverbs: adverbs))
+				adverbs: adverbs, declarator: declarator))
 	}
 
 	/// Reads the name of a type written as an expression in parentheses
@@ -416,6 +430,16 @@ extension Parser {
 			return true
 		}
 		if CharacterClass.isOne(following, of: ":(") {
+			if following == "(", isType, !isHiding, declaresTraitModifiers {
+				// A type with a value in parentheses is no parent: the
+				// routine the program declares for traits gets the
+				// class, the type and the value.
+				lexer.position = traitStart
+				if let custom = try parseCustomTrait(traitStart: traitStart) {
+					traits.customTraits.append(custom)
+					return true
+				}
+			}
 			// A parent with an adverb or an argument.
 			throw notYetImplemented("Traits on classes", at: traitStart)
 		}
@@ -483,7 +507,10 @@ extension Parser {
 				),
 				at: parentStart)
 		}
-		if traits.parents.contains(where: { $0.name == parentName }) {
+		// With arguments the same name stands for another type each time
+		// (`is R[3] is R[4]`); whether two of those are one is known only
+		// when the arguments have values.
+		if traits.parents.contains(where: { $0.name == parentName && $0.arguments == nil }), lexer.scalar(at: parentEnd) != "[" {
 			throw makeError(
 				.adHoc(payload: "Package '\(name.text)' already has parent '\(parentName.text)'"), at: nameStart)
 		}
@@ -1220,12 +1247,16 @@ extension Parser {
 		}
 	}
 
-	/// Refuses a class or a role that would belong to a package although it
-	/// stands in the body of a role. That body is not one place: it exists
-	/// once for every class the role is added to, so there is no package
-	/// for the name. Only `my` declares a type there.
+	/// Refuses a declaration that would belong to a package although it
+	/// stands in the body of a role, or in a routine or a block of that
+	/// body. That body is not one place: it exists once for every class
+	/// the role is added to, so there is no package for the name. Only
+	/// `my` declares there; a class declared so has a package of its own
+	/// again.
 	/// - Parameters:
-	///   - scope: The declarator in front of the declaration, if any.
+	///   - scope: The declarator in front of the declaration, if any. A
+	///     caller whose declaration belongs to the block when nothing is
+	///     written (a routine, a variable) asks only for `our`.
 	///   - what: The keyword of the declaration.
 	///   - position: Where the name of the type starts.
 	func checkPackageScope(_ scope: DeclarationScope?, declaring what: String, at position: Int) throws {
@@ -1298,6 +1329,9 @@ extension Parser {
 	///   of the body gives the role the rest of the file.
 	mutating func parseRoleDeclaration(start: Int, scope: DeclarationScope?, isUnit: Bool = false) throws -> TermResult {
 		let keywordEnd = lexer.position
+		// What holds where the head stands counts: a module loaded in
+		// the body changes the declarations after it.
+		let declarator = packageDeclarators.isEmpty ? nil : packageDeclarators["role"]
 		try lexer.skipWhitespace()
 		let nameStart = lexer.position
 		// Without a name the role is a value and nothing else: it is
@@ -1403,6 +1437,8 @@ extension Parser {
 		}
 		declaration.adverbs = adverbs
 		declaration.parents = context.traits.parents
+		declaration.customTraits = context.traits.customTraits
+		declaration.declarator = declarator
 		if !isAnonymous {
 			try environment.typeCompleted(.roleDeclaration(declaration))
 		}
@@ -1467,6 +1503,10 @@ extension Parser {
 			lexer.position = wordEnd
 			return true
 		}
+		if trait.text == "is", declaresTraitModifiers, let custom = try parseTypeCustomTrait() {
+			traits.customTraits.append(custom)
+			return true
+		}
 		if trait.text == "is" {
 			// A type after `is` is a parent for every class the role is added to.
 			let traitStart = lexer.position
@@ -1486,6 +1526,18 @@ extension Parser {
 						name: parentName, arguments: parentArguments, definedness: nil, coercionSource: nil,
 						range: SourceRange(parentStart, lexer.position)))
 				return true
+			}
+			if declaresTraitModifiers, let (typeName, typeEnd) = peekQualifiedName(),
+				environment.classify(typeName) == .type, lexer.scalar(at: typeEnd) == "("
+			{
+				// A type with a value in parentheses is no parent: the
+				// routine the program declares for traits gets the role,
+				// the type and the value.
+				lexer.position = traitStart
+				if let custom = try parseCustomTrait(traitStart: traitStart) {
+					traits.customTraits.append(custom)
+					return true
+				}
 			}
 			lexer.position = traitStart
 		}
@@ -1573,6 +1625,10 @@ extension Parser {
 				}
 				if type.native != nil {
 					throw notYetImplemented("Subsets of native types", at: typeStart)
+				}
+				if type.name.parts.count == 1, scopeFacts.contains(where: { $0.typeCaptures.contains(type.name.text) }) {
+					// The type is known only once the signature around is bound.
+					throw notYetImplemented("Subsets of a type that a signature captures", at: typeStart)
 				}
 				baseType = type
 				lexer.position = type.range.upperBound
@@ -2762,6 +2818,8 @@ extension Parser {
 		var isPrivate = false
 		/// What stands after `handles`: empty or one term.
 		var handles: [Expr] = []
+		/// `^` stands in front of the name.
+		var isMeta = false
 	}
 
 	/// Closes the scope of a method whose body has been read and builds
@@ -2799,6 +2857,9 @@ extension Parser {
 		if !head.value.handles.isEmpty {
 			declaration.handles = head.value.handles
 		}
+		if head.value.isMeta {
+			declaration.isMeta = true
+		}
 		return TermResult(expression: Expr(kind: .method(declaration), range: SourceRange(start, lexer.position)))
 	}
 
@@ -2825,8 +2886,20 @@ extension Parser {
 			isPrivate = scope == nil && !isDetached
 			lexer.advance()
 		}
+		var isMeta = false
 		if lexer.peek() == "^" && CharacterClass.isIdentifierStart(lexer.peek(1)) {
-			throw notYetImplemented("Methods of the metaobject", at: lexer.position)
+			// A method of what describes the type: the mark is no part
+			// of its name. Only a class whose body it stands in gets
+			// it, and only as the one method of its name.
+			guard !isPrivate, scope == nil, !isDetached, isRegexMethodHome, classContexts.last?.kind == .class,
+				keyword == .method, multiplicity == .single
+			else {
+				throw notYetImplemented(
+					"Methods of the metaobject outside of the body of a class, and with 'multi' or 'submethod'",
+					at: lexer.position)
+			}
+			isMeta = true
+			lexer.advance()
 		}
 
 		var name: String? = nil
@@ -2896,6 +2969,18 @@ extension Parser {
 			} else if isRegexMethodHome {
 				if isPrivate {
 					try notePrivateMember(methodName, at: range.lowerBound)
+				} else if isMeta {
+					// Counted apart from the methods of the objects.
+					// A body that adds to a class counts those the class
+					// has from the bodies read before.
+					if let context = classContexts.last,
+						context.members["^" + methodName] != nil || context.earlierSingles.contains("^" + methodName)
+					{
+						throw makeError(
+							.adHoc(payload: "Package '\(context.name.text)' already has a meta-method '\(methodName)'"),
+							at: range.upperBound)
+					}
+					try noteMember("^" + methodName, kind: keyword.rawValue, multiplicity: multiplicity, at: range.lowerBound)
 				} else {
 					try noteMember(methodName, kind: keyword.rawValue, multiplicity: multiplicity, at: range.lowerBound)
 				}
@@ -2977,6 +3062,6 @@ extension Parser {
 			MethodHead(
 				name: name, nameRange: nameRange, detachedName: detachedName, scope: methodScope, signature: signature,
 				traits: traits, deprecation: deprecation, customTraits: customTraits, builtinTraits: builtinTraits,
-				isPrivate: isPrivate, handles: handles))
+				isPrivate: isPrivate, handles: handles, isMeta: isMeta))
 	}
 }

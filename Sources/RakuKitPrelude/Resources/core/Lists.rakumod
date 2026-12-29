@@ -144,8 +144,9 @@ my sub picked-values(\values, $wanted) {
 # The types a value of the type is of, the nearest first: its classes, each
 # followed by the roles that come with it and not with the next one.
 my sub types-from(Mu \type) {
-	my @classes = type.^mro;
-	my @roles = type.^roles;
+	# A role has no order of classes of its own.
+	my @classes = (try type.^mro) // (type, Any, Mu);
+	my @roles = type.^roles(:mro);
 	@roles.append(Stringy, Real, Numeric, Positional, Associative, Iterable, Callable);
 	my @types;
 	for @classes.kv -> $index, Mu \holder {
@@ -242,9 +243,11 @@ class RakuKit::Core::Any {
 	# the sequence has it too, so that assigning to the value of the
 	# sequence assigns to the element.
 	method map($code) {
-		# Code that cannot say how many arguments it takes is given one.
+		# Code that cannot say how many arguments it takes is given one. The
+		# type is asked first: `.can` makes a list of methods, which costs
+		# more than all else a short list needs here.
 		my $count = 1;
-		if $code.can('count') {
+		if $code ~~ Code || $code.can('count') {
 			my $declared = $code.count;
 			if $declared ~~ Int && $declared > 1 {
 				$count = $declared;
@@ -912,7 +915,149 @@ sub FLAT-LAZY(\source) {
 # or on the right of a smartmatch. An object stands for its public
 # attributes, by name; what has no attributes of its own (numbers, text,
 # code, `*`) cannot be taken apart.
+# What `WALK` gives: the methods of one name the types of an object declare,
+# to be called one after another on that object.
+class WalkList is List {
+	has Mu $.invocant;
+	has Bool $.is-quiet = False;
+
+	# Fills in a new list and gives it back; no part of the language.
+	method BIND-WALK(Mu \object, Bool $quiet) {
+		$!invocant := object;
+		$!is-quiet = $quiet;
+		self
+	}
+
+	# A capture given alone is taken apart here, and passed on as it is
+	# when the list itself is called.
+	method invoke(|args) {
+		args.elems == 1 && !args.hash && args[0] ~~ Capture
+			?? self!call-each(args[0])
+			!! self!call-each(args)
+	}
+	method CALL-ME(|args) { self!call-each(args) }
+
+	method quiet($on = True) {
+		$!is-quiet = ?$on;
+		self
+	}
+
+	method reverse() {
+		my @methods = (^self.elems).map({ self.AT-POS($_) });
+		WalkList.new(|@methods.reverse).BIND-WALK($!invocant, $!is-quiet)
+	}
+
+	# One method is called for every value taken. Each sequence has the
+	# arguments it was made with, and each result is one value of it, a
+	# `Slip` included.
+	method !call-each(\arguments) {
+		my @methods = (^self.elems).map({ self.AT-POS($_) });
+		my Mu \object = $!invocant;
+		my $quiet = $!is-quiet;
+		SEQUENCE-PASSES-TAKE(gather {
+			for @methods -> &code {
+				my $failed = False;
+				my $error;
+				my \result = do {
+					CATCH {
+						default {
+							$quiet or .rethrow;
+							$failed = True;
+							$error = $_;
+						}
+					}
+					code(object, |arguments)
+				};
+				if $failed {
+					PRODUCE(Failure.new($error));
+				}
+				elsif result.VAR ~~ List && result !~~ Slip {
+					# A list is one value as it is; kept in a scalar it
+					# would be handed out as an item.
+					PRODUCE(result);
+				}
+				else {
+					my $kept = result;
+					PRODUCE-RW($kept);
+				}
+			}
+		})
+	}
+}
+
+# The classes of an object level by level, each once within its level.
+my sub walk-breadth(Mu \first) {
+	my @order;
+	my @level;
+	@level.push(first);
+	while @level {
+		my @next;
+		for @level -> Mu \type {
+			@order.push(type);
+			for type.^parents(:local) -> Mu \parent {
+				@next.push(parent) unless @next.grep(-> Mu \held { held === parent });
+			}
+		}
+		@level = @next;
+	}
+	@order
+}
+
+# The classes of an object in depth, each once: a class in front of its
+# parents, or behind them.
+my sub walk-depth(Mu \type, Bool $before, @order, @seen) {
+	return if @seen.grep(-> Mu \held { held === type });
+	@seen.push(type);
+	@order.push(type) if $before;
+	for type.^parents(:local) -> Mu \parent {
+		walk-depth(parent, $before, @order, @seen);
+	}
+	@order.push(type) unless $before;
+}
+
 class RakuKit::Core::Mu {
+	method WALK($word?, :$name, :$ascendant, :$descendant, :$preorder, :$breadth, :$super,
+			:$omit, :$include, :$roles, :$methods = True, :$submethods = True) {
+		my $wanted = $name // $word;
+		die X::Multi::NoMatch.new unless $wanted.defined;
+		my @classes;
+		if $super {
+			@classes = self.^parents(:local);
+		}
+		elsif $breadth {
+			@classes = walk-breadth(self.WHAT);
+		}
+		elsif $ascendant || $preorder || $descendant {
+			my @seen;
+			walk-depth(self.WHAT, so($ascendant || $preorder), @classes, @seen);
+		}
+		else {
+			# A role has no order of classes, so there is nothing to walk.
+			@classes = (try self.^mro) // ();
+		}
+		if $include.defined {
+			@classes = @classes.grep(-> Mu \type { ?$include.ACCEPTS(type) });
+		}
+		if $omit.defined {
+			@classes = @classes.grep(-> Mu \type { !$omit.ACCEPTS(type) });
+		}
+		my @found;
+		for @classes -> Mu \type {
+			for RAKUKIT-OWN-METHODS(type, $wanted, ?$submethods, ?$methods) -> \found {
+				@found.push(found);
+			}
+			# The methods of a role are in the class already; its submethods
+			# are asked of the class that stands in for the role.
+			next unless $roles && $submethods;
+			for type.^roles(:local, :mro) -> Mu \composed {
+				for RAKUKIT-OWN-METHODS(composed.^pun, $wanted, True, False) -> \found {
+					@found.push(found);
+				}
+			}
+		}
+		WalkList.new(|@found).BIND-WALK(self, False)
+	}
+
 	# Each attribute is asked of its accessor once, and what the accessor
 	# hands out is kept as it is: an attribute that can be assigned to from
 	# outside stays that variable. A type object is asked the same way: an

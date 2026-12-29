@@ -372,6 +372,31 @@ public protocol CompilationEnvironment: AnyObject {
 	/// every `use` and `import` statement.
 	func traitModifiersAreVisible() -> Bool
 
+	/// The words that declare a package in a way of the program's own at
+	/// the start of a text: those in effect at the place where the text is
+	/// compiled while the program runs, outermost scope first.
+	///
+	/// The parser asks once, before it reads anything; a later entry for
+	/// the same word replaces an earlier one.
+	/// - Returns: The entries; none for a text that stands on its own.
+	func visibleDeclarators() -> [PackageDeclarator]
+
+	/// The words a `use` or `import` statement makes declare a package in
+	/// a way of the module's own: a new word that declares the way
+	/// `class` does, or `class`, `grammar` or `role` itself, whose types
+	/// the module wants made differently.
+	///
+	/// The parser asks directly after ``use(_:)`` has returned for the
+	/// statement, and the entries hold from there to the end of the block
+	/// the statement stands in. A module that asks for something that
+	/// cannot be given (a new word that is taken, a word to replace that
+	/// does not exist or that another module replaced in the same scope)
+	/// is refused by ``use(_:)``; the words the language has are
+	/// ``PackageDeclarator/languageWords``.
+	/// - Parameter statement: The statement just carried out.
+	/// - Returns: The entries; none for nearly every module.
+	func importedDeclarators(by statement: UseStatement) -> [PackageDeclarator]
+
 	/// How far down the stack of the current thread the reading of a text
 	/// may go.
 	///
@@ -549,6 +574,16 @@ extension CompilationEnvironment {
 		return .none
 	}
 
+	/// None: text is taken to stand on its own.
+	public func visibleDeclarators() -> [PackageDeclarator] {
+		return []
+	}
+
+	/// None: an environment that loads no modules gets no declarators.
+	public func importedDeclarators(by statement: UseStatement) -> [PackageDeclarator] {
+		return []
+	}
+
 	/// None: an environment that loads no modules imports no operators.
 	public func importedOperators(by statement: UseStatement) -> [OperatorEntry] {
 		return []
@@ -597,6 +632,28 @@ public struct CompileTimeValueID: Hashable, Sendable {
 	/// Creates an identifier.
 	public init(_ rawValue: Int) {
 		self.rawValue = rawValue
+	}
+}
+
+/// A word that declares a package in a way a module asked for; see
+/// ``CompilationEnvironment/importedDeclarators(by:)``.
+public struct PackageDeclarator: Equatable, Sendable {
+	/// The words of the language that declare a package. A module can
+	/// replace the way one of them works and cannot add one of them anew.
+	public static let languageWords: Set<String> = ["package", "module", "class", "grammar", "role", "knowhow", "native"]
+
+	/// The word: a new one, read the way `class` is, or one of `class`,
+	/// `grammar` and `role`. An entry for any other word of the language
+	/// changes nothing.
+	public var word: String
+	/// What makes the types declared with the word: the value the module
+	/// keeps for it, known to the environment that gave the entry.
+	public var metaclass: CompileTimeValueID
+
+	/// Creates an entry.
+	public init(word: String, metaclass: CompileTimeValueID) {
+		self.word = word
+		self.metaclass = metaclass
 	}
 }
 

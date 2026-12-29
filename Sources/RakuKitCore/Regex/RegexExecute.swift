@@ -114,8 +114,15 @@ extension Runtime {
 					try enterRegexMethod(regs)
 					subject = regs[RegexFrame.target]
 				}
-				guard heap.isMatchTarget(subject), regs[RegexFrame.position].isInt, regs[RegexFrame.flags].isInt else {
-					throw regexCalledWrongly()
+				if !(heap.isMatchTarget(subject) && regs[RegexFrame.position].isInt && regs[RegexFrame.flags].isInt) {
+					// A regex that is no method may have been added to a
+					// grammar as one: called on a match in progress, it
+					// takes the text and the position from it the way a
+					// method does.
+					guard Instruction.a(word) == 0, try enterRegexOnCursor(regs) else {
+						throw regexCalledWrongly()
+					}
+					subject = regs[RegexFrame.target]
 				}
 				text = heap.matchTargetView(subject.ref)
 				pos = Int(regs[RegexFrame.position].intValue)

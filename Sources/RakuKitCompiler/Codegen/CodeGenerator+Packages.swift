@@ -11,10 +11,10 @@
 // code is generated, so the name then stands for that class wherever it is
 // used after the place that made it a package.
 //
-// A package that never becomes a class has no object to stand for it. Making
-// an instance of one fails when the code runs, with the words that failure
-// has for any type without instances; any other use of the name fails there
-// too, saying what is missing.
+// A package that never becomes a class is stood for by a type the runtime
+// makes for it (`Runtime.packageObjectType(named:isModule:)`): a type object
+// without instances whose metaobject says whether the package was declared
+// with `module` or is a plain package.
 
 import RakuKitCore
 import RakuKitSyntax
@@ -85,6 +85,13 @@ extension CodeGenerator {
 			builder.emit(.loadConst, target, pooled)
 			return true
 		}
+		if call.name.text == Runtime.declaratorPackageName, call.arguments.arguments.isEmpty, call.arguments.range.count == 0,
+			!call.hasInvocantArgument, exportingModule != nil, try emitDeclaratorPackage(at: position, into: target, &runtime)
+		{
+			// The package a module keeps its declarators in: its table,
+			// which the module stores into.
+			return true
+		}
 		guard let found = packageTerm(call, runtime) else {
 			return false
 		}
@@ -93,8 +100,33 @@ extension CodeGenerator {
 			builder.emit(.loadConst, target, pooled)
 			return true
 		}
-		try emitNotYetImplemented("The package '\(found.name)' used as a value", at: position, into: target, &runtime)
+		// A package that is no class: the type the runtime keeps for the
+		// package as a value, which a declaration with `module` or
+		// `package` has told what kind it is.
+		let type = try runtime.packageObjectType(named: found.name)
+		let pooled = builder.constant(typeObject: type)
+		builder.emit(.loadConst, target, pooled)
 		return true
+	}
+
+	// `module M:ver<1.2> { }`, `package P { }`: tells the runtime what
+	// kind of package the name stands for where it is used as a value,
+	// and the version, author and interface a module says it has. Done
+	// while the code is generated, as for a class, and again without
+	// effect when the declaration is met a second time.
+	@inline(never)
+	mutating func declarePackageObject(_ package: PackageDeclaration, _ runtime: inout Runtime) throws {
+		let prefix = packagePrefix(of: package.body.scope)
+		guard prefix.hasSuffix("::"), prefix.count > 2 else {
+			return
+		}
+		let type = try runtime.packageObjectType(named: String(prefix.dropLast(2)), isModule: package.keyword == .module)
+		if package.keyword == .module, runtime.typeVersion(of: type) == nil {
+			// An adverb a class would be refused for leaves the module
+			// without what it says: the declaration itself has always
+			// been taken with whatever adverbs it has.
+			try? declareTypeVersion(package.adverbs, of: type, &runtime)
+		}
 	}
 
 	// `GLOBAL::<A>:exists`, `OUR::<A>:exists`, `MY::<A>:exists` for a name

@@ -72,9 +72,12 @@ extension CodeGenerator {
 			}
 			var parents: [TypeID] = []
 			for (index, parent) in declaration.parents.enumerated()
-			where declaration.parents[..<index].contains(where: { $0.name == parent.name }) {
+			where parent.arguments == nil
+				&& declaration.parents[..<index].contains(where: { $0.name == parent.name && $0.arguments == nil })
+			{
 				// Named where the class was announced and again where it
-				// is defined.
+				// is defined. With arguments (`is R[3] is R[4]`) one name
+				// stands for several types.
 				throw repeatedParent(parent.name.text, of: declaration, at: position)
 			}
 			for parent in declaration.parents {
@@ -110,27 +113,38 @@ extension CodeGenerator {
 					continue
 				}
 				let isRationalOfIntegers = CodeGenerator.isRationalOfIntegers(parent)
-				if runtime.types.isRole(type), parent.arguments == nil {
+				if runtime.types.isRole(type), parent.arguments == nil || writtenRoleParameterization(parent, of: type, &runtime) != nil {
 					// `is R` with a role: the parent is the class that
 					// stands in for the role. The role is composed into
 					// that class at the entry of the scope, in front of
 					// the body of this one (`preEnterClass`).
 					try settleRoleParents(isFinal: false, &runtime)
+					// `is R[3]`: the role with its arguments, which are
+					// written out and known now. What the role asks for
+					// is told by the role as declared.
+					let role = writtenRoleParameterization(parent, of: type, &runtime) ?? type
 					let required = methodsRequired(by: type, runtime).sorted()
 					if !required.isEmpty {
 						// The class that stands in for the role would have
 						// to have the methods the role only asks for; what
-						// the class declared here has does not count.
-						throw compileTimeError(
-							"X::Comp::AdHoc",
+						// the class declared here has does not count. The
+						// class of the error is the plain one, not the one
+						// of the errors that arise while compiling.
+						let message =
 							"Class \(declaration.name.text) can't pun role \(parent.name.text) because it has required methods: "
-								+ "\(required.joined(separator: ", ")). Did you mean to use \"does\" instead?",
-							at: parent.range.lowerBound)
+							+ "\(required.joined(separator: ", ")). Did you mean to use \"does\" instead?"
+						throw SyntaxError(
+							.custom(
+								typeName: "X::AdHoc", fields: [SyntaxError.Field("payload", .string(message))],
+								message: message),
+							at: parent.range.lowerBound,
+							in: source
+						)
 					}
-					guard let pun = try? runtime.punType(of: type) else {
+					guard let pun = try? runtime.punType(of: role) else {
 						throw notYetImplemented("A class that inherits from the role '\(parent.text)'", at: parent.range.lowerBound)
 					}
-					roleParents[position, default: []].append(type)
+					roleParents[position, default: []].append(role)
 					parents.append(pun)
 					continue
 				}
@@ -163,13 +177,19 @@ extension CodeGenerator {
 				// (`role R is P`) are parents of the class, behind its
 				// own.
 				try settleRoleParents(isFinal: false, &runtime)
-				var done: [TypeID] = []
+				var brought: [TypeID] = []
 				for written in declaration.roles {
 					if let found = roleGroup(written, from: outer, runtime) {
-						done.append(found)
+						// The role with its arguments is made when the
+						// code runs; which of its declarations answers
+						// is told by how many arguments are written.
+						let taken = CodeGenerator.argumentCount(of: written)
+						for parent in runtime.parentsBrought(byRole: found, argumentCount: taken) where !brought.contains(parent) {
+							brought.append(parent)
+						}
 					}
 				}
-				for parent in runtime.parentsBrought(byRoles: done) {
+				for parent in brought {
 					if parents.contains(parent) {
 						let parentName = runtime.types.name(of: parent)
 						throw repeatedParent(parentName, of: declaration, at: position)
@@ -217,18 +237,26 @@ extension CodeGenerator {
 				throw environment.redeclaration("Redeclaration of symbol '\(declaration.name.text)'.", symbol: declaration.name.text, at: declaration.nameRange.upperBound)
 			}
 			let type: TypeID
-			do {
-				type = try runtime.declareClass(name: fullName, parents: parents, isFoundByName: isFoundByName)
-			} catch {
-				throw SyntaxError(
-					.custom(
-						typeName: "X::Comp::AdHoc",
-						fields: [],
-						message: "Could not build C3 linearization: ambiguous hierarchy"
-					),
-					at: position,
-					in: source
-				)
+			if let declarator = declaration.declarator {
+				// Written with a word a module brought: the metaclass of
+				// the word makes the type.
+				type = try declareClass(
+					declaration, through: declarator, named: fullName, parents: parents, isFoundByName: isFoundByName, &runtime)
+				try handHeaderToMetaclass(of: type, declaration, parents: parents, from: outer, &runtime)
+			} else {
+				do {
+					type = try runtime.declareClass(name: fullName, parents: parents, isFoundByName: isFoundByName)
+				} catch {
+					throw SyntaxError(
+						.custom(
+							typeName: "X::Comp::AdHoc",
+							fields: [],
+							message: "Could not build C3 linearization: ambiguous hierarchy"
+						),
+						at: position,
+						in: source
+					)
+				}
 			}
 			if !isAnonymous && !declaresNothing {
 				environment.setClass(type, named: declaration.name.text, in: outer)
@@ -267,6 +295,9 @@ extension CodeGenerator {
 			for written in TreeSurvey.attributes(in: declarations[index].body.statements, declaring: declarations[index].attributeCount) {
 				let attribute = CodeGenerator.settledAccess(of: written, typeIsRW: typeIsRW)
 				try declareAttribute(attribute, of: made.type, named: made.fullName, scope: scope, &runtime)
+			}
+			if declarations[index].declarator != nil {
+				try handAttributesToMetaclass(of: made.type, at: declarations[index].nameRange.lowerBound, &runtime)
 			}
 		}
 		// What `augment` adds comes last: the class it names may be one
@@ -665,6 +696,7 @@ extension CodeGenerator {
 		for expression in blocks {
 			switch expression.kind {
 			case .package(let package):
+				try declarePackageObject(package, &runtime)
 				try preEnterPackage(package.body, &runtime)
 			case .classDeclaration(let declaration), .anonymousClass(let declaration):
 				try preEnterClass(declaration, &runtime)
@@ -944,7 +976,7 @@ extension CodeGenerator {
 				if attribute.hasAccessor && !declaredNames.contains(attribute.variable.name) {
 					declaredNames.insert(attribute.variable.name)
 					var plain = attribute
-					plain.isRW = false
+					plain.isRW = CodeGenerator.hasContainerRoles(attribute)
 					var writable = attribute
 					writable.isRW = true
 					let value = try compileAccessor(plain, type, index, &runtime)
@@ -954,7 +986,7 @@ extension CodeGenerator {
 				try emitAttributeTraits(attribute, type, index, accessors: accessors, &runtime)
 			} else if attribute.hasAccessor && !declaredNames.contains(attribute.variable.name) {
 				declaredNames.insert(attribute.variable.name)
-				let function = try compileAccessor(attribute, type, index, &runtime)
+				let function = try compileAccessor(CodeGenerator.givingContainerRoles(attribute), type, index, &runtime)
 				setLine(position)
 				let native = try memberNative(.method, at: position, runtime)
 				try emitClassCall(native, type, name: attribute.variable.name, function: function, at: position)
@@ -1143,6 +1175,11 @@ extension CodeGenerator {
 			}
 			if method.isPrivate {
 				try emitPrivateMethod(method, named: name, type, at: position, &runtime)
+				continue
+			}
+			if method.isMeta {
+				// A name of its own kind: `method ^m` beside `method m`.
+				try emitMetaMethod(method, named: name, type, at: position, &runtime)
 				continue
 			}
 			if !method.handles.isEmpty {
@@ -1521,6 +1558,23 @@ extension CodeGenerator {
 		}
 	}
 
+	// Whether an expression is one value written out: a number, a string
+	// without anything interpolated, a truth value. The default of an
+	// attribute written so is given as that value, not as code, to
+	// whoever asks the attribute for it.
+	static func isWrittenOutValue(_ expression: Expr) -> Bool {
+		switch expression.kind {
+		case .integer, .decimal, .floating, .string:
+			return true
+		case .termName(let name), .typeName(let name):
+			return name.text == "True" || name.text == "False"
+		case .term(let word):
+			return word == "True" || word == "False"
+		default:
+			return false
+		}
+	}
+
 	// The default value of an attribute: a function of the object being
 	// constructed, which is `self` in the expression, that returns what the
 	// expression gives. The runtime assigns it to the attribute.
@@ -1533,6 +1587,7 @@ extension CodeGenerator {
 		info.isInvocant = true
 		info.absentType = info.type
 		builder.declareParameter(0, info)
+		builder.givesLiteral = CodeGenerator.isWrittenOutValue(value.expression)
 		variableRegisters[value.scope] = try defaultScopeRegisters(of: value, at: position)
 		let statement = Statement(kind: .expression(value.expression), range: value.expression.range)
 		let result = try allocate(at: position)

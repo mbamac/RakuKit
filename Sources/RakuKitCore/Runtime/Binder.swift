@@ -1270,6 +1270,19 @@ extension Runtime {
 				return true
 			}
 		}
+		if value.isObject, !heap.isList(value), !heap.isHash(value), !heap.header(of: value.ref).isTypeObject {
+			// An object of a class that does the role of the sigil with
+			// the type as its argument (`does Positional[Int]`) says
+			// itself what its elements are.
+			let isArray = sigil == ParameterInfo.Sigil.array.rawValue
+			let role = isArray ? classSupport.positionalRole : classSupport.associativeRole
+			guard isArray || sigil == ParameterInfo.Sigil.hash.rawValue, builtinRoles[role.raw] != nil,
+				let facade = try? parameterizedPositionalType(role, element: wanted)
+			else {
+				return false
+			}
+			return typeConforms(heap.typeID(of: value), to: facade)
+		}
 		return false
 	}
 
