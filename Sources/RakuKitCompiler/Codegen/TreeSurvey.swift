@@ -590,6 +590,9 @@ enum TreeSurvey {
 		var subsets: [SubsetDeclaration] = []
 		/// The bodies written with `augment`.
 		var augmentations: [TypeAugmentation] = []
+		/// The enumerations, as ``enums(in:everywhere:)`` gives them for
+		/// the whole unit.
+		var enums: [EnumDeclaration] = []
 	}
 
 	/// Everything that declares or adds to a type anywhere in the
@@ -610,6 +613,8 @@ enum TreeSurvey {
 				found.subsets.append(declaration)
 			case .typeAugmentation(let augmentation):
 				found.augmentations.append(augmentation)
+			case .enumDeclaration(let declaration):
+				found.enums.append(declaration)
 			default:
 				break
 			}
@@ -963,6 +968,11 @@ enum TreeSurvey {
 			case .binding(let binding):
 				if case .variable(let variable) = binding.target.kind {
 					names.insert(variable.text)
+				}
+				// `$!x := …` binds the variable of the class when the
+				// class has no such attribute and declares `my $.x`.
+				if case .attributeVariable(let variable) = binding.target.kind {
+					names.insert(variable.classVariable.text)
 				}
 				// A signature written as a value binds the variables of
 				// the names its parameters have.
@@ -1401,8 +1411,8 @@ enum TreeSurvey {
 			visit(call.arguments, reach: reach, body, each: each)
 		case .contextualizer(let contextualizer):
 			visit(contextualizer.content, reach: reach, body, each: each)
-		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup, .enumDeclaration,
-			.match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .signatureBinding, .signatureLiteral,
+		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .coercionType, .packageLookup,
+			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .signatureBinding, .signatureLiteral,
 			.dimensionSubscript, .typeAugmentation, .alsoTrait, .attributeGroup, .dispatchCall, .privateMethodCall,
 			.trustDeclaration:
 			// Kept out of this function, like the expressions of roles.
@@ -1526,6 +1536,16 @@ enum TreeSurvey {
 			if let arguments = constraint.arguments {
 				visit(arguments.list, reach: reach, body, each: each)
 			}
+		case .coercionType(let constraint):
+			// A type written with the type it takes: both are names,
+			// and only the arguments of either hold expressions.
+			var written: TypeConstraint? = constraint
+			while let part = written {
+				if let arguments = part.arguments {
+					visit(arguments.list, reach: reach, body, each: each)
+				}
+				written = part.coercionSource
+			}
 		case .enumDeclaration(let declaration):
 			// The values are computed in the scope around the declaration.
 			visit(declaration.values, reach: reach, body, each: each)
@@ -1580,6 +1600,16 @@ enum TreeSurvey {
 			visit(call.invocant, reach: reach, body, each: each)
 			visitCalledMethod(call.method, reach: reach, body, each: each)
 			visit(call.arguments, reach: reach, body, each: each)
+		case .attributeGroup(let declarations):
+			// `has ($.a = 5, $.b)`: the value of each attribute is a
+			// frame of its own, as for an attribute declared alone.
+			if reach == .unit {
+				for declaration in declarations {
+					if let value = declaration.defaultValue {
+						visit(value.expression, reach: reach, body, each: each)
+					}
+				}
+			}
 		default:
 			break
 		}

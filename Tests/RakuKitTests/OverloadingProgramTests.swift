@@ -116,12 +116,10 @@ struct IndexMethodProgramTests {
 	}
 
 	@Test("index methods delegated by an attribute")
-	func delegated() {
-		withKnownIssue("an attribute with `handles` of a list of index methods is refused") {
-			try expectStageOutput(PrintedCase(
-				"class P { has @.d handles <AT-POS elems EXISTS-POS> = 1, 2, 3 }; my $p = P.new; say $p[0], ' ', $p[*-1], ' ', $p[5]:exists",
-				"1 3 False\n"))
-		}
+	func delegated() throws {
+		try expectStageOutput(PrintedCase(
+			"class P { has @.d handles <AT-POS elems EXISTS-POS> = 1, 2, 3 }; my $p = P.new; say $p[0], ' ', $p[*-1], ' ', $p[5]:exists",
+			"1 3 False\n"))
 	}
 
 	static let refusedCases: [RaisedCase] = [

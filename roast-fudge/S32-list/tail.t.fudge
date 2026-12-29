@@ -1,7 +1,0 @@
-# A smiley on an attribute type (has Bool:D $!x) is stage 36; the statement
-# (1 assertion) is hidden in an embedded comment that emit opens and closes
-# (emit joins its text with the next line), closing before the last comment line.
-@@ is-deeply Seq.new(class :: does Iterator {
-#?rakukit emit skip('stage 36: type smileys on attributes', 1); #`{{
-@@ # vim: expandtab shiftwidth=4
-#?rakukit emit }}#`('stage 36: end of the skipped statement');

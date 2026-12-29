@@ -116,10 +116,20 @@ extension Runtime {
 		if let info = types.classInfo(type), let submethod = info.pointee.submethods[symbol] {
 			existing = submethod
 		}
+		let typeName = types.name(of: type)
+		if existing.kind != .code, isEnumerationMethod(name, of: type) {
+			throw raise(
+				ExceptionName("X::Method::Duplicate"),
+				"Package '\(typeName)' already has a method '\(name)' (did you mean to declare a multi method?)",
+				fields: [
+					FaultField("method-type", .string(kind)), FaultField("method", .string(name)),
+					FaultField("typename", .string(typeName)),
+				]
+			)
+		}
 		guard existing.kind == .code, !isSameCode(existing.code, code) else {
 			return
 		}
-		let typeName = types.name(of: type)
 		if heap.isDispatcher(.object(existing.code)) {
 			throw raise(.adHoc, "Cannot have a multi candidate for '\(name)' when an only method is also in the package '\(typeName)'")
 		}
@@ -131,6 +141,25 @@ extension Runtime {
 				FaultField("typename", .string(typeName)),
 			]
 		)
+	}
+
+	// The methods every enumeration has of its own, whichever type of this
+	// runtime keeps them.
+	static let enumerationMethodNames: Set<String> = [
+		"ACCEPTS", "CALL-ME", "COERCE", "Int", "Numeric", "Real", "Str", "WHICH", "clone", "enums", "gist", "key", "kv", "new", "pair",
+		"pick", "pred", "raku", "roll", "succ", "value",
+	]
+
+	/// Tells whether a type is an enumeration and a name that of a method
+	/// every enumeration declares: a body that adds to the enumeration
+	/// cannot declare that one again (`X::Method::Duplicate`), where one
+	/// the enumeration only inherits it can.
+	///
+	/// - Parameters:
+	///   - name: The method name.
+	///   - type: The type.
+	public mutating func isEnumerationMethod(_ name: String, of type: TypeID) -> Bool {
+		Runtime.enumerationMethodNames.contains(name) && enumeration(of: type) == type
 	}
 
 	// A built-in type was given a method written in the language: the
@@ -443,6 +472,13 @@ extension Runtime {
 	/// Marks a class `is rw`: see ``accessorIsRW(ofAttribute:of:)``.
 	public mutating func setClassRW(_ type: TypeID) {
 		types.classInfo(type)?.pointee.isRW = true
+	}
+
+	/// Tells whether the body of a class has run to its end: the class is
+	/// complete, and objects of it may exist. False for a class that is
+	/// only declared so far, and for a type that is no class.
+	public func isClassComplete(_ type: TypeID) -> Bool {
+		types.classInfo(type)?.pointee.isComposed ?? false
 	}
 
 	/// Tells whether a class was declared `is rw`.

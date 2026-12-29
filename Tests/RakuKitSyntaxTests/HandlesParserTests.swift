@@ -194,10 +194,17 @@ struct HandlesParserTests {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
 	}
 
-	@Test("a variable and a list of attributes take no handles", arguments: [
-		"my $v handles 'uc';", "class A { has ($.x, $.y) handles <uc>; }", "class A { my $.x handles 'uc'; }",
+	@Test("a variable takes no handles", arguments: [
+		"my $v handles 'uc';", "class A { my $.x handles 'uc'; }",
 	])
 	func otherDeclarations(code: String) {
 		#expect(failure(of: code) != nil, "parsing \(code)")
+	}
+
+	@Test("handles behind a list of attributes holds for each of them")
+	func groupOfAttributes() throws {
+		#expect(
+			try tree("class A { has ($.x, $.y) handles <uc>; }")
+				== #"(class A (block (has-group (has $.x (handles (words "uc"))) (has $.y (handles (words "uc"))))))"#)
 	}
 }

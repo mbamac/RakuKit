@@ -458,23 +458,13 @@ struct DeclarationListProgramTests {
 			"[(1, 2), (3, 4)]\n[]\n"),
 		PrintedCase("my $a = 1; my $b = 2; ($a, $b) = ($b, $a); say $a, $b", "21\n"),
 		PrintedCase("my $x = [1, 2]; my ($p, $q) = $x; say $p.raku, $q.raku", "12\n"),
+		// Lists written like a signature: a nested list and names without a sigil.
+		PrintedCase("my ($a, ($b, $c)) = 1, (2, 3); say $a, $b, $c", "123\n"),
+		PrintedCase("my (\\a, \\b) = 1, 2; say a, b", "12\n"),
 	]
 
 	@Test("a list of declared variables takes the values of the right side in order", arguments: DeclarationListProgramTests.cases)
 	func form(_ testCase: PrintedCase) throws {
 		try expectPrinted(testCase)
-	}
-
-	// The forms of a list that are written like a signature (a nested list, names without a sigil) are
-	// not supported yet. The language prints 123 for the first and 12 for the second.
-	@Test("a list of declarations written like a signature is not yet implemented", arguments: [
-		"my ($a, ($b, $c)) = 1, (2, 3); say $a, $b, $c",
-		"my (\\a, \\b) = 1, 2; say a, b",
-	])
-	func signatureForms(_ source: String) throws {
-		let host = try CollectedInterpreter()
-		let result = host.run(source)
-		#expect(result.error?.typeName == "X::NYI", "\(source.debugDescription): \(String(describing: result.error))")
-		#expect(result.printed == "", "\(source.debugDescription)")
 	}
 }

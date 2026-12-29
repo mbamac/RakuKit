@@ -81,18 +81,157 @@ extension Runtime {
 		// A name written the same way may stand for a type already (two
 		// classes of one name in two scopes); the name then answers for
 		// the type made last, like any other name.
-		guard let type = try? defineType(name: name, parents: [.any]) else {
+		//
+		// A coercion is derived from the class its values end up in: a
+		// method called on it is that of the class, with the coercion as
+		// its invocant, and the type object is one of the class to every
+		// question about types. No value has the coercion as its type, so
+		// nothing an instance is asked changes. A type that only narrows,
+		// and a coercion into a role, stay beside the hierarchy.
+		var nominal = types.subsetBase(of: target)
+		while let inner = coercionRecords[nominal.raw] {
+			nominal = types.subsetBase(of: inner.target)
+		}
+		var made: TypeID? = nil
+		if source != .null, nominal != .null, nominal != .mu, !types.isRole(nominal) {
+			made = try? defineType(name: name, parents: [nominal])
+		}
+		guard let type = made ?? (try? defineType(name: name, parents: [.any])) else {
 			fatalError("RakuKit: the type \(name) cannot be defined")
 		}
 		coercionRecords[type.raw] = record
 		coercionIndex[record] = type
+		if source != .null {
+			// Called, the type converts; asked for an instance, it
+			// refuses. Both functions were registered when the runtime
+			// was set up.
+			if let call = findRoutine(Runtime.coercionTypeCallRoutineName) {
+				types.addMethod(.nativeFunction(call), named: classSupport.callMe, to: type)
+			}
+			if let refusal = findRoutine(Runtime.coercionTypeConstructorRoutineName) {
+				types.addMethod(.nativeFunction(refusal), named: symbols.intern("new"), to: type)
+			}
+		}
 		// Matched against, the type takes what a place typed with it
 		// takes. The function was registered when the runtime was set
 		// up; only the entry of the type is new.
 		if let native = findRoutine(Runtime.coercionTypeAcceptsRoutineName) {
 			types.addMethod(.nativeFunction(native), named: symbols.intern("ACCEPTS"), to: type)
 		}
+		if source != .null, let metaType = findType(named: Runtime.coercionMetaTypeName) {
+			// A coercion has a metaobject of a kind of its own, made here
+			// so that whoever asks for the metaobject of the type finds
+			// it in place. A type that only narrows keeps the kind of
+			// its target.
+			let object = heap.allocate(type: metaType, fieldCount: MetaObjectLayout.fieldCount)
+			heap.setField(object, MetaObjectLayout.type, .object(types.typeObject(of: type)))
+			types.setMetaObject(object, of: type)
+		}
 		return type
+	}
+
+	/// The name of the type the metaobject of a coercion is of.
+	public static let coercionMetaTypeName = "Perl6::Metamodel::CoercionHOW"
+
+	/// Defines the type of the metaobjects of coercions and its methods.
+	/// Called once, when the runtime is created, behind everything else:
+	/// the numbers of the types and native functions before it stay as
+	/// they are.
+	mutating func installCoreCoercionMeta() {
+		// Beside the metaobjects of classes, not derived from them: a
+		// coercion has no parents, methods or attributes to tell of, and
+		// the questions about those find no method here.
+		guard let metaType = try? defineType(name: Runtime.coercionMetaTypeName, parents: [.any]) else {
+			fatalError("RakuKit: the type of the metaobjects of coercions cannot be defined")
+		}
+		// Known under the short name programs write as well, like the
+		// types of the other metaobjects.
+		typeNames[symbols.intern("Metamodel::CoercionHOW")] = metaType
+		addMethod("name", to: metaType, CoreClasses.howName)
+		addMethod("target_type", to: metaType, CoreCoercionTypes.metaTargetType)
+		addMethod("constraint_type", to: metaType, CoreCoercionTypes.metaConstraintType)
+		addMethod("nominal_target", to: metaType, CoreCoercionTypes.metaNominalTarget)
+		addMethod("nominalize", to: metaType, CoreCoercionTypes.metaNominalTarget)
+		addMethod("coerce", to: metaType, CoreCoercionTypes.metaCoerce)
+		// `.^archetypes.coercive`: the metaobject answers for its kind
+		// itself.
+		addMethod("archetypes", to: metaType, CoreCoercionTypes.metaArchetypes)
+		addMethod("coercive", to: metaType, CoreCoercionTypes.metaCoercive)
+		registerRoutine(Runtime.coercionTypeCallRoutineName, CoreCoercionTypes.callType)
+		registerRoutine(Runtime.coercionTypeConstructorRoutineName, CoreCoercionTypes.refuseNew)
+		registerRoutine(Runtime.coercionTypeOfRoutineName, CoreCoercionTypes.typeOf)
+		registerRoutine(Runtime.leaveConditionRoutineName, CoreCoercionTypes.leaveCondition)
+		// What the metaobject of a subset tells about the type it refines
+		// and its condition.
+		addMethod("refinee", to: classSupport.subsetMetaType, CoreCoercionTypes.subsetRefinee)
+		addMethod("refinement", to: classSupport.subsetMetaType, CoreCoercionTypes.subsetRefinement)
+		addMethod("nominalize", to: classSupport.subsetMetaType, CoreCoercionTypes.subsetNominalize)
+		// In the place of the one every metaobject has: a subset stands in
+		// front of the classes of what it refines, which its own type does
+		// not inherit from.
+		addMethod("mro", to: classSupport.subsetMetaType, CoreCoercionTypes.subsetMro)
+	}
+
+	/// The name of the routine that gives the coercion of types known
+	/// only when the code runs. Three arguments: the type the coercion
+	/// ends in, a number (0, 1 for `:D`, 2 for `:U`) for what is asked of
+	/// the value it makes, and the type it starts from. It returns the
+	/// type object of the coercion. No program can write the name.
+	public static let coercionTypeOfRoutineName = "coercion type of"
+
+	/// The name of the routine a `return` or a `fail` written in the
+	/// condition of a subset or of a `where` ends in. One argument, the
+	/// value: a `Failure` nobody has looked at is thrown, anything else
+	/// fails as a `return` outside of every routine does. It never
+	/// returns. No program can write the name.
+	public static let leaveConditionRoutineName = "leave condition"
+
+	/// The name of the routine that is the method `CALL-ME` of every
+	/// coercion: the type, then the arguments of the call, which it turns
+	/// the way a place typed with the coercion does. Registered behind
+	/// every other routine.
+	public static let coercionTypeCallRoutineName = "coercion type call"
+
+	/// The name of the routine that is the method `new` of every
+	/// coercion: a coercion has no instances. Registered behind every
+	/// other routine.
+	public static let coercionTypeConstructorRoutineName = "coercion type constructor"
+
+	/// Makes a type refuse to be instantiated: its `new` fails with
+	/// `X::AdHoc`, "You cannot create an instance of this type". For a
+	/// subset, which no value has as its type.
+	///
+	/// - Parameter type: The type.
+	public mutating func refuseInstances(of type: TypeID) {
+		if let refusal = findRoutine(Runtime.coercionTypeConstructorRoutineName) {
+			types.addMethod(.nativeFunction(refusal), named: symbols.intern("new"), to: type)
+		}
+	}
+
+	// Whether the conversion of a type object goes on to a method: a
+	// class of the program that says itself how it becomes the target is
+	// asked, type object or not; so is a target of the program whose
+	// `COERCE` takes the type object (`multi method COERCE($value)`); and
+	// the type object of a native type, which only a coercion that names
+	// it takes (`Str(int)`), goes on like `Any`, since no value could
+	// stand in its place. Into `Str` every type object goes on: its
+	// method `Str` gives the empty string, with the warning of a value
+	// used without ever being set. `subject` lies in rooted memory.
+	@inline(never)
+	mutating func typeObjectIsAsked(_ subject: Value, of actual: TypeID, into nominal: TypeID, named targetName: String) -> Bool {
+		if nominal == .str {
+			return true
+		}
+		if types.classInfo(heap.typeID(of: subject)) != nil, findMethod(symbols.intern(targetName), on: subject).kind == .code {
+			return true
+		}
+		if types.classInfo(nominal) != nil,
+			methodTakes(symbols.intern("COERCE"), on: .object(types.typeObject(of: nominal)), subject)
+		{
+			return true
+		}
+		let name = types.name(of: actual)
+		return Runtime.nativeTypeNames.contains { $0.name == name }
 	}
 
 	/// Tells whether a type is one that narrows or coerces.
@@ -212,6 +351,12 @@ extension Runtime {
 	public mutating func coerced(_ value: Value, through type: TypeID) throws(Raise) -> Value {
 		let given = heap.decont(value)
 		guard let record = coercionRecords[type.raw] else {
+			if !coercionRecords.isEmpty, types.isSubset(type) {
+				let bottom = types.subsetBase(of: type)
+				if coercionRecords[bottom.raw] != nil {
+					return try coerced(given, intoSubset: type, of: bottom)
+				}
+			}
 			return try belongs(given, to: type) ? given : .absent
 		}
 		let actual = heap.typeID(of: given)
@@ -245,6 +390,18 @@ extension Runtime {
 			nominal = types.subsetBase(of: inner.target)
 		}
 		let targetName = types.name(of: nominal)
+		// One byte tells nearly every target from a native type, whose
+		// names alone start with a small letter; the name is compared
+		// only behind that.
+		if let first = targetName.utf8.first, first >= UInt8(ascii: "a"), first <= UInt8(ascii: "z"),
+			let native = ParameterInfo.Native(named: targetName), native != .none
+		{
+			// A native type as the target (`int() $x`): the conversion
+			// gives an object, which no native type takes, so nothing can
+			// be coerced into one.
+			let made = native.kind == .int ? "Int" : native.kind == .num ? "Num" : "Str"
+			throw impossibleCoercion(from: actual, to: nominal, "method \(targetName) returned an instance of \(made)")
+		}
 		if !heap.isInstance(subject) {
 			// A type object. One of the target itself comes back from the
 			// conversion as it went in, which is not what a type that
@@ -274,8 +431,7 @@ extension Runtime {
 			}
 			// A class of the program that says itself how it becomes the
 			// target is asked, type object or not.
-			let asksClass = types.classInfo(heap.typeID(of: subject)) != nil
-				&& findMethod(symbols.intern(targetName), on: subject).kind == .code
+			let asksClass = typeObjectIsAsked(subject, of: actual, into: nominal, named: targetName)
 			if subject != nilValue, actual != .any, !asksClass {
 				// One whole sentence for each article.
 				let first = targetName.unicodeScalars.first.map { String($0) } ?? ""
@@ -295,30 +451,24 @@ extension Runtime {
 			wantedType = pun
 		}
 		let wanted = Value.object(types.typeObject(of: wantedType))
-		let general = symbols.intern("COERCE")
 		let numeric = symbols.intern("Numeric")
-		if findMethod(own, on: subject).isPresent {
-			answer = heap.keep(try callMethod(own, on: subject))
-		} else if !heap.isInstance(subject), nominal == .int || nominal == .num || nominal == .rat,
-			findMethod(numeric, on: subject).isPresent
+		if !heap.isInstance(subject), nominal == .int || nominal == .num || nominal == .rat,
+			!findMethod(own, on: subject).isPresent, findMethod(numeric, on: subject).isPresent
 		{
 			// `Any` or `Nil` into a number: the number such a value
 			// stands for, which is zero, said with the warning of a
 			// value used without ever being set; then into the target.
 			let number = heap.keep(try callMethod(numeric, on: subject))
 			answer = findMethod(own, on: number).isPresent ? heap.keep(try callMethod(own, on: number)) : number
-		} else if findMethod(general, on: wanted).isPresent {
-			answer = heap.keep(try callMethod(general, on: wanted, [subject]))
-			method = "COERCE"
-		} else if types.classInfo(wantedType) != nil {
-			// A class of the program without either: its `new`, when it
-			// takes the one value. A `new` that does not is no way to
-			// convert.
-			do {
-				answer = heap.keep(try callMethod(symbols.intern("new"), on: wanted, [subject]))
-			} catch {
-				throw impossibleCoercion(from: actual, to: nominal, "no acceptable coercion method found")
-			}
+		} else if let made = try convert(subject, into: wanted, named: targetName, context: type) {
+			// The steps every coercion goes: the method of the value, the
+			// method `COERCE` of the class, its `new`.
+			answer = heap.keep(made.answer)
+			method = made.method
+		} else if let made = try instanceOfDerivedClass(subject, from: heap.typeID(of: subject), of: wantedType, wanted) {
+			// A class derived from a built-in type, made of a value of
+			// that type.
+			answer = heap.keep(made)
 			method = "new"
 		} else {
 			throw impossibleCoercion(from: actual, to: nominal, "no acceptable coercion method found")
@@ -357,6 +507,26 @@ extension Runtime {
 				FaultField("hint", .string(hint)),
 			]
 		)
+	}
+
+	// A value into a subset of a type that narrows or coerces
+	// (`subset P of Int() where * > 3`): turned by the type at the bottom
+	// first, then asked the conditions of the subsets on the way, which
+	// are written for what the value is turned into. The caller roots the
+	// value; the result is not rooted, and is ``Value/absent`` for a value
+	// the type at the bottom does not take or a condition refuses.
+	@inline(never)
+	mutating func coerced(_ given: Value, intoSubset type: TypeID, of bottom: TypeID) throws(Raise) -> Value {
+		if isTypeObject(given, ofSubset: type) {
+			return given
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let made = heap.keep(try coerced(given, through: bottom))
+		if made.isAbsent || isFailure(made) {
+			return made
+		}
+		return try meetsConditions(made, of: type) ? made : .absent
 	}
 
 	// Whether a value meets the conditions of a subset and of the subsets
@@ -410,14 +580,55 @@ extension Runtime {
 		if !settled.isNull {
 			heap.protect(.object(settled))
 		}
-		let made = heap.keep(try coerced(value, through: base))
+		let made: Value
+		do {
+			made = heap.keep(try coerced(value, through: base))
+		} catch {
+			// A conversion that fails softly (`"abc"` into a number) is a
+			// `Failure`, and that is what the variable holds: no
+			// instruction is waiting here to make one of the throw.
+			guard let failure = takeFailure() else {
+				throw Raise()
+			}
+			return failure
+		}
 		if made.isAbsent {
 			throw assignmentTypeFailure(value, descriptor, constraint)
 		}
-		if base != constraint, try !meetsConditions(made, of: constraint) {
+		if base != constraint, !isFailure(made), try !meetsConditions(made, of: constraint) {
 			throw assignmentTypeFailure(value, descriptor, constraint)
 		}
 		return made
+	}
+
+	// `Nil` assigned to a container whose constraint coerces into an
+	// instance (`my Int:D() $x`): the default the container would go back
+	// to is a type object, which the constraint does not take, and there
+	// is nothing to convert. Any other constraint lets the default pass.
+	// Kept out of line: only the assignment of `Nil` comes here.
+	@inline(never)
+	mutating func refuseDefault(_ stored: Value, ofCoercion descriptor: ObjRef) throws(Raise) {
+		let constraint = heap.typeID(of: heap.field(descriptor, DescriptorLayout.constraint))
+		guard constraint != .null, let record = coercionRecords[types.subsetBase(of: constraint).raw], record.source != .null,
+			record.definedness == .defined, !heap.isInstance(stored)
+		else {
+			return
+		}
+		var nominal = types.subsetBase(of: record.target)
+		while let inner = coercionRecords[nominal.raw] {
+			nominal = types.subsetBase(of: inner.target)
+		}
+		let targetName = types.name(of: nominal)
+		let hint = "method \(targetName) returned a type object \(typeName(of: stored))"
+		throw raise(
+			.impossibleCoercion,
+			"Impossible coercion from 'Nil' into '\(targetName):D': \(hint)",
+			fields: [
+				FaultField("target-type", .type(targetName)),
+				FaultField("from-type", .type("Nil")),
+				FaultField("hint", .string(hint)),
+			]
+		)
 	}
 
 	// MARK: A condition on a variable
@@ -461,6 +672,18 @@ extension Runtime {
 				throw raise(.notYetImplemented, "A condition on a variable of this kind not yet implemented. Sorry.")
 			}
 			let descriptor = makeDescriptor(like: old, constraint: type)
+			// A variable that starts out as a type object, and goes back
+			// to it when `Nil` is assigned, has the one of its constraint,
+			// which is now the subset. A variable still unset holds it at
+			// once. Nothing is allocated from here on.
+			let former = heap.field(old, DescriptorLayout.defaultValue)
+			if former.isObject, heap.header(of: former.ref).isTypeObject {
+				let own = Value.object(types.typeObject(of: type))
+				heap.setField(descriptor, DescriptorLayout.defaultValue, own)
+				if heap.field(target.ref, ScalarLayout.value) == former {
+					heap.setField(target.ref, ScalarLayout.value, own)
+				}
+			}
 			heap.setField(target.ref, ScalarLayout.descriptor, .object(descriptor))
 			return
 		}
@@ -527,6 +750,209 @@ extension Runtime {
 }
 
 enum CoreCoercionTypes {
+	// The coercion a method of its metaobject is asked about: the type of
+	// the argument behind the metaobject, or the one the metaobject
+	// describes. Null for anything that is no coercion.
+	static func metaSubject(_ runtime: inout Runtime, _ arguments: Arguments) -> TypeID {
+		let type = CoreClasses.subject(&runtime, arguments)
+		return runtime.coercionSource(of: type) == .null ? .null : type
+	}
+
+	// `.^target_type`: the type a value has once the coercion has taken
+	// it, narrowed the way the coercion is written (`Int:D(Str)` ends in
+	// `Int:D`).
+	static func metaTargetType(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let type = metaSubject(&runtime, arguments)
+		guard type != .null else {
+			throw runtime.fail(.invalidOperand, "target_type needs a coercion type")
+		}
+		var target = runtime.coercionTarget(of: type)
+		let definedness = runtime.coercionDefinedness(of: type)
+		if definedness != .any {
+			target = runtime.coercionType(target: target, definedness: definedness, source: .null)
+		}
+		return .object(runtime.types.typeObject(of: target))
+	}
+
+	// `.^constraint_type`: the type a value may have to be turned into
+	// the target.
+	static func metaConstraintType(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let type = metaSubject(&runtime, arguments)
+		guard type != .null else {
+			throw runtime.fail(.invalidOperand, "constraint_type needs a coercion type")
+		}
+		return .object(runtime.types.typeObject(of: runtime.coercionSource(of: type)))
+	}
+
+	// `.^nominal_target`, `.^nominalize`: the class at the bottom of the
+	// target, behind every subset and every narrowing.
+	static func metaNominalTarget(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		var type = metaSubject(&runtime, arguments)
+		guard type != .null else {
+			throw runtime.fail(.invalidOperand, "nominal_target needs a coercion type")
+		}
+		while runtime.isCoercionType(type) {
+			type = runtime.types.subsetBase(of: runtime.coercionTarget(of: type))
+		}
+		return .object(runtime.types.typeObject(of: type))
+	}
+
+	// `.^archetypes`: the metaobject itself, which says that it coerces.
+	static func metaArchetypes(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		arguments[0]
+	}
+
+	// The answer is a number, as every question about the kind of a
+	// metaobject is answered: it prints as `1`.
+	static func metaCoercive(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		.int(1)
+	}
+
+	// See `Runtime.coercionTypeOfRoutineName`. A type written with `:D`
+	// or `:U` comes as the value that stands for it.
+	static func typeOf(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(3, arguments, Runtime.coercionTypeOfRoutineName, &runtime)
+		let target = CoreLateTypes.parts(&runtime, arguments[0])
+		var definedness = target.definedness
+		if arguments[1].isInt, arguments[1].intValue == 1 {
+			definedness = .defined
+		} else if arguments[1].isInt, arguments[1].intValue == 2 {
+			definedness = .undefined
+		}
+		let from = CoreLateTypes.parts(&runtime, arguments[2])
+		var source = from.type
+		if source != .null, from.definedness != .any {
+			source = runtime.coercionType(target: source, definedness: from.definedness, source: .null)
+		}
+		guard target.type != .null, source != .null else {
+			throw runtime.fail(.invalidOperand, "\(Runtime.coercionTypeOfRoutineName) needs two types")
+		}
+		return .object(runtime.types.typeObject(of: runtime.coercionType(target: target.type, definedness: definedness, source: source)))
+	}
+
+	// See `Runtime.leaveConditionRoutineName`. The argument lies in a
+	// register of the caller, which roots it.
+	static func leaveCondition(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(1, arguments, Runtime.leaveConditionRoutineName, &runtime)
+		let value = runtime.heap.decont(arguments[0])
+		if runtime.isFailure(value), !runtime.isHandled(value) {
+			throw runtime.raise(failure: value)
+		}
+		throw runtime.raise(.controlFlowReturn, "Attempt to return outside of any Routine")
+	}
+
+	// The subset a method of its metaobject is asked about; null for
+	// anything else.
+	static func subsetSubject(_ runtime: inout Runtime, _ arguments: Arguments) -> TypeID {
+		let type = CoreClasses.subject(&runtime, arguments)
+		return runtime.types.isSubset(type) ? type : .null
+	}
+
+	// `.^refinee`: the type the subset was declared of.
+	static func subsetRefinee(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let type = subsetSubject(&runtime, arguments)
+		guard type != .null else {
+			throw runtime.fail(.invalidOperand, "refinee needs a subset")
+		}
+		return .object(runtime.types.typeObject(of: runtime.types.directSubsetBase(of: type)))
+	}
+
+	// `.^nominalize`: the class at the bottom, behind every subset and
+	// every type that narrows or coerces.
+	static func subsetNominalize(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		var type = subsetSubject(&runtime, arguments)
+		guard type != .null else {
+			throw runtime.fail(.invalidOperand, "nominalize needs a subset")
+		}
+		type = runtime.types.subsetBase(of: type)
+		while runtime.isCoercionType(type) {
+			type = runtime.types.subsetBase(of: runtime.coercionTarget(of: type))
+		}
+		return .object(runtime.types.typeObject(of: type))
+	}
+
+	// `.^mro`: the subset, the subsets it is made from, and the classes of
+	// the type at the bottom, the nearest first.
+	static func subsetMro(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		var type = subsetSubject(&runtime, arguments)
+		guard type != .null else {
+			return try CoreClasses.howMro(&runtime, arguments)
+		}
+		var members: [TypeID] = []
+		while type != .null, runtime.types.isSubset(type) {
+			members.append(type)
+			type = runtime.types.directSubsetBase(of: type)
+		}
+		// A type that narrows or coerces stands for the class its values
+		// end up in.
+		while type != .null, runtime.isCoercionType(type) {
+			type = runtime.types.subsetBase(of: runtime.coercionTarget(of: type))
+		}
+		if type != .null {
+			members += runtime.shownAncestors(runtime.types.mro(of: type), of: type)
+		}
+		return CoreClasses.typeObjects(&runtime, members)
+	}
+
+	// `.^refinement`: the condition as code; the type object `Mu` for a
+	// subset without one.
+	static func subsetRefinement(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let type = subsetSubject(&runtime, arguments)
+		guard type != .null else {
+			throw runtime.fail(.invalidOperand, "refinement needs a subset")
+		}
+		let condition = runtime.subsetRefinement(of: type)
+		return condition.isAbsent ? .object(runtime.types.typeObject(of: .mu)) : condition
+	}
+
+	// See `Runtime.coercionTypeConstructorRoutineName`.
+	static func refuseNew(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let name = runtime.typeName(of: runtime.heap.decont(arguments[0]))
+		throw runtime.raise(.adHoc, "You cannot create an instance of this type (\(name))")
+	}
+
+	// See `Runtime.coercionTypeCallRoutineName`. One argument is the
+	// value to turn; several, or none, are a list of them, which is turned
+	// as one value. The arguments lie in the registers of the caller.
+	static func callType(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		guard arguments.count >= 1 else {
+			throw runtime.fail(.wrongArgumentCount, "\(Runtime.coercionTypeCallRoutineName) needs a type")
+		}
+		let type = runtime.heap.typeID(of: runtime.heap.decont(arguments[0]))
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		var given = Value.absent
+		if arguments.count == 2 {
+			given = runtime.heap.keep(runtime.heap.decont(arguments[1]))
+		} else {
+			given = runtime.heap.keep(runtime.makeEmptyList(type: .list, capacity: arguments.count - 1))
+			var index = 1
+			while index < arguments.count {
+				runtime.listPush(given, arguments[index])
+				index += 1
+			}
+		}
+		let source = runtime.heap.typeID(of: given)
+		guard type != .null, source != .null, let made = try runtime.coerceThroughWrittenType(given, from: source, to: type) else {
+			throw runtime.fail(.invalidOperand, "\(Runtime.coercionTypeCallRoutineName) needs a coercion type and a value")
+		}
+		return made
+	}
+
+	// `.^coerce(value)`: what a place typed with the coercion makes of
+	// the value. The arguments lie in the registers of the caller, which
+	// roots them.
+	static func metaCoerce(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try CoreOperators.expect(3, arguments, "coerce", &runtime)
+		let type = metaSubject(&runtime, arguments)
+		let given = runtime.heap.decont(arguments[2])
+		let source = runtime.heap.typeID(of: given)
+		guard type != .null, source != .null, let made = try runtime.coerceThroughWrittenType(given, from: source, to: type) else {
+			throw runtime.fail(.invalidOperand, "coerce needs a coercion type and a value")
+		}
+		return made
+	}
+
 	// See `Runtime.coercionTypeAcceptsRoutineName`: a value of the target
 	// defined as asked, or one the source takes. Nothing is coerced.
 	static func typeAccepts(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {

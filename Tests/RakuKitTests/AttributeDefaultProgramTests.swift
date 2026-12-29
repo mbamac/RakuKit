@@ -71,10 +71,8 @@ struct AttributeDefaultProgramTests {
 	]
 
 	@Test("a list in an item container fills an array attribute as one element", arguments: AttributeDefaultProgramTests.itemizedListCases)
-	func itemizedList(_ testCase: PrintedCase) {
-		withKnownIssue("an itemized list given to an array attribute is flattened") {
-			try expectListProgram(testCase)
-		}
+	func itemizedList(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let oddCases: [RaisedCase] = [
@@ -189,10 +187,8 @@ struct AttributeDefaultProgramTests {
 	]
 
 	@Test("is built decides what new sets", arguments: AttributeDefaultProgramTests.builtCases)
-	func built(_ testCase: PrintedCase) {
-		withKnownIssue("the trait is built with an argument is not supported") {
-			try expectListProgram(testCase)
-		}
+	func built(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let keyedHashCases: [PrintedCase] = [
@@ -200,10 +196,8 @@ struct AttributeDefaultProgramTests {
 	]
 
 	@Test("a hash attribute with typed keys", arguments: AttributeDefaultProgramTests.keyedHashCases)
-	func keyedHash(_ testCase: PrintedCase) {
-		withKnownIssue("an attribute cannot be a hash with typed keys") {
-			try expectListProgram(testCase)
-		}
+	func keyedHash(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let coercionCases: [PrintedCase] = [
@@ -211,10 +205,8 @@ struct AttributeDefaultProgramTests {
 	]
 
 	@Test("an attribute of a coercion type", arguments: AttributeDefaultProgramTests.coercionCases)
-	func coercion(_ testCase: PrintedCase) {
-		withKnownIssue("an attribute cannot have a coercion type") {
-			try expectListProgram(testCase)
-		}
+	func coercion(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let classAttributeCases: [PrintedCase] = [
@@ -222,10 +214,8 @@ struct AttributeDefaultProgramTests {
 	]
 
 	@Test("attributes of the class itself", arguments: AttributeDefaultProgramTests.classAttributeCases)
-	func classAttributes(_ testCase: PrintedCase) {
-		withKnownIssue("class attributes declared with my or our are not supported") {
-			try expectListProgram(testCase)
-		}
+	func classAttributes(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let nativeCases: [PrintedCase] = [

@@ -1,0 +1,16 @@
+# The blocks that mix an enum into a number run. Three assertions of the helper
+# contradict other enum tests: a value compares by its key, not by its number,
+# and the method named after a key answers whether the key is set.
+@@ is $x.day, 2,            "automatically created accessor worked ($x)";
+#?rakukit 2 todo 'debt: an enum value compares as its number; contradicts tests comparing it with its key'
+@@ ok $x.Tue.WHAT === day,  '$obj.Tue.WHAT returns the proper type object';
+#?rakukit todo 'debt: the key method returns the enum value; contradicts the boolean answer for a false value'
+~~ {
+~~2 {
+~~3 {
+# Assigning through the accessor takes one value here and a list elsewhere. The
+# assertion is skipped, but the assignment stays for the helper call below.
+@@ ok $x.day = &day::("Tue"), "basic enum mixing worked (4-1)";
+#?rakukit emit skip('debt: assignment through an accessor takes one value; contradicts list assignment through an accessor', 1); $x.day = (&day::("Tue")); #
+# Mixing an enum value into a class throws.
+~~9 {

@@ -283,6 +283,15 @@ enum CoreControl {
 		// borrows the whole runtime may be handed a copy of it, and this
 		// runs for every turn of a loop.
 		if actual == .null || !(runtime.types.isSubtype(actual, of: expected) || runtime.typeConforms(actual, to: expected)) {
+			// A subset asks its condition, once, and a type that narrows
+			// or coerces takes what it would take without converting it.
+			// Only a value the type tables have refused comes here; it
+			// lies in the register of the call while a condition runs.
+			if actual != .null, runtime.types.isSubset(expected) || runtime.isCoercionType(expected),
+				try runtime.belongs(arguments[0], to: expected)
+			{
+				return arguments[0]
+			}
 			if arguments.count == 4 && arguments[3].isBool && arguments[3].boolValue {
 				throw runtime.plainBindingTypeFailure(expected: expected, value)
 			}
@@ -750,6 +759,8 @@ extension Runtime {
 					try checkArgument(argument, parameter, code, slot)
 					if parameter.pointee.sigil == ParameterInfo.Sigil.array.rawValue, let bound {
 						bound[slot] = try positionalForArray(argument)
+					} else if parameter.pointee.native != ParameterInfo.Native.none.rawValue, let bound {
+						bound[slot] = try nativeArgument(argument, parameter)
 					} else {
 						bound?[slot] = argument
 					}
@@ -956,6 +967,28 @@ extension Runtime {
 			name = symbols.name(of: Symbol(id: names[index]))
 		}
 		return raise(.adHoc, "Unexpected named argument '\(name)' passed")
+	}
+
+	// What a scalar parameter of a native type is bound to: the argument,
+	// or, for an object that stands for a number (a value of an
+	// enumeration, a number a role was mixed into), the number itself,
+	// which is what a native parameter holds. The argument has passed
+	// `checkArgument`. Nothing is allocated. Kept out of line: only an
+	// argument that is an object comes past the first test.
+	@inline(never)
+	mutating func nativeArgument(_ argument: Value, _ parameter: UnsafePointer<ParameterBinding>) throws(Raise) -> Value {
+		if parameter.pointee.flags & ParameterBinding.wantsContainer != 0 && argument.isContainer {
+			// Declared `is rw`: the place itself is bound.
+			return argument
+		}
+		let value = heap.decont(argument)
+		let native = ParameterInfo.Native(rawValue: parameter.pointee.native) ?? .none
+		guard value.isObject, !native.isSized, native.kind == .int || native.kind == .num else {
+			// A value of a type with a size is cut down by the code of
+			// the routine.
+			return argument
+		}
+		return try unbox(value, as: native)
 	}
 
 	// Checks an argument against what its parameter asks for: the sigil

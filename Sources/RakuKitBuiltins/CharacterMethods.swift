@@ -1,5 +1,5 @@
 // `chr`, the searches `index`, `rindex` and `indices`, and the case changes
-// `lc`, `uc`, `fc` and `tc`.
+// `lc`, `uc`, `fc`, `tc` and `tclc`.
 
 import RakuKitCore
 
@@ -135,6 +135,28 @@ enum CharacterMethods {
 			result += scalar.properties.titlecaseMapping
 		}
 		result += text.dropFirst()
+		return try Support.makeText(&runtime, result, like: arguments[0])
+	}
+
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installTitleCase(into runtime: inout Runtime) {
+		Support.registerTextRoutine("tclc", into: &runtime, tclc)
+		runtime.addMethod("tclc", to: .cool, tclc)
+	}
+
+	// The first character in title case, the rest in lower case.
+	static func tclc(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "tclc", &runtime)
+		let text = try runtime.stringify(arguments[0])
+		guard let first = text.first else {
+			return try Support.makeText(&runtime, text, like: arguments[0])
+		}
+		var result = ""
+		for scalar in first.unicodeScalars {
+			result += scalar.properties.titlecaseMapping
+		}
+		result += String(text.dropFirst()).lowercased()
 		return try Support.makeText(&runtime, result, like: arguments[0])
 	}
 

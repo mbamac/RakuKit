@@ -22,8 +22,13 @@ enum ArrayMutation {
 		runtime.addMethod("append", to: .any, append)
 		runtime.addMethod("unshift", to: .any, unshift)
 		runtime.addMethod("prepend", to: .any, prepend)
-		runtime.addMethod("pop", to: .any, pop)
-		runtime.addMethod("shift", to: .any, shift)
+		// Unlike the four above, which make an array of an undefined
+		// value, these are methods of lists and ranges alone: a class that
+		// hands on what it does not have hands on these too.
+		for type in [TypeID.list, .range] {
+			runtime.addMethod("pop", to: type, pop)
+			runtime.addMethod("shift", to: type, shift)
+		}
 		// The routine forms take no argument by name, where the methods
 		// pass over one.
 		let routines: [(String, NativeFunction)] = [
@@ -932,6 +937,50 @@ enum ArrayMutation {
 	static func appendValues(
 		_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments, spread: Bool, action: String?
 	) throws(Raise) {
+		// Several values for an array that holds its elements to a type:
+		// one of them may be refused, and then none is added. One value
+		// that is refused has added nothing anyway, and an array without
+		// a type refuses nothing, so neither pays for this: the push of
+		// one value asks one question here and goes straight on.
+		if arguments.count > 2 || spread {
+			if try appendAllOrNone(&runtime, array, arguments, spread: spread, action: action) {
+				return
+			}
+		}
+		try appendEach(&runtime, array, arguments, spread: spread, action: action)
+	}
+
+	// `appendValues` for several values and an array that holds its
+	// elements to a type: the containers are made in an array of their
+	// own, and taken over once every value has been accepted. Returns
+	// false, having done nothing, for every other array.
+	@inline(never)
+	static func appendAllOrNone(
+		_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments, spread: Bool, action: String?
+	) throws(Raise) -> Bool {
+		guard !runtime.heap.isPacked(array), holdsToType(runtime, array) else {
+			return false
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let fresh = runtime.heap.keep(runtime.makeArray(like: array))
+		try appendEach(&runtime, fresh, arguments, spread: spread, action: action)
+		var position = 0
+		while position < runtime.heap.reifiedCount(fresh.ref) {
+			runtime.listPush(array, runtime.heap.listSlot(fresh.ref, Int64(position)))
+			position += 1
+		}
+		return true
+	}
+
+	// Adds the values of the arguments one by one; a value that is refused
+	// leaves the ones before it in the array. Inlined, so that the push
+	// of one value runs this code where `appendValues` stands, without a
+	// call between them.
+	@inline(__always)
+	static func appendEach(
+		_ runtime: inout Runtime, _ array: Value, _ arguments: Arguments, spread: Bool, action: String?
+	) throws(Raise) {
 		// The pairs of a hash argument are held until they are in place.
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
@@ -987,14 +1036,14 @@ enum ArrayMutation {
 			let scope = runtime.heap.openScope()
 			defer { runtime.heap.closeScope(scope) }
 			let fresh = runtime.heap.keep(runtime.makeArray(like: array))
-			try appendValues(&runtime, fresh, arguments, spread: spread, action: nil)
+			try appendEach(&runtime, fresh, arguments, spread: spread, action: nil)
 			var position = 0
 			while position < runtime.heap.reifiedCount(fresh.ref) {
 				runtime.listPush(array, runtime.heap.listSlot(fresh.ref, Int64(position)))
 				position += 1
 			}
 		} else {
-			try appendValues(&runtime, array, arguments, spread: spread, action: nil)
+			try appendEach(&runtime, array, arguments, spread: spread, action: nil)
 		}
 		let total = runtime.heap.reifiedCount(array.ref)
 		if before == 0 || total == before {

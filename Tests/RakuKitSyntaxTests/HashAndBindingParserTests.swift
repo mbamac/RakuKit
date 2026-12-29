@@ -431,9 +431,11 @@ struct BindingParserTests {
 		_ = try tree("my ($c, $d) := (1, 2)")
 	}
 
-	@Test("a list that takes parts of a parameter but is not bound is not yet implemented", arguments: ["my ($a, $b?) = 1, 2"])
-	func signatureWithoutBind(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	@Test("a list that takes parts of a parameter can be assigned to", arguments: [
+		TreeCase("my ($a, $b?) = 1, 2", "(my (sig (param $a) (param $b?)) (= (list , (int 1) (int 2))))")
+	])
+	func signatureWithoutBind(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
 	}
 }
 

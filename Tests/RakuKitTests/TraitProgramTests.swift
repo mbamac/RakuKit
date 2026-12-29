@@ -120,15 +120,14 @@ struct TraitRefusalProgramTests {
 		try expectStageOutput(testCase)
 	}
 
-	// A trait of the program on these declarations is not there yet: it is
-	// refused, so that it does not get lost without a word.
+	// A trait of the program on a role is not there yet: it is refused, so
+	// that it does not get lost without a word.
 	static let unsupportedCases: [RaisedCase] = [
 		RaisedCase("multi trait_mod:<is>(Mu:U $t, :$foo!) { }; role R is foo {}", "X::NYI", nil),
-		RaisedCase("multi trait_mod:<is>(Mu:U $t, :$foo!) { }; subset S of Int is foo", "X::NYI", nil),
-		RaisedCase("multi trait_mod:<is>(Mu:U $t, :$foo!) { }; enum E is foo <A B>", "X::NYI", nil),
+		RaisedCase("class A is repr('CUnion') { }", "X::NYI", nil),
 	]
 
-	@Test("a trait of the program on a role, a subset or an enum is refused", arguments: TraitRefusalProgramTests.unsupportedCases)
+	@Test("a trait of the program on a role and an unknown layout are refused", arguments: TraitRefusalProgramTests.unsupportedCases)
 	func unsupported(_ testCase: RaisedCase) throws {
 		try expectRaised(testCase)
 	}

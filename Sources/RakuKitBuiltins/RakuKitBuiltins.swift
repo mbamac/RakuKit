@@ -136,4 +136,9 @@ public func installBuiltins(into runtime: inout Runtime) {
 	AttributeForms.install(into: &runtime)
 	ListMethods.installCount(into: &runtime)
 	CodeIntrospection.installPackage(into: &runtime)
+	Enumerations.install(into: &runtime)
+	DelegationSelectors.install(into: &runtime)
+	LateForms.installPun(into: &runtime)
+	CharacterMethods.installTitleCase(into: &runtime)
+	ListFormatting.installSingleForm(into: &runtime)
 }

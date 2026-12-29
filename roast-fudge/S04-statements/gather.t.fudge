@@ -1,6 +1,3 @@
-# The is rw trait on an attribute is stage 36 (block 14).
-@@14 {
-#?rakukit skip 'stage 36: is rw trait on an attribute'
 # The :g adverb of m// is stage 40; block 28.
 @@28 {
 #?rakukit skip 'stage 40: m:g match adverb'

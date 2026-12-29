@@ -78,6 +78,14 @@ extension CodeGenerator {
 	mutating func emitAssignmentTarget(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
 		guard isSelfItem(expression) else {
 			try emitExpression(expression, into: target, &runtime)
+			if case .attributeVariable(let variable) = expression.kind, variable.sigil == .scalar, let type = currentClass,
+				runtime.bindsAttribute(named: variable.name, sigil: .scalar, in: type)
+			{
+				// The constructor bound the attribute, maybe to a value:
+				// the error for assigning to one is that of a bound name,
+				// not that of a value some expression gave.
+				try emitSelfNative(Runtime.boundAttributeTargetRoutineName, target, at: expression.range.lowerBound, &runtime)
+			}
 			return
 		}
 		try emitBareSelfCall(expression, into: target, &runtime)

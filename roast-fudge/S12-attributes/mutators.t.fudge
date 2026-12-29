@@ -1,0 +1,2 @@
+# A mutator given as a method is used: the inherited skip is not copied.
+~~ {

@@ -39,10 +39,27 @@ enum Versions {
 		runtime.addMethod("ACCEPTS", to: type, versionAccepts)
 	}
 
+	// `Str.Version`: the version the text reads as, as `Version.new`
+	// makes it.
+	static func strVersion(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(1, arguments, "Version", &runtime)
+		guard let type = runtime.findType(named: typeName) else {
+			throw runtime.fail(.invalidOperand, "The type \(typeName) is missing")
+		}
+		let source = try runtime.stringify(runtime.heap.decont(arguments[0]))
+		if source == star {
+			return make(&runtime, type: type, Description(parts: [.word(star)], plus: -1, text: star))
+		}
+		return make(&runtime, type: type, describe(source))
+	}
+
 	// Registered behind everything else, so that the native functions
 	// registered before keep their numbers.
 	static func installOrder(into runtime: inout Runtime) {
 		runtime.registerRoutine(Runtime.objectOrderRoutineName, versionOrder)
+		// A text says itself which version it is: what a place typed
+		// `Version()` asks a `Str` it is handed.
+		runtime.addMethod("Version", to: .str, strVersion)
 	}
 
 	// The order the numeric comparisons (`==`, `<` …) use for two

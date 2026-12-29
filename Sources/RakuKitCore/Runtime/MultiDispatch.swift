@@ -1211,16 +1211,34 @@ extension Runtime {
 			guard position < call.positionalCount, parameter.isMultiInvocant, let record = coercion(of: parameter) else {
 				continue
 			}
-			let type = heap.typeID(of: heap.decont(call.positional[position]))
+			let argument = heap.decont(call.positional[position])
+			let type = heap.typeID(of: argument)
 			if typeConforms(type, to: record.target) {
+				// Of the type the coercion ends in, type object or not:
+				// nothing is converted, so the source has nothing to ask.
 				continue
 			}
-			if orFromSource && (record.source == .mu || typeConforms(type, to: record.source)) {
+			if orFromSource && (record.source == .mu || typeConforms(type, to: record.source))
+				// `Int(Cool:D)` converts no type object.
+				&& isDefinedAsSourceAsks(argument, parameter)
+			{
 				continue
 			}
 			return false
 		}
 		return true
+	}
+
+	// Whether an argument is defined the way the source of a parameter's
+	// coercion asks (`Int(Cool:D)`); true for a source that does not ask.
+	// Declared `mutating` so that it is handed no copy of the runtime.
+	mutating func isDefinedAsSourceAsks(_ argument: Value, _ parameter: ParameterInfo) -> Bool {
+		guard let type = coercionType(ofParameter: parameter), let record = coercionRecords[type.raw],
+			let source = coercionRecords[record.source.raw], source.source == .null
+		else {
+			return true
+		}
+		return fitsDefinedness(argument, source.definedness)
 	}
 
 	// The class a role gave this very candidate to; null when no role

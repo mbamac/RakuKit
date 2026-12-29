@@ -533,6 +533,12 @@ enum CoreLateTypes {
 			}
 			wanted = runtime.coercionType(target: written.type, definedness: definedness, source: source)
 			taken = try runtime.coerced(arguments[0], through: wanted)
+		} else if runtime.isCoercionType(wanted), runtime.coercionSource(of: wanted) != .null {
+			// What the name stands for is itself a type that coerces
+			// (`R[Int(Str)]` with `method m(T $x)`): the parameter holds
+			// what that type makes of the argument, as one written with
+			// the type would.
+			taken = try runtime.coerced(arguments[0], through: wanted)
 		} else if try runtime.belongs(value, to: wanted) {
 			if !runtime.fitsDefinedness(value, definedness) {
 				let routine = runtime.heap.isStr(arguments[6]) ? runtime.heap.string(of: arguments[6]) : ""

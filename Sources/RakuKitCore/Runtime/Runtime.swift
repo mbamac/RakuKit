@@ -525,6 +525,8 @@ public struct Runtime: ~Copyable {
 		installCoreSubmethods()
 		installCoreFallbacks()
 		installCoreSelfItems()
+		installCoreEnumerations()
+		installCoreAttributeForms()
 	}
 
 	deinit {
@@ -1215,6 +1217,11 @@ public struct Runtime: ~Copyable {
 				// and has no default of its own cannot take `Nil`.
 				try checkDefinedness(of: stored, descriptor, flags)
 			}
+			if !coercionRecords.isEmpty, !flags.contains(.unconstrained) {
+				// A coercion that ends in an instance (`Int:D()`) has no
+				// default it could go back to.
+				try refuseDefault(stored, ofCoercion: descriptor)
+			}
 		} else if !flags.contains(.unconstrained) {
 			if !flags.isDisjoint(with: .asksDefinedness) {
 				try checkDefinedness(of: stored, descriptor, flags)
@@ -1295,9 +1302,9 @@ public struct Runtime: ~Copyable {
 	mutating func assignmentTypeFailure(_ stored: Value, _ descriptor: ObjRef, _ constraint: TypeID) -> Raise {
 		let name = heap.string(of: heap.field(descriptor, DescriptorLayout.name))
 		let shown = describeAsWritten(stored, expected: constraint)
-		// The descriptor of an attribute that is an array or a hash is
-		// that of its elements, and carries the name of the attribute.
-		let place = name.hasPrefix("@!") || name.hasPrefix("%!") ? "for an element of" : "in assignment to"
+		// The descriptor of an array or a hash, a variable or an
+		// attribute, is that of its elements, and carries its name.
+		let place = name.hasPrefix("@") || name.hasPrefix("%") ? "for an element of" : "in assignment to"
 		var message = "Type check failed \(place) \(name); expected \(types.name(of: constraint)) but got \(shown)"
 		if isFailure(stored) && !isHandled(stored) {
 			// A failure nobody looked at is what went wrong first.

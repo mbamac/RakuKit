@@ -367,7 +367,9 @@ extension Runtime {
 		}
 		let current = heap.protect(.absent)
 		if isRealNumber(low) {
-			var value = low
+			// The end stays what it was given as (a value of an
+			// enumeration); the values of the range are plain numbers.
+			var value = heap.plainInt(low)
 			if flags.contains(.excludesMin) {
 				value = try CoreOperators.arithmetic(.add, &self, low, .int(1))
 			}

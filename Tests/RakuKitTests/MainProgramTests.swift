@@ -314,19 +314,15 @@ struct MainArgumentProgramTests {
 	}
 
 	@Test("the reader makes values of the names of an enum of the program")
-	func enumCaptures() {
-		withKnownIssue("a value of an enum of the program arrives as a string") {
-			try expectLines(argumentReader, enumArgumentLines)
-		}
+	func enumCaptures() throws {
+		try expectLines(argumentReader, enumArgumentLines)
 	}
 
 	@Test("MAIN takes a value of an enum of the program by its key")
-	func enumKey() {
-		withKnownIssue("the key of an enum value of the program does not bind to the enum") {
-			try expectRun(MainRunCase(
-				"the key of an enum value", "enum Hand <Rock Paper>; sub MAIN(Hand $h) { say $h.raku }", ["Rock"],
-				output: "Hand::Rock\n"))
-		}
+	func enumKey() throws {
+		try expectRun(MainRunCase(
+			"the key of an enum value", "enum Hand <Rock Paper>; sub MAIN(Hand $h) { say $h.raku }", ["Rock"],
+			output: "Hand::Rock\n"))
 	}
 
 	@Test("the settings of %*SUB-MAIN-OPTS change the reading")

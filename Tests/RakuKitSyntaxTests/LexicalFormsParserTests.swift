@@ -108,11 +108,16 @@ struct PackageValueParserTests {
 	}
 
 	@Test("forms of a package name that are not done yet", arguments: [
-		"my Int $B::x", "class A { }\nA::$x", "class A { }\nA::($x)",
+		"my Int $B::x", "class A { }\nA::$x",
 	])
 	func notYetDone(code: String) {
 		let rejected = failure(of: code)
 		#expect(rejected?.typeName == "X::NYI", "parsing \(code.debugDescription)")
+	}
+
+	@Test("a name made from parentheses behind the name of a package is looked up when the program runs")
+	func indirectName() throws {
+		#expect(try lastLine("class A { }\nA::($x)") == #"(call INDIRECT-NAME-LOOKUP (interp "A::" (group (var $x))))"#)
 	}
 }
 

@@ -247,6 +247,39 @@ extension Parser {
 	/// string and gives what goes by that name.
 	static let indirectLookupRoutineName = "INDIRECT-NAME-LOOKUP"
 
+	/// Reads the rest of a name that starts with `::( … )` and goes on
+	/// with two colons and a word, once or several times, as in
+	/// `::("E")::a`: the name looked up when the code runs is what the
+	/// expression gives with the written parts after it. The cursor is
+	/// just past the closing parenthesis.
+	/// - Returns: The lookup, with the cursor past the last part; nil
+	///   (with the cursor unmoved) when no part follows or the
+	///   parentheses hold anything but one value.
+	@inline(never)
+	mutating func parseIndirectNameTail(after arguments: ArgumentList, start: Int) -> TermResult? {
+		guard arguments.arguments.count == 1, case .positional(let first) = arguments.arguments[0] else {
+			return nil
+		}
+		var tail = ""
+		var end = lexer.position
+		while lexer.scalar(at: end) == ":" && lexer.scalar(at: end + 1) == ":",
+			let partEnd = lexer.identifierEnd(from: end + 2)
+		{
+			tail += "::" + lexer.source.text(in: (end + 2)..<partEnd)
+			end = partEnd
+		}
+		guard !tail.isEmpty else {
+			return nil
+		}
+		lexer.position = end
+		let range = SourceRange(start, end)
+		let full = Expr(kind: .interpolated([.expression(first), .literal(tail)]), range: range)
+		let call = Call(
+			name: Name(Parser.indirectLookupRoutineName), nameRange: range,
+			arguments: ArgumentList(arguments: [.positional(full)], range: range))
+		return TermResult(expression: Expr(kind: .call(call), range: range))
+	}
+
 	/// Parses a name with two colons in front of it, which say that it is
 	/// the name of a type and change nothing else about it; or an
 	/// expression in parentheses after the colons, which gives the name.
@@ -263,6 +296,9 @@ extension Parser {
 			// looked up when the code runs.
 			lexer.position = start + 2
 			let arguments = try parseParenthesizedArguments()
+			if let longer = parseIndirectNameTail(after: arguments, start: start) {
+				return longer
+			}
 			let range = SourceRange(start, lexer.position)
 			if arguments.arguments.count == 1, case .positional(let only) = arguments.arguments[0],
 				case .string(let text) = only.kind
@@ -568,6 +604,11 @@ extension Parser {
 			}
 			throw notYetImplemented("Special variables and contextualizers", at: start)
 		}
+		if variable.sigil == .code, variable.twigil == nil, lexer.peek() == ":", lexer.peek(1) == ":", lexer.peek(2) == "(",
+			let lookup = try parsePackageKeyLookup(variable, start: start)
+		{
+			return lookup
+		}
 		if let named = operatorRoutineName(after: variable) {
 			if let routine = try metaoperatorValue(
 				category: variable.name, colonAt: variable.range.upperBound, range: SourceRange(start, named.end))
@@ -603,6 +644,33 @@ extension Parser {
 		}
 		let expression = try variableReference(variable)
 		return TermResult(expression: expression, isItemTarget: variable.sigil == .scalar)
+	}
+
+	/// Parses two colons and an expression in parentheses after the name
+	/// of a type written with the sigil `&`, as in `&Day::("Tue")`: what
+	/// the package of the type holds under the name the expression
+	/// gives. The cursor is on the colons, just past the name.
+	///
+	/// The term is the subscript `Day::{…}` would be: the table of the
+	/// package asked for one key. No node of its own is needed.
+	/// - Returns: The term, or nil (with the cursor unmoved) when the
+	///   name is no type.
+	@inline(never)
+	mutating func parsePackageKeyLookup(_ variable: Variable, start: Int) throws -> TermResult? {
+		let name = Name(parts: variable.name.split(separator: ":", omittingEmptySubsequences: true).map { String($0) })
+		guard environment.classify(name) == .type else {
+			return nil
+		}
+		let nameEnd = lexer.position
+		lexer.advance(2)
+		let key = try parseParenthesizedTerm().expression
+		let package = Expr(kind: .typeName(name), range: SourceRange(start, nameEnd))
+		let table = MethodCall(
+			invocant: package, name: "WHO", nameRange: SourceRange(nameEnd, nameEnd + 2),
+			arguments: ArgumentList(arguments: [], range: SourceRange(nameEnd + 2, nameEnd + 2)))
+		let holder = Expr(kind: .methodCall(table), range: SourceRange(start, nameEnd + 2))
+		let lookup = Subscript(base: holder, kind: .associative, index: key, bracketRange: key.range)
+		return TermResult(expression: Expr(kind: .subscripted(lookup), range: SourceRange(start, lexer.position)))
 	}
 
 	/// Parses a sigil with two colons and an expression in parentheses
@@ -904,11 +972,17 @@ extension Parser {
 
 	/// The error for a variable that needs an invocant where there is none.
 	func noSelfError(_ variable: Variable) -> SyntaxError {
+		// An attribute declared without a twigil is named the way the
+		// program wrote it, which is without one.
+		var shown = variable.text
+		if variable.twigil == .attribute, lexer.scalar(at: variable.range.lowerBound + 1) != "!" {
+			shown = variable.sigil.rawValue + variable.name
+		}
 		return makeError(
 			.custom(
 				typeName: "X::Syntax::NoSelf",
-				fields: [SyntaxError.Field("variable", .string(variable.text))],
-				message: "Variable \(variable.text) used where no 'self' is available"),
+				fields: [SyntaxError.Field("variable", .string(shown))],
+				message: "Variable \(shown) used where no 'self' is available"),
 			at: variable.range.lowerBound)
 	}
 
@@ -1489,6 +1563,13 @@ extension Parser {
 				let call = Call(name: qualified, nameRange: qualifiedRange, arguments: arguments)
 				return TermResult(expression: Expr(kind: .call(call), range: SourceRange(start, lexer.position)))
 			}
+			if enumValueNames.contains(qualified.text) {
+				// `Day::Mon - 1`: the value of an enumeration stands
+				// alone, whatever follows it.
+				let arguments = ArgumentList(arguments: [], range: SourceRange(nameEnd, nameEnd))
+				let call = Call(name: qualified, nameRange: qualifiedRange, arguments: arguments)
+				return TermResult(expression: Expr(kind: .call(call), range: qualifiedRange))
+			}
 			if try onlyInfixFollows(after: nameEnd) {
 				// `P::k == 3`: what follows can only go on with the
 				// expression, so the name stands alone. Whether it is
@@ -1600,6 +1681,15 @@ extension Parser {
 			noteRegexCode()
 		}
 		let callName = Name(word.text)
+		if next == "(", environment.classify(callName) == .type {
+			// Parentheses that hold a type or nothing make the name a
+			// coercion type; with anything else in them they call it.
+			lexer.position = word.end
+			if let coercion = coercionTypeTerm(callName, arguments: nil, definedness: nil, start: start) {
+				return coercion
+			}
+			lexer.position = start
+		}
 		var isCallable = next == "("
 		if next == "\\" {
 			let kind = environment.classify(callName)
@@ -1753,6 +1843,9 @@ extension Parser {
 				start: start, keyword: word.text == "method" ? .method : .submethod, scope: nil, multiplicity: .single)
 		case "has":
 			lexer.position = end
+			if classContexts.isEmpty, let owner = implicitClassBody {
+				return try parseImplicitAttribute(of: owner, start: start)
+			}
 			return try parseAttributeDeclaration(start: start)
 		case "constant":
 			lexer.position = end
@@ -2112,7 +2205,10 @@ extension Parser {
 		}
 		let end = nameEnd + 2
 		let after = lexer.scalar(at: end)
-		if after == "(" || Sigil(scalar: after) != nil {
+		if after == "(" {
+			return try parseComputedPackageMember(of: name, start: start, nameEnd: nameEnd)
+		}
+		if Sigil(scalar: after) != nil {
 			throw notYetImplemented("Lookups in a package by a computed name", at: start)
 		}
 		lexer.position = end
@@ -2121,6 +2217,26 @@ extension Parser {
 			invocant: package, name: "WHO", nameRange: SourceRange(nameEnd, end),
 			arguments: ArgumentList(arguments: [], range: SourceRange(end, end)))
 		return TermResult(expression: Expr(kind: .methodCall(call), range: SourceRange(start, end)))
+	}
+
+	/// Parses two colons and an expression in parentheses after the name
+	/// of a type, as in `Day::("Tue")`: whatever the package of the type
+	/// keeps under the name the expression gives. The cursor is on the
+	/// name, and `nameEnd` is where the colons start.
+	///
+	/// Unlike a subscript of the table of the package, a name the
+	/// package does not have is a failure that tells of the whole name.
+	/// So the term is the call `::( … )` is, with the name of the package
+	/// put in front of what the expression gives.
+	@inline(never)
+	mutating func parseComputedPackageMember(of name: Name, start: Int, nameEnd: Int) throws -> TermResult {
+		lexer.position = nameEnd + 2
+		let key = try parseParenthesizedTerm().expression
+		let range = SourceRange(start, lexer.position)
+		let full = Expr(kind: .interpolated([.literal(name.text + "::"), .expression(key)]), range: key.range)
+		let arguments = ArgumentList(arguments: [.positional(full)], range: key.range)
+		let call = Call(name: Name(Parser.indirectLookupRoutineName), nameRange: range, arguments: arguments)
+		return TermResult(expression: Expr(kind: .call(call), range: range))
 	}
 
 	/// Parses a pseudo-package written with its two colons and no name
@@ -2182,6 +2298,28 @@ extension Parser {
 			let type = TypeConstraint(name: name, arguments: arguments, definedness: definedness, range: range)
 			return TermResult(expression: Expr(kind: .definiteType(type), range: range))
 		}
+		if lexer.peek() == ":", let definedness = TypeDefinedness(rawValue: String(lexer.peek(1))), lexer.peek(2) == "(" {
+			// `Int:D(Str)`: the letter narrows what the coercion gives.
+			// Parentheses that hold no type leave the colon to be read
+			// as it was before.
+			let colon = lexer.position
+			lexer.advance(2)
+			if let coercion = coercionTypeTerm(name, arguments: arguments, definedness: definedness, start: start) {
+				return coercion
+			}
+			if arguments == nil, definedness != .undefined {
+				// `Int:D("8")`: a value in the parentheses is coerced the
+				// way `Int("8")` coerces it. What a coercion gives is an
+				// instance, so the letter asks for nothing more.
+				let call = Call(
+					name: name, nameRange: SourceRange(start, colon), arguments: try parseParenthesizedArguments())
+				return TermResult(expression: Expr(kind: .call(call), range: SourceRange(start, lexer.position)))
+			}
+			lexer.position = colon
+		}
+		if let coercion = coercionTypeTerm(name, arguments: arguments, definedness: nil, start: start) {
+			return coercion
+		}
 		if lexer.peek() == ":", CharacterClass.isIdentifierStart(lexer.peek(1)),
 			let wordEnd = lexer.identifierEnd(from: lexer.position + 1), wordEnd - lexer.position > 2,
 			CharacterClass.isOne(lexer.scalar(at: wordEnd), of: "<(")
@@ -2203,6 +2341,69 @@ extension Parser {
 		}
 		let type = TypeConstraint(name: name, arguments: arguments, range: range)
 		return TermResult(expression: Expr(kind: .parameterizedType(type), range: range))
+	}
+
+	/// Builds the term for a type with parentheses directly after it that
+	/// make it a coercion type, as in `Int(Str)` and `Int()`; the cursor
+	/// is where the parenthesis would stand, past the name and what
+	/// belongs to it.
+	/// - Returns: The term, with the cursor past the closing parenthesis;
+	///   nil (with the cursor unmoved) when no parenthesis stands there
+	///   or it holds something other than a type, which makes a call.
+	@inline(never)
+	mutating func coercionTypeTerm(
+		_ name: Name,
+		arguments: TypeArguments?,
+		definedness: TypeDefinedness?,
+		start: Int
+	) -> TermResult? {
+		guard let source = parseCoercionSuffix() else {
+			return nil
+		}
+		let range = SourceRange(start, lexer.position)
+		let type = TypeConstraint(
+			name: name, arguments: arguments, definedness: definedness, coercionSource: source, range: range)
+		return TermResult(expression: Expr(kind: .coercionType(type), range: range))
+	}
+
+	/// Reads the parentheses of a coercion type where a term is read;
+	/// the cursor is where the opening parenthesis would stand.
+	///
+	/// Whether parentheses after the name of a type hold the type that is
+	/// coerced from or the arguments of a call shows in the text: nothing
+	/// or one type, with space around it at most, is the former. A name
+	/// that stands for a value, such as that of an enumeration, is no
+	/// type, so `Day(Mon)` stays a call.
+	/// - Returns: The type in the parentheses, `Any` for empty ones, with
+	///   the cursor past the closing parenthesis; nil with the cursor
+	///   unmoved otherwise.
+	@inline(never)
+	mutating func parseCoercionSuffix() -> TypeConstraint? {
+		guard lexer.peek() == "(" else {
+			return nil
+		}
+		let open = lexer.position
+		var probe = lexer
+		probe.advance()
+		guard (try? probe.skipWhitespace()) != nil else {
+			return nil
+		}
+		if probe.peek() != ")" {
+			lexer.position = probe.position
+			let named = peekQualifiedName()
+			lexer.position = open
+			guard let (sourceName, _) = named, isTypeName(sourceName) else {
+				return nil
+			}
+		}
+		// A type followed by more than the closing parenthesis is an
+		// argument like any other: the attempt fails without a word and
+		// the parentheses are read again as those of a call.
+		guard let source = try? parseCoercionSource() else {
+			lexer.position = open
+			return nil
+		}
+		return source
 	}
 
 	/// True for a character that can delimit a quoting construct after its keyword.
@@ -3061,6 +3262,13 @@ extension Parser {
 				return call
 			}
 			lexer.position = start
+		}
+		if after == "&", CharacterClass.isOne(lexer.peek(2), of: "!."), CharacterClass.isIdentifierStart(lexer.peek(3)) {
+			// `.&!m`, `.&.m`: the code an attribute of the object around
+			// holds, called with the term in front as its first argument.
+			if let call = try parseVariableCodeCall(dotStart: start, sigil: .code) {
+				return call
+			}
 		}
 		if after == "&" {
 			throw notYetImplemented("The method call form .\(after)", at: start)
@@ -4104,8 +4312,23 @@ extension Parser {
 			if let typed = try parseTypedDeclaration(scope: scope, start: start, keywordEnd: keywordEnd, type: &type) {
 				return typed
 			}
+		} else if next == ":" && lexer.matches("::?") {
+			type = try parseDeclaredCompileTimeType()
 		}
 		return try parseVariableDeclaration(scope: scope, type: type, start: start, keywordEnd: keywordEnd)
+	}
+
+	/// Parses `::?CLASS` in the place of the type of a declared variable
+	/// (`my ::?CLASS $x`). In a class with a name the type is that class,
+	/// known here by its name; in a role it is the class the role is
+	/// added to, known only then, and keeps the name as written.
+	@inline(never)
+	mutating func parseDeclaredCompileTimeType() throws -> TypeConstraint {
+		var type = try parseCompileTimeType()
+		if type.name.text == "::?CLASS", let context = classContexts.last, context.kind == .class, !context.name.text.hasPrefix("<") {
+			type.name = context.name
+		}
+		return type
 	}
 
 	/// Parses what the keyword after a declarator declares: a routine, a
@@ -4201,7 +4424,7 @@ extension Parser {
 		if next == "\\" {
 			return try parseTermDeclaration(scope: scope, type: type, start: start)
 		}
-		guard let word = lexer.peekIdentifier(), word.text == "constant" || word.text == "sub", isKeywordEnd(at: word.end)
+		guard let word = lexer.peekIdentifier(), Parser.typedDeclarators.contains(word.text), isKeywordEnd(at: word.end)
 		else {
 			return nil
 		}
@@ -4212,9 +4435,21 @@ extension Parser {
 		if word.text == "constant" {
 			return try parseConstantDeclaration(scope: scope, type: type, start: start)
 		}
+		if word.text == "subset" {
+			// `my Str subset S`: the type is the one the subset narrows.
+			return try parseSubsetDeclaration(start: start, scope: scope, typeInFront: type)
+		}
+		if word.text == "enum" {
+			// `my Str enum E …`: the type is that of the values.
+			return try parseEnumDeclaration(start: start, scope: scope, typeInFront: type)
+		}
 		// `our Int sub f { … }`: the type is that of what the routine returns.
 		return try parseRoutineDeclaration(start: start, scope: scope, multiplicity: .single, returnType: type)
 	}
+
+	/// The keywords that may follow the type written after a declarator
+	/// and take that type for what they declare.
+	static let typedDeclarators: Set<String> = ["constant", "sub", "subset", "enum"]
 
 	/// Refuses a word after a declarator that is no type; the cursor is
 	/// on the word and is not moved.
@@ -4271,6 +4506,15 @@ extension Parser {
 		start: Int,
 		keywordEnd: Int
 	) throws -> TermResult {
+		var scope = scope
+		if scope == .state, !classContexts.isEmpty, Sigil(scalar: lexer.peek()) != nil, lexer.peek(1) == ".",
+			CharacterClass.isIdentifierStart(lexer.peek(2))
+		{
+			// `state $.x` in a class: the variable behind a method of the
+			// class. The body of a class runs once, so what it keeps
+			// from one run to the next is what `my` declares.
+			scope = .my
+		}
 		let head: DeclaredVariableHead
 		switch try parseDeclaredVariableHead(scope: scope, type: type, start: start, keywordEnd: keywordEnd) {
 		case .complete(let term):
@@ -4296,7 +4540,10 @@ extension Parser {
 		start: Int
 	) throws -> TermResult {
 		let variable = head.variable
-		if initializer == nil && head.traits.defaultValue == nil {
+		// A condition written with `where` stands in for the value the
+		// declaration would have to give: the variable is taken as it is,
+		// and the first assignment is held to the type and the condition.
+		if initializer == nil && head.traits.defaultValue == nil && head.traits.constraint == nil {
 			try requireInitializer(
 				for: head.type, sigil: variable.sigil, isImplicit: head.isImplicit, at: variable.range.lowerBound)
 		}
@@ -4357,6 +4604,25 @@ extension Parser {
 		if scope == .my, let named = try operatorVariable(variable, addsOperator: true) {
 			variable = named
 		}
+		var hasClassAccessor = false
+		if variable.twigil == .accessor, scope != .state, !variable.isQualified {
+			hasClassAccessor = try takeClassAccessor(of: &variable, scope: scope)
+		} else if variable.twigil == .attribute {
+			// An attribute belongs to an object and is declared with `has`.
+			let written = "\(scope.rawValue) \(variable.text)"
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::Variable::Twigil",
+					fields: [
+						SyntaxError.Field("twigil", .string("!")),
+						SyntaxError.Field("name", .string(variable.text)),
+						SyntaxError.Field("what", .string("variable")),
+						SyntaxError.Field("scope", .string(scope.rawValue)),
+						SyntaxError.Field("additional", .string("")),
+					],
+					message: "Cannot use a '!' twigil on a '\(written)' variable."),
+				at: variable.range.lowerBound)
+		}
 		try requireSupported(variable, as: .declaration)
 		var keyType: TypeConstraint? = nil
 		let shape = try parseDeclaredShape(sigil: variable.sigil)
@@ -4376,6 +4642,9 @@ extension Parser {
 		if let shape {
 			traits.shape = shape
 		}
+		if hasClassAccessor {
+			traits.hasClassAccessor = true
+		}
 		if let export, scope != .our {
 			let message = "Can't apply trait 'is export' on a \(scope.rawValue) scoped variable. "
 				+ "Only our scoped variables are supported."
@@ -4394,6 +4663,42 @@ extension Parser {
 		}
 		return .named(
 			DeclaredVariableHead(variable: variable, type: type, traits: traits, export: export, isImplicit: isImplicit))
+	}
+
+	/// Takes the dot off a variable declared with `my` or `our` and a
+	/// dot after its sigil, as in `my $.count`: what is declared is a
+	/// variable no plain name reaches (``Variable/classVariable``), and
+	/// the class around the declaration gets a method of the name written.
+	/// - Returns: True when a class or a role stands around the
+	///   declaration. Anywhere else nothing could have the method, which
+	///   is worth a warning, and the variable is declared all the same.
+	/// - Throws: An error when the class has a method of that name
+	///   already, and for `our` in a role, whose body has no package.
+	@inline(never)
+	mutating func takeClassAccessor(of variable: inout Variable, scope: DeclarationScope) throws -> Bool {
+		let start = variable.range.lowerBound
+		let written = variable.name
+		// The variable has a name of its own: the plain name after the
+		// sigil stays free for another variable and does not reach this one.
+		variable = variable.classVariable
+		guard classContexts.isEmpty else {
+			try checkPackageScope(scope, declaring: "variable", at: start)
+			// The method is one of the class like any written out: a
+			// second one of its name is refused where it is declared.
+			try noteMember(written, kind: "method", multiplicity: .single, at: start)
+			classContexts[classContexts.count - 1].classVariables.insert(variable.sigil.rawValue + written)
+			return true
+		}
+		var place = "mainline"
+		for facts in scopeFacts.reversed() {
+			if case .package(let owner)? = facts.kind {
+				place = declaredPackageKeywords[owner.text]?.rawValue ?? "package"
+				break
+			}
+		}
+		worries.append(
+			makeError(.adHoc(payload: "Useless generation of accessor method in \(place)"), at: variable.range.lowerBound))
+		return false
 	}
 
 	/// Parses the square brackets directly after the name of a declared
@@ -4574,6 +4879,15 @@ extension Parser {
 	///   - position: Where the variable starts.
 	func requireInitializer(for type: TypeConstraint?, sigil: Sigil, isImplicit: Bool, at position: Int) throws {
 		guard sigil == .scalar, let type, type.definedness == .defined else {
+			return
+		}
+		if let source = type.coercionSource, source.definedness != .defined,
+			source.name.text == "Any" || source.name.text == "Mu" || source.name == type.name
+		{
+			// The variable starts out with the type object of the
+			// target, which a source that takes it lets in as it is:
+			// only what is coerced has to be defined. A source of another
+			// kind (`Int:D(Str)`) leaves the variable nothing to hold.
 			return
 		}
 		let implicit = isImplicit ? ":D by pragma" : ""
@@ -4789,7 +5103,23 @@ extension Parser {
 	mutating func parseContainerType(at position: Int) throws -> TypeConstraint? {
 		let saved = lexer.position
 		lexer.position = position
-		guard let (name, _) = peekQualifiedName(), isTypeName(name), let type = try parseTypeConstraint() else {
+		guard let (name, nameEnd) = peekQualifiedName(), isTypeName(name) else {
+			lexer.position = saved
+			return nil
+		}
+		if lexer.scalar(at: nameEnd) == "(" {
+			// Parentheses that hold a value make the word a trait with
+			// an argument (`is doc("text")` with a role `doc`), which the
+			// routine the program declares for traits is asked about: no
+			// type of the variable, and no failed coercion type either.
+			lexer.position = nameEnd
+			let holdsType = parseCoercionSuffix() != nil
+			lexer.position = holdsType ? position : saved
+			if !holdsType {
+				return nil
+			}
+		}
+		guard let type = try parseTypeConstraint() else {
 			lexer.position = saved
 			return nil
 		}
@@ -5139,7 +5469,12 @@ extension Parser {
 				_ = applyVariablesPragma(to: &type, sigil: sigil, at: lexer.position)
 			}
 			var variable: Variable? = nil
-			if let scanned = lexer.scanVariable() {
+			if var scanned = lexer.scanVariable() {
+				if scanned.twigil == .accessor, scope != .state, !scanned.isQualified, !classContexts.isEmpty {
+					// `my ($.x, $.y)` in a class: each is a variable
+					// behind a method of the class, as when declared alone.
+					_ = try takeClassAccessor(of: &scanned, scope: scope)
+				}
 				try requireSupported(scanned, as: .declaration)
 				variable = scanned
 			} else if sigil != .code && endsAnonymousVariable(at: lexer.position + 1) {
@@ -5489,15 +5824,18 @@ extension Parser {
 		var probe = lexer
 		try probe.skipWhitespace()
 		guard let match = operators.longestMatch(.infix, in: probe.scalars, at: probe.position),
-			match.entry.symbol == ":="
+			match.entry.symbol == ":=" || match.entry.symbol == "="
 		else {
-			// Only a binding takes the parts of a parameter apart from a
-			// type and a name; an assignment to such a list is not read.
+			// The parts of a parameter apart from a type and a name mean
+			// something only where the list is given its values.
 			throw notYetImplemented("Declarations of several variables with anything but a type and a name", at: open)
 		}
+		// With `=` the values go to the parameters as with `:=`; the node
+		// says which of the two was written.
+		let isAssignment = match.entry.symbol == "="
 		let operatorRange = SourceRange(probe.position, probe.position + match.length)
 		lexer.position = operatorRange.upperBound
-		try requireInitializerValue("binding")
+		try requireInitializerValue(isAssignment ? "initializer" : "binding")
 		var names: [String] = []
 		for parameter in parameters {
 			if let variable = parameter.variable {
@@ -5508,88 +5846,343 @@ extension Parser {
 		let value = try parseExpression(tighterThan: .listPrefix, afterInfix: true)
 		initializingVariables.removeLast(names.count)
 		let signature = Signature(parameters: parameters, range: SourceRange(open, close))
-		let binding = SignatureBinding(scope: scope, signature: signature, value: value, operatorRange: operatorRange)
+		let binding = SignatureBinding(
+			scope: scope, signature: signature, value: value, operatorRange: operatorRange, isAssignment: isAssignment)
 		return TermResult(
 			expression: Expr(kind: .signatureBinding(binding), range: SourceRange(start, lexer.position)),
 			acceptsPostfix: false)
 	}
 
+	/// What a constant declared in this text was declared with, when the
+	/// expression is the name of such a constant alone, in parentheses:
+	/// the expression that stands in for the name where a value is needed
+	/// while the text is read. Nil for anything else. The last declaration
+	/// of a name counts, whatever scope it stands in.
+	func constantValue(namedBy expression: Expr) -> Expr? {
+		guard case .parentheses(let statements) = expression.kind, statements.count == 1,
+			case .expression(let only) = statements[0].kind
+		else {
+			return nil
+		}
+		let standing: Expr?
+		switch only.kind {
+		case .variable(let variable):
+			standing = constantInitializers[variable.text]
+		case .termName(let name):
+			standing = constantInitializers[name.text]
+		default:
+			standing = nil
+		}
+		guard let standing else {
+			return nil
+		}
+		switch standing.kind {
+		case .wordList, .parentheses:
+			return standing
+		default:
+			// A list written without parentheses is one all the same.
+			let statement = Statement(kind: .expression(standing), range: standing.range)
+			return Expr(kind: .parentheses([statement]), range: standing.range)
+		}
+	}
+
+	/// The list in parentheses with every member that names a constant of
+	/// this text, alone or with `|` in front, replaced by what the
+	/// constant was declared with; nil when no member is such a name. The
+	/// values of an enumeration are computed while the text is read, when
+	/// a constant has no value yet.
+	@inline(never)
+	func constantValues(amongMembersOf expression: Expr) -> Expr? {
+		guard case .parentheses(let statements) = expression.kind, statements.count == 1,
+			case .expression(let only) = statements[0].kind,
+			case .listInfix(let reference, let members) = only.kind, reference.canonicalSymbol == ","
+		else {
+			return nil
+		}
+		var replaced: [Expr] = []
+		var changed = false
+		for member in members {
+			var named = member
+			var slip: OperatorReference? = nil
+			if case .prefix(let prefix, let operand) = member.kind, prefix.canonicalSymbol == "|" {
+				named = operand
+				slip = prefix
+			}
+			let statement = Statement(kind: .expression(named), range: named.range)
+			let alone = Expr(kind: .parentheses([statement]), range: named.range)
+			guard let standing = constantValue(namedBy: alone) else {
+				replaced.append(member)
+				continue
+			}
+			changed = true
+			if let slip {
+				replaced.append(Expr(kind: .prefix(slip, standing), range: member.range))
+			} else {
+				replaced.append(standing)
+			}
+		}
+		guard changed else {
+			return nil
+		}
+		let list = Expr(kind: .listInfix(reference, replaced), range: only.range)
+		return Expr(kind: .parentheses([Statement(kind: .expression(list), range: statements[0].range)]), range: expression.range)
+	}
+
 	/// Parses an enumeration; the cursor is just past the keyword `enum`.
 	///
-	/// The keys have to be readable from the text: words in angle
-	/// brackets, or strings and pairs with a word or a string as their key
-	/// in parentheses. The name and the keys are declared once the whole
-	/// declaration has been read.
-	mutating func parseEnumDeclaration(start: Int, scope: DeclarationScope?) throws -> TermResult {
+	/// The keys are read from the text where it spells them out: words in
+	/// angle brackets, or strings and pairs with a word or a string as
+	/// their key in parentheses. For anything else the environment is
+	/// asked, which runs the expression then and there. The name and the
+	/// keys are declared once the whole declaration has been read.
+	///
+	/// Without a name (`enum <a b>`, `enum :: <a b>`) only the keys are
+	/// declared.
+	/// - Parameters:
+	///   - typeInFront: The type written between the declarator and the
+	///     keyword, as in `my Str enum E …`: the type of the values.
+	///   - isDetached: `anon` stands in front, which takes no name.
+	mutating func parseEnumDeclaration(
+		start: Int,
+		scope: DeclarationScope?,
+		typeInFront: TypeConstraint? = nil,
+		isDetached: Bool = false
+	) throws -> TermResult {
 		let keywordEnd = lexer.position
 		try lexer.skipWhitespace()
 		let nameStart = lexer.position
-		guard let (name, nameEnd) = peekQualifiedName() else {
-			if CharacterClass.isOne(lexer.peek(), of: "<(«") || lexer.matches("::") {
-				throw notYetImplemented("Enumerations without a name", at: nameStart)
+		var name = EnumDeclaration.anonymousName(at: nameStart)
+		var nameRange = SourceRange(nameStart, nameStart)
+		var isAnonymous = true
+		if let (written, nameEnd) = peekQualifiedName() {
+			if lexer.scalar(at: nameEnd) == ":" {
+				throw notYetImplemented("Adverbs on the name of an enumeration", at: nameEnd)
 			}
-			throw makeError(.malformed(what: "enum"), at: keywordEnd)
+			name = written
+			nameRange = SourceRange(nameStart, nameEnd)
+			isAnonymous = false
+			lexer.position = nameEnd
+		} else if lexer.matches("::") && !CharacterClass.isIdentifierStart(lexer.peek(2)) {
+			// Two colons alone say outright that no name is given.
+			lexer.advance(2)
+		} else if !CharacterClass.isOne(lexer.peek(), of: "<(«") {
+			throw makeError(.adHoc(payload: Parser.enumListMissing), at: keywordEnd)
 		}
-		if lexer.scalar(at: nameEnd) == ":" {
-			throw notYetImplemented("Adverbs on the name of an enumeration", at: nameEnd)
+		if scope != .my && !isDetached {
+			// The body of a role has no package for the name and the keys.
+			try checkPackageScope(scope, declaring: "enum", at: nameStart)
 		}
-		let nameRange = SourceRange(nameStart, nameEnd)
-		lexer.position = nameEnd
+		let headEnd = lexer.position
 		try lexer.skipWhitespace()
-		// `is export`, as often as written, stands between the name and the keys.
 		var export: ExportTrait? = nil
-		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
-			guard word.text == "is", let exportEnd = exportTraitWordEnd(after: word.end) else {
-				throw notYetImplemented("Traits on enumerations", at: lexer.position)
-			}
-			let traitStart = lexer.position
-			lexer.position = exportEnd
-			export = try parseExportTrait(traitStart: traitStart, adding: export)
-			try lexer.skipWhitespace()
-		}
+		var baseType = typeInFront
+		var customTraits: [CustomTrait] = []
+		var roles: [TypeConstraint] = []
+		try parseEnumTraits(of: name, export: &export, baseType: &baseType, customTraits: &customTraits, roles: &roles)
 
-		let values: Expr
+		var values: Expr
 		var keys: [String] = []
+		var compileTimeValue: CompileTimeValueID? = nil
 		switch lexer.peek() {
-		case "<":
-			values = try parseWordList().expression
-			if case .wordList(let list) = values.kind {
-				keys = list.words
+		case "<", "(", "«":
+			if lexer.peek() == "<" {
+				// Doubled brackets are read there as the words that interpolate.
+				values = try parseWordList().expression
+			} else if lexer.peek() == "(" {
+				values = try parseParenthesizedTerm().expression
+				if let standing = constantValue(namedBy: values) {
+					// `enum E (@names)` with a constant of this text: the
+					// constant gets its value only when the program runs,
+					// and the keys are needed now, so what the constant was
+					// declared with stands in for its name.
+					values = standing
+				} else if let standing = constantValues(amongMembersOf: values) {
+					values = standing
+				}
+			} else {
+				values = try parseInterpolatingWords().expression
 			}
-		case "(":
-			values = try parseParenthesizedTerm().expression
-			keys = try enumKeys(in: values)
-		case "«":
-			throw notYetImplemented("Quoted word lists that interpolate", at: lexer.position)
+			if let written = enumKeys(in: values) {
+				keys = written
+			} else if let evaluated = try environment.enumKeys(of: values, range: values.range) {
+				keys = evaluated.keys
+				compileTimeValue = evaluated.value
+			} else {
+				// The keys would only be known when the program runs.
+				throw notYetImplemented("Enumeration keys that are not written out", at: values.range.lowerBound)
+			}
 		default:
-			throw makeError(.malformed(what: "enum"), at: nameEnd)
+			throw makeError(.adHoc(payload: Parser.enumListMissing), at: headEnd)
 		}
+		try refuseTraitAfterEnumValues()
 
 		let symbolScope: DeclarationScope = scope ?? .our
-		try declare(.type(TypeSymbol(name: name, nameRange: nameRange, scope: symbolScope)))
+		if !isAnonymous {
+			if !isDetached {
+				// After `anon` the name is that of the values only: it
+				// stands for no type in the text that follows.
+				try declare(.type(TypeSymbol(name: name, nameRange: nameRange, scope: symbolScope)))
+			}
+			let prefix = openPackagePrefix()
+			for key in keys {
+				enumValueNames.insert(name.text + "::" + key)
+				if !prefix.isEmpty {
+					enumValueNames.insert(prefix + name.text + "::" + key)
+					if symbolScope == .our {
+						// The package around holds the values as well.
+						enumValueNames.insert(prefix + key)
+					}
+				}
+			}
+		}
 		for key in keys {
 			try declare(.term(TermSymbol(name: key, nameRange: values.range, scope: symbolScope, role: .enumValue)))
 		}
-		if let export {
+		if let export, !isAnonymous, !isDetached {
 			environment.typeExported(name, enumKeys: keys, export: export)
 		}
-		let declaration = EnumDeclaration(
+		var declaration = EnumDeclaration(
 			scope: scope, name: name, nameRange: nameRange, keys: keys, values: values, export: export)
+		if isDetached && !isAnonymous {
+			declaration.isDetached = true
+		}
+		if let baseType {
+			declaration.baseType = baseType
+		}
+		if !customTraits.isEmpty {
+			declaration.customTraits = customTraits
+		}
+		if !roles.isEmpty {
+			declaration.roles = roles
+		}
+		if let compileTimeValue {
+			declaration.compileTimeValue = compileTimeValue
+		}
 		return TermResult(
 			expression: Expr(kind: .enumDeclaration(declaration), range: SourceRange(start, lexer.position)),
 			acceptsPostfix: false)
 	}
 
-	/// The keys of an enumeration whose values are written in parentheses.
-	func enumKeys(in values: Expr) throws -> [String] {
+	/// What the error says when the values of an enumeration are missing
+	/// or stand in brackets that cannot hold them.
+	static let enumListMissing = "An enum must supply an expression using <>, «», or ()"
+
+	/// Parses the traits between the name of an enumeration and its
+	/// values; the cursor is on the first of them, or on the values, and
+	/// ends up on the values.
+	///
+	/// These are handled, in any order and as often as written:
+	/// `is export` and a trait the language does not define once the
+	/// program has declared a routine that judges such. `of` is refused:
+	/// an enumeration has no such trait.
+	/// `does` names a role the type of the values composes, and `is` with
+	/// the name of a type is refused, as is `is` with a word nothing
+	/// declares while the program has no routine for traits.
+	/// - Parameters:
+	///   - name: The name of the enumeration, for a report.
+	///   - roles: Gets the roles after `does`.
+	///   - export: Gets `is export` with its tags.
+	///   - baseType: The type written in front of the keyword; left as it is.
+	///   - customTraits: Gets the traits of the program.
+	@inline(never)
+	mutating func parseEnumTraits(
+		of name: Name,
+		export: inout ExportTrait?,
+		baseType: inout TypeConstraint?,
+		customTraits: inout [CustomTrait],
+		roles: inout [TypeConstraint]
+	) throws {
+		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
+			let traitStart = lexer.position
+			if word.text == "is", let exportEnd = exportTraitWordEnd(after: word.end) {
+				lexer.position = exportEnd
+				export = try parseExportTrait(traitStart: traitStart, adding: export)
+			} else if word.text == "of" {
+				// The type of the values stands in front of the keyword
+				// or follows from the values; nothing names it here.
+				throw makeError(.adHoc(payload: Parser.enumListMissing), at: traitStart)
+			} else if word.text == "does" {
+				lexer.position = word.end
+				try lexer.skipWhitespace()
+				roles.append(try parseComposedRole(refusing: nil))
+			} else if word.text == "is", let refusal = try enumParentRefusal(of: name, after: word.end) {
+				throw refusal
+			} else if word.text == "is", declaresTraitModifiers, let custom = try parseCustomTrait(traitStart: traitStart) {
+				customTraits.append(custom)
+			} else {
+				throw notYetImplemented("Traits on enumerations", at: traitStart)
+			}
+			try lexer.skipWhitespace()
+		}
+	}
+
+	/// Refuses `of` behind the values of an enumeration: the type of the
+	/// values is not named there, and nothing else could take the word.
+	/// The cursor is just past the values and stays there.
+	@inline(never)
+	mutating func refuseTraitAfterEnumValues() throws {
+		var probe = lexer
+		try probe.skipWhitespace()
+		if let word = probe.peekIdentifier(), word.text == "of", isKeywordEnd(at: word.end) {
+			throw makeError(.adHoc(payload: "The type of the values of an enumeration cannot follow them"), at: probe.position)
+		}
+	}
+
+	/// The error for a word after `is` in the head of an enumeration that
+	/// could only be a parent; nil when the word may be a trait of the
+	/// program. An enumeration inherits from the type of its values and
+	/// from nothing else: a type is refused because that parent is set,
+	/// and a word nothing declares because it names no type. The cursor
+	/// is left where it was.
+	/// - Parameters:
+	///   - name: The name of the enumeration.
+	///   - keywordEnd: Just past `is`.
+	@inline(never)
+	mutating func enumParentRefusal(of name: Name, after keywordEnd: Int) throws -> SyntaxError? {
+		let saved = lexer.position
+		defer { lexer.position = saved }
+		lexer.position = keywordEnd
+		try lexer.skipWhitespace()
+		let parentStart = lexer.position
+		guard let (parent, _) = peekQualifiedName() else {
+			return nil
+		}
+		let shown = name.text.hasPrefix("<") ? "" : name.text
+		if isTypeName(parent) {
+			return makeError(
+				.custom(typeName: "X::AdHoc", fields: [], message: "Base type has already been set for \(shown)"),
+				at: parentStart)
+		}
+		if declaresTraitModifiers {
+			return nil
+		}
+		return makeError(
+			.custom(
+				typeName: "X::Inheritance::UnknownParent",
+				fields: [
+					SyntaxError.Field("child", .string(shown)),
+					SyntaxError.Field("parent", .string(parent.text)),
+				],
+				message: "'\(shown)' cannot inherit from '\(parent.text)' because it is unknown."),
+			at: parentStart)
+	}
+
+	/// The keys of an enumeration as its values spell them out, or nil
+	/// when the text does not show them all: a list in parentheses with
+	/// an element that is neither a text nor a pair with a written key,
+	/// and words that interpolate.
+	func enumKeys(in values: Expr) -> [String]? {
+		if case .wordList(let list) = values.kind {
+			return list.words
+		}
 		guard case .parentheses(let statements) = values.kind else {
-			return []
+			return nil
 		}
 		guard let statement = statements.first else {
 			return []
 		}
 		guard statements.count == 1, case .expression(let expression) = statement.kind else {
-			throw notYetImplemented("Enumeration values of this form", at: values.range.lowerBound)
+			return nil
 		}
 		var members = [expression]
 		if case .listInfix(let reference, let listed) = expression.kind, reference.canonicalSymbol == "," {
@@ -5611,8 +6204,7 @@ extension Parser {
 				break
 			}
 			guard let key else {
-				// The key would only be known when the program runs.
-				throw notYetImplemented("Enumeration keys that are not written out", at: member.range.lowerBound)
+				return nil
 			}
 			keys.append(key)
 		}
@@ -5694,6 +6286,17 @@ extension Parser {
 		let target: ConstantTarget
 		if let sigil = Sigil(scalar: lexer.peek()) {
 			if let variable = lexer.scanVariable() {
+				if variable.twigil == .accessor {
+					// A constant with a method of the class is a form of
+					// its own, which does not exist.
+					let feature = "Constants with a '.' twigil"
+					throw makeError(
+						.custom(
+							typeName: "X::Comp::NYI",
+							fields: [SyntaxError.Field("feature", .string(feature))],
+							message: "\(feature) not yet implemented. Sorry."),
+						at: lexer.position)
+				}
 				if let twigil = variable.twigil {
 					// A value that never changes has no use for what a twigil promises.
 					let additional = twigil == .dynamic
@@ -5806,11 +6409,17 @@ extension Parser {
 		switch target {
 		case .term(let name, let nameRange):
 			try declare(.term(TermSymbol(name: name, nameRange: nameRange, scope: scope ?? .our, role: .constant)))
+			if case .assign(let value) = initializer {
+				constantInitializers[name] = value
+			}
 		case .variable(let variable):
 			if variable.sigil == .code {
 				aliasOperator(named: variable.name, to: initializer)
 			}
 			try declare(.constantVariable(scope: scope, variable: variable))
+			if case .assign(let value) = initializer {
+				constantInitializers[variable.text] = value
+			}
 		case .anonymous:
 			// Nothing could name it.
 			break

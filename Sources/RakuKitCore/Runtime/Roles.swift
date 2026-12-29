@@ -45,6 +45,8 @@ extension ExceptionName {
 	public static let invalidQualifier = ExceptionName("X::Method::InvalidQualifier")
 	/// `X::Attribute::Undeclared`.
 	public static let attributeUndeclared = ExceptionName("X::Attribute::Undeclared")
+	/// `X::Role::Initialization`.
+	public static let roleInitialization = ExceptionName("X::Role::Initialization")
 }
 
 /// Field indices of the object that describes an attribute: an element of
@@ -257,7 +259,18 @@ enum CoreRoles {
 	// See `Runtime.valueMixinRoutineName`.
 	static func mixInValue(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(3, arguments, Runtime.valueMixinRoutineName, &runtime)
+		// An enumeration and a value of one are mixed in by a way of
+		// their own; anything else is told apart below.
+		if let mixed = try runtime.mixInEnumeration(arguments[0], arguments[1], inPlace: arguments[2] == .bool(true)) {
+			return mixed
+		}
 		if roleArgument(&runtime, arguments[1]) != nil {
+			return .absent
+		}
+		// A type that is no role is no value to mix in either: the way of
+		// the roles refuses it by its name (`$o does SomeClass`).
+		let operand = runtime.heap.decont(arguments[1])
+		if operand.isObject, runtime.heap.header(of: operand.ref).isTypeObject, !runtime.isFailure(operand), operand != runtime.nilValue {
 			return .absent
 		}
 		return try runtime.mixInValue(arguments[0], value: arguments[1], inPlace: arguments[2] == .bool(true))
@@ -333,6 +346,15 @@ enum CoreRoles {
 		try CoreOperators.expect(3, arguments, "begin-composition", &runtime)
 		let type = try CoreClasses.typeArgument(&runtime, arguments[0], "begin-composition")
 		guard let role = roleArgument(&runtime, arguments[1]) ?? builtinRoleArgument(&runtime, arguments[1]) else {
+			let written = runtime.heap.decont(arguments[1])
+			if written.isObject, runtime.heap.header(of: written.ref).isTypeObject,
+				runtime.enumerationRecord(runtime.heap.typeID(of: written)) != nil
+			{
+				// `class C does E`: an enumeration brings an attribute
+				// and its methods, and has no body to call.
+				try runtime.composeEnumeration(runtime.heap.typeID(of: written), into: type)
+				return .absent
+			}
 			throw runtime.notComposable(arguments[1], into: type)
 		}
 		return try runtime.beginComposition(of: role, into: type, isDirect: arguments[2] == .bool(true))
@@ -361,6 +383,9 @@ enum CoreRoles {
 		// Bits 8 and 9: whether a value stored has to be an instance or a
 		// type object (`has Int:D $.x`).
 		declaration.definedness = ParameterInfo.Definedness(rawValue: UInt8((bits >> 8) & 3)) ?? .any
+		// Bits 10 and 11: what `is built` says about the named argument
+		// of the constructor.
+		declaration.build = AttributeBuild(rawValue: UInt8((bits >> 10) & 3)) ?? .byAccessor
 		switch declaration.native.kind {
 		case .int:
 			declaration.type = .int
@@ -396,6 +421,18 @@ enum CoreRoles {
 		}
 		var roles: [TypeID] = []
 		var index = 1
+		if arguments.count > 2 {
+			// Two values of one enumeration in the list: both would give
+			// the object the same method. The arguments stay in their
+			// registers, which root them.
+			var mixed: [Value] = []
+			for place in 1..<arguments.count {
+				mixed.append(runtime.heap.decont(arguments[place]))
+			}
+			if let conflict = runtime.conflictOfMixedMembers(mixed, into: base) {
+				throw conflict
+			}
+		}
 		while index < arguments.count {
 			guard let role = roleArgument(&runtime, arguments[index]) else {
 				throw runtime.raise(
@@ -432,13 +469,28 @@ enum CoreRoles {
 		try CoreOperators.expect(3, arguments, "set-mixin-value", &runtime)
 		let type = try CoreClasses.typeArgument(&runtime, arguments[1], "set-mixin-value")
 		let declared = runtime.types.attributes(of: type)
-		guard declared.count == 1 else {
+		// The value goes to the one attribute the constructor would give
+		// a named argument to; an attribute it passes by does not count.
+		var chosen = declared.count == 1 ? 0 : -1
+		if declared.contains(where: { $0.build != .byAccessor }) {
+			chosen = -1
+			for (index, attribute) in declared.enumerated() where attribute.isBuilt {
+				chosen = chosen == -1 ? index : -2
+			}
+		}
+		guard chosen >= 0 else {
+			// The error names the role that was given the value, not the
+			// class made for the value mixed with it.
+			var named = type
+			if let info = runtime.types.classInfo(type), info.pointee.mixinBase != .null, let role = info.pointee.roles.first {
+				named = role
+			}
 			throw runtime.raise(
-				.adHoc,
-				"Can only supply an initialization value for a role if it has a single public attribute, but this is not the case for '\(runtime.types.name(of: type))'"
+				.roleInitialization,
+				"Can only supply an initialization value for a role if it has a single public attribute, but this is not the case for '\(runtime.types.name(of: named))'"
 			)
 		}
-		let target = try runtime.attribute(of: runtime.heap.decont(arguments[0]), declaredBy: type, index: 0)
+		let target = try runtime.attribute(of: runtime.heap.decont(arguments[0]), declaredBy: type, index: chosen)
 		try runtime.assign(runtime.heap.decont(arguments[2]), to: target)
 		return arguments[0]
 	}
@@ -524,7 +576,13 @@ enum CoreRoles {
 			// The base of a subset of a type that narrows or coerces.
 			return .bool(try runtime.coercionAccepts(arguments[0], type))
 		}
-		return .bool(actual != .null && (type == .mu || runtime.typeConforms(actual, to: type)))
+		if actual != .null && (type == .mu || runtime.typeConforms(actual, to: type)) {
+			return .bool(true)
+		}
+		// The base of a subset of `Array[Int]` or `Positional[Int]`: an
+		// array is of plain type `Array` and passes by the type its
+		// elements are held to.
+		return .bool(runtime.isTypedContainer(runtime.heap.decont(arguments[0]), of: type))
 	}
 
 	static func constraintFailed(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -564,7 +622,20 @@ enum CoreRoles {
 		}
 		let name = runtime.heap.isStr(arguments[1]) ? runtime.heap.string(of: arguments[1]) : ""
 		let value = runtime.heap.decont(arguments[2])
-		let kind = arguments[4].isInt ? arguments[4].intValue : 0
+		var kind = arguments[4].isInt ? arguments[4].intValue : 0
+		// Bit 4: the parameter is a variable of a list declared with `=`,
+		// and the value was assigned to it.
+		let isAssignment = kind & 4 != 0
+		kind &= 3
+		if isAssignment {
+			let expected = runtime.heap.isStr(arguments[3]) ? runtime.heap.string(of: arguments[3]) : "anonymous constraint to be met"
+			throw runtime.raiseTypeCheck(
+				.typeCheckAssignment,
+				"Type check failed in assignment to \(name); expected \(expected) but got \(runtime.describeAsWritten(value))",
+				expected: nil,
+				got: value
+			)
+		}
 		var told: String
 		if kind == 2, runtime.heap.isStr(arguments[3]) {
 			// A parameter written as a value: both sides as a program
@@ -717,7 +788,8 @@ enum CoreRoles {
 		}
 		let local = flag(&runtime, arguments[2], "local")
 		let all = flag(&runtime, arguments[2], "all")
-		return CoreClasses.typeObjects(&runtime, runtime.introspectParents(of: type, local: local, all: all))
+		let parents = runtime.introspectParents(of: type, local: local, all: all)
+		return CoreClasses.typeObjects(&runtime, runtime.shownAncestors(parents, of: type))
 	}
 
 	// `.^roles`, with `:local` and `:!transitive`.
@@ -1842,6 +1914,12 @@ extension Runtime {
 	///   new value, which `does` stores into the container it was given.
 	public mutating func applyMixin(_ value: Value, type: TypeID, inPlace: Bool) throws(Raise) -> Value {
 		let subject = heap.decont(value)
+		if inPlace && isEnumerationKeyObject(subject) {
+			// The value of a key of an enumeration is one object, which
+			// every name of the key stands for: `does` changes that
+			// object, whatever it is made of.
+			return try mixIntoEnumerationValue(subject, type)
+		}
 		if subject.isInt || subject.isNum || heap.isBigInt(subject) || heap.isStr(subject) {
 			// A number or a string is what it holds, and one `5` is every
 			// `5`: the mixin is always a new value. `does` on a variable
@@ -1851,6 +1929,11 @@ extension Runtime {
 			defer { heap.closeScope(scope) }
 			heap.protect(value)
 			let mixed = heap.keep(mixIntoValue(subject, type))
+			if subject.isObject && heap.header(of: subject.ref).typeID.raw > CoreOperators.lastFixedTypeNumber {
+				// A copy of a value of an enumeration still says which
+				// key it is a copy of.
+				noteEnumerationCopy(mixed, of: subject)
+			}
 			if inPlace && value.isContainer {
 				try assign(mixed, to: value)
 			}
@@ -2281,6 +2364,11 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		let verdict = heap.keep(try call(condition, [content]))
+		if isFailure(verdict), !isHandled(verdict) {
+			// The condition ended in `fail`: what it says about the value
+			// is the reason, which is thrown instead of a plain refusal.
+			throw raise(failure: verdict)
+		}
 		return try truth(of: verdict)
 	}
 
@@ -2503,6 +2591,7 @@ extension Runtime {
 		for name in [
 			ExceptionName.notComposable, .mixinNotComposable, .doesTypeObject, .roleNoSuchCandidate,
 			.notParametric, .roleAttributeExists, .roleAttributeConflicts, .invalidQualifier, .attributeUndeclared,
+			.roleInitialization,
 		] {
 			defineExceptionType(name)
 		}

@@ -22,6 +22,24 @@
 // value) makes every remembered one stale, and it is computed again on its
 // next use.
 
+/// What the declaration of an attribute says about the named argument of
+/// the default constructor that carries the attribute's name (`is built`).
+public enum AttributeBuild: UInt8, Sendable {
+	/// Nothing is said: an attribute with an accessor takes the argument,
+	/// any other does not.
+	case byAccessor = 0
+	/// The argument is assigned to the attribute, with or without an
+	/// accessor.
+	case always = 1
+	/// The argument is passed by, with or without an accessor.
+	case never = 2
+	/// The argument is bound to an attribute that holds one value, so the
+	/// attribute is the very container or value that was passed, and so is
+	/// what the default value gives; an array, a hash and a natively typed
+	/// attribute are assigned to as with ``always``.
+	case bound = 3
+}
+
 /// The declaration of one attribute of a class.
 public struct AttributeDeclaration: Sendable, Equatable {
 	/// The name without sigil and twigil: `x` for `$!x` and for `$.x`.
@@ -51,6 +69,22 @@ public struct AttributeDeclaration: Sendable, Equatable {
 	/// assignment, the ones the constructor makes included; an attribute
 	/// nothing was stored in still reads as the type object of ``type``.
 	public var definedness: ParameterInfo.Definedness
+	/// What the declaration says about the named argument of the default
+	/// constructor; see ``AttributeBuild``. It decides nothing about the
+	/// accessor, which ``isPublic`` tells.
+	public var build = AttributeBuild.byAccessor
+
+	/// Whether the default constructor gives the attribute the named
+	/// argument of its name, and a method that shows an object lists it.
+	public var isBuilt: Bool {
+		build == .byAccessor ? isPublic : build != .never
+	}
+
+	/// Whether the argument of the constructor and the default value are
+	/// bound to the attribute instead of being assigned to it.
+	public var bindsArgument: Bool {
+		build == .bound && (sigil == .scalar || sigil == .code) && native == .none
+	}
 
 	/// Describes an attribute.
 	public init(
@@ -1134,7 +1168,7 @@ extension TypeTable {
 				if !declared.pointee.tiedConstructors.isEmpty {
 					TypeTable.appendTied(.buildTied, named: build, of: member, declared, to: &plan)
 				}
-			} else if declared.pointee.attributes.contains(where: { $0.declaration.isPublic }) {
+			} else if declared.pointee.attributes.contains(where: { $0.declaration.isBuilt }) {
 				plan.append(ConstructionStep(kind: .initialize, type: member))
 			}
 			attribute = 0

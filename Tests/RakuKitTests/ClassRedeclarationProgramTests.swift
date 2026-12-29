@@ -203,9 +203,7 @@ struct ClassRedeclarationProgramTests {
 	]
 
 	@Test("a class attribute and an attribute share a name", arguments: ClassRedeclarationProgramTests.classAttributeCases)
-	func classAttribute(_ testCase: PrintedCase) {
-		withKnownIssue("class attributes declared with my are not supported") {
-			try expectListProgram(testCase)
-		}
+	func classAttribute(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 }

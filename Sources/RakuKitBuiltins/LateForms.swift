@@ -146,7 +146,8 @@ enum LateForms {
 		return runtime.makePair(key: runtime.heap.decont(arguments[0]), value: runtime.heap.decont(arguments[1]))
 	}
 
-	// See `indirectLookupRoutineName`. A name that is no type is an error.
+	// See `indirectLookupRoutineName`. The name is that of a type, or of a
+	// constant or a key of an enumeration with the package that keeps it.
 	// The second argument is the sigil of `&::(…)` and its like; of those
 	// only a built-in routine can be found at run time.
 	static func indirectLookup(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
@@ -170,12 +171,31 @@ enum LateForms {
 			}
 			return routine
 		}
-		guard let type = runtime.findType(named: name) else {
-			// Nothing goes by the name: the answer is a failure, which
-			// whoever asks may test before using it.
-			throw runtime.asFailure(noSuchSymbol(&runtime, name))
+		if let type = runtime.findType(named: name) {
+			return .object(runtime.types.typeObject(of: type))
 		}
-		return .object(runtime.types.typeObject(of: type))
+		if let value = packageMember(&runtime, name) {
+			return value
+		}
+		// Nothing goes by the name: the answer is a failure, which
+		// whoever asks may test before using it.
+		throw runtime.asFailure(noSuchSymbol(&runtime, name))
+	}
+
+	// What a package keeps under a name written with it and without a
+	// sigil (`E::key`, `M::constant`); nil for a name without a package and
+	// for one the package does not have.
+	private static func packageMember(_ runtime: inout Runtime, _ name: String) -> Value? {
+		let parts = name.split(separator: ":", omittingEmptySubsequences: true)
+		guard parts.count > 1, let last = parts.last else {
+			return nil
+		}
+		let table = runtime.stash(ofPackage: parts.dropLast().joined(separator: "::"))
+		let found = runtime.hashFind(table.ref, String(last))
+		if found.isAbsent {
+			return nil
+		}
+		return runtime.heap.decont(found)
 	}
 
 	static func noSuchSymbol(_ runtime: inout Runtime, _ name: String) -> Raise {
@@ -307,5 +327,38 @@ enum LateForms {
 	// the native functions registered before keep their numbers.
 	static func installRefusedConstructors(into runtime: inout Runtime) {
 		runtime.addMethod("new", to: .code, cannotNew)
+	}
+
+	// `.^pun` is a method of the metaobject of a role alone.
+	static func installPun(into runtime: inout Runtime) {
+		if let how = runtime.findType(named: "Perl6::Metamodel::ParametricRoleGroupHOW") {
+			runtime.addMethod("pun", to: how, howPun)
+		}
+	}
+
+	// `R.^pun`: the class that stands in for a role where the role is used
+	// as a class (`R.new`), with the role composed into it. This call may be
+	// the first use of the class, so the body of the role may run here. A
+	// built-in role is a type of its own and stands for itself.
+	static func howPun(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expect(2, arguments, "pun", &runtime)
+		let object = runtime.heap.decont(arguments[1])
+		let role = runtime.heap.typeID(of: object)
+		guard role != .null, runtime.types.isRole(role) else {
+			return object
+		}
+		let pun = try runtime.punType(of: role)
+		let typeObject = Value.object(runtime.types.typeObject(of: pun))
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let body = runtime.heap.keep(try runtime.beginComposition(of: role, into: pun))
+		if !body.isAbsent {
+			// The arguments of the role are kept alive by the role.
+			var passed = [typeObject]
+			passed.append(contentsOf: runtime.roleArguments(of: role))
+			_ = try runtime.call(body, passed)
+			runtime.composeClass(pun)
+		}
+		return typeObject
 	}
 }

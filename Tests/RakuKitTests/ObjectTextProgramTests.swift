@@ -43,10 +43,8 @@ struct ObjectTextProgramTests {
 	]
 
 	@Test("the text and equivalence of attributes marked with is built", arguments: ObjectTextProgramTests.notBuiltCases)
-	func notBuilt(_ testCase: PrintedCase) {
-		withKnownIssue("the trait is built with an argument is not supported") {
-			try expectListProgram(testCase)
-		}
+	func notBuilt(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let cycleCases: [PrintedCase] = [

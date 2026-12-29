@@ -31,10 +31,8 @@ struct CloneProgramTests {
 	]
 
 	@Test("a clone of an object with a bound attribute", arguments: CloneProgramTests.boundCases)
-	func bound(_ testCase: PrintedCase) {
-		withKnownIssue("the trait is built with an argument is not supported") {
-			try expectListProgram(testCase)
-		}
+	func bound(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let argumentCases: [PrintedCase] = [

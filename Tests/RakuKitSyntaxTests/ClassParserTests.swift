@@ -125,7 +125,7 @@ struct ClassDeclarationParserTests {
 	}
 
 	@Test("forms of classes outside the supported subset are not yet implemented", arguments: [
-		"grammar { }", "class A does Int:D { }", "class A is repr('P6int') { }",
+		"grammar { }", "class A does Int:D { }",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")

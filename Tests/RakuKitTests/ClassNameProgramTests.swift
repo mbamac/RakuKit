@@ -39,10 +39,8 @@ struct ClassNameProgramTests {
 	]
 
 	@Test("an enum value and a subset declared in a class", arguments: ClassNameProgramTests.declaredInsideCases)
-	func declaredInside(_ testCase: PrintedCase) {
-		withKnownIssue("an enum value and a subset are not found by their names through the class") {
-			try expectListProgram(testCase)
-		}
+	func declaredInside(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let qualifiedCases: [PrintedCase] = [

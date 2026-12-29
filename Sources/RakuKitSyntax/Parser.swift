@@ -228,6 +228,18 @@ public struct Parser {
 	/// it becomes part of that class.
 	let enclosingObject: EnclosingObject?
 
+	/// The class in whose body the whole text stands, outside of its
+	/// methods, when the compilation environment says there is one. An
+	/// attribute declared where no class of the text is open belongs to
+	/// that class.
+	let implicitClassBody: Name?
+
+	/// The expression each constant of the text was declared with after
+	/// `=`, by its name as written (with its sigil when it has one): what
+	/// stands in for the name where a declaration needs the value while
+	/// the text is still being read.
+	var constantInitializers: [String: Expr] = [:]
+
 	/// For every routine and method being parsed, innermost last: whether
 	/// `CALLER::` has been met in it.
 	var callerContextUses: [Bool] = []
@@ -362,6 +374,14 @@ public struct Parser {
 	/// name with the packages around it: such a name is taken for good.
 	var definedModuleNames: Set<String> = []
 
+	/// The values of the enumerations this parser has read, each by the
+	/// name of its enumeration and its key (`Day::Mon`), and by the same
+	/// with the packages around the declaration in front. Such a name
+	/// stands for a value, so nothing after it is its argument:
+	/// `Day::Mon + 1` adds. Names stay here when their block closes;
+	/// one that is out of sight by then fails where it is looked up.
+	var enumValueNames: Set<String> = []
+
 	/// Set in front of a block that is run where it stands with nothing
 	/// handed to it, so that it cannot get placeholder parameters: the
 	/// block in a quoted text, and `when` and `default` in a `CATCH` or
@@ -436,6 +456,10 @@ public struct Parser {
 		/// How many attributes the body has declared so far, one for
 		/// every declaration read.
 		var attributeCount = 0
+		/// The variables declared with `my` or `our` and a dot after the
+		/// sigil so far, each as sigil and name: a use written like an
+		/// attribute (`$!x`) may mean one of them.
+		var classVariables: Set<String> = []
 	}
 
 	/// How the declarations of a body use the name of a method.
@@ -459,6 +483,8 @@ public struct Parser {
 		var deprecation: DeprecationTrait? = nil
 		/// The traits the language does not define.
 		var customTraits: [CustomTrait] = []
+		/// The argument of `is repr(…)`, when written.
+		var representation: Expr? = nil
 		/// `is rw` is written.
 		var isRW = false
 		/// `is hidden` is written.
@@ -586,6 +612,7 @@ public struct Parser {
 		self.environment = environment
 		self.operators = operators
 		self.enclosingObject = environment.enclosingObject()
+		self.implicitClassBody = environment.enclosingClassBody()
 		let nesting = NestingWatch(environment.nestingLimit())
 		self.nesting = nesting
 		self.plainStars = WhateverIssues(takesHyper: false, watch: nesting)
@@ -683,6 +710,12 @@ public struct Parser {
 			}
 			return nil
 		} catch let panic as SyntaxError {
+			if sorrows.isEmpty, case .undeclared(what: "Variable", symbol: _) = panic.kind {
+				// A variable nothing declares ends the reading at once
+				// and is reported alone: the warnings gathered so far
+				// make no group with it.
+				throw ParseFailure(panic: panic)
+			}
 			throw ParseFailure(panic: panic, sorrows: sorrows, worries: worries)
 		}
 	}

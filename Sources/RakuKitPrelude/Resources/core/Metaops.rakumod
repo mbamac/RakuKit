@@ -2315,9 +2315,23 @@ sub METAOP_HYPER_METHOD(\object, Str $name, |arguments) {
 	if quanthash(object) {
 		return hyper-weights(object, $name, |arguments);
 	}
+	unless hyper-walked(object) {
+		# A match and a buffer are walked by what they list; any other value
+		# is an operand of one element, which gives a list of one result.
+		return METAOP_HYPER_METHOD(object.list, $name, |arguments)
+			if object.DEFINITE && (object ~~ Match || object ~~ Blob);
+		return (hyper-leaf(object, $name, |arguments),);
+	}
 	nodal-method($name)
 		?? hyper-nodal(object, $name, |arguments)
 		!! hyper-deep(object, $name, |arguments)
+}
+
+# Whether a hyper method call goes into the value: a list or a hash of any
+# kind, but not the type object of one.
+my sub hyper-walked(Mu \object) {
+	object.DEFINITE
+		&& (object ~~ List || object ~~ Associative || object ~~ Seq || object ~~ Range)
 }
 
 # A method that asks about a list as a whole, called on every element of

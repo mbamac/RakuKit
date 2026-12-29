@@ -121,7 +121,16 @@ enum CoreStashes {
 	// `Mu.WHO`: the `Stash` of the package the invocant's type is.
 	static func muWho(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let type = try CoreClasses.typeArgument(&runtime, arguments[0], "WHO")
-		let name = runtime.types.name(of: type)
+		var name = runtime.types.name(of: type)
+		if let owner = runtime.enumeration(of: type) {
+			// An enumeration calls itself by its name as written, and
+			// keeps its keys under its name with the packages around it
+			// (`module M { enum E … }`: `M::E::key`).
+			let path = runtime.enumerationPath(of: owner)
+			if !path.isEmpty {
+				name = path
+			}
+		}
 		return runtime.stash(ofPackage: name)
 	}
 }

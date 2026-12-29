@@ -90,6 +90,12 @@ extension Parser {
 			parents: traits.parents, roles: traits.roles, body: body, isGrammar: isGrammar,
 			export: traits.export)
 		declaration.attributeCount = context.attributeCount
+		if !context.classVariables.isEmpty {
+			declaration.classVariables = context.classVariables.sorted()
+		}
+		if let representation = traits.representation {
+			declaration.representation = representation
+		}
 		if let deprecation = traits.deprecation {
 			declaration.deprecation = deprecation
 		}
@@ -403,8 +409,14 @@ extension Parser {
 				return true
 			}
 		}
+		if parentName.text == "repr", following == "(", !isType, !isAugmentation {
+			// How the objects are laid out in memory; kept as written.
+			lexer.position = parentEnd
+			traits.representation = try parseParenthesizedTerm().expression
+			return true
+		}
 		if CharacterClass.isOne(following, of: ":(") {
-			// `is repr('…')` and a parent with an adverb.
+			// A parent with an adverb or an argument.
 			throw notYetImplemented("Traits on classes", at: traitStart)
 		}
 		if parentName == name {
@@ -967,6 +979,44 @@ extension Parser {
 			expression: Expr(kind: .typeAugmentation(augmentation), range: SourceRange(start, lexer.position)))
 	}
 
+	/// Parses an attribute declared by a text that stands in the body of a
+	/// class without showing it (``implicitClassBody``); the cursor is just
+	/// past the keyword `has`.
+	///
+	/// The declaration is read as the only statement of a body that adds to
+	/// that class, as if `augment class Name { has … }` were written, and
+	/// the node says that nobody wrote it so.
+	/// - Parameters:
+	///   - owner: The class the text stands in.
+	///   - start: Where the keyword starts.
+	@inline(never)
+	mutating func parseImplicitAttribute(of owner: Name, start: Int) throws -> TermResult {
+		let bodyScope = openScope(.classBody(owner))
+		var context = ClassContext(name: owner)
+		context.isAugmentation = true
+		classContexts.append(context)
+		regexMethodHomes.append(scopeFacts.count)
+		let declared: TermResult
+		do {
+			declared = try parseAttributeDeclaration(start: start)
+		} catch {
+			regexMethodHomes.removeLast()
+			classContexts.removeLast()
+			_ = closeScope()
+			throw error
+		}
+		regexMethodHomes.removeLast()
+		let closed = classContexts.removeLast()
+		_ = closeScope()
+		let range = SourceRange(start, lexer.position)
+		let statement = Statement(kind: .expression(declared.expression), range: range)
+		let body = Block(statements: [statement], scope: bodyScope, range: range)
+		var augmentation = TypeAugmentation(name: owner, nameRange: SourceRange(start, start), body: body)
+		augmentation.attributeCount = closed.attributeCount
+		augmentation.isImplicit = true
+		return TermResult(expression: Expr(kind: .typeAugmentation(augmentation), range: range))
+	}
+
 	/// Parses a trait of the program's own in the head of a type, as in
 	/// `class C is described('short')`; the cursor is on the `is` of the
 	/// trait and ends up just past the trait.
@@ -1021,7 +1071,9 @@ extension Parser {
 		guard !context.attributeUses.isEmpty else {
 			return
 		}
-		var declared = context.attributes
+		// A variable of the class written with a dot answers to the
+		// name of an attribute as well.
+		var declared = context.attributes.union(context.classVariables)
 		if context.kind == .class {
 			guard let brought = attributes(ofRoles: context.composedRoles) else {
 				return
@@ -1212,6 +1264,20 @@ extension Parser {
 			throw makeError(.malformed(what: "trait"), at: start)
 		}
 		guard name != owner, isTypeName(name) else {
+			if name != owner, environment.classify(name) == .term {
+				// A value with a name, like a key of an enumeration: it
+				// is known, and it is nothing a type could be made of.
+				let target = owner?.text ?? ""
+				throw makeError(
+					.custom(
+						typeName: "X::Composition::NotComposable",
+						fields: [
+							SyntaxError.Field("target-name", .string(target)),
+							SyntaxError.Field("composer", .string(name.text)),
+						],
+						message: "\(name.text) is not composable, so \(target) cannot compose it"),
+					at: nameEnd)
+			}
 			throw invalidTypeName(name, at: nameEnd)
 		}
 		guard let role = try parseTypeConstraint() else {
@@ -1332,6 +1398,9 @@ extension Parser {
 		declaration.isRW = context.traits.isRW
 		declaration.isHidden = context.traits.isHidden
 		declaration.attributeCount = context.attributeCount
+		if !context.classVariables.isEmpty {
+			declaration.classVariables = context.classVariables.sorted()
+		}
 		declaration.adverbs = adverbs
 		declaration.parents = context.traits.parents
 		if !isAnonymous {
@@ -1437,24 +1506,40 @@ extension Parser {
 	/// `where` and the condition; either may be left out. `is export`
 	/// stands anywhere in front of `where`. The condition
 	/// runs to the next loose operator, commas included.
-	mutating func parseSubsetDeclaration(start: Int, scope: DeclarationScope?) throws -> TermResult {
+	/// - Parameter typeInFront: The type written between the declarator
+	///   and the keyword, as in `my Str subset S`: the type that is narrowed.
+	mutating func parseSubsetDeclaration(
+		start: Int,
+		scope: DeclarationScope?,
+		typeInFront: TypeConstraint? = nil
+	) throws -> TermResult {
 		let keywordEnd = lexer.position
 		try lexer.skipWhitespace()
 		let nameStart = lexer.position
-		guard let (name, nameEnd) = peekQualifiedName() else {
-			if lexer.matches("::") {
-				throw notYetImplemented("Subsets without a name", at: nameStart)
+		var name = SubsetDeclaration.anonymousName(at: nameStart)
+		var nameRange = SourceRange(nameStart, nameStart)
+		var isAnonymous = true
+		if lexer.matches("::") && !CharacterClass.isIdentifierStart(lexer.peek(2)) {
+			// Two colons in the place of the name: the type is a value only.
+			lexer.advance(2)
+		} else {
+			guard let (written, nameEnd) = peekQualifiedName() else {
+				throw makeError(.malformed(what: "subset"), at: keywordEnd)
 			}
-			throw makeError(.malformed(what: "subset"), at: keywordEnd)
+			if lexer.scalar(at: nameEnd) == ":" {
+				throw notYetImplemented("Adverbs on the name of a subset", at: nameEnd)
+			}
+			name = written
+			nameRange = SourceRange(nameStart, nameEnd)
+			isAnonymous = false
+			lexer.position = nameEnd
+			// The body of a role has no package for the name.
+			try checkPackageScope(scope, declaring: "subset", at: nameStart)
 		}
-		if lexer.scalar(at: nameEnd) == ":" {
-			throw notYetImplemented("Adverbs on the name of a subset", at: nameEnd)
-		}
-		let nameRange = SourceRange(nameStart, nameEnd)
-		lexer.position = nameEnd
 
-		var baseType: TypeConstraint? = nil
+		var baseType = typeInFront
 		var constraint: WhereClause? = nil
+		var customTraits: [CustomTrait] = []
 		// The cursor stays just past the last part read: the space after it
 		// belongs to the declaration only when another part follows.
 		var export: ExportTrait? = nil
@@ -1462,7 +1547,21 @@ extension Parser {
 		try probe.skipWhitespace()
 		// `of` and `is export` come in either order, both in front of `where`.
 		while let word = probe.peekIdentifier(), isKeywordEnd(at: word.end) {
-			if word.text == "of" && baseType == nil {
+			if word.text == "is", declaresTraitModifiers, exportTraitWordEnd(after: word.end) == nil {
+				// A trait of the program's own, for its routine to judge.
+				lexer.position = probe.position
+				guard let custom = try parseCustomTrait(traitStart: probe.position) else {
+					throw notYetImplemented("Traits on subsets", at: probe.position)
+				}
+				customTraits.append(custom)
+			} else if word.text == "of", let typeInFront {
+				// The type that is narrowed is said once.
+				throw makeError(
+					.adHoc(
+						payload: "Subset '\(name.text)' already has the type \(typeInFront.text); "
+							+ "'of' cannot give it another"),
+					at: probe.position)
+			} else if word.text == "of" && baseType == nil {
 				lexer.position = word.end
 				try lexer.skipWhitespace()
 				let typeStart = lexer.position
@@ -1471,6 +1570,9 @@ extension Parser {
 				}
 				guard isTypeName(typeName), let type = try parseTypeConstraint() else {
 					throw invalidTypeName(typeName, at: typeEnd)
+				}
+				if type.native != nil {
+					throw notYetImplemented("Subsets of native types", at: typeStart)
 				}
 				baseType = type
 				lexer.position = type.range.upperBound
@@ -1485,7 +1587,7 @@ extension Parser {
 		}
 		if let word = probe.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
 			guard word.text == "where" else {
-				throw notYetImplemented("Traits on subsets", at: probe.position)
+				throw try subsetTraitRefusal(word, of: name, at: probe.position)
 			}
 			lexer.position = word.end
 			try lexer.skipWhitespace()
@@ -1495,16 +1597,77 @@ extension Parser {
 			constraint = try parseWhereClause(tighterThan: .listPrefix)
 		}
 
-		try declare(.type(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
-		if let export {
-			environment.typeExported(name, enumKeys: [], export: export)
+		if !isAnonymous {
+			try declare(.type(TypeSymbol(name: name, nameRange: nameRange, scope: scope ?? .our)))
+			if let export {
+				environment.typeExported(name, enumKeys: [], export: export)
+			}
 		}
-		let declaration = SubsetDeclaration(
+		var declaration = SubsetDeclaration(
 			scope: scope, name: name, nameRange: nameRange, baseType: baseType, constraint: constraint,
 			export: export)
+		if !customTraits.isEmpty {
+			declaration.customTraits = customTraits
+		}
 		return TermResult(
 			expression: Expr(kind: .subsetDeclaration(declaration), range: SourceRange(start, lexer.position)),
 			acceptsPostfix: false)
+	}
+
+	/// The error for a trait a subset cannot take: it has no parents and
+	/// does no roles, so `is` with a type, `is` with a word nobody knows
+	/// and `does` are each refused by what they would have meant for a
+	/// class.
+	/// - Parameters:
+	///   - word: The keyword of the trait.
+	///   - name: The name of the subset.
+	///   - position: Where the keyword starts.
+	@inline(never)
+	mutating func subsetTraitRefusal(_ word: IdentifierToken, of name: Name, at position: Int) throws -> SyntaxError {
+		guard word.text == "is" || word.text == "does" else {
+			return notYetImplemented("Traits on subsets", at: position)
+		}
+		let saved = lexer.position
+		defer {
+			lexer.position = saved
+		}
+		lexer.position = word.end
+		try lexer.skipWhitespace()
+		guard let (written, writtenEnd) = peekQualifiedName() else {
+			return makeError(.malformed(what: "trait"), at: lexer.position)
+		}
+		let shown = name.text.hasPrefix("<") ? "" : name.text
+		if word.text == "does" {
+			return makeError(
+				.custom(
+					typeName: "X::Composition::NotComposable",
+					fields: [
+						SyntaxError.Field("target-name", .string(shown)),
+						SyntaxError.Field("composer", .string(written.text)),
+					],
+					message: "\(written.text) is not composable, so \(shown) cannot compose it"),
+				at: writtenEnd)
+		}
+		if isTypeName(written) {
+			return makeError(
+				.custom(
+					typeName: "X::Inheritance::Unsupported",
+					fields: [
+						SyntaxError.Field("child-typename", .string(shown)),
+						SyntaxError.Field("parent", .type(written.text)),
+					],
+					message: "\(written.text) does not support inheritance, so \(shown) cannot inherit from it"),
+				at: writtenEnd)
+		}
+		return makeError(
+			.custom(
+				typeName: "X::Inheritance::UnknownParent",
+				fields: [
+					SyntaxError.Field("child", .string(shown)),
+					SyntaxError.Field("parent", .string(written.text)),
+				],
+				message: "'\(shown)' cannot inherit from '\(written.text)' because it is unknown."),
+			at: writtenEnd)
 	}
 
 	/// Parses the expression after `where`; the cursor is on its first character.
@@ -1551,6 +1714,10 @@ extension Parser {
 		if let method = try parseHasScopedMethod(start: start, returnType: nil) {
 			return method
 		}
+		if lexer.matches("::?") {
+			// `has ::?CLASS $.next`: the class the attribute belongs to.
+			type = try parseCompileTimeType()
+		}
 		if CharacterClass.isIdentifierStart(lexer.peek()) {
 			// The name of the type ends at space or goes on with its
 			// arguments in square brackets, as in `has Array[Int] $.a`,
@@ -1579,7 +1746,7 @@ extension Parser {
 			if let error = numericVariableError(what: "variable") {
 				throw error
 			}
-			throw notYetImplemented("Anonymous attributes", at: variableStart)
+			throw makeError(.adHoc(payload: "Cannot declare an anonymous 'has' scoped variable"), at: variableStart)
 		}
 		// Without a twigil the attribute is the one `!` would declare, and
 		// the short name stands for it in the methods of the class.
@@ -1621,6 +1788,11 @@ extension Parser {
 			let shown = "\(variable.sigil.rawValue)!\(variable.name)"
 			worries.append(makeError(.adHoc(payload: "useless use of 'is rw' on \(shown)"), at: variableStart))
 		}
+		if rareTraits.isReadonly && variable.twigil != .accessor {
+			// Nor one the trait could keep from being written to.
+			let shown = "\(variable.sigil.rawValue)!\(variable.name)"
+			worries.append(makeError(.adHoc(payload: "useless use of 'is readonly' on \(shown)"), at: variableStart))
+		}
 
 		// Declared before the default value is read, like a variable.
 		try declareAttribute(&variable)
@@ -1648,8 +1820,12 @@ extension Parser {
 				let value = try parseExpression(tighterThan: limit, afterInfix: true)
 				partialObjectDepth -= 1
 				selfDepth -= 1
-				closeScope()
-				defaultValue = AttributeDefault(expression: value, scope: scope)
+				let closed = closeScope()
+				var written = AttributeDefault(expression: value, scope: scope)
+				if !closed.variables.isEmpty {
+					written.hoistedVariables = try hoistDefaultVariables(closed.variables, range: value.range)
+				}
+				defaultValue = written
 			case ":=":
 				throw makeError(.adHoc(payload: "Cannot use := to initialize an attribute"), at: lexer.position)
 			case ".=" where variable.sigil == .scalar:
@@ -1673,11 +1849,17 @@ extension Parser {
 			lexer.position = afterName
 		}
 
+		// Asked once the value is read: a method called on the type with
+		// `.=` is called on the type as written.
+		let isImplicit = applyAttributesPragma(to: &type, sigil: variable.sigil, at: variableStart)
 		var declaration = AttributeDeclaration(
 			type: type, variable: variable, defaultValue: defaultValue, hasLexicalAlias: hasLexicalAlias,
 			traits: traits, traitDefault: traitDefault, isRW: isRW)
 		if let deprecation {
 			declaration.deprecation = deprecation
+		}
+		if !rareTraits.roles.isEmpty {
+			declaration.roles = rareTraits.roles
 		}
 		if let requirement = rareTraits.requirement {
 			declaration.requirement = requirement
@@ -1691,20 +1873,24 @@ extension Parser {
 		if !rareTraits.handles.isEmpty {
 			declaration.handles = rareTraits.handles
 		}
-		if variable.sigil == .scalar, let type, type.definedness == .defined, defaultValue == nil,
-			traitDefault == nil, rareTraits.requirement == nil
+		// A coercion makes the value it is given into a defined one, so
+		// such a type asks for nothing up front.
+		if variable.sigil == .scalar, let type, type.definedness == .defined, type.coercionSource == nil,
+			defaultValue == nil, traitDefault == nil, rareTraits.requirement == nil
 		{
 			// Nothing an object could start out with would fit the type.
+			let implicit = isImplicit ? ":D by pragma" : ""
+			let note = isImplicit ? " (implicit \(implicit))" : ""
 			throw makeError(
 				.custom(
 					typeName: "X::Syntax::Variable::MissingInitializer",
 					fields: [
 						SyntaxError.Field("type", .string(type.text)),
 						SyntaxError.Field("what", .string("attribute")),
-						SyntaxError.Field("implicit", .string("")),
+						SyntaxError.Field("implicit", .string(implicit)),
 						SyntaxError.Field("maybe", .string("marked as required or ")),
 					],
-					message: "Attribute definition of type \(type.text) needs to be marked as required "
+					message: "Attribute definition of type \(type.text)\(note) needs to be marked as required "
 						+ "or given an initializer"),
 				at: variableStart)
 		}
@@ -1734,8 +1920,11 @@ extension Parser {
 	///   - type: The type written for the attribute.
 	@inline(never)
 	func checkLiteralDefault(_ value: Expr, of variable: Variable, type: TypeConstraint) throws {
+		// A type written with `:D` or `:U` is shown with it, which the
+		// check made when the class is built knows how to word. `:_`
+		// says nothing, and is not shown.
 		guard type.name.parts.count == 1, Parser.literalCheckedTypes.contains(type.name.text), type.arguments == nil,
-			type.coercionSource == nil
+			type.coercionSource == nil, type.definedness == nil || type.definedness == .any
 		else {
 			return
 		}
@@ -1792,6 +1981,93 @@ extension Parser {
 		var buildMode: AttributeBuildMode? = nil
 		/// What stands after `handles`: empty or one term.
 		var handles: [Expr] = []
+		/// The roles after `does`.
+		var roles: [TypeConstraint] = []
+	}
+
+	/// Gives the type of an attribute what `use attributes` says, when
+	/// the type is written without `:D`, `:U` or `:_`. An attribute
+	/// without a type counts as declared with `Any`; for an array and a
+	/// hash the type is that of the elements. A native type and an
+	/// attribute that holds a routine are left alone.
+	/// - Parameters:
+	///   - sigil: The sigil of the attribute.
+	///   - position: Where the attribute starts; a type that is made up stands there.
+	/// - Returns: True when the pragma changed the type.
+	@inline(never)
+	func applyAttributesPragma(to type: inout TypeConstraint?, sigil: Sigil, at position: Int) -> Bool {
+		guard sigil != .code, let wanted = environment.defaultDefinedness(of: .attributes), wanted != .any else {
+			return false
+		}
+		guard let written = type else {
+			type = TypeConstraint(name: Name("Any"), definedness: wanted, range: SourceRange(position, position))
+			return true
+		}
+		guard written.definedness == nil, written.native == nil else {
+			return false
+		}
+		// A type the role is given (`role R[::T] { has T $.a }`) is
+		// whatever the class that takes the role says: the pragma adds
+		// nothing to a name that stands for no type yet.
+		let name = written.name.text
+		if scopeFacts.contains(where: { $0.typeCaptures.contains(name) }) {
+			return false
+		}
+		type?.definedness = wanted
+		return true
+	}
+
+	/// Declares, in the scope an attribute stands in, the variables that
+	/// its default value declared directly, as in
+	/// `has $.a = my $x = 5`: the value runs when an object is built, but
+	/// the variable is one of the body, which the methods further down
+	/// can name. A block and `do { … }` in the value keep what they declare.
+	/// - Parameters:
+	///   - names: The variables the scope of the value declared, each as written.
+	///   - range: The source covered by the value.
+	/// - Returns: The names that were declared, sorted.
+	@inline(never)
+	mutating func hoistDefaultVariables(_ names: Set<String>, range: SourceRange) throws -> [String] {
+		var hoisted: [String] = []
+		for text in names.sorted() {
+			let scalars = Array(text.unicodeScalars)
+			// A variable with a twigil or a package in its name is no
+			// plain variable of a block and stays where it is.
+			guard scalars.count > 1, let sigil = Sigil(scalar: scalars[0]), CharacterClass.isIdentifierStart(scalars[1]),
+				!text.contains("::")
+			else {
+				continue
+			}
+			var name = String.UnicodeScalarView()
+			name.append(contentsOf: scalars[1...])
+			try declare(.variable(scope: .my, variable: Variable(sigil: sigil, name: String(name), range: range)))
+			hoisted.append(text)
+		}
+		return hoisted
+	}
+
+	/// The error for a word after `will` among the traits of an
+	/// attribute. The one moment an attribute knows, `build`, is not
+	/// handled; any other word is no trait at all.
+	/// - Parameters:
+	///   - word: The word after `will`.
+	///   - position: The offset just past the word.
+	@inline(never)
+	func unknownAttributePhase(_ word: String, at position: Int) -> SyntaxError {
+		if word == "build" {
+			return notYetImplemented("The trait 'will build' on attributes", at: position)
+		}
+		return makeError(
+			.custom(
+				typeName: "X::Comp::Trait::Unknown",
+				fields: [
+					SyntaxError.Field("type", .string("will")),
+					SyntaxError.Field("subtype", .string(word)),
+					SyntaxError.Field("declaring", .string("an attribute")),
+					SyntaxError.Field("highexpect", .string("build")),
+				],
+				message: "Can't use unknown trait 'will' -> '\(word)' in an attribute declaration."),
+			at: position)
 	}
 
 	/// The error for a value given to an attribute that is an array with
@@ -1817,13 +2093,15 @@ extension Parser {
 	/// Parses what follows the word of the trait `is built`; the cursor is
 	/// just past the word and ends up past the parentheses, if any.
 	///
-	/// The parentheses hold `True`, `False`, `:bind` or `:!bind`; any
-	/// other argument is not handled.
+	/// The parentheses hold `True`, `False`, `:bind`, `:!bind` or `:bind`
+	/// with `True` or `False` in parentheses; the trait does not know what
+	/// to do with any other argument.
 	@inline(never)
 	mutating func parseBuildTraitArgument(traitStart: Int) throws -> AttributeBuildMode {
 		guard lexer.peek() == "(" else {
 			return .built
 		}
+		let open = lexer.position
 		lexer.advance()
 		try lexer.skipWhitespace()
 		var mode: AttributeBuildMode? = nil
@@ -1833,6 +2111,21 @@ extension Parser {
 			if let wordEnd = lexer.identifierEnd(from: wordStart), lexer.source.text(in: wordStart..<wordEnd) == "bind" {
 				lexer.position = wordEnd
 				mode = isNegated ? .built : .bound
+				if !isNegated, lexer.peek() == "(" {
+					// `:bind(False)` asks for a plain assignment.
+					var inner = lexer
+					inner.advance()
+					try inner.skipWhitespace()
+					if let word = inner.peekIdentifier(), word.text == "True" || word.text == "False" {
+						inner.position = word.end
+						try inner.skipWhitespace()
+						if inner.peek() == ")" {
+							inner.advance()
+							lexer.position = inner.position
+							mode = word.text == "True" ? .bound : .built
+						}
+					}
+				}
 			}
 		} else if let word = lexer.peekIdentifier(), word.text == "True" || word.text == "False" {
 			lexer.position = word.end
@@ -1840,10 +2133,72 @@ extension Parser {
 		}
 		try lexer.skipWhitespace()
 		guard let mode, lexer.peek() == ")" else {
-			throw notYetImplemented("The trait 'is built' with an argument other than True, False and :bind", at: traitStart)
+			throw unhandledBuildTrait(open: open, at: traitStart)
 		}
 		lexer.advance()
 		return mode
+	}
+
+	/// The error for an argument of `is built` the trait has no meaning
+	/// for. The message shows the argument the way the language writes the
+	/// value: a text in double quotes, `True` with its type, several
+	/// arguments as one itemized list.
+	/// - Parameters:
+	///   - open: Where the parenthesis of the argument is.
+	///   - position: Where the trait starts.
+	@inline(never)
+	func unhandledBuildTrait(open: Int, at position: Int) -> SyntaxError {
+		var items: [String] = []
+		var item = ""
+		var depth = 0
+		var quote: Unicode.Scalar? = nil
+		var index = open + 1
+		while index < lexer.source.count {
+			let scalar = lexer.scalar(at: index)
+			index += 1
+			if let closing = quote {
+				if scalar == closing {
+					quote = nil
+					item.unicodeScalars.append("\"")
+				} else {
+					item.unicodeScalars.append(scalar)
+				}
+				continue
+			}
+			if scalar == "'" || scalar == "\"" {
+				quote = scalar
+				item.unicodeScalars.append("\"")
+				continue
+			}
+			if scalar == ")" && depth == 0 {
+				break
+			}
+			if scalar == "," && depth == 0 {
+				items.append(item)
+				item = ""
+				continue
+			}
+			if CharacterClass.isOne(scalar, of: "([{") {
+				depth += 1
+			} else if CharacterClass.isOne(scalar, of: ")]}") {
+				depth -= 1
+			}
+			item.unicodeScalars.append(scalar)
+		}
+		items.append(item)
+		var shown: [String] = []
+		for written in items {
+			let trimmed = Parser.trimmingHorizontalSpace(written)
+			if trimmed.isEmpty {
+				continue
+			}
+			shown.append(trimmed == "True" ? "Bool::True" : trimmed == "False" ? "Bool::False" : trimmed)
+		}
+		let argument = shown.count == 1 ? shown[0] : "$(" + shown.joined(separator: ", ") + ")"
+		let message = "Don't know how to handle 'is built(\(argument))' trait"
+		return makeError(
+			.custom(typeName: "X::AdHoc", fields: [SyntaxError.Field("payload", .string(message))], message: message),
+			at: position)
 	}
 
 	/// The error for a type written for an attribute that has one already.
@@ -1871,8 +2226,46 @@ extension Parser {
 	@inline(never)
 	func checkAttributeVariable(_ variable: Variable, at variableStart: Int) throws {
 		let hasTwigil = variable.twigil == .attribute || variable.twigil == .accessor
-		guard hasTwigil || variable.twigil == nil, !variable.isQualified, variable.sigil != .code || hasTwigil else {
+		if let twigil = variable.twigil, !hasTwigil {
+			// Every other twigil promises something an attribute cannot keep.
+			let additional = twigil == .compileTime ? " because it is reserved" : ""
+			throw makeError(
+				.custom(
+					typeName: "X::Syntax::Variable::Twigil",
+					fields: [
+						SyntaxError.Field("twigil", .string(twigil.rawValue)),
+						SyntaxError.Field("name", .string(variable.text)),
+						SyntaxError.Field("what", .string("variable")),
+						SyntaxError.Field("scope", .string("has")),
+						SyntaxError.Field("additional", .string(additional)),
+					],
+					message: "Cannot use a '\(twigil.rawValue)' twigil on a 'has \(variable.text)' variable\(additional)."),
+				at: variableStart)
+		}
+		guard !variable.isQualified, variable.sigil != .code || hasTwigil else {
 			throw notYetImplemented("Attribute declarations of this form", at: variableStart)
+		}
+		for facts in scopeFacts.reversed() {
+			// A module or a package between the declaration and the
+			// class has no objects the attribute could belong to.
+			if case .package(let owner)? = facts.kind {
+				let kind = declaredPackageKeywords[owner.text]?.rawValue ?? "package"
+				throw makeError(
+					.custom(
+						typeName: "X::Attribute::Package",
+						fields: [
+							SyntaxError.Field("package-kind", .string(kind)),
+							SyntaxError.Field("name", .string(variable.text)),
+						],
+						message: "A \(kind) cannot have attributes, but you tried to declare '\(variable.text)'"),
+					at: variableStart)
+			}
+			if case .classBody? = facts.kind {
+				break
+			}
+			if case .roleBody? = facts.kind {
+				break
+			}
 		}
 		guard !classContexts.isEmpty else {
 			throw makeError(
@@ -1914,8 +2307,9 @@ extension Parser {
 	/// `has ($a, $.b)`; the cursor is on the opening parenthesis.
 	///
 	/// Each variable may have a type of its own in front of it, unless
-	/// one stands in front of the parentheses. The traits behind the
-	/// parentheses hold for every attribute; a value cannot be given.
+	/// one stands in front of the parentheses, and traits and a value of
+	/// its own behind it. The traits behind the parentheses hold for
+	/// every attribute; a value cannot be given to the list.
 	/// - Parameter type: The type written in front of the parentheses, if any.
 	@inline(never)
 	mutating func parseAttributeGroup(start: Int, type: TypeConstraint?) throws -> TermResult {
@@ -1943,12 +2337,8 @@ extension Parser {
 			guard Sigil(scalar: lexer.peek()) != nil, var variable = lexer.scanVariable() else {
 				throw makeError(.malformed(what: "has"), at: variableStart)
 			}
-			let hasLexicalAlias = variable.twigil == nil
 			try checkAttributeVariable(variable, at: variableStart)
-			try declareAttribute(&variable)
-			declarations.append(
-				AttributeDeclaration(
-					type: memberType, variable: variable, defaultValue: nil, hasLexicalAlias: hasLexicalAlias))
+			declarations.append(try parseAttributeGroupMember(type: memberType, variable: &variable, variableStart: variableStart))
 			try lexer.skipWhitespace()
 			if lexer.peek() == "," {
 				lexer.advance()
@@ -1967,14 +2357,41 @@ extension Parser {
 		let traits = try parseAttributeTraits(
 			sigil: .scalar, variableStart: groupStart, traitDefault: &traitDefault, isRW: &isRW,
 			deprecation: &deprecation, rare: &rareTraits)
-		if !traits.isEmpty || traitDefault != nil || rareTraits.elementType != nil || rareTraits.buildMode != nil
-			|| !rareTraits.handles.isEmpty
-		{
-			throw notYetImplemented("Traits other than 'is rw', 'is readonly' and 'is required' on several attributes at once", at: groupStart)
+		if traits.containerType != nil || traits.constraint != nil {
+			throw notYetImplemented("The trait 'where' and a container type on several attributes at once", at: groupStart)
+		}
+		if let elementType = rareTraits.elementType, let type {
+			throw conflictingTypes(outer: type, inner: elementType)
 		}
 		for index in declarations.indices {
 			if isRW {
 				declarations[index].isRW = true
+			}
+			// The value of `is default(…)` is one expression, read once
+			// in one scope; every attribute of the list carries it. A
+			// trait written on one attribute of the list comes first.
+			if traits.defaultValue != nil || !traits.customTraits.isEmpty {
+				var own = declarations[index].traits
+				if let value = traits.defaultValue {
+					own.defaultValue = value
+					declarations[index].traitDefault = traitDefault
+				}
+				own.customTraits += traits.customTraits
+				declarations[index].traits = own
+			}
+			// Every attribute hands on the same methods and its container
+			// does the same roles, as if each had the trait itself.
+			if !rareTraits.handles.isEmpty {
+				declarations[index].handles += rareTraits.handles
+			}
+			if !rareTraits.roles.isEmpty {
+				declarations[index].roles += rareTraits.roles
+			}
+			if let elementType = rareTraits.elementType, declarations[index].type == nil {
+				declarations[index].type = elementType
+			}
+			if let buildMode = rareTraits.buildMode {
+				declarations[index].buildMode = buildMode
 			}
 			if let deprecation {
 				declarations[index].deprecation = deprecation
@@ -1996,6 +2413,92 @@ extension Parser {
 		return TermResult(
 			expression: Expr(kind: .attributeGroup(declarations), range: SourceRange(start, lexer.position)),
 			acceptsPostfix: false)
+	}
+
+	/// Parses what follows the variable of one attribute in a list of
+	/// several, as in `has ($.a is rw, $.b = 5)`: its own traits and its
+	/// own value, which ends at the comma. The cursor is just past the
+	/// variable and ends up past the last of these. The attribute is
+	/// declared after its traits and before its value, like one declared
+	/// alone.
+	/// - Parameters:
+	///   - type: The type in front of the variable or of the list, if any.
+	///   - variable: The variable as written; gets the twigil it is kept with.
+	///   - variableStart: Where the variable starts.
+	@inline(never)
+	mutating func parseAttributeGroupMember(
+		type: TypeConstraint?, variable: inout Variable, variableStart: Int
+	) throws -> AttributeDeclaration {
+		let hasLexicalAlias = variable.twigil == nil
+		var traitDefault: AttributeDefault? = nil
+		var isRW = false
+		var deprecation: DeprecationTrait? = nil
+		var rareTraits = RareAttributeTraits()
+		let traits = try parseAttributeTraits(
+			sigil: variable.sigil, variableStart: variableStart, traitDefault: &traitDefault, isRW: &isRW,
+			deprecation: &deprecation, rare: &rareTraits)
+		var memberType = type
+		if let elementType = rareTraits.elementType {
+			if let type {
+				throw conflictingTypes(outer: type, inner: elementType)
+			}
+			memberType = elementType
+		}
+		try declareAttribute(&variable)
+
+		var defaultValue: AttributeDefault? = nil
+		var probe = lexer
+		try probe.skipWhitespace()
+		if let match = operators.longestMatch(.infix, in: probe.scalars, at: probe.position), match.entry.symbol == "=" {
+			if traits.shape != nil || traits.containerType != nil {
+				throw shapedDefaultError(of: variable, at: probe.position)
+			}
+			lexer.position = probe.position + match.length
+			// Whatever the sigil, the value is one item: the comma
+			// goes on to the next attribute of the list.
+			let scope = openScope(.attributeDefault)
+			selfDepth += 1
+			partialObjectDepth += 1
+			let value = try parseExpression(tighterThan: Precedence.itemAssignment.looser, afterInfix: true)
+			partialObjectDepth -= 1
+			selfDepth -= 1
+			let closed = closeScope()
+			var written = AttributeDefault(expression: value, scope: scope)
+			if !closed.variables.isEmpty {
+				written.hoistedVariables = try hoistDefaultVariables(closed.variables, range: value.range)
+			}
+			defaultValue = written
+		}
+
+		var declaration = AttributeDeclaration(
+			type: memberType, variable: variable, defaultValue: defaultValue, hasLexicalAlias: hasLexicalAlias,
+			traits: traits, traitDefault: traitDefault, isRW: isRW)
+		if let deprecation {
+			declaration.deprecation = deprecation
+		}
+		if !rareTraits.roles.isEmpty {
+			declaration.roles = rareTraits.roles
+		}
+		if let requirement = rareTraits.requirement {
+			declaration.requirement = requirement
+		}
+		if rareTraits.isReadonly {
+			declaration.isReadonly = true
+		}
+		if let buildMode = rareTraits.buildMode {
+			declaration.buildMode = buildMode
+		}
+		if !rareTraits.handles.isEmpty {
+			declaration.handles = rareTraits.handles
+		}
+		if variable.sigil == .scalar, let memberType {
+			for written in [defaultValue?.expression, traitDefault?.expression] {
+				if let written {
+					try checkLiteralDefault(written, of: variable, type: memberType)
+				}
+			}
+		}
+		return declaration
 	}
 
 	/// Parses a method written after `has`, which is the declarator a
@@ -2117,8 +2620,20 @@ extension Parser {
 			if word.text == "handles" {
 				// The methods handed on to the value of the attribute.
 				lexer.position = probe.position
-				rare.handles.append(try parseHandlesTerm(traitStart: traitStart))
+				rare.handles.append(try parseHandlesTerm(traitStart: traitStart, takesBraces: true))
 				continue
+			}
+			if word.text == "does" {
+				// A role for the container of the attribute.
+				lexer.position = probe.position
+				let role = try parseComposedRole(refusing: nil)
+				rare.roles.append(role)
+				lexer.position = role.range.upperBound
+				continue
+			}
+			if word.text == "will", let phase = probe.peekIdentifier() {
+				// No moment after `will` means anything for an attribute.
+				throw unknownAttributePhase(phase.text, at: phase.end)
 			}
 			guard word.text == "is", let written = probe.peekIdentifier() else {
 				throw notYetImplemented("Traits on attributes", at: traitStart)

@@ -1,8 +1,0 @@
-# The is rw trait on an attribute is stage 36. Six assertions after the class
-# line are hidden by an embedded comment with tripled brackets (the region has
-# "}}"), the last one is skipped by itself.
-@@ class TestIt { method passit { 1; }; has %.testing is rw; };
-#?rakukit emit skip('stage 36: is rw trait on an attribute', 6); #`{{{
-@@2 is($passed, 1,'when Type {}');
-#?rakukit emit }}}#`('end of the skipped assertions')
-#?rakukit skip 'stage 36: is rw trait on an attribute'

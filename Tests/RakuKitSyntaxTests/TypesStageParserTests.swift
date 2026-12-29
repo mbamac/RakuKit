@@ -175,16 +175,6 @@ struct DeprecatedTraitParserTests {
 	func unknownTraits(code: String) {
 		#expect(failure(of: code, declared: syntaxVariables)?.typeName == "X::Comp::Trait::Unknown", "parsing \(code)")
 	}
-
-	@Test("other traits are still refused", arguments: [
-		("class A is repr('CUnion') { }", "Traits on classes"),
-	])
-	func otherTraits(code: String, what: String) {
-		let rejected = failure(of: code, declared: syntaxVariables)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
-		let text = rejected?.errors.first.map { String(describing: $0.fields) } ?? ""
-		#expect(text.contains(what), "parsing \(code): \(text)")
-	}
 }
 
 // MARK: - A subscript of several dimensions

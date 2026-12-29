@@ -1,0 +1,5 @@
+# Attributes added by augment work: the inherited markers are not copied.
+~~ is $o1.t, 1,
+~~ is try { $o2.get }, 2,
+~~ is $o1.t, 3,
+~~ is try { $o2.get }, 4,

@@ -285,17 +285,8 @@ extension Runtime {
 					continue
 				}
 				let enumeration = heap.typeID(of: size)
-				if types.isSubtype(enumeration, of: classSupport.enumerationType), enumeration != classSupport.enumerationType {
-					// The keys of an enumeration are variables of its
-					// package (`E::key`): as many as it has values.
-					let prefix = types.name(of: enumeration) + "::"
-					var keys = 0
-					for symbol in globals.keys {
-						let name = symbols.name(of: symbol)
-						if name.hasPrefix(prefix), !name.dropFirst(prefix.count).contains(":") {
-							keys += 1
-						}
-					}
+				if let keys = enumerationSize(of: enumeration) {
+					// An enumeration: as many elements as it has keys.
 					guard keys > 0 else {
 						return nil
 					}

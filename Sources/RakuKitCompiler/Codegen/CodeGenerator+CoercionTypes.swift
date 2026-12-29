@@ -63,9 +63,15 @@ extension CodeGenerator {
 	// The type of the runtime a constraint written with a source, or with
 	// `:D` or `:U`, stands for; the type its name stands for otherwise.
 	// Made on the way when nobody has asked for it yet.
+	//
+	// `asSource` reads the type between the parentheses of a coercion,
+	// which may be a native one (`Str(int)`): no value is of such a type,
+	// so the coercion takes its type object and nothing else from there.
 	@inline(never)
-	mutating func ensureWrittenType(_ constraint: TypeConstraint, from scope: ScopeID, _ runtime: inout Runtime) throws -> TypeID {
-		guard constraint.arguments == nil, constraint.native == nil else {
+	mutating func ensureWrittenType(
+		_ constraint: TypeConstraint, from scope: ScopeID, _ runtime: inout Runtime, asSource: Bool = false
+	) throws -> TypeID {
+		guard constraint.arguments == nil, asSource || constraint.native == nil else {
 			throw notYetImplemented("The type '\(constraint.text)' here", at: constraint.range.lowerBound)
 		}
 		guard let found = typeID(named: constraint.name.text, from: scope, runtime) else {
@@ -78,7 +84,7 @@ extension CodeGenerator {
 			}
 			return runtime.coercionType(target: found, definedness: definedness, source: .null)
 		}
-		let source = try ensureWrittenType(written, from: scope, &runtime)
+		let source = try ensureWrittenType(written, from: scope, &runtime, asSource: true)
 		return runtime.coercionType(target: found, definedness: definedness, source: source)
 	}
 
@@ -129,6 +135,122 @@ extension CodeGenerator {
 		builder.emit(.loadConst, target, pooled)
 	}
 
+	// A coercion type the parser has read as one (`Int(Str)`, `Int()`,
+	// `Int:D(Cool)`, `A(B(C))`): the same type object a constraint written
+	// that way stands for, so the term and the type of a parameter are
+	// one type.
+	@inline(never)
+	mutating func emitCoercionTypeTerm(_ constraint: TypeConstraint, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if hasLateType(constraint, runtime) {
+			try emitLateCoercionType(constraint, at: position, into: target, &runtime)
+			return
+		}
+		let made = try ensureWrittenType(constraint, from: lexicalScope, &runtime)
+		setLine(position)
+		let pooled = builder.constant(typeObject: made)
+		builder.emit(.loadConst, target, pooled)
+	}
+
+	// Tells whether a written type, or the source of its coercion at any
+	// depth, is a type known only when the code runs.
+	func hasLateType(_ constraint: TypeConstraint, _ runtime: borrowing Runtime) -> Bool {
+		if lateType(constraint, runtime) != nil {
+			return true
+		}
+		guard let source = constraint.coercionSource else {
+			return false
+		}
+		return hasLateType(source, runtime)
+	}
+
+	// `T()`, `T(S)`, `Int(T)` where a name is a type known only when the
+	// code runs (a type parameter of a role): the coercion is made, or
+	// found, by the runtime from the types the names stand for then.
+	@inline(never)
+	mutating func emitLateCoercionType(_ constraint: TypeConstraint, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Runtime.coercionTypeOfRoutineName), let source = constraint.coercionSource else {
+			throw notYetImplemented("The type '\(constraint.text)' here", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		var bare = constraint
+		bare.coercionSource = nil
+		bare.definedness = nil
+		if let late = lateType(bare, runtime) {
+			try emitLateType(late, written: bare, into: window)
+		} else {
+			let found = try ensureWrittenType(bare, from: lexicalScope, &runtime)
+			let pooled = builder.constant(typeObject: found)
+			builder.emit(.loadConst, window, pooled)
+		}
+		var definedness: Int64 = 0
+		switch constraint.definedness {
+		case .defined?:
+			definedness = 1
+		case .undefined?:
+			definedness = 2
+		case .any?, nil:
+			break
+		}
+		builder.emitLoadInt(window.advanced(by: 1), definedness)
+		if source.coercionSource != nil {
+			// A coercion again: the same question one level in.
+			try emitCoercionTypeTerm(source, at: position, into: window.advanced(by: 2), &runtime)
+		} else if let late = lateType(source, runtime) {
+			try emitLateType(late, written: source, into: window.advanced(by: 2))
+		} else {
+			let found = try ensureWrittenType(source, from: lexicalScope, &runtime, asSource: true)
+			let pooled = builder.constant(typeObject: found)
+			builder.emit(.loadConst, window.advanced(by: 2), pooled)
+		}
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 3)
+		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// `Int(Str)("8")`: a coercion type called like a routine turns its
+	// argument the way a place typed with it does. The routine a call of a
+	// type's name compiles into does that for a type object that is a
+	// coercion; it gets the type in front of the arguments, which go as
+	// they are written.
+	@inline(never)
+	mutating func emitCoercionTypeCall(_ invocation: Invocation, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		guard let native = runtime.findRoutine(Runtime.coercionRoutineName) else {
+			return false
+		}
+		let arguments = ArgumentList(
+			arguments: [.positional(invocation.callee)] + invocation.arguments.arguments,
+			range: invocation.arguments.range
+		)
+		try emitCall(.native(native), arguments, at: position, into: target, &runtime)
+		return true
+	}
+
+	// `E::key(1)`: the value of an enumeration called with arguments is
+	// its enumeration called with them, `E(1)`. An enumeration has no
+	// body that could hold a routine, so a name in its package that is
+	// called can only be a key. Returns false, having emitted nothing,
+	// for a name whose package is no enumeration.
+	@inline(never)
+	mutating func emitEnumMemberCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		var parts = call.name.parts
+		guard parts.count >= 2 else {
+			return false
+		}
+		parts.removeLast()
+		let owner = Name(parts: parts)
+		guard let type = typeID(named: owner.text, runtime), type != .bool, CodeGenerator.isEnumeration(type, runtime),
+			let native = runtime.findRoutine(Runtime.coercionRoutineName)
+		else {
+			return false
+		}
+		let wanted = Expr(kind: .typeName(owner), range: call.nameRange)
+		let arguments = ArgumentList(arguments: [.positional(wanted)] + call.arguments.arguments, range: call.arguments.range)
+		try emitCall(.native(native), arguments, at: position, into: target, &runtime)
+		return true
+	}
+
 	// MARK: Parameters
 
 	// What a parameter typed with a coercion does with its argument before
@@ -144,6 +266,11 @@ extension CodeGenerator {
 	mutating func emitParameterCoercion(
 		_ parameter: Parameter, _ register: Register, record: Register?, refusingJunctions: Bool = false, _ runtime: inout Runtime
 	) throws {
+		if let written = parameter.type, written.coercionSource != nil, lateType(written, runtime) != nil {
+			// A coercion into a type known only when the code runs
+			// (`T() $v` in a role): the check of the late type converts.
+			return
+		}
 		guard let coercion = try coercionType(of: parameter.type, &runtime) else {
 			return
 		}
@@ -215,6 +342,45 @@ extension CodeGenerator {
 		}
 		builder.bind(passed)
 		builder.emit(.move, register, window)
+		release(to: mark)
+	}
+
+	// Tells whether a parameter is written as a coercion into a native
+	// type (`int() $x`). Such a parameter is described to the binding
+	// without its native type, so that the argument reaches the code
+	// below instead of being refused as no native value.
+	func coercesIntoNative(_ parameter: Parameter) -> Bool {
+		guard let written = parameter.type else {
+			return false
+		}
+		return written.native != nil && written.coercionSource != nil && written.arguments == nil
+	}
+
+	// A parameter written as a coercion into a native type: the argument
+	// in `register` goes to the coercion, which fails for every value its
+	// source takes, since what a conversion gives is an object and never
+	// a native value. An argument the source does not take is left to
+	// what follows.
+	@inline(never)
+	mutating func emitNativeParameterCoercion(_ parameter: Parameter, _ register: Register, _ runtime: inout Runtime) throws {
+		guard coercesIntoNative(parameter), let written = parameter.type, let from = written.coercionSource,
+			let target = typeID(named: written.name.text, runtime)
+		else {
+			return
+		}
+		let position = parameter.range.lowerBound
+		guard let native = runtime.findRoutine(Runtime.coerceArgumentRoutineName) else {
+			throw notYetImplemented("Coercion types", at: position)
+		}
+		let source = try ensureWrittenType(from, from: lexicalScope, &runtime, asSource: true)
+		let coercion = runtime.coercionType(target: target, definedness: .any, source: source)
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		builder.emit(.move, window, register)
+		let typeObject = builder.constant(typeObject: coercion)
+		builder.emit(.loadConst, window.advanced(by: 1), typeObject)
+		setLine(position)
+		builder.emitCallNative(native, window, argumentCount: 2)
 		release(to: mark)
 	}
 
@@ -389,7 +555,10 @@ extension CodeGenerator {
 			let made = try writtenContainerType(type, &runtime)
 			return (constraint: made, initial: made)
 		}
-		guard type.arguments == nil, type.native == nil, let found = typeID(named: type.name.text, runtime) else {
+		// `my ::?CLASS $x` in a class without a name of its own: the
+		// class around, which the generator has at hand.
+		let named = type.name.text == CodeGenerator.composingClassTypeName ? currentClass : typeID(named: type.name.text, runtime)
+		guard type.arguments == nil, type.native == nil, let found = named else {
 			throw notYetImplemented("The type '\(type.text)'", at: type.range.lowerBound)
 		}
 		guard type.coercionSource != nil else {
@@ -397,6 +566,36 @@ extension CodeGenerator {
 		}
 		let coercion = try ensureWrittenType(type, from: lexicalScope, &runtime)
 		return (constraint: coercion, initial: found)
+	}
+
+	// `our Int $x`, `our Int() $y`: the scalar variable of the package,
+	// held to the type from here on. The package keeps one container for
+	// the name, which may exist already; it is given the descriptor the
+	// declaration stands for while the code is generated, and the type
+	// object it starts with unless it holds a value. A native type and a
+	// type known only when the code runs are not ones such a variable
+	// can be declared with yet.
+	@inline(never)
+	mutating func emitGlobalTypedScalar(
+		_ key: String, _ type: TypeConstraint, name: String, into register: Register, at position: Int, _ runtime: inout Runtime
+	) throws {
+		guard type.native == nil, declaredLateType(type) == nil else {
+			throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
+		}
+		let types = try declaredVariableTypes(type, &runtime)
+		let initial = Value.object(runtime.types.typeObject(of: types.initial))
+		let descriptor = runtime.makeDescriptor(
+			constraint: types.constraint, defaultValue: initial, name: name,
+			// What a coercion asks about being defined is asked of the
+			// value it makes, by the coercion itself.
+			definedness: type.coercionSource != nil ? .any : CodeGenerator.descriptorDefinedness(of: type))
+		// Held by the scope of roots of the whole generation until the
+		// container refers to it.
+		runtime.heap.protect(.object(descriptor))
+		let container = runtime.globalVariable(key)
+		runtime.retype(container, with: descriptor)
+		let pooled = builder.constant(rooted: container)
+		builder.emit(.loadConst, register, pooled)
 	}
 
 	// `Array[Int]`, `Hash[Str:D]`, `Array[Array[Int]]` written as the type
@@ -433,6 +632,11 @@ extension CodeGenerator {
 			} else if inner.native == nil, inner.coercionSource == nil {
 				element = typeID(named: inner.name.text, runtime)
 			}
+		case .coercionType(let inner) where inner.arguments == nil && inner.native == nil && !hasLateType(inner, runtime):
+			// `Array[Int()]`: the elements are converted on their way in,
+			// as those of `my Int() @a` are. What the coercion asks about
+			// being defined is part of its own type.
+			element = try ensureWrittenType(inner, from: lexicalScope, &runtime)
 		default:
 			break
 		}
@@ -557,21 +761,76 @@ extension CodeGenerator {
 			try checkNativeInitializer(native, variable, .assign(value), at: target.range.lowerBound)
 			return
 		}
+		if declared.contains(CodeGenerator.coercedEntryMark) {
+			// A variable declared with a coercion (`coercedNumericEntry`):
+			// the kind it holds, the kinds its source takes, its type as
+			// written.
+			let parts = declared.split(separator: CodeGenerator.coercedEntryMark, omittingEmptySubsequences: false).map(String.init)
+			guard parts.count == 3 else {
+				return
+			}
+			let taken = Set(parts[1].split(separator: ",").map(String.init))
+			try checkNumberLiteral(value, for: variable.text, declared: parts[0], written: parts[2], taken: taken)
+			return
+		}
 		try checkNumberLiteral(value, for: variable.text, declared: declared)
+	}
+
+	// What separates the parts of the entry a variable declared with a
+	// coercion has among the numeric variables; no name of a type holds
+	// it.
+	static let coercedEntryMark: Character = "|"
+
+	// The entry among the numeric variables for a scalar declared with a
+	// coercion into `Int`, `Num`, `Rat` or `Complex` (`my Int(Str) $x`):
+	// a number literal of another of these kinds that the source does not
+	// take either can never be assigned, which is known while compiling.
+	// Nil for every other type, and for a source the generator cannot
+	// name.
+	func coercedNumericEntry(_ type: TypeConstraint, _ runtime: borrowing Runtime) -> String? {
+		guard let source = type.coercionSource, type.native == nil, type.arguments == nil,
+			CodeGenerator.plainNumericTypes.contains(type.name.text),
+			source.coercionSource == nil, source.arguments == nil, source.native == nil, source.definedness == nil,
+			!hasLateType(type, runtime), let sourceType = typeID(named: source.name.text, runtime)
+		else {
+			return nil
+		}
+		var taken: [String] = []
+		for name in CodeGenerator.plainNumericTypes.sorted() where name != type.name.text {
+			if let literal = runtime.findType(named: name), sourceType == .mu || runtime.typeConforms(literal, to: sourceType) {
+				taken.append(name)
+			}
+		}
+		let mark = String(CodeGenerator.coercedEntryMark)
+		return type.name.text + mark + taken.joined(separator: ",") + mark + type.text
 	}
 
 	// The same for `my Type $variable = literal`.
 	@inline(never)
 	func checkLiteralInitializer(_ declaration: VariableDeclaration) throws {
-		guard let type = declaration.type, CodeGenerator.isPlainNumericType(type), declaration.variable.sigil == .scalar,
-			case .assign(let value)? = declaration.initializer
-		else {
+		guard let type = declaration.type, declaration.variable.sigil == .scalar, case .assign(let value)? = declaration.initializer else {
 			return
 		}
-		try checkNumberLiteral(value, for: declaration.variable.text, declared: type.name.text)
+		if CodeGenerator.isPlainNumericType(type) {
+			try checkNumberLiteral(value, for: declaration.variable.text, declared: type.name.text)
+			return
+		}
+		// A subset of one of those types that adds no condition takes
+		// exactly what its base takes, which is known here.
+		if !unrefinedSubsets.isEmpty, type.native == nil, type.arguments == nil, type.coercionSource == nil, type.definedness == nil,
+			let base = unrefinedSubsets[type.name.text]
+		{
+			try checkNumberLiteral(value, for: declaration.variable.text, declared: base, written: type.name.text)
+		}
 	}
 
-	func checkNumberLiteral(_ value: Expr, for variable: String, declared: String) throws {
+	// `declared` is the kind of number the variable holds; `written` the
+	// name of its type where that is a subset of the kind or a coercion
+	// into it; `taken` the other kinds the variable takes all the same,
+	// to convert them.
+	func checkNumberLiteral(
+		_ value: Expr, for variable: String, declared: String, written: String? = nil, taken: Set<String> = []
+	) throws {
 		let literalType: String
 		// The literal written as a value of the declared type, when that
 		// is short to tell.
@@ -646,21 +905,22 @@ extension CodeGenerator {
 		default:
 			return
 		}
-		guard literalType != declared else {
+		guard literalType != declared, !taken.contains(literalType) else {
 			return
 		}
 		let text = source.text(in: value.range)
 		let suggestion = declared == "Complex" || literalType == "Complex" ? "Numeric" : "Real"
-		var message = "Cannot assign a literal of type \(literalType) (\(text)) to a variable (\(variable)) of type \(declared). "
+		let shown = written ?? declared
+		var message = "Cannot assign a literal of type \(literalType) (\(text)) to a variable (\(variable)) of type \(shown). "
 		message += "You can declare the variable to be of type \(suggestion), or try to coerce the value with "
-		message += "\(text).\(declared) or \(declared)(\(text))"
+		message += "\(text).\(shown) or \(shown)(\(text))"
 		message += rewritten.isEmpty ? "." : ", or just write the value as \(rewritten)."
 		throw SyntaxError(
 			.custom(
 				typeName: "X::Syntax::Number::LiteralType",
 				fields: [
 					SyntaxError.Field("varname", .string(variable)),
-					SyntaxError.Field("vartype", .type(declared)),
+					SyntaxError.Field("vartype", .type(shown)),
 					SyntaxError.Field("value", .number(text)),
 					SyntaxError.Field("valuetype", .string(literalType)),
 					SyntaxError.Field("suggestiontype", .string(suggestion)),

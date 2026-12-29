@@ -117,6 +117,7 @@ let coreRoleExceptionClassNames: [String] = [
 	"X::Role::Attribute::Conflicts",
 	"X::Method::InvalidQualifier",
 	"X::Attribute::Undeclared",
+	"X::Role::Initialization",
 ]
 
 /// The types defined right after the type of metaobjects of classes: the
@@ -329,6 +330,20 @@ struct CoreTypesTests {
 			#expect(id.raw == classType.raw + UInt32(index + 1), "\(name)")
 			#expect(parents == (name == "Enumeration" ? [.any] : [classType]), "\(name)")
 		}
+	}
+
+	// A coercion has a metaobject of a kind of its own, beside that of
+	// classes and defined behind the types counted above.
+	@Test(arguments: HeapMode.allCases)
+	func theTypeOfCoercionMetaobjectsStandsUnderAny(mode: HeapMode) throws {
+		let runtime = try makeRuntime(mode)
+		let found = runtime.findType(named: "Perl6::Metamodel::CoercionHOW")
+		let id = try #require(found)
+		let short = runtime.findType(named: "Metamodel::CoercionHOW")
+		let parents = runtime.types.parents(of: id)
+		#expect(short == id)
+		#expect(parents == [.any])
+		#expect(id.raw > UInt32(startingTypeCount))
 	}
 
 	@Test(arguments: coreTypeCases)

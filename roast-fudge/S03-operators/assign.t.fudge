@@ -5,6 +5,3 @@
 # itself); printing the array ends the process, so the block is skipped, not todo.
 ~~76 {
 #?rakukit skip 'debt: ,= as push contradicts the ,= test of an array holding itself'
-# Int(1) is a coercion written as a call.
-@@ is x(Int(1), my $y = 2, 3), 3, 'declarator gets its own precedence analysis (2)';
-#?rakukit skip 'stage 36: coercion written as a call, Int(1)'

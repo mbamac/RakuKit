@@ -1068,6 +1068,11 @@ extension Runtime {
 			let imaginary = parts.im.isNaN ? Double.nan.bitPattern : parts.im.bitPattern
 			return "\(name)|\(real)|\(imaginary)"
 		}
+		if type != .str, heap.isStr(content), let place = enumerationPosition(of: content) {
+			// Two keys of an enumeration that hold one text are two
+			// values; a number of one shows as its key below.
+			return "\(name)|\(place.index)"
+		}
 		if heap.isStr(content) || heap.isBigInt(content) || heap.isRational(content) {
 			// Told by what it holds: the text of the value says it all.
 			return name + "|" + (try CoreOperators.string(&self, content))

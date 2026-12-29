@@ -1,5 +1,6 @@
 // `.fmt` of a list, a `Seq` and a `Range`: each element formatted by one
-// printf-style format, the results joined by a separator; and the routine
+// printf-style format, the results joined by a separator; `.fmt` of one
+// number or text; and the routine
 // `sprintf`, one format with a directive for each value. The format knows
 // the directives of integers (`%d %i %u %o %x %X %b %B %c`), of text (`%s`)
 // and of floating point numbers (`%f %F %e %E %g %G`) with their flags,
@@ -21,6 +22,31 @@ enum ListFormatting {
 	// registered before keep their numbers.
 	static func installRoutine(into runtime: inout Runtime) {
 		runtime.registerRoutine("sprintf", sprintfRoutine)
+	}
+
+	// `.fmt` of one number or text. On those types and not on `Cool`: a
+	// hash is `Cool` too, and formats its pairs, which is not done here.
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installSingleForm(into runtime: inout Runtime) {
+		for type in [TypeID.int, .num, .rat, .fatRat, .complex, .str] {
+			runtime.addMethod("fmt", to: type, fmtOfOne)
+		}
+	}
+
+	// `.fmt(format = '%s')` of one value.
+	static func fmtOfOne(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		try Support.expectOne(upTo: 2, arguments, &runtime)
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, "fmt", runtime.typeName(of: invocant), invocant)
+		}
+		var format = "%s"
+		if arguments.count == 2 {
+			format = try runtime.stringify(arguments[1])
+		}
+		let pieces = try parse(&runtime, format)
+		return runtime.heap.makeStr(try apply(&runtime, pieces, to: invocant))
 	}
 
 	// `sprintf(FORMAT, …)`: the values, the lists among them flattened,

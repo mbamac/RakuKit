@@ -1,10 +1,3 @@
-# The is rw trait on an attribute is stage 36; the class line is hidden with a
-# line comment (emit joins its text with the anchor line) and the three blocks
-# that assign to .key in for loops and statement modifiers use the class.
-@@ class TestClass{ has $.key is rw  };
-#?rakukit emit #
-@@26 {
-#?rakukit 3 skip 'stage 36: is rw trait on an attribute'
 # The s/// substitution is stage 40: $0 in a substitution inside a for loop, then
 # substitutions with backreferences in and outside a loop.
 @@65 {

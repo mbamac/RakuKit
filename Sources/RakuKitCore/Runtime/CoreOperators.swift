@@ -252,6 +252,13 @@ enum CoreOperators {
 			return
 		}
 		let type = runtime.heap.typeID(of: value)
+		if runtime.isCoercionType(type) {
+			// The type object of a coercion (`Int()`) is derived from its
+			// target for the methods it answers with, and is no number
+			// type itself: it counts as 0 with the warning, like the type
+			// object of any type that is no number.
+			return
+		}
 		// Not `Complex`: its type object is an operand, the complex zero
 		// with a warning.
 		for number in [TypeID.int, .num, .rat, .fatRat] where runtime.types.isSubtype(type, of: number) {
@@ -1068,6 +1075,13 @@ enum CoreOperators {
 			runtime.heap.protect(updated)
 		} else if old.isNum {
 			updated = .num(old.numValue + Double(delta))
+		} else if runtime.isNumBox(old) {
+			// An object of a class derived from `Num`, a value of an
+			// enumeration of such numbers included: the step is taken on
+			// the number it holds and gives a plain one. The old value
+			// has to outlive the assignment below.
+			runtime.heap.protect(old)
+			updated = .num(runtime.plainNum(old).numValue + Double(delta))
 		} else {
 			// The old value has to outlive the assignment below, which
 			// drops it from the container; the new one is fresh.

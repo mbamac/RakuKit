@@ -694,8 +694,10 @@ enum ObjectForms {
 		if runtime.heap.isStr(key) && !Support.isTypeObject(runtime, key) {
 			let keyName = runtime.heap.string(of: key)
 			// A string that is a number too is no string in quotes, and
-			// shows as itself below.
-			if isName(keyName) || !Allomorphs.isAllomorph(runtime, key) {
+			// shows as itself below; so does a value of an enumeration,
+			// which shows as its key.
+			let isPlain = runtime.heap.typeID(of: key) == .str || !runtime.isEnumerationValue(key)
+			if isPlain && (isName(keyName) || !Allomorphs.isAllomorph(runtime, key)) {
 				return try entryText(&runtime, keyName, content, itemized: held)
 			}
 		}

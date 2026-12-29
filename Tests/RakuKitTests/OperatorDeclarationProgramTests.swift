@@ -342,18 +342,14 @@ struct ExportedTypeProgramTests {
 	]
 
 	@Test("an enum of a package goes by its own name alone, unlike a class")
-	func enumNameInPackage() {
-		withKnownIssue("the name of an enum declared in a package starts with that of the package") {
-			try expectStageOutput(PrintedCase("module M { enum E <F G>; say E.^name }", "E\n"))
-		}
+	func enumNameInPackage() throws {
+		try expectStageOutput(PrintedCase("module M { enum E <F G>; say E.^name }", "E\n"))
 	}
 
 	@Test("a value of an exported enum has a key and a value")
-	func enumValues() {
-		withKnownIssue("a value of an enum of a program is a plain number: it prints as one and has no .value") {
-			try expectStageOutput(PrintedCase(
-				"module M { enum E is export <F G> }; import M; say F, ' ', G.value", "F 1\n"))
-		}
+	func enumValues() throws {
+		try expectStageOutput(PrintedCase(
+			"module M { enum E is export <F G> }; import M; say F, ' ', G.value", "F 1\n"))
 	}
 
 	@Test("import brings a subset, a class and an enum, and EVAL sees them", arguments: ExportedTypeProgramTests.cases)

@@ -58,16 +58,27 @@ extension Runtime {
 		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
-		if !defaultValue.isAbsent {
-			heap.protect(defaultValue)
+		var given = defaultValue
+		if !given.isAbsent {
+			heap.protect(given)
+			// A default of a type that coerces is what the coercion makes
+			// of it (`has Int() $.x is default("4")`), as a value assigned
+			// would be. One the type does not take stays as written.
+			let wanted = constraint ?? heap.typeID(of: heap.field(old, DescriptorLayout.constraint))
+			if coercionSource(of: wanted) != .null {
+				let made = try coerced(heap.decont(given), through: wanted)
+				if !made.isAbsent {
+					given = heap.keep(made)
+				}
+			}
 		}
 		var settled = old
 		if let constraint {
 			settled = makeDescriptor(like: settled, constraint: constraint)
 			heap.protect(.object(settled))
 		}
-		if !defaultValue.isAbsent {
-			settled = makeDescriptor(like: settled, defaultValue: heap.decont(defaultValue))
+		if !given.isAbsent {
+			settled = makeDescriptor(like: settled, defaultValue: heap.decont(given))
 			heap.protect(.object(settled))
 		}
 		let fresh = holdsOneValue ? makeUninitializedDescriptor(settlingTo: settled) : ObjRef.null

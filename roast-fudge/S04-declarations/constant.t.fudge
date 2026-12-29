@@ -8,10 +8,6 @@
 #?rakukit skip 'stage 38: COMPILING:: pseudo-package'
 ~~16 {
 #?rakukit skip 'stage 38: COMPILING:: pseudo-package'
-# Qualified lookup of an enum member (F::B::c) is stage 36 (enums); the
-# lookup fails at run time and ends the file.
-@@27 {
-#?rakukit 2 skip 'stage 36: enum member lookup F::B::c'
 # sprintf is stage 44 (an undeclared routine is a compile error).
 @@30 {
 #?rakukit skip 'stage 44: sprintf'

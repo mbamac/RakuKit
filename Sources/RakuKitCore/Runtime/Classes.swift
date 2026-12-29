@@ -425,6 +425,16 @@ enum CoreClasses {
 	static func bindAttribute(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(3, arguments, "bind-attribute", &runtime)
 		let key = try keyArgument(&runtime,arguments[1], "bind-attribute")
+		if let info = runtime.types.classInfo(key.owner), key.index >= 0, key.index < info.pointee.attributes.count {
+			let declaration = info.pointee.attributes[key.index].declaration
+			if declaration.native == .none, declaration.sigil == .scalar || declaration.sigil == .code {
+				// `$!a := value` written in a program: the attribute holds
+				// one value, which has to be of the type it was declared
+				// with, as the value the constructor binds has to be.
+				try runtime.bindBuiltAttribute(of: arguments[0], declaredBy: key.owner, index: key.index, to: arguments[2])
+				return arguments[2]
+			}
+		}
 		try runtime.bindAttribute(of: arguments[0], declaredBy: key.owner, index: key.index, to: arguments[2])
 		return arguments[2]
 	}
@@ -660,6 +670,20 @@ enum CoreClasses {
 		guard step.kind == .applyDefault else {
 			throw runtime.fail(.invalidOperand, "The construction plan has no default value at this step")
 		}
+		// The two marks are read where they lie, through the type table:
+		// a question asked of the runtime as a whole that is not inlined
+		// is handed a copy of all of it, for every default of every
+		// object.
+		if let info = runtime.types.classInfo(step.type), step.attribute >= 0, step.attribute < info.pointee.attributes.count,
+			info.pointee.attributes[step.attribute].declaration.build == .bound,
+			info.pointee.attributes[step.attribute].declaration.bindsArgument
+		{
+			// Declared `is built(:bind)`: the attribute is the value the
+			// default gave, not a container that holds it.
+			try runtime.bindBuiltAttribute(
+				of: arguments[0], declaredBy: step.type, index: step.attribute, to: runtime.heap.decont(arguments[2]))
+			return .int(0)
+		}
 		let target = try runtime.attribute(of: arguments[0], declaredBy: step.type, index: step.attribute)
 		// A `Failure` the code of a default returned is the value of the
 		// attribute like any other.
@@ -810,7 +834,7 @@ enum CoreClasses {
 	// `.^mro`: the type objects of the method resolution order.
 	static func howMro(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		let type = subject(&runtime, arguments)
-		let members = runtime.types.mro(of: type)
+		let members = runtime.shownAncestors(runtime.types.mro(of: type), of: type)
 		return typeObjects(&runtime, members)
 	}
 
@@ -1028,6 +1052,12 @@ extension Runtime {
 			// carries the name the attribute was declared with.
 			var constraint = declaration.type
 			var initialType = declaration.type == .mu ? TypeID.any : declaration.type
+			if isCoercionType(initialType) {
+				// `has Int() $.x`: the attribute holds values of the
+				// target, and reads as the type object of that until it
+				// is given one; the constraint is the coercion.
+				initialType = coercionTarget(of: initialType)
+			}
 			if declaration.sigil == .code && declaration.type == .mu && classSupport.callableRole != .any {
 				// The sigil `&` asks for something to call, and reads as
 				// that role until it is given one.
@@ -1738,7 +1768,14 @@ extension Runtime {
 			}
 			heap.setAux(of: made.ref, to: heap.aux(of: made.ref) | AttributeMark.unassigned)
 		case .hash:
-			made = makeHash(descriptor: descriptor)
+			let model = info.pointee.attributes[index].containerType
+			if !model.isNull && isKeyedHashModel(.object(model)) {
+				// `has %.h{Int}` in an object made before the class was
+				// told: a hash like the model the body of the class left.
+				made = makeHash(like: .object(model))
+			} else {
+				made = makeHash(descriptor: descriptor)
+			}
 			heap.setAux(of: made.ref, to: heap.aux(of: made.ref) | AttributeMark.unassigned)
 		case .scalar, .code:
 			var start = fresh.isNull ? descriptor : fresh
@@ -1891,7 +1928,7 @@ extension Runtime {
 			// out as a value copies all of it for every attribute.
 			var index = 0
 			while index < info.pointee.attributes.count {
-				if info.pointee.attributes[index].declaration.isPublic {
+				if info.pointee.attributes[index].declaration.isBuilt {
 					let slot = types.slot(ofAttribute: index, declaredBy: member, in: type)
 					if slot >= 0 {
 						let sigil = info.pointee.attributes[index].declaration.sigil
@@ -2169,7 +2206,12 @@ extension Runtime {
 		while index < info.pointee.attributes.count {
 			let declaration = info.pointee.attributes[index].declaration
 			index += 1
-			guard declaration.isPublic else {
+			// The common attribute, told by one look: it holds one value
+			// and says nothing of how it is built. Everything else, an
+			// array, a hash and every form of `is built`, goes the longer
+			// way, kept out of this loop.
+			let isPlain = declaration.build == .byAccessor && (declaration.sigil == .scalar || declaration.sigil == .code)
+			guard isPlain ? declaration.isPublic : declaration.isBuilt else {
 				continue
 			}
 			// The argument stays in the hash, and the hash in the
@@ -2178,14 +2220,44 @@ extension Runtime {
 			if found.isAbsent {
 				continue
 			}
-			let container = info.pointee.attributes[index - 1].containerType
-			if !container.isNull {
-				// Declared with `is Type`: the object is made of the value.
-				try makeAttributeContainer(
-					of: object, declaredBy: owner, index: index - 1, type: .object(container), from: heap.decont(found))
+			if !isPlain {
+				try initializeUncommonAttribute(of: object, declaredBy: owner, index: index - 1, from: found)
 				continue
 			}
 			let target = try attribute(of: object, declaredBy: owner, index: index - 1)
+			try assign(heap.decont(found), to: target)
+		}
+	}
+
+	// `initializeAttributes` for an attribute that is an array or a hash,
+	// or says how it is built: the named argument `found` goes to it the
+	// way its declaration asks. The object and the hash that holds
+	// `found` lie in the registers of the constructor.
+	@inline(never)
+	mutating func initializeUncommonAttribute(of object: Value, declaredBy owner: TypeID, index: Int, from found: Value) throws(Raise) {
+		guard let info = types.classInfo(owner) else {
+			return
+		}
+		if info.pointee.attributes[index].declaration.bindsArgument {
+			// Declared `is built(:bind)`: the attribute is what was
+			// passed, as it came.
+			try bindBuiltAttribute(of: object, declaredBy: owner, index: index, to: found)
+			return
+		}
+		let container = info.pointee.attributes[index].containerType
+		if !container.isNull {
+			// Declared with `is Type`: the object is made of the value.
+			try makeAttributeContainer(of: object, declaredBy: owner, index: index, type: .object(container), from: heap.decont(found))
+			return
+		}
+		let sigil = info.pointee.attributes[index].declaration.sigil
+		let target = try attribute(of: object, declaredBy: owner, index: index)
+		if sigil == .array || sigil == .hash {
+			// An argument passed in a container is one item to an
+			// array or a hash, as it is to an assignment: the hash of
+			// the arguments holds it as it was passed.
+			try assign(found, to: target)
+		} else {
 			try assign(heap.decont(found), to: target)
 		}
 	}
@@ -2511,17 +2583,6 @@ extension Runtime {
 		heap.setField(object, MetaObjectLayout.type, .object(types.typeObject(of: type)))
 		types.setMetaObject(object, of: type)
 		return .object(object)
-	}
-
-	/// Declares an enumeration: a type of its own, derived from
-	/// `Enumeration`, whose metaobject says that it is one. The values of
-	/// its keys are kept by the code that declares it.
-	///
-	/// - Parameter name: The name with the packages around it.
-	/// - Returns: The type.
-	/// - Throws: ``TypeDefinitionError`` when the type cannot be defined.
-	public mutating func declareEnumeration(name: String) throws -> TypeID {
-		try declareClass(name: name, parents: [classSupport.enumerationType])
 	}
 
 	// MARK: Refused constructor calls

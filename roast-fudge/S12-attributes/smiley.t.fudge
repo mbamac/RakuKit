@@ -1,0 +1,7 @@
+# A type object as the default of a :D attribute throws
+# X::TypeCheck::Attribute::Default: the inherited todos are not copied.
+~~ throws-like 'class { has Int:D $.a = Int }.new.a',
+~~ throws-like 'class { has Int:D $.a = Int }.new',
+~~2 throws-like 'class { has Int:D $.a = Int }.new',
+~~ throws-like 'use attributes :D; class { has Int $a = Int }.new',  # XXX pragma's not seen in EVAL
+~~3 throws-like 'class { has Int:D $.a = Int }.new',

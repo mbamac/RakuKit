@@ -391,6 +391,10 @@ extension CodeGenerator {
 		var parts = name.parts
 		if parts.count > 2 && parts[0] == "GLOBAL" {
 			parts.removeFirst()
+		} else if parts.count > 2 && parts[0] == "OUR" {
+			// `OUR` is the package the code stands in.
+			parts.removeFirst()
+			return packagePrefix(of: lexicalScope) + parts.joined(separator: "::")
 		} else if parts.count > 1, let prefix = environment.packagePrefix(ofPackageNamed: parts[0], from: lexicalScope) {
 			parts.removeFirst()
 			return prefix + parts.joined(separator: "::")
@@ -488,7 +492,8 @@ extension CodeGenerator {
 				// of a package of this unit: the package of the
 				// enumeration holds its value from the entry of that
 				// block on.
-				let container = runtime.globalVariable(runtime.types.name(of: type) + "::" + name)
+				let home = runtime.enumerationPath(of: type) + "::" + name
+				let container = runtime.globalVariable(home)
 				let pooled = builder.constant(rooted: container)
 				builder.emit(.loadConst, target, pooled)
 				builder.emit(.decont, target, target)

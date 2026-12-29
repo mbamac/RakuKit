@@ -88,6 +88,70 @@ extension CodeGenerator {
 		}
 	}
 
+	// `enum E does R <a b>`: the type of the values composes each role
+	// when the scope is entered, after the roles of the scope have their
+	// bodies. The role is not asked for by a class declaration, so the
+	// type passes for the role without listing it among its own. A type
+	// that has composed the role is left alone by the runtime, which
+	// makes entering the scope again cost one call.
+	@inline(never)
+	mutating func emitEnumRoles(_ enums: [EnumDeclaration], _ runtime: inout Runtime) throws {
+		for declaration in enums where !declaration.roles.isEmpty {
+			guard let type = enumTypes[declaration.nameRange.lowerBound] else {
+				throw internalError("The enumeration '\(declaration.name.text)' is not declared", at: declaration.nameRange.lowerBound)
+			}
+			for role in declaration.roles {
+				try emitComposition(of: role, into: type, isDirect: false, &runtime)
+			}
+		}
+	}
+
+	// `my E $x = 1` with an enumeration of the unit: a number written
+	// out is never a value of the enumeration, which is known before the
+	// program runs. Anything computed fails when it is assigned.
+	@inline(never)
+	func refuseNumberLiteral(forEnumerationOf declaration: VariableDeclaration, _ runtime: borrowing Runtime) throws {
+		guard !unitEnumKeys.isEmpty, let type = declaration.type, declaration.variable.sigil == .scalar,
+			type.native == nil, type.arguments == nil, type.coercionSource == nil, type.definedness == nil,
+			case .assign(let value)? = declaration.initializer,
+			let found = typeID(named: type.name.text, runtime), unitEnumKeys[found.raw] != nil
+		else {
+			return
+		}
+		let literalType: String
+		switch value.kind {
+		case .integer:
+			literalType = "Int"
+		case .decimal:
+			literalType = "Rat"
+		case .floating:
+			literalType = "Num"
+		default:
+			return
+		}
+		let text = source.text(in: value.range)
+		let shown = type.name.text
+		let variable = declaration.variable.text
+		var message = "Cannot assign a literal of type \(literalType) (\(text)) to a variable (\(variable)) of type \(shown). "
+		message += "You can declare the variable to be of type \(literalType), or try to coerce the value with "
+		message += "\(text).\(shown) or \(shown)(\(text))."
+		throw SyntaxError(
+			.custom(
+				typeName: "X::Syntax::Number::LiteralType",
+				fields: [
+					SyntaxError.Field("varname", .string(variable)),
+					SyntaxError.Field("vartype", .type(shown)),
+					SyntaxError.Field("value", .number(text)),
+					SyntaxError.Field("valuetype", .string(literalType)),
+					SyntaxError.Field("suggestiontype", .string(literalType)),
+				],
+				message: message
+			),
+			at: value.range.lowerBound,
+			in: source
+		)
+	}
+
 	// The marks of the traits of the language that only have to be found
 	// again on a routine (`is hidden-from-USAGE`).
 	@inline(never)
@@ -157,7 +221,14 @@ extension CodeGenerator {
 		// Below the windows of the calls, which a called routine reuses.
 		let object = try allocate(at: position)
 		let window = try allocate(3, at: position)
-		builder.emit(.loadConst, window, builder.constant(string: variable.text))
+		// A variable declared with a dot after its sigil (`my $.x`) goes
+		// by the name it was written with, not by the one it is kept
+		// under.
+		var shown = variable.text
+		if variable.twigil == nil, variable.name.hasPrefix("!") {
+			shown = variable.sigil.rawValue + "." + variable.classAccessorName
+		}
+		builder.emit(.loadConst, window, builder.constant(string: shown))
 		builder.emit(.loadConst, window.advanced(by: 1), builder.constant(string: word))
 		try emitExpression(Expr(kind: .variable(variable), range: variable.range), into: window.advanced(by: 2), &runtime)
 		setLine(position)

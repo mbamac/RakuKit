@@ -261,6 +261,7 @@ extension TypeTable {
 			hasher.combine(attribute.requiredReason)
 			hasher.combine(Int(attribute.declaration.definedness.rawValue))
 			hasher.combine(attribute.delegatesAll)
+			hasher.combine(Int(attribute.declaration.build.rawValue))
 		}
 		TypeTable.digest(info.pointee.submethods, order: info.pointee.submethodOrder, into: &hasher)
 		hasher.combine(info.pointee.isComposed)

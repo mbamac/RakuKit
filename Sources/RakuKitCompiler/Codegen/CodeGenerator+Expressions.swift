@@ -226,7 +226,7 @@ extension CodeGenerator {
 		case .roleDeclaration, .subsetDeclaration, .parameterizedType, .currentRole, .composingClass, .currentPackage,
 			.qualifiedMethodCall:
 			try emitRoleExpression(expression, into: target, &runtime)
-		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .packageLookup,
+		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .coercionType, .packageLookup,
 			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .localized,
 			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary, .dimensionSubscript, .stub,
 			.stubWithMessage, .typeAugmentation, .alsoTrait, .attributeGroup:
@@ -934,9 +934,16 @@ extension CodeGenerator {
 		let position = expression.range.lowerBound
 		switch expression.kind {
 		case .declaration(let declaration):
+			// `my $.x` in a class is the variable `$x` here; the method
+			// that gives it was made with the members of the class.
 			try emitVariableTraits(declaration.variable, scope: declaration.scope, declaration.traits.customTraits, at: position, &runtime)
 			if declaration.scope == .state || !declaration.traits.isEmpty {
 				try emitSpecialDeclaration(declaration, at: position, into: target, &runtime)
+				if declaration.traits.hasClassAccessor {
+					// Inside a block or a routine of a class: the method
+					// of the class gives this variable from now on.
+					try emitClassVariableCell(declaration, at: position, &runtime)
+				}
 				break
 			}
 			if let twigil = declaration.variable.twigil, twigil != .dynamic {
@@ -954,6 +961,7 @@ extension CodeGenerator {
 				try requireInitializer(for: declaration, runtime)
 			} else if declaration.type != nil {
 				try checkLiteralInitializer(declaration)
+				try refuseNumberLiteral(forEnumerationOf: declaration, runtime)
 			}
 			// The container was made when the scope was entered; the
 			// declaration only names it and runs the initializer.
@@ -1757,9 +1765,14 @@ extension CodeGenerator {
 		switch variable.sigil {
 		case .scalar:
 			guard let constraint = declaredBindingType(of: variable.text), constraint.native == nil, constraint.arguments == nil,
-				let found = typeID(named: constraint.name.text, runtime), !runtime.types.isSubset(found), found != .mu
+				var found = typeID(named: constraint.name.text, runtime), found != .mu
 			else {
 				return
+			}
+			if constraint.coercionSource != nil {
+				// A coercion takes what it ends in and what it starts
+				// from, as it is: a binding converts nothing.
+				found = try ensureWrittenType(constraint, from: lexicalScope, &runtime)
 			}
 			let mark = nextRegister
 			let window = try allocate(4, at: position)

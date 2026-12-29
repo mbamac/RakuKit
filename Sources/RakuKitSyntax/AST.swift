@@ -896,6 +896,18 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// ``TypeConstraint/arguments`` when square brackets stand between the
 	/// name and the colon.
 	case definiteType(TypeConstraint)
+	/// The name of a type with parentheses directly after it that hold
+	/// the name of a type or nothing, as in `Int(Str)`, `Int()` and
+	/// `Int:D(Cool)`: the type that takes a value of the type in the
+	/// parentheses and turns it into one of the type in front. The payload
+	/// always has ``TypeConstraint/coercionSource``, which is `Any` with
+	/// an empty range for empty parentheses and may be such a type itself
+	/// (`A(B(C))`); it has ``TypeConstraint/arguments`` and
+	/// ``TypeConstraint/definedness`` when they are written between the
+	/// name and the parentheses. Parentheses that hold anything else make
+	/// a call of the type (`Int("8")`), which is not this node; applied
+	/// to this node they call the type it stands for (`Int(Str)("8")`).
+	case coercionType(TypeConstraint)
 	/// A name looked up in a pseudo-package by its text, as in `CORE::<&run>`.
 	case packageLookup(PackageLookup)
 	/// An enumeration declared with its values, such as `enum A <a b c>`.
@@ -1039,13 +1051,18 @@ public struct SignatureBinding: Equatable, Sendable {
 	public var value: Expr
 	/// The source covered by the `:=`.
 	public var operatorRange: SourceRange
+	/// True when `=` stands in the place of `:=`
+	/// (`my ($a where 2, $b) = 2, 4`): the values are taken the same way,
+	/// and one that is refused fails as an assignment does.
+	public var isAssignment: Bool
 
 	/// Creates a signature binding node.
-	public init(scope: DeclarationScope, signature: Signature, value: Expr, operatorRange: SourceRange) {
+	public init(scope: DeclarationScope, signature: Signature, value: Expr, operatorRange: SourceRange, isAssignment: Bool = false) {
 		self.scope = scope
 		self.signature = signature
 		self.value = value
 		self.operatorRange = operatorRange
+		self.isAssignment = isAssignment
 	}
 }
 
@@ -1333,15 +1350,110 @@ public struct EnumDeclaration: Equatable, Sendable {
 	public var name: Name
 	/// The source covered by the name.
 	public var nameRange: SourceRange
-	/// The keys in source order.
+	/// The keys in source order. They are read from the text where it
+	/// spells them out; otherwise the environment gave them
+	/// (``compileTimeValue``).
 	public var keys: [String]
 	/// What is written after the name: a ``ExprKind/wordList(_:)``, whose
-	/// words are the keys, or ``ExprKind/parentheses(_:)`` around a list in
-	/// which a string is a key and a pair is a key with its value.
+	/// words are the keys, ``ExprKind/parentheses(_:)`` around a list in
+	/// which a string is a key and a pair is a key with its value, or
+	/// words in doubled angle brackets or guillemets, as the term they
+	/// are anywhere else. A list in parentheses may be any expression:
+	/// what it gives is taken apart the same way, a pair as a key with
+	/// its value and anything else as a key.
 	public var values: Expr
 	/// `is export`, when written; it stands between the name and the
 	/// keys. The trait exports the name of the enumeration and every key.
 	public var export: ExportTrait?
+	/// The type every value of the enumeration has to be of: the one
+	/// written between the declarator and `enum` (`my Str enum E …`);
+	/// nil when none is written. Without it the type is that of the
+	/// first value, and every value has to be of that very type.
+	public var baseType: TypeConstraint? {
+		get { return rareStorage.first?.baseType }
+		set { setRareParts(baseType: newValue, customTraits: customTraits, compileTimeValue: compileTimeValue, roles: roles) }
+	}
+	/// The traits the language does not define, written between the name
+	/// and the keys, in source order; see ``CustomTrait``.
+	public var customTraits: [CustomTrait] {
+		get { return rareStorage.first?.customTraits ?? [] }
+		set { setRareParts(baseType: baseType, customTraits: newValue, compileTimeValue: compileTimeValue, roles: roles) }
+	}
+	/// The roles written with `does` between the name and the keys, as in
+	/// `enum E does R <a b>`, in source order: the type of the values
+	/// composes each, so every value has the methods of the role.
+	public var roles: [TypeConstraint] {
+		get { return rareStorage.first?.roles ?? [] }
+		set { setRareParts(baseType: baseType, customTraits: customTraits, compileTimeValue: compileTimeValue, roles: newValue) }
+	}
+	/// Set when the keys could not be read from the text, as in
+	/// `enum E (@names)` and `enum E ('a'..'c' X~ 1..2)`: the environment
+	/// ran ``values`` while the program was read
+	/// (``CompilationEnvironment/enumKeys(of:range:)``), and this names
+	/// what the expression gave, so that it need not run a second time.
+	/// Nil when the keys are written out, and from an environment that
+	/// keeps no value.
+	public var compileTimeValue: CompileTimeValueID? {
+		get { return rareStorage.first?.compileTimeValue }
+		set { setRareParts(baseType: baseType, customTraits: customTraits, compileTimeValue: newValue, roles: roles) }
+	}
+
+	/// What few enumerations have; the node is copied by value, so these
+	/// are kept out of line together.
+	private struct RareParts: Equatable, Sendable {
+		var baseType: TypeConstraint?
+		var customTraits: [CustomTrait]
+		var compileTimeValue: CompileTimeValueID?
+		var roles: [TypeConstraint]
+	}
+
+	/// Holds ``baseType``, ``customTraits``, ``compileTimeValue`` and
+	/// ``roles``: empty or one element.
+	private var rareStorage: [RareParts] = []
+
+	/// Stores the rare parts; nothing is stored when there are none, so
+	/// that two nodes without them compare equal.
+	private mutating func setRareParts(
+		baseType: TypeConstraint?,
+		customTraits: [CustomTrait],
+		compileTimeValue: CompileTimeValueID?,
+		roles: [TypeConstraint]
+	) {
+		if baseType == nil && customTraits.isEmpty && compileTimeValue == nil && roles.isEmpty {
+			rareStorage = []
+		} else {
+			rareStorage = [
+				RareParts(baseType: baseType, customTraits: customTraits, compileTimeValue: compileTimeValue, roles: roles)
+			]
+		}
+	}
+
+	/// True for an enumeration with a name declared after `anon`, as in
+	/// `anon enum E <a b>`: the keys are declared as usual and the values
+	/// are of a type that goes by the name, but the name itself is
+	/// declared nowhere, so the text that follows cannot say it and may
+	/// declare it anew.
+	public var isDetached = false
+
+	/// The start of the made-up names of enumerations written without one.
+	private static let anonymousPrefix = "<anon-enum|"
+
+	/// The name of an enumeration written without one, as in
+	/// `enum <a b>` and `enum :: <a b>`: a made-up name that no program
+	/// can write, and that no other enumeration of the file has.
+	/// - Parameter position: The offset where the name would stand.
+	public static func anonymousName(at position: Int) -> Name {
+		return Name("\(anonymousPrefix)\(position)>")
+	}
+
+	/// True when the enumeration was written without a name; ``name`` is
+	/// then a made-up one, ``nameRange`` is empty, at the place the name
+	/// would stand, and no type is declared. The keys are declared like
+	/// those of any other enumeration. The value of the term is then not
+	/// a type object but a `Map` from every key to its value.
+	public var isAnonymous: Bool {
+		return name.text.hasPrefix(EnumDeclaration.anonymousPrefix)
+	}
 
 	/// Creates an enumeration declaration node.
 	public init(
@@ -1715,6 +1827,20 @@ public struct Variable: Equatable, Sendable {
 	/// The variable with sigil and twigil, as it is written and looked up.
 	public var text: String {
 		return sigil.rawValue + (twigil?.rawValue ?? "") + name
+	}
+
+	/// The variable a declaration with a dot after the sigil makes
+	/// (`my $.count`), for a variable written with the dot or as an
+	/// attribute: its name starts with a mark no plain variable can have,
+	/// so `$count` does not name it, and it reads `$!count` in messages.
+	public var classVariable: Variable {
+		return Variable(sigil: sigil, name: "!" + name, range: range)
+	}
+
+	/// The name of the method that gives a variable made by
+	/// ``classVariable``: the name as it was written after the dot.
+	public var classAccessorName: String {
+		return name.hasPrefix("!") ? String(name.dropFirst()) : name
 	}
 
 	/// True when the name says which package the variable belongs to, as in
@@ -2373,6 +2499,23 @@ public struct VariableTraits: Equatable, Sendable {
 	/// ``CustomTrait``. Empty for nearly every declaration.
 	public var customTraits: [CustomTrait] = []
 
+	/// True for a variable declared with `my` or `our` and a dot after
+	/// its sigil in the body of a class or a role, as in `my $.count`:
+	/// the variable is the one the same declaration without the dot
+	/// declares (``VariableDeclaration/variable`` carries no twigil), one
+	/// for all objects, and the class gets a method of the variable's
+	/// name that gives the variable itself, so that the caller can
+	/// assign to it. Outside of a class and a role the dot only earns a
+	/// warning and this stays false. No trait in the text; it is kept
+	/// here, out of line, because few declarations have it.
+	public var hasClassAccessor: Bool {
+		get { return !accessorStorage.isEmpty }
+		set { accessorStorage = newValue ? [true] : [] }
+	}
+
+	/// Holds ``hasClassAccessor``: empty or one element.
+	private var accessorStorage: [Bool] = []
+
 	/// Stores the rare traits; nothing is stored when there are none, so
 	/// that two nodes without them compare equal.
 	private mutating func setRareTraits(containerType: TypeConstraint?, constraint: WhereClause?, shape: ShapeDeclaration?) {
@@ -2419,7 +2562,7 @@ public struct VariableTraits: Equatable, Sendable {
 	/// True when no trait and no shape is written.
 	public var isEmpty: Bool {
 		return defaultValue == nil && phasers.isEmpty && keyType == nil && !isDynamic && rareStorage.isEmpty
-			&& customTraits.isEmpty
+			&& customTraits.isEmpty && accessorStorage.isEmpty
 	}
 }
 
@@ -2598,6 +2741,25 @@ public struct ClassDeclaration: Equatable, Sendable {
 	/// them. A reader that finds this many among the statements of the
 	/// body has found them all.
 	public var attributeCount = 0
+	/// The variables declared in the body with `my` or `our` and a dot
+	/// after the sigil (``VariableTraits/hasClassAccessor``), each as
+	/// sigil and name (`$x`), sorted. A use written like an attribute
+	/// (``ExprKind/attributeVariable(_:)``, `$!x`, also as the target of
+	/// a binding) whose sigil and name are here, in a class that has no
+	/// attribute of that sigil and name, means that variable. Empty for
+	/// nearly every class.
+	public var classVariables: [String] = []
+	/// The argument of `is repr(…)` among the traits, as written
+	/// (``ExprKind/parentheses(_:)``), as in `class C is repr('CStruct')`:
+	/// how the objects of the class are laid out in memory. Nil without
+	/// the trait.
+	public var representation: Expr? {
+		get { return representationStorage.first }
+		set { representationStorage = newValue.map { [$0] } ?? [] }
+	}
+
+	/// Holds ``representation``: empty or one element.
+	private var representationStorage: [Expr] = []
 	/// True for a class declared with `grammar`: without a parent written
 	/// with `is` it inherits from `Grammar`, not from `Any`.
 	public var isGrammar: Bool
@@ -2722,6 +2884,11 @@ public struct TypeAugmentation: Equatable, Sendable {
 	/// How many attributes the body declares, counted as for a class
 	/// (``ClassDeclaration/attributeCount``).
 	public var attributeCount = 0
+	/// True when no program wrote the node: an attribute declared by a
+	/// text that is compiled in the body of a class
+	/// (``CompilationEnvironment/enclosingClassBody()``), which adds to
+	/// that class only while the class is still being built.
+	public var isImplicit = false
 
 	/// Creates an augmentation node.
 	public init(name: Name, nameRange: SourceRange, isGrammar: Bool = false, roles: [TypeConstraint] = [], body: Block) {
@@ -2794,6 +2961,9 @@ public struct RoleDeclaration: Equatable, Sendable {
 	/// How many attributes the role declares, counted as for a class
 	/// (``ClassDeclaration/attributeCount``).
 	public var attributeCount = 0
+	/// The variables declared in the body with `my` and a dot after the
+	/// sigil, as for a class (``ClassDeclaration/classVariables``).
+	public var classVariables: [String] = []
 
 	/// The start of the made-up names of roles written without one.
 	private static let anonymousPrefix = "<anon|"
@@ -2875,8 +3045,9 @@ public struct SubsetDeclaration: Equatable, Sendable {
 	public var name: Name
 	/// The source covered by the name.
 	public var nameRange: SourceRange
-	/// The type written after `of`, whose values the new type narrows; nil
-	/// when none is written, which means every value qualifies.
+	/// The type whose values the new type narrows: the one written after
+	/// `of`, or between the declarator and `subset` (`my Str subset S`);
+	/// nil when neither is written, which means every value qualifies.
 	public var baseType: TypeConstraint?
 	/// The condition written after `where`; nil when none is written, which
 	/// means every value of the base type qualifies.
@@ -2884,6 +3055,28 @@ public struct SubsetDeclaration: Equatable, Sendable {
 	/// `is export`, when written; it stands in front of `where`, on either
 	/// side of `of`.
 	public var export: ExportTrait?
+	/// The traits the language does not define, written in front of
+	/// `where`, in source order; see ``CustomTrait``. Empty for nearly
+	/// every subset.
+	public var customTraits: [CustomTrait] = []
+
+	/// The start of the made-up names of subsets written without one.
+	private static let anonymousPrefix = "<anon-subset|"
+
+	/// The name of a subset written without one, as in
+	/// `subset :: of Int where * > 0`: a made-up name that no program can
+	/// write, and that no other subset of the file has.
+	/// - Parameter position: The offset where the name would stand.
+	public static func anonymousName(at position: Int) -> Name {
+		return Name("\(anonymousPrefix)\(position)>")
+	}
+
+	/// True when the subset was written without a name; ``name`` is then
+	/// a made-up one, ``nameRange`` is empty, at the place the name would
+	/// stand, and nothing is declared: the type is a value only.
+	public var isAnonymous: Bool {
+		return name.text.hasPrefix(SubsetDeclaration.anonymousPrefix)
+	}
 
 	/// Creates a subset declaration node.
 	public init(
@@ -2914,6 +3107,15 @@ public struct AttributeDefault: Equatable, Sendable {
 	public var expression: Expr
 	/// The scope the environment opened for the expression.
 	public var scope: ScopeID
+	/// The variables the expression declares directly with `my`, as in
+	/// `has $.a = my $x = 5`, each as written (`$x`), sorted. Such a
+	/// variable belongs to the scope the attribute stands in, where the
+	/// parser has declared it a second time: the declaration inside the
+	/// expression stands for that outer variable, so that the methods of
+	/// the class reach what the expression assigned. What a block or
+	/// `do { … }` in the expression declares is not here. Empty for
+	/// nearly every default value.
+	public var hoistedVariables: [String] = []
 
 	/// Creates a default value node.
 	public init(expression: Expr, scope: ScopeID) {
@@ -3073,6 +3275,13 @@ public struct AttributeDeclaration: Equatable, Sendable {
 	/// what it means is not judged here. It is read in the scope of the
 	/// body of the class. Empty for nearly every attribute.
 	public var handles: [Expr] = []
+
+	/// The roles written with `does` among the traits, as in
+	/// `has $.x does Tagged`, in source order, each with the arguments
+	/// written after it, if any: the container of the attribute in every
+	/// new object (the scalar, the array, the hash) gets the roles added,
+	/// the way `but` adds them to a value. Empty for nearly every attribute.
+	public var roles: [TypeConstraint] = []
 
 	/// Stores the parts; nothing is stored when there are none, so that
 	/// two nodes without traits compare equal.

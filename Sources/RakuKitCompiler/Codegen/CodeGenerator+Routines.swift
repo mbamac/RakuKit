@@ -640,6 +640,14 @@ extension CodeGenerator {
 					emitLoad(outer, into: window.advanced(by: 1))
 					argumentCount = 2
 				}
+			} else if !startsAnew, let imported = environment.importedRoutines(in: scope).first(where: { $0.name == name }),
+				runtime.heap.isDispatcher(runtime.heap.decont(imported.routine))
+			{
+				// A module gave the scope candidates under this name: the
+				// ones declared here add to them, for this scope only.
+				let held = builder.constant(rooted: imported.routine)
+				builder.emit(.loadConst, window.advanced(by: 1), held)
+				argumentCount = 2
 			} else if let library = libraryRoutine(joinedBy: name, declaredIn: scope, byName[name] ?? [], &runtime) {
 				// The candidates add to a routine of the library.
 				let held = builder.constant(rooted: library)
@@ -1513,6 +1521,28 @@ extension CodeGenerator {
 		if try emitBuiltinInvocation(invocation, at: position, into: target, &runtime) {
 			return
 		}
+		if case .coercionType = invocation.callee.kind, try emitCoercionTypeCall(invocation, at: position, into: target, &runtime) {
+			return
+		}
+		if case .typeName = invocation.callee.kind, !invocation.arguments.arguments.isEmpty {
+			// `Int.("8")` is `Int("8")`: the routine calls the method
+			// `CALL-ME` of a type that has one and converts otherwise.
+			// For a role it asks the class that stands in for it, which
+			// has the methods of the role only once it is made.
+			try emitPunOfCalledRole(invocation.callee, at: position, &runtime)
+			if try emitCoercionTypeCall(invocation, at: position, into: target, &runtime) {
+				return
+			}
+		}
+		if case .termName(let name) = invocation.callee.kind, name.parts.count > 1, !invocation.hasInvocantArgument {
+			// `E::key(1)` with a value of an enumeration that came from
+			// elsewhere, which is read as a term: the same call as with
+			// one of this unit, which is read as a routine.
+			let call = Call(name: name, nameRange: invocation.callee.range, arguments: invocation.arguments)
+			if try emitEnumMemberCall(call, at: position, into: target, &runtime) {
+				return
+			}
+		}
 		try emitCall(.value(invocation.callee), invocation.arguments, at: position, into: target, &runtime)
 	}
 
@@ -1610,6 +1640,9 @@ extension CodeGenerator {
 	// only chooses: every kind of call is compiled by a function of its
 	// own, and none of their locals lies in the frame that recurses.
 	mutating func emitNamedCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if try emitTypeCallBesideRoutine(call, at: position, into: target, &runtime) {
+			return
+		}
 		if try emitProgramRoutineCall(call, at: position, into: target, &runtime) {
 			return
 		}
@@ -1635,6 +1668,22 @@ extension CodeGenerator {
 		try emitBuiltinCall(call, at: position, into: target, &runtime)
 	}
 
+	// A name that is a type and a routine of the program at once, called
+	// with arguments: the type wins, wherever either is declared, and the
+	// arguments are turned into it. The routine is reached as `&name(…)`
+	// alone. Returns false, having emitted nothing, for every other call.
+	@inline(never)
+	mutating func emitTypeCallBesideRoutine(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		// Without arguments the call names the coercion of anything into
+		// the type; a name written alone is no call and never comes here.
+		guard call.name.parts.count == 1, !CodeGenerator.isBareName(call), typeID(named: call.name.text, runtime) != nil,
+			locate("&" + call.name.text) != nil
+		else {
+			return false
+		}
+		return try emitTypeCoercion(call, at: position, into: target, &runtime)
+	}
+
 	// A call of a routine the program declares, or one a scope around
 	// the call holds. Returns false, having emitted nothing, when no
 	// scope has the name.
@@ -1653,13 +1702,65 @@ extension CodeGenerator {
 		return true
 	}
 
+	// `B::c` where `B` is an enumeration of the unit whose keys are plain
+	// words, reached before the keys were given their values at the entry
+	// of the scope (the initializer of a constant runs there first): the
+	// keys up to the one asked for are made here, in order, as the entry
+	// of the scope makes them, which then finds them made. Returns false,
+	// having emitted nothing, for any other name.
+	@inline(never)
+	mutating func emitEarlyEnumKey(_ name: Name, at position: Int, into target: Register, _ runtime: inout Runtime) throws -> Bool {
+		guard !plainUnitEnums.isEmpty, name.parts.count > 1, let key = name.parts.last else {
+			return false
+		}
+		let owner = Name(parts: Array(name.parts.dropLast()))
+		guard let type = typeID(named: owner.text, runtime), plainUnitEnums.contains(type.raw), let keys = unitEnumKeys[type.raw],
+			let wanted = keys.firstIndex(of: key)
+		else {
+			return false
+		}
+		let mark = nextRegister
+		let window = try allocate(4, at: position)
+		let last = try allocate(at: position)
+		setLine(position)
+		for index in 0...wanted {
+			try emitEnumKey(keys[index], at: index, of: type, written: false, window, last, position, &runtime)
+		}
+		builder.emit(.move, target, last)
+		release(to: mark)
+		return true
+	}
+
 	// A routine named with its package: what the package holds under the
 	// name when the call runs. The package may be declared further down;
 	// its routines are known under its name from the entry of the scope
 	// it is declared in.
 	@inline(never)
 	mutating func emitPackageRoutineCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if call.name.parts.count > 2, call.name.parts[0] == "OUR" {
+			// `OUR::E::b`: `OUR` is the package the code stands in, so the
+			// name is the one written without it, from that package.
+			let prefix = packagePrefix(of: lexicalScope).split(separator: ":", omittingEmptySubsequences: true).map(String.init)
+			var renamed = call
+			renamed.name = Name(parts: prefix + Array(call.name.parts.dropFirst()))
+			try emitPackageRoutineCall(renamed, at: position, into: target, &runtime)
+			return
+		}
+		if call.name.parts.count > 1 {
+			// `constant G = Type; G::name`: the constant is another name
+			// of the type, and so of its package.
+			let owner = Name(parts: Array(call.name.parts.dropLast()))
+			if let aliased = environment.typeNamed(byConstant: owner.text, from: lexicalScope), aliased.text != owner.text {
+				var renamed = call
+				renamed.name = Name(parts: aliased.parts + [call.name.parts[call.name.parts.count - 1]])
+				try emitPackageRoutineCall(renamed, at: position, into: target, &runtime)
+				return
+			}
+		}
 		if try emitPackageTerm(call, at: position, into: target, &runtime) {
+			return
+		}
+		if !call.arguments.arguments.isEmpty, try emitEnumMemberCall(call, at: position, into: target, &runtime) {
 			return
 		}
 		var parts = call.name.parts
@@ -1682,6 +1783,12 @@ extension CodeGenerator {
 			builder.emit(.loadConst, target, pooled)
 			builder.emit(.decont, target, target)
 			builder.emitJump(.jumpIfDefined, target, to: done)
+			if try emitEarlyEnumKey(call.name, at: position, into: target, &runtime) {
+				// A key of an enumeration of the unit, asked for before
+				// the enumeration was given its keys: no routine is meant.
+				builder.bind(done)
+				return
+			}
 			found = done
 		}
 		defer {
@@ -1910,16 +2017,7 @@ extension CodeGenerator {
 			}
 		}
 		let wanted = Expr(kind: .typeName(call.name), range: call.nameRange)
-		if isWrittenAsRole(wanted, runtime) {
-			// A role called like a routine is the class that stands in
-			// for it: the class is made here, and the routine finds it.
-			let mark = nextRegister
-			let scratch = try allocate(at: position)
-			try emitExpression(wanted, into: scratch, &runtime)
-			builder.emit(.decont, scratch, scratch)
-			try emitPunIfRole(scratch, at: position, &runtime)
-			release(to: mark)
-		}
+		try emitPunOfCalledRole(wanted, at: position, &runtime)
 		var values: [Expr] = [wanted]
 		for argument in call.arguments.arguments {
 			guard case .positional(let expression) = argument else {
@@ -1937,6 +2035,23 @@ extension CodeGenerator {
 		}
 		try emitRoutineCall(native, values, at: position, into: target, &runtime)
 		return true
+	}
+
+	// A role called like a routine is the class that stands in for it:
+	// the class is made here, in front of the call, and the routine that
+	// takes the call finds it with the methods of the role. Nothing is
+	// emitted for a type that is no role.
+	@inline(never)
+	mutating func emitPunOfCalledRole(_ wanted: Expr, at position: Int, _ runtime: inout Runtime) throws {
+		guard isWrittenAsRole(wanted, runtime) else {
+			return
+		}
+		let mark = nextRegister
+		let scratch = try allocate(at: position)
+		try emitExpression(wanted, into: scratch, &runtime)
+		builder.emit(.decont, scratch, scratch)
+		try emitPunIfRole(scratch, at: position, &runtime)
+		release(to: mark)
 	}
 
 	// Checks a call of a built-in routine that was registered with a
@@ -2038,6 +2153,11 @@ extension CodeGenerator {
 		_ runtime: inout Runtime
 	) throws {
 		setLine(position)
+		if isInCondition(), emitLeavingCondition(target, at: position, &runtime) {
+			// The condition of a subset or of a `where` is nothing to
+			// return from: the call never comes back.
+			return
+		}
 		if let written = returnTypes.last, let returnType = written {
 			// Checked where the value is, before any frame is given up.
 			try emitReturnTypeCheck(target, returnType, at: position, &runtime)

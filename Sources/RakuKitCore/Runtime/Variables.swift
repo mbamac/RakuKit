@@ -527,6 +527,25 @@ extension Runtime {
 		return heap.permanentRoot(slot)
 	}
 
+	/// Gives the scalar variable of a package the descriptor of a typed
+	/// declaration (`our Int $x`): the type every later assignment is held
+	/// to, and the default the variable goes back to. A variable that holds
+	/// no value starts with that default; one that holds a value keeps it,
+	/// unchecked, since the declaration may be met again by a later unit.
+	///
+	/// - Parameters:
+	///   - variable: The container; anything else is left alone.
+	///   - descriptor: The descriptor. The caller roots it.
+	public mutating func retype(_ variable: Value, with descriptor: ObjRef) {
+		guard variable.isContainer, !variable.isProxy else {
+			return
+		}
+		heap.setField(variable.ref, ScalarLayout.descriptor, .object(descriptor))
+		if !heap.isDefined(heap.field(variable.ref, ScalarLayout.value)) {
+			heap.setField(variable.ref, ScalarLayout.value, heap.field(descriptor, DescriptorLayout.defaultValue))
+		}
+	}
+
 	// MARK: The default of a variable
 
 	/// Gives a variable the value it holds before anything is assigned
@@ -550,9 +569,12 @@ extension Runtime {
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
 		heap.protect(target)
-		let content = heap.keep(heap.decont(value))
+		var content = heap.keep(heap.decont(value))
 		if target.isContainer {
 			let old = heap.field(target.ref, ScalarLayout.descriptor).ref
+			if !coercionRecords.isEmpty {
+				content = heap.keep(try defaultThroughCoercion(content, like: old))
+			}
 			let descriptor = makeDescriptor(like: old, defaultValue: content)
 			heap.setField(target.ref, ScalarLayout.descriptor, .object(descriptor))
 			heap.setField(target.ref, ScalarLayout.value, content)
@@ -569,6 +591,26 @@ extension Runtime {
 			return
 		}
 		throw raise(.adHoc, "Cannot give a default to \(describeForMessage(target))")
+	}
+
+	// The default of a scalar variable whose type coerces (`my Int() $x
+	// is default("7")`): the variable reads as what the coercion makes of
+	// the default, since every value it holds went through the coercion.
+	// A default the type does not take stays as written, like the
+	// default of any other variable, which is not checked. Both arguments
+	// are kept alive by the caller; the result is not rooted.
+	@inline(never)
+	mutating func defaultThroughCoercion(_ content: Value, like old: ObjRef) throws(Raise) -> Value {
+		let constraint = heap.typeID(of: heap.field(old, DescriptorLayout.constraint))
+		guard constraint != .null else {
+			return content
+		}
+		let base = types.subsetBase(of: constraint)
+		guard coercionRecords[base.raw] != nil else {
+			return content
+		}
+		let made = try coerced(content, through: base)
+		return made.isAbsent ? content : made
 	}
 
 	// A descriptor with the constraint, the name and the question about

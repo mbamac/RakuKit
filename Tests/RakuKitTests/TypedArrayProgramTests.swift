@@ -39,13 +39,13 @@ struct TypedArrayDeclarationProgramTests {
 @Suite("Programs: a value of another type in a typed array")
 struct TypedArrayRefusalProgramTests {
 	static let cases: [PrintedCase] = [
-		PrintedCase(#"my Int @a = 1, 2; try { @a = 3, "x" }; say $!.^name; say $!.message; say @a"#, "X::TypeCheck::Assignment\nType check failed in assignment to @a; expected Int but got Str (\"x\")\n[1 2]\n"),
+		PrintedCase(#"my Int @a = 1, 2; try { @a = 3, "x" }; say $!.^name; say $!.message; say @a"#, "X::TypeCheck::Assignment\nType check failed for an element of @a; expected Int but got Str (\"x\")\n[1 2]\n"),
 		PrintedCase(#"my Int @a = 1; try { @a[0] = "x" }; say $!.^name; say $!.got; say $!.expected.^name; try { @a[3] = "x" }; say @a.elems"#, "X::TypeCheck::Assignment\nx\nInt\n1\n"),
 		PrintedCase(#"subset S of Int where * < 3; my S @a = 2; try { @a[0]++ }; say $!.^name; try { @a[0] += 5 }; say $!.^name; say @a"#, "X::TypeCheck::Assignment\nX::TypeCheck::Assignment\n[2]\n"),
 		PrintedCase(#"my Int @a = 1; try { $_ = "x" for @a }; say $!.^name; try { @a.ASSIGN-POS(0, "x") }; say $!.^name; say @a"#, "X::TypeCheck::Assignment\nX::TypeCheck::Assignment\n[1]\n"),
 		PrintedCase(#"my Int @a = 1, 2; try { @a[0,1] = 9, "x" }; say $!.^name; say @a"#, "X::TypeCheck::Assignment\n[9 2]\n"),
-		PrintedCase(#"my Int @a = 1; try { @a.push(2, "x") }; say $!.^name; say @a"#, "X::TypeCheck::Assignment\n[1 2]\n"),
-		PrintedCase(#"my Int @a = 1; try { @a.append((2, "x")) }; say $!.^name; say @a"#, "X::TypeCheck::Assignment\n[1 2]\n"),
+		PrintedCase(#"my Int @a = 1; try { @a.push(2, "x") }; say $!.^name; say @a"#, "X::TypeCheck::Assignment\n[1]\n"),
+		PrintedCase(#"my Int @a = 1; try { @a.append((2, "x")) }; say $!.^name; say @a"#, "X::TypeCheck::Assignment\n[1]\n"),
 		PrintedCase(#"my Int @a = 1; try { @a.unshift(2, "x") }; say $!.^name; say @a; try { @a.prepend(2, "x") }; say @a"#, "X::TypeCheck::Assignment\n[1]\n[1]\n"),
 		PrintedCase(#"my Int @a = 1; try { @a.splice(0, 1, "x") }; say $!.^name; say $!.action; say $!.got.^name; say @a"#, "X::TypeCheck::Splice\nsplice\nStr\n[1]\n"),
 		PrintedCase(#"try { Array[Int].new(1, "x") }; say $!.^name"#, "X::TypeCheck::Assignment\n"),

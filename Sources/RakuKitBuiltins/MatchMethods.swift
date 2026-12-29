@@ -181,13 +181,13 @@ enum MatchMethods {
 		return positional
 	}
 
-	// `.hash`: the named captures by name.
+	// `.hash`: the named captures by name, a `Map` as for every capture.
 	static func matchHash(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(1, arguments, "hash", &runtime)
 		let invocant = arguments[0]
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let result = runtime.heap.keep(runtime.makeHash())
+		let result = runtime.heap.keep(runtime.makeHash(type: .map))
 		guard runtime.isMatch(invocant) else {
 			return result
 		}

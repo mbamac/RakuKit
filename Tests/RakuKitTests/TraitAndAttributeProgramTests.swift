@@ -32,7 +32,7 @@ struct DynamicTraitProgramTests {
 		try expectPrinted(testCase)
 	}
 
-	static let deferredCases: [PrintedCase] = [
+	static let flagCases: [PrintedCase] = [
 		PrintedCase(
 			#"my $x is dynamic = 5; say $x.VAR.dynamic; my $y is dynamic; say $y.VAR.dynamic; my $z = 1; say $z.VAR.dynamic"#,
 			"True\nTrue\nFalse\n"),
@@ -40,8 +40,8 @@ struct DynamicTraitProgramTests {
 
 	@Test(
 		"the flag of a dynamic variable is told by its container",
-		.disabled(".VAR is not implemented yet, so the flag of a container cannot be read"),
-		arguments: DynamicTraitProgramTests.deferredCases)
+		.disabled("the container of a variable does not tell whether the variable is dynamic yet"),
+		arguments: DynamicTraitProgramTests.flagCases)
 	func dynamicFlag(_ testCase: PrintedCase) throws {
 		try expectPrinted(testCase)
 	}

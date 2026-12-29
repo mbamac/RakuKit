@@ -115,10 +115,8 @@ struct SignatureKnownGapProgramTests {
 	]
 
 	@Test("a value of an enumeration after the arrow", arguments: SignatureKnownGapProgramTests.enumReturnCases)
-	func enumReturn(_ testCase: PrintedCase) {
-		withKnownIssue("values of an enumeration have no type of their own yet") {
-			try expectListProgram(testCase)
-		}
+	func enumReturn(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let associativeCases: [PrintedCase] = [

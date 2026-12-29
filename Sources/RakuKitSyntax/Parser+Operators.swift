@@ -1376,12 +1376,14 @@ extension Parser {
 	///
 	/// The arguments follow the way they follow the name of a method: in
 	/// parentheses directly after the variable, or after a colon and space.
+	/// - Parameter sigil: The sigil the variable has to have: `$`, or `&`
+	///   for code kept in an attribute, as in `self.&!m()` and `$x.&.m()`.
 	/// - Returns: The call, or nil (with the cursor unmoved) when no
 	///   variable follows the dot.
 	@inline(never)
-	mutating func parseVariableCodeCall(dotStart: Int) throws -> PostfixOperation? {
+	mutating func parseVariableCodeCall(dotStart: Int, sigil: Sigil = .scalar) throws -> PostfixOperation? {
 		lexer.advance()
-		guard let variable = lexer.scanVariable(), variable.sigil == .scalar else {
+		guard let variable = lexer.scanVariable(), variable.sigil == sigil else {
 			lexer.position = dotStart
 			return nil
 		}

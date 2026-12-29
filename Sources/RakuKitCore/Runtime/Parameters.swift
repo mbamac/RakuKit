@@ -50,27 +50,17 @@ enum CoreParameterSupport {
 
 	// How many values the enumeration a type object stands for has, as a
 	// declaration of an array with that type for a size counts them: two
-	// for `Bool`, and for an enumeration of a program the variables of
-	// its package (`E::key`). Nil for any other type.
+	// for `Bool`, and for any other enumeration the number of its keys.
+	// Nil for any other type, and for an enumeration without keys.
 	static func enumerationSize(_ runtime: inout Runtime, _ type: Value) -> Int? {
 		let enumeration = runtime.heap.typeID(of: type)
 		if enumeration == .bool {
 			return 2
 		}
-		guard runtime.types.isSubtype(enumeration, of: runtime.classSupport.enumerationType),
-			enumeration != runtime.classSupport.enumerationType
-		else {
+		guard let keys = runtime.enumerationSize(of: enumeration), keys > 0 else {
 			return nil
 		}
-		let prefix = runtime.types.name(of: enumeration) + "::"
-		var keys = 0
-		for symbol in runtime.globals.keys {
-			let name = runtime.symbols.name(of: symbol)
-			if name.hasPrefix(prefix), !name.dropFirst(prefix.count).contains(":") {
-				keys += 1
-			}
-		}
-		return keys > 0 ? keys : nil
+		return keys
 	}
 
 	// See `Runtime.shapeFitsRoutineName`.

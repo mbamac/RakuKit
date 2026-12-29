@@ -341,6 +341,7 @@ extension SnapshotWriter {
 		text(attribute.requiredReason)
 		plain(attribute.declaration.definedness.rawValue)
 		flag(attribute.delegatesAll)
+		plain(attribute.declaration.build.rawValue)
 	}
 
 	mutating func classRecord(_ info: ClassRecord) {
@@ -484,6 +485,10 @@ extension SnapshotReader {
 		}
 		record.declaration.definedness = definedness
 		record.delegatesAll = try flag()
+		guard let build = AttributeBuild(rawValue: try plain(UInt8.self)) else {
+			throw SnapshotCodingFailure()
+		}
+		record.declaration.build = build
 		return record
 	}
 

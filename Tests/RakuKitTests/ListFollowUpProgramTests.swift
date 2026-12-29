@@ -90,11 +90,7 @@ struct EnumerationValueProgramTests {
 		PrintedCase(#"my enum A <a b c>; say A.pick(*).sort.raku"#, "(A::a, A::b, A::c).Seq\n"),
 	]
 
-	@Test(
-		"the values taken from the type are values of the type",
-		.disabled("the values of an enumeration are not kept as values of its type yet"),
-		arguments: EnumerationValueProgramTests.cases
-	)
+	@Test("the values taken from the type are values of the type", arguments: EnumerationValueProgramTests.cases)
 	func typed(_ testCase: PrintedCase) throws {
 		try expectListProgram(testCase)
 	}

@@ -664,7 +664,7 @@ struct SubsetParserTests {
 	}
 
 	@Test("forms of subsets outside the supported subset are not yet implemented", arguments: [
-		"subset :: of Int", "subset Pos:ver<1> of Int",
+		"subset Pos:ver<1> of Int",
 	])
 	func notYetImplemented(code: String) {
 		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")

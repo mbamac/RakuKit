@@ -48,16 +48,24 @@ extension CodeGenerator {
 			try emitCall(.native(native), arguments, at: position, into: target, &runtime)
 		case .definiteType(let constraint):
 			try emitDefiniteType(constraint, at: position, into: target, &runtime)
+		case .coercionType(let constraint):
+			try emitCoercionTypeTerm(constraint, at: position, into: target, &runtime)
 		case .packageLookup(let lookup):
 			try emitPackageLookup(lookup, at: position, into: target, &runtime)
 		case .enumDeclaration(let declaration):
 			// The values of the keys were given at the entry of the scope;
-			// where the declaration stands it is its type object.
+			// where the declaration stands, with a name or without, it
+			// is a map from each key to what its value holds. The type
+			// is what the name stands for.
 			guard let type = enumTypes[declaration.nameRange.lowerBound] else {
 				throw notYetImplemented("An enumeration declared in code that runs while the program is read", at: position)
 			}
+			guard let native = runtime.findRoutine(Runtime.enumerationMapRoutineName) else {
+				throw internalError("The runtime cannot list an enumeration", at: position)
+			}
 			let pooled = builder.constant(typeObject: type)
 			builder.emit(.loadConst, target, pooled)
+			builder.emitCallNative(native, target, argumentCount: 1)
 		case .match(let literal):
 			try emitMatch(literal, at: position, into: target, &runtime)
 		case .callerChain:
@@ -334,7 +342,8 @@ extension CodeGenerator {
 					let types = try declaredVariableTypes(type, &runtime)
 					descriptor = builder.constant(
 						descriptorWithConstraint: types.constraint, defaultType: types.initial, name: name,
-						definedness: CodeGenerator.descriptorDefinedness(of: type))
+						// A coercion asks itself about the value it makes.
+						definedness: type.coercionSource != nil ? .any : CodeGenerator.descriptorDefinedness(of: type))
 				}
 			}
 			builder.emit(.newScalar, target, descriptor)
@@ -397,7 +406,9 @@ extension CodeGenerator {
 			let initial = Value.object(runtime.types.typeObject(of: types.initial))
 			let descriptor = runtime.makeDescriptor(
 				constraint: types.constraint, defaultValue: initial, name: name,
-				definedness: CodeGenerator.descriptorDefinedness(of: type))
+				// What a coercion asks about being defined is asked of the
+				// value it makes, by the coercion itself.
+				definedness: type.coercionSource != nil ? .any : CodeGenerator.descriptorDefinedness(of: type))
 			runtime.heap.protect(.object(descriptor))
 			storage = runtime.makeScalar(descriptor: descriptor)
 		} else {
@@ -475,7 +486,9 @@ extension CodeGenerator {
 			plain.scope = .my
 		}
 		let range = declaration.variable.range
-		if let value = traits.defaultValue {
+		if let value = traits.defaultValue, declaration.type?.coercionSource == nil {
+			// A type that coerces takes a default of another type: the
+			// variable reads as what the coercion makes of it.
 			try checkDefaultTrait(value, of: declaration, runtime)
 		}
 		for phaser in traits.phasers {
@@ -771,29 +784,115 @@ extension CodeGenerator {
 
 	// Declares every enumeration of the unit in the runtime. The scope a
 	// declaration stands in knows the type under the name as written.
-	mutating func declareEnums(_ statements: [Statement], _ runtime: inout Runtime) throws {
-		for declaration in TreeSurvey.enums(in: statements, everywhere: true) {
+	// Declaring them again does nothing: an attribute or a subset of the
+	// unit may need the types before the unit itself comes to them.
+	//
+	// The enumerations come already found: whoever walks the tree of the
+	// unit for its types has them at hand, and the tree is not walked a
+	// second time for them.
+	mutating func declareEnums(found: [EnumDeclaration], _ runtime: inout Runtime) throws {
+		for declaration in found {
 			let position = declaration.nameRange.lowerBound
+			if enumTypes[position] != nil {
+				continue
+			}
 			let outer = environment.scope(ofTypeDeclaredAt: position) ?? environment.unitScope
-			let name = environment.packagePrefix(of: outer) + declaration.name.text
-			guard let type = try? runtime.declareEnumeration(name: name) else {
+			// The type calls itself by the name as written, one without
+			// a name by none. With the packages around it the name is
+			// what a lookup finds the type under and where its keys are
+			// kept; an enumeration declared with `my` belongs to no
+			// package.
+			let name = declaration.isAnonymous ? "" : declaration.name.text
+			var path = declaration.name.text
+			if !declaration.isAnonymous && declaration.scope != .my {
+				path = environment.packagePrefix(of: outer) + path
+			}
+			let base = try enumBase(declaration, from: outer, &runtime)
+			guard
+				let type = try? runtime.declareEnumeration(name: name, path: path, base: base.type, fixesBase: base.isWritten)
+			else {
 				throw internalError("The enumeration '\(declaration.name.text)' cannot be declared", at: position)
 			}
-			environment.setClass(type, named: declaration.name.text, in: outer)
+			if !declaration.isAnonymous && !declaration.isDetached {
+				environment.setClass(type, named: declaration.name.text, in: outer)
+			}
 			enumTypes[position] = type
+			unitEnumKeys[type.raw] = declaration.keys
+			if declaration.compileTimeValue == nil, case .wordList = declaration.values.kind {
+				plainUnitEnums.insert(type.raw)
+			}
 		}
 	}
 
-	// The keys of an enumeration with the value written for each, in
-	// source order; nil for a key that takes the value after the one in
-	// front of it.
-	func enumItems(_ declaration: EnumDeclaration) throws -> [(key: String, value: Expr?)] {
+	// The type the values of an enumeration have: the one written in
+	// front of `enum`, which every value then has to be of; else as far
+	// as the source tells, that of the value of the first key, `Int` for
+	// a key without one. Without a written type a guess is enough: the
+	// first value the enumeration is given corrects it.
+	func enumBase(
+		_ declaration: EnumDeclaration, from scope: ScopeID, _ runtime: inout Runtime
+	) throws -> (type: TypeID, isWritten: Bool) {
+		if let written = declaration.baseType {
+			guard written.arguments == nil, written.native == nil, written.coercionSource == nil,
+				let found = typeID(named: written.name.text, from: scope, runtime), !runtime.types.isRole(found),
+				!runtime.types.isSubset(found)
+			else {
+				throw notYetImplemented("An enumeration of the type '\(written.text)'", at: written.range.lowerBound)
+			}
+			return (type: found, isWritten: true)
+		}
+		guard let items = try? enumItems(declaration, &runtime), let first = items.first else {
+			return (type: .int, isWritten: false)
+		}
+		switch first.value {
+		case .written(let value):
+			if case .string = value.kind {
+				return (type: .str, isWritten: false)
+			}
+		case .computed(let value):
+			return (type: runtime.heap.typeID(of: value), isWritten: false)
+		case .none:
+			break
+		}
+		return (type: .int, isWritten: false)
+	}
+
+	// How one key of an enumeration gets its value.
+	enum EnumItemValue {
+		// What follows the value of the key in front of it; zero for
+		// the first key.
+		case none
+		// An expression of the declaration.
+		case written(Expr)
+		// A value computed while the program was read, which the
+		// environment keeps alive.
+		case computed(Value)
+	}
+
+	// The keys of an enumeration with the value each is given, in source
+	// order: read from the text where it spells the keys out, and from
+	// what the environment computed where it does not.
+	func enumItems(_ declaration: EnumDeclaration, _ runtime: inout Runtime) throws -> [(key: String, value: EnumItemValue)] {
 		let position = declaration.values.range.lowerBound
-		var items: [(key: String, value: Expr?)] = []
+		var items: [(key: String, value: EnumItemValue)] = []
+		if let computed = declaration.compileTimeValue {
+			// Two slots for each key: its name, and its value or `Nil`.
+			guard let entries = environment.compileTimeValue(computed), entries.isObject, runtime.heap.isList(entries) else {
+				throw notYetImplemented("Enumeration keys that are not written out", at: position)
+			}
+			var slot = 0
+			while slot + 1 < runtime.heap.listCount(entries.ref) {
+				let key = runtime.heap.string(of: runtime.heap.elementValue(entries.ref, Int64(slot)))
+				let value = runtime.heap.elementValue(entries.ref, Int64(slot + 1))
+				items.append((key: key, value: value == runtime.nilValue ? .none : .computed(value)))
+				slot += 2
+			}
+			return items
+		}
 		switch declaration.values.kind {
 		case .wordList(let list):
 			for word in list.words {
-				items.append((key: word, value: nil))
+				items.append((key: word, value: .none))
 			}
 		case .parentheses(let statements):
 			if statements.isEmpty {
@@ -809,17 +908,17 @@ extension CodeGenerator {
 			for element in elements {
 				switch element.kind {
 				case .string(let key):
-					items.append((key: key, value: nil))
+					items.append((key: key, value: .none))
 				case .pair(let pair):
-					items.append((key: pair.key, value: pair.value))
+					items.append((key: pair.key, value: .written(pair.value)))
 				case .infix(let reference, let left, let right):
 					guard reference.canonicalSymbol == "=>", case .string(let key) = left.kind else {
 						throw notYetImplemented("An enumeration with a key that is not written out", at: element.range.lowerBound)
 					}
-					items.append((key: key, value: right))
+					items.append((key: key, value: .written(right)))
 				case .wordList(let list):
 					for word in list.words {
-						items.append((key: word, value: nil))
+						items.append((key: word, value: .none))
 					}
 				default:
 					throw notYetImplemented("An enumeration with a key that is not written out", at: element.range.lowerBound)
@@ -836,44 +935,106 @@ extension CodeGenerator {
 
 	// Gives the keys of the enumerations a scope declares their values,
 	// at the entry of the scope: a key is a name without a sigil, kept in
-	// a cell like a constant. A key without a value of its own gets the
-	// value after that of the key in front of it, the first one zero.
+	// a cell like a constant. The value of a key is an object of the
+	// enumeration, which the runtime makes the first time the scope is
+	// entered and hands out again every other time; a key without a value
+	// of its own gets what follows that of the key in front of it, the
+	// first one zero.
 	@inline(never)
 	mutating func emitEnumValues(of scope: ScopeID, _ enums: [EnumDeclaration], _ runtime: inout Runtime) throws {
+		var poisoned = CodeGenerator.poisonedEnumKeys(enums)
+		if !enums.isEmpty {
+			// A key that is the name of a class of the scope already is
+			// left to the class, and stands for a value only when it is
+			// written with its enumeration.
+			var classNames: Set<String> = []
+			for known in environment.typesKnown(in: scope) where !CodeGenerator.isEnumeration(known.type, runtime) {
+				classNames.insert(known.name)
+			}
+			for declaration in enums {
+				for key in declaration.keys where classNames.contains(key) {
+					poisoned[key] = declaration.isAnonymous ? "" : declaration.name.text
+				}
+			}
+			if exportingModule != nil {
+				try refuseSharedExports(enums)
+			}
+		}
 		for declaration in enums {
 			let position = declaration.nameRange.lowerBound
-			let items = try enumItems(declaration)
+			let items = try enumItems(declaration, &runtime)
 			let mark = nextRegister
-			let window = try allocate(2, at: position)
+			let window = try allocate(4, at: position)
 			let last = try allocate(at: position)
 			var hasLast = false
-			for item in items {
+			// The package around the declaration, which keeps the keys of
+			// an enumeration that is not lexical under their bare names
+			// too (`A::key` beside `A::E::key`).
+			let package = declaration.scope == .my ? "" : packagePrefix(of: scope)
+			// The traits of the program run in the order of the source:
+			// those of the subsets written in front of this enumeration
+			// first.
+			try emitPendingSubsetTraits(before: position, &runtime)
+			setLine(position)
+			if let type = enumTypes[position] {
+				try emitEnumCompletion(declaration, items, of: type, window, last, &runtime)
+			}
+			for (index, item) in items.enumerated() {
 				guard let location = locate(item.key) else {
 					throw internalError("The name '\(item.key)' has no storage", at: position)
 				}
 				setLine(position)
-				if let value = item.value {
-					try emitValue(value, into: last, &runtime)
-				} else if hasLast {
-					builder.emit(.addImm, last, last, immediate: 1)
+				if let type = enumTypes[position] {
+					// The value the enumeration has for the key by now.
+					try emitEnumKey(item.key, at: index, of: type, written: false, window, last, position, &runtime)
 				} else {
-					builder.emitLoadInt(last, 0)
+					// No type stands behind the keys: plain values.
+					switch item.value {
+					case .written(let value):
+						try emitValue(value, into: last, &runtime)
+					case .computed(let value):
+						let held = builder.constant(rooted: value)
+						builder.emit(.loadConst, last, held)
+					case .none:
+						if hasLast {
+							builder.emit(.addImm, last, last, immediate: 1)
+						} else {
+							builder.emitLoadInt(last, 0)
+						}
+					}
 				}
 				hasLast = true
 				// The cell itself, from the register or from the captures.
-				emitLoad(location, into: window)
-				builder.emit(.move, window.advanced(by: 1), last)
+				// A name several enumerations of the scope declare stands
+				// for none of their values: for a failure that says so
+				// when the name is used.
+				if let owner = poisoned[item.key] {
+					try emitPoisonedAlias(item.key, of: owner, into: window, at: position, &runtime)
+					let failure = try allocate(at: position)
+					builder.emit(.move, failure, window)
+					emitLoad(location, into: window)
+					builder.emit(.move, window.advanced(by: 1), failure)
+				} else {
+					emitLoad(location, into: window)
+					builder.emit(.move, window.advanced(by: 1), last)
+				}
 				builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
 				if let type = enumTypes[position] {
 					// The key belongs to the package of the enumeration as
 					// well, under its bare name: that is where a name
 					// written with the package (`E::key`) and whoever asks
 					// the package for its values find it.
-					let container = runtime.globalVariable(runtime.types.name(of: type) + "::" + item.key)
-					let home = builder.constant(rooted: container)
-					builder.emit(.loadConst, window, home)
-					builder.emit(.move, window.advanced(by: 1), last)
-					builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+					var homes = [runtime.enumerationPath(of: type) + "::" + item.key]
+					if !package.isEmpty {
+						homes.append(package + item.key)
+					}
+					for name in homes {
+						let container = runtime.globalVariable(name)
+						let home = builder.constant(rooted: container)
+						builder.emit(.loadConst, window, home)
+						builder.emit(.move, window.advanced(by: 1), last)
+						builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+					}
 				}
 				if let export = declaration.export, let module = exportingModule {
 					// Declared `is export` in the unit of a module: each
@@ -892,6 +1053,129 @@ extension CodeGenerator {
 			}
 			release(to: mark)
 		}
+		// The subsets written behind the last enumeration of the scope.
+		try emitPendingSubsetTraits(before: Int.max, &runtime)
+	}
+
+	// Refuses a key two exported enumerations of a scope share: whoever
+	// uses the module could be given only one of the two values.
+	@inline(never)
+	func refuseSharedExports(_ enums: [EnumDeclaration]) throws {
+		var exported: Set<String> = []
+		for declaration in enums where declaration.export != nil {
+			for key in Set(declaration.keys).sorted() where !exported.insert(key).inserted {
+				throw SyntaxError(
+					.custom(
+						typeName: "X::Export::NameClash",
+						fields: [SyntaxError.Field("symbol", .string(key))],
+						message: "A symbol '\(key)' has already been exported"
+					),
+					at: declaration.nameRange.lowerBound,
+					in: source
+				)
+			}
+		}
+	}
+
+	// The keys that more than one enumeration of a scope declares, or one
+	// enumeration twice, each with the name of the last enumeration that
+	// declares it.
+	static func poisonedEnumKeys(_ enums: [EnumDeclaration]) -> [String: String] {
+		var owners: [String: String] = [:]
+		var repeated: Set<String> = []
+		for declaration in enums {
+			for key in declaration.keys {
+				if owners[key] != nil {
+					repeated.insert(key)
+				}
+				owners[key] = declaration.isAnonymous ? "" : declaration.name.text
+			}
+		}
+		var poisoned: [String: String] = [:]
+		for key in repeated {
+			poisoned[key] = owners[key] ?? ""
+		}
+		return poisoned
+	}
+
+	// What a key declared by several enumerations stands for, into the
+	// register `window`, which is the first of two free ones.
+	@inline(never)
+	mutating func emitPoisonedAlias(_ key: String, of owner: String, into window: Register, at position: Int, _ runtime: inout Runtime) throws {
+		guard let native = runtime.findRoutine(Runtime.poisonedAliasRoutineName) else {
+			throw internalError("The runtime cannot tell of a key of several enumerations", at: position)
+		}
+		let alias = builder.constant(string: key)
+		builder.emit(.loadConst, window, alias)
+		let package = builder.constant(string: owner)
+		builder.emit(.loadConst, window.advanced(by: 1), package)
+		builder.emitCallNative(native, window, argumentCount: 2)
+	}
+
+	// Gives an enumeration its keys, the first time the code runs: the
+	// traits of the program on the type, which has no value yet, then the
+	// value of each key in order, each computed once. Every later time
+	// the enumeration is complete and all of this is jumped over.
+	@inline(never)
+	mutating func emitEnumCompletion(
+		_ declaration: EnumDeclaration, _ items: [(key: String, value: EnumItemValue)], of type: TypeID, _ window: Register,
+		_ last: Register, _ runtime: inout Runtime
+	) throws {
+		let position = declaration.nameRange.lowerBound
+		guard let sealed = runtime.findRoutine(Runtime.enumerationSealedRoutineName),
+			let seal = runtime.findRoutine(Runtime.enumerationSealRoutineName)
+		else {
+			throw internalError("The runtime cannot complete an enumeration", at: position)
+		}
+		let done = builder.newLabel()
+		let pooled = builder.constant(typeObject: type)
+		builder.emit(.loadConst, window, pooled)
+		builder.emitCallNative(sealed, window, argumentCount: 1)
+		builder.emitJump(.jumpIfTrue, window, to: done)
+		if !declaration.customTraits.isEmpty {
+			builder.emit(.loadConst, last, pooled)
+			try emitProgramTraits(declaration.customTraits, on: last, declaring: "enum", expecting: "", &runtime)
+		}
+		for (index, item) in items.enumerated() {
+			var isWritten = true
+			switch item.value {
+			case .none:
+				isWritten = false
+			case .written(let value):
+				try emitValue(value, into: last, &runtime)
+			case .computed(let value):
+				let held = builder.constant(rooted: value)
+				builder.emit(.loadConst, last, held)
+			}
+			try emitEnumKey(item.key, at: index, of: type, written: isWritten, window, last, position, &runtime)
+		}
+		builder.emit(.loadConst, window, pooled)
+		builder.emitCallNative(seal, window, argumentCount: 1)
+		builder.bind(done)
+	}
+
+	// Asks the runtime for the value of one key of an enumeration, which
+	// makes it the first time: the type, the position of the key and its
+	// name go into the window, with the value written for the key (in
+	// `last`) when there is one. The value comes back into `last`.
+	@inline(never)
+	mutating func emitEnumKey(
+		_ key: String, at index: Int, of type: TypeID, written: Bool, _ window: Register, _ last: Register, _ position: Int,
+		_ runtime: inout Runtime
+	) throws {
+		guard let native = runtime.findRoutine(Runtime.enumerationKeyRoutineName) else {
+			throw internalError("The runtime cannot give an enumeration its keys", at: position)
+		}
+		let pooled = builder.constant(typeObject: type)
+		builder.emit(.loadConst, window, pooled)
+		builder.emitLoadInt(window.advanced(by: 1), Int64(index))
+		let name = builder.constant(string: key)
+		builder.emit(.loadConst, window.advanced(by: 2), name)
+		if written {
+			builder.emit(.move, window.advanced(by: 3), last)
+		}
+		builder.emitCallNative(native, window, argumentCount: written ? 4 : 3)
+		builder.emit(.move, last, window)
 	}
 
 	// MARK: m// and the value of a smartmatch
@@ -953,7 +1237,8 @@ extension CodeGenerator {
 		case .regex:
 			// The match, or the junction of the matches of a junction.
 			return
-		case .integer, .decimal, .floating, .string, .interpolated, .typeName, .wordList, .definiteType, .parameterizedType:
+		case .integer, .decimal, .floating, .string, .interpolated, .typeName, .wordList, .definiteType, .coercionType,
+			.parameterizedType:
 			// The answer is a truth value, except for a left side that is
 			// a junction: each of its values was asked, and the match is
 			// the truth of the junction of the answers.

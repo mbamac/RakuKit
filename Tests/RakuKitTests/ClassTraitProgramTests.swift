@@ -68,10 +68,8 @@ struct ClassTraitProgramTests {
 	]
 
 	@Test("is rw makes a class attribute writable", arguments: ClassTraitProgramTests.writableClassAttributeCases)
-	func writableClassAttribute(_ testCase: PrintedCase) {
-		withKnownIssue("class attributes declared with my are not supported") {
-			try expectListProgram(testCase)
-		}
+	func writableClassAttribute(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let rolesAsParentCases: [PrintedCase] = [

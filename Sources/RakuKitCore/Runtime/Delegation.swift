@@ -9,10 +9,45 @@
 // arguments as they were passed. The attribute is read from its slot, at
 // every call anew.
 //
-// A `handles` with names is no matter of the runtime: it makes methods of
-// the class, which the generator writes.
+// An attribute declared with anything else than one `*` answers for some
+// names only (`handles /^x/`, `handles SomeRole`) or for all of them
+// (`handles **`). Its class then also has a private method the generator
+// has written, found by the name of the attribute, which is asked about
+// every name. The class keeps it as it keeps any other private method, so
+// the record of the attribute did not have to grow for it.
+//
+// A `handles` with names written out is no matter of the runtime: it makes
+// methods of the class, which the generator writes. Names that are computed
+// (`handles @names`) are turned into the same methods here, once, while the
+// class is built (`delegateNames(in:toAttribute:)`).
 
 extension Runtime {
+	/// The name of the native function that tells whether a value written
+	/// after `handles` takes the name of a method. Three arguments: the
+	/// value, the name, a `Str`, and whether the value of the attribute
+	/// has the method; returns a `Bool`. Registered by the library. No
+	/// program can write the name.
+	public static let delegationSelectorRoutineName = "selects a method to delegate"
+
+	/// The name of the native function that gives a class the methods a
+	/// computed value after `handles` names. Two arguments: the key of the
+	/// attribute and the value; returns the list of what in the value is
+	/// no name (``delegateNames(in:toAttribute:)``). Registered by the
+	/// library. No program can write the name.
+	public static let delegateNamesRoutineName = "delegate the methods named"
+
+	/// The name of the private method that says which missing methods an
+	/// attribute answers for. It takes the invocant, the name of the
+	/// method, a `Str`, and whether the value of the attribute has it.
+	/// Without such a method the attribute answers for what its value has.
+	/// No program can write the name.
+	///
+	/// - Parameter attribute: The name of the attribute with its sigil and
+	///   the twigil `!`.
+	public static func delegationJudge(for attribute: String) -> String {
+		"handles of " + attribute
+	}
+
 	/// The name of the native function that marks an attribute as one that
 	/// answers for the methods its class does not have. One argument, the
 	/// key of the attribute, which it returns. No program can write it.
@@ -37,10 +72,9 @@ extension Runtime {
 		types.delegateAll(toAttribute: index, of: owner)
 	}
 
-	// The first attribute of a class that is marked and whose value, in an
-	// object, has a method of a name; nil when there is none. The object
-	// lies in rooted memory. Fails for a type object when an attribute has
-	// to be read.
+	// The first attribute of a class that is marked and answers for a name
+	// in an object; nil when there is none. The object lies in rooted
+	// memory. Fails for a type object when an attribute has to be read.
 	mutating func delegatingAttribute(of object: Value, declaredBy owner: TypeID, for name: Symbol) throws(Raise) -> Int? {
 		guard let info = types.classInfo(owner) else {
 			return nil
@@ -49,13 +83,114 @@ extension Runtime {
 		while index < info.pointee.attributes.count {
 			if info.pointee.attributes[index].delegatesAll {
 				let target = try attributeValue(of: object, declaredBy: owner, index: index)
-				if findMethod(name, on: target).isPresent {
+				let hasMethod = findMethod(name, on: target).isPresent
+				if try attribute(index, of: owner, answersFor: name, of: object, hasMethod: hasMethod) {
 					return index
 				}
 			}
 			index += 1
 		}
 		return nil
+	}
+
+	// Whether a marked attribute answers for a name: what the method that
+	// judges it says, or, without one, whether its value has the method.
+	mutating func attribute(
+		_ index: Int, of owner: TypeID, answersFor name: Symbol, of object: Value, hasMethod: Bool
+	) throws(Raise) -> Bool {
+		guard let info = types.classInfo(owner), !info.pointee.privateMethods.isEmpty else {
+			return hasMethod
+		}
+		let variable = info.pointee.attributes[index].declaration.variableName
+		guard let judge = symbols.lookup(Runtime.delegationJudge(for: variable)) else {
+			return hasMethod
+		}
+		let code = types.privateMethod(judge, of: owner)
+		guard !code.isNull else {
+			return hasMethod
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let text = heap.keep(heap.makeStr(symbols.name(of: name)))
+		// The class keeps the method alive.
+		let answer = heap.keep(try call(.object(code), [object, text, .bool(hasMethod)]))
+		return try truth(of: answer)
+	}
+
+	/// Gives a class a method for every name in a value written after
+	/// `handles` that was computed while the class is built: a text names
+	/// a method of the class and of the value of the attribute, a pair
+	/// one of the class with the one it calls, and a list holds any
+	/// number of both. The value is read now; what becomes of a list
+	/// later is no matter of the class.
+	///
+	/// - Parameters:
+	///   - value: The value, in rooted memory; a container is read.
+	///   - key: The key of the attribute, an `Int`.
+	/// - Returns: A new list of what names no method and has to be asked
+	///   about a name instead; not rooted.
+	/// - Throws: ``Raise`` of class `X::Method::Duplicate` for a method
+	///   the class declares itself, and when `key` is the key of nothing.
+	public mutating func delegateNames(in value: Value, toAttribute key: Value) throws(Raise) -> Value {
+		let place = try CoreClasses.keyArgument(&self, key, Runtime.delegateNamesRoutineName)
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let rest = heap.keep(makeEmptyList())
+		try delegateNames(in: value, toAttribute: place.index, of: place.owner, collecting: rest)
+		return rest
+	}
+
+	// The same for a value or an element of it. `rest` gets what is no
+	// name. Both are rooted by the caller.
+	mutating func delegateNames(in value: Value, toAttribute index: Int, of owner: TypeID, collecting rest: Value) throws(Raise) {
+		let content = heap.decont(value)
+		guard heap.isInstance(content) else {
+			listPush(rest, content)
+			return
+		}
+		if heap.isStr(content) {
+			let name = heap.string(of: content)
+			try addDelegate(name, calling: name, onAttribute: index, of: owner)
+		} else if heap.isPair(content) {
+			let name = try stringify(heap.pairKey(content.ref))
+			let target = try stringify(heap.pairValue(content.ref))
+			try addDelegate(name, calling: target, onAttribute: index, of: owner)
+		} else if heap.isList(content) {
+			// One level of the native stack for every list in a list.
+			try requireNativeStack()
+			var element = 0
+			while element < heap.listCount(content.ref) {
+				try delegateNames(in: listValue(content.ref, element), toAttribute: index, of: owner, collecting: rest)
+				element += 1
+			}
+		} else {
+			listPush(rest, content)
+		}
+	}
+
+	// Gives a class one method that calls another by name on the value of
+	// an attribute.
+	mutating func addDelegate(_ name: String, calling target: String, onAttribute index: Int, of owner: TypeID) throws(Raise) {
+		let symbol = symbols.intern(name)
+		let own = types.ownMethod(symbol, of: owner)
+		if own.kind == .code, let info = types.classInfo(owner),
+			!info.pointee.roleMethods.contains(where: { $0.name == symbol && $0.code == own.code })
+		{
+			// A method a role brought gives way to one of the class.
+			let typeName = types.name(of: owner)
+			throw raise(
+				ExceptionName("X::Method::Duplicate"),
+				"Package '\(typeName)' already has a method '\(name)' (did you mean to declare a multi method?)",
+				fields: [
+					FaultField("method-type", .string("method")), FaultField("method", .string(name)),
+					FaultField("typename", .string(typeName)),
+				]
+			)
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		let method = heap.keep(delegatingCallee(symbols.intern(target), declaredBy: owner, index: index))
+		try addCodeMethod(name, to: owner, method)
 	}
 
 	// A closure that calls a method by name on the value of an attribute

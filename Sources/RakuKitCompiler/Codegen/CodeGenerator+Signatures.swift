@@ -59,13 +59,47 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
+	// The enumeration of the unit a parameter written as a value names a
+	// key of, with that key: `sub f(a)`, `sub f(E::a)`. Nil for any other
+	// parameter, and for a bare key that several enumerations declare,
+	// which stands for none of their values.
+	func enumerationOfLiteral(_ parameter: Parameter, _ runtime: borrowing Runtime) -> (type: TypeID, key: String)? {
+		guard parameter.isLiteral, parameter.type == nil, !unitEnumKeys.isEmpty, let first = parameter.constraints.first,
+			case .termName(let name) = first.expression.kind, let key = name.parts.last
+		else {
+			return nil
+		}
+		if name.parts.count > 1 {
+			let owner = Name(parts: Array(name.parts.dropLast()))
+			guard let type = typeID(named: owner.text, runtime), let keys = unitEnumKeys[type.raw], keys.contains(key) else {
+				return nil
+			}
+			return (type, key)
+		}
+		var found: TypeID? = nil
+		for (raw, keys) in unitEnumKeys where keys.contains(key) {
+			if found != nil {
+				return nil
+			}
+			found = TypeID(raw: raw)
+		}
+		guard let found else {
+			return nil
+		}
+		return (found, key)
+	}
+
 	// The type a parameter asks for, when it names one. `isNotLate` says
 	// that the caller has asked `lateType` about the type already, and
 	// that it is none: the question walks the scopes and is not asked
 	// twice for one parameter.
 	func parameterType(_ parameter: Parameter, _ runtime: borrowing Runtime, isNotLate: Bool = false) throws -> TypeID? {
 		guard let constraint = parameter.type else {
-			return nil
+			// A parameter written as a value of an enumeration (`sub f(a)`)
+			// takes values of that enumeration, as one written as a number
+			// takes numbers: the type orders it among `multi` candidates
+			// and words the failure of the binding.
+			return enumerationOfLiteral(parameter, runtime)?.type
 		}
 		if let native = constraint.native {
 			// The type the values of a native type have.
@@ -321,7 +355,7 @@ extension CodeGenerator {
 			if let lateSource = lateType(source, runtime) {
 				try emitLateType(lateSource, written: source, into: window.advanced(by: 4))
 			} else {
-				let found = try ensureWrittenType(source, from: lexicalScope, &runtime)
+				let found = try ensureWrittenType(source, from: lexicalScope, &runtime, asSource: true)
 				let pooled = builder.constant(typeObject: found)
 				builder.emit(.loadConst, window.advanced(by: 4), pooled)
 			}
@@ -455,11 +489,16 @@ extension CodeGenerator {
 		// Asked once for the parameter: the answer is the same for
 		// every question below.
 		let isLate = parameter.type != nil && lateType(parameter.type, runtime) != nil
-		if !isLate, let type = try parameterType(parameter, runtime, isNotLate: true) {
+		// A coercion into a native type (`int() $x`) is described as a
+		// parameter without a type: the binding would refuse what is no
+		// native value, and the argument has to reach the code of the
+		// callee, which says why nothing can be coerced into such a type.
+		let intoNative = coercesIntoNative(parameter)
+		if !isLate, !intoNative, let type = try parameterType(parameter, runtime, isNotLate: true) {
 			info.type = type
 			info.absentType = type
 		}
-		if let written = parameter.type, written.native != nil {
+		if !intoNative, let written = parameter.type, written.native != nil {
 			info.native = coreNative(written)
 		}
 		if parameter.type == nil, let first = parameter.constraints.first,
@@ -520,6 +559,14 @@ extension CodeGenerator {
 				// itself, as those of `Array[Int()]` are.
 				info.type = held
 				info.absentType = held
+			} else if info.sigil != .code, !isLate, written.arguments == nil, written.coercionSource == nil,
+				let named = typeID(named: written.name.text, runtime), runtime.types.isSubset(named)
+			{
+				// `S @a`, `S %h`: the elements are held to the subset
+				// itself or to one made from it, which the type table
+				// tells without asking a condition. An array held to the
+				// type the subset refines is not one of the subset.
+				info.type = named
 			}
 		}
 		switch parameter.kind {
@@ -833,6 +880,8 @@ extension CodeGenerator {
 			try emitLateTypedParameter(parameter, late, register, record: dispatchRecord, &runtime)
 		} else if parameter.type != nil, isCoerced(parameter.type, runtime) {
 			try emitParameterCoercion(parameter, register, record: dispatchRecord, refusingJunctions: refusingJunctions, &runtime)
+		} else if coercesIntoNative(parameter) {
+			try emitNativeParameterCoercion(parameter, register, &runtime)
 		}
 		// The argument as it came, for the shape a parameter that holds
 		// a copy is written with: the copy has none.
@@ -1327,7 +1376,7 @@ extension CodeGenerator {
 					.prefix, .postfix, .infix, .listInfix, .chain, .ternary, .methodCall, .wordList, .arrayComposer, .block,
 					.subscripted, .dimensionSubscript, .invocation, .pair, .hashComposer, .arrowBlock, .objectHashComposer,
 					.indirectMethodCall, .selfReference, .attributeVariable, .metaMethodCall, .contextualizer, .parameterizedType,
-					.qualifiedMethodCall, .capture, .definiteType, .whateverCode, .whateverParameter, .imaginary:
+					.qualifiedMethodCall, .capture, .definiteType, .coercionType, .whateverCode, .whateverParameter, .imaginary:
 					break
 				case .call(let call):
 					// These two end, or compile, the code around them.
@@ -1717,9 +1766,14 @@ extension CodeGenerator {
 		let row = try allocate(max(signature.parameters.count, 3), at: position)
 		try emitExpression(binding.value, into: row, &runtime)
 		builder.emit(.loadConst, row.advanced(by: 1), pooled)
-		builder.emitLoadInt(row.advanced(by: 2), 0)
+		// Assigned, the value on the right is a list of values even when
+		// it is one value alone.
+		builder.emitLoadInt(row.advanced(by: 2), binding.isAssignment ? Runtime.bindingIsAssignment : 0)
 		setLine(binding.operatorRange.lowerBound)
 		builder.emitCallNative(runtime.bindingIntrinsics.bindSignature, row, argumentCount: 3)
+		let outerFailure = conditionsFailAsAssignment
+		conditionsFailAsAssignment = binding.isAssignment
+		defer { conditionsFailAsAssignment = outerFailure }
 		for (index, parameter) in signature.parameters.enumerated() {
 			try emitDeclaredParameter(parameter, row.advanced(by: index), &runtime)
 		}
@@ -1769,6 +1823,8 @@ extension CodeGenerator {
 			try emitLateTypedParameter(parameter, late, register, record: nil, &runtime)
 		} else if parameter.type != nil, isCoerced(parameter.type, runtime) {
 			try emitParameterCoercion(parameter, register, record: nil, &runtime)
+		} else if coercesIntoNative(parameter) {
+			try emitNativeParameterCoercion(parameter, register, &runtime)
 		}
 		switch parameter.kind {
 		case .slurpy, .capture:
@@ -2178,7 +2234,14 @@ extension CodeGenerator {
 	// what is judged is only what can be told without running anything. A
 	// parameter that takes the rest, has a default value or is `is rw`
 	// ends the walk without a verdict.
-	func verdict(on arguments: [KnownArgument], against signature: Signature?, _ runtime: borrowing Runtime) -> CallVerdict {
+	//
+	// `judgingCoercions` is set for the candidates of a `multi`: a number
+	// or a string written out that is neither of the type a coercion ends
+	// in nor of the one it starts from is taken by no candidate. A routine
+	// with one body leaves that to the binding, which names the parameter.
+	func verdict(
+		on arguments: [KnownArgument], against signature: Signature?, _ runtime: borrowing Runtime, judgingCoercions: Bool = false
+	) -> CallVerdict {
 		var next = 0
 		// Set where an argument was taken without being judged: the call
 		// can still be told to have too many or too few of them.
@@ -2239,6 +2302,20 @@ extension CodeGenerator {
 				// Whether a value belongs to a subset, or does a role with
 				// these arguments, is known only when the call runs.
 				return .unknown
+			}
+			if let source = constraint.coercionSource {
+				// Whether the conversion works is known only when the
+				// call runs; what the coercion takes at all is known now.
+				guard judgingCoercions, CodeGenerator.isPlainLiteral(argument), let passed = argument.type,
+					constraint.native == nil, source.arguments == nil, source.native == nil, source.coercionSource == nil,
+					let target = typeID(named: constraint.name.text, runtime), let from = typeID(named: source.name.text, runtime)
+				else {
+					return .unknown
+				}
+				if from != .mu, !runtime.typeConforms(passed, to: target), !runtime.typeConforms(passed, to: from) {
+					return .never
+				}
+				continue
 			}
 			if let native = constraint.native {
 				// A native parameter takes a literal of its own kind. A
@@ -2413,7 +2490,8 @@ extension CodeGenerator {
 		}
 		for candidate in candidates
 		where verdict(
-			on: known, against: CodeGenerator.chosenBy(candidate.signature ?? candidate.body.implicitSignature), runtime) != .never
+			on: known, against: CodeGenerator.chosenBy(candidate.signature ?? candidate.body.implicitSignature), runtime,
+			judgingCoercions: true) != .never
 		{
 			return
 		}

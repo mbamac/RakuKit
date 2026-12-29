@@ -73,27 +73,32 @@ enum Ordering {
 		_ = defineEnumeration(&runtime, "Endian", [("NativeEndian", 0), ("LittleEndian", 1), ("BigEndian", 2)])
 	}
 
-	// Defines an enumeration whose values are integers, which follow one
-	// another, and gives its values. Each value is an object of the type
-	// that holds its number the way an `Int` object does, so arithmetic and
-	// numeric comparison take it for the number; its methods give its name.
-	// The keys are terms of their own, under the short name and the name
-	// with the type.
+	// Defines an enumeration whose values are integers and gives its
+	// values. Each value is an object of the type that holds its number the
+	// way an `Int` object does, so arithmetic and numeric comparison take it
+	// for the number. The type keeps the keys as every enumeration does, and
+	// its methods are those of all of them (`Enumerations.swift`), which
+	// stand in front of the ones of `Int`. The keys are terms of their own,
+	// under the short name and the name with the type.
 	static func defineEnumeration(
 		_ runtime: inout Runtime, _ typeName: String, _ keys: [(name: String, value: Int64)]
 	) -> [Value] {
-		var parents: [TypeID] = [.int]
-		if let enumeration = runtime.findType(named: "Enumeration") {
-			parents.append(enumeration)
-		}
-		guard let type = try? runtime.defineType(name: typeName, parents: parents) else {
+		guard let general = runtime.findType(named: Enumerations.typeName),
+			let type = try? runtime.defineType(name: typeName, parents: [general, .int])
+		else {
 			fatalError("RakuKit: the type \(typeName) cannot be defined")
 		}
+		runtime.registerEnumeration(type)
 		var made: [Value] = []
 		for key in keys {
-			let value = makeKey(&runtime, type, key.value)
+			let value = runtime.heap.makeIntObject(key.value, type: type)
 			_ = runtime.heap.addPermanentRoot(value)
 			made.append(value)
+			do {
+				try runtime.adoptEnumerationValue(value, key: key.name, payload: .int(key.value), into: type)
+			} catch {
+				fatalError("RakuKit: the enumeration \(typeName) does not take the key \(key.name)")
+			}
 			for name in [key.name, "\(typeName)::\(key.name)"] {
 				let container = runtime.globalVariable(name)
 				do {
@@ -103,86 +108,14 @@ enum Ordering {
 				}
 			}
 		}
-		// `.Str`, `.gist`, `.key` of a key: its name. The type object has none.
-		let keyName = { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
-			let invocant = runtime.heap.decont(arguments[0])
-			if Support.isTypeObject(runtime, invocant) {
-				return runtime.heap.makeStr(Support.typeObjectGist(runtime, invocant))
-			}
-			return runtime.heap.makeStr(name(runtime, invocant, keys))
-		}
-		runtime.addMethod("Str", to: type, keyName)
-		runtime.addMethod("gist", to: type, keyName)
-		runtime.addMethod("key", to: type, keyName)
-		runtime.addMethod("raku", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
-			let invocant = runtime.heap.decont(arguments[0])
-			if Support.isTypeObject(runtime, invocant) {
-				return runtime.heap.makeStr(typeName)
-			}
-			return runtime.heap.makeStr("\(typeName)::\(name(runtime, invocant, keys))")
-		}
-		runtime.addMethod("value", to: type, keyNumber)
-		runtime.addMethod("Int", to: type, keyNumber)
-		runtime.addMethod("Numeric", to: type, keyNumber)
-		runtime.addMethod("Real", to: type, keyNumber)
-		runtime.addMethod("kv", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
-			let scope = runtime.heap.openScope()
-			defer { runtime.heap.closeScope(scope) }
-			let key = runtime.heap.keep(runtime.heap.makeStr(name(runtime, arguments[0], keys)))
-			return runtime.makeList([key, .int(number(runtime, arguments[0]))])
-		}
-		runtime.addMethod("pair", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
-			let scope = runtime.heap.openScope()
-			defer { runtime.heap.closeScope(scope) }
-			let key = runtime.heap.keep(runtime.heap.makeStr(name(runtime, arguments[0], keys)))
-			return runtime.makePair(key: key, value: .int(number(runtime, arguments[0])))
-		}
-		// `.succ` and `.pred` step through the keys and stay at the last
-		// and the first one.
-		let first = keys[0].value
-		let last = keys[keys.count - 1].value
-		runtime.addMethod("succ", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
-			let next = number(runtime, try definiteKey(&runtime, arguments, "succ", typeName)) + 1
-			return made[Int(Swift.min(next, last) - first)]
-		}
-		runtime.addMethod("pred", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
-			let previous = number(runtime, try definiteKey(&runtime, arguments, "pred", typeName)) - 1
-			return made[Int(Swift.max(previous, first) - first)]
-		}
+		runtime.sealEnumeration(type)
 		return made
 	}
 
-	// The invocant of a method that needs a key, not the type object.
-	static func definiteKey(
-		_ runtime: inout Runtime, _ arguments: Arguments, _ method: String, _ typeName: String
-	) throws(Raise) -> Value {
-		let invocant = runtime.heap.decont(arguments[0])
-		if Support.isTypeObject(runtime, invocant) {
-			throw Support.typeObjectInvocant(&runtime, method, typeName, invocant)
-		}
-		return invocant
-	}
-
-	// One value of the enumeration: an object of its type that holds its
-	// number as an `Int` object does.
-	static func makeKey(_ runtime: inout Runtime, _ type: TypeID, _ number: Int64) -> Value {
-		runtime.heap.makeIntObject(number, type: type)
-	}
-
-	// The number of a key, and its name.
+	// The number of an `Order`; 0 for a value that is no small integer.
 	static func number(_ runtime: borrowing Runtime, _ key: Value) -> Int64 {
 		let plain = runtime.heap.plainInt(runtime.heap.decont(key))
 		return plain.isInt ? plain.intValue : 0
-	}
-
-	static func name(_ runtime: borrowing Runtime, _ key: Value, _ keys: [(name: String, value: Int64)]) -> String {
-		let value = number(runtime, key)
-		return keys.first { $0.value == value }?.name ?? String(value)
-	}
-
-	// `.value`, `.Int`, `.Numeric`: the number, as a plain `Int`.
-	static func keyNumber(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		.int(number(runtime, arguments[0]))
 	}
 
 	// MARK: cmp

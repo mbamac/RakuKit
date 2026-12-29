@@ -160,6 +160,11 @@ enum ValueIdentity {
 		if runtime.heap.header(of: value.ref).isTypeObject {
 			return (name + "|U\(value.ref.index)", true)
 		}
+		if let position = enumerationPosition(&runtime, value) {
+			// A value of an enumeration is the key it is: two keys that
+			// hold the same number are two values.
+			return (name + "|\(position)", true)
+		}
 		if runtime.isNumBox(value) {
 			// An instance of a class derived from `Num` is told by its
 			// number, as a `Num` is.
@@ -198,6 +203,17 @@ enum ValueIdentity {
 			return (text, true)
 		}
 		return (name + "|\(value.ref.index)", false)
+	}
+
+	/// Where a value stands in the enumeration it is of; nil for any other
+	/// value. The values of the types of the core, which have the lowest
+	/// numbers, are told by that number alone.
+	@inline(__always)
+	static func enumerationPosition(_ runtime: inout Runtime, _ value: Value) -> Int? {
+		guard value.isObject, runtime.heap.typeID(of: value).raw > TypeID.complex.raw else {
+			return nil
+		}
+		return runtime.enumerationPosition(of: value)?.index
 	}
 
 	// The identity of a capture: the identities of its positional
@@ -310,7 +326,8 @@ enum ValueIdentity {
 	/// they hold, not by where they live.
 	/// Types differ for `1 === 1.0` and `1 === True`; a `Num` compares its
 	/// bits, so `0e0` and `-0e0` differ while every NaN is identical, and
-	/// so does each part of a `Complex`.
+	/// so does each part of a `Complex`. A value of an enumeration is the
+	/// key it is, whatever it holds.
 	///
 	/// Pairs and captures whose identity cannot be told are not identical;
 	/// the only failures thrown are those of `Support.mustPassOn`.
@@ -333,6 +350,11 @@ enum ValueIdentity {
 		let rightIsType = Support.isTypeObject(runtime, b)
 		if leftIsType || rightIsType {
 			return false
+		}
+		// Of one enumeration: the same key, not the same number. Two
+		// copies of a value with a role mixed in are the same.
+		if let left = enumerationPosition(&runtime, a), let right = enumerationPosition(&runtime, b) {
+			return left == right
 		}
 		if runtime.heap.isStr(a) && runtime.heap.isStr(b) {
 			guard runtime.heap.string(of: a) == runtime.heap.string(of: b) else {

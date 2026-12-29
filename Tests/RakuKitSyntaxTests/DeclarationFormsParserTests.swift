@@ -302,11 +302,9 @@ struct EnumerationParserTests {
 		#expect(failure(of: "enum A <a>; enum A <b>")?.typeName == "X::Redeclaration")
 	}
 
-	@Test("forms outside the supported subset are not yet implemented", arguments: [
-		"enum <a b>", "enum A is foo <a b>", "enum A of Int <a b>", "enum A «a b»",
-	])
-	func notYetImplemented(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	@Test("a trait the program has not declared is taken for an unknown parent")
+	func unknownTrait() {
+		#expect(failure(of: "enum A is foo <a b>")?.typeName == "X::Inheritance::UnknownParent")
 	}
 
 	@Test("is export stands in the tree of an enumeration, with its tags")

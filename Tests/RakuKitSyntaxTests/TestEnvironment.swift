@@ -214,15 +214,27 @@ final class TestEnvironment: CompilationEnvironment {
 	/// What `use parameters` says in this environment; nil without the pragma.
 	var parametersDefinedness: TypeDefinedness?
 
+	/// What `use attributes` says in this environment; nil without the pragma.
+	var attributesDefinedness: TypeDefinedness?
+
 	func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness? {
 		switch kind {
 		case .variables:
 			return variablesDefinedness
 		case .parameters:
 			return parametersDefinedness
+		case .attributes:
+			return attributesDefinedness
 		default:
 			return nil
 		}
+	}
+
+	/// What `enumKeys` answers with; nil for an environment that cannot tell the keys.
+	var enumKeysAnswer: EvaluatedEnumKeys?
+
+	func enumKeys(of values: Expr, range: SourceRange) throws -> EvaluatedEnumKeys? {
+		return enumKeysAnswer
 	}
 
 	func evaluateAtCompileTime(_ phaser: StatementPrefix, range: SourceRange) throws -> CompileTimeValueID? {

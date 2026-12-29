@@ -131,10 +131,8 @@ struct AugmentProgramTests {
 	]
 
 	@Test("augmenting an enumeration", arguments: AugmentProgramTests.enumCases)
-	func enumeration(_ testCase: PrintedCase) {
-		withKnownIssue("an enumeration cannot be augmented as a class") {
-			try expectListProgram(testCase)
-		}
+	func enumeration(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	// Unlike the refusal the language gives, a method that a built-in type
@@ -234,10 +232,8 @@ struct AugmentProgramTests {
 	]
 
 	@Test("augment adds a class attribute", arguments: AugmentProgramTests.classAttributeCases)
-	func classAttribute(_ testCase: PrintedCase) {
-		withKnownIssue("class attributes declared with my are not supported") {
-			try expectListProgram(testCase)
-		}
+	func classAttribute(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let privateMethodCases: [PrintedCase] = [

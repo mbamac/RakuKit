@@ -1,0 +1,3 @@
+# Arrays and hashes of a subset type bind to typed parameters.
+~~ lives-ok { f(@a) }, 'Array of subset type as parameter to function';
+~~ lives-ok { a %h }, 'custom type checking ok';

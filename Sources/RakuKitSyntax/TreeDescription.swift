@@ -366,6 +366,9 @@ extension Expr {
 			for handled in attribute.handles {
 				parts.append("(handles \(handled.treeDescription))")
 			}
+			for role in attribute.roles {
+				parts.append("(does \(role.text))")
+			}
 			if let defaultValue = attribute.defaultValue {
 				parts.append("(= \(defaultValue.expression.treeDescription))")
 			}
@@ -459,11 +462,14 @@ extension Expr {
 			if let baseType = declaration.baseType {
 				head.append("of \(baseType.text)")
 			}
-			var parts = TreeText.export(declaration.export)
+			var parts = TreeText.export(declaration.export) + TreeText.customTraits(declaration.customTraits)
 			if let constraint = declaration.constraint {
 				parts.append("(where \(constraint.expression.treeDescription))")
 			}
 			return TreeText.list(head.joined(separator: " "), parts)
+		case .coercionType(let type):
+			// `(coercion Int(Str))`, with the arguments after it when there are any.
+			return TreeText.list("coercion \(type.text)", type.arguments.map { TreeText.arguments($0.list) } ?? [])
 		case .parameterizedType(let type):
 			// `(type-of R (type Int) "a")`: the name, then the arguments.
 			return TreeText.list("type-of \(type.name.text)", type.arguments.map { TreeText.arguments($0.list) } ?? [])
@@ -570,11 +576,20 @@ extension Expr {
 			if let scope = declaration.scope {
 				head.append(scope.rawValue)
 			}
+			if declaration.isDetached {
+				head.append("anon")
+			}
 			head.append("enum")
 			head.append(declaration.name.text)
+			if let baseType = declaration.baseType {
+				head.append("of \(baseType.text)")
+			}
+			for role in declaration.roles {
+				head.append("does \(role.text)")
+			}
 			return TreeText.list(
 				head.joined(separator: " "),
-				TreeText.export(declaration.export)
+				TreeText.export(declaration.export) + TreeText.customTraits(declaration.customTraits)
 					+ [TreeText.list("keys", declaration.keys), declaration.values.treeDescription])
 		case .match(let literal):
 			return "(match \(literal.pattern.treeDescription))"
@@ -586,9 +601,10 @@ extension Expr {
 		case .whateverParameter(let index):
 			return "(whatever-param \(index))"
 		case .signatureBinding(let binding):
-			// `(my (sig …) (:= value))`.
+			// `(my (sig …) (:= value))`, with `=` where that was written.
 			return TreeText.list(
-				binding.scope.rawValue, [binding.signature.treeDescription, "(:= \(binding.value.treeDescription))"])
+				binding.scope.rawValue,
+				[binding.signature.treeDescription, "(\(binding.isAssignment ? "=" : ":=") \(binding.value.treeDescription))"])
 		case .signatureLiteral(let literal):
 			return "(signature \(literal.signature.treeDescription))"
 		case .stubWithMessage(let stub, let message):
@@ -906,6 +922,9 @@ enum TreeText {
 	/// `(is default …)` and one `(will leave (arrow …))` for each block, in source order.
 	static func variableTraits(_ traits: VariableTraits) -> [String] {
 		var parts: [String] = []
+		if traits.hasClassAccessor {
+			parts.append("(accessor)")
+		}
 		if let shape = traits.shape {
 			// `(shape 2 3)`; empty brackets give `(shape)`.
 			parts.append(TreeText.list("shape", shape.dimensions.map { $0.treeDescription }))

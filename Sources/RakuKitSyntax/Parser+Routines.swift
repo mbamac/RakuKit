@@ -505,6 +505,11 @@ extension Parser {
 			return try parseClassDeclaration(
 				start: start, scope: nil, isGrammar: word.text == "grammar", isDetached: true)
 		}
+		if word.text == "enum" {
+			// Only the keys are declared, as for one written without a name.
+			lexer.position = word.end
+			return try parseEnumDeclaration(start: start, scope: nil, isDetached: true)
+		}
 		if word.text == "multi" {
 			throw makeError(
 				.custom(
@@ -736,10 +741,13 @@ extension Parser {
 	///
 	/// Nothing applied to the term belongs to the trait, so the brace
 	/// that opens the body of a method is not taken for a subscript.
-	/// - Parameter traitStart: Where the word `handles` starts.
+	/// - Parameters:
+	///   - traitStart: Where the word `handles` starts.
+	///   - takesBraces: Braces are the term, a hash or a block, as on an
+	///     attribute, where no body can follow.
 	@inline(never)
-	mutating func parseHandlesTerm(traitStart: Int) throws -> Expr {
-		if lexer.peek() == "{" {
+	mutating func parseHandlesTerm(traitStart: Int, takesBraces: Bool = false) throws -> Expr {
+		if lexer.peek() == "{" && !takesBraces {
 			// The body would be taken for what the trait names.
 			throw makeError(.missing(what: "block (apparently claimed by expression)"), at: lexer.position)
 		}
@@ -1436,7 +1444,7 @@ extension Parser {
 		var isType = false
 		if let (name, nameEnd) = peekQualifiedName(), name.text != "Nil" {
 			isType = isTypeName(name)
-			if !isType && !namesValue(name) {
+			if !isType && !namesValue(name) && !enumValueNames.contains(name.text) {
 				// A word that is neither a type nor a value.
 				throw makeError(.undeclared(what: "Type", symbol: name.text), at: nameEnd)
 			}
@@ -1510,6 +1518,11 @@ extension Parser {
 				kind = .typeName(name)
 			} else if environment.classify(name) == .term || (name.parts.count == 1 && Parser.valueWords.contains(name.parts[0])) {
 				kind = .termName(name)
+			} else if enumValueNames.contains(name.text) {
+				// `--> E::b`: a value of an enumeration of this text named
+				// with its enumeration, read as it is where a term stands.
+				let arguments = ArgumentList(arguments: [], range: SourceRange(nameEnd, nameEnd))
+				kind = .call(Call(name: name, nameRange: SourceRange(start, nameEnd), arguments: arguments))
 			}
 			if let kind {
 				lexer.position = nameEnd
@@ -1816,7 +1829,7 @@ extension Parser {
 		}
 		let kind: ExprKind
 		if element.coercionSource != nil {
-			throw notYetImplemented("Coercion types after 'of' in a type", at: elementStart)
+			kind = .coercionType(element)
 		} else if element.definedness != nil {
 			kind = .definiteType(element)
 		} else if element.arguments != nil {
@@ -2092,6 +2105,21 @@ extension Parser {
 			definedness = written
 			lexer.advance(2)
 			range = SourceRange(start, lexer.position)
+		}
+		// `::?CLASS() $x`: parentheses directly after make the class one
+		// that what is given is coerced to.
+		if let source = parseCoercionSuffix() {
+			range = SourceRange(start, lexer.position)
+			try lexer.skipWhitespace()
+			var target = Name(written)
+			if !isRole, let context = classContexts.last, context.kind == .class, !context.name.text.hasPrefix("<") {
+				// In a class the name stands for that class, which is
+				// known here by its own name: the coercion is then one
+				// into a type like any other. In a role the class is
+				// known only when the role is composed.
+				target = context.name
+			}
+			return TypeConstraint(name: target, definedness: definedness, coercionSource: source, range: range)
 		}
 		try lexer.skipWhitespace()
 		return TypeConstraint(name: Name(written), definedness: definedness, range: range)

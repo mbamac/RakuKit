@@ -28,6 +28,24 @@ extension CodeGenerator {
 	@inline(never)
 	func refuseUnsupportedForms(of declaration: ClassDeclaration, declaresNothing: Bool) throws {
 		let position = declaration.nameRange.lowerBound
+		// The variables of the class with a method that gives them, which
+		// `$!name` in the methods stands for.
+		try noteClassVariables(declaration.classVariables, of: declaration.body, inRole: false, at: position)
+		if let representation = declaration.representation {
+			// `is repr('CStruct')`: how the objects are laid out in memory
+			// shows in nothing a program can ask here, as long as the
+			// attributes keep the widths of their native types, which they
+			// do in every class. Any other layout stands for behaviour of
+			// its own and is refused.
+			var written = representation
+			if case .parentheses(let statements) = written.kind, statements.count == 1, case .expression(let only) = statements[0].kind {
+				written = only
+			}
+			let name = environment.writtenText(of: written)
+			guard name == "CStruct" || name == "P6opaque" else {
+				throw notYetImplemented("The trait 'is repr' with a representation other than 'CStruct' and 'P6opaque'", at: representation.range.lowerBound)
+			}
+		}
 		if declaresNothing && CompletedType.classDeclaration(declaration).isStub {
 			// Nothing can define a class that has no name to be defined
 			// under.
@@ -109,6 +127,7 @@ extension CodeGenerator {
 	// for.
 	@inline(never)
 	func refuseUnsupportedForms(of declaration: RoleDeclaration) throws {
+		try noteClassVariables(declaration.classVariables, of: declaration.body, inRole: true, at: declaration.nameRange.lowerBound)
 		for parent in declaration.parents where parent.arguments != nil {
 			throw notYetImplemented("A role declared with the parent '\(parent.text)'", at: parent.range.lowerBound)
 		}
@@ -171,23 +190,19 @@ extension CodeGenerator {
 			throw notYetImplemented("An attribute of the type '\(constraint.text)'", at: constraint.range.lowerBound)
 		}
 		let position = attribute.variable.range.lowerBound
-		if let mode = attribute.buildMode {
-			// The plan an object is built by has no step that takes an
-			// argument for an attribute without an accessor, leaves one
-			// out, or binds it.
-			throw notYetImplemented("The trait 'is built' on an attribute (\(mode.rawValue))", at: position)
+		if let variable = attribute.traitDefault?.hoistedVariables.first {
+			// `is default(my $x = 5)`: the value is computed once, where
+			// the class is built, in a scope of its own; the variable of
+			// the body the parser declared for it would stay empty.
+			throw notYetImplemented("The variable '\(variable)' declared in the default of an attribute given by 'is default'", at: position)
 		}
-		if let keyType = attribute.traits.keyType {
-			throw notYetImplemented("An attribute that is a hash with keys of the type '\(keyType.text)'", at: keyType.range.lowerBound)
-		}
-		if let constraint = attribute.type, constraint.coercionSource != nil {
-			throw notYetImplemented("An attribute of the coercion type '\(constraint.text)'", at: constraint.range.lowerBound)
+		if let keyType = attribute.traits.keyType, attribute.variable.sigil != .hash || attribute.traits.containerType != nil {
+			throw notYetImplemented("An attribute with keys of the type '\(keyType.text)' that is no plain hash", at: keyType.range.lowerBound)
 		}
 		if attribute.variable.sigil == .code, let constraint = attribute.type {
 			// `has Int &.f`: code that returns the type.
 			throw notYetImplemented("An attribute with the sigil '&' declared with the type '\(constraint.text)'", at: constraint.range.lowerBound)
 		}
-		try refuseUnsupportedDelegation(of: attribute)
 	}
 
 	// Method calls with a mark, calls of private methods and `trusts`:
@@ -349,7 +364,18 @@ extension CodeGenerator {
 			guard let outer = environment.parent(of: augmentation.body.scope) else {
 				throw internalError("The body that adds to '\(augmentation.name.text)' stands in no scope", at: position)
 			}
-			guard let type = typeID(namedOrAliased: augmentation.name.text, from: outer, runtime) else {
+			if augmentation.isImplicit {
+				// An attribute declared by a text compiled in the body of
+				// a class. While the class is being built the attribute is
+				// one of it; once the body has run to its end the class is
+				// what it is, and the declaration adds nothing.
+				guard let around = environment.contextClass, !runtime.isClassComplete(around) else {
+					skippedAugmentations.insert(position)
+					continue
+				}
+				augmentedTypes[position] = around
+			}
+			guard let type = augmentedTypes[position] ?? typeID(namedOrAliased: augmentation.name.text, from: outer, runtime) else {
 				throw SyntaxError(
 					.custom(
 						typeName: "X::Augment::NoSuchType",
@@ -375,6 +401,25 @@ extension CodeGenerator {
 				)
 			}
 			augmentedTypes[position] = type
+			for method in TreeSurvey.methods(in: augmentation.body.statements) where method.multiplicity == .single && !method.isPrivate {
+				// A method every enumeration declares cannot be declared
+				// again by a body that adds to one.
+				if let name = method.name, runtime.isEnumerationMethod(name, of: type) {
+					throw SyntaxError(
+						.custom(
+							typeName: "X::Method::Duplicate",
+							fields: [
+								SyntaxError.Field("method-type", .string("method")),
+								SyntaxError.Field("method", .string(name)),
+								SyntaxError.Field("typename", .string(augmentation.name.text)),
+							],
+							message: "Package '\(augmentation.name.text)' already has a method '\(name)' (did you mean to declare a multi method?)"
+						),
+						at: method.nameRange?.lowerBound ?? position,
+						in: source
+					)
+				}
+			}
 			try notePrivateParts(of: augmentation.body, roles: augmentation.roles, named: augmentation.name, type, from: outer, &runtime)
 			let attributes = TreeSurvey.attributes(in: augmentation.body.statements, declaring: augmentation.attributeCount)
 			guard !attributes.isEmpty else {
@@ -395,7 +440,7 @@ extension CodeGenerator {
 					// Declared when this very text was compiled before.
 					continue
 				}
-				try declareAttribute(attribute, of: type, named: fullName, scope: augmentation.body.scope, &runtime)
+				try declareAttribute(attribute, of: type, named: fullName, scope: augmentation.body.scope, addedLate: true, &runtime)
 				augmentedAttributes.insert(attribute.variable.range.lowerBound)
 			}
 		}
@@ -412,6 +457,10 @@ extension CodeGenerator {
 			return
 		}
 		let position = augmentation.nameRange.lowerBound
+		if skippedAugmentations.contains(position) {
+			preEntered.insert(block.scope)
+			return
+		}
 		guard let type = augmentedTypes[position] else {
 			throw notYetImplemented("A body that adds to a class in code that runs while the program is read", at: position)
 		}
@@ -451,6 +500,11 @@ extension CodeGenerator {
 		// then returns at once. It does the work only for a statement
 		// the entry of its scope did not list among the package blocks,
 		// and the type then has its additions from here on.
+		if skippedAugmentations.contains(position) {
+			// Nothing is added and nothing runs.
+			builder.emit(.loadNil, target)
+			return
+		}
 		try preEnterAugmentation(augmentation, &runtime)
 		guard let type = augmentedTypes[position] else {
 			throw internalError("The body that adds to '\(augmentation.name.text)' has no type", at: position)

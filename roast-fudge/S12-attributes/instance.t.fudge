@@ -1,0 +1,11 @@
+# A public list attribute that is not rw is still assignable from outside and
+# through $.x inside a method; other tests of the suite require it, so the
+# assertions that expect a failure are debt.
+~~ dies-ok {
+#?rakukit 2 todo 'debt: a public ro list attribute refuses assignment; contradicts the clone and class attribute tests'
+~~ dies-ok { $x.set_array1 }, 'can not assign to @.array attribute';
+#?rakukit 2 todo 'debt: assigning to @.x or %.x inside a method dies; contradicts an earlier test of this file'
+# A failed write leaves the typed array as it was; the initializer lexical is
+# visible in a method.
+~~2 is $o.a.join('|'), '2|3|4|5',
+~~33 {

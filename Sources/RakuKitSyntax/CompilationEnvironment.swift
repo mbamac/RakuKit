@@ -205,6 +205,16 @@ public protocol CompilationEnvironment: AnyObject {
 	///   stands on its own.
 	func enclosingObject() -> EnclosingObject?
 
+	/// Tells whether the text being parsed stands in the body of a class,
+	/// outside of its methods, although it does not show one: text
+	/// compiled by a statement of that body.
+	///
+	/// The parser asks once, before it reads anything. With an answer, an
+	/// attribute the text declares at any place where no class of its own
+	/// is open is one of that class (``TypeAugmentation/isImplicit``).
+	/// - Returns: The name of the class, or nil for every other text.
+	func enclosingClassBody() -> Name?
+
 	/// Tells what a pragma such as `use variables :D` says, at this point
 	/// of the program, about the types of one kind of declaration that are
 	/// written without `:D`, `:U` or `:_`.
@@ -277,6 +287,30 @@ public protocol CompilationEnvironment: AnyObject {
 	///   ahead of the run; the parser then reports the name as too complex.
 	/// - Throws: An error when the code does not compile or throws.
 	func compileTimeText(of expression: Expr, range: SourceRange) throws -> String?
+
+	/// Gives the keys of an enumeration whose values are not spelled out
+	/// in the text, as in `enum E (@names)`, `enum E (<a b> Z=> 1, 2)`
+	/// and `enum E «:a(1) b»`.
+	///
+	/// The keys become names of the program as soon as the declaration
+	/// has been read, so they have to be known then. The expression is
+	/// computed here and now, the way the code of a `BEGIN` is, in the
+	/// current scope, and what it gives is taken apart the way the
+	/// values of every enumeration are: a pair gives its key, a hash
+	/// its keys, and anything else is a key itself, as a text.
+	///
+	/// The parser asks only when the text does not show the keys; for
+	/// words in plain angle brackets and for a list in parentheses of
+	/// texts and pairs with a written key it never asks.
+	/// - Parameters:
+	///   - values: What stands after the name of the enumeration, as parsed.
+	///   - range: The source covered by it.
+	/// - Returns: The keys in the order of the values, with a name for
+	///   what the expression gave; nil from an environment that cannot
+	///   tell ahead of the run, and the parser then refuses the
+	///   declaration.
+	/// - Throws: An error when the code does not compile or throws.
+	func enumKeys(of values: Expr, range: SourceRange) throws -> EvaluatedEnumKeys?
 
 	/// Tells the environment that an operator the program declares is
 	/// known from here to the end of the current scope: a routine, a
@@ -454,8 +488,19 @@ extension CompilationEnvironment {
 		return nil
 	}
 
+	/// Nothing: text is taken to stand on its own.
+	public func enclosingClassBody() -> Name? {
+		return nil
+	}
+
 	/// Nothing: an environment that keeps no pragmas leaves every type as written.
 	public func defaultDefinedness(of kind: DefinednessPragma) -> TypeDefinedness? {
+		return nil
+	}
+
+	/// Nothing: an environment that runs no code while it reads cannot
+	/// tell the keys of an enumeration that the text does not spell out.
+	public func enumKeys(of values: Expr, range: SourceRange) throws -> EvaluatedEnumKeys? {
 		return nil
 	}
 
@@ -552,6 +597,23 @@ public struct CompileTimeValueID: Hashable, Sendable {
 	/// Creates an identifier.
 	public init(_ rawValue: Int) {
 		self.rawValue = rawValue
+	}
+}
+
+/// The keys of an enumeration that the environment found by running the
+/// expression of its values; see ``CompilationEnvironment/enumKeys(of:range:)``.
+public struct EvaluatedEnumKeys: Equatable, Sendable {
+	/// The keys in the order of the values.
+	public var keys: [String]
+	/// A name for what the expression gave, or nil from an environment
+	/// that does not keep it; the expression then runs again where the
+	/// declaration stands.
+	public var value: CompileTimeValueID?
+
+	/// Creates an answer.
+	public init(keys: [String], value: CompileTimeValueID?) {
+		self.keys = keys
+		self.value = value
 	}
 }
 

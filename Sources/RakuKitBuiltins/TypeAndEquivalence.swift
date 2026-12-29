@@ -337,6 +337,11 @@ enum TypeAndEquivalence {
 			let sameParts = runtime.heap.complexParts(of: a) == runtime.heap.complexParts(of: b)
 			return a == b || (runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b) && sameParts)
 		}
+		if a.isObject && b.isObject && runtime.heap.typeID(of: a) == runtime.heap.typeID(of: b),
+			let answer = try enumerationValuesEquivalent(&runtime, a, b)
+		{
+			return answer
+		}
 		if try ValueIdentity.identical(&runtime, a, b) {
 			return true
 		}
@@ -357,6 +362,23 @@ enum TypeAndEquivalence {
 			return try sameRakuForm(&runtime, a, b)
 		}
 		return false
+	}
+
+	// Two values of one type, when it is an enumeration: equivalent when
+	// what they hold is, so that two keys with one number are, though they
+	// are not the same value. Nil for values of any other type.
+	@inline(never)
+	static func enumerationValuesEquivalent(_ runtime: inout Runtime, _ a: Value, _ b: Value) throws(Raise) -> Bool? {
+		guard runtime.heap.typeID(of: a).raw > TypeID.complex.raw, let left = runtime.enumerationPosition(of: a),
+			let right = runtime.enumerationPosition(of: b)
+		else {
+			return nil
+		}
+		if left.index == right.index {
+			return true
+		}
+		let held = runtime.enumerationPayload(of: left.type, at: left.index)
+		return try equivalent(&runtime, held, runtime.enumerationPayload(of: right.type, at: right.index))
 	}
 
 	// Elements of two structures where one of them is a junction: the
@@ -531,6 +553,12 @@ enum TypeAndEquivalence {
 				}
 				topicType = runtime.types.directSubsetBase(of: topicType)
 			}
+		}
+		// The type object of a type that narrows or coerces (`Int(Str)`,
+		// what a hash answers for the type of its keys) is of what the
+		// type ends in.
+		if Support.isTypeObject(runtime, content) && runtime.isCoercionType(topicType) {
+			topicType = runtime.coercionTarget(of: topicType)
 		}
 		if runtime.types.isSubset(selfType) {
 			let base = runtime.types.directSubsetBase(of: selfType)

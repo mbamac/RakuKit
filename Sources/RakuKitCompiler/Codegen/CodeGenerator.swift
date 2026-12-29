@@ -275,6 +275,13 @@ struct CodeGenerator {
 	// there is the call alone (`emitSelfItemValue`). Meant for that very
 	// operand and for nothing nested in it.
 	var selfItemIsReadNext = false
+	// Set while the parameters of a list declared with `=` are finished
+	// (`my ($a where 2) = 3`): a condition that refuses a value fails as
+	// an assignment to the variable does, not as the binding of a call.
+	var conditionsFailAsAssignment = false
+	// Set for the next method whose invocant is declared: it is written
+	// as a value inside a method and takes any invocant.
+	var invocantTakesAnything = false
 	// Where the `$.name` stands that the body of the routine being
 	// generated ends in, when the end of the routine makes it an item; -1
 	// for every other body. See `endingSelfItem`.
@@ -502,6 +509,16 @@ struct CodeGenerator {
 	// are the candidates of one role.
 	var roleTypes: [Int: TypeID] = [:]
 	var subsetTypes: [Int: TypeID] = [:]
+	// The subsets, by the same place, that were given what stands in
+	// front of their condition already: the traits of the program, and
+	// the arguments of a role as a condition. Emitted once, at the entry
+	// of the scope or where the declaration stands, whichever comes
+	// first in the code.
+	var settledSubsets: Set<Int> = []
+	// The subsets met at the entry of a scope whose traits are still to
+	// be called there, each with the number of functions around the one
+	// that met it (`emitPendingSubsetTraits`).
+	var pendingSubsetTraits: [(declaration: SubsetDeclaration, depth: Int)] = []
 	var roleDeclarations: [UInt32: [RoleDeclaration]] = [:]
 	// The role whose body is the function being generated, from the start
 	// of that function until its members are emitted.
@@ -519,6 +536,19 @@ struct CodeGenerator {
 	var extendsCoreTypes = false
 	// The enumerations of the unit, by where their names stand.
 	var enumTypes: [Int: TypeID] = [:]
+	// Their names as written, known before the runtime is told about the
+	// enumerations themselves, and the keys of each by its type: a class
+	// that composes one is built before the keys are given.
+	var unitEnumNames: Set<String> = []
+	var unitEnumKeys: [UInt32: [String]] = [:]
+	// Those of them whose keys are words without values of their own: the
+	// value of such a key can be made before the enumeration is given its
+	// keys in order (`emitEarlyEnumKey`).
+	var plainUnitEnums: Set<UInt32> = []
+	// The subsets of the unit declared without a condition whose base is
+	// one of the types a number literal is told apart by, each with that
+	// type: a literal of another kind can be refused while compiling.
+	var unrefinedSubsets: [String: String] = [:]
 	// The return type each routine around the code being generated wrote
 	// in its signature, innermost last; nil for a routine that wrote none.
 	var returnTypes: [TypeConstraint?] = []
@@ -542,6 +572,9 @@ struct CodeGenerator {
 	// The types the bodies written with `augment` add to, by where the
 	// name stands in each; see `declareAugmentations`.
 	var augmentedTypes: [Int: TypeID] = [:]
+	// The bodies nobody wrote (`TypeAugmentation.isImplicit`) that add
+	// nothing, by where they stand: their class was complete already.
+	var skippedAugmentations: Set<Int> = []
 	// The names of the private methods the unit gives each of its classes,
 	// by the number of the type: the ones the class declares, the ones of
 	// its roles and the ones bodies written with `augment` add. A class in
@@ -1070,6 +1103,7 @@ struct CodeGenerator {
 		try preEnterPackages(surveyed.packageBlocks, &runtime)
 		try emitConstants(of: scope, surveyed.constants, &runtime)
 		try emitEnumValues(of: scope, surveyed.enums, &runtime)
+		try emitEnumRoles(surveyed.enums, &runtime)
 		// The traits of the routines of the scope come last: an argument
 		// of a trait may name a constant or a value of an enumeration.
 		for entry in traited {
@@ -1221,7 +1255,7 @@ struct CodeGenerator {
 		if let type, isHash, type.native != nil {
 			throw notYetImplemented("native value types for hashes", at: type.range.lowerBound)
 		}
-		if let type, variable.scope == .our, !isArray {
+		if let type, variable.scope == .our, !isArray, isHash || type.native != nil {
 			throw notYetImplemented("Variables of this kind declared with the type '\(type.name.text)'", at: type.range.lowerBound)
 		}
 		if let type, isArray, type.native != nil, variable.scope == .my {
@@ -1274,10 +1308,14 @@ struct CodeGenerator {
 						descriptorWithConstraint: types.constraint,
 						defaultType: types.initial,
 						name: variable.name,
-						definedness: CodeGenerator.descriptorDefinedness(of: type)
+						// What a coercion asks about being defined is asked
+						// of the value it makes, by the coercion itself.
+						definedness: type.coercionSource != nil ? .any : CodeGenerator.descriptorDefinedness(of: type)
 					)
 					if !isArray, !isHash, CodeGenerator.isPlainNumericType(type) {
 						numericVariables[scope, default: [:]][variable.name] = type.name.text
+					} else if !isArray, !isHash, let entry = coercedNumericEntry(type, runtime) {
+						numericVariables[scope, default: [:]][variable.name] = entry
 					}
 				}
 				if isArray {
@@ -1327,6 +1365,12 @@ struct CodeGenerator {
 				}
 				break
 			}
+			if let type, !isArray, !isHash {
+				// Declared with a type: the container of the package is
+				// held to it.
+				try emitGlobalTypedScalar(key, type, name: variable.name, into: register, at: position, &runtime)
+				break
+			}
 			let container = runtime.globalVariable(key)
 			let pooled = builder.constant(rooted: container)
 			builder.emit(.loadConst, register, pooled)
@@ -1361,8 +1405,10 @@ struct CodeGenerator {
 		let roots = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(roots) }
 		functionKind = .unit
+		// The enumerations are declared with the classes, from the one
+		// walk of the tree made for all the types of the unit.
 		try declareClasses(program.statements, findsRemoteTypes: true, &runtime)
-		try declareEnums(program.statements, &runtime)
+		try runClassBegins(program.statements, isFinal: true, &runtime)
 		boundNames = TreeSurvey.boundVariables(in: program.statements)
 		handsContainersOut = !extendsCoreTypes
 		listsLexicals = TreeSurvey.asksForCallFrames(program.statements)
@@ -1517,7 +1563,7 @@ struct CodeGenerator {
 		// construct, finds them there by name. They are built when the
 		// construct runs, which is now.
 		try declareClasses(statements, &runtime)
-		try declareEnums(statements, &runtime)
+		try runClassBegins(statements, isFinal: false, &runtime)
 		// The variables of the program the construct names get their
 		// storage now, while the runtime is at hand: a name is looked up
 		// in places that have no runtime to make anything with. A name

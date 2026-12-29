@@ -112,7 +112,7 @@ struct ShapeRangeErrorProgramTests {
 @Suite("Programs: what an element of an array with a shape refuses")
 struct ShapedElementErrorProgramTests {
 	static let cases: [PrintedCase] = [
-		PrintedCase(#"my Int @a[2]; try { @a[0] = "x" }; say $!.^name; say $!.message"#, "X::TypeCheck::Assignment\nType check failed in assignment to @a; expected Int but got Str (\"x\")\n"),
+		PrintedCase(#"my Int @a[2]; try { @a[0] = "x" }; say $!.^name; say $!.message"#, "X::TypeCheck::Assignment\nType check failed for an element of @a; expected Int but got Str (\"x\")\n"),
 		PrintedCase(#"my Int @a[2]; try { @a[0] := "x" }; say $!.^name; say @a[0]:exists"#, "X::TypeCheck::Binding::Parameter\nFalse\n"),
 		PrintedCase(#"try { Array[Int].new(:shape(2), "x") }; say $!.^name"#, "X::TypeCheck::Assignment\n"),
 		PrintedCase(#"my num @n[2]; my int @i[2]; try { @i = @n }; say $!.^name"#, "X::AdHoc\n"),

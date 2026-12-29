@@ -140,6 +140,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// the block of a package of the same unit, by key: the scope of
 		// that block and the name of the enumeration there.
 		var localEnumKeys: [String: (package: Int, type: String)] = [:]
+		// The names declared here as keys of enumerations: a second
+		// enumeration of the scope may declare a key again.
+		var enumKeyNames: Set<String> = []
 		// The types declared here with `my`.
 		var lexicalTypeNames: Set<String> = []
 		// The types an `import` in this scope took from the block of a
@@ -196,6 +199,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// code of each, kept alive by one of the roots above, where its value
 	// goes among `compileTimeValues`, and where it stands.
 	var pendingChecks: [(code: ObjRef, value: Int, position: Int)] = []
+	// The `BEGIN` constructs that name the class they stand in
+	// (`::?CLASS`), read and neither compiled nor run: the class is told
+	// to the runtime only when the unit has been read. Each with the scope
+	// it stands in, where its value goes among `compileTimeValues`, and
+	// where it stands. The generator of the unit runs them once it has
+	// declared the classes (`CodeGenerator.runClassBegins`).
+	var classBegins: [(phaser: StatementPrefix, scope: ScopeID, value: Int, position: Int)] = []
 	// The `END` blocks written in code that ran, or waits to run, while
 	// the unit is read: the closure of each, kept alive by one of the
 	// roots above, where it stands, and the module it belongs to. The
@@ -562,8 +572,18 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			// A name without a sigil: a declaration among the others of
 			// the scope, under the bare name, which no variable has.
 			let name = symbol.name
+			if symbol.role == .enumValue, scopes[current].enumKeyNames.contains(name) {
+				// A key that another enumeration of the scope has
+				// already: no second declaration, and no error either.
+				// The one name stays; using it bare is what fails, when
+				// the program runs.
+				break
+			}
 			if indexOfVariable(name, in: current) != nil {
 				throw redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: symbol.nameRange.upperBound)
+			}
+			if symbol.role == .enumValue {
+				scopes[current].enumKeyNames.insert(name)
 			}
 			if symbol.role == .constant || symbol.role == .lexical, scopes[current].declaredTypeNames.contains(name) {
 				// A type the unit declared in this scope has the name.
@@ -892,11 +912,14 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				noteOuterUse(of: text, foundIn: scope)
 				return .term
 			}
-			if scopes[scope].routines[text] != nil {
-				return .routine
-			}
+			// A type and a routine of one name in one scope: the bare
+			// name is the type, with or without parentheses after it;
+			// the routine is reached as `&name`.
 			if scopes[scope].classNames.contains(text) || scopes[scope].blockTypes[text] != nil {
 				return .type
+			}
+			if scopes[scope].routines[text] != nil {
+				return .routine
 			}
 			scope = scopes[scope].parent
 		}
@@ -924,6 +947,15 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			return .type
 		}
 		if text == "True" || text == "False" || text == "Empty" || text == "Bool::True" || text == "Bool::False" {
+			return .term
+		}
+		if name.parts.count > 1, let runtime, let home = runtime.pointee.existingGlobalVariable(text),
+			runtime.pointee.isEnumerationValue(home)
+		{
+			// A value of an enumeration named with its package (`E::key`,
+			// `P::E::key`, `P::key`), which a module, the prelude or an
+			// earlier unit left there: a term, so that what follows it is
+			// an operator and not an argument.
 			return .term
 		}
 		if hasBuiltinRoutine(text) {
@@ -1035,6 +1067,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		"fatal": .fatal,
 		"variables": .definedness(.variables),
 		"parameters": .definedness(.parameters),
+		"attributes": .definedness(.attributes),
 		"isms": .accepted,
 		// Every routine can be wrapped and no unit is compiled ahead of
 		// its run, with or without these.
@@ -1426,6 +1459,22 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		return NestingLimit(lowestAddress: runtime.pointee.nativeStackFloor() ?? 0)
 	}
 
+	/// The class a text is compiled in the body of, by a statement that
+	/// stands outside of the methods: the context names the class and has
+	/// no invocant.
+	public func enclosingClassBody() -> Name? {
+		guard let runtime, contextNamesClass, let type = contextClass, let contextScope,
+			scopes[contextScope].compileTimeStorage[CompilerEnvironment.contextSelfName] == nil
+		else {
+			return nil
+		}
+		var parts: [String] = []
+		for part in runtime.pointee.types.name(of: type).split(separator: ":", omittingEmptySubsequences: true) {
+			parts.append(String(part))
+		}
+		return Name(parts: parts)
+	}
+
 	/// What the parser is told about a text compiled inside a method: the
 	/// class, and the attributes the text may name. The attributes are
 	/// those the class declares itself; for a class that roles were
@@ -1495,6 +1544,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			return nil
 		}
 		let position = phaser.keywordRange.lowerBound
+		if phaser.keyword == .begin, waitsForClass(phaser) {
+			// The class the construct stands in does not exist yet. Its
+			// value is `Nil` until the construct has run.
+			compileTimeValues.append(runtime.pointee.nilValue)
+			classBegins.append((phaser: phaser, scope: ScopeID(current), value: compileTimeValues.count - 1, position: position))
+			return CompileTimeValueID(compileTimeValues.count - 1)
+		}
 		var generator = CodeGenerator(source: source, environment: self)
 		generator.compileTimeScope = ScopeID(current)
 		// An `END` block written in the code belongs to the module, when
@@ -1521,6 +1577,94 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		compileTimeRoots.append(root)
 		compileTimeValues.append(value)
 		return CompileTimeValueID(compileTimeValues.count - 1)
+	}
+
+	// Whether a construct that runs while the unit is read names the class
+	// it stands in. A construct that declares classes of its own is taken
+	// to mean one of those, which exist when it runs.
+	static func namesClassAround(_ phaser: StatementPrefix) -> Bool {
+		let statements: [Statement]
+		switch phaser.body {
+		case .block(let block):
+			statements = block.statements
+		case .statement(let statement):
+			statements = [statement]
+		}
+		var found = false
+		TreeSurvey.visit(statements, reach: .unit) { expression in
+			if case .currentClass = expression.kind {
+				found = true
+			}
+		}
+		return found && TreeSurvey.typeDeclarations(in: statements).classes.isEmpty
+	}
+
+	// Whether a `BEGIN` construct has to wait until the class it stands in
+	// is known to the runtime: one that names that class, and one written
+	// directly in the body of a class that compiles a text, which may
+	// declare an attribute of the class (`BEGIN EVAL q[has $.x]`).
+	func waitsForClass(_ phaser: StatementPrefix) -> Bool {
+		if CompilerEnvironment.namesClassAround(phaser) {
+			return true
+		}
+		guard current >= 0, case .classBody? = scopes[current].kind else {
+			return false
+		}
+		switch phaser.body {
+		case .block(let block):
+			return TreeSurvey.callsEval(block.statements)
+		case .statement(let statement):
+			return TreeSurvey.callsEval([statement])
+		}
+	}
+
+	// Stores what a construct of `classBegins` gave when it ran at last.
+	// Nothing has allocated since the value was made.
+	func keepClassBeginValue(_ value: Value, at index: Int, _ runtime: inout Runtime) {
+		compileTimeRoots.append(runtime.heap.addPermanentRoot(value))
+		compileTimeValues[index] = value
+	}
+
+	/// The keys of an enumeration whose text does not spell them out:
+	/// the expression is computed now, as a `BEGIN` block would compute
+	/// it, and what it gave is taken apart into keys and values. The
+	/// value the answer names is that list of keys and values, which the
+	/// generator gives the enumeration without computing anything again.
+	///
+	/// - Returns: The keys in order; `nil` from an environment without a
+	///   runtime to run code in.
+	/// - Throws: ``SyntaxError`` for code that does not compile or throws,
+	///   and for a value no key can be made of.
+	public func enumKeys(of values: Expr, range: SourceRange) throws -> EvaluatedEnumKeys? {
+		guard let runtime else {
+			return nil
+		}
+		let prefix = StatementPrefix(
+			keyword: .begin,
+			body: .statement(Statement(kind: .expression(values), range: range)),
+			keywordRange: range
+		)
+		guard let id = try evaluateAtCompileTime(prefix, range: range), let value = compileTimeValue(id) else {
+			return nil
+		}
+		let entries: Value
+		do {
+			entries = try runtime.pointee.enumerationEntries(of: value)
+		} catch {
+			let fault = runtime.pointee.takeFault()
+			throw SyntaxError(
+				.adHoc(payload: fault?.message ?? "The keys of the enumeration cannot be computed"), at: range.lowerBound, in: source)
+		}
+		// Nothing has allocated since the list was made.
+		compileTimeRoots.append(runtime.pointee.heap.addPermanentRoot(entries))
+		compileTimeValues[id.rawValue] = entries
+		var keys: [String] = []
+		var slot = 0
+		while slot + 1 < runtime.pointee.heap.listCount(entries.ref) {
+			keys.append(runtime.pointee.heap.string(of: runtime.pointee.heap.elementValue(entries.ref, Int64(slot))))
+			slot += 2
+		}
+		return EvaluatedEnumKeys(keys: keys, value: id)
 	}
 
 	// Calls the code of a `BEGIN` or `CHECK` construct and returns its
@@ -1976,6 +2120,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	// recorded with: the class of the failure the `use` then throws.
 	static let moduleFailureTypeName = "X::Comp::AdHoc"
 
+	// The class of the error for two exports of a module under one name,
+	// which the `use` of the module throws as it is.
+	static let exportClashTypeName = "X::Export::NameClash"
+
 	// Finds, compiles and runs a module nothing has tried to load yet.
 	@inline(never)
 	func loadNewModule(_ name: String, _ runtime: UnsafeMutablePointer<Runtime>, at place: Place) throws {
@@ -2057,6 +2205,15 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				runtime.pointee.failModule(name, typeName: "X::Comp::AdHoc", message: failure.primary.message)
 				throw SyntaxError(.nestedTooDeep, at: place.position, in: place.source)
 			}
+			if case .custom(let typeName, let fields, let text) = failure.primary.kind,
+				typeName == CompilerEnvironment.exportClashTypeName
+			{
+				// Two exports under one name are a fault of what the
+				// module gives its user: the `use` fails with that very
+				// error, now and every time the module is asked for again.
+				runtime.pointee.failModule(name, typeName: typeName, message: text)
+				throw SyntaxError(.custom(typeName: typeName, fields: fields, message: text), at: place.position, in: place.source)
+			}
 			// The whole report of the module, with its heading, is what
 			// the unit that uses it fails with.
 			let message = failure.report(style: .plain)
@@ -2114,7 +2271,10 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				guard scopes[current].routines[bare] == nil else {
 					continue
 				}
-				scopes[current].routines[bare] = .single
+				// A set of candidates stays one the scope may add to:
+				// `multi` declarations of the same name join it.
+				let isSet = runtime.pointee.heap.isDispatcher(runtime.pointee.heap.decont(export.value))
+				scopes[current].routines[bare] = isSet ? .multi : .single
 				scopes[current].variables.append(DeclaredVariable(name: export.name, scope: .my, range: range, role: .routine))
 				scopes[current].imports.append((name: bare, routine: export.value))
 			case .variable:
@@ -2135,6 +2295,21 @@ public final class CompilerEnvironment: CompilationEnvironment {
 					continue
 				}
 				guard indexOfVariable(export.name, in: current) == nil else {
+					// A key of an enumeration that another module has
+					// given the scope with another value: the bare name
+					// could mean only one of the two. The same value
+					// again is the same module used twice.
+					if let earlier = scopes[current].importedValues[export.name],
+						runtime.pointee.heap.decont(earlier) != runtime.pointee.heap.decont(export.value),
+						runtime.pointee.isEnumerationValue(runtime.pointee.heap.decont(export.value))
+					{
+						throw SyntaxError(
+							.custom(
+								typeName: "X::Redeclaration",
+								fields: [SyntaxError.Field("symbol", .string(export.name))],
+								message: "Redeclaration of symbol '\(export.name)'."),
+							at: place.position, in: place.source)
+					}
 					continue
 				}
 				scopes[current].terms.insert(export.name)
@@ -2541,6 +2716,45 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	/// What opened a scope; `nil` for the scope of the unit.
 	public func kind(of scope: ScopeID) -> ScopeKind? {
 		scopes[scope.rawValue].kind
+	}
+
+	/// The variables declared with a dot after the sigil in the body of a
+	/// class or a role (`my $.x`), each as the variable is named (`$x`),
+	/// by the number of the scope of the body. The code generator fills
+	/// it when it declares the types of a unit, and asks it where a
+	/// method names `$!x`: without an attribute of that name the variable
+	/// is meant.
+	private var classVariableNames: [Int: Set<String>] = [:]
+
+	/// Whether any body of the unit declares such a variable: nearly none
+	/// does, and nothing more is asked then.
+	public var hasClassVariables: Bool { !classVariableNames.isEmpty }
+
+	/// Remembers the variables a body declares with a dot.
+	public func noteClassVariables(_ names: [String], in scope: ScopeID) {
+		guard !names.isEmpty else {
+			return
+		}
+		classVariableNames[scope.rawValue, default: []].formUnion(names)
+	}
+
+	/// Tells whether a name is that of a variable the nearest body of a
+	/// class or a role around a scope declares with a dot.
+	public func isClassVariable(_ name: String, from scope: ScopeID) -> Bool {
+		var walked: ScopeID? = scope
+		while let inner = walked, inner.rawValue >= 0, inner.rawValue < scopes.count {
+			if let names = classVariableNames[inner.rawValue] {
+				return names.contains(name)
+			}
+			switch scopes[inner.rawValue].kind {
+			case .some(.classBody), .some(.roleBody):
+				return false
+			default:
+				break
+			}
+			walked = parent(of: inner)
+		}
+		return false
 	}
 
 	/// The names a scope declares itself, in source order: variables,
@@ -3407,6 +3621,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		compileTimeRoots = []
 		compileTimeValues = []
 		pendingChecks = []
+		classBegins = []
 		compileTimeEndPhasers = []
 		compileTimeRoutines = [:]
 		completedRoutines = [:]

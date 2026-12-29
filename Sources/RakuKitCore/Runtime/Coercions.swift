@@ -45,30 +45,36 @@ extension Runtime {
 		if types.isSubtype(source, of: type) || typeConforms(source, to: type) {
 			return given
 		}
+		if !coercionRecords.isEmpty || types.isSubset(type) {
+			if let made = try coerceThroughWrittenType(given, from: source, to: type) {
+				return made
+			}
+		}
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
-		let own = symbols.intern(types.name(of: type))
-		if findMethod(own, on: given).isPresent {
-			let answer = heap.keep(try callMethod(own, on: given))
-			return try checkCoerced(answer, from: source, to: type, by: types.name(of: type))
+		if let made = try convert(given, into: wanted, named: types.name(of: type), context: .null) {
+			let answer = heap.keep(made.answer)
+			return try checkCoerced(answer, from: source, to: type, by: made.method)
 		}
-		let general = symbols.intern("COERCE")
-		if findMethod(general, on: wanted).isPresent {
-			let answer = heap.keep(try callMethod(general, on: wanted, [given]))
-			return try checkCoerced(answer, from: source, to: type, by: "COERCE")
+		if let made = try instanceOfDerivedClass(given, from: source, of: type, wanted) {
+			return made
 		}
-		// Last, a constructor the class has written itself, with the
-		// value as its one argument. The constructor every class has
-		// takes no value and is not asked, and neither is a written one
-		// that does not take the one value.
-		if hasConstructor(of: wanted, taking: given) {
-			let answer = heap.keep(try callMethod(symbols.intern("new"), on: wanted, [given]))
-			return try checkCoerced(answer, from: source, to: type, by: "new")
+		throw impossibleCoercion(from: source, to: type, "no acceptable coercion method found")
+	}
+
+	// What a class derived from a built-in type makes of a value no step
+	// of the conversion took: nil for every other class and for a type
+	// object. `given` and `wanted`, the type object of the class, are in
+	// rooted memory; the result is not rooted.
+	@inline(never)
+	mutating func instanceOfDerivedClass(_ given: Value, from source: TypeID, of type: TypeID, _ wanted: Value) throws(Raise) -> Value? {
+		guard types.isClass(type), !(given.isObject && heap.header(of: given.ref).isTypeObject) else {
+			return nil
 		}
 		let form = instanceForm(of: type)
-		if types.isClass(type), form.kind != .slots, types.isSubtype(source, of: form.base),
-			!(given.isObject && heap.header(of: given.ref).isTypeObject)
-		{
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		if form.kind != .slots, types.isSubtype(source, of: form.base) {
 			// A class derived from a built-in type takes a value of that
 			// type: the same text or number as an object of the class,
 			// and for a list or a hash a copy with its own elements.
@@ -79,26 +85,166 @@ extension Runtime {
 			}
 			return try makeInstance(of: type, holding: held)
 		}
-		if types.isClass(type), !(given.isObject && heap.header(of: given.ref).isTypeObject) {
-			if form.kind == .int || form.kind == .num {
-				// A class derived from a number takes what the constructor
-				// of that number makes one of: a text, another number.
-				return try callMethod(symbols.intern("new"), on: wanted, [given])
+		if form.kind == .int || form.kind == .num || form.kind == .list || form.kind == .hash {
+			// A class derived from a number takes what the constructor
+			// of that number makes one of: a text, another number. One
+			// derived from a list or a hash takes the elements of
+			// anything its constructor makes a list or a hash of.
+			return try callMethod(symbols.intern("new"), on: wanted, [given])
+		}
+		if form.kind == .str {
+			// A string is made of a string alone.
+			throw raise(.adHoc, "This type cannot unbox to a native string: P6opaque, \(types.name(of: source))")
+		}
+		return nil
+	}
+
+	// A type called like a routine whose name stands for a subset or for
+	// a type that narrows or coerces (`Small("5")`, `Int(Str)("8")`): the
+	// value goes the way a place typed with that type takes it, and a
+	// subset takes what its base type makes of anything. Nil for every
+	// other type. `given` is in rooted memory; the result is not rooted.
+	@inline(never)
+	mutating func coerceThroughWrittenType(_ given: Value, from source: TypeID, to type: TypeID) throws(Raise) -> Value? {
+		var written = type
+		if types.isSubset(type) {
+			written = coercionType(target: type, definedness: .any, source: .any)
+		} else if let record = coercionRecords[type.raw] {
+			if record.source == .null {
+				// A type that only narrows (`Int:D("8")`) is called like
+				// its target, and asks the same of what comes out.
+				written = coercionType(target: record.target, definedness: record.definedness, source: .any)
 			}
-			if form.kind == .str {
-				// A string is made of a string alone.
-				throw raise(.adHoc, "This type cannot unbox to a native string: P6opaque, \(types.name(of: source))")
+		} else {
+			return nil
+		}
+		let made = try coerced(given, through: written)
+		if made.isAbsent {
+			// Neither of the type the coercion ends in nor of the one it
+			// starts from.
+			let shown = types.name(of: source)
+			throw impossibleCoercion(from: source, to: coercionTarget(of: written), "value is of unacceptable type \(shown)")
+		}
+		return made
+	}
+
+	// The steps that turn a value into an instance of a class, the same
+	// wherever a value is coerced: the method of the value named like the
+	// class, then the method `COERCE` of the class, then its `new`. A step
+	// is taken when its method exists and takes the call, and what it
+	// answers is final: no later step is asked, whatever the answer is.
+	//
+	// While `new` runs, `$*COERCION-TYPE` stands for the type of the
+	// coercion: `context`, or, for the null type, the coercion of
+	// anything into the class.
+	//
+	// - Parameters:
+	//   - subject: The value, outside of a container; in rooted memory.
+	//   - wanted: The type object of the class; in rooted memory.
+	//   - targetName: The name the method of the value has.
+	// - Returns: What the step answered, unchecked and not rooted, and
+	//   the name of its method; nil when no step takes the value.
+	@inline(never)
+	mutating func convert(
+		_ subject: Value, into wanted: Value, named targetName: String, context: TypeID
+	) throws(Raise) -> (answer: Value, method: String)? {
+		let own = symbols.intern(targetName)
+		if methodTakes(own, on: subject, .absent) {
+			return (answer: try callMethod(own, on: subject), method: targetName)
+		}
+		let general = symbols.intern("COERCE")
+		if methodTakes(general, on: wanted, subject) {
+			return (answer: try callMethod(general, on: wanted, [subject]), method: "COERCE")
+		}
+		// Last, a constructor the class has written itself, with the
+		// value as its one argument. The constructor every class has
+		// takes no value and is not asked, and neither is a written one
+		// that does not take the one value.
+		guard hasConstructor(of: wanted, taking: subject) else {
+			return nil
+		}
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		var shown = context
+		if shown == .null {
+			shown = coercionType(target: heap.typeID(of: wanted), definedness: .any, source: .any)
+		}
+		// The variable is one of the package every dynamic lookup ends
+		// in; what it held comes back when the constructor is done, also
+		// when it throws, so that a coercion inside a constructor leaves
+		// the outer one its type.
+		let holder = globalVariable("$COERCION-TYPE")
+		let before = heap.keep(heap.decont(holder))
+		try assign(.object(types.typeObject(of: shown)), to: holder)
+		let answer: Value
+		do {
+			answer = heap.keep(try callMethod(symbols.intern("new"), on: wanted, [subject]))
+		} catch {
+			// The failure is kept by the runtime; storing into a variable
+			// that takes anything raises nothing over it.
+			try? assign(before, to: holder)
+			throw Raise()
+		}
+		try assign(before, to: holder)
+		return (answer: answer, method: "new")
+	}
+
+	// Tells whether the method a value answers a name with takes a call
+	// with the value alone, or with the value and one argument: by the
+	// rule a `multi` candidate is chosen with, so the conditions of
+	// constrained parameters are left to the call. A method written in
+	// Swift checks its arguments itself and counts as taking the call.
+	// `argument` is absent for a call without one; both values are in
+	// rooted memory.
+	@inline(never)
+	mutating func methodTakes(_ name: Symbol, on invocant: Value, _ argument: Value) -> Bool {
+		let entry = findMethod(name, on: invocant)
+		switch entry.kind {
+		case .absent:
+			return false
+		case .native:
+			return true
+		case .code:
+			return codeTakes(entry.code, invocant, argument, countingBuiltIn: true)
+		}
+	}
+
+	// The same for the code of a method that was found already. Among
+	// `multi` candidates the method of a built-in type stands as the one
+	// of last resort; `countingBuiltIn` says whether it counts.
+	mutating func codeTakes(_ code: ObjRef, _ invocant: Value, _ argument: Value, countingBuiltIn: Bool) -> Bool {
+		let scope = heap.openScope()
+		defer { heap.closeScope(scope) }
+		// The two stand side by side in the scope, as the arguments of a
+		// call do in its window.
+		let first = heap.protect(heap.decont(invocant))
+		if !argument.isAbsent {
+			heap.protect(argument)
+		}
+		let call = CallArguments(
+			positional: UnsafePointer(heap.scopedRootPointer(first)),
+			positionalCount: argument.isAbsent ? 1 : 2,
+			names: nil,
+			named: nil,
+			namedCount: 0
+		)
+		let method = Value.object(code)
+		guard heap.isDispatcher(method) else {
+			return accepts(code, call)
+		}
+		let lastResort = countingBuiltIn ? -1 : fallbackIndex(of: code)
+		for (index, candidate) in candidates(of: method).enumerated() where candidate.isObject && index != lastResort {
+			if accepts(candidate.ref, call) {
+				return true
 			}
 		}
-		throw impossibleCoercion(from: source, to: type, "no acceptable coercion method found")
+		return false
 	}
 
 	// Tells whether a type has a method `new` other than the one every
 	// class starts with, and whether that method takes the type object and
-	// the one value: by the rule a `multi` candidate is chosen with, so the
-	// conditions of constrained parameters are left to the call. A
-	// constructor written in Swift checks its arguments itself and is not
-	// counted. Both values are in rooted memory.
+	// the one value. A constructor written in Swift checks its arguments
+	// itself and is not counted. Both values are in rooted memory.
 	@inline(never)
 	mutating func hasConstructor(of wanted: Value, taking given: Value) -> Bool {
 		let name = symbols.intern("new")
@@ -110,27 +256,7 @@ extension Runtime {
 		if general.kind == .code && general.code == entry.code {
 			return false
 		}
-		let scope = heap.openScope()
-		defer { heap.closeScope(scope) }
-		let first = heap.protect(wanted)
-		heap.protect(given)
-		let call = CallArguments(
-			positional: UnsafePointer(heap.scopedRootPointer(first)),
-			positionalCount: 2,
-			names: nil,
-			named: nil,
-			namedCount: 0
-		)
-		let method = Value.object(entry.code)
-		guard heap.isDispatcher(method) else {
-			return accepts(entry.code, call)
-		}
-		for candidate in candidates(of: method) where candidate.isObject {
-			if accepts(candidate.ref, call) {
-				return true
-			}
-		}
-		return false
+		return codeTakes(entry.code, wanted, given, countingBuiltIn: false)
 	}
 
 	// What a coercion method answered, when it is of the wanted type or a
@@ -243,6 +369,20 @@ enum CoreCoercions {
 			return try callType(&runtime, wanted, arguments)
 		}
 		if runtime.namedArgumentCount(of: arguments) > 0 {
+			if arguments.count == 1 {
+				// Nothing to turn at all: the call is one of a method the
+				// type does not have.
+				let typeName = runtime.types.name(of: type)
+				throw runtime.raise(
+					.methodNotFound,
+					"No such method 'CALL-ME' for invocant of type '\(typeName)'",
+					fields: [
+						FaultField("method", .string("CALL-ME")),
+						FaultField("typename", .string(typeName)),
+						FaultField("private", .boolean(false)),
+					]
+				)
+			}
 			// Only values can be turned into a type.
 			let source = arguments.count > 1 ? runtime.heap.typeID(of: runtime.heap.decont(arguments[1])) : TypeID.any
 			throw runtime.impossibleCoercion(from: source == .null ? .any : source, to: type, "named arguments passed")

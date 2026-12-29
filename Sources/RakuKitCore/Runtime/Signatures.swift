@@ -180,7 +180,18 @@ enum CoreSignatures {
 		let slots = Int(runtime.heap.codePayload(code).pointee.slotCount)
 		let scope = runtime.heap.openScope()
 		defer { runtime.heap.closeScope(scope) }
-		let unpacked = try runtime.unpackCall(of: arguments[0])
+		var given = arguments[0]
+		if arguments[2].isInt, arguments[2].intValue & Runtime.bindingIsAssignment != 0 {
+			// The right side of an assignment to a list of declarations is
+			// a list of values: one that is no list, or lies in a container,
+			// is the one value of such a list, as it is for a list of
+			// variables.
+			let content = runtime.heap.decont(given)
+			if given.isContainer || !(runtime.isCapture(content) || runtime.heap.isIterable(content)) {
+				given = runtime.heap.keep(runtime.makeList([content]))
+			}
+		}
+		let unpacked = try runtime.unpackCall(of: given)
 		defer { unpacked.release() }
 		let call = runtime.callArguments(of: unpacked)
 		try runtime.checkUnpackedCount(code, call.positionalCount, suffix: suffix)
@@ -450,7 +461,14 @@ enum CoreSignatures {
 			let shown = runtime.describeAsWritten(value, expected: runtime.findType(named: roleName))
 			message = "Type check failed in binding; " + Runtime.wrapWords("expected \(wantedName) but got \(shown)")
 		}
-		throw runtime.raiseTypeCheck(.typeCheckBinding, message, expected: runtime.findType(named: roleName), got: value)
+		// What was expected is the role with the type of the elements, as
+		// the message names it; the bare role when that type cannot be
+		// made. `value` lies in a register of the caller.
+		var expected = runtime.findType(named: roleName)
+		if sigil == .array, let role = expected, let typed = try? runtime.parameterizedPositionalType(role, element: wantedType) {
+			expected = typed
+		}
+		throw runtime.raiseTypeCheck(.typeCheckBinding, message, expected: expected, got: value)
 	}
 
 	// See `BindingIntrinsics.makeSignature`.
@@ -738,6 +756,11 @@ extension Runtime {
 	/// written behind a parameter: the failure of a wrong number of
 	/// arguments says so.
 	public static let bindingIsSubSignature: Int64 = 1
+
+	/// The flag of ``BindingIntrinsics/bindSignature`` for a list of
+	/// declarations that is assigned to (`my ($a where 2) = 2`): a value
+	/// that is no list is the one value assigned, and is not taken apart.
+	public static let bindingIsAssignment: Int64 = 4
 
 	// How deep signatures written behind parameters may be nested where
 	// two signatures are compared or one is shown; what lies deeper does

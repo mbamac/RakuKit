@@ -1,0 +1,2 @@
+# An enum value mixed into a string: the inherited todo is not copied.
+~~3 {

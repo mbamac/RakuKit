@@ -925,6 +925,17 @@ class X::Mixin::NotComposable is Exception {
 	has $.rolish;
 }
 
+class X::Enum::NoValue is Exception {
+	has Mu $.type;
+	has Mu $.value;
+}
+
+class X::PoisonedAlias is Exception does X::Comp {
+	has $.alias;
+	has $.package-type = 'package';
+	has $.package-name;
+}
+
 class X::Does::TypeObject is Exception {
 	has $.type;
 	has %.nameds;

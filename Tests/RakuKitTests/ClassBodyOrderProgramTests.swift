@@ -90,10 +90,8 @@ struct ClassBodyOrderProgramTests {
 	]
 
 	@Test("::?CLASS as the type of an attribute or a variable", arguments: ClassBodyOrderProgramTests.classTypeCases)
-	func classType(_ testCase: PrintedCase) {
-		withKnownIssue("::?CLASS cannot be the type of an attribute or a variable") {
-			try expectListProgram(testCase)
-		}
+	func classType(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let classOutsideCases: [RaisedCase] = [

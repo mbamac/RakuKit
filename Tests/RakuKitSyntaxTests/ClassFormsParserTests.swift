@@ -560,7 +560,6 @@ struct AttributeFormsParserTests {
 		ClassFormErrorCase(
 			"class A { has ($.a, $.b) := 1 }", "X::Comp::AdHoc",
 			message: "Cannot assign to a list of 'has' scoped declarations"),
-		ClassFormErrorCase("class A { has ($.a, $.b) is default(1) }", "X::NYI"),
 	]
 
 	@Test("forms of attributes that are refused", arguments: AttributeFormsParserTests.refusedCases)

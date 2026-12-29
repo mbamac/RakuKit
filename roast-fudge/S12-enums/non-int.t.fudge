@@ -1,0 +1,2 @@
+# A type that covers both value types is accepted.
+~~ eval-lives-ok 'my Cool enum C (a => 1, b => "bar")',

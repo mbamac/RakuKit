@@ -4,7 +4,7 @@
 # the closing '}' of the comment is emitted in front of the next construct,
 # followed by an embedded comment that carries the reason.
 @@ isa-ok Str($*USER), Str, 'No leaking of guts types when coercing allomorph to Str';
-#?rakukit emit skip('stage 36: coercion Str(...); stage 51: $*USER', 1); #
+#?rakukit emit skip('stage 51: $*USER', 1); #
 @@ subtest '.substr-rw allomorphs' => {
 #?rakukit emit skip('stage 43: substr-rw', 1); #`{
 @@ # vim: expandtab shiftwidth=4

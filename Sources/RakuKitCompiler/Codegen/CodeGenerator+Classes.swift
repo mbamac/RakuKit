@@ -46,6 +46,13 @@ extension CodeGenerator {
 		// refine a class. The attributes last: one may be typed with a
 		// subset, whose base may in turn be a class of the unit.
 		let survey = TreeSurvey.typeDeclarations(in: statements)
+		if !survey.classes.isEmpty || !survey.roles.isEmpty {
+			// Only a class or a role can name an enumeration as something
+			// it does.
+			for declaration in survey.enums where !declaration.isAnonymous {
+				unitEnumNames.insert(declaration.name.text)
+			}
+		}
 		try declareRoles(survey.roles, &runtime)
 		let written = survey.classes
 		try keepAnnouncedTraits(written)
@@ -78,7 +85,7 @@ extension CodeGenerator {
 				}
 				guard let type = typeID(namedOrAliased: parent.name.text, from: outer, runtime) else {
 					if unitSubsets.contains(parent.name.text)
-						|| TreeSurvey.enums(in: statements, everywhere: true).contains(where: { $0.name == parent.name })
+						|| survey.enums.contains(where: { $0.name == parent.name })
 					{
 						// A subset or an enumeration of the unit, which the
 						// runtime is told about after the classes.
@@ -248,6 +255,10 @@ extension CodeGenerator {
 			}
 			try notePrivateParts(of: declaration.body, roles: declaration.roles, named: declaration.name, declared[index].type, from: outer, &runtime)
 		}
+		// The enumerations in front of the subsets, the attributes and the
+		// bodies that add to a type: each of them may name one. Whoever
+		// declares them again later finds them made.
+		try declareEnums(found: survey.enums, &runtime)
 		try declareSubsets(survey.subsets, &runtime)
 		for index in declarations.indices where declarations[index].attributeCount > 0 {
 			let made = declared[index]
@@ -359,6 +370,9 @@ extension CodeGenerator {
 		}
 		var result: [ClassDeclaration] = []
 		var moved: Set<Int> = []
+		// The definitions that wait for a parent declared between their
+		// announcement and themselves, by the place of that parent.
+		var waiting: [Int: [ClassDeclaration]] = [:]
 		for (index, declaration) in written.enumerated() {
 			let position = declaration.nameRange.lowerBound
 			if moved.contains(position) {
@@ -366,6 +380,9 @@ extension CodeGenerator {
 			}
 			guard environment.isAnnouncedType(at: position) else {
 				result.append(declaration)
+				if let ready = waiting.removeValue(forKey: position) {
+					result.append(contentsOf: ready)
+				}
 				continue
 			}
 			let outer = environment.parent(of: declaration.body.scope)
@@ -389,10 +406,43 @@ extension CodeGenerator {
 						// built, in front of its own.
 						announcedClassRoles[place] = declaration.roles
 					}
-					result.append(defined)
+					// `class C { ... }; class P { }; class C is P { }`: the
+					// class is declared with its parents, so it cannot stand
+					// in front of one that is declared between the two. It
+					// then follows the last such parent, still in front of
+					// whatever stands behind that one and names the class.
+					var anchor: Int?
+					for betweenIndex in (index + 1)..<laterIndex {
+						let between = written[betweenIndex]
+						let betweenPlace = between.nameRange.lowerBound
+						if !moved.contains(betweenPlace), !environment.isAnnouncedType(at: betweenPlace),
+							defined.parents.contains(where: { $0.name.text == between.name.text })
+						{
+							anchor = betweenPlace
+						}
+					}
+					if let anchor {
+						waiting[anchor, default: []].append(defined)
+					} else {
+						result.append(defined)
+						// The class may itself be the parent others wait
+						// for.
+						var ready = waiting.removeValue(forKey: place) ?? []
+						while !ready.isEmpty {
+							let next = ready.removeFirst()
+							result.append(next)
+							ready += waiting.removeValue(forKey: next.nameRange.lowerBound) ?? []
+						}
+					}
 					break
 				}
 			}
+		}
+		// A parent that never took its place in the order (it waits itself):
+		// the classes behind it are declared last, where the missing parent
+		// is reported.
+		for place in waiting.keys.sorted() {
+			result.append(contentsOf: waiting[place] ?? [])
 		}
 		return result
 	}
@@ -474,10 +524,15 @@ extension CodeGenerator {
 		of type: TypeID,
 		named className: String,
 		scope: ScopeID,
+		addedLate: Bool = false,
 		_ runtime: inout Runtime
 	) throws {
 		try refuseUnsupportedForms(of: attribute)
 		var declared = RakuKitCore.AttributeDeclaration(name: attribute.variable.name, sigil: coreSigil(attribute.variable.sigil))
+		// `addedLate`: declared by a body that adds to a class, where the
+		// constructor takes a value for every attribute that does not
+		// say otherwise.
+		declared.build = CodeGenerator.coreBuild(of: attribute, addedLate: addedLate)
 		declared.isPublic = attribute.hasAccessor
 		declared.isRW = attribute.isRW && attribute.hasAccessor
 		declared.isReadonly = attribute.isReadonly
@@ -512,8 +567,17 @@ extension CodeGenerator {
 				bare.definedness = nil
 				declared.type = try writtenContainerType(bare, &runtime)
 				declared.definedness = CodeGenerator.descriptorDefinedness(of: constraint)
+			} else if constraint.coercionSource != nil {
+				// `has Int() $.x`: the type the runtime keeps for the
+				// coercion is the constraint of the container, which then
+				// stores what the coercion makes of a value. What the
+				// type says about being defined is part of it.
+				declared.type = try ensureWrittenType(constraint, from: scope, &runtime)
 			} else {
-				guard let found = typeID(named: constraint.name.text, from: scope, runtime) else {
+				// `has ::?CLASS $.x`: the class that declares the attribute,
+				// which is the one being declared here.
+				let named = constraint.name.text == CodeGenerator.composingClassTypeName ? type : typeID(named: constraint.name.text, from: scope, runtime)
+				guard let found = named else {
 					throw notYetImplemented("The type '\(constraint.name.text)'", at: constraint.range.lowerBound)
 				}
 				declared.type = found
@@ -522,15 +586,12 @@ extension CodeGenerator {
 				declared.definedness = CodeGenerator.descriptorDefinedness(of: constraint)
 			}
 		}
-		guard let index = runtime.declareAttribute(declared, in: type) else {
+		try refuseImpossibleDefault(of: attribute, scope: scope, runtime)
+		guard runtime.declareAttribute(declared, in: type) != nil else {
 			throw internalError(
 				"Package '\(className)' already has an attribute named '\(attribute.storageName)'",
 				at: attribute.variable.range.lowerBound
 			)
-		}
-		if !attribute.handles.isEmpty {
-			// `handles *`, the one form that is not refused above.
-			runtime.delegateAll(toAttribute: index, of: type)
 		}
 	}
 
@@ -777,7 +838,7 @@ extension CodeGenerator {
 		// runtime was told then.
 		try emitClassMembers(
 			declaration.body, attributeCount: declaration.attributeCount, memberType,
-			typeIsRW: declaration.isRW || runtime.isClassRW(type), &runtime)
+			typeIsRW: declaration.isRW || runtime.isClassRW(type), declaresClassVariables: !declaration.classVariables.isEmpty, &runtime)
 		recordingEarly = nil
 		setLine(position)
 		try emitClassCall(runtime.classIntrinsics.composeClass, type, at: position)
@@ -828,7 +889,13 @@ extension CodeGenerator {
 	// (`augment`). `typeIsRW`: the class is declared `is rw`, which every
 	// attribute follows that does not say otherwise. `attributeCount`: how
 	// many attributes the body declares, as its node says.
-	mutating func emitClassMembers(_ body: Block, attributeCount: Int, _ type: TypeID, typeIsRW: Bool, _ runtime: inout Runtime) throws {
+	// `declaresClassVariables`: the body may declare a variable with a dot
+	// (`my $.x`); the node of a class says whether it does, and for nearly
+	// every class the body is then not walked in search of one.
+	mutating func emitClassMembers(
+		_ body: Block, attributeCount: Int, _ type: TypeID, typeIsRW: Bool, declaresClassVariables: Bool = true,
+		_ runtime: inout Runtime
+	) throws {
 		var declaredNames = try emitMethods(
 			of: body.scope,
 			body.statements,
@@ -837,6 +904,29 @@ extension CodeGenerator {
 			&runtime
 		)
 
+		// `my $.x` in the body: a method that gives the variable. It
+		// stands in front of the accessors, which give way to it.
+		for accessor in try (declaresClassVariables ? compileClassVariableAccessors(in: body, type, taken: &declaredNames, &runtime) : []) {
+			setLine(accessor.position)
+			let native = try memberNative(.method, at: accessor.position, runtime)
+			try emitClassCall(native, type, name: accessor.name, function: accessor.function, at: accessor.position)
+			// The method captures the variable, which the scope of the
+			// body makes.
+			spoilEarlyBuild()
+		}
+		// The same for one declared in a block or a routine of the body:
+		// a method that reads the cell its declaration fills.
+		for accessor in try (declaresClassVariables ? compileNestedClassVariableAccessors(in: body, type, taken: &declaredNames, &runtime) : []) {
+			setLine(accessor.position)
+			let native = try memberNative(.method, at: accessor.position, runtime)
+			try emitClassCall(native, type, name: accessor.name, function: accessor.function, at: accessor.position)
+		}
+		// The methods the attributes hand on (`handles`).
+		try emitAttributeDelegates(
+			of: TreeSurvey.attributes(in: body.statements, declaring: attributeCount), in: body.statements, scope: body.scope, type,
+			packageName: runtime.types.name(of: type), taken: &declaredNames, &runtime)
+
+		var computedDefaults: [Int: Register] = [:]
 		for written in TreeSurvey.attributes(in: body.statements, declaring: attributeCount) {
 			let attribute = CodeGenerator.settledAccess(of: written, typeIsRW: typeIsRW)
 			let position = attribute.variable.range.lowerBound
@@ -892,24 +982,43 @@ extension CodeGenerator {
 				builder.emitLoadInt(key, Runtime.attributeKey(declaredBy: type, index: index))
 				try emitAttributeShape(attribute, shape, key: key, at: position, &runtime)
 				release(to: mark)
-			}
-			let startsAsMu = CodeGenerator.isDeclaredMu(attribute)
-			let hasConstraint = traits.constraint != nil || attribute.traitDefault != nil || startsAsMu
-			if hasConstraint {
+			} else if let keyType = traits.keyType {
+				// `has %.h{Int}`: the class is told what the hashes are
+				// made like.
 				let mark = nextRegister
 				let key = try allocate(at: position)
 				builder.emitLoadInt(key, Runtime.attributeKey(declaredBy: type, index: index))
-				try emitAttributeTraits(attribute, key: key, at: position, &runtime)
+				try emitAttributeKeyType(attribute, keyType, key: key, at: position, &runtime)
+				release(to: mark)
+			}
+			// `has int $.x is default(4)`: a native value has no container
+			// to keep a default, so the attribute starts with the value
+			// the way one declared `= 4` does.
+			let nativeDefault = CodeGenerator.nativeTraitDefault(of: attribute)
+			let startsAsMu = CodeGenerator.isDeclaredMu(attribute)
+			let hasConstraint = nativeDefault == nil && (traits.constraint != nil || attribute.traitDefault != nil || startsAsMu)
+			if hasConstraint {
+				// No mark: the register of a default computed for the
+				// first time stays taken for the attributes of its list.
+				let key = try allocate(at: position)
+				builder.emitLoadInt(key, Runtime.attributeKey(declaredBy: type, index: index))
+				try emitAttributeTraits(attribute, key: key, computed: &computedDefaults, at: position, &runtime)
+			}
+			if !attribute.roles.isEmpty {
+				let mark = nextRegister
+				let key = try allocate(at: position)
+				builder.emitLoadInt(key, Runtime.attributeKey(declaredBy: type, index: index))
+				try emitAttributeRoles(attribute, key: key, at: position, &runtime)
 				release(to: mark)
 			}
 			if !traits.customTraits.isEmpty || attribute.requirement != nil || traits.containerType != nil
-				|| traits.shape != nil || hasConstraint
+				|| traits.shape != nil || traits.keyType != nil || hasConstraint || !attribute.roles.isEmpty
 			{
 				// What the class is told here is computed in the scope of
 				// the body: nothing that can be done ahead of it.
 				spoilEarlyBuild()
 			}
-			if let value = attribute.defaultValue {
+			if let value = attribute.defaultValue ?? nativeDefault {
 				let function = try compileAttributeDefault(value, name: attribute.storageName, &runtime)
 				setLine(position)
 				try emitClassCall(runtime.classIntrinsics.setAttributeDefault, type, index: index, function: function, at: position)
@@ -1176,6 +1285,15 @@ extension CodeGenerator {
 			// The methods of a grammar say nothing about their invocant.
 			home = .mu
 		}
+		if invocantTakesAnything {
+			// A method written as a value inside a method, which says
+			// nothing about its invocant: see `emitMethodLiteral`. The
+			// mark is for this method alone, not for one written in it.
+			invocantTakesAnything = false
+			if invocant == nil {
+				home = .mu
+			}
+		}
 		var info = ParameterInfo(name: invocant?.variable?.text ?? invocant?.sigilless?.name ?? "", type: home)
 		info.isInvocant = true
 		var binds = isRoutine && !isCandidate && info.name.isEmpty && home != .mu
@@ -1243,6 +1361,13 @@ extension CodeGenerator {
 		}
 		variableRegisters[scope] = names
 		setLine(position)
+		if let invocant, invocant.type?.coercionSource != nil, isCoerced(invocant.type, runtime) {
+			// `method m(Kid(Base) \SELF:)`: the invocant is what the type
+			// makes of the object the method was called on, for `self`
+			// and for the name alike. Only a method that says so pays.
+			builder.emit(.decont, Register(0), Register(0))
+			try emitParameterCoercion(invocant, Register(0), record: nil, &runtime)
+		}
 		if let sigilless = invocant?.sigilless {
 			// An invocant written without a sigil is the argument as it
 			// was passed: taken before `self` loses the container, so a
@@ -1310,6 +1435,11 @@ extension CodeGenerator {
 		let position = attribute.variable.range.lowerBound
 		beginFunction(kind: .routine, name: attribute.variable.name, parameterCount: 1, closureType: .method, at: position)
 		defer { endFunction() }
+		if attribute.isRW {
+			// What `.rw` of the method says: the accessor hands out the
+			// container.
+			builder.marks.insert(.returnsContainer)
+		}
 		var info = ParameterInfo(name: "", type: type)
 		info.isInvocant = true
 		info.absentType = type
@@ -1403,7 +1533,7 @@ extension CodeGenerator {
 		info.isInvocant = true
 		info.absentType = info.type
 		builder.declareParameter(0, info)
-		variableRegisters[value.scope] = [CodeGenerator.selfName: Register(0)]
+		variableRegisters[value.scope] = try defaultScopeRegisters(of: value, at: position)
 		let statement = Statement(kind: .expression(value.expression), range: value.expression.range)
 		let result = try allocate(at: position)
 		try emitFunctionEntry([statement], scope: value.scope, at: position, &runtime)
@@ -1460,9 +1590,7 @@ extension CodeGenerator {
 			guard declaration.multiplicity == .single else {
 				throw notYetImplemented("A multi method without a name", at: position)
 			}
-			let function = try compileMethod(declaration, &runtime)
-			setLine(position)
-			emitClosure(function, into: target)
+			try emitMethodLiteral(declaration, at: position, into: target, &runtime)
 			return
 		}
 		if declaration.scope != nil, let location = locate("&" + name) {
@@ -1661,9 +1789,13 @@ extension CodeGenerator {
 	// hash), or its value.
 	mutating func emitAttribute(_ variable: Variable, asValue: Bool, into target: Register, _ runtime: inout Runtime) throws {
 		let position = variable.range.lowerBound
+		if environment.hasClassVariables, try emitClassVariable(variable, asValue: asValue, into: target, runtime) {
+			return
+		}
 		let mark = nextRegister
 		let window = try allocate(2, at: position)
 		try emitSelf(at: position, into: window)
+		try emitAttributeOwner(window, at: position, runtime)
 		try emitAttributeKey(variable, into: window.advanced(by: 1), runtime)
 		setLine(position)
 		let native = asValue ? runtime.classIntrinsics.attributeValue : runtime.classIntrinsics.attribute
@@ -1675,9 +1807,19 @@ extension CodeGenerator {
 	// `$!x := value`: the attribute stands for what the right side gives
 	// from now on. The result is what was bound.
 	mutating func emitAttributeBinding(_ variable: Variable, _ value: Expr, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
+		if environment.hasClassVariables, let plain = classVariable(for: variable, runtime) {
+			// `$!x := value` where `$!x` names a variable of the class
+			// (`my $.x`): that variable is bound.
+			let binding = Binding(
+				target: Expr(kind: .variable(plain), range: variable.range), value: value,
+				operatorRange: SourceRange(position, position))
+			try emitBinding(binding, into: target, &runtime)
+			return
+		}
 		let mark = nextRegister
 		let window = try allocate(3, at: position)
 		try emitSelf(at: position, into: window)
+		try emitAttributeOwner(window, at: position, runtime)
 		try emitAttributeKey(variable, into: window.advanced(by: 1), runtime)
 		if variable.sigil == .scalar {
 			try emitExpression(value, into: window.advanced(by: 2), &runtime)
@@ -1685,10 +1827,41 @@ extension CodeGenerator {
 			// An array or a hash attribute is bound to the object itself.
 			try emitValue(value, into: window.advanced(by: 2), &runtime)
 			builder.emit(.decont, window.advanced(by: 2), window.advanced(by: 2))
+			try emitTypedAttributeBindingCheck(variable, window.advanced(by: 2), at: position, runtime)
 		}
 		setLine(position)
 		builder.emitCallNative(runtime.classIntrinsics.bindAttribute, window, argumentCount: 3)
 		builder.emit(.move, target, window)
+		release(to: mark)
+	}
+
+	// `@!a := value` for an attribute the class declares with a type of
+	// its elements (`has Int @.a`): what is bound has to be an array or
+	// a hash that holds its elements to that type, as for a variable
+	// declared that way. Nothing is emitted for an attribute without
+	// such a type, and for one the class does not declare itself.
+	@inline(never)
+	mutating func emitTypedAttributeBindingCheck(
+		_ variable: Variable, _ value: Register, at position: Int, _ runtime: borrowing Runtime
+	) throws {
+		let sigil = coreSigil(variable.sigil)
+		guard sigil == .array || sigil == .hash, let type = currentClass,
+			let index = runtime.types.attributeIndex(named: variable.name, sigil: sigil, in: type)
+		else {
+			return
+		}
+		let declared = runtime.types.attributes(of: type)[index]
+		guard declared.native == .none, declared.type != .mu, declared.type != .any, declared.type != .null else {
+			return
+		}
+		let mark = nextRegister
+		let window = try allocate(3, at: position)
+		builder.emit(.move, window, value)
+		builder.emitLoadInt(window.advanced(by: 1), Int64(sigil.rawValue))
+		let wanted = builder.constant(typeObject: declared.type)
+		builder.emit(.loadConst, window.advanced(by: 2), wanted)
+		setLine(position)
+		builder.emitCallNative(runtime.bindingIntrinsics.checkSigilBinding, window, argumentCount: 3)
 		release(to: mark)
 	}
 

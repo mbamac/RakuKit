@@ -50,6 +50,8 @@ struct HashCoercionTypeValueProgramTests {
 		PrintedCase("say Int().^name; say Int().raku; say Int(Str).^name; say Int(Str).raku", "Int(Any)\nInt(Any)\nInt(Str)\nInt(Str)\n"),
 		PrintedCase("say Int(Str) === Int(Str); say Int() === Int(Any); say Int(Str) === Int()", "True\nTrue\nFalse\n"),
 		PrintedCase("say Map.new.keyof === Str(Any); say Hash.keyof === Str(Any)", "True\nTrue\n"),
+		// A type with a coercion matches the type it gives
+		PrintedCase("my %h; say %h.keyof ~~ Str", "True\n"),
 	]
 
 	@Test("the type has a name and one identity", arguments: HashCoercionTypeValueProgramTests.cases)
@@ -263,8 +265,6 @@ struct HashTypedMapProgramTests {
 @Suite("Programs: hashes, forms that are not right yet")
 struct HashKnownGapProgramTests {
 	static let cases: [PrintedCase] = [
-		// A type with a coercion is no subtype of the type it gives
-		PrintedCase("my %h; say %h.keyof ~~ Str", "True\n"),
 		// `Nil` given to an attribute becomes what the attribute starts with
 		PrintedCase("try { my %h = 'a', 1, Nil }; say $!.found; say $!.last.raku", "3\nNil\n"),
 		PrintedCase("try { my %h = 'a', 1, Nil }; say $!.message.lines.tail", "Last element seen: Nil\n"),

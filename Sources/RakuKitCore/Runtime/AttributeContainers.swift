@@ -44,7 +44,7 @@ extension Runtime {
 		// the attribute of every object is an empty array like it
 		// (`has @.a[2;3]`).
 		guard let info = types.classInfo(type), index >= 0, index < info.pointee.attributes.count, object.isObject,
-			heap.header(of: object.ref).isTypeObject || heap.isShaped(object) || isShapeModel(object)
+			heap.header(of: object.ref).isTypeObject || heap.isShaped(object) || isShapeModel(object) || isKeyedHashModel(object)
 		else {
 			throw fail(.invalidOperand, "A type for an attribute needs an attribute of the class and a type object")
 		}
@@ -99,8 +99,66 @@ extension Runtime {
 			try bindAttribute(of: object, declaredBy: owner, index: index, to: array)
 			return
 		}
-		let made = heap.keep(try makeObject(ofOwnType: wanted, from: initial, isFirstAssignment: isFirstAssignment))
-		try bindAttribute(of: object, declaredBy: owner, index: index, to: heap.decont(made))
+		if isKeyedHashModel(wanted) {
+			// No type either but the model of a hash with keys of a type
+			// (`has %.h{Int}`): the attribute is an empty hash like it,
+			// which takes the value by an assignment. Without a value it
+			// is marked as one nobody assigned to, so that the default
+			// value of the attribute still applies.
+			let hash = heap.keep(makeHash(like: wanted))
+			if initial.isAbsent {
+				heap.setAux(of: hash.ref, to: heap.aux(of: hash.ref) | AttributeMark.unassigned)
+			} else {
+				try assign(initial, to: hash)
+			}
+			try bindAttribute(of: object, declaredBy: owner, index: index, to: hash)
+			return
+		}
+		let made = heap.keep(heap.decont(try makeObject(ofOwnType: wanted, from: initial, isFirstAssignment: isFirstAssignment)))
+		if made.isObject, let info = types.classInfo(heap.typeID(of: made)), info.pointee.mixinBase != .null {
+			// An array or a hash with roles on it (`has @.a does R`). The
+			// constructor of the array knows nothing of the attributes
+			// the roles brought: they are given their default values
+			// here. Made without a value, it is marked as one nobody
+			// assigned to, so that the default value of the attribute
+			// itself still applies.
+			if initial.isAbsent, heap.isList(made) || heap.isHash(made) {
+				heap.setAux(of: made.ref, to: heap.aux(of: made.ref) | AttributeMark.unassigned)
+			}
+			try applyRoleDefaults(to: made)
+		}
+		try bindAttribute(of: object, declaredBy: owner, index: index, to: made)
+	}
+
+	// Gives the attributes that roles brought to a fresh object of a
+	// mixin their default values: the steps of the plan that belong to
+	// the classes made for the roles, one for each `does`, and to no
+	// class the object was before. `made` lies in rooted memory.
+	@inline(never)
+	mutating func applyRoleDefaults(to made: Value) throws(Raise) {
+		let count = constructionStepCount(of: heap.typeID(of: made))
+		var number = 0
+		while number < count {
+			// The plan is read anew at every step: the code of a default
+			// may have changed a class on the way.
+			guard let step = constructionStep(of: made, .int(Int64(number))) else {
+				return
+			}
+			number += 1
+			guard step.kind == .applyDefault, !step.callee.isNull, let owner = types.classInfo(step.type),
+				owner.pointee.mixinBase != .null
+			else {
+				continue
+			}
+			if try isAttributeSet(of: made, declaredBy: step.type, index: step.attribute) {
+				continue
+			}
+			let scope = heap.openScope()
+			defer { heap.closeScope(scope) }
+			let value = heap.keep(try call(.object(step.callee), [made]))
+			let target = try attribute(of: made, declaredBy: step.type, index: step.attribute)
+			try assign(value, to: target)
+		}
 	}
 
 	// The object a variable or an attribute declared with a type of its

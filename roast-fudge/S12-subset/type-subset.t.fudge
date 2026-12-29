@@ -1,0 +1,2 @@
+# A literal of the wrong type for a subset is reported on stderr with exit 1.
+~~ is_run 'subset MyInt of Int; my MyInt $f = 5.0',
