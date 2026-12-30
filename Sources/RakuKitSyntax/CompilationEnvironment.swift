@@ -215,6 +215,15 @@ public protocol CompilationEnvironment: AnyObject {
 	/// - Returns: The name of the class, or nil for every other text.
 	func enclosingClassBody() -> Name?
 
+	/// Tells whether the text being parsed stands in a module although
+	/// it does not show one: text compiled while code of a module runs,
+	/// at the place of that call.
+	///
+	/// The parser asks when the text names the module around it
+	/// (`$?MODULE`) and shows none: without such a module the name is
+	/// one that nothing declares.
+	func standsInModule() -> Bool
+
 	/// Tells what a pragma such as `use variables :D` says, at this point
 	/// of the program, about the types of one kind of declaration that are
 	/// written without `:D`, `:U` or `:_`.
@@ -516,6 +525,11 @@ extension CompilationEnvironment {
 	/// Nothing: text is taken to stand on its own.
 	public func enclosingClassBody() -> Name? {
 		return nil
+	}
+
+	/// No: text is taken to stand on its own.
+	public func standsInModule() -> Bool {
+		return false
 	}
 
 	/// Nothing: an environment that keeps no pragmas leaves every type as written.

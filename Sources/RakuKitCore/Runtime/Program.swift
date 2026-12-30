@@ -301,12 +301,6 @@ extension Runtime {
 	/// `callframe`. No program can write the name.
 	public static let callFrameRoutineName = "callframe at a line"
 
-	/// What stands in front of the name of a variable that code lists
-	/// only so that a frame can tell which variables it has
-	/// (``callFrame(level:line:)``): no lookup of a dynamic variable asks
-	/// for a name that starts with it.
-	public static let lexicalOnlyMark = "\u{1}"
-
 	/// A `CallFrame` for a frame of the stack of calls.
 	///
 	/// Level 0 is the frame of the code that asks, level 1 the frame that
@@ -379,10 +373,13 @@ extension Runtime {
 			at = (returnPC - UnsafePointer(info.pointee.entry.instructions)) - 1
 		}
 		var entry = 0
-		while entry < Int(info.pointee.dynamicCount) {
+		// Both parts of the table: the dynamic variables, then the ones
+		// listed by name only.
+		let listed = Int(info.pointee.dynamicCount) + info.pointee.owner.lexicalCount
+		while entry < listed {
 			let declared = info.pointee.dynamics[entry]
 			entry += 1
-			if at >= 0 && declared.isAlways == 0 && (at < Int(declared.start) || at >= Int(declared.end)) {
+			if at >= 0 && declared.isAlways & DynamicInfo.always == 0 && (at < Int(declared.start) || at >= Int(declared.end)) {
 				continue
 			}
 			var variable = task.pointee.registers[Int(record.base) + Int(declared.register)]
@@ -393,11 +390,15 @@ extension Runtime {
 				// Not in scope yet, or never entered.
 				continue
 			}
-			var name = symbols.name(of: Symbol(id: declared.name))
-			if name.hasPrefix(Runtime.lexicalOnlyMark) {
+			let name = symbols.name(of: Symbol(id: declared.name))
+			if Runtime.isUnwrittenName(name) {
+				// Listed for the runtime's own lookups; no program
+				// wrote such a name.
+				continue
+			}
+			if declared.isAlways & DynamicInfo.lexicalOnly != 0 {
 				// Not a dynamic variable: the frame says what it holds,
 				// and nobody stores into it from outside.
-				name.removeFirst(Runtime.lexicalOnlyMark.count)
 				variable = heap.decont(variable)
 			}
 			if hashFind(variables.ref, name).isAbsent {

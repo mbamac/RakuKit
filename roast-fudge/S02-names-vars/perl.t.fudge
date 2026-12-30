@@ -1,0 +1,5 @@
+~~ ok EVAL(RT67790.HOW.raku) === RT67790.HOW, '... and it returns the right thing';
+# The block after this comment (one assertion) needs Str.encode and the buffer
+# that it returns.
+@@ # Buf
+#?rakukit skip 'stage 44: Str.encode'

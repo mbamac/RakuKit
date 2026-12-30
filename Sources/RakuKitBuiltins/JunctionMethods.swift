@@ -23,6 +23,55 @@ enum JunctionMethods {
 		runtime.addMethod("new", to: type, junctionNew)
 	}
 
+	// `.defined`, apart from the others so that the native functions
+	// registered before it keep their numbers.
+	static func installDefined(into runtime: inout Runtime) {
+		guard let type = runtime.findType(named: typeName) else {
+			return
+		}
+		runtime.addMethod("defined", to: type) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try Support.expect(1, arguments, "defined", &runtime)
+			return .bool(try isDefined(&runtime, arguments[0]))
+		}
+	}
+
+	// Whether a junction is defined: each of its values is asked, and the
+	// kind says how many have to be. The type object is not. The junction
+	// lies in rooted memory.
+	static func isDefined(_ runtime: inout Runtime, _ junction: Value) throws(Raise) -> Bool {
+		guard let parts = runtime.junctionParts(junction) else {
+			return false
+		}
+		let defined = runtime.symbols.intern("defined")
+		let count = runtime.heap.listCount(parts.values.ref)
+		var found = 0
+		var index = 0
+		while index < count {
+			let value = runtime.listValue(parts.values.ref, index)
+			let answer: Bool
+			if runtime.heap.isJunction(value) {
+				try runtime.requireNativeStack()
+				answer = try isDefined(&runtime, value)
+			} else {
+				answer = try runtime.truth(of: runtime.callMethod(defined, on: value))
+			}
+			if answer {
+				found += 1
+			}
+			index += 1
+		}
+		switch parts.kind {
+		case .any:
+			return found > 0
+		case .all:
+			return found == count
+		case .one:
+			return found == 1
+		case .none:
+			return found == 0
+		}
+	}
+
 	// The names of the kinds, as a junction shows them.
 	static func kindName(_ kind: JunctionKind) -> String {
 		switch kind {

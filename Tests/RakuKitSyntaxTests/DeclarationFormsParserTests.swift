@@ -454,19 +454,19 @@ struct CaptureAndTypeParserTests {
 @Suite("Parser: lookups in pseudo-packages and the chain of callers")
 struct PseudoPackageParserTests {
 	@Test("a symbol in angle brackets after the package is a lookup", arguments: [
-		TreeCase("CORE::<&run>", #"(lookup CORE "&run")"#),
-		TreeCase("MY::<$x>", #"(lookup MY "$x")"#),
-		TreeCase("CALLER::<$x>", #"(lookup CALLER "$x")"#),
+		TreeCase("CORE::<&run>", #"(name (step CORE) (key "&run"))"#),
+		TreeCase("MY::<$x>", #"(name (step MY) (key "$x"))"#),
+		TreeCase("CALLER::<$x>", #"(name (step CALLER) (key "$x"))"#),
 	])
 	func lookups(_ testCase: TreeCase) throws {
 		try expectParsed(testCase)
 	}
 
 	@Test("a name of the pseudo-package written several times in a row counts the steps", arguments: [
-		TreeCase("CALLER::", "(caller-context)"),
-		TreeCase("CALLER::CALLER::", "(caller-context 2)"),
-		TreeCase("CALLER::CALLER::CALLER::CALLER::", "(caller-context 4)"),
-		TreeCase("sub g() { CALLER::CALLER:: }", "(sub g (sig) (block (caller-context 2)))"),
+		TreeCase("CALLER::", "(name (step CALLER) (package))"),
+		TreeCase("CALLER::CALLER::", "(name (step CALLER) (step CALLER) (package))"),
+		TreeCase("CALLER::CALLER::CALLER::CALLER::", "(name (step CALLER) (step CALLER) (step CALLER) (step CALLER) (package))"),
+		TreeCase("sub g() { CALLER::CALLER:: }", "(sub g (sig) (block (name (step CALLER) (step CALLER) (package))))"),
 	])
 	func callerChain(_ testCase: TreeCase) throws {
 		try expectParsed(testCase)

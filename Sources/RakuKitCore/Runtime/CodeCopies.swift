@@ -40,7 +40,7 @@ extension Runtime {
 		let captureSources = Runtime.copied(source.captureSources, Int(old.captureCount))
 		let handlers = Runtime.copied(source.handlers, Int(old.handlerCount))
 		let leaves = Runtime.copied(source.leaves, Int(old.leaveCount))
-		let dynamics = Runtime.copied(source.dynamics, Int(old.dynamicCount))
+		let dynamics = Runtime.copied(source.dynamics, Int(old.dynamicCount) + source.lexicalCount)
 		// Two numbers for each parameter, as the builder lays them out.
 		let quickParameters = Runtime.copied(source.quickParameters, parameterTotal * 2)
 		let bindings = Runtime.copied(source.bindings, parameterTotal)
@@ -50,6 +50,7 @@ extension Runtime {
 			bindings: bindings,
 			bindingNames: bindingNames,
 			dynamics: dynamics,
+			lexicalCount: source.lexicalCount,
 			quickParameters: quickParameters,
 			instructions: instructions,
 			instructionCount: source.instructionCount,

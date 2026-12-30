@@ -154,10 +154,8 @@ struct SignatureKnownGapProgramTests {
 	]
 
 	@Test("a topic parameter with the outer topic as its default", arguments: SignatureKnownGapProgramTests.outerCases)
-	func outerTopic(_ testCase: PrintedCase) {
-		withKnownIssue("the pseudo-package OUTER is not there yet") {
-			try expectListProgram(testCase)
-		}
+	func outerTopic(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let listShapeCases: [PrintedCase] = [

@@ -954,7 +954,6 @@ struct ErrorTests {
 	@Test("constructs that are outside the supported language are reported as not yet implemented", arguments: [
 		"my $y ::= 1",
 		"QUIT { }",
-		"Foo::",
 	])
 	func notYetImplemented(code: String) {
 		let rejected = failure(of: code)
@@ -964,7 +963,8 @@ struct ErrorTests {
 	@Test("an array that was never declared is reported with its name")
 	func undeclaredArray() {
 		let rejected = failure(of: "@a")
-		#expect(rejected?.primary.kind == .undeclared(what: "Variable", symbol: "@a"))
+		// A variable of the same name with another sigil is suggested.
+		#expect(rejected?.primary.message == "Variable '@a' is not declared. Did you mean '$a'?")
 		#expect(rejected?.typeName == "X::Undeclared")
 	}
 

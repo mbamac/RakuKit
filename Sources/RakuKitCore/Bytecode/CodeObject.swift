@@ -710,9 +710,22 @@ public struct DynamicInfo: BitwiseCopyable, Sendable, Equatable {
 	/// 1 when the register holds a cell around the variable (a variable
 	/// the program binds), 0 otherwise.
 	public var isBoxed: UInt8
-	/// 1 when the variable is in scope for the whole run of the code (a
-	/// parameter), whatever `start` and `end` say.
+	/// Bit 0 (``always``): the variable is in scope for the whole run of
+	/// the code (a parameter), whatever `start` and `end` say. Bit 1
+	/// (``lexicalOnly``): the entry belongs to the second part of the
+	/// table, see below.
 	public var isAlways: UInt8
+
+	/// The bit of ``isAlways`` that says so.
+	public static let always: UInt8 = 1
+	/// The bit of ``isAlways`` of a variable that is no dynamic variable.
+	///
+	/// The table of a code object has two parts in one buffer. The first
+	/// holds the dynamic variables, and only that part is walked when a
+	/// dynamic variable is looked for. The second lists every other
+	/// variable of the code under its name: code that asks a frame by
+	/// name which variables it has reads it, and nothing else does.
+	public static let lexicalOnly: UInt8 = 2
 }
 
 /// What a signature says as a whole beyond its parameters and the type it
@@ -759,6 +772,9 @@ final class CodeOwner {
 	let handlers: UnsafeMutablePointer<HandlerInfo>
 	let leaves: UnsafeMutablePointer<LeaveInfo>
 	let dynamics: UnsafeMutablePointer<DynamicInfo>
+	// Number of entries of `dynamics` behind the dynamic variables: the
+	// variables that are listed by name only (`DynamicInfo.lexicalOnly`).
+	let lexicalCount: Int
 	let quickParameters: UnsafeMutablePointer<UInt32>
 	let bindings: UnsafeMutablePointer<ParameterBinding>
 	let bindingNames: UnsafeMutablePointer<UInt32>
@@ -769,6 +785,7 @@ final class CodeOwner {
 		bindings: UnsafeMutablePointer<ParameterBinding>,
 		bindingNames: UnsafeMutablePointer<UInt32>,
 		dynamics: UnsafeMutablePointer<DynamicInfo>,
+		lexicalCount: Int,
 		quickParameters: UnsafeMutablePointer<UInt32>,
 		instructions: UnsafeMutablePointer<UInt64>,
 		instructionCount: Int,
@@ -794,6 +811,7 @@ final class CodeOwner {
 		self.handlers = handlers
 		self.leaves = leaves
 		self.dynamics = dynamics
+		self.lexicalCount = lexicalCount
 		self.quickParameters = quickParameters
 		self.bindings = bindings
 		self.bindingNames = bindingNames

@@ -184,10 +184,10 @@ struct UnitMainParserTests {
 		_ = try tree(code, declared: syntaxVariables)
 	}
 
-	@Test("require of a name alone is read and fails only when run", arguments: ["require Foo::Bar;", "{ require Foo }"])
+	@Test("require of a name alone is a statement that loads the module", arguments: ["require Foo::Bar;", "{ require Foo }"])
 	func require(code: String) throws {
 		let shown = try tree(code, declared: [])
-		#expect(shown.contains("X::NYI"), "parsing \(code): \(shown)")
+		#expect(shown.contains("(require Foo"), "parsing \(code): \(shown)")
 	}
 }
 

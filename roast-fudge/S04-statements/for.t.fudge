@@ -4,7 +4,3 @@
 #?rakukit skip 'stage 40: s/// substitution'
 @@67 {
 #?rakukit 2 skip 'stage 40: s/// substitution'
-# The subtest of next with a label inside list comprehensions uses the bare
-# sigil @ (stage 38).
-@@72 {
-#?rakukit skip 'stage 38: bare sigil @ as an anonymous array'

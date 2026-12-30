@@ -222,11 +222,11 @@ struct NumberWordParserTests {
 @Suite("Parser: sigil::( … )")
 struct IndirectVariableParserTests {
 	@Test("a sigil in front of ::( … ) is a lookup that carries the sigil", arguments: [
-		TreeCase("&::($x)", #"(call INDIRECT-NAME-LOOKUP (var $x) (str "&"))"#),
-		TreeCase(#"&::("floor")"#, #"(call INDIRECT-NAME-LOOKUP (str "floor") (str "&"))"#),
-		TreeCase(#"$::("x")"#, #"(call INDIRECT-NAME-LOOKUP (str "x") (str "$"))"#),
-		TreeCase(#"@::("a")"#, #"(call INDIRECT-NAME-LOOKUP (str "a") (str "@"))"#),
-		TreeCase(#"%::("h")"#, #"(call INDIRECT-NAME-LOOKUP (str "h") (str "%"))"#),
+		TreeCase("&::($x)", "(name & (step-computed (var $x)))"),
+		TreeCase(#"&::("floor")"#, #"(name & (step-computed (str "floor")))"#),
+		TreeCase(#"$::("x")"#, #"(name $ (step-computed (str "x")))"#),
+		TreeCase(#"@::("a")"#, #"(name @ (step-computed (str "a")))"#),
+		TreeCase(#"%::("h")"#, #"(name % (step-computed (str "h")))"#),
 	])
 	func lookups(_ testCase: TreeCase) throws {
 		try expectParsed(testCase)
@@ -235,6 +235,6 @@ struct IndirectVariableParserTests {
 	@Test("the result can be called")
 	func called() throws {
 		let shown = try tree(#"&::("floor")(3.5)"#)
-		#expect(shown.contains(#"(call INDIRECT-NAME-LOOKUP (str "floor") (str "&"))"#), "\(shown)")
+		#expect(shown.contains(#"(name & (step-computed (str "floor")))"#), "\(shown)")
 	}
 }

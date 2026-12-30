@@ -1,0 +1,3 @@
+~~10 {
+~~ ok ::('$*IN') === $*IN,
+~~ ok ::("%*ENV"), "symbolic dereferentiation works with special chars (3)";

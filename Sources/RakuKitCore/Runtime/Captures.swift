@@ -190,7 +190,13 @@ enum CoreCaptures {
 	static func variableDefault(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try CoreOperators.expect(2, arguments, "variable-default", &runtime)
 		// Both lie in registers of the caller for the whole call.
+		let isDynamic = runtime.isMarkedDynamic(arguments[0])
 		try runtime.setDefault(of: arguments[0], to: arguments[1])
+		if isDynamic {
+			// The descriptor made for the default is a new one, and the
+			// variable stays dynamic whatever the order of its traits.
+			runtime.markDynamic(arguments[0])
+		}
 		return arguments[0]
 	}
 

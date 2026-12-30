@@ -45,17 +45,17 @@ private func method(_ code: String) throws -> MethodDeclaration {
 @Suite("Parser: CALLER:: as a value")
 struct CallerContextParserTests {
 	static let treeCases: [TreeCase] = [
-		TreeCase("CALLER::", "(caller-context)"),
-		TreeCase("CALLER::;", "(caller-context)"),
-		TreeCase("sub g() { CALLER:: }", "(sub g (sig) (block (caller-context)))"),
-		TreeCase("sub g() { CALLER::; 1 }", "(sub g (sig) (block (caller-context) (int 1)))"),
-		TreeCase("CALLER::.keys", "(method keys (caller-context))"),
+		TreeCase("CALLER::", "(name (step CALLER) (package))"),
+		TreeCase("CALLER::;", "(name (step CALLER) (package))"),
+		TreeCase("sub g() { CALLER:: }", "(sub g (sig) (block (name (step CALLER) (package))))"),
+		TreeCase("sub g() { CALLER::; 1 }", "(sub g (sig) (block (name (step CALLER) (package)) (int 1)))"),
+		TreeCase("CALLER::.keys", "(method keys (name (step CALLER) (package)))"),
 		TreeCase(
 			"EVAL '1', context => CALLER::",
-			#"(call EVAL (str "1") (named context (caller-context)))"#),
+			#"(call EVAL (str "1") (named context (name (step CALLER) (package))))"#),
 		TreeCase(
 			"EVAL('1', context => CALLER::)",
-			#"(call EVAL (str "1") (named context (caller-context)))"#),
+			#"(call EVAL (str "1") (named context (name (step CALLER) (package))))"#),
 		TreeCase(
 			"EVAL '1', :lang<Raku>",
 			#"(call EVAL (str "1") (named lang (words "Raku")))"#),
@@ -70,7 +70,18 @@ struct CallerContextParserTests {
 	@Test("the node covers the name and the colons")
 	func range() throws {
 		let expression = try firstExpression("CALLER::")
-		#expect(expression.kind == .callerContext)
+		guard case .pseudoPackage(let term) = expression.kind else {
+			Issue.record("not a walked name: \(expression)")
+			return
+		}
+		#expect(term.steps.count == 1)
+		if case .name(let step, _)? = term.steps.first {
+			#expect(step == "CALLER")
+		} else {
+			Issue.record("the step is not written out")
+		}
+		#expect(term.key == nil)
+		#expect(term.namesPackage)
 		#expect(expression.range == SourceRange(0, 8))
 	}
 
@@ -129,7 +140,7 @@ struct CallerContextParserTests {
 	@Test("CALLER:: outside any routine is a value and marks nothing")
 	func outsideRoutine() throws {
 		let program = try Parser.parse("CALLER::;\nsub g() { 1 }", environment: TestEnvironment(declared: commonVariables))
-		#expect(program.treeDescription == "(caller-context)\n(sub g (sig) (block (int 1)))")
+		#expect(program.treeDescription == "(name (step CALLER) (package))\n(sub g (sig) (block (int 1)))")
 		let later = try routine("sub g() { 1 }")
 		#expect(later.usesCallerContext == false)
 	}
@@ -149,24 +160,29 @@ struct CallerContextParserTests {
 		#expect(flags == [false, true, false])
 	}
 
-	@Test("a lookup in the pseudo-package, and any other pseudo-package as a value, is not yet implemented", arguments: [
-		"CALLER::($x)", "CALLER::[1]", "MY::", "OUTER::", "OUR::", "CORE::", "CALLERS::", "DYNAMIC::",
-	])
-	func notYetImplemented(code: String) {
-		let rejected = failure(of: code)
-		#expect(rejected?.typeName == "X::NYI", "parsing \(code)")
+	static let valueCases: [TreeCase] = [
+		TreeCase("MY::", "(name (step MY) (package))"),
+		TreeCase("OUTER::", "(name (step OUTER) (package))"),
+		TreeCase("OUR::", "(name (step OUR) (package))"),
+		TreeCase("CORE::", "(name (step CORE) (package))"),
+		TreeCase("CALLERS::", "(name (step CALLERS) (package))"),
+		TreeCase("DYNAMIC::", "(name (step DYNAMIC) (package))"),
+		TreeCase("CALLER::($x)", "(name (step CALLER) (step-computed (var $x)))"),
+	]
+
+	@Test("any other pseudo-package as a value, and a computed lookup in CALLER, are walked names", arguments: CallerContextParserTests.valueCases)
+	func values(_ testCase: TreeCase) throws {
+		try expectParsed(testCase)
 	}
 
-	@Test("a lookup in the pseudo-package is a node of its own")
+	@Test("an index on CALLER:: is a subscript of the context")
+	func indexed() throws {
+		#expect(try tree("CALLER::[1]").contains("(name (step CALLER) (package))"))
+	}
+
+	@Test("a lookup in the pseudo-package is a name with a key")
 	func callerLookup() throws {
-		try expectParsed(TreeCase("CALLER::<$x>", #"(lookup CALLER "$x")"#))
-	}
-
-	@Test("the diagnostic says which of the two it is")
-	func notYetImplementedKinds() {
-		#expect(
-			failure(of: "MY::")?.primary.kind
-				== .notYetImplemented(feature: "The pseudo-package 'MY' as a value"))
+		try expectParsed(TreeCase("CALLER::<$x>", #"(name (step CALLER) (key "$x"))"#))
 	}
 }
 
@@ -233,11 +249,9 @@ struct PackageQualifiedNameParserTests {
 		#expect(environment.classify(Name(parts: ["X", "AdHoc"])) == .type)
 	}
 
-	@Test("two colons after a name that is not declared as a package stand for a package that is not yet a value")
-	func packageAsValue() {
-		let rejected = failure(of: "Foo::")
-		#expect(rejected?.typeName == "X::NYI")
-		#expect(rejected?.primary.kind == .notYetImplemented(feature: "Packages that are not declared as values"))
+	@Test("two colons after a name that is not declared as a package name the package looked for when the program runs")
+	func packageAsValue() throws {
+		#expect(try tree("Foo::") == "(name (step Foo) (package))")
 	}
 }
 

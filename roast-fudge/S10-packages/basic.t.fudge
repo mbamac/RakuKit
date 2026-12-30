@@ -1,0 +1,4 @@
+# The block has one assertion. Its sub is declared without our, so the name
+# Simp2::pkg does not exist outside the package.
+~~6 {
+#?rakukit skip 'debt: a routine without our is not in its package'

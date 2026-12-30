@@ -386,6 +386,8 @@ final class InterpreterCore: @unchecked Sendable {
 			// Text compiled while a program runs finds its modules where
 			// the program itself does.
 			Compiler.installEval(into: &runtime, sources: InterpreterCore.moduleSources)
+			// A module loaded while a program runs is found there too.
+			Compiler.installRequire(into: &runtime, sources: InterpreterCore.moduleSources)
 			// The part of the core written in Raku comes last: it is
 			// compiled with everything above in place, or taken from the
 			// snapshot an earlier interpreter of the process left, or an
@@ -401,6 +403,7 @@ final class InterpreterCore: @unchecked Sendable {
 				input.read()
 			}
 			apply(configuration, to: &runtime)
+			noteStart(&runtime)
 			ready.signal()
 			while let job = bridge.queue.next() {
 				bridge.drainReleases(&runtime)
@@ -438,6 +441,31 @@ final class InterpreterCore: @unchecked Sendable {
 	// The variables of the process that describe the program that runs;
 	// each is made anew the first time a program names it.
 	static let programVariables = ["$PROGRAM", "$PROGRAM-NAME"]
+
+	// The variable of the process that holds the instant the interpreter
+	// started at, as the package of the process keeps it.
+	static let startInstantVariable = Runtime.processVariableName("$INIT-INSTANT")
+
+	// Reads the clock once, when the interpreter is ready for its first
+	// program, and leaves the instant as a variable of the process
+	// (`$*INIT-INSTANT`). The name is bound to the value itself, so
+	// nothing can be assigned to it. This runs behind the part of the
+	// core that may come from a snapshot: the instant is that of this
+	// interpreter and of no earlier one. A runtime without the routine
+	// that reads the clock gets no such variable.
+	static func noteStart(_ runtime: inout Runtime) {
+		guard let now = runtime.exportedRoutine(named: "now", ofModule: Compiler.coreModule) else {
+			return
+		}
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		guard let instant = try? runtime.call(now) else {
+			_ = runtime.takeFault()
+			return
+		}
+		runtime.heap.protect(instant)
+		runtime.bindPackageVariable(startInstantVariable, to: instant)
+	}
 
 	// Tells the runtime what the host lets the program see. Read once:
 	// the settings of an interpreter never change.

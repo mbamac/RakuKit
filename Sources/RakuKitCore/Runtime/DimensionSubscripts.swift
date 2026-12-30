@@ -167,7 +167,7 @@ extension Runtime {
 
 	// Whether a value, outside of a container, answers a subscript with
 	// several dimensions as a whole.
-	func takesDimensions(_ object: Value) -> Bool {
+	mutating func takesDimensions(_ object: Value) -> Bool {
 		guard object.isObject else {
 			return false
 		}

@@ -124,3 +124,35 @@ struct JunctionPositionProgramTests {
 		try expectStageOutput(testCase)
 	}
 }
+
+@Suite("Programs: whether a junction is defined")
+struct JunctionDefinedProgramTests {
+	static let cases: [PrintedCase] = [
+		PrintedCase("say any(Str,).defined, ' ', defined(any(Str,))", "False False\n"),
+		PrintedCase("say any(1, Str).defined, ' ', defined(any(1, Str))", "True True\n"),
+		PrintedCase("say all(1, Str).defined, ' ', defined(all(1, 2))", "False True\n"),
+		PrintedCase("say one(1, Str).defined, ' ', defined(one(1, 2))", "True False\n"),
+		PrintedCase("say none(Str, Int).defined, ' ', defined(none(1, Str))", "True False\n"),
+		PrintedCase("say any().defined, ' ', all().defined, ' ', one().defined, ' ', none().defined", "False True False True\n"),
+		PrintedCase("say any(all(Str, 1), one(Str, Int)).defined, ' ', defined(all(any(1, Str), none(Str,)))", "False True\n"),
+		PrintedCase("say Junction.defined, ' ', defined(Junction), ' ', any(Junction).defined", "False False False\n"),
+		PrintedCase("say any(1, Str).defined.^name, ' ', defined(any(Str,)).^name", "Bool Bool\n"),
+	]
+
+	@Test("the answer is one Bool, by the kind of the junction", arguments: JunctionDefinedProgramTests.cases)
+	func defined(_ testCase: PrintedCase) throws {
+		try expectStageOutput(testCase)
+	}
+
+	static let chainCases: [PrintedCase] = [
+		PrintedCase("say any(Str,) // 5", "5\n"),
+		PrintedCase("with any(Str,) { say 'yes' } else { say 'no' }", "no\n"),
+	]
+
+	@Test("// and with ask the same question", arguments: JunctionDefinedProgramTests.chainCases)
+	func chain(_ testCase: PrintedCase) {
+		withKnownIssue("// and with do not ask the values of a junction yet") {
+			try expectStageOutput(testCase)
+		}
+	}
+}

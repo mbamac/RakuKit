@@ -192,9 +192,9 @@ struct TypeNameAndStarParserTests {
 		#expect(text.hasSuffix("(type A)"), "\(text)")
 	}
 
-	@Test("two colons in front of a name that no type carries are not yet implemented")
-	func unknownType() {
-		#expect(failure(of: "::Zzz", declared: [])?.typeName == "X::NYI")
+	@Test("two colons in front of a name that no type carries look the name up when the program runs")
+	func unknownType() throws {
+		#expect(try tree("::Zzz", declared: []) == "(name (step Zzz))")
 	}
 
 	@Test("a star before an array in a list of variables is left out like the sigil alone")

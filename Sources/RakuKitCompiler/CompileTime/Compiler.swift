@@ -212,6 +212,9 @@ public enum Compiler {
 				}
 			}
 			var parser = Parser(source: source, environment: environment)
+			// A text compiled where `no strict` holds declares a variable
+			// by its first use, like the code around it.
+			parser.allowsUndeclaredVariables = environment.contextAllowsUndeclaredVariables
 			// Only a script leaves the value of its last statement unread;
 			// a unit whose value is asked for, a text compiled while a
 			// program runs and a pattern do not.
@@ -290,7 +293,7 @@ public enum Compiler {
 	/// by their names like built-in routines
 	/// (``CompilerEnvironment/coreRoutine(named:)``). No module of a
 	/// program can have this name.
-	public static let coreModule = "RakuKit core"
+	public static let coreModule = Runtime.libraryModuleName
 
 	/// The name under which a runtime keeps the unit of the library that
 	/// enters `MAIN` (``mainUnit``), once a program has needed it. No

@@ -214,11 +214,41 @@ public struct OperatorEntry: Equatable, Sendable {
 		if let closing {
 			body += " " + closing
 		}
-		// Angle brackets cannot quote a symbol that contains them.
-		if body.unicodeScalars.contains("<") || body.unicodeScalars.contains(">") {
+		// Angle brackets cannot quote a symbol that contains them, and the
+		// other pair cannot quote one that holds what it would take for
+		// more than a character: such a symbol stands in angle brackets
+		// with a backslash in front of each of its own.
+		let scalars = body.unicodeScalars
+		let hasAngle = scalars.contains("<") || scalars.contains(">")
+		if hasAngle && !scalars.contains(where: { CharacterClass.isOne($0, of: "«»$\\\"'") }) {
 			return "\(category.rawValue):«\(body)»"
 		}
+		if hasAngle {
+			var escaped = String.UnicodeScalarView()
+			for scalar in scalars {
+				if scalar == "<" || scalar == ">" {
+					escaped.append("\\")
+				}
+				escaped.append(scalar)
+			}
+			return "\(category.rawValue):<\(String(escaped))>"
+		}
 		return "\(category.rawValue):<\(body)>"
+	}
+
+	/// The text between the brackets of a routine name without the
+	/// backslashes ``routineName(category:symbol:closing:)`` puts in front
+	/// of angle brackets.
+	private static func unescapedAngles(_ text: Substring) -> String {
+		let scalars = Array(text.unicodeScalars)
+		var plain = String.UnicodeScalarView()
+		for (index, scalar) in scalars.enumerated() {
+			if scalar == "\\", index + 1 < scalars.count, scalars[index + 1] == "<" || scalars[index + 1] == ">" {
+				continue
+			}
+			plain.append(scalar)
+		}
+		return String(plain)
 	}
 
 	/// Takes the name of the routine behind an operator apart, as
@@ -242,6 +272,9 @@ public struct OperatorEntry: Equatable, Sendable {
 		let takesTwo = category == .circumfix || category == .postcircumfix
 		guard words.count == (takesTwo ? 2 : 1) else {
 			return nil
+		}
+		if opener == "<" {
+			return (category, unescapedAngles(words[0]), takesTwo ? unescapedAngles(words[1]) : nil)
 		}
 		return (category, String(words[0]), takesTwo ? String(words[1]) : nil)
 	}

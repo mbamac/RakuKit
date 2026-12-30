@@ -1,13 +1,8 @@
-# Lookups in the pseudo-package COMPILING:: are stage 38. A todo does not
-# protect against the compile error, and fudge applies only the first of two
-# markers on a block, so the inherited todo is not copied and the three blocks
-# are skipped.
+# The three blocks with lookups in the pseudo-package COMPILING:: run; their
+# inherited markers are lifted.
 ~~12 {
-#?rakukit skip 'stage 38: COMPILING:: pseudo-package'
 ~~14 {
-#?rakukit skip 'stage 38: COMPILING:: pseudo-package'
 ~~16 {
-#?rakukit skip 'stage 38: COMPILING:: pseudo-package'
 # sprintf is stage 44 (an undeclared routine is a compile error).
 @@30 {
 #?rakukit skip 'stage 44: sprintf'

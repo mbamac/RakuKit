@@ -241,9 +241,17 @@ struct ClassSupport: BitwiseCopyable {
 	var defined = Symbol.null
 	var definedMethodCount: Int32 = 0
 	// The methods a class answers a subscript with, and the number of
-	// methods with such a name (one that ends in `-KEY` or `-POS`) code
-	// of a program has given to classes so far. While it is 0 no
-	// subscript looks for one. See `Runtime/Subscripts.swift`.
+	// methods with such a name (one that ends in `-KEY` or `-POS`, or the
+	// operator `[ ]` itself) code of a program has given to classes so
+	// far. While it is 0 no subscript looks for one. See
+	// `Runtime/Subscripts.swift`.
+	//
+	// The count also carries `operatorMethodMark`, set once a class has a
+	// method named as the operator `[ ]`: a bit of the count, not a field
+	// of its own, so that this struct keeps its size and nothing behind it
+	// moves. So compare the count with 0 or ask for the bit; the number
+	// itself means nothing once the bit is set.
+	static let operatorMethodMark: Int32 = 1 << 30
 	var atKey = Symbol.null
 	var atPos = Symbol.null
 	var assignKey = Symbol.null
@@ -1416,6 +1424,12 @@ extension Runtime {
 		}
 		if name.hasSuffix("-KEY") || name.hasSuffix("-POS") {
 			classSupport.subscriptMethodCount += 1
+		} else if name == Runtime.positionalSubscriptRoutineName {
+			// A method named as the subscript operator itself answers
+			// `[ ]` on the objects of its class as well. It is counted
+			// like the others and leaves a mark, so that only a program
+			// with such a method looks for it.
+			classSupport.subscriptMethodCount = (classSupport.subscriptMethodCount &+ 1) | ClassSupport.operatorMethodMark
 		}
 		if name == "WHICH" {
 			classSupport.whichMethodCount += 1

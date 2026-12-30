@@ -75,7 +75,7 @@ struct CodeVariableUseTests {
 
 	@Test("a package variable is qualified and is not the name of an operator")
 	func qualified() throws {
-		let variable = try singleVariable("$GLOBAL::x")
+		let variable = try singleVariable("$A::x")
 		#expect(variable.isQualified)
 		#expect(!variable.isOperatorName)
 	}

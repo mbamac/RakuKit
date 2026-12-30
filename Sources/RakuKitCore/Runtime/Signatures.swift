@@ -876,7 +876,7 @@ extension Runtime {
 				listPush(positional, element.isAbsent ? .object(core.anyObject) : element)
 				index += 1
 			}
-			unpackEntries(of: heap.field(value.ref, CaptureObjectLayout.named), named, &names)
+			try unpackEntries(of: heap.field(value.ref, CaptureObjectLayout.named), named, &names)
 			return
 		}
 		if isSeq(value) {
@@ -917,7 +917,7 @@ extension Runtime {
 			return
 		}
 		if heap.isHash(value) && heap.isDefined(value) {
-			unpackEntries(of: value, named, &names)
+			try unpackEntries(of: value, named, &names)
 			return
 		}
 		if heap.isPair(value) {
@@ -978,19 +978,40 @@ extension Runtime {
 
 	// The entries of a hash as named arguments. Everything lies in rooted
 	// memory.
-	mutating func unpackEntries(of hash: Value, _ named: Value, _ names: inout [UInt32]) {
+	mutating func unpackEntries(of hash: Value, _ named: Value, _ names: inout [UInt32]) throws(Raise) {
 		guard heap.isHash(hash) else {
 			return
 		}
+		// A hash that keeps its keys as objects stores each under the
+		// text of its identity, which is no name: the name is the text
+		// the key itself gives.
+		let keepsObjects = isObjectHash(hash.ref)
 		var entry = 0
 		while entry < heap.hashEntryCount(hash.ref) {
 			let key = heap.hashEntryKey(hash.ref, entry)
 			if !key.isAbsent {
-				names.append(symbols.intern(heap.string(of: key)).id)
+				if keepsObjects {
+					names.append(symbols.intern(try nameOfKeyObject(hash, entry)).id)
+				} else {
+					names.append(symbols.intern(heap.string(of: key)).id)
+				}
 				listPush(named, heap.hashEntrySlot(hash.ref, entry))
 			}
 			entry += 1
 		}
+	}
+
+	// The name an entry of a hash that keeps its keys as objects stands
+	// for as a named argument. The hash lies in rooted memory and keeps
+	// the key alive; the text of a key that is no string may be made by
+	// code of the program.
+	@inline(never)
+	mutating func nameOfKeyObject(_ hash: Value, _ entry: Int) throws(Raise) -> String {
+		let key = hashKeyObject(hash.ref, entry)
+		if heap.isStr(key) {
+			return heap.string(of: key)
+		}
+		return try hashKey(key)
 	}
 
 	// The arguments a value stands for, ready to be bound. The caller has

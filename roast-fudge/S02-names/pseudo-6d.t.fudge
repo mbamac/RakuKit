@@ -1,0 +1,26 @@
+# (root) and MY
+~~ {
+~~4 {
+# The binding operator ::= is stage 64. Only the two ::= statements and the
+# assertions about their effect are left out (emit joins its text with the next
+# line). The later assertions of the block do not depend on the value of $z.
+@@ $MY::z ::= $y;
+#?rakukit emit # 'stage 64: ::= binding'
+@@ throws-like { $z = 5 },
+#?rakukit skip 'stage 64: ::= binding'
+@@ MY::.{'$z'} ::= $x;
+#?rakukit emit # 'stage 64: ::= binding'
+@@ is $z, $x, '::= binding through MY::.{} works';
+#?rakukit 2 skip 'stage 64: ::= binding'
+# OUR: binding and auto-vivification through an interpolated name.
+~~ $::($our)::A42::x = 43;
+~~ is ::($our)::A42.WHO.<$x>, 43, '::("OUR") can autovivify packages (r)';
+~~ $::($our)::A43::x := 44;
+~~ is ::($our)::A43.WHO.<$x>, 44, '::("OUR") can autovivify packages (b)';
+~~ ::($our)::A44 := class { our $x = 41; };
+~~ is $::($our)::A44::x, 41, '::("OUR") can follow aliased packages';
+# CORE
+~~ lives-ok { &::($core)::none := &f3 }, '::("CORE") binding lives';
+~~ lives-ok { $::($core)::_ := 51 }, 'Binding to $::("CORE")::_ lives';
+# DYNAMIC
+~~16 {

@@ -1461,7 +1461,12 @@ extension Parser {
 		var named: String? = nil
 		switch target.kind {
 		case .variable(let variable):
-			if variable.isQualified || isConstantVariable(variable.text) {
+			if variable.isQualified && !isConstantVariable(variable.text) {
+				// The variable of a package: what its name stands for is
+				// replaced in the table of the package.
+				return
+			}
+			if isConstantVariable(variable.text) {
 				break
 			}
 			guard variable.twigil == nil, isSignatureBound(variable.text) else {
@@ -1472,7 +1477,9 @@ extension Parser {
 				"it was bound in a signature and variables bound in signatures cannot be rebound "
 					+ "unless they were declared with the 'is rw' or 'is copy' traits", false
 			)
-		case .declaration, .anonymousVariable, .subscripted, .dimensionSubscript, .attributeVariable:
+		case .declaration, .anonymousVariable, .subscripted, .dimensionSubscript, .attributeVariable, .pseudoPackage:
+			// A name looked up through packages is bound where it is
+			// found; whether that can be done shows when the program runs.
 			return
 		case .termName(let name):
 			rebound = (name.text, "it is a term and terms cannot be rebound", false)

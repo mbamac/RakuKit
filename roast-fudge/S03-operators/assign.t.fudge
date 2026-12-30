@@ -1,6 +1,3 @@
-# A symbol looked up by an interpolated name.
-@@56 {
-#?rakukit skip 'stage 38: ::(...) name lookup'
 # Two ,= assertions contradict each other (flat push versus the array holding
 # itself); printing the array ends the process, so the block is skipped, not todo.
 ~~76 {

@@ -1,8 +1,3 @@
-# Checks basic role declaration and composition. The overlay is needed so that
-# declaring a role named like a class runs; the two assertions that depend on
-# lookup through OUR:: wait for stage 38.
+# Checks basic role declaration and composition; the block that looks names up
+# through OUR:: runs, so its inherited marker is lifted.
 ~~8 {
-@@ eval-lives-ok 'class C67768 does OUR::List { }',
-#?rakukit todo 'stage 38: OUR:: lookup of a role name'
-@@ is ::OUR::C67768.new.foo, 67768,
-#?rakukit skip 'stage 38: ::OUR:: name lookup'

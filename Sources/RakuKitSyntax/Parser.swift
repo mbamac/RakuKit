@@ -41,6 +41,57 @@ public struct Parser {
 	/// that exists be added to.
 	var allowsMonkeyTyping = false
 
+	/// True between `no strict` and the end of the block it stands in, or
+	/// `use strict`: a variable with the sigil `$`, `@` or `%` that
+	/// nothing declares is declared by its first use, as a variable of
+	/// the package around it. Set before parsing for text that is
+	/// evaluated where this holds.
+	public var allowsUndeclaredVariables = false
+
+	/// Which declared variables the routines called from their block can
+	/// find by name without `is dynamic` being written, from
+	/// `use dynamic-scope` to the end of the block it stands in.
+	enum DynamicScope: Equatable {
+		/// None: the pragma is not in effect.
+		case none
+		/// Every variable.
+		case all
+		/// The variables written after the pragma, with their sigils.
+		case named(Set<String>)
+
+		/// Whether the pragma makes a variable of this text dynamic.
+		func covers(_ text: String) -> Bool {
+			switch self {
+			case .none: return false
+			case .all: return true
+			case .named(let names): return names.contains(text)
+			}
+		}
+	}
+
+	/// What `use dynamic-scope` says where the parser stands.
+	var dynamicScope = DynamicScope.none
+
+	/// The keyword of the `unit module` or `unit package` statement the
+	/// text has read: the rest of the file belongs to that package. Nil
+	/// before such a statement and in a file without one.
+	var unitPackageKeyword: PackageKeyword? = nil
+
+	/// The bare words the text has used that nothing declared by then,
+	/// each with the line of its first use. They were read as calls of
+	/// routines declared further down.
+	var unknownWordLines: [String: Int] = [:]
+
+	/// The words of ``unknownWordLines`` in the order of their first
+	/// uses, so that those of a scope can be dropped when it closes.
+	var unknownWordOrder: [String] = []
+
+	/// True when the traits of the variable read last said `is dynamic`
+	/// with a false value: the variable is not dynamic whatever
+	/// `use dynamic-scope` says. Set by the function that reads the
+	/// traits of a variable, for its caller.
+	var refusedDynamicTrait = false
+
 	/// The words that declare a package in a way a module asked for, from
 	/// the `use` that brought them to the end of the block it stands in:
 	/// new words read like `class`, and `class`, `grammar` and `role`
@@ -510,6 +561,13 @@ public struct Parser {
 		var handlers: [HandlerKind: Int] = [:]
 		/// What opened the scope; nil for the outermost one.
 		var kind: ScopeKind? = nil
+		/// How many bare words nothing declared had been used in the text
+		/// when the scope was opened; those used after it are forgotten
+		/// when it closes.
+		var unknownWordMark = 0
+		/// The modules with a body declared directly in the scope, with
+		/// or without `my`, by the names they were declared with.
+		var definedModules: Set<String> = []
 		/// Parameters were written for the scope: a signature or an arrow.
 		var hasSignature = false
 		/// The placeholder variables used in the scope, in the order of
@@ -797,7 +855,9 @@ public struct Parser {
 
 	/// Opens a scope in the compilation environment.
 	mutating func openScope(_ kind: ScopeKind) -> ScopeID {
-		scopeFacts.append(ScopeFacts(kind: kind))
+		var facts = ScopeFacts(kind: kind)
+		facts.unknownWordMark = unknownWordOrder.count
+		scopeFacts.append(facts)
 		return environment.enterScope(kind)
 	}
 
@@ -809,6 +869,14 @@ public struct Parser {
 		// The entry of the outermost scope stays: nothing closes that scope.
 		if scopeFacts.count > 1 {
 			let closed = scopeFacts.removeLast()
+			if unknownWordOrder.count > closed.unknownWordMark {
+				// What the scope used without a declaration is no use of a
+				// package that a scope beside it or around it declares later.
+				for word in unknownWordOrder[closed.unknownWordMark...] {
+					unknownWordLines[word] = nil
+				}
+				unknownWordOrder.removeSubrange(closed.unknownWordMark...)
+			}
 			openAttributeAliases -= closed.attributeAliases.count
 			if closed.returnValueText != nil {
 				openReturnValues -= 1
@@ -1264,6 +1332,15 @@ public struct Parser {
 					lexer.position = word.end
 					return try parseUse(keyword: keyword, start: start)
 				}
+			case "require":
+				// A program that declares the word means its own symbol by
+				// it; a form that is not read is left for the expression
+				// parser, which reports it.
+				if environment.classify(Name(word.text)) == .unknown,
+					let required = try parseRequire(start: start, keywordEnd: word.end)
+				{
+					return try parseStatementModifiers(after: required)
+				}
 			case "unit":
 				lexer.position = word.end
 				return try parseUnit(start: start)
@@ -1288,6 +1365,10 @@ public struct Parser {
 		}
 		if let word = lexer.peekIdentifier(), Parser.conditionKeywords.contains(word.text) {
 			if lexer.scalar(at: word.end) == "(" {
+				if environment.classify(Name(word.text)) == .routine {
+					// The program has a routine of that name: the call is meant.
+					return nil
+				}
 				return try parseKeywordCalledLikeRoutine(word)
 			}
 			if keyword != nil && (word.text == "if" || word.text == "unless") {
@@ -1875,7 +1956,31 @@ public struct Parser {
 		{
 			allowsMonkeyTyping = keyword == .use
 		}
+		if case .module(let name) = target, name.parts == ["strict"], keyword == .use || keyword == .no {
+			allowsUndeclaredVariables = keyword == .no
+		}
+		if case .module(let name) = target, name.parts == ["dynamic-scope"], keyword == .use || keyword == .no {
+			dynamicScope = try dynamicScopeSetting(of: statement, isUse: keyword == .use)
+		}
 		return Statement(kind: .use(statement), range: SourceRange(start, lexer.position))
+	}
+
+	/// What a `use dynamic-scope` or `no dynamic-scope` statement makes
+	/// of the variables declared after it: all of them without a list,
+	/// those of the list with one. The list is quoted words or texts,
+	/// each a variable with its sigil.
+	@inline(never)
+	func dynamicScopeSetting(of statement: UseStatement, isUse: Bool) throws -> DynamicScope {
+		guard isUse else {
+			return .none
+		}
+		guard let arguments = statement.arguments else {
+			return .all
+		}
+		if let text = Parser.writtenText(of: arguments) {
+			return .named(Set(Parser.words(of: text)))
+		}
+		throw notYetImplemented("Lists of variables after 'use dynamic-scope' in this form", at: arguments.range.lowerBound)
 	}
 
 	/// Tells the tags in the list after the name of a module from the
@@ -1977,12 +2082,20 @@ public struct Parser {
 		guard let (name, nameEnd) = peekQualifiedName() else {
 			throw makeError(.malformed(what: word.text), at: word.end)
 		}
+		try refusePseudoPackage(in: name, as: .package, at: nameEnd)
 		lexer.position = nameEnd
 		let adverbs = try parseTypeNameAdverbs()
-		let afterName = lexer.position
+		var afterName = lexer.position
 		try lexer.skipWhitespace()
-		if let trait = lexer.peekIdentifier(), Parser.traitKeywords.contains(trait.text), isKeywordEnd(at: trait.end) {
-			throw notYetImplemented("Traits on packages", at: lexer.position)
+		var export: ExportTrait? = nil
+		while let trait = lexer.peekIdentifier(), Parser.traitKeywords.contains(trait.text), isKeywordEnd(at: trait.end) {
+			// `is export` alone among the traits is read here.
+			guard trait.text == "is", let exported = try parsePackageExport(adding: export) else {
+				throw notYetImplemented("Traits on packages", at: lexer.position)
+			}
+			export = exported
+			afterName = lexer.position
+			try lexer.skipWhitespace()
 		}
 		guard lexer.isAtEnd || lexer.peek() == ";" else {
 			throw makeError(.malformed(what: word.text), at: afterName)
@@ -1994,7 +2107,11 @@ public struct Parser {
 		hasDeclaredPackage = true
 		let nameRange = SourceRange(nameStart, nameEnd)
 		try declare(.unitPackage(PackageSymbol(keyword: keyword, name: name, nameRange: nameRange)))
-		let declaration = UnitDeclaration(keyword: keyword, name: name, nameRange: nameRange, adverbs: adverbs)
+		unitPackageKeyword = keyword
+		var declaration = UnitDeclaration(keyword: keyword, name: name, nameRange: nameRange, adverbs: adverbs)
+		if let export {
+			declaration.export = export
+		}
 		return Statement(kind: .unit(declaration), range: SourceRange(start, lexer.position))
 	}
 
@@ -2162,6 +2279,8 @@ public struct Parser {
 		let outerOperators = operators
 		let outerFatal = worriesAreFatal
 		let outerMonkeyTyping = allowsMonkeyTyping
+		let outerUndeclared = allowsUndeclaredVariables
+		let outerDynamicScope = dynamicScope
 		let outerDeclarators = packageDeclarators
 		let outerStopper = expressionStopper
 		expressionStopper = nil
@@ -2194,6 +2313,8 @@ public struct Parser {
 		operators = outerOperators
 		worriesAreFatal = outerFatal
 		allowsMonkeyTyping = outerMonkeyTyping
+		allowsUndeclaredVariables = outerUndeclared
+		dynamicScope = outerDynamicScope
 		packageDeclarators = outerDeclarators
 		markStatementEnd()
 		// The scope of the braces is the innermost open one again: every

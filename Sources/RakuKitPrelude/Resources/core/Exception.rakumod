@@ -170,11 +170,11 @@ class X::OutOfRange is Exception {
 	}
 }
 
-# Type checks.
+# Type checks. The value refused may be `Nil`, which the attribute has to keep.
 
 class X::TypeCheck is Exception {
 	has $.operation;
-	has $.got;
+	has $.got is default(Nil);
 	has $.expected;
 }
 
@@ -203,13 +203,13 @@ class X::TypeCheck::Binding::Parameter is X::TypeCheck::Binding {
 	}
 }
 
-# A value `splice` puts in that is not of the type of the elements.
 # The value an attribute starts out with, written in its declaration, of a
 # type the attribute does not take.
 class X::TypeCheck::Attribute::Default is X::TypeCheck does X::Comp {
 	has $.name;
 }
 
+# A value `splice` puts in that is not of the type of the elements.
 class X::TypeCheck::Splice is X::TypeCheck does X::Comp {
 	has $.action;
 	method message() {
@@ -417,6 +417,31 @@ class X::Cannot::Capture is Exception {
 
 class X::Dynamic::NotFound is Exception {
 	has $.name;
+}
+
+# A variable of a caller that is not dynamic, asked for through `CALLER::`.
+class X::Caller::NotDynamic is Exception {
+	has $.symbol;
+	has $.package;
+	has $.kind;
+}
+
+# A dynamic variable used in a scope before its declaration there.
+class X::Dynamic::Postdeclaration is Exception does X::Comp {
+	has $.symbol;
+	method message() {
+		given-message(self)
+			// "Illegal post-declaration of dynamic variable '$.symbol'. Earlier access must\nbe written as 'CALLERS::<$.symbol>' if that's what you meant."
+	}
+}
+
+# A dynamic variable named with a package.
+class X::Dynamic::Package is Exception does X::Comp {
+	has $.symbol;
+	method message() {
+		given-message(self)
+			// "Dynamic variables cannot have package-like names (with '::'), so\n'$.symbol' is not allowed."
+	}
 }
 
 # `temp` or `let` on a value without a container; `localizer` is the word.
@@ -816,10 +841,11 @@ class X::Signature::NameClash is Exception does X::Comp {
 	has $.name;
 }
 
-# A default value that the type of the variable or parameter rejects.
+# A default value that the type of the variable or parameter rejects. The
+# value may be `Nil`, which the attribute has to keep.
 class X::Parameter::Default::TypeCheck is Exception does X::Comp {
 	has $.what = "parameter";
-	has $.got;
+	has $.got is default(Nil);
 	has $.expected;
 }
 
@@ -1224,6 +1250,12 @@ class X::CompUnit::UnsatisfiedDependency is Exception {
 class X::Import::NoSuchTag is Exception {
 	has $.source-package;
 	has $.tag;
+}
+
+# Names asked for in `require Foo <&a>` that the module does not export.
+class X::Import::MissingSymbols is Exception {
+	has $.from;
+	has @.missing;
 }
 
 class X::LibEmpty is Exception does X::Comp {

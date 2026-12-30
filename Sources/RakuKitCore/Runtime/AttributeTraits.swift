@@ -48,12 +48,20 @@ extension Runtime {
 			throw fail(.invalidOperand, "A trait of an attribute needs an attribute of the class")
 		}
 		let declaration = info.pointee.attributes[index].declaration
-		let old = info.pointee.attributes[index].descriptor
+		var old = info.pointee.attributes[index].descriptor
 		let holdsOneValue = declaration.sigil == .scalar || declaration.sigil == .code
+		// A hash with keys of a type (`has %.h{Str}`) is made like the
+		// model the class keeps, and the descriptor of its values is the
+		// one the model has: that one is refined, in the model.
+		let model = info.pointee.attributes[index].containerType
+		let keyedModel = declaration.sigil == .hash && !model.isNull && isKeyedHashModel(.object(model)) ? model : ObjRef.null
+		if !keyedModel.isNull {
+			old = hashElementDescriptor(keyedModel)
+		}
 		// An array or a hash has one descriptor, that of its elements; one
 		// with a type of its own or a shape is made by other means and
 		// has none to refine.
-		guard declaration.native == .none, !old.isNull, holdsOneValue || info.pointee.attributes[index].containerType.isNull else {
+		guard declaration.native == .none, !old.isNull, holdsOneValue || model.isNull || !keyedModel.isNull else {
 			throw fail(.unsupported, "'where' and 'is default' on the attribute \(declaration.variableName) not yet implemented")
 		}
 		let scope = heap.openScope()
@@ -85,6 +93,13 @@ extension Runtime {
 		// The record is looked up again: making the descriptors may have
 		// run a collection, though not anything that declares attributes.
 		guard let current = types.classInfo(type) else {
+			return
+		}
+		if !keyedModel.isNull {
+			// The class keeps the model alive, and every hash made like
+			// it from now on has this descriptor for its values.
+			heap.setField(keyedModel, HashLayout.descriptor, .object(settled))
+			types.classesChanged()
 			return
 		}
 		current.pointee.attributes[index].descriptor = settled

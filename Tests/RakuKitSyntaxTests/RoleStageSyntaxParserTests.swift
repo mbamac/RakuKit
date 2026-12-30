@@ -187,11 +187,11 @@ struct TypeTraitParserTests {
 		#expect(try lastTree(code, TestEnvironment()) == "(module M (is cecha) (block))")
 	}
 
-	@Test("without a trait_mod a trait of a package is not yet implemented", arguments: [
+	@Test("without a trait_mod a word after is on a package is taken for a parent nothing has", arguments: [
 		"module M is cecha { }", "package P is cecha { }",
 	])
 	func withoutTraitModifier(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+		#expect(failure(of: code)?.typeName == "X::Inheritance::UnknownParent", "parsing \(code)")
 	}
 
 	@Test("a word that names a type where the trait is read is marked", arguments: [
@@ -262,12 +262,26 @@ struct RoleStageRefusalParserTests {
 		#expect(rejected?.primary.message == "Cannot use .^ on a non-identifier method call", "parsing \(code)")
 	}
 
-	@Test("a class may take the name a lexical module had", arguments: [
+	@Test("a class may take the name a module of a closed block had")
+	func classAfterLexicalModule() throws {
+		#expect(try tree("{ my module A { } }; class A { }").contains("(class A (block))"))
+	}
+
+	@Test("a name a module has in the same scope is taken", arguments: [
 		"my module A { }; class A { }",
-		"{ my module A { } }; class A { }",
+		"my module A { }; my module A { }",
+		"my module A { }; module A { }",
+		"module A { }; my module A { }",
+		"module A { }; { module A { } }",
 	])
-	func classAfterLexicalModule(code: String) throws {
-		#expect(try tree(code).contains("(class A (block))"), "parsing \(code)")
+	func nameOfModuleTaken(code: String) {
+		#expect(failure(of: code)?.typeName == "X::Redeclaration", "parsing \(code)")
+	}
+
+	@Test("a module declared with my in another scope hides the one around it")
+	func lexicalModuleHides() throws {
+		#expect(throws: Never.self) { try tree("module A { }; { my module A { } }") }
+		#expect(throws: Never.self) { try tree("{ my module A { } }; { my module A { } }; module A { }") }
 	}
 
 	@Test("the stash of a package is its WHO")

@@ -54,6 +54,11 @@ enum TreeSurvey {
 		/// its place in the source tells two constants without a name
 		/// apart.
 		var constants: [Expr] = []
+		/// The constants declared by a `BEGIN` that governs the
+		/// declaration alone (`BEGIN constant x = 1`), each with the
+		/// value the construct gave while the unit was read: the name
+		/// belongs to this scope, and its value was computed then.
+		var beginConstants: [(declaration: Expr, value: CompileTimeValueID)] = []
 		/// The blocks of packages, classes, roles and subsets; what
 		/// ``TreeSurvey/packageBlocks(in:)`` gives.
 		var packageBlocks: [Expr] = []
@@ -66,6 +71,9 @@ enum TreeSurvey {
 		/// The names, with their sigils, of the variables declared
 		/// `is dynamic`.
 		var dynamicTraitNames: Set<String> = []
+		/// Where the variables of a native type stand that are declared
+		/// with `is default`, which no such variable takes.
+		var nativeDefaultPlaces: [Int] = []
 		/// The types the variables of the scope are declared with, by the
 		/// name of the variable with its sigil. The type of a declaration
 		/// is written in the tree only, and the storage of a variable is
@@ -94,10 +102,17 @@ enum TreeSurvey {
 					found.endPhasers.append(prefix)
 				} else if prefix.keyword == .initial {
 					found.initPhasers.append(prefix)
+				} else if prefix.keyword == .begin, let id = prefix.compileTimeValue, case .statement(let governed) = prefix.body,
+					case .expression(let inner) = governed.kind, case .constantDeclaration = inner.kind
+				{
+					found.beginConstants.append((declaration: inner, value: id))
 				}
 			case .declaration(let declaration):
 				if declaration.traits.isDynamic {
 					found.dynamicTraitNames.insert(declaration.variable.text)
+				}
+				if declaration.traits.defaultValue != nil, declaration.type?.native != nil {
+					found.nativeDefaultPlaces.append(declaration.variable.range.lowerBound)
 				}
 				if let type = declaration.type {
 					found.declaredTypes[declaration.variable.text] = type
@@ -107,7 +122,9 @@ enum TreeSurvey {
 					guard let variable = element.variable else {
 						continue
 					}
-					if list.traits.isDynamic {
+					// The trait behind the list, or a pragma that covers
+					// this one variable of it.
+					if list.traits.isDynamic || element.isDynamic {
 						found.dynamicTraitNames.insert(variable.text)
 					}
 					if let type = element.type {
@@ -565,17 +582,203 @@ enum TreeSurvey {
 		return found
 	}
 
+	/// Tells whether a routine in which a name steps to its caller needs
+	/// what the calling place can see handed over: `CALLER::` as a value
+	/// stands in its signature or its body, blocks nested in them
+	/// included. A name that steps to the caller for one thing
+	/// (`$CALLER::x`, `CALLER::<$x>`, `CALLER::{$key}`) is looked up in
+	/// the frame of the caller and asks nothing of the call.
+	///
+	/// Asked only about a routine the parser found such a step in. When
+	/// the walk meets no name with the step at all, the step stands where
+	/// the walk does not go, and the answer is the careful one.
+	static func readsCallerContext(signature: Signature?, body: [Statement]) -> Bool {
+		var reads = false
+		var steps = false
+		func note(_ expression: Expr) {
+			switch expression.kind {
+			case .pseudoPackage(let term):
+				if CodeGenerator.callerContextCount(of: term) > 0 {
+					reads = true
+				} else if CodeGenerator.names(term, package: "CALLER") {
+					steps = true
+				}
+			case .typeName(let name):
+				// The word alone is the package as a value too.
+				if name.text == "CALLER" {
+					reads = true
+				}
+			default:
+				break
+			}
+		}
+		if let signature {
+			visit(signature, reach: .routine, note)
+		}
+		visit(body, reach: .routine, note)
+		return reads || !steps
+	}
+
 	/// Tells whether `CALLER::` written several times in a row stands in
 	/// the routine whose body the statements are, blocks nested in it
 	/// included.
 	static func usesCallerChain(_ statements: [Statement]) -> Bool {
 		var found = false
 		visit(statements, reach: .routine) { expression in
-			if case .callerChain = expression.kind {
+			if case .pseudoPackage(let term) = expression.kind, CodeGenerator.callerContextCount(of: term) > 1 {
 				found = true
 			}
 		}
 		return found
+	}
+
+	/// What a unit has to know about the names in it before any of its
+	/// code is generated.
+	struct NameFacts {
+		/// The names ``noteBoundVariables(of:into:)`` gives.
+		var boundVariables: Set<String> = []
+		/// The places ``noteStoredPackageVariablePlaces(of:into:)`` gives.
+		var storedPackageVariablePlaces: Set<Int> = []
+		/// Whether a name anywhere in the unit is looked up when the
+		/// program runs, part by part (`::($name)`, `MY::{$key}`, `MY::`
+		/// as a value). The scopes of such a unit keep views, which is
+		/// what the lookup walks.
+		var walksNamesAtRunTime = false
+		/// Whether a name anywhere in the unit steps from a calling
+		/// frame to a scope around that frame (`$CALLER::OUTER::x`,
+		/// `CALLER::UNIT::<$x>`), or to a part that is computed. The
+		/// frames of such a unit have to know their scopes by name.
+		var stepsFromFrameToScope = false
+		/// Whether a binding anywhere in the unit names its target at
+		/// run time (`::($name) := …`). Any variable the unit declares
+		/// may be the one such a binding means: see
+		/// ``variablesBoundByComputedName(in:)``.
+		var bindsComputedName = false
+		/// What the bindings whose target is named at run time may bind
+		/// in the library (`&::($core)::none := …`): the names, with
+		/// sigil, that are written out at the end of such a target, and
+		/// whether a target ends in a part that is computed, so that any
+		/// name may be meant. A target that starts, written out, at a
+		/// package with variables of its own never reaches the library.
+		var libraryNames: (written: Set<String>, computed: Bool) = (written: [], computed: false)
+	}
+
+	/// The facts about the names of a unit, found in one walk: the tree
+	/// of a unit is large, and each fact asked for on its own would walk
+	/// all of it again. What is costly to collect and seldom needed (the
+	/// variables a binding by a computed name may mean) is left to a walk
+	/// of its own, made only for a unit with such a binding.
+	static func nameFacts(in statements: [Statement]) -> NameFacts {
+		var facts = NameFacts()
+		visit(statements, reach: .unit) { expression in
+			noteBoundVariables(of: expression, into: &facts.boundVariables)
+			noteStoredPackageVariablePlaces(of: expression, into: &facts.storedPackageVariablePlaces)
+			switch expression.kind {
+			case .variable(let variable):
+				if !facts.stepsFromFrameToScope, variable.isQualified, let path = CodeGenerator.pseudoPath(ofName: variable.name),
+					CodeGenerator.stepsLeaveFrame(path.steps)
+				{
+					facts.stepsFromFrameToScope = true
+				}
+			case .pseudoPackage(let term):
+				if !facts.stepsFromFrameToScope {
+					var packages: [String?] = []
+					for step in term.steps {
+						if case .name(let part, _) = step {
+							packages.append(part)
+						} else {
+							packages.append(nil)
+						}
+					}
+					if CodeGenerator.stepsLeaveFrame(packages) {
+						facts.stepsFromFrameToScope = true
+					}
+				}
+				if !facts.walksNamesAtRunTime, CodeGenerator.walksAtRunTime(term) {
+					facts.walksNamesAtRunTime = true
+				}
+			case .binding(let binding):
+				if case .pseudoPackage(let term) = binding.target.kind, CodeGenerator.walksAtRunTime(term) {
+					facts.bindsComputedName = true
+					noteLibraryName(boundThrough: term, into: &facts.libraryNames)
+				}
+			default:
+				break
+			}
+		}
+		return facts
+	}
+
+	/// The names, with sigil, of every variable the statements declare.
+	/// Asked for a unit in which a binding names its target at run time
+	/// (`NameFacts.bindsComputedName`): any of the variables may be the
+	/// one such a binding means, so each is kept the way a variable that
+	/// is bound is.
+	static func variablesBoundByComputedName(in statements: [Statement]) -> Set<String> {
+		var declared: Set<String> = []
+		visit(statements, reach: .unit) { expression in
+			switch expression.kind {
+			case .declaration(let declaration):
+				if declaration.scope == .my || declaration.scope == .state, !declaration.variable.isQualified,
+					declaration.variable.twigil == nil
+				{
+					declared.insert(declaration.variable.text)
+				}
+			case .declarationList(let list):
+				if list.scope == .my || list.scope == .state {
+					for element in list.elements {
+						if let variable = element.variable, variable.twigil == nil {
+							declared.insert(variable.text)
+						}
+					}
+				}
+			// The parameters of a routine, a method and a block with an
+			// arrow: one that may be bound at all is kept in a cell.
+			case .routine(let declaration):
+				if let signature = declaration.signature {
+					collectBoundVariables(of: signature, into: &declared)
+				}
+			case .method(let declaration):
+				if let signature = declaration.signature {
+					collectBoundVariables(of: signature, into: &declared)
+				}
+			case .arrowBlock(let block):
+				collectBoundVariables(of: block.signature, into: &declared)
+			default:
+				break
+			}
+		}
+		return declared
+	}
+
+	// What one binding whose target is named at run time may bind in the
+	// library: see `NameFacts.libraryNames`. `term` is the target, a name
+	// looked up when the program runs.
+	static func noteLibraryName(boundThrough term: PseudoPackageTerm, into names: inout (written: Set<String>, computed: Bool)) {
+		if case .name(let first, _)? = term.steps.first, CodeGenerator.stashPseudoPackages.contains(first) {
+			return
+		}
+		let prefix = (term.sigil?.rawValue ?? "") + (term.twigil?.rawValue ?? "")
+		var last: String? = nil
+		switch term.key {
+		case .name(let key, _)?:
+			last = key
+		case nil:
+			if case .name(let part, _)? = term.steps.last {
+				last = part
+			}
+		default:
+			break
+		}
+		guard let last, !last.isEmpty else {
+			names.computed = true
+			return
+		}
+		if let mark = last.unicodeScalars.first, Sigil(scalar: mark) != nil {
+			names.written.insert(last)
+		} else if !prefix.isEmpty {
+			names.written.insert(prefix + last)
+		}
 	}
 
 	/// The types a unit declares and adds to, each kind in source order,
@@ -830,32 +1033,6 @@ enum TreeSurvey {
 		return found
 	}
 
-	/// Tells whether the statements ask for the frames of calls anywhere,
-	/// in whatever scope or nested function: `callframe`, as a call or a
-	/// term, or the type `CallFrame`.
-	static func asksForCallFrames(_ statements: [Statement]) -> Bool {
-		var found = false
-		visit(statements, reach: .unit) { expression in
-			switch expression.kind {
-			case .call(let call):
-				if call.name.text == "callframe" {
-					found = true
-				}
-			case .term(let symbol):
-				if symbol == "callframe" {
-					found = true
-				}
-			case .typeName(let name):
-				if name.text == "CallFrame" {
-					found = true
-				}
-			default:
-				break
-			}
-		}
-		return found
-	}
-
 	/// Tells whether the statements, or a block nested in them that
 	/// belongs to the same routine, ask for the routine they are written
 	/// in: `&?ROUTINE`, or `samewith`, which calls it again.
@@ -964,43 +1141,180 @@ enum TreeSurvey {
 	static func boundVariables(in statements: [Statement]) -> Set<String> {
 		var names: Set<String> = []
 		visit(statements, reach: .unit) { expression in
-			switch expression.kind {
-			case .binding(let binding):
-				if case .variable(let variable) = binding.target.kind {
-					names.insert(variable.text)
-				}
-				// `$!x := …` binds the variable of the class when the
-				// class has no such attribute and declares `my $.x`.
-				if case .attributeVariable(let variable) = binding.target.kind {
-					names.insert(variable.classVariable.text)
-				}
-				// A signature written as a value binds the variables of
-				// the names its parameters have.
-				if case .signatureLiteral(let literal) = binding.target.kind {
-					collectBoundVariables(of: literal.signature, into: &names)
-				}
-			case .declaration(let declaration):
-				if case .bind(_)? = declaration.initializer {
-					names.insert(declaration.variable.text)
-				}
-				// A variable declared with a type of its own stands for
-				// an object of that type, which its declaration binds.
-				if declaration.traits.containerType != nil {
-					names.insert(declaration.variable.text)
-				}
-				// So does one declared with a shape: the array with the
-				// shape is made when the declaration runs.
-				// A `state` variable gets its array with its storage.
-				if declaration.traits.shape != nil && declaration.scope != .state {
-					names.insert(declaration.variable.text)
-				}
-			case .signatureBinding(let binding):
-				collectBoundVariables(of: binding.signature, into: &names)
-			default:
-				break
-			}
+			noteBoundVariables(of: expression, into: &names)
 		}
 		return names
+	}
+
+	// What one expression adds to the names ``boundVariables(in:)`` gives.
+	static func noteBoundVariables(of expression: Expr, into names: inout Set<String>) {
+		switch expression.kind {
+		case .binding(var binding):
+			if case .pseudoPackage(let term) = binding.target.kind {
+				if case .name(let key, _)? = term.key, !CodeGenerator.names(term, package: CodeGenerator.corePackageName) {
+					// The key as the package or the scope knows it: a
+					// variable of a package bound here is read anew at
+					// every use.
+					names.insert(key)
+				}
+				// A name walked package by package binds what the same
+				// name binds in the form it is compiled in.
+				switch CodeGenerator.staticForm(of: term) {
+				case .variable(let variable)?:
+					binding.target = Expr(kind: .variable(variable), range: term.range)
+				case .lookup(let lookup)?:
+					// `MY::<$x> := …` binds the variable `$x`.
+					let isCore = lookup.package.text == CodeGenerator.corePackageName
+					names.insert(isCore ? CodeGenerator.coreBindingMark + lookup.symbol : lookup.symbol)
+				case nil:
+					break
+				}
+			}
+			if case .subscripted(let element) = binding.target.kind {
+				// `Foo::<$a> := …`: the table of a package bound by a key
+				// written out.
+				names.formUnion(writtenVariableKeys(element.index))
+			}
+			if case .variable(let variable) = binding.target.kind {
+				names.insert(variable.text)
+				if variable.isQualified, let named = CodeGenerator.nameBoundThroughPseudoPackage(variable) {
+					// `$MY::x := …` binds the variable `$x`.
+					names.insert(named)
+				}
+			}
+			// `$!x := …` binds the variable of the class when the class
+			// has no such attribute and declares `my $.x`.
+			if case .attributeVariable(let variable) = binding.target.kind {
+				names.insert(variable.classVariable.text)
+			}
+			// A signature written as a value binds the variables of the
+			// names its parameters have.
+			if case .signatureLiteral(let literal) = binding.target.kind {
+				collectBoundVariables(of: literal.signature, into: &names)
+			}
+		case .declaration(let declaration):
+			if case .bind(_)? = declaration.initializer {
+				names.insert(declaration.variable.text)
+			}
+			// A variable declared with a type of its own stands for an
+			// object of that type, which its declaration binds.
+			if declaration.traits.containerType != nil {
+				names.insert(declaration.variable.text)
+			}
+			// So does one declared with a shape: the array with the shape
+			// is made when the declaration runs. A `state` variable gets
+			// its array with its storage.
+			if declaration.traits.shape != nil && declaration.scope != .state {
+				names.insert(declaration.variable.text)
+			}
+		case .signatureBinding(let binding):
+			collectBoundVariables(of: binding.signature, into: &names)
+		case .subscripted(let element):
+			// `Foo::<$a>:delete`: the variable leaves its package, and
+			// code that named it before must not keep it.
+			if element.adverbs.contains(where: { $0.key == "delete" }) {
+				names.formUnion(writtenVariableKeys(element.index))
+			}
+		case .pseudoPackage(let term):
+			if term.adverbs.contains(where: { $0.key == "delete" }), case .name(let key, _)? = term.key {
+				names.insert(key)
+			}
+		default:
+			break
+		}
+	}
+
+	/// Where the statements store into a variable named with a package,
+	/// as far as the text tells: the target of an assignment, of an
+	/// assignment with an operator or of a binding (an element of it
+	/// too), what `++` or `--` is applied to, the invocant of `.=`, and
+	/// an array or a hash a method is called on or a routine is handed.
+	/// Each place is where the name starts. A place where the name is
+	/// only read is not among them.
+	static func storedPackageVariablePlaces(in statements: [Statement]) -> Set<Int> {
+		var places: Set<Int> = []
+		visit(statements, reach: .unit) { expression in
+			noteStoredPackageVariablePlaces(of: expression, into: &places)
+		}
+		return places
+	}
+
+	// What one expression adds to the places
+	// ``storedPackageVariablePlaces(in:)`` gives.
+	static func noteStoredPackageVariablePlaces(of expression: Expr, into places: inout Set<Int>) {
+		func note(_ target: Expr, aggregateOnly: Bool = false) {
+			var base = target
+			while case .subscripted(let element) = base.kind {
+				base = element.base
+			}
+			if case .pseudoPackage(let term) = base.kind, case .variable(let named)? = CodeGenerator.staticForm(of: term) {
+				// A name walked package by package is the variable it is
+				// compiled as (`$OUR::x`).
+				base = Expr(kind: .variable(named), range: term.range)
+			} else if case .pseudoPackage(let term) = base.kind, case .lookup(let lookup)? = CodeGenerator.staticForm(of: term),
+				lookup.package.text == "OUR" || lookup.package.text == "GLOBAL",
+				let named = CodeGenerator.variable(named: lookup.symbol, range: term.range), named.twigil == nil
+			{
+				// `OUR::<$x>`: the variable of the package, named by a key.
+				if !aggregateOnly || named.sigil == .array || named.sigil == .hash {
+					places.insert(term.range.lowerBound)
+				}
+				return
+			}
+			guard case .variable(let variable) = base.kind, variable.isQualified, variable.twigil == nil else {
+				return
+			}
+			if aggregateOnly && variable.sigil != .array && variable.sigil != .hash {
+				return
+			}
+			places.insert(base.range.lowerBound)
+		}
+		switch expression.kind {
+		case .assignment(let assignment):
+			note(assignment.target)
+		case .compoundAssignment(let assignment):
+			note(assignment.target)
+		case .binding(let binding):
+			note(binding.target)
+		case .prefix(let reference, let operand), .postfix(let reference, let operand):
+			if reference.symbol == "++" || reference.symbol == "--" {
+				note(operand)
+			}
+		case .methodCallAssignment(let call):
+			note(call.invocant)
+		case .methodCall(let call):
+			note(call.invocant, aggregateOnly: true)
+		case .call(let call):
+			for argument in call.arguments.arguments {
+				if case .positional(let value) = argument {
+					note(value, aggregateOnly: true)
+				}
+			}
+		default:
+			break
+		}
+	}
+
+	// The keys with a sigil that are written out in an index, as one text
+	// or as words in angle brackets. Such a key may be a variable of
+	// the package whose table is indexed. An index without anything in it
+	// names none.
+	static func writtenVariableKeys(_ index: Expr?) -> [String] {
+		var keys: [String] = []
+		switch index?.kind {
+		case .string(let text)?:
+			keys.append(text)
+		case .wordList(let list)?:
+			keys.append(contentsOf: list.words)
+		default:
+			break
+		}
+		return keys.filter { key in
+			guard let first = key.unicodeScalars.first else {
+				return false
+			}
+			return Sigil(scalar: first) != nil && key.unicodeScalars.count > 1
+		}
 	}
 
 	// The variables a signature that is bound where it is declared binds:
@@ -1086,7 +1400,13 @@ enum TreeSurvey {
 			if let loop = modified.loop {
 				visit(loop.expression, reach: reach, body, each: each)
 			}
-		case .use, .unit:
+		case .use(let use):
+			// The name of a module given by an expression runs with the
+			// statement, in the scope around it.
+			if let computed = use.computedName {
+				visit(computed, reach: reach, body, each: each)
+			}
+		case .unit:
 			break
 		case .handler(let handler):
 			// A frame of its own, which belongs to the routine around it.
@@ -1376,7 +1696,7 @@ enum TreeSurvey {
 					visit(thunk.expression, reach: reach, body, each: each)
 				}
 			}
-		case .protoDispatch, .selfReference, .attributeVariable, .currentClass, .currentRole, .composingClass, .currentPackage, .callerContext:
+		case .protoDispatch, .selfReference, .attributeVariable, .currentClass, .currentRole, .composingClass, .currentPackage, .currentModule:
 			break
 		case .roleDeclaration, .subsetDeclaration, .parameterizedType, .qualifiedMethodCall:
 			// Kept out of this function, which the walk passes through
@@ -1411,14 +1731,34 @@ enum TreeSurvey {
 			visit(call.arguments, reach: reach, body, each: each)
 		case .contextualizer(let contextualizer):
 			visit(contextualizer.content, reach: reach, body, each: each)
-		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .coercionType, .packageLookup,
-			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .signatureBinding, .signatureLiteral,
+		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .coercionType,
+			.enumDeclaration, .match, .whateverCode, .whateverParameter, .anonymousClass, .signatureBinding, .signatureLiteral,
 			.dimensionSubscript, .typeAugmentation, .alsoTrait, .attributeGroup, .dispatchCall, .privateMethodCall,
 			.trustDeclaration:
 			// Kept out of this function, like the expressions of roles.
 			visitLaterExpression(expression, reach: reach, body, each: each)
 		case .phaser(let phaser):
 			visitPhaser(phaser, reach: reach, body, each: each)
+		case .pseudoPackage(let term):
+			visitWalkedName(term, reach: reach, body, each: each)
+		}
+	}
+
+	// What a name walked package by package contains: the expressions
+	// that give its computed parts and its computed key, and the values
+	// of its adverbs.
+	@inline(never)
+	static func visitWalkedName(_ term: PseudoPackageTerm, reach: Reach, _ body: (Expr) -> Void, each: (Statement) -> Void) {
+		for step in term.steps {
+			if case .computed(let part) = step {
+				visit(part, reach: reach, body, each: each)
+			}
+		}
+		if case .computed(let key)? = term.key {
+			visit(key, reach: reach, body, each: each)
+		}
+		for adverb in term.adverbs {
+			visit(adverb.value, reach: reach, body, each: each)
 		}
 	}
 

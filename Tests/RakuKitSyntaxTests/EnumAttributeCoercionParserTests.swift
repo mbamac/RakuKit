@@ -195,8 +195,8 @@ struct EnumerationFormsParserTests {
 	func packageLookups() throws {
 		#expect(try lastTree("enum E <a>; E::<a>") == #"(key (method WHO (type E)) (words "a"))"#)
 		#expect(try lastTree("enum E <a>; E::.keys") == "(method keys (method WHO (type E)))")
-		let computed = try lastTree("enum E <a>; &E::(\"a\")")
-		#expect(computed.hasPrefix("(key (method WHO (type E)) "), "\(computed)")
+		// A key that is computed makes a walked name through the type.
+		#expect(try lastTree("enum E <a>; &E::(\"a\")") == #"(name & (step E) (step-computed (str "a")))"#)
 	}
 }
 

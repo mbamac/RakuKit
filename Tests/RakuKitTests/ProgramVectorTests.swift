@@ -32,15 +32,16 @@ struct ProgramVectorTests {
 	/// purpose (the vectors are generated and stay as they are), each with its
 	/// own expectation. The identity infix on two bare values is a failure.
 	/// A native `num` variable takes `Nil` as `NaN`, because the tests of the
-	/// language require it. Everything else in a group is still compared with
-	/// its vector.
+	/// language require it. A variable of a package can be bound through the
+	/// package, `GLOBAL` included, so that program is accepted here and prints
+	/// nothing. Everything else in a group is still compared with its vector.
 	static let deliberateDeviations: [String: [String: Deviation]] = [
 		"binding": [
 			"say 1 =:= 1": .identityFailure, "say Int =:= Int": .identityFailure,
 			"say Int =:= Str": .identityFailure, "say 1 =:= 1.0": .identityFailure,
 		],
 		"catch": ["my num $x = try { die 'x' }; say 'no'": .prints("no\n")],
-		"variables": ["my num $x = Nil": .prints("")],
+		"variables": ["my num $x = Nil": .prints(""), "our $x = 1; $GLOBAL::x := 2": .prints("")],
 	]
 
 	/// Whether the result is the failure of the identity infix: an error of

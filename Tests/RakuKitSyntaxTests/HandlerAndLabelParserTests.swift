@@ -342,9 +342,9 @@ struct QualifiedNameParserTests {
 		try expectParsed(testCase)
 	}
 
-	@Test("a name ending in colons is not implemented yet", arguments: ["Foo::"])
-	func notImplemented(code: String) {
-		#expect(failure(of: code)?.typeName == "X::NYI", "parsing \(code)")
+	@Test("a name ending in colons is the package of that name")
+	func endsInColons() throws {
+		#expect(try tree("Foo::") == "(name (step Foo) (package))")
 	}
 
 	@Test("a qualified name the environment does not know as a type is a call")

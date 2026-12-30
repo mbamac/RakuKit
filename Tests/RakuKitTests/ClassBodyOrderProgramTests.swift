@@ -108,10 +108,8 @@ struct ClassBodyOrderProgramTests {
 	]
 
 	@Test("$?PACKAGE in the unit", arguments: ClassBodyOrderProgramTests.unitPackageCases)
-	func unitPackage(_ testCase: PrintedCase) {
-		withKnownIssue("$?PACKAGE outside a class or a role is not supported") {
-			try expectListProgram(testCase)
-		}
+	func unitPackage(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let moduleNameCases: [PrintedCase] = [
@@ -120,10 +118,8 @@ struct ClassBodyOrderProgramTests {
 	]
 
 	@Test("$?MODULE inside a module", arguments: ClassBodyOrderProgramTests.moduleNameCases)
-	func moduleName(_ testCase: PrintedCase) {
-		withKnownIssue("the variable $?MODULE is not supported") {
-			try expectListProgram(testCase)
-		}
+	func moduleName(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let moduleOutsideCases: [RaisedCase] = [
@@ -131,10 +127,8 @@ struct ClassBodyOrderProgramTests {
 	]
 
 	@Test("$?MODULE outside a module", arguments: ClassBodyOrderProgramTests.moduleOutsideCases)
-	func moduleOutside(_ testCase: RaisedCase) {
-		withKnownIssue("the variable $?MODULE is not supported") {
-			try expectRaised(testCase)
-		}
+	func moduleOutside(_ testCase: RaisedCase) throws {
+		try expectRaised(testCase)
 	}
 }
 

@@ -84,7 +84,8 @@ struct ArrayParserTests {
 	@Test("an array that was never declared is an undeclared variable")
 	func undeclaredArray() {
 		let rejected = failure(of: "@a[0]", declared: commonVariables)
-		#expect(rejected?.primary.kind == .undeclared(what: "Variable", symbol: "@a"))
+		#expect(rejected?.typeName == "X::Undeclared")
+		#expect(rejected?.primary.message == "Variable '@a' is not declared. Did you mean '$a'?")
 	}
 
 	@Test("a negative literal index is rejected as a construct of another language", arguments: ["@a[-1]", "@a[-3]"])

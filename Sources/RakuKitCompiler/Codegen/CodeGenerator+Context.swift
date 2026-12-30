@@ -62,6 +62,13 @@ extension CodeGenerator {
 			if let location = locateRoutineVariable(name) {
 				names.append(name)
 				locations.append(location)
+			} else if name == "$!", let hiddenError {
+				// Code that catches exceptions without ever writing `$!`
+				// keeps them in a container of the function all the same:
+				// that container is `$!` for whoever names the variable
+				// in a text or by a name computed when the program runs.
+				names.append(name)
+				locations.append(.register(hiddenError))
 			}
 		}
 		seen.insert(CodeGenerator.returnTokenName)
@@ -98,6 +105,20 @@ extension CodeGenerator {
 			names.append(CompilerEnvironment.contextEvalConsentName)
 			locations.append(.constant(runtime.nilValue))
 		}
+		// A text compiled from a unit that keeps views of its scopes keeps
+		// them too: a lookup through one of its frames can then step to
+		// the scopes around that frame.
+		seen.insert(CompilerEnvironment.contextScopeViewsName)
+		if keepsScopeViews {
+			names.append(CompilerEnvironment.contextScopeViewsName)
+			locations.append(.constant(runtime.nilValue))
+		}
+		// `no strict` holds in the text as it holds at this place.
+		seen.insert(CompilerEnvironment.contextLaxNamesName)
+		if environment.allowsUndeclaredVariables(from: lexicalScope, at: position) {
+			names.append(CompilerEnvironment.contextLaxNamesName)
+			locations.append(.constant(runtime.nilValue))
+		}
 		// A text compiled by the code of a module sees the names of that
 		// module, not the packages of the program that called it: a type
 		// it declares clashes with none of the program's.
@@ -105,6 +126,14 @@ extension CodeGenerator {
 		if exportingModule != nil {
 			names.append(CompilerEnvironment.contextModuleName)
 			locations.append(.constant(runtime.nilValue))
+		}
+		// The module the place stands in, so that the text can name it
+		// the way the place can. A type object is kept alive by the table
+		// of types.
+		seen.insert(CompilerEnvironment.contextModuleTypeName)
+		if let module = try enclosingModuleType(&runtime) {
+			names.append(CompilerEnvironment.contextModuleTypeName)
+			locations.append(.constant(.object(runtime.types.typeObject(of: module))))
 		}
 		// The operators the program has declared or imported around the
 		// place, for the parser of a text compiled from here. A unit of
@@ -330,6 +359,40 @@ extension CodeGenerator {
 		return true
 	}
 
+	// MARK: An invocant that holds nothing yet
+
+	// Tells whether the invocant of a method call may be a variable that
+	// holds nothing yet, with its container at hand: a scalar variable
+	// by its name, one declared where it is used (`(my $x).push(1)`),
+	// one without a name (`$ .push(1)`), an element, and any of them in
+	// parentheses. A method that adds elements turns such a variable
+	// into an array first. An array or a hash variable is never empty in
+	// that sense.
+	static func mayBeEmptyVariable(_ invocant: Expr) -> Bool {
+		var written = invocant
+		while case .parentheses(let statements) = written.kind, statements.count == 1,
+			case .expression(let inner) = statements[0].kind
+		{
+			written = inner
+		}
+		switch written.kind {
+		case .variable(let variable):
+			return variable.sigil == .scalar
+		case .declaration(let declaration):
+			return declaration.variable.sigil == .scalar
+		case .anonymousVariable(let declaration):
+			return declaration.sigil == .scalar
+		case .pseudoPackage(let term):
+			return term.sigil == .scalar
+		case .termName, .subscripted, .dimensionSubscript:
+			// A name without a sigil may stand for a variable that
+			// holds nothing yet (`sub f(\target) { target.push(1) }`).
+			return true
+		default:
+			return false
+		}
+	}
+
 	// MARK: fail and values nobody reads
 
 	// `fail`: in a routine, the failure is made (with the line it is
@@ -462,6 +525,10 @@ extension CodeGenerator {
 			// A dynamic variable nobody declared is a failure; any other
 			// variable as a statement does nothing.
 			return variable.twigil == .dynamic
+		case .pseudoPackage(let term):
+			// A name looked up when the code runs that stands for
+			// nothing is a failure.
+			return CodeGenerator.walksAtRunTime(term)
 		default:
 			return false
 		}
@@ -713,13 +780,34 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
+	// Tells whether a routine needs the context of the place that calls
+	// it: `CALLER::` as a value stands in it. The parser says whether a
+	// name in the routine steps to the caller at all; most such names
+	// (`$CALLER::x`) are looked up in the frame of the caller, and a call
+	// of a routine with only those makes no context.
+	mutating func readsCallerContext(_ declaration: RoutineDeclaration) -> Bool {
+		guard declaration.usesCallerContext else {
+			return false
+		}
+		let place = declaration.body.range.lowerBound
+		if let known = callerContextReaders[place] {
+			return known
+		}
+		let reads = TreeSurvey.readsCallerContext(signature: declaration.signature, body: declaration.body.statements)
+		callerContextReaders[place] = reads
+		return reads
+	}
+
 	// Tells whether the routine a name means at this place asks about its
 	// caller: a routine of the program by its declarations, one a `use`
 	// brought in by the marks of its code.
-	func calleeWantsContext(_ name: String, _ location: Location, _ runtime: borrowing Runtime) -> Bool {
+	mutating func calleeWantsContext(_ name: String, _ location: Location, _ runtime: borrowing Runtime) -> Bool {
 		if let declaring = environment.declaringScope(of: "&" + name, from: lexicalScope) {
 			if let declarations = routineDeclarations[declaring]?[name] {
-				return declarations.contains { $0.usesCallerContext }
+				for declaration in declarations where readsCallerContext(declaration) {
+					return true
+				}
+				return false
 			}
 			if let imported = environment.importedRoutines(in: declaring).first(where: { $0.name == name }) {
 				return runtime.marks(ofCallable: imported.routine).contains(.usesCallerContext)

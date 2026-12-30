@@ -1551,6 +1551,8 @@ extension CodeGenerator {
 			emitLoad(location, into: target)
 		case .currentPackage:
 			try emitCurrentPackage(at: position, into: target, &runtime)
+		case .currentModule:
+			try emitCurrentModule(at: position, into: target, &runtime)
 		case .qualifiedMethodCall(let call):
 			try emitQualifiedMethodCall(
 				invocant: call.invocant,
@@ -2772,12 +2774,16 @@ extension CodeGenerator {
 			builder.emit(.loadConst, target, pooled)
 		case nil:
 			// Outside of every package the code belongs to the outermost
-			// one, when the runtime has a type that stands for it.
-			guard let type = runtime.findType(named: "GLOBAL") else {
-				throw notYetImplemented("$?PACKAGE outside of a class or a role", at: position)
+			// one.
+			if let type = runtime.findType(named: "GLOBAL") {
+				let pooled = builder.constant(typeObject: type)
+				builder.emit(.loadConst, target, pooled)
+			} else {
+				try emitEnclosingPackage(named: nil, at: position, into: target, &runtime)
 			}
-			let pooled = builder.constant(typeObject: type)
-			builder.emit(.loadConst, target, pooled)
+		case .package(let name)?:
+			// A package or a module: the type that stands for it.
+			try emitEnclosingPackage(named: name, at: position, into: target, &runtime)
 		default:
 			throw notYetImplemented("$?PACKAGE outside of a class or a role", at: position)
 		}

@@ -950,7 +950,8 @@ sub throws-like($code, $type, $reason?, *%matcher) is export is hidden-from-back
 				ok($type_ok, 'right exception type (' ~ $type.^name ~ ')');
 				if $type_ok {
 					for %matcher.kv -> $key, $want {
-						my $got = $ex."$key"();
+						# A field may hold `Nil`, which a plain variable drops.
+						my $got is default(Nil) = $ex."$key"();
 						my $matched = ?($got ~~ $want);
 						ok($matched, '.' ~ $key ~ ' matches ' ~ $want.gist());
 						if !$matched {

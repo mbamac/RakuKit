@@ -978,6 +978,21 @@ enum CoreOperators {
 		return answer.boolValue
 	}
 
+	// The failure of `++` and `--` on what is no variable. The routine is
+	// named as the program used it: by its place and its symbol. The
+	// operand is described as a call that found no candidate describes an
+	// argument. `value` is without a container.
+	@inline(never)
+	static func stepOfValue(_ runtime: inout Runtime, _ value: Value, by delta: Int64, returningOld: Bool) -> Raise {
+		let routine = "\(returningOld ? "postfix" : "prefix"):<\(delta > 0 ? "++" : "--")>"
+		let isTypeObject = value.isObject && runtime.heap.header(of: value.ref).isTypeObject
+		let operand = "\(runtime.typeName(of: value)):\(isTypeObject ? "U" : "D")"
+		return runtime.raise(
+			.multiNoMatch,
+			"Cannot resolve caller \(routine)(\(operand)); the following candidates\nmatch the type but require mutable arguments:\n    (Mu:D $a is rw)"
+		)
+	}
+
 	/// `++` and `--` on a container.
 	///
 	/// An undefined content counts as 0, and that 0 is also what the
@@ -985,21 +1000,17 @@ enum CoreOperators {
 	/// `.succ` or `.pred`.
 	static func step(_ runtime: inout Runtime, _ target: Value, by delta: Int64, returningOld: Bool) throws(Raise) -> Value {
 		guard target.isContainer else {
-			// The routine is named as the program used it: by its place
-			// and its symbol. The operand is described as a call that
-			// found no candidate describes an argument.
-			let routine = "\(returningOld ? "postfix" : "prefix"):<\(delta > 0 ? "++" : "--")>"
-			let isTypeObject = target.isObject && runtime.heap.header(of: target.ref).isTypeObject
-			let operand = "\(runtime.typeName(of: target)):\(isTypeObject ? "U" : "D")"
-			throw runtime.raise(
-				.multiNoMatch,
-				"Cannot resolve caller \(routine)(\(operand)); the following candidates\nmatch the type but require mutable arguments:\n    (Mu:D $a is rw)"
-			)
+			throw stepOfValue(&runtime, target, by: delta, returningOld: returningOld)
 		}
 		if target.isProxy {
 			// The step starts from what the proxy says now; the store at
 			// its end goes to the code of the proxy.
 			_ = try runtime.fetchProxy(target.ref)
+		} else if runtime.heap.field(target.ref, ScalarLayout.descriptor).ref == runtime.core.itemDescriptor {
+			// A value held as one item, and a variable a signature bound
+			// read-only: the step is that of the value, which nothing
+			// can be stored into.
+			throw stepOfValue(&runtime, runtime.heap.decont(target), by: delta, returningOld: returningOld)
 		}
 		// A natively typed variable is not a plain scalar to the inline
 		// path of the instruction, which sends it here; its content is

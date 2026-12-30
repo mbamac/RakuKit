@@ -59,6 +59,13 @@ final class TestEnvironment: CompilationEnvironment {
 	/// The class or role of the method the text stands in, or nil for text that stands on its own.
 	var enclosing: EnclosingObject?
 
+	/// Whether a module stands around the text that does not show it.
+	var insideModule = false
+
+	func standsInModule() -> Bool {
+		return insideModule
+	}
+
 	/// The number of scopes left open, the outermost one included.
 	var depth: Int {
 		return scopes.count
@@ -273,6 +280,9 @@ final class TestEnvironment: CompilationEnvironment {
 		guard case .module(let name) = statement.target else {
 			return
 		}
+		if statement.keyword == .require {
+			declareRequired(statement, module: name)
+		}
 		if name.text == "Test" {
 			// A variable that exists only after the statement was reported:
 			// the text that follows can name it only if the parser told the
@@ -286,6 +296,26 @@ final class TestEnvironment: CompilationEnvironment {
 					message: "Could not find Nonesuch"),
 				at: 0, in: Source(""))
 		}
+	}
+
+	/// What `require` makes known to the text that follows: the name of the
+	/// module, which has no parts when an expression gives it, and the names
+	/// listed after it.
+	private func declareRequired(_ statement: UseStatement, module: Name) {
+		if !module.parts.isEmpty {
+			scopes[scopes.count - 1].insert("type:" + module.text)
+		}
+		var words: [String] = []
+		switch statement.arguments?.kind {
+		case .wordList(let list)?:
+			words = list.words
+		case .string(let text)?:
+			words = [text]
+		default:
+			break
+		}
+		// A routine is kept as `&` and its name, a variable as written.
+		scopes[scopes.count - 1].formUnion(words)
 	}
 
 	func enclosingObject() -> EnclosingObject? {

@@ -505,6 +505,54 @@ extension Runtime {
 		moduleRegistry.libraries.insert(directory, at: 0)
 	}
 
+	// MARK: Modules loaded while a program runs
+
+	/// The name of the routine that loads a module where `require`
+	/// stands, when the statement is reached. Whoever compiles programs
+	/// registers it; a runtime without it has no `require`.
+	///
+	/// One argument or more: the name of the module, a string or a type
+	/// object, and then each name the statement asks the module for, as
+	/// a string with its sigil. The module is loaded unless it is
+	/// already, which runs its unit once for the runtime. The result is
+	/// the module as a value (``loadedModulePackage(named:)``). A module
+	/// nobody provides fails with `X::CompUnit::UnsatisfiedDependency`,
+	/// and names the module does not export with
+	/// `X::Import::MissingSymbols`. No program can write the name.
+	public static let requireRoutineName = "require a module"
+
+	/// The name of the routine that hands out one thing a loaded module
+	/// exports. Two arguments: the name of the module and the name of
+	/// the export with its sigil, both as the routine of
+	/// ``requireRoutineName`` took them. The result is what the module
+	/// exports under the name, as it is: the routine, the container, the
+	/// value or the type object. No program can write the name.
+	public static let requiredSymbolRoutineName = "symbol of a required module"
+
+	/// What a loaded module is as a value: the type its unit declares
+	/// under its own name (`unit class Foo`), or else the package of
+	/// that name, which is made when nothing has asked for it before.
+	///
+	/// A lookup of a name that is computed while the program runs
+	/// (`::('Foo')`) asks here when nothing else has the name: a module
+	/// that `require` or `use` loaded is known by its name from then on.
+	///
+	/// - Parameter name: The name of the module, as `require` gives it.
+	/// - Returns: The type object, which the table of types keeps alive;
+	///   nil for a name no loaded module has.
+	public mutating func loadedModulePackage(named name: String) -> Value? {
+		guard case .loaded? = moduleState(name) else {
+			return nil
+		}
+		if let type = findType(named: name), type != .storage {
+			return .object(types.typeObject(of: type))
+		}
+		guard let type = try? packageObjectType(named: name) else {
+			return nil
+		}
+		return .object(types.typeObject(of: type))
+	}
+
 	// MARK: Types that are not there yet
 
 	/// Declares a type that stands in for one the library does not have
@@ -544,10 +592,26 @@ extension Runtime {
 	///
 	/// - Parameter name: The name with its sigil and without a twigil.
 	public mutating func forgetGlobalVariable(_ name: String) {
+		if !name.contains("::") {
+			// A variable of the process is kept by the package of the
+			// process as well.
+			forgetGlobalVariable(Runtime.processVariableName(name))
+		}
 		guard let symbol = symbols.lookup(name), let slot = globals.removeValue(forKey: symbol) else {
 			return
 		}
 		heap.removePermanentRoot(slot)
+		// The `Stash` of the package must not bring the variable back.
+		if let parts = Runtime.packageAndKey(ofVariable: name), let package = symbols.lookup(parts.package),
+			let held = stashes[package]
+		{
+			let stash = heap.permanentRoot(held)
+			if stash.isObject, heap.isHash(stash) {
+				_ = hashDelete(stash.ref, parts.key)
+				let shown = shownKeys(ofPackage: parts.package)
+				_ = hashDelete(shown.ref, parts.key)
+			}
+		}
 	}
 
 	/// Installs the native functions of this file. Called once, when the

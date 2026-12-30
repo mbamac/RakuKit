@@ -693,6 +693,7 @@ extension CodeGenerator {
 	// `blocks` are the package blocks of the scope
 	// (`TreeSurvey.ScopeSurvey.packageBlocks`).
 	mutating func preEnterPackages(_ blocks: [Expr], _ runtime: inout Runtime) throws {
+		try refuseRedeclaredModules(blocks)
 		for expression in blocks {
 			switch expression.kind {
 			case .package(let package):

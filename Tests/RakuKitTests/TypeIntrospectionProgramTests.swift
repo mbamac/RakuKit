@@ -183,10 +183,8 @@ struct MetaobjectNameProgramTests {
 	]
 
 	@Test("GLOBAL is a package with a metaobject", arguments: MetaobjectNameProgramTests.globalCases)
-	func global(_ testCase: PrintedCase) {
-		withKnownIssue("GLOBAL cannot stand as a value yet") {
-			try expectListProgram(testCase)
-		}
+	func global(_ testCase: PrintedCase) throws {
+		try expectListProgram(testCase)
 	}
 
 	static let errorCases: [RaisedCase] = [

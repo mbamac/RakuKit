@@ -351,13 +351,12 @@ extension CodeGenerator {
 				bindsInvocant: bindsInvocant,
 				&runtime
 			)
-			if listsLexicals {
-				// A unit that asks for the frames of calls: the parameters
-				// are variables of the frame too, in scope for all of it.
+			if !extendsCoreTypes {
+				// The parameters are variables of the frame too, in scope
+				// for all of it: a frame asked by name has them.
 				for (index, parameter) in written.parameters.enumerated() {
-					if let variable = parameter.variable, !CodeGenerator.isDynamicName(variable.text) {
-						let listed = runtime.symbols.intern(Runtime.lexicalOnlyMark + variable.text)
-						builder.addDynamicVariable(listed, in: Register(index + offset))
+					if let variable = parameter.variable, !Runtime.isDynamicName(variable.text) {
+						builder.addLexicalVariable(runtime.symbols.intern(variable.text), in: Register(index + offset))
 					}
 				}
 			}
@@ -577,6 +576,7 @@ extension CodeGenerator {
 	mutating func emitRoutines(
 		of scope: ScopeID, _ written: [RoutineDeclaration], constants: [Expr] = [], at position: Int, _ runtime: inout Runtime
 	) throws -> [(declaration: RoutineDeclaration, object: Register)] {
+		placeImportedRoutines(of: scope)
 		if written.isEmpty {
 			return []
 		}
@@ -790,25 +790,42 @@ extension CodeGenerator {
 		return nil
 	}
 
-	// A routine declared with `our` in a block that belongs to no package
-	// is one of the package `GLOBAL`: it goes into the variable of that
-	// package, which is what `our &name` in another block reads. The
-	// routines of the outermost scope of a unit and those of a package
-	// have their own ways (`export-routine`, `emitPackageRoutines`).
+	// A routine declared with `our` belongs to the package around it,
+	// `GLOBAL` outside of every package: it goes into the variable of
+	// that package, which is what `our &name` in another block, a name
+	// written with the package (`A::name`, `&OUR::name`) and the table of
+	// the package read. This holds in whatever scope the routine stands:
+	// a block, the outermost scope of a unit, a unit that is the body of
+	// a package (`unit package A;`). The block of a package stores its
+	// routines once more (`emitPackageRoutines`), which changes nothing.
 	@inline(never)
 	mutating func emitGlobalRoutines(
 		of scope: ScopeID, _ declarations: [RoutineDeclaration], _ homes: [String: Register], at position: Int, _ runtime: inout Runtime
 	) throws {
-		guard environment.parent(of: scope) != nil, packagePrefix(of: scope).isEmpty else {
-			return
-		}
+		let prefix = packagePrefix(of: scope)
 		var stored: Set<String> = []
-		for declaration in declarations where declaration.scope == .our {
-			guard let name = declaration.name?.text, !stored.contains(name), let home = homes[name] else {
+		for declaration in declarations {
+			guard let written = declaration.name, !stored.contains(written.text), let home = homes[written.text] else {
+				continue
+			}
+			let name = written.text
+			let key: String
+			if written.parts.count > 1 {
+				// `sub Foo::b { }`, `sub GLOBAL::f { }`: a routine of the
+				// package it is named with, whatever stands around it.
+				var parts = written.parts
+				if parts[0] == Runtime.globalPackageName {
+					parts.removeFirst()
+				}
+				key = "&" + parts.joined(separator: "::")
+			} else if declaration.scope == .our {
+				key = "&" + prefix + name
+			} else {
 				continue
 			}
 			stored.insert(name)
-			let container = runtime.globalVariable("&" + name)
+			let container = runtime.globalVariable(key)
+			try fillPackageRoutineEarly(declaration, container, in: scope, &runtime)
 			let mark = nextRegister
 			let holder = try allocate(at: position)
 			let pooled = builder.constant(rooted: container)
@@ -816,6 +833,181 @@ extension CodeGenerator {
 			builder.emit(.assign, holder, home)
 			release(to: mark)
 		}
+	}
+
+	// What an `import` from the block of a package of this unit needs at
+	// the entry of a scope, when every name of the scope has its register
+	// and no package of the scope has been entered yet.
+	//
+	// A scope that declares a package whose routines blocks nested in it
+	// import keeps each such routine under a name of its own: the block
+	// of the package finds that register placed under the name of the
+	// routine when it is entered, and makes the routine there. When the
+	// scope imports the same routine itself, that register is the one,
+	// under both names.
+	//
+	// A block that imports from a package declared further out takes
+	// each routine from the scope that keeps it. That scope was entered
+	// before this one, so the routine is made by now.
+	@inline(never)
+	mutating func placeImportedRoutines(of scope: ScopeID) {
+		for hoisted in environment.hoistedImports(in: scope) {
+			let name = "&" + hoisted.name
+			if let placed = variableRegisters[hoisted.package]?[name] {
+				variableRegisters[scope, default: [:]][hoisted.home] = placed
+			} else if let home = variableRegisters[scope]?[hoisted.home] {
+				variableRegisters[hoisted.package, default: [:]][name] = home
+			}
+		}
+		for alias in environment.importAliases(in: scope) {
+			guard let home = variableRegisters[scope]?[alias.name], let source = locate(alias.source) else {
+				continue
+			}
+			emitLoad(source, into: home)
+		}
+	}
+
+	// The routines declared with `our` in the blocks and routines below a
+	// scope that runs before anything can ask for them, the outermost
+	// scope of a unit or the block of a package: each is made here, at
+	// the entry of that scope, and put into its package, so that the
+	// package has it whether or not the code around its declaration ever
+	// runs (`sub outer { our sub inner { … } }; &OUR::inner()`).
+	//
+	// The routine made here is compiled from its declaration as a routine
+	// of this scope. What it names of this scope and of the scopes around
+	// are the variables themselves, which exist by now. What it names of
+	// the blocks and routines between this scope and its declaration,
+	// which nothing has entered, are variables made for it alone, empty.
+	// When the scope of the declaration is entered, the routine made
+	// there, which sees the variables of that entry, takes its place.
+	//
+	// Left to the entry of its own scope: a `multi`, whose candidates are
+	// gathered there; a routine with traits, which are applied there; a
+	// routine with a class or a role between here and its declaration.
+	@inline(never)
+	mutating func emitNestedPackageRoutines(of scope: ScopeID, _ statements: [Statement], at position: Int, _ runtime: inout Runtime) throws {
+		guard environment.declaresNestedPackageRoutines else {
+			return
+		}
+		switch environment.kind(of: scope) {
+		case nil:
+			guard scope == environment.unitScope else {
+				return
+			}
+		case .package?:
+			break
+		default:
+			return
+		}
+		var found: [RoutineDeclaration] = []
+		TreeSurvey.visit(statements, reach: .unit) { expression in
+			if case .routine(let declaration) = expression.kind, declaration.scope == .our, declaration.multiplicity == .single,
+				let name = declaration.name, name.parts.count == 1
+			{
+				found.append(declaration)
+			}
+		}
+		for declaration in found {
+			guard let name = declaration.name?.text, declaration.customTraits.isEmpty, declaration.builtinTraits.isEmpty,
+				!earlyPackageRoutines.contains(declaration.body.range.lowerBound)
+			else {
+				continue
+			}
+			// The scopes between this one and the routine, from the one
+			// the routine is declared in outwards.
+			var between: [ScopeID] = []
+			var reaches = false
+			var next = environment.parent(of: declaration.body.scope)
+			walk: while let current = next {
+				if current == scope {
+					reaches = true
+					break
+				}
+				switch environment.kind(of: current) {
+				case .package?, .classBody?, .roleBody?:
+					break walk
+				default:
+					between.append(current)
+					next = environment.parent(of: current)
+				}
+			}
+			guard reaches, let home = between.first else {
+				continue
+			}
+			earlyPackageRoutines.insert(declaration.body.range.lowerBound)
+			let container = runtime.globalVariable("&" + packagePrefix(of: home) + name)
+			let mark = nextRegister
+			for entered in between.reversed() {
+				var registers: [String: Register] = [:]
+				for variable in environment.declarations(in: entered) {
+					let register = try allocate(at: position)
+					registers[variable.name] = register
+					if let sigil = variable.name.unicodeScalars.first, sigil == "$" || sigil == "@" || sigil == "%" || sigil == "&" {
+						let standIn = DeclaredVariable(name: variable.name, scope: .my, range: variable.range, role: .variable)
+						try emitNewVariableStorage(standIn, type: nil, scope: entered, into: register, at: position, &runtime)
+					} else {
+						let cell = builder.constant(descriptorWithConstraint: .mu, defaultType: .any, name: variable.name)
+						builder.emit(.newScalar, register, cell)
+					}
+				}
+				variableRegisters[entered] = registers
+				scopeChain.append(entered)
+			}
+			let function = try compileRoutine(declaration, &runtime)
+			let made = try allocate(2, at: position)
+			emitClosure(function, into: made)
+			let pooled = builder.constant(rooted: container)
+			builder.emit(.loadConst, made.advanced(by: 1), pooled)
+			builder.emit(.assign, made.advanced(by: 1), made)
+			if let own = variableRegisters[home]?["&" + name] {
+				// The routine calls itself through the name its scope has
+				// for it.
+				builder.emit(.assign, own, made)
+			}
+			for entered in between {
+				scopeChain.removeLast()
+				variableRegisters[entered] = nil
+			}
+			release(to: mark)
+		}
+	}
+
+	// A routine declared with `our` in a block or in another routine is
+	// in its package from the moment the unit is compiled, whether or not
+	// the code around it ever runs: `&OUR::inner` in front of the call
+	// that would enter that code finds a routine. The package gets one
+	// here, while the code is generated, compiled from the same
+	// declaration; the variables of the code around it that the body
+	// names are variables of its own, because no entry of that code has
+	// made any. When the scope is entered, the routine made there, which
+	// sees the variables of that entry, takes its place.
+	//
+	// Nothing is done in the outermost scope of a unit and in the block
+	// of a package or a class, which run before anything can ask; for a
+	// `multi`, whose candidates are gathered when the scope is entered;
+	// for a routine with traits, which are applied there; and for a name
+	// the package holds a routine under already.
+	@inline(never)
+	mutating func fillPackageRoutineEarly(
+		_ declaration: RoutineDeclaration, _ container: Value, in scope: ScopeID, _ runtime: inout Runtime
+	) throws {
+		guard scope != environment.unitScope, declaration.multiplicity == .single, declaration.customTraits.isEmpty,
+			declaration.builtinTraits.isEmpty, container.isContainer, !runtime.heap.isDefined(runtime.heap.decont(container)),
+			!earlyPackageRoutines.contains(declaration.body.range.lowerBound)
+		else {
+			return
+		}
+		switch environment.kind(of: scope) {
+		case .package?, .classBody?, .roleBody?:
+			return
+		default:
+			break
+		}
+		let function = try compileRoutine(declaration, &runtime)
+		let standIns = makeStandIns(for: function.captureNames, &runtime)
+		let closure = runtime.makeClosure(of: function.code, capturing: standIns)
+		runtime.heap.setField(container.ref, ScalarLayout.value, closure)
 	}
 
 	// `handlesTraits` says that the caller gives the routine the traits
@@ -844,7 +1036,7 @@ extension CodeGenerator {
 			role: role,
 			isDefault: declaration.isDefault,
 			marks: CodeGenerator.marks(
-				of: declaration.traits, usesCallerContext: declaration.usesCallerContext, associativity: declaration.associativity),
+				of: declaration.traits, usesCallerContext: readsCallerContext(declaration), associativity: declaration.associativity),
 			returnsRaw: declaration.traits.returnsContainer,
 			returnKeepsContainer: declaration.traits.contains(.raw),
 			deprecated: declaration.deprecation.map {
@@ -1698,9 +1890,25 @@ extension CodeGenerator {
 		guard let routine = locate("&" + name) else {
 			return false
 		}
+		if CodeGenerator.isBareName(call), call.name.parts.count == 1,
+			let declared = environment.declaredClass(named: name, from: lexicalScope), runtime.isPackageObjectType(declared)
+		{
+			// A package of the scope and a routine under one name: the
+			// name written alone is the package, and the routine is
+			// reached with parentheses or as `&name`.
+			return try emitPackageTerm(call, at: position, into: target, &runtime)
+		}
 		try checkCall(of: name, call.arguments, at: position, runtime)
 		if calleeWantsContext(name, routine, runtime) {
 			try emitCallHandingContext(routine, call.arguments, at: position, into: target, &runtime)
+			return true
+		}
+		if isBoxed("&" + name) {
+			// A variable the program binds is kept in a cell: what is
+			// called is what the cell holds now, read as where the
+			// variable is written with its sigil.
+			let variable = Variable(sigil: .code, name: name, range: call.nameRange)
+			try emitCall(.value(Expr(kind: .variable(variable), range: call.nameRange)), call.arguments, at: position, into: target, &runtime)
 			return true
 		}
 		try emitCall(.located(routine), call.arguments, at: position, into: target, &runtime)
@@ -1742,10 +1950,11 @@ extension CodeGenerator {
 	// it is declared in.
 	@inline(never)
 	mutating func emitPackageRoutineCall(_ call: Call, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
-		if call.name.parts.count > 2, call.name.parts[0] == "OUR" {
+		let ownPackage = packagePrefix(of: lexicalScope).split(separator: ":", omittingEmptySubsequences: true).map(String.init)
+		if call.name.parts.count > 1, call.name.parts[0] == "OUR", call.name.parts.count > 2 || !ownPackage.isEmpty {
 			// `OUR::E::b`: `OUR` is the package the code stands in, so the
 			// name is the one written without it, from that package.
-			let prefix = packagePrefix(of: lexicalScope).split(separator: ":", omittingEmptySubsequences: true).map(String.init)
+			let prefix = ownPackage
 			var renamed = call
 			renamed.name = Name(parts: prefix + Array(call.name.parts.dropFirst()))
 			try emitPackageRoutineCall(renamed, at: position, into: target, &runtime)
@@ -1762,6 +1971,43 @@ extension CodeGenerator {
 				return
 			}
 		}
+		if call.name.parts.count == 2,
+			environment.packagePrefix(ofPackageNamed: call.name.parts[0], from: lexicalScope) == nil,
+			let declared = environment.declaredClass(named: call.name.parts[0], from: lexicalScope), runtime.isPackageObjectType(declared)
+		{
+			// A package an `import` brought under its short name: what
+			// is asked of it is asked of the package under its full
+			// name, which is where its routines are kept.
+			let full = runtime.types.name(of: declared)
+			if full != call.name.parts[0], full.hasSuffix("::" + call.name.parts[0]) {
+				var parts: [String] = []
+				for part in full.split(separator: ":", omittingEmptySubsequences: true) {
+					parts.append(String(part))
+				}
+				var renamed = call
+				renamed.name = Name(parts: parts + [call.name.parts[1]])
+				try emitPackageRoutineCall(renamed, at: position, into: target, &runtime)
+				return
+			}
+		}
+		if call.name.parts.count > 1, call.name.parts[0] != Runtime.globalPackageName, call.name.parts[0] != "OUR",
+			let found = environment.packagePrefix(ofPackageLeading: call.name.parts, from: lexicalScope)
+		{
+			// A package named by its own name, of one part or several,
+			// from inside the package it is declared in (`Q::f()` and
+			// `A::B::f()` in `package P` for `P::Q` and `P::A::B`): its
+			// routines are kept under the full name.
+			var resolved: [String] = []
+			for part in found.prefix.split(separator: ":", omittingEmptySubsequences: true) {
+				resolved.append(String(part))
+			}
+			if resolved.count > found.count, resolved != Array(call.name.parts.prefix(resolved.count)) {
+				var renamed = call
+				renamed.name = Name(parts: resolved + Array(call.name.parts.dropFirst(found.count)))
+				try emitPackageRoutineCall(renamed, at: position, into: target, &runtime)
+				return
+			}
+		}
 		if try emitPackageTerm(call, at: position, into: target, &runtime) {
 			return
 		}
@@ -1769,12 +2015,53 @@ extension CodeGenerator {
 			return
 		}
 		var parts = call.name.parts
+		if parts.count == 2, parts[0] == "GLOBAL" || parts[0] == "OUR" {
+			// `GLOBAL::f(…)`, and `OUR::f(…)` outside of every package:
+			// the routine the outermost package has under the name; a
+			// name written alone may be a package that exists because
+			// something in it does (`$OUR::A::x = 1; OUR::A.WHO`).
+			let name = parts[1]
+			if CodeGenerator.isBareName(call), runtime.existingGlobalVariable("&" + name) == nil, runtime.isKnownPackage(name) {
+				let type = try runtime.packageObjectType(named: name)
+				let pooled = builder.constant(typeObject: type)
+				builder.emit(.loadConst, target, pooled)
+				return
+			}
+			if CodeGenerator.isBareName(call), runtime.existingGlobalVariable("&" + name) == nil,
+				let late = runtime.findRoutine(Runtime.outermostNameRoutineName)
+			{
+				// Nothing has the name yet. A text compiled before the
+				// code gets here may declare a class of the name, and a
+				// module of the name may be loaded by then: what the
+				// name stands for is asked when the code runs.
+				let mark = nextRegister
+				let window = try allocate(at: position)
+				let pooled = builder.constant(string: name)
+				builder.emit(.loadConst, window, pooled)
+				setLine(position)
+				builder.emitCallNative(late, window, argumentCount: 1)
+				builder.emit(.move, target, window)
+				release(to: mark)
+				return
+			}
+			// Naming the routine declares nothing: see below.
+			let container = runtime.mentionedPackageVariable("&" + name)
+			try emitCall(
+				.packageRoutine(container: container, name: name, package: Runtime.globalPackageName),
+				call.arguments, at: position, into: target, &runtime)
+			return
+		}
 		if parts[0] == "GLOBAL" && parts.count > 2 {
 			parts.removeFirst()
 		}
 		let routineName = parts.removeLast()
 		let package = parts.joined(separator: "::")
-		let container = runtime.globalVariable("&" + package + "::" + routineName)
+		// The call only names the routine. The container is the one a
+		// declaration of the routine fills, now or later, but until
+		// something is in it the package does not show the name: a name
+		// that turns out to be a constant or a key of an enumeration
+		// (`E::key`) must not leave an empty routine behind.
+		let container = runtime.mentionedPackageVariable("&" + package + "::" + routineName)
 		var found: Label?
 		if call.arguments.arguments.isEmpty {
 			// Without arguments the name may be that of a constant of
@@ -1838,12 +2125,6 @@ extension CodeGenerator {
 		let name = call.name.text
 		if name == CodeGenerator.mainEntryName {
 			try emitMainEntry(at: position, into: target, &runtime)
-			return true
-		}
-		if name == CodeGenerator.indirectLookupRoutineName,
-			let variable = variableNamedByText(Expr(kind: .call(call), range: call.nameRange), &runtime)
-		{
-			try emitExpression(Expr(kind: .variable(variable), range: variable.range), into: target, &runtime)
 			return true
 		}
 		if name == "fail", try emitFail(call, at: position, into: target, &runtime) {

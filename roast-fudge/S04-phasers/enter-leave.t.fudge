@@ -5,6 +5,3 @@
 # The term now and Duration are stage 52 (time); the block has 1 assertion.
 @@ { # https://github.com/rakudo/rakudo/issues/1455
 #?rakukit skip 'stage 52: now and Duration'
-# The twigil variable $?FILE is stage 38 (special variables); the block has 2 assertions.
-@@30 {
-#?rakukit 2 skip 'stage 38: $?FILE'

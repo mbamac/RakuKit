@@ -122,6 +122,9 @@ extension Compiler {
 		runtime.registerRoutine(mainScopeNamesRoutineName) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
 			try Compiler.mainScopeNamesRoutine(&runtime, arguments)
 		}
+		// A module loaded while the program runs comes from the same
+		// sources as one a compiled text names.
+		installRequire(into: &runtime, sources: sources)
 	}
 
 	/// The name of the routine that tells what a name stands for in the
@@ -221,7 +224,16 @@ extension Compiler {
 	// every name with what it stands for. Nil for a value that is no
 	// context, which is every value the routine above did not make.
 	static func contextEntries(_ value: Value, _ runtime: borrowing Runtime) -> [(name: String, value: Value)]? {
-		let list = runtime.heap.decont(value)
+		var list = runtime.heap.decont(value)
+		if list.isObject, runtime.heap.isHash(list), runtime.heap.isDefined(list) {
+			// The context of a calling place as a package: it keeps the
+			// context it was made from.
+			let kept = runtime.hashFind(list.ref, Runtime.contextPackageKey)
+			guard !kept.isAbsent else {
+				return nil
+			}
+			list = runtime.heap.decont(kept)
+		}
 		guard runtime.heap.isList(list), runtime.heap.listCount(list.ref) >= 1 else {
 			return nil
 		}
@@ -408,7 +420,7 @@ extension Compiler {
 				fields.append((name: field.name, value: .bool(flag)))
 			case .type(let typeName):
 				// A type the runtime does not know leaves the attribute as the class gives it.
-				if let type = runtime.findType(named: typeName) {
+				if let type = runtime.findType(written: typeName) {
 					fields.append((name: field.name, value: .object(runtime.types.typeObject(of: type))))
 				}
 			case .number(let text):
@@ -502,7 +514,7 @@ extension Compiler {
 				fields.append((name: field.name, value: .bool(flag)))
 			case .type(let typeName):
 				// A type the runtime does not know leaves the attribute as the class gives it.
-				if let type = runtime.findType(named: typeName) {
+				if let type = runtime.findType(written: typeName) {
 					fields.append((name: field.name, value: .object(runtime.types.typeObject(of: type))))
 				}
 			case .number(let text):

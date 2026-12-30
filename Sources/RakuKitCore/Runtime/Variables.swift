@@ -202,17 +202,15 @@ enum CoreVariables {
 			// So do the arguments of the program.
 			return runtime.argumentsArray()
 		}
-		if let global = runtime.existingGlobalVariable(plain) {
+		if let global = runtime.knownGlobalVariable(plain) {
 			return global
 		}
-		// The variables of the process (`$*CWD`, `$*PROGRAM`, …) are made
-		// by a built-in routine the first time a program names them; it
-		// returns nothing for a name it does not know.
-		if let maker = runtime.findRoutine(Runtime.processVariableRoutineName) {
-			let made = try runtime.callNative(maker, [.int(Int64(name))])
-			if !made.isAbsent {
-				return made
-			}
+		// Behind `GLOBAL` comes the package of the process: what a
+		// program put there, and the variables of the process (`$*CWD`,
+		// `$*PROGRAM`, …), which are made the first time they are named.
+		let ofProcess = try runtime.processPackageVariable(plain, dynamic: name, makes: false)
+		if !ofProcess.isAbsent {
+			return ofProcess
 		}
 		// A value the program can ask about (`$*FOO // 42`), which throws
 		// where it is used; an assignment to it throws the same error.
@@ -456,6 +454,68 @@ extension Runtime {
 	/// for a name it does not make. No program can write the name.
 	public static let processVariableRoutineName = "process variable"
 
+	/// The name a variable of the package `PROCESS` is kept under: the
+	/// name with its sigil and without a twigil (`$CWD`) gives
+	/// `$PROCESS::CWD`. A variable of `GLOBAL` of the same short name is
+	/// another one, and a dynamic lookup comes to it first.
+	public static func processVariableName(_ plain: String) -> String {
+		guard !plain.isEmpty else {
+			return plain
+		}
+		// One insertion behind the sigil: a failed dynamic lookup builds
+		// this name every time, and joining three pieces costs several
+		// times as much.
+		var own = plain
+		own.insert(contentsOf: "PROCESS::", at: own.index(after: own.startIndex))
+		return own
+	}
+
+	/// The variable of the package `PROCESS` under a name: one a program
+	/// put there, or one of the variables of the process, which the
+	/// built-in routine of ``processVariableRoutineName`` makes the first
+	/// time it is named and which the package keeps from then on.
+	///
+	/// - Parameters:
+	///   - plain: The name with its sigil and without a twigil.
+	///   - name: The symbol of the name with sigil and twigil, which is
+	///     what the routine that makes the variables takes.
+	///   - makes: Whether a name the package has nothing under gets a new
+	///     variable.
+	/// - Returns: The variable, which the runtime keeps alive;
+	///   ``Value/absent`` when there is none and none was to be made.
+	public mutating func processPackageVariable(_ plain: String, dynamic name: UInt32, makes: Bool) throws(Raise) -> Value {
+		// Every dynamic lookup that finds nothing in a frame or in
+		// `GLOBAL` comes through here, so the tables are read in place:
+		// a call of a method that is not mutating copies the runtime.
+		let own = Runtime.processVariableName(plain)
+		if let known = knownGlobalVariable(own) {
+			return known
+		}
+		if let makerName = symbols.lookup(Runtime.processVariableRoutineName), let maker = routines[makerName] {
+			let made = try callNative(maker, [.int(Int64(name))])
+			if !made.isAbsent {
+				// The routine keeps what it makes among the variables
+				// without a package; the package of the process has it
+				// under its own name too, so that it is made once.
+				if let kept = knownGlobalVariable(plain) {
+					bindPackageVariable(own, to: kept)
+					return kept
+				}
+				return made
+			}
+		}
+		return makes ? globalVariable(own) : .absent
+	}
+
+	// What ``existingGlobalVariable(_:)`` gives, for the ways a dynamic
+	// lookup takes. Mutating only so that the call copies nothing.
+	mutating func knownGlobalVariable(_ name: String) -> Value? {
+		guard let symbol = symbols.lookup(name), let slot = globals[symbol] else {
+			return nil
+		}
+		return heap.permanentRoot(slot)
+	}
+
 	// MARK: Dynamic variables
 
 	// Tells whether a register content is a variable declared under a
@@ -546,6 +606,24 @@ extension Runtime {
 		if !heap.isDefined(heap.field(variable.ref, ScalarLayout.value)) {
 			heap.setField(variable.ref, ScalarLayout.value, heap.field(descriptor, DescriptorLayout.defaultValue))
 		}
+	}
+
+	/// Gives the hash variable of a package the descriptor of a typed
+	/// declaration (`our Int %h`): the type every value stored from now
+	/// on is held to. The values the hash already has stay, unchecked,
+	/// since the declaration may be met again by a later unit.
+	///
+	/// - Parameters:
+	///   - variable: The hash; in rooted memory.
+	///   - descriptor: The descriptor of the values. The caller roots it.
+	/// - Returns: False, having changed nothing, for anything but a hash
+	///   with strings for keys.
+	public mutating func retypeValues(ofHash variable: Value, with descriptor: ObjRef) -> Bool {
+		guard variable.isObject, heap.isHash(variable), !isObjectHash(variable.ref), !isImmutableMap(variable.ref) else {
+			return false
+		}
+		heap.setField(variable.ref, HashLayout.descriptor, .object(descriptor))
+		return true
 	}
 
 	// MARK: The default of a variable

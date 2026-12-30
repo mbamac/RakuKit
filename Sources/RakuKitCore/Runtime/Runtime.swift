@@ -543,6 +543,9 @@ public struct Runtime: ~Copyable {
 		installCoreRoleInstantiation()
 		// And `.^mro` of a role, which a role does not have.
 		installCoreRoleOrders()
+		// The routines that reach a variable of a package by name while
+		// the program runs, and what a `Stash` shows itself as.
+		installCorePackageStores()
 	}
 
 	deinit {
@@ -637,6 +640,11 @@ public struct Runtime: ~Copyable {
 	/// - Returns: A container reference; the container is rooted.
 	public mutating func globalVariable(_ name: String) -> Value {
 		let symbol = symbols.intern(name)
+		if !stashes.isEmpty, let settled = settledPackageVariable(name, symbol) {
+			// The package has a `Stash`, which says what the name stands
+			// for: a key may have been bound, stored or removed there.
+			return settled
+		}
 		if let slot = globals[symbol] {
 			return heap.permanentRoot(slot)
 		}
@@ -655,6 +663,9 @@ public struct Runtime: ~Copyable {
 			container = makeScalar(descriptor: descriptor)
 		}
 		globals[symbol] = heap.addPermanentRoot(container)
+		if !stashes.isEmpty {
+			showPackageVariable(name, container)
+		}
 		return container
 	}
 

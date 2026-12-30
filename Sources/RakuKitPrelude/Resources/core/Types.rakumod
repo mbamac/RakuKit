@@ -332,3 +332,160 @@ class Hashray does Iterable {
 	method slice(|c) { @!Array.slice(|c) }
 	method iterator(|c) { @!Array.iterator(|c) }
 }
+
+# A part of the language as a value, what `$~MAIN` gives.
+class Slang {
+	has $.grammar;
+	has $.actions;
+}
+
+# Calendar days, and points in time written as a day and a time of it. What
+# is here is what making them from their fields and from the clock needs;
+# the clock is read in UTC.
+
+# A field of a date or a time, which has to lie within its bounds.
+my sub temporal-field($what, $value, $low, $high) {
+	die X::OutOfRange.new(:$what, got => $value, range => "$low..$high")
+		unless $low <= $value < $high + 1;
+}
+
+my sub days-in-month($year, $month) {
+	if $month == 2 {
+		return $year %% 4 && (!($year %% 100) || $year %% 400) ?? 29 !! 28;
+	}
+	$month == 4 || $month == 6 || $month == 9 || $month == 11 ?? 30 !! 31
+}
+
+# The year, month and day that stand so many days after 1970-01-01, and the
+# days back from them, in the Gregorian calendar. Both count in years that
+# begin with March, so that the leap day comes last.
+my sub civil-from-days($days) {
+	my $shifted = $days + 719468;
+	my $era = $shifted div 146097;
+	my $day-of-era = $shifted - $era * 146097;
+	my $year-of-era = ($day-of-era - $day-of-era div 1460 + $day-of-era div 36524
+		- $day-of-era div 146096) div 365;
+	my $day-of-year = $day-of-era - (365 * $year-of-era + $year-of-era div 4 - $year-of-era div 100);
+	my $march-month = (5 * $day-of-year + 2) div 153;
+	my $day = $day-of-year - (153 * $march-month + 2) div 5 + 1;
+	my $month = $march-month < 10 ?? $march-month + 3 !! $march-month - 9;
+	my $year = $year-of-era + $era * 400 + ($month <= 2 ?? 1 !! 0);
+	($year, $month, $day)
+}
+
+my sub days-from-civil($year, $month, $day) {
+	my $march-year = $month <= 2 ?? $year - 1 !! $year;
+	my $era = $march-year div 400;
+	my $year-of-era = $march-year - $era * 400;
+	my $day-of-year = (153 * (($month + 9) % 12) + 2) div 5 + $day - 1;
+	my $day-of-era = $year-of-era * 365 + $year-of-era div 4 - $year-of-era div 100 + $day-of-year;
+	$era * 146097 + $day-of-era - 719468
+}
+
+role Dateish {
+	has $.year;
+	has $.month;
+	has $.day;
+
+	# The days since 1858-11-17, the modified Julian day.
+	method daycount() { days-from-civil($!year, $!month, $!day) + 40587 }
+
+	method yyyy-mm-dd() {
+		my $year = $!year < 0
+			?? '-' ~ sprintf('%04d', -$!year)
+			!! ($!year > 9999 ?? '+' ~ $!year !! sprintf('%04d', $!year));
+		$year ~ sprintf('-%02d-%02d', $!month, $!day)
+	}
+}
+
+class Date does Dateish {
+	proto method new(|) {*}
+	multi method new($year, $month, $day) {
+		self.qh-from-fields($year.Int, $month.Int, $day.Int)
+	}
+	multi method new(:$year!, :$month = 1, :$day = 1) {
+		self.qh-from-fields($year.Int, $month.Int, $day.Int)
+	}
+	method qh-from-fields($year, $month, $day) {
+		temporal-field('Month', $month, 1, 12);
+		temporal-field('Day', $day, 1, days-in-month($year, $month));
+		self.bless(:$year, :$month, :$day)
+	}
+
+	# The day it is now.
+	method today() {
+		my ($posix) = now.to-posix;
+		my ($year, $month, $day) = civil-from-days(($posix / 86400).floor);
+		self.bless(:$year, :$month, :$day)
+	}
+
+	method Str() { self.defined ?? self.yyyy-mm-dd !! self.Mu::Str }
+	method gist() { self.defined ?? self.yyyy-mm-dd !! '(' ~ self.^name ~ ')' }
+	method raku() {
+		self.defined
+			?? "{self.^name}.new({self.year},{self.month},{self.day})"
+			!! self.^name
+	}
+	method WHICH() {
+		self.defined ?? ValueObjAt.new(self.^name ~ '|' ~ self.daycount) !! self.Mu::WHICH
+	}
+}
+
+class DateTime does Dateish {
+	has $.hour;
+	has $.minute;
+	has $.second;
+	# Seconds ahead of UTC.
+	has $.timezone;
+
+	proto method new(|) {*}
+	multi method new($year, $month, $day, $hour, $minute, $second, :$timezone = 0) {
+		self.qh-from-fields($year.Int, $month.Int, $day.Int, $hour.Int, $minute.Int, $second, $timezone.Int)
+	}
+	multi method new(:$year!, :$month = 1, :$day = 1, :$hour = 0, :$minute = 0, :$second = 0, :$timezone = 0) {
+		self.qh-from-fields($year.Int, $month.Int, $day.Int, $hour.Int, $minute.Int, $second, $timezone.Int)
+	}
+	method qh-from-fields($year, $month, $day, $hour, $minute, $second, $timezone) {
+		temporal-field('Month', $month, 1, 12);
+		temporal-field('Day', $day, 1, days-in-month($year, $month));
+		temporal-field('Hour', $hour, 0, 23);
+		temporal-field('Minute', $minute, 0, 59);
+		temporal-field('Second', $second, 0, 60);
+		self.bless(:$year, :$month, :$day, :$hour, :$minute, :$second, :$timezone)
+	}
+
+	# The moment it is now.
+	method now() {
+		my ($posix) = now.to-posix;
+		my $days = ($posix / 86400).floor;
+		my $rest = $posix - $days * 86400;
+		my $whole = $rest.floor;
+		my ($year, $month, $day) = civil-from-days($days);
+		self.bless(:$year, :$month, :$day, hour => $whole div 3600, minute => $whole div 60 % 60,
+			second => $whole % 60 + ($rest - $whole), timezone => 0)
+	}
+
+	method qh-text() {
+		my $second = $!second == $!second.floor
+			?? sprintf('%02d', $!second.floor)
+			!! sprintf('%09.6f', $!second);
+		my $zone = 'Z';
+		if $!timezone != 0 {
+			my $offset = $!timezone.abs;
+			$zone = ($!timezone < 0 ?? '-' !! '+')
+				~ sprintf('%02d:%02d', $offset div 3600, $offset div 60 % 60);
+		}
+		self.yyyy-mm-dd ~ 'T' ~ sprintf('%02d:%02d:', $!hour, $!minute) ~ $second ~ $zone
+	}
+	method Str() { self.defined ?? self.qh-text !! self.Mu::Str }
+	method gist() { self.defined ?? self.qh-text !! '(' ~ self.^name ~ ')' }
+	method raku() {
+		return self.^name unless self.defined;
+		my $second = $!second == $!second.floor ?? $!second.floor !! $!second;
+		my $zone = $!timezone != 0 ?? ",:timezone($!timezone)" !! '';
+		"{self.^name}.new({self.year},{self.month},{self.day},$!hour,$!minute,$second$zone)"
+	}
+	method WHICH() {
+		self.defined ?? ValueObjAt.new(self.^name ~ '|' ~ self.qh-text) !! self.Mu::WHICH
+	}
+}

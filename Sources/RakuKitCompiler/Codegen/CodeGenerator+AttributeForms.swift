@@ -121,6 +121,7 @@ extension CodeGenerator {
 			var got = TypeID.null
 			var gotName = ""
 			var isInstance = true
+			var gotText: String? = nil
 			var shown = source.text(in: value.range)
 			switch value.kind {
 			case .integer:
@@ -136,6 +137,8 @@ extension CodeGenerator {
 				}
 				got = .str
 				shown = "\"" + text + "\""
+				// The error carries the text itself as what was given.
+				gotText = text
 			case .typeName(let name) where name.text == "Nil":
 				// `= Nil` leaves the attribute what it reads as without a
 				// value; only `is default(Nil)` on a typed attribute asks
@@ -235,7 +238,7 @@ extension CodeGenerator {
 					fields: [
 						SyntaxError.Field("name", .string(attribute.storageName)),
 						SyntaxError.Field("operation", .string("assign")),
-						SyntaxError.Field("got", .type(gotName)),
+						SyntaxError.Field("got", gotText.map { SyntaxError.FieldValue.string($0) } ?? .type(gotName)),
 						SyntaxError.Field("expected", .type(constraint.native == nil ? constraint.name.text : expected)),
 					],
 					message: "Can never assign default value \(gotName) (\(shown)) to attribute '\(attribute.storageName)', "

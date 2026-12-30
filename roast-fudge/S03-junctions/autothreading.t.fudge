@@ -5,11 +5,3 @@
 #?rakukit emit my @c; #
 @@ is($c, 4, "substr() called 4 times");
 #?rakukit skip 'stage 43: split routine'
-# The subtest looks up variables and routines by a symbolic name (stage 38); the
-# expression in its plan stops the compilation of the whole file. The subtest is
-# hidden by an embedded comment with curly brackets, opened and closed by emit
-# (emit joins its text with the next line).
-@@ subtest 'defined with Junctions autothreads' => {
-#?rakukit emit skip('stage 38: symbolic names with ::()', 1); #`{subtest 1:
-@@ # vim: expandtab shiftwidth=4
-#?rakukit emit }#`('stage 38: end of the skipped subtest')

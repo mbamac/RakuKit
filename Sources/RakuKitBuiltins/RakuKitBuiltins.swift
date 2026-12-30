@@ -142,4 +142,8 @@ public func installBuiltins(into runtime: inout Runtime) {
 	CharacterMethods.installTitleCase(into: &runtime)
 	ListFormatting.installSingleForm(into: &runtime)
 	MetaIntrospection.install(into: &runtime)
+	ListFormatting.installPairForms(into: &runtime)
+	MetaIntrospection.installRaku(into: &runtime)
+	LateForms.installLineEnding(into: &runtime)
+	JunctionMethods.installDefined(into: &runtime)
 }

@@ -106,8 +106,11 @@ struct PackageVariableSemanticsTests {
 		ValueCase("$A::b = 2; $A::b", 2),
 		ValueCase("$A::b::c = 1; $A::b::c", 1),
 		ValueCase("$X::y++; $X::y", 1),
-		ValueCase("$ABC::def = 2; module ABC { our $def; $def }", 2),
-		ValueCase("@XYZ::ghi[0] = 3; module XYZ { our @ghi; @ghi[0] }", 3),
+		ValueCase("my $seen; $ABC::def = 2; module ABC { our $def; $seen = $def }; $seen", 2),
+		ValueCase("my $seen; @XYZ::ghi[0] = 3; module XYZ { our @ghi; $seen = @ghi[0] }; $seen", 3),
+		// The value of a module with a block is the module, not the last
+		// statement of the block.
+		ValueCase("(module XYZ { our $def = 1; $def }).^name", "XYZ"),
 		ValueCase("module M { our $v = 1 }; $M::v", 1),
 		ValueCase("module M { our $v = 1 }; module N { our $w = 2 }; $N::w + $M::v", 3),
 		ValueCase("our @a = 1, 2; @GLOBAL::a", .array([1, 2])),
@@ -142,13 +145,11 @@ struct PackageVariableSemanticsTests {
 		#expect(run.value == 6)
 	}
 
-	@Test("binding to a variable of a package is an error found when compiling, and nothing runs")
-	func bindingIsRefused() throws {
+	@Test("a variable of a package can be bound through the package")
+	func bindingIsAccepted() throws {
 		let run = try runProgram("say 'first'; our $x = 1; $GLOBAL::x := 2")
-		let failure = try #require(run.failure, "\(run.summary)")
-		#expect(failure.primary.typeName == "X::Bind")
-		#expect(failure.primary.message == "Cannot use bind operator with this left-hand side")
-		#expect(run.says.isEmpty)
+		#expect(run.value != nil, "\(run.summary)")
+		#expect(run.says.count == 1)
 	}
 
 	@Test("a variable that only a package has is not declared in the scope of the program")

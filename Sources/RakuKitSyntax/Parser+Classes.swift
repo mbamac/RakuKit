@@ -225,19 +225,7 @@ extension Parser {
 					nameEnd = writtenEnd
 				}
 			}
-			if name.parts.count > 1, Parser.pseudoPackages.contains(name.parts[0]), name.parts[0] != "GLOBAL",
-				name.parts[0] != "PROCESS"
-			{
-				throw makeError(
-					.custom(
-						typeName: "X::PseudoPackage::InDeclaration",
-						fields: [
-							SyntaxError.Field("pseudo-package", .string(name.parts[0])),
-							SyntaxError.Field("action", .string("package name")),
-						],
-						message: "Cannot use pseudo package \(name.parts[0]) in package name"),
-					at: nameEnd)
-			}
+			try refusePseudoPackage(in: name, as: .package, at: nameEnd)
 			lexer.position = nameEnd
 			adverbs = try parseTypeNameAdverbs()
 		}
@@ -283,16 +271,17 @@ extension Parser {
 				adverbs: adverbs, declarator: declarator))
 	}
 
-	/// Reads the name of a type written as an expression in parentheses
-	/// after two colons, as in `class ::("Foo") { }`; the cursor is on the
-	/// opening parenthesis and ends up just past the closing one.
+	/// Reads the name of something that is being declared, written as an
+	/// expression in parentheses after two colons, as in
+	/// `sub ::(name) { }`; the cursor is on the opening parenthesis and
+	/// ends up just past the closing one.
 	///
 	/// The text of the expression has to be known while the program is
 	/// read: quoted text written out, a constant, or what the environment
 	/// can compute here and now.
-	/// - Parameter keyword: The keyword of the declaration, for the error.
+	/// - Returns: The text, whatever characters it holds.
 	@inline(never)
-	mutating func parseComputedTypeName(keyword: String) throws -> Name {
+	mutating func parseComputedNameText() throws -> String {
 		let open = lexer.position
 		let term = try parseParenthesizedTerm().expression
 		let shown = lexer.source.text(in: (open + 1)..<(lexer.position - 1))
@@ -309,6 +298,20 @@ extension Parser {
 		guard let text else {
 			throw makeError(.adHoc(payload: "Name \(shown) is not compile-time known"), at: lexer.position)
 		}
+		return text
+	}
+
+	/// Reads the name of a type written as an expression in parentheses
+	/// after two colons, as in `class ::("Foo") { }`; the cursor is on the
+	/// opening parenthesis and ends up just past the closing one.
+	///
+	/// The text of the expression has to be known while the program is
+	/// read: quoted text written out, a constant, or what the environment
+	/// can compute here and now.
+	/// - Parameter keyword: The keyword of the declaration, for the error.
+	@inline(never)
+	mutating func parseComputedTypeName(keyword: String) throws -> Name {
+		let text = try parseComputedNameText()
 		let parts = Name.split(text)
 		// Every part has to be a word a name could be written with.
 		let isName = !parts.isEmpty && parts.allSatisfy { part in
@@ -383,7 +386,10 @@ extension Parser {
 		let following = lexer.scalar(at: parentEnd)
 		// A constant declared with a type alone as its value names that
 		// type here too.
-		let isType = environment.classify(parentName) == .type || environment.typeNamed(byConstant: parentName.text) != nil
+		// A module or a package is no type to inherit from, whatever the
+		// environment keeps it as.
+		let isType = declaredPackageKeywords[parentName.text] == nil
+			&& (isTypeName(parentName) || environment.typeNamed(byConstant: parentName.text) != nil)
 		if isType && !isAugmentation && following == ":"
 			&& CharacterClass.isOne(lexer.scalar(at: parentEnd + 1), of: "DU_")
 			&& !CharacterClass.isWord(lexer.scalar(at: parentEnd + 2))
@@ -1295,7 +1301,7 @@ extension Parser {
 			throw makeError(.malformed(what: "trait"), at: start)
 		}
 		guard name != owner, isTypeName(name) else {
-			if name != owner, environment.classify(name) == .term {
+			if name != owner, environment.classify(name) == .term || declaredPackageKeywords[name.text] != nil {
 				// A value with a name, like a key of an enumeration: it
 				// is known, and it is nothing a type could be made of.
 				let target = owner?.text ?? ""
@@ -1950,12 +1956,10 @@ extension Parser {
 						+ "or given an initializer"),
 				at: variableStart)
 		}
-		if variable.sigil == .scalar, let type {
-			for written in [defaultValue?.expression, traitDefault?.expression] {
-				if let written {
-					try checkLiteralDefault(written, of: variable, type: type)
-				}
-			}
+		// The value of `is default(…)` is checked where the class is
+		// built, which knows the value itself and not only its type.
+		if variable.sigil == .scalar, let type, let written = defaultValue?.expression {
+			try checkLiteralDefault(written, of: variable, type: type)
 		}
 		return TermResult(
 			expression: Expr(kind: .attributeDeclaration(declaration), range: SourceRange(start, lexer.position)),
@@ -2547,12 +2551,10 @@ extension Parser {
 		if !rareTraits.handles.isEmpty {
 			declaration.handles = rareTraits.handles
 		}
-		if variable.sigil == .scalar, let memberType {
-			for written in [defaultValue?.expression, traitDefault?.expression] {
-				if let written {
-					try checkLiteralDefault(written, of: variable, type: memberType)
-				}
-			}
+		// The value of `is default(…)` is checked where the class is
+		// built, which knows the value itself and not only its type.
+		if variable.sigil == .scalar, let memberType, let written = defaultValue?.expression {
+			try checkLiteralDefault(written, of: variable, type: memberType)
 		}
 		return declaration
 	}
@@ -2908,28 +2910,39 @@ extension Parser {
 		// A method no class gets: worth a warning once its signature is
 		// read, whose errors are reported without it.
 		var isUseless = false
-		if let word = lexer.peekIdentifier() {
+		// `method ::('name') { }`: the name is the text of an expression
+		// that is known by now, whatever characters it holds.
+		let writtenStart = lexer.position
+		var computedName: String? = nil
+		if lexer.peek() == ":" && lexer.peek(1) == ":" && lexer.peek(2) == "(" {
+			lexer.advance(2)
+			computedName = try parseComputedNameText()
+		}
+		if computedName != nil || lexer.peekIdentifier() != nil {
 			// Any word names a method, also one that is a keyword elsewhere.
-			var nameEnd = word.end
-			var operatorName: String? = nil
-			if lexer.scalar(at: word.end) == ":" {
-				if let extended = nameExtensionEnd(from: word.end) {
-					// `a:b<c>` is a plain name that happens to be long.
-					nameEnd = extended
-				} else if let category = OperatorCategory(rawValue: word.text),
-					let named = operatorRoutineName(category: category, colonAt: word.end)
-				{
-					// `postcircumfix:<{ }>`: a method under the name the
-					// routine of an operator goes by. It is a method like
-					// any other, found by that name alone; no operator
-					// applied to the object calls it.
-					operatorName = named.name
-					nameEnd = named.end
-				} else {
-					throw notYetImplemented("Method names of this form", at: lexer.position)
+			var nameEnd = lexer.position
+			var operatorName: String? = computedName
+			if computedName == nil, let word = lexer.peekIdentifier() {
+				nameEnd = word.end
+				if lexer.scalar(at: word.end) == ":" {
+					if let extended = nameExtensionEnd(from: word.end) {
+						// `a:b<c>` is a plain name that happens to be long.
+						nameEnd = extended
+					} else if let category = OperatorCategory(rawValue: word.text),
+						let named = operatorRoutineName(category: category, colonAt: word.end)
+					{
+						// `postcircumfix:<{ }>`: a method under the name the
+						// routine of an operator goes by. It is a method like
+						// any other, found by that name alone; no operator
+						// applied to the object calls it.
+						operatorName = named.name
+						nameEnd = named.end
+					} else {
+						throw notYetImplemented("Method names of this form", at: lexer.position)
+					}
 				}
 			}
-			let range = SourceRange(lexer.position, nameEnd)
+			let range = SourceRange(writtenStart, nameEnd)
 			let methodName = operatorName ?? lexer.source.text(in: lexer.position..<nameEnd)
 			name = methodName
 			nameRange = range

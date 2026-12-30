@@ -120,8 +120,9 @@ extension Runtime {
 
 	// Tells whether a value, outside of a container, is an object or a
 	// type object of a class that has the method `name` written in the
-	// language.
-	func hasSubscriptMethod(_ name: Symbol, _ receiver: Value) -> Bool {
+	// language. Mutating only so that the call copies nothing: every
+	// subscript of an object of a class asks several times.
+	mutating func hasSubscriptMethod(_ name: Symbol, _ receiver: Value) -> Bool {
 		guard classSupport.subscriptMethodCount != 0, receiver.isObject else {
 			return false
 		}
@@ -217,6 +218,11 @@ extension Runtime {
 		let writer = positional ? classSupport.assignPos : classSupport.assignKey
 		let scope = heap.openScope()
 		defer { heap.closeScope(scope) }
+		if positional, classSupport.subscriptMethodCount & ClassSupport.operatorMethodMark != 0,
+			let element = try elementThroughOperatorMethod(receiver, key)
+		{
+			return element
+		}
 		if forStore, hasSubscriptMethod(writer, receiver) {
 			let place = heap.keep(try subscriptArgument(key, of: receiver, positional: positional))
 			return subscriptProxy(of: receiver, at: place, holding: .object(core.anyObject), positional: positional)
@@ -253,6 +259,21 @@ extension Runtime {
 		// goes out in a container that tells the class about every
 		// assignment.
 		return subscriptProxy(of: receiver, at: place, holding: heap.decont(element), positional: positional)
+	}
+
+	// The element a class with a method named as the operator `[ ]`
+	// gives: such a method answers the whole subscript, gets the index as
+	// it was written, and what it gives is the element. Nil when the
+	// class of `receiver` has no such method. Only asked once some class
+	// has one (`ClassSupport.operatorMethodMark`), so that no other
+	// subscript pays for the name. `receiver` is outside of a container;
+	// both values lie in rooted memory. The result is not rooted.
+	@inline(never)
+	mutating func elementThroughOperatorMethod(_ receiver: Value, _ key: Value) throws(Raise) -> Value? {
+		guard let whole = symbols.lookup(Runtime.positionalSubscriptRoutineName), hasSubscriptMethod(whole, receiver) else {
+			return nil
+		}
+		return try callMethod(whole, on: receiver, [heap.decont(key)])
 	}
 
 	// The container that stands for an element of an object whose class

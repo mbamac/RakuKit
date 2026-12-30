@@ -124,9 +124,22 @@ extension Parser {
 		guard lexer.scalar(at: colonAt) == ":" else {
 			return nil
 		}
-		let open = colonAt + 1
+		return try computedBracketWords(open: colonAt + 1, inVariableName: false)
+	}
+
+	/// Reads the words an expression in brackets stands for while the
+	/// program is read, as ``computedOperatorWords(colonAt:)`` does, from
+	/// the opening bracket on. Nothing is consumed.
+	/// - Parameters:
+	///   - open: The offset where the opening bracket would stand.
+	///   - inVariableName: The brackets give the value of a pair that is
+	///     part of the name of a variable, as in `$x:key('a', 'b')`:
+	///     parentheses are read like square brackets, and a number
+	///     written out is the word it is written as.
+	@inline(never)
+	mutating func computedBracketWords(open: Int, inVariableName: Bool) throws -> OperatorWords? {
 		let opener = lexer.scalar(at: open)
-		let isBracket = opener == "["
+		let isBracket = opener == "[" || (inVariableName && opener == "(")
 		guard isBracket || opener == "«" || (opener == "<" && lexer.scalar(at: open + 1) == "<") else {
 			return nil
 		}
@@ -136,6 +149,7 @@ extension Parser {
 		let value: Expr
 		if isBracket {
 			let line = lexer.source.line(at: open)
+			let closer: Unicode.Scalar = opener == "[" ? "]" : ")"
 			lexer.advance()
 			try lexer.skipWhitespace()
 			let outerStopper = expressionStopper
@@ -143,8 +157,8 @@ extension Parser {
 			value = try parseExpression()
 			expressionStopper = outerStopper
 			try lexer.skipWhitespace()
-			guard lexer.peek() == "]" else {
-				throw makeError(.failGoal(dba: "colon pair", goal: "']'", lineReal: line), at: lexer.position)
+			guard lexer.peek() == closer else {
+				throw makeError(.failGoal(dba: "colon pair", goal: "'\(closer)'", lineReal: line), at: lexer.position)
 			}
 			lexer.advance()
 		} else {
@@ -155,6 +169,9 @@ extension Parser {
 		statementEndMark = outerMark
 		if let text = Parser.writtenText(of: value) {
 			return OperatorWords(words: Parser.words(of: text), end: end)
+		}
+		if inVariableName, let words = writtenNameWords(of: value) {
+			return OperatorWords(words: words, end: end)
 		}
 		let shown = lexer.source.text(in: value.range.lowerBound..<value.range.upperBound)
 		if let parts = Parser.interpolatedWordParts(of: value) {
@@ -179,6 +196,72 @@ extension Parser {
 				at: end)
 		}
 		return OperatorWords(words: Parser.words(of: text), end: end)
+	}
+
+	/// The words of a value in the name of a variable that is written out
+	/// as numbers, or as numbers and quoted texts with commas between
+	/// them: each number is the word it is written as. Nil for anything
+	/// else.
+	func writtenNameWords(of value: Expr) -> [String]? {
+		var members = [value]
+		if case .listInfix(let reference, let listed) = value.kind, reference.symbol == "," {
+			members = listed
+		}
+		var words: [String] = []
+		for member in members {
+			switch member.kind {
+			case .string(let text):
+				words += Parser.words(of: text)
+			case .integer:
+				let written = lexer.source.text(in: member.range.lowerBound..<member.range.upperBound)
+				guard written.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }) else {
+					return nil
+				}
+				words.append(written)
+			default:
+				return nil
+			}
+		}
+		return words
+	}
+
+	/// Reads the pairs written directly after the name of a variable, as
+	/// in `$today:foo<a b>:bar`: they are part of the name. The cursor is
+	/// just past the name and moves past the pairs.
+	///
+	/// A pair is a colon and a word, with or without a value in `<…>`,
+	/// `«…»`, `[…]` or `(…)`. The value is known while the program is
+	/// read, and however it is written the name holds its words in
+	/// `<…>` with one space between them, so every spelling of the same
+	/// words names the same variable. Pairs written after space, and
+	/// pairs after anything that is not the name itself, are no part of
+	/// it.
+	@inline(never)
+	mutating func takeNamePairs(of variable: inout Variable) throws {
+		guard lexer.position == variable.range.upperBound, lexer.peek() == ":",
+			CharacterClass.isIdentifierStart(lexer.peek(1)),
+			variable.twigil == nil || variable.twigil == .dynamic,
+			CharacterClass.isIdentifierStart(variable.name.unicodeScalars.first ?? " ")
+		else {
+			return
+		}
+		var name = variable.name
+		var index = lexer.position
+		while lexer.scalar(at: index) == ":", let wordEnd = lexer.identifierEnd(from: index + 1) {
+			name += ":" + lexer.source.text(in: (index + 1)..<wordEnd)
+			index = wordEnd
+			var value = bracketedOperatorWords(open: index)
+			if value == nil {
+				value = try computedBracketWords(open: index, inVariableName: true)
+			}
+			if let value {
+				name += "<" + value.words.joined(separator: " ") + ">"
+				index = value.end
+			}
+		}
+		lexer.position = index
+		variable.name = name
+		variable.range = SourceRange(variable.range.lowerBound, index)
 	}
 
 	/// A part of a list of words that interpolates.
@@ -227,6 +310,38 @@ extension Parser {
 	/// The words the parts of an interpolating list of words stand for,
 	/// or nil when the text of one of them is not known while the program
 	/// is read.
+	/// The text of an expression that is nothing but a constant this
+	/// text declared with a number or a quoted text written out, alone or
+	/// as the only part of a text that interpolates: what the constant
+	/// was written with, known without running anything. Nil for every
+	/// other expression. The last declaration of the name counts.
+	func writtenConstantText(of expression: Expr) -> String? {
+		var named = expression
+		if case .interpolated(let segments) = expression.kind, segments.count == 1, case .expression(let only) = segments[0] {
+			named = only
+		}
+		let value: Expr?
+		switch named.kind {
+		case .variable(let variable):
+			value = constantInitializers[variable.text]
+		case .termName(let name):
+			value = constantInitializers[name.text]
+		default:
+			value = nil
+		}
+		guard let value else {
+			return nil
+		}
+		switch value.kind {
+		case .string(let text):
+			return text
+		case .integer(let literal) where literal.radix == 10:
+			return literal.digits.filter { $0 != "_" }
+		default:
+			return nil
+		}
+	}
+
 	@inline(never)
 	func computedWords(of parts: [InterpolatedWordPart]) throws -> [String]? {
 		var words: [String] = []
@@ -235,11 +350,19 @@ extension Parser {
 			case .word(let word):
 				words.append(word)
 			case .split(let expression):
+				if let text = writtenConstantText(of: expression) {
+					words += Parser.words(of: text)
+					continue
+				}
 				guard let text = try environment.compileTimeText(of: expression, range: expression.range) else {
 					return nil
 				}
 				words += Parser.words(of: text)
 			case .whole(let expression):
+				if let text = writtenConstantText(of: expression) {
+					words.append(text)
+					continue
+				}
 				guard Parser.mayBeKnownEarly(expression),
 					let text = try environment.compileTimeText(of: expression, range: expression.range)
 				else {
@@ -980,44 +1103,66 @@ extension Parser {
 		return TermResult(expression: Expr(kind: .call(call), range: range))
 	}
 
-	/// Reads `require` with the name of a module and nothing else, as in
-	/// `require Some::Module`; the cursor is on the keyword.
+	/// Reads a `require` statement; the cursor is on the keyword.
 	///
-	/// Loading a module while the program runs is not carried out yet,
-	/// and a file that holds such a statement it never reaches has to
-	/// load all the same. So the term is code that reports the missing
-	/// feature when it runs. Any other form of the statement would
-	/// declare names for the text after it and is not read.
-	/// - Returns: The term, or nil (with the cursor unmoved) for any other form.
+	/// The module is named by words (`require Some::Module`) or by an
+	/// expression in parentheses after two colons (`require ::($name)`).
+	/// A list of words in angle brackets may follow: the names to take
+	/// from the module. Nothing is loaded while the text is read; the
+	/// environment is told of the statement at once, so that it knows
+	/// the names the text after it may use.
+	/// - Returns: The statement, with the cursor past it; nil (with the
+	///   cursor unmoved) for a module given by a file or a variable and
+	///   for anything else after the module, which are not read.
 	@inline(never)
-	mutating func parseDelayedRequire(start: Int, keywordEnd: Int) throws -> TermResult? {
+	mutating func parseRequire(start: Int, keywordEnd: Int) throws -> Statement? {
+		let saved = lexer.position
 		var probe = lexer
 		probe.position = keywordEnd
 		try probe.skipWhitespace()
-		guard var nameEnd = lexer.identifierEnd(from: probe.position) else {
+		let targetStart = probe.position
+		guard computedNamePartFollows(at: targetStart) || CharacterClass.isIdentifierStart(lexer.scalar(at: targetStart))
+		else {
 			return nil
 		}
-		while lexer.scalar(at: nameEnd) == ":" && lexer.scalar(at: nameEnd + 1) == ":",
-			let next = lexer.identifierEnd(from: nameEnd + 2)
-		{
-			nameEnd = next
+		lexer.position = targetStart
+		var statement: UseStatement
+		if computedNamePartFollows(at: targetStart) {
+			lexer.advance(2)
+			let name = try parseComputedNamePart()
+			statement = UseStatement(
+				keyword: .require, target: .module(Name(parts: [])), targetRange: SourceRange(targetStart, lexer.position))
+			statement.computedName = name
+		} else if let (name, end) = peekQualifiedName() {
+			lexer.position = end
+			let adverbs = try parseNameAdverbs()
+			statement = UseStatement(
+				keyword: .require, target: .module(name), targetRange: SourceRange(targetStart, end), adverbs: adverbs)
+		} else {
+			lexer.position = saved
+			return nil
 		}
-		probe.position = nameEnd
+		probe = lexer
 		try probe.skipWhitespace()
-		guard probe.isAtEnd || probe.peek() == ";" || probe.peek() == "}" else {
+		if probe.peek() == "<" && probe.peek(1) != "<" {
+			lexer.position = probe.position
+			statement.arguments = try parseWordList().expression
+			probe = lexer
+			try probe.skipWhitespace()
+		}
+		// The statement ends there, or a modifier follows (`require Foo if $x`).
+		var endsThere = probe.isAtEnd || probe.peek() == ";" || Parser.isClosingBracket(probe.peek())
+		if !endsThere, let word = probe.peekIdentifier(), Parser.statementModifiers.contains(word.text),
+			isKeywordEnd(at: word.end)
+		{
+			endsThere = true
+		}
+		guard endsThere else {
+			lexer.position = saved
 			return nil
 		}
-		lexer.position = nameEnd
-		let range = SourceRange(start, nameEnd)
-		let feature = NamedArgument(
-			name: "feature", nameRange: range, value: Expr(kind: .string("The keyword 'require'"), range: range))
-		let exception = MethodCall(
-			invocant: Expr(kind: .typeName(Name(parts: ["X", "NYI"])), range: range), name: "new", nameRange: range,
-			arguments: ArgumentList(arguments: [.named(feature)], range: range))
-		let raised = MethodCall(
-			invocant: Expr(kind: .methodCall(exception), range: range), name: "throw", nameRange: range,
-			arguments: ArgumentList(arguments: [], range: range))
-		return TermResult(expression: Expr(kind: .methodCall(raised), range: range))
+		try environment.use(statement)
+		return Statement(kind: .use(statement), range: SourceRange(start, lexer.position))
 	}
 
 	/// Parses delimiters a program has declared around an expression
@@ -1852,10 +1997,11 @@ extension Parser {
 		case .dimensionSubscript(var node):
 			node.adverbs.append(pair)
 			kind = .dimensionSubscript(node)
-		case .packageLookup(var lookup):
-			// The name in angle brackets is a key of the package.
-			lookup.adverbs.append(pair)
-			kind = .packageLookup(lookup)
+		case .pseudoPackage(var term):
+			// The key of a walked name is asked about like the key of a hash.
+			term.adverbs.append(pair)
+			term.range = range
+			kind = .pseudoPackage(term)
 		case .prefix(let reference, let operand), .postfix(let reference, let operand):
 			kind = Parser.operatorCall(reference, [operand], named, range: range)
 		case .infix(let reference, let left, let right):

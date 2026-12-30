@@ -434,8 +434,9 @@ extension Runtime {
 	///   - message: The message.
 	///   - fields: Values of public attributes, by the name of the
 	///     attribute without sigil and twigil. They need not be rooted. A
-	///     name the class and its parents declare no scalar attribute for
-	///     is passed over, and so is a value the attribute does not take.
+	///     name the class and its parents declare no scalar or array
+	///     attribute for is passed over, and so is a value the attribute
+	///     does not take.
 	/// - Returns: The exception; not rooted.
 	public mutating func makeException(_ name: ExceptionName, message: String, fields: [(name: String, value: Value)]) -> Value {
 		let type = defineExceptionType(name)
@@ -500,11 +501,13 @@ extension Runtime {
 		return false
 	}
 
-	/// Stores values into scalar attributes of an object, by the name of
-	/// each attribute without sigil and twigil: an attribute of the class
-	/// of the object or of a class it inherits from, the nearest one of
-	/// the name. A name no such class declares is passed over, and so is
-	/// a value the attribute does not take.
+	/// Stores values into scalar and array attributes of an object, by the
+	/// name of each attribute without sigil and twigil: an attribute of
+	/// the class of the object or of a class it inherits from, the nearest
+	/// one of the name. An array attribute is assigned the value, so one
+	/// that is not a list becomes its only element. A name no such class
+	/// declares is passed over, and so is a value the attribute does not
+	/// take.
 	///
 	/// Whatever failure is pending when this is called is pending,
 	/// unchanged, afterwards.
@@ -529,7 +532,13 @@ extension Runtime {
 		let suspended = suspendFailure()
 		for (position, field) in fields.enumerated() {
 			for member in types.mro(of: type) {
-				guard let index = types.attributeIndex(named: field.name, sigil: .scalar, in: member) else {
+				// An array attribute takes the value the way an assignment
+				// in the program gives it one: a single value becomes its
+				// only element.
+				guard
+					let index = types.attributeIndex(named: field.name, sigil: .scalar, in: member)
+						?? types.attributeIndex(named: field.name, sigil: .array, in: member)
+				else {
 					continue
 				}
 				do {
@@ -560,7 +569,7 @@ extension Runtime {
 			case .boolean(let flag):
 				values.append((name: field.name, value: .bool(flag)))
 			case .type(let typeName):
-				if let type = findType(named: typeName) {
+				if let type = findType(written: typeName) {
 					values.append((name: field.name, value: .object(types.typeObject(of: type))))
 				}
 			case .number(let text):

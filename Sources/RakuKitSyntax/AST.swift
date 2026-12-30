@@ -113,6 +113,18 @@ public struct UnitDeclaration: Equatable, Sendable {
 	/// `unit module M:ver<0.0.1>:auth<me>`. They say which module this is
 	/// and change nothing about how its text is read.
 	public var adverbs: [PairLiteral]
+	/// `is export` written after the name, with its tags; nil when the
+	/// trait is not written. See ``PackageDeclaration/export``.
+	public var export: ExportTrait? {
+		get {
+			return exportStorage.first
+		}
+		set {
+			exportStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``export``: empty or one element.
+	private var exportStorage: [ExportTrait] = []
 
 	/// Creates a unit declaration node.
 	public init(keyword: PackageKeyword, name: Name, nameRange: SourceRange, adverbs: [PairLiteral] = []) {
@@ -658,6 +670,10 @@ public enum UseKeyword: String, Equatable, Sendable {
 	case `import`
 	/// `no`: switch off what `use` of the same name switches on.
 	case no
+	/// `require`: load the module when the statement is reached, not
+	/// when it is read. The value of the statement is the module. Only
+	/// the names listed after the module are taken from it.
+	case require
 }
 
 /// A tag written after the name of a module, as in `use M :extra`: a
@@ -700,6 +716,20 @@ public struct UseStatement: Equatable, Sendable {
 	/// The parser does not evaluate the expression, and names in it are
 	/// looked up like anywhere else.
 	public var arguments: Expr?
+	/// The expression that gives the name of the module, as in
+	/// `require ::($name)`: its text is known only when the statement
+	/// runs. Only after `require`; ``target`` is then a module whose name
+	/// has no parts. Nil when the name is written out.
+	public var computedName: Expr? {
+		get {
+			return computedNameStorage.first
+		}
+		set {
+			computedNameStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``computedName``: empty or one element.
+	private var computedNameStorage: [Expr] = []
 
 	/// Creates a `use` node.
 	public init(
@@ -876,15 +906,15 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// role around the term, or the package of the whole program when there
 	/// is none. In a role this is the role, not the class it is added to.
 	case currentPackage
+	/// `$?MODULE` or `::?MODULE`: the innermost module around the term,
+	/// also from a class or a package inside that module, and the module
+	/// the rest of the file belongs to after `unit module`. Unlike
+	/// ``currentPackage`` it skips every class, role and package on the
+	/// way out. The term is refused where no module is around it.
+	case currentModule
 	/// A call of a method named together with the type to take it from, as
 	/// in `$x.Foo::bar(1)`.
 	case qualifiedMethodCall(QualifiedMethodCall)
-	/// `CALLER::` with nothing looked up in it: what the code that called
-	/// the routine around the term can see, as a value that can be handed
-	/// on, for example to compile a text as if it stood at that call. The
-	/// routine or method that the term belongs to says so in
-	/// ``RoutineDeclaration/usesCallerContext``.
-	case callerContext
 	/// A name without a sigil declared for a value: `my \x = …`.
 	case termDeclaration(TermDeclaration)
 	/// A method call written with `.=`, as in `@a .= sort` and
@@ -917,8 +947,10 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// a call of the type (`Int("8")`), which is not this node; applied
 	/// to this node they call the type it stands for (`Int(Str)("8")`).
 	case coercionType(TypeConstraint)
-	/// A name looked up in a pseudo-package by its text, as in `CORE::<&run>`.
-	case packageLookup(PackageLookup)
+	/// A name walked through packages of the language itself or through
+	/// computed parts, as in `$MY::x`, `CALLER::`, `::<$x>` and
+	/// `$::($name)`; see ``PseudoPackageTerm``.
+	case pseudoPackage(PseudoPackageTerm)
 	/// An enumeration declared with its values, such as `enum A <a b c>`.
 	case enumDeclaration(EnumDeclaration)
 	/// A regex written with `m`, as in `m/\d+/`: unlike
@@ -926,14 +958,6 @@ public indirect enum ExprKind: Equatable, Sendable {
 	/// where it stands, and the value of the term is the result of that
 	/// match, which is also stored in `$/`.
 	case match(RegexLiteral)
-	/// `CALLER::` written several times in a row with nothing looked up in
-	/// it, as in `CALLER::CALLER::`; the payload tells how many times, and
-	/// is at least two. Each one steps from a routine or a block to the
-	/// code that called it; the value is what the code reached at the end
-	/// can see, to be handed on like ``callerContext``. The routine or
-	/// method the term stands in says so in
-	/// ``RoutineDeclaration/usesCallerContext`` as well.
-	case callerChain(Int)
 	/// An expression with the Whatever star among the operands of its
 	/// operators, as in `* + 1` and `*.so`: a routine that takes one
 	/// argument for every star.
@@ -1314,31 +1338,78 @@ public struct WhateverCode: Equatable, Sendable {
 	}
 }
 
-/// A name looked up in a pseudo-package by its text: `CORE::<&run>`.
-///
-/// The value of the term is what the name stands for in that package,
-/// container included for a variable; a name the package does not have
-/// gives no value. Nothing is checked when the program is parsed.
-public struct PackageLookup: Equatable, Sendable {
-	/// The package: one of the names that stand for a package of the
-	/// language itself, such as `CORE`.
-	public var package: Name
-	/// The name looked up, with its sigil, as written between the angle
-	/// brackets: `&run`.
-	public var symbol: String
-	/// The source covered by the angle brackets and the name.
-	public var symbolRange: SourceRange
-	/// The pairs written with a colon after the lookup, in source order,
-	/// as in `GLOBAL::<A>:exists`: they ask about the name the way the
-	/// adverbs of a subscript on a hash ask about a key. With `:exists`
-	/// the value of the term is whether the package has the name.
-	public var adverbs: [PairLiteral] = []
+/// One part of a name that is walked package by package.
+public enum NameStep: Equatable, Sendable {
+	/// A part written out: a package of the language itself (`MY`,
+	/// `OUTER`, `CALLER`) or of the program (`Foo`), with the source it
+	/// covers.
+	case name(String, SourceRange)
+	/// A part given by an expression in parentheses after two colons,
+	/// as in `::($n)`: the text the expression gives when the code runs,
+	/// which may hold several parts with colons between them.
+	case computed(Expr)
+}
 
-	/// Creates a lookup node.
-	public init(package: Name, symbol: String, symbolRange: SourceRange) {
-		self.package = package
-		self.symbol = symbol
-		self.symbolRange = symbolRange
+/// What is looked up in the package a walked name ends at.
+public enum NameKey: Equatable, Sendable {
+	/// A key known from the text, with its sigil and twigil: `$x`,
+	/// `&say`, `$*x80`, `A1`. `isWritten` is true for a name without a
+	/// sigil that was written as the last part of the name itself, as in
+	/// `MY::A1`; false for a key in brackets and for a name behind a sigil.
+	case name(String, isWritten: Bool)
+	/// A key that is the value of an expression: `MY::{ $k }`.
+	case computed(Expr)
+	/// Several keys written as words: `MY::<$a $b>`.
+	case words([String])
+}
+
+/// A name that is looked up through packages of the language itself or
+/// through parts that are computed: `$MY::x`, `OUTER::OUTER::<$x>`,
+/// `CALLER::`, `::<$x>`, `$::($name)`, `$::("a")::b::($c)`,
+/// `Foo::($part)`, `$*DYNAMIC::x`.
+///
+/// The steps are one flat list however long the name is: no node of this
+/// kind holds another as a step. Each step starts where the one before
+/// it ended; the first starts at the place the term stands in. With a
+/// key the value of the term is what the package reached holds under
+/// it, container included; without one it is that package itself, or,
+/// behind a sigil, the variable the last step names.
+public struct PseudoPackageTerm: Equatable, Sendable {
+	/// The sigil in front of the whole name; nil for a name without one.
+	public var sigil: Sigil?
+	/// The twigil written after the sigil, as in `$*DYNAMIC::x` and
+	/// `$?MY::q`: it belongs to the name looked up, not to a package.
+	public var twigil: Twigil?
+	/// The steps in source order; empty when the name starts at the
+	/// place it is written in and names no package (`::<$x>`, `::`).
+	public var steps: [NameStep]
+	/// What is looked up at the end of the steps; nil for the package
+	/// itself (`MY::`, `CALLER::CALLER::`) and for a name whose last step
+	/// is what the sigil applies to (`$::($n)`).
+	public var key: NameKey?
+	/// The pairs written with a colon after the key, in source order:
+	/// they ask about the name the way the adverbs of a subscript on a
+	/// hash ask about a key.
+	public var adverbs: [PairLiteral] = []
+	/// True when two colons stand after the last step, as in `Foo::`,
+	/// `MY::.keys` and `Foo::<$x>`: the steps name a package, which is the
+	/// value of the term or what the key is looked up in. False when the
+	/// name ends with its last step, as in `::Foo` and `Foo::($part)`:
+	/// that step names what the package before it holds.
+	public var namesPackage: Bool
+	/// The source covered by the term.
+	public var range: SourceRange
+
+	/// Creates a node.
+	public init(
+		sigil: Sigil?, twigil: Twigil?, steps: [NameStep], key: NameKey?, namesPackage: Bool = false, range: SourceRange
+	) {
+		self.sigil = sigil
+		self.twigil = twigil
+		self.steps = steps
+		self.key = key
+		self.namesPackage = namesPackage
+		self.range = range
 	}
 }
 
@@ -1511,6 +1582,10 @@ public struct DeclaredVariable: Equatable, Sendable {
 	/// variable inside the list, in source order; see ``CustomTrait``.
 	/// Those written after the whole list are in the traits of the list.
 	public var customTraits: [CustomTrait] = []
+	/// True when this variable of the list is dynamic although the list
+	/// has no `is dynamic`: `use dynamic-scope` is in effect where the
+	/// list stands and covers the variable. See ``VariableTraits/isDynamic``.
+	public var isDynamic = false
 
 	/// Creates an element of a declaration list.
 	public init(
@@ -1856,7 +1931,19 @@ public struct Variable: Equatable, Sendable {
 	/// `$GLOBAL::x`. Such a variable is not looked up lexically and needs no
 	/// declaration: it is the variable of that package, made when first used.
 	public var isQualified: Bool {
-		return !isOperatorName && name.unicodeScalars.contains(":")
+		guard !isOperatorName else {
+			return false
+		}
+		// Two colons in a row: one colon alone starts a pair that is part
+		// of the name, as in `$x:key`.
+		var previous: Unicode.Scalar = " "
+		for scalar in name.unicodeScalars {
+			if scalar == ":" && previous == ":" {
+				return true
+			}
+			previous = scalar
+		}
+		return false
 	}
 
 	/// True when the name is that of the routine behind an operator, as in
@@ -2691,6 +2778,19 @@ public struct PackageDeclaration: Equatable, Sendable {
 	/// the program declared for such traits is called with the package,
 	/// in front of what the body does.
 	public var customTraits: [CustomTrait] = []
+	/// `is export` written between the name and the body, with its tags:
+	/// a `use` of the unit the declaration stands in takes the name of
+	/// the package. Nil when the trait is not written.
+	public var export: ExportTrait? {
+		get {
+			return exportStorage.first
+		}
+		set {
+			exportStorage = newValue.map { [$0] } ?? []
+		}
+	}
+	/// Holds ``export``: empty or one element.
+	private var exportStorage: [ExportTrait] = []
 
 	/// Creates a package declaration node.
 	public init(
@@ -3708,7 +3808,7 @@ public struct RoutineDeclaration: Equatable, Sendable {
 	public var body: Block
 	/// The traits written between the signature and the body.
 	public var traits: RoutineTraits
-	/// True when `CALLER::` (``ExprKind/callerContext``) stands in the
+	/// True when a name that steps through `CALLER::` stands in the
 	/// routine: in its signature or its body, blocks nested in them
 	/// included, but not in a routine or a method declared inside. A call
 	/// of such a routine has to let it know what the calling code can see.

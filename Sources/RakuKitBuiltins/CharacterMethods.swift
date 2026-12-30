@@ -50,9 +50,28 @@ enum CharacterMethods {
 		guard number.isInt, number.intValue >= 0, number.intValue <= 0x10FFFF,
 			let scalar = Unicode.Scalar(UInt32(number.intValue))
 		else {
-			throw runtime.raise(.outOfRange, "Cannot chr a code point outside the Unicode range or in the surrogate range")
+			throw refusedCodePoint(&runtime, number)
 		}
 		return runtime.heap.makeStr(String(Character(scalar)))
+	}
+
+	// The error for a number that is no code point of a character. An
+	// `Int` that does not fit the machine word is named as out of bounds
+	// without its digits.
+	static func refusedCodePoint(_ runtime: inout Runtime, _ number: Value) -> Raise {
+		guard number.isInt else {
+			return runtime.raise(.adHoc, "chr codepoint is out of bounds")
+		}
+		let code = number.intValue
+		let hex = (code < 0 ? "-" : "") + String(code.magnitude, radix: 16, uppercase: true)
+		if code < 0 {
+			return runtime.raise(.adHoc, "Codepoint \(code) (0x\(hex)) is out of bounds in 'chr'")
+		}
+		if code >= 0xD800 && code <= 0xDFFF {
+			return runtime.raise(
+				.adHoc, "Error encoding UTF-8 string: could not encode Unicode Surrogate codepoint \(code) (0x\(hex))")
+		}
+		return runtime.raise(.adHoc, "chr codepoint \(code) (0x\(hex)) is out of bounds")
 	}
 
 	// `chrs(N, …)` and `LIST.chrs`: the string of the code points, the
@@ -79,7 +98,7 @@ enum CharacterMethods {
 			guard code.isInt, code.intValue >= 0, code.intValue <= 0x10FFFF,
 				let scalar = Unicode.Scalar(UInt32(code.intValue))
 			else {
-				throw runtime.raise(.outOfRange, "Cannot chr a code point outside the Unicode range or in the surrogate range")
+				throw refusedCodePoint(&runtime, code)
 			}
 			text.unicodeScalars.append(scalar)
 		}

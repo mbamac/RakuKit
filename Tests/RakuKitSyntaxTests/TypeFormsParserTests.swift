@@ -232,11 +232,11 @@ struct InvocantAndNameParserTests {
 
 @Suite("Parser: ::( … )")
 struct IndirectLookupParserTests {
-	@Test("a name in parentheses after two colons is a call of the lookup routine", arguments: [
-		TreeCase("::('Nope')", #"(call INDIRECT-NAME-LOOKUP (str "Nope"))"#),
-		TreeCase(#"::("Nope")"#, #"(call INDIRECT-NAME-LOOKUP (str "Nope"))"#),
-		TreeCase("::($x)", "(call INDIRECT-NAME-LOOKUP (var $x))"),
-		TreeCase("say ::('Nope')", #"(call say (call INDIRECT-NAME-LOOKUP (str "Nope")))"#),
+	@Test("a name in parentheses after two colons is a walked name with one computed step", arguments: [
+		TreeCase("::('Nope')", #"(name (step-computed (str "Nope")))"#),
+		TreeCase(#"::("Nope")"#, #"(name (step-computed (str "Nope")))"#),
+		TreeCase("::($x)", "(name (step-computed (var $x)))"),
+		TreeCase("say ::('Nope')", #"(call say (name (step-computed (str "Nope"))))"#),
 	])
 	func lookup(_ testCase: TreeCase) throws {
 		try expectParsed(testCase)

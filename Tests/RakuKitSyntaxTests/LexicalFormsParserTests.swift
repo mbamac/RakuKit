@@ -108,7 +108,7 @@ struct PackageValueParserTests {
 	}
 
 	@Test("forms of a package name that are not done yet", arguments: [
-		"my Int $B::x", "class A { }\nA::$x",
+		"class A { }\nA::$x",
 	])
 	func notYetDone(code: String) {
 		let rejected = failure(of: code)
@@ -117,7 +117,7 @@ struct PackageValueParserTests {
 
 	@Test("a name made from parentheses behind the name of a package is looked up when the program runs")
 	func indirectName() throws {
-		#expect(try lastLine("class A { }\nA::($x)") == #"(call INDIRECT-NAME-LOOKUP (interp "A::" (group (var $x))))"#)
+		#expect(try lastLine("class A { }\nA::($x)") == "(name (step A) (step-computed (var $x)))")
 	}
 }
 
@@ -149,10 +149,10 @@ struct DeclarationChangesMeaningParserTests {
 		#expect(after.hasSuffix("(call say (call if))"), "\(after)")
 	}
 
-	@Test("a package written with two colons is a value once a class of its name is declared")
+	@Test("a package written with two colons is looked for when the program runs until a class of its name is declared")
 	func packageBeforeAndAfterClass() throws {
-		let before = failure(of: "A::")
-		#expect(before?.typeName == "X::NYI")
+		let before = try tree("A::")
+		#expect(before == "(name (step A) (package))")
 		let after = try tree("class A { }\nA::")
 		#expect(after.hasSuffix("(method WHO (type A))"), "\(after)")
 	}

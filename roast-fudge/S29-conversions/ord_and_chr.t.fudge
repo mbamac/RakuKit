@@ -1,0 +1,1 @@
+~~ dies-ok {chr(0xD800)}, "chr of surrogate";

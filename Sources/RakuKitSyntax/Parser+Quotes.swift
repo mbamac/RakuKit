@@ -687,7 +687,14 @@ extension Parser {
 					interpolated = .expression(try parseInterpolationPostfixes(on: capture))
 					break
 				}
-				guard let variable = lexer.scanVariable() else {
+				if lexer.peek(1) == ":" && lexer.peek(2) == ":" && lexer.peek(3) == "(" {
+					// `$::($name)`: a variable found by a name that is computed.
+					lexer.advance()
+					let walked = try parseWalkedName(sigil: .scalar, twigil: nil, start: position).expression
+					interpolated = .expression(try parseInterpolationPostfixes(on: walked))
+					break
+				}
+				guard var variable = lexer.scanVariable() else {
 					if sigilChainEnd(at: position) != nil {
 						// `$@a`, `$$x`: a sigil that says how to take a variable.
 						interpolated = .expression(try parseInterpolationPostfixes(on: try parseSigilChain()))
@@ -695,6 +702,7 @@ extension Parser {
 					}
 					throw dollarError(at: position)
 				}
+				try takeNamePairs(of: &variable)
 				let reference = try interpolatedReference(variable)
 				interpolated = .expression(try parseInterpolationPostfixes(on: reference))
 			case "@" where language.array, "%" where language.hash, "&" where language.function:

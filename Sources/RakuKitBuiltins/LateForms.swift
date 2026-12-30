@@ -19,10 +19,6 @@ extension ExceptionName {
 }
 
 enum LateForms {
-	/// The name of the routine `::( … )` is compiled to: one argument, the
-	/// name, whose type object it gives.
-	static let indirectLookupRoutineName = "INDIRECT-NAME-LOOKUP"
-
 	// Installed after everything else, so that the native functions
 	// registered before keep their numbers.
 	static func install(into runtime: inout Runtime) {
@@ -32,7 +28,6 @@ enum LateForms {
 		runtime.registerRoutine("pick", pickRoutine)
 		runtime.registerRoutine("roll", rollRoutine)
 		runtime.registerRoutine("pair", pairRoutine)
-		runtime.registerRoutine(indirectLookupRoutineName, indirectLookup)
 		for name in ["kv", "pairs"] {
 			let method = runtime.symbols.intern(name)
 			// The method of the same name of the one argument.
@@ -147,58 +142,6 @@ enum LateForms {
 	static func pairRoutine(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
 		try Support.expect(2, arguments, "pair", &runtime)
 		return runtime.makePair(key: runtime.heap.decont(arguments[0]), value: runtime.heap.decont(arguments[1]))
-	}
-
-	// See `indirectLookupRoutineName`. The name is that of a type, or of a
-	// constant or a key of an enumeration with the package that keeps it.
-	// The second argument is the sigil of `&::(…)` and its like; of those
-	// only a built-in routine can be found at run time.
-	static func indirectLookup(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
-		guard arguments.count == 1 || arguments.count == 2 else {
-			throw runtime.fail(.wrongArgumentCount, "\(indirectLookupRoutineName) takes 1 or 2 arguments, but got \(arguments.count)")
-		}
-		var name = try runtime.stringify(arguments[0])
-		if name.hasPrefix("::") {
-			name.removeFirst(2)
-		}
-		if arguments.count == 2 {
-			let sigil = try runtime.stringify(arguments[1])
-			guard sigil == "&" else {
-				throw runtime.raise(.notYetImplemented, "A variable looked up by name at run time is not yet implemented. Sorry.")
-			}
-			if name.hasPrefix("&") {
-				name.removeFirst()
-			}
-			guard let routine = runtime.routineValue(named: name) else {
-				throw noSuchSymbol(&runtime, "&" + name)
-			}
-			return routine
-		}
-		if let type = runtime.findType(named: name) {
-			return .object(runtime.types.typeObject(of: type))
-		}
-		if let value = packageMember(&runtime, name) {
-			return value
-		}
-		// Nothing goes by the name: the answer is a failure, which
-		// whoever asks may test before using it.
-		throw runtime.asFailure(noSuchSymbol(&runtime, name))
-	}
-
-	// What a package keeps under a name written with it and without a
-	// sigil (`E::key`, `M::constant`); nil for a name without a package and
-	// for one the package does not have.
-	private static func packageMember(_ runtime: inout Runtime, _ name: String) -> Value? {
-		let parts = name.split(separator: ":", omittingEmptySubsequences: true)
-		guard parts.count > 1, let last = parts.last else {
-			return nil
-		}
-		let table = runtime.stash(ofPackage: parts.dropLast().joined(separator: "::"))
-		let found = runtime.hashFind(table.ref, String(last))
-		if found.isAbsent {
-			return nil
-		}
-		return runtime.heap.decont(found)
 	}
 
 	static func noSuchSymbol(_ runtime: inout Runtime, _ name: String) -> Raise {
@@ -376,6 +319,16 @@ enum LateForms {
 	// the native functions registered before keep their numbers.
 	static func installRefusedConstructors(into runtime: inout Runtime) {
 		runtime.addMethod("new", to: .code, cannotNew)
+	}
+
+	// `.nl-out` of a value that is no handle: the default end of a line.
+	// Installed last, so that the native functions registered before keep
+	// their numbers.
+	static func installLineEnding(into runtime: inout Runtime) {
+		runtime.addMethod("nl-out", to: .any) { (runtime: inout Runtime, arguments: Arguments) throws(Raise) -> Value in
+			try Support.expect(1, arguments, "nl-out", &runtime)
+			return runtime.heap.makeStr("\n")
+		}
 	}
 
 	// `.^pun` is a method of the metaobject of a role alone: of the role

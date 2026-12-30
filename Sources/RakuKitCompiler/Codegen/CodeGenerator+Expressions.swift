@@ -106,7 +106,7 @@ extension CodeGenerator {
 		switch expression.kind {
 		case .variable, .declaration, .assignment, .compoundAssignment, .parentheses, .ternary, .listInfix, .subscripted, .statementPrefix, .binding,
 			.attributeVariable, .contextualizer, .methodCallAssignment, .anonymousVariable, .localized, .whateverParameter,
-			.dimensionSubscript:
+			.dimensionSubscript, .pseudoPackage:
 			return true
 		case .infix(let reference, _, _):
 			let row = OperatorLowering.infix[reference.canonicalSymbol]
@@ -219,20 +219,22 @@ extension CodeGenerator {
 			try emitCallableExpression(expression, into: target, &runtime)
 		case .statementPrefix:
 			try emitStatementPrefixExpression(expression, into: target, &runtime)
-		case .callerContext, .label, .regex, .binding, .pair, .hashComposer, .objectHashComposer, .arrowBlock,
+		case .label, .regex, .binding, .pair, .hashComposer, .objectHashComposer, .arrowBlock,
 			.protoDispatch, .indirectMethodCall, .package, .classDeclaration, .attributeDeclaration, .method,
 			.regexMethod, .selfReference, .attributeVariable, .currentClass, .metaMethodCall, .contextualizer:
 			try emitOtherExpression(expression, into: target, &runtime)
 		case .roleDeclaration, .subsetDeclaration, .parameterizedType, .currentRole, .composingClass, .currentPackage,
-			.qualifiedMethodCall:
+			.currentModule, .qualifiedMethodCall:
 			try emitRoleExpression(expression, into: target, &runtime)
-		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .coercionType, .packageLookup,
-			.enumDeclaration, .match, .callerChain, .whateverCode, .whateverParameter, .anonymousClass, .localized,
+		case .methodCallAssignment, .declarationList, .anonymousVariable, .capture, .definiteType, .coercionType,
+			.enumDeclaration, .match, .whateverCode, .whateverParameter, .anonymousClass, .localized,
 			.constantDeclaration, .phaser, .signatureBinding, .signatureLiteral, .imaginary, .dimensionSubscript, .stub,
 			.stubWithMessage, .typeAugmentation, .alsoTrait, .attributeGroup:
 			try emitLaterExpression(expression, into: target, &runtime)
 		case .dispatchCall, .privateMethodCall, .trustDeclaration:
 			try emitMethodFormExpression(expression, into: target, &runtime)
+		case .pseudoPackage:
+			try emitWalkedName(expression, into: target, &runtime)
 		}
 		if tryDepth > 0 || environment.usesFatal {
 			// Where a `Failure` counts as thrown, a call that gave one
@@ -299,8 +301,9 @@ extension CodeGenerator {
 		switch expression.kind {
 		case .variable(let variable):
 			if variable.isQualified {
-				if let name = CodeGenerator.callerVariableName(variable) {
-					try emitCallerVariable(name, at: position, into: target, &runtime)
+				if try emitPseudoPackageVariable(variable, range: expression.range, into: target, &runtime) {
+					// `$MY::x`, `$OUTER::x`, `$CALLER::x`: no variable of
+					// a package.
 					break
 				}
 				guard variable.twigil == nil else {
@@ -308,12 +311,14 @@ extension CodeGenerator {
 				}
 				// A variable of a package needs no declaration: it exists
 				// from the first time it is named, as what its sigil says.
-				let container = runtime.globalVariable(packageVariableKey(variable))
-				let pooled = builder.constant(rooted: container)
-				builder.emit(.loadConst, target, pooled)
+				try emitPackageVariable(named: packageVariableKey(variable), at: position, into: target, &runtime)
 				break
 			}
-			if let twigil = variable.twigil, twigil != .positionalPlaceholder, twigil != .namedPlaceholder {
+			// A constant the program declared with the twigil `?` is a
+			// name like any other the scopes know.
+			if let twigil = variable.twigil, twigil != .positionalPlaceholder, twigil != .namedPlaceholder,
+				!(twigil == .compileTime && locate(variable.text) != nil)
+			{
 				guard twigil == .dynamic else {
 					throw notYetImplemented("Variables with the twigil '\(twigil.rawValue)'", at: position)
 				}
@@ -340,6 +345,11 @@ extension CodeGenerator {
 				break
 			}
 			guard let location = locate(variable.text) else {
+				if asksLibraryBindings, variable.sigil == .code, try emitLibraryNameAsBound(variable, at: position, into: target, &runtime) {
+					// The program may have bound the name of the library
+					// by the time this runs.
+					break
+				}
 				if variable.sigil == .code, let operatorValue = runtime.operatorValue(named: variable.name) {
 					// An operator named as a routine: code the runtime
 					// makes once and keeps, which calls the built-in.
@@ -393,6 +403,10 @@ extension CodeGenerator {
 				break
 			}
 			guard let type = typeID(named: name.text, runtime) else {
+				if try emitPseudoPackageWord(name, at: position, into: target, &runtime) {
+					// `MY`, `OUR`, `GLOBAL` as a word.
+					break
+				}
 				if name.parts.count > 1 {
 					// No type: a constant of the package the name is
 					// written with.
@@ -539,13 +553,13 @@ extension CodeGenerator {
 			try emitAssignmentExpression(marked, into: target, &runtime)
 			return
 		}
+		if let plain = try assignmentThroughPseudoPackage(expression, &runtime) {
+			// `$MY::x = …`: an assignment to the variable itself.
+			try emitAssignmentExpression(plain, into: target, &runtime)
+			return
+		}
 		switch expression.kind {
 		case .assignment(let assignment):
-			if case .call = assignment.target.kind, let named = assignmentToVariableNamedByText(assignment, &runtime) {
-				// `&::("name") = …`: the variable of that name.
-				try emitAssignmentExpression(Expr(kind: .assignment(named), range: expression.range), into: target, &runtime)
-				break
-			}
 			if let call = CodeGenerator.callOnTarget(of: assignment) {
 				// `target .= "name"()`: the target is written once.
 				try emitAssignedCall(assignment, call, at: position, into: target, &runtime)
@@ -904,21 +918,7 @@ extension CodeGenerator {
 				try emitExpression(call.invocant, into: window, &runtime)
 			}
 			try emitPunForCall(expression, window, &runtime)
-			var mayBeEmptyVariable = false
-			switch call.invocant.kind {
-			case .variable(let variable):
-				// An array or hash variable is never empty in that sense.
-				mayBeEmptyVariable = variable.sigil == .scalar
-			case .termName:
-				// A name without a sigil may stand for a variable that
-				// holds nothing yet (`sub f(\target) { target.push(1) }`).
-				mayBeEmptyVariable = true
-			case .subscripted, .dimensionSubscript:
-				mayBeEmptyVariable = true
-			default:
-				break
-			}
-			if mayBeEmptyVariable && CodeGenerator.vivifyingMethods.contains(call.name) {
+			if CodeGenerator.vivifyingMethods.contains(call.name) && CodeGenerator.mayBeEmptyVariable(call.invocant) {
 				// A method gets its invocant without the container, so a
 				// variable that holds nothing yet could never become an
 				// array through one. For the methods that add elements
@@ -947,6 +947,12 @@ extension CodeGenerator {
 		let position = expression.range.lowerBound
 		switch expression.kind {
 		case .declaration(let declaration):
+			if declaration.variable.isQualified {
+				// `my Int $C::x`: the variable of the package, which no
+				// scope has a name for.
+				try emitPackageVariableDeclaration(declaration, at: position, into: target, &runtime)
+				break
+			}
 			// `my $.x` in a class is the variable `$x` here; the method
 			// that gives it was made with the members of the class.
 			try emitVariableTraits(declaration.variable, scope: declaration.scope, declaration.traits.customTraits, at: position, &runtime)
@@ -1018,7 +1024,11 @@ extension CodeGenerator {
 					builder.emit(.assign, variable, value)
 				case .bind(let bound):
 					guard boxed else {
-						throw notYetImplemented("Binding to the variable '\(declaration.variable.text)'", at: position)
+						guard declaration.variable.text == "$/" || declaration.variable.text == "$!" else {
+							throw notYetImplemented("Binding to the variable '\(declaration.variable.text)'", at: position)
+						}
+						try emitRoutineVariableBinding(bound, to: home, at: position, &runtime)
+						break
 					}
 					let window = try allocate(2, at: position)
 					try emitExpression(bound, into: window.advanced(by: 1), &runtime)
@@ -1212,9 +1222,6 @@ extension CodeGenerator {
 	mutating func emitOtherExpression(_ expression: Expr, into target: Register, _ runtime: inout Runtime) throws {
 		let position = expression.range.lowerBound
 		switch expression.kind {
-		case .callerContext:
-			try emitCallerContext(at: position, into: target, &runtime)
-
 		case .label(let name):
 			// The label itself, an object: what a jump to a loop names.
 			guard let label = labelObject(name.text, usedAt: position, &runtime) else {
@@ -1306,6 +1313,8 @@ extension CodeGenerator {
 			try declarePackageObject(package, &runtime)
 			try preEnterPackage(package.body, &runtime)
 			try emitBlock(package.body, into: target, &runtime)
+			// The value of the declaration is the package.
+			try emitPackageValue(package, into: target, &runtime)
 
 		case .classDeclaration(let declaration):
 			try emitClassDeclaration(declaration, into: target, &runtime)
@@ -1660,8 +1669,22 @@ extension CodeGenerator {
 			try emitSignatureBinding(declared, at: position, into: target, &runtime)
 			return
 		}
+		if case .pseudoPackage(let term) = binding.target.kind {
+			try emitWalkedNameBinding(term, binding, into: target, &runtime)
+			return
+		}
 		guard case .variable(let variable) = binding.target.kind else {
 			throw notYetImplemented("Binding to anything but a variable or an element", at: position)
+		}
+		if variable.isQualified, try emitPseudoPackageBinding(variable, binding, into: target, &runtime) {
+			// `$MY::x := …`, `$CALLER::x := …`.
+			return
+		}
+		if variable.isQualified, variable.twigil == nil, !variable.name.hasPrefix(CodeGenerator.processPackageName + "::") {
+			// `$Foo::x := …`, `$OUR::x := …`: the package has the name
+			// stand for something else from now on.
+			try emitPackageVariableBinding(named: packageVariableKey(variable), variable, binding, into: target, &runtime)
+			return
 		}
 		if let scope = innermostProgramScope, let declaring = environment.declaringScope(of: variable.text, from: scope),
 			nativeVariables[declaring]?.contains(variable.text) ?? false
@@ -1728,38 +1751,6 @@ extension CodeGenerator {
 			level -= 1
 		}
 		return nil
-	}
-
-	// `$CALLER::x` and `$DYNAMIC::x`: the name, with its sigil, of the
-	// variable such a term looks for among the callers; nil for any other
-	// variable named with a package.
-	static func callerVariableName(_ variable: Variable) -> String? {
-		for prefix in ["CALLER::", "DYNAMIC::"] where variable.name.hasPrefix(prefix) {
-			let rest = String(variable.name.dropFirst(prefix.count))
-			if rest.isEmpty || rest.contains("::") {
-				return nil
-			}
-			return variable.sigil.rawValue + rest
-		}
-		return nil
-	}
-
-	// A variable of the calling code: one declared `is dynamic` (or with
-	// the twigil `*`) is in scope for whatever its code calls, and is
-	// found among the frames of the callers when the term runs. A variable
-	// declared without the trait is not found, and the lookup fails.
-	@inline(never)
-	mutating func emitCallerVariable(_ name: String, at position: Int, into target: Register, _ runtime: inout Runtime) throws {
-		let mark = nextRegister
-		let window = try allocate(at: position)
-		setLine(position)
-		builder.emitLoadInt(window, Int64(runtime.symbols.intern(name).id))
-		builder.emitCallNative(runtime.intrinsics.dynamicVariable, window, argumentCount: 1)
-		builder.emit(.move, target, window)
-		if handsContainersOut {
-			builder.emit(.handOut, target)
-		}
-		release(to: mark)
 	}
 
 	// What a variable with `@`, `%` or `&` is bound to has to be what the

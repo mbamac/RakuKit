@@ -73,13 +73,18 @@ extension Statement {
 				if let arguments = statement.arguments {
 					parts.append(arguments.treeDescription)
 				}
+				if let computed = statement.computedName {
+					// `(require (name expr) …)`: the module is named by an expression.
+					return TreeText.list(keyword, ["(name \(computed.treeDescription))"] + parts)
+				}
 				return TreeText.list("\(keyword) \(name.text)", parts)
 			case .version(let version):
 				return "(\(keyword) v\(version))"
 			}
 		case .unit(let declaration):
 			return TreeText.list(
-				"unit \(declaration.keyword.rawValue) \(declaration.name.text)", TreeText.adverbs(declaration.adverbs))
+				"unit \(declaration.keyword.rawValue) \(declaration.name.text)",
+				TreeText.adverbs(declaration.adverbs) + TreeText.export(declaration.export))
 		case .handler(let handler):
 			return "(\(handler.kind.rawValue) \(handler.body.treeDescription))"
 		case .when(let statement):
@@ -295,8 +300,8 @@ extension Expr {
 			}
 			head.append(package.keyword.rawValue)
 			head.append(package.name.text)
-			let parts = TreeText.adverbs(package.adverbs) + TreeText.customTraits(package.customTraits)
-				+ [package.body.treeDescription]
+			let parts = TreeText.adverbs(package.adverbs) + TreeText.export(package.export)
+				+ TreeText.customTraits(package.customTraits) + [package.body.treeDescription]
 			return TreeText.list(head.joined(separator: " "), parts)
 		case .classDeclaration(let declaration), .anonymousClass(let declaration):
 			// The head lists what was written: a declarator, `class`, the
@@ -483,13 +488,13 @@ extension Expr {
 			return "(composing-class \(name.text))"
 		case .currentPackage:
 			return "(current-package)"
+		case .currentModule:
+			return "(current-module)"
 		case .qualifiedMethodCall(let call):
 			// `(method-of Foo bar invocant arguments…)`.
 			return TreeText.list(
 				"method-of \(call.qualifier.text) \(call.name)",
 				[call.invocant.treeDescription] + TreeText.arguments(call.arguments))
-		case .callerContext:
-			return "(caller-context)"
 		case .termDeclaration(let declaration):
 			// The head lists what was written: the declarator, a type
 			// and the name after its backslash.
@@ -570,10 +575,36 @@ extension Expr {
 		case .definiteType(let type):
 			// `(definite Int:D)`, with the arguments after it when there are any.
 			return TreeText.list("definite \(type.text)", type.arguments.map { TreeText.arguments($0.list) } ?? [])
-		case .packageLookup(let lookup):
-			// `(lookup GLOBAL "A")`, with `(adverb exists True)` after it when adverbs are written.
-			return TreeText.list(
-				"lookup \(lookup.package.text) \(TreeText.quoted(lookup.symbol))", TreeText.adverbs(lookup.adverbs))
+		case .pseudoPackage(let term):
+			// `(name $ (step MY) (step-computed expr) (key "$x") (adverb exists True))`.
+			var head = "name"
+			if let sigil = term.sigil {
+				head += " " + sigil.rawValue + (term.twigil?.rawValue ?? "")
+			}
+			var parts: [String] = []
+			for step in term.steps {
+				switch step {
+				case .name(let name, _):
+					parts.append("(step \(name))")
+				case .computed(let expression):
+					parts.append("(step-computed \(expression.treeDescription))")
+				}
+			}
+			switch term.key {
+			case .name(let name, let isWritten)?:
+				parts.append("(\(isWritten ? "key-written" : "key") \(TreeText.quoted(name)))")
+			case .computed(let expression)?:
+				parts.append("(key-computed \(expression.treeDescription))")
+			case .words(let words)?:
+				parts.append(TreeText.list("keys", words.map { TreeText.quoted($0) }))
+			case nil:
+				// `(name (step Foo) (package))` for `Foo::`, against
+				// `(name (step Foo))` for `::Foo`.
+				if term.namesPackage {
+					parts.append("(package)")
+				}
+			}
+			return TreeText.list(head, parts + TreeText.adverbs(term.adverbs))
 		case .enumDeclaration(let declaration):
 			// `(my enum A (keys a b c) values)`.
 			var head: [String] = []
@@ -597,8 +628,6 @@ extension Expr {
 					+ [TreeText.list("keys", declaration.keys), declaration.values.treeDescription])
 		case .match(let literal):
 			return "(match \(literal.pattern.treeDescription))"
-		case .callerChain(let levels):
-			return "(caller-context \(levels))"
 		case .whateverCode(let code):
 			// `(whatever-code 2 body)`: the number of arguments, then the body.
 			return "(whatever-code \(code.parameterCount) \(code.body.treeDescription))"

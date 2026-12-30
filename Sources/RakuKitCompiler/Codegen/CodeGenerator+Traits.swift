@@ -305,6 +305,41 @@ extension CodeGenerator {
 		release(to: mark)
 	}
 
+	// `is dynamic`, and a declaration `use dynamic-scope` covers: the
+	// storage of the variable, made at the entry of its scope, is told
+	// that it belongs to a dynamic variable, which is what `.VAR.dynamic`
+	// asks; an array and a hash hand the word on to their elements.
+	// `register` holds the variable, or its cell when `isBoxed`. A
+	// variable of a native type has no container to tell.
+	@inline(never)
+	mutating func emitDynamicMark(
+		of name: String, in register: Register, isBoxed: Bool, type: TypeConstraint?, at position: Int, _ runtime: inout Runtime
+	) throws {
+		if type?.native != nil {
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Comp::Trait::NotOnNative",
+					fields: [SyntaxError.Field("type", .string("is")), SyntaxError.Field("subtype", .string("dynamic"))],
+					message: "Can't use trait 'is dynamic' on a native."
+				),
+				at: position,
+				in: source
+			)
+		}
+		guard let native = runtime.findRoutine(Runtime.dynamicVariableRoutineName) else {
+			return
+		}
+		let mark = nextRegister
+		let window = try allocate(at: position)
+		if isBoxed {
+			builder.emit(.decont, window, register)
+		} else {
+			builder.emit(.move, window, register)
+		}
+		builder.emitCallNative(native, window, argumentCount: 1)
+		release(to: mark)
+	}
+
 	// The same for the variables of a list: every variable gets the
 	// traits written on it and then those written after the list.
 	@inline(never)
@@ -398,22 +433,67 @@ extension CodeGenerator {
 		{
 			written = inner
 		}
-		guard case .string(let text) = written.kind, declaration.variable.sigil == .scalar, type.arguments == nil,
+		// Only what is certain is refused: a text and `Nil`, against a
+		// class. A role, a subset and a type that coerces are asked when
+		// a value is stored. For an array and a hash the type is that
+		// of the elements, which the default is the value of.
+		let sigil = declaration.variable.sigil
+		guard sigil != .code, type.arguments == nil, type.coercionSource == nil,
 			let wanted = typeID(named: type.name.text, runtime), !runtime.types.isSubset(wanted), !runtime.types.isRole(wanted),
-			!runtime.types.isSubtype(.str, of: wanted)
+			!runtime.isBuiltinRole(wanted)
 		else {
 			return
+		}
+		let got: TypeID
+		let field: SyntaxError.FieldValue
+		let shown: String
+		switch written.kind {
+		case .string(let text):
+			got = .str
+			field = .string(text)
+			shown = text
+		case .typeName(let name) where name.text == "Nil", .termName(let name) where name.text == "Nil":
+			got = .nilType
+			field = .type("Nil")
+			shown = "Nil"
+		default:
+			return
+		}
+		guard !runtime.types.isSubtype(got, of: wanted) else {
+			return
+		}
+		var expected = type.name.text
+		if sigil == .array {
+			expected = "Array[\(expected)]"
+		} else if sigil == .hash {
+			expected = "Hash[\(expected)]"
 		}
 		throw SyntaxError(
 			.custom(
 				typeName: "X::Parameter::Default::TypeCheck",
 				fields: [
-					SyntaxError.Field("what", .string("variable")), SyntaxError.Field("got", .string(text)),
-					SyntaxError.Field("expected", .type(type.name.text)),
+					SyntaxError.Field("what", .string("variable")), SyntaxError.Field("got", field),
+					SyntaxError.Field("expected", .type(expected)),
 				],
-				message: "Default value '\(text)' will never bind to a variable of type \(type.name.text)"
+				message: "Default value '\(shown)' will never bind to a variable of type \(expected)"
 			),
 			at: value.range.lowerBound,
+			in: source
+		)
+	}
+
+	// `is default(…)` on a variable of a native type that is an array or
+	// a hash: refused where the scope of the variable is entered, in
+	// front of the storage, which for some of these cannot be made.
+	@inline(never)
+	func refuseNativeDefault(at position: Int) throws {
+		throw SyntaxError(
+			.custom(
+				typeName: "X::Comp::Trait::NotOnNative",
+				fields: [SyntaxError.Field("type", .string("is")), SyntaxError.Field("subtype", .string("default"))],
+				message: "Can't use trait 'is default' on a native."
+			),
+			at: position,
 			in: source
 		)
 	}

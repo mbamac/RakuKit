@@ -1270,7 +1270,10 @@ extension SnapshotWriter {
 		plain(payload.slotCount)
 		plain(payload.signatureFlags)
 		plain(payload.returnRegister)
-		plain(payload.dynamicCount)
+		// Both parts of the table of variables in one count: the entries
+		// say themselves which part they belong to.
+		let listedCount = payload.dynamicCount + Int32(owner.lexicalCount)
+		plain(listedCount)
 		plain(payload.captureCount)
 		plain(payload.handlerCount)
 		plain(payload.leaveCount)
@@ -1291,7 +1294,7 @@ extension SnapshotWriter {
 		raw(payload.captureSources, byteCount: Int(payload.captureCount) * MemoryLayout<UInt32>.stride)
 		raw(payload.handlers, byteCount: Int(payload.handlerCount) * MemoryLayout<HandlerInfo>.stride)
 		raw(payload.leaves, byteCount: Int(payload.leaveCount) * MemoryLayout<LeaveInfo>.stride)
-		raw(payload.dynamics, byteCount: Int(payload.dynamicCount) * MemoryLayout<DynamicInfo>.stride)
+		raw(payload.dynamics, byteCount: Int(listedCount) * MemoryLayout<DynamicInfo>.stride)
 		// The three tables of the binding have their lengths from the
 		// parameters: two words, one entry, and its names for each.
 		raw(payload.quickParameters, byteCount: owner.parameters.count * 2 * MemoryLayout<UInt32>.stride)
@@ -1375,13 +1378,13 @@ extension SnapshotReader {
 		let slotCount = try plain(Int32.self)
 		let signatureFlags = try plain(UInt32.self)
 		let returnRegister = try plain(Int32.self)
-		let dynamicCount = try plain(Int32.self)
+		let listedCount = try plain(Int32.self)
 		let captureCount = try plain(Int32.self)
 		let handlerCount = try plain(Int32.self)
 		let leaveCount = try plain(Int32.self)
 		let closureType = try plain(TypeID.self)
 		let matchRegister = try plain(Int32.self)
-		guard instructionCount >= 0, dynamicCount >= 0, captureCount >= 0, handlerCount >= 0, leaveCount >= 0 else {
+		guard instructionCount >= 0, listedCount >= 0, captureCount >= 0, handlerCount >= 0, leaveCount >= 0 else {
 			throw SnapshotCodingFailure()
 		}
 		let name = try text()
@@ -1406,7 +1409,7 @@ extension SnapshotReader {
 		let captureBytes = try slice(Int(captureCount) * MemoryLayout<UInt32>.stride)
 		let handlerBytes = try slice(Int(handlerCount) * MemoryLayout<HandlerInfo>.stride)
 		let leaveBytes = try slice(Int(leaveCount) * MemoryLayout<LeaveInfo>.stride)
-		let dynamicBytes = try slice(Int(dynamicCount) * MemoryLayout<DynamicInfo>.stride)
+		let dynamicBytes = try slice(Int(listedCount) * MemoryLayout<DynamicInfo>.stride)
 		let quickBytes = try slice(parameterTotal * 2 * MemoryLayout<UInt32>.stride)
 		let bindingBytes = try slice(parameterTotal * MemoryLayout<ParameterBinding>.stride)
 		let bindingNameBytes = try slice(nameCount * MemoryLayout<UInt32>.stride)
@@ -1415,7 +1418,12 @@ extension SnapshotReader {
 		let captureSources = SnapshotReader.buffer(of: UInt32.self, from: captureBytes, count: Int(captureCount))
 		let handlers = SnapshotReader.buffer(of: HandlerInfo.self, from: handlerBytes, count: Int(handlerCount))
 		let leaves = SnapshotReader.buffer(of: LeaveInfo.self, from: leaveBytes, count: Int(leaveCount))
-		let dynamics = SnapshotReader.buffer(of: DynamicInfo.self, from: dynamicBytes, count: Int(dynamicCount))
+		let dynamics = SnapshotReader.buffer(of: DynamicInfo.self, from: dynamicBytes, count: Int(listedCount))
+		// The dynamic variables come first; the rest is listed by name only.
+		var dynamicCount: Int32 = 0
+		while dynamicCount < listedCount && dynamics[Int(dynamicCount)].isAlways & DynamicInfo.lexicalOnly == 0 {
+			dynamicCount += 1
+		}
 		let quickParameters = SnapshotReader.buffer(of: UInt32.self, from: quickBytes, count: parameterTotal * 2)
 		let bindings = SnapshotReader.buffer(of: ParameterBinding.self, from: bindingBytes, count: parameterTotal)
 		let bindingNames = SnapshotReader.buffer(of: UInt32.self, from: bindingNameBytes, count: nameCount)
@@ -1424,6 +1432,7 @@ extension SnapshotReader {
 			bindings: bindings,
 			bindingNames: bindingNames,
 			dynamics: dynamics,
+			lexicalCount: Int(listedCount - dynamicCount),
 			quickParameters: quickParameters,
 			instructions: instructions,
 			instructionCount: Int(instructionCount),

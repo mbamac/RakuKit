@@ -24,8 +24,17 @@ enum ListFormatting {
 		runtime.registerRoutine("sprintf", sprintfRoutine)
 	}
 
+	// `.fmt` of a `Pair` and of a map, which formats its pairs.
+	// Installed after everything else, so that the native functions
+	// registered before keep their numbers.
+	static func installPairForms(into runtime: inout Runtime) {
+		runtime.addMethod("fmt", to: .pair, fmtOfPair)
+		runtime.addMethod("fmt", to: .map, fmtOfMap)
+		runtime.addMethod("fmt", to: .hash, fmtOfMap)
+	}
+
 	// `.fmt` of one number or text. On those types and not on `Cool`: a
-	// hash is `Cool` too, and formats its pairs, which is not done here.
+	// hash is `Cool` too, and formats its pairs.
 	// Installed after everything else, so that the native functions
 	// registered before keep their numbers.
 	static func installSingleForm(into runtime: inout Runtime) {
@@ -78,6 +87,13 @@ enum ListFormatting {
 		}
 		let count = runtime.heap.listCount(source.ref)
 		let pieces = try parse(&runtime, format, supplied: count)
+		return runtime.heap.makeStr(try formatValues(&runtime, pieces, source))
+	}
+
+	// The format with the values of a list, one in the place of each
+	// directive. The list lies in rooted memory and has as many values as
+	// the format has directives.
+	static func formatValues(_ runtime: inout Runtime, _ pieces: [Piece], _ source: Value) throws(Raise) -> String {
 		var result = ""
 		var next = 0
 		for piece in pieces {
@@ -91,7 +107,86 @@ enum ListFormatting {
 				next += 1
 			}
 		}
-		return runtime.heap.makeStr(result)
+		return result
+	}
+
+	// The key and the value of a pair in a format. A format with one
+	// directive takes the key alone; any other takes both, a list among
+	// them spread as `sprintf` spreads it. The pair lies in rooted memory.
+	static func formatPair(_ runtime: inout Runtime, _ pieces: [Piece], _ pair: Value) throws(Raise) -> String {
+		let directives = directiveCount(pieces)
+		let key = runtime.heap.pairKey(pair.ref)
+		if directives == 1 {
+			return try apply(&runtime, pieces, to: key)
+		}
+		let value = runtime.heap.pairValue(pair.ref)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let source = runtime.heap.keep(runtime.makeEmptyList(type: .list))
+		try ListMethods.flatten(&runtime, key, into: source)
+		try ListMethods.flatten(&runtime, value, into: source)
+		let count = runtime.heap.listCount(source.ref)
+		try requireDirectives(&runtime, directives, supplied: count)
+		return try formatValues(&runtime, pieces, source)
+	}
+
+	// `.fmt(format = "%s\t%s")` of a `Pair`.
+	static func fmtOfPair(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			throw Support.typeObjectInvocant(&runtime, "fmt", runtime.typeName(of: invocant), invocant)
+		}
+		if arguments.count > 2 {
+			let name = runtime.typeName(of: invocant)
+			throw runtime.raise(.multiNoMatch, "Cannot resolve caller fmt(\(name):D: ...); none of these signatures matches")
+		}
+		var format = "%s\t%s"
+		if arguments.count == 2 {
+			format = try runtime.stringify(arguments[1])
+		}
+		let pieces = try parse(&runtime, format, supplied: nil)
+		return runtime.heap.makeStr(try formatPair(&runtime, pieces, invocant))
+	}
+
+	// `.fmt(format = "%s\t%s", separator = "\n")` of a `Map` or a `Hash`:
+	// each pair formatted by itself.
+	static func fmtOfMap(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		if Support.isTypeObject(runtime, invocant) {
+			try Support.warnUndefinedString(&runtime, invocant)
+			return runtime.heap.makeStr("")
+		}
+		if arguments.count > 3 {
+			throw runtime.fail(.wrongArgumentCount, "fmt takes 0 to 2 arguments, but got \(arguments.count - 1)")
+		}
+		var format = "%s\t%s"
+		if arguments.count > 1 {
+			format = try runtime.stringify(arguments[1])
+		}
+		var separator = "\n"
+		if arguments.count > 2 {
+			separator = try runtime.stringify(arguments[2])
+		}
+		let pieces = try parse(&runtime, format, supplied: nil)
+		let scope = runtime.heap.openScope()
+		defer { runtime.heap.closeScope(scope) }
+		let pairs: Value
+		if runtime.heap.isHash(invocant) {
+			pairs = runtime.heap.keep(runtime.hashPairs(invocant.ref))
+		} else {
+			// An object of a class derived from a map gives its pairs.
+			let answer = runtime.heap.keep(try runtime.callMethod(runtime.symbols.intern("pairs"), on: invocant))
+			try runtime.keepSeq(answer)
+			pairs = runtime.heap.keep(try runtime.reify(answer))
+		}
+		var texts: [String] = []
+		var index = 0
+		while index < runtime.heap.listCount(pairs.ref) {
+			let pair = runtime.heap.decont(runtime.listValue(pairs.ref, index))
+			texts.append(try formatPair(&runtime, pieces, pair))
+			index += 1
+		}
+		return runtime.heap.makeStr(texts.joined(separator: separator))
 	}
 
 	// `.fmt(format = '%s', separator = ' ')`.
@@ -111,7 +206,10 @@ enum ListFormatting {
 		if arguments.count > 2 {
 			separator = try runtime.stringify(arguments[2])
 		}
-		let pieces = try parse(&runtime, format)
+		// The directives are counted against each element: a list without
+		// elements takes any format.
+		let pieces = try parse(&runtime, format, supplied: nil)
+		let directives = directiveCount(pieces)
 		if try TypeAndEquivalence.isLazyValue(&runtime, invocant) {
 			throw runtime.raise(
 				ExceptionName("X::Cannot::Lazy"),
@@ -132,7 +230,15 @@ enum ListFormatting {
 		var index = 0
 		while index < runtime.heap.listCount(list.ref) {
 			let element = runtime.listValue(list.ref, index)
-			texts.append(try apply(&runtime, pieces, to: element))
+			let content = runtime.heap.decont(element)
+			// A pair gives its key and its value to a format that asks
+			// for more or less than one value.
+			if directives != 1 && runtime.heap.isPair(content) && !Support.isTypeObject(runtime, content) {
+				texts.append(try formatPair(&runtime, pieces, content))
+			} else {
+				try requireDirectives(&runtime, directives, supplied: 1)
+				texts.append(try apply(&runtime, pieces, to: element))
+			}
 			index += 1
 		}
 		return runtime.heap.makeStr(texts.joined(separator: separator))
@@ -158,9 +264,30 @@ enum ListFormatting {
 		case directive(Directive)
 	}
 
+	static func directiveCount(_ pieces: [Piece]) -> Int {
+		var count = 0
+		for piece in pieces {
+			if case .directive = piece {
+				count += 1
+			}
+		}
+		return count
+	}
+
+	// A format has one directive for each value it is given.
+	static func requireDirectives(_ runtime: inout Runtime, _ directives: Int, supplied: Int) throws(Raise) {
+		if directives != supplied {
+			throw runtime.raise(
+				.adHoc,
+				"Your printf-style directives specify \(directives) argument\(directives == 1 ? "" : "s"), but "
+					+ "\(supplied) argument\(supplied == 1 ? " was" : "s were") supplied"
+			)
+		}
+	}
+
 	// The pieces of a format, which has one directive for each of the
-	// `supplied` values.
-	static func parse(_ runtime: inout Runtime, _ format: String, supplied: Int = 1) throws(Raise) -> [Piece] {
+	// `supplied` values; with nil the caller counts them itself.
+	static func parse(_ runtime: inout Runtime, _ format: String, supplied: Int? = 1) throws(Raise) -> [Piece] {
 		let characters = Array(format)
 		var pieces: [Piece] = []
 		var text = ""
@@ -238,12 +365,8 @@ enum ListFormatting {
 		if !text.isEmpty {
 			pieces.append(.text(text))
 		}
-		if directives != supplied {
-			throw runtime.raise(
-				.adHoc,
-				"Your printf-style directives specify \(directives) argument\(directives == 1 ? "" : "s"), but "
-					+ "\(supplied) argument\(supplied == 1 ? " was" : "s were") supplied"
-			)
+		if let supplied {
+			try requireDirectives(&runtime, directives, supplied: supplied)
 		}
 		return pieces
 	}

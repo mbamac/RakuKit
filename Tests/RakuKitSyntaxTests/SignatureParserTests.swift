@@ -278,7 +278,7 @@ struct SpecialVariableParserTests {
 	}
 
 	@Test("a variable named with a package needs no declaration and keeps its parts", arguments: [
-		TreeCase("$GLOBAL::x", "(var $GLOBAL::x)"), TreeCase("$A::b", "(var $A::b)"),
+		TreeCase("$GLOBAL::x", #"(name $ (step GLOBAL) (key "$x"))"#),TreeCase("$A::b", "(var $A::b)"),
 		TreeCase("@A::y", "(var @A::y)"), TreeCase("@A::y[0]", "(index (var @A::y) (int 0))"),
 		TreeCase("%A::h<k>", #"(key (var %A::h) (words "k"))"#),
 	])
@@ -324,11 +324,11 @@ struct SpecialVariableParserTests {
 		try expectParsed(testCase)
 	}
 
-	@Test("binding to a variable of a package is a syntax error")
-	func bindToQualified() {
-		let rejected = failure(of: "$GLOBAL::x := 1")
-		#expect(rejected?.typeName == "X::Bind")
-		#expect(rejected?.primary.message == "Cannot use bind operator with this left-hand side")
+	@Test("a variable of a package can be bound", arguments: ["$GLOBAL::x := 1", "$A::x := 1"])
+	func bindToQualified(code: String) {
+		#expect(throws: Never.self) {
+			_ = try Parser.parse(code, environment: TestEnvironment(declared: commonVariables))
+		}
 	}
 
 	@Test("a bind that cannot be made points at the start of its left side, not at the operator", arguments: [

@@ -139,9 +139,7 @@ struct TraitRefusalProgramTests {
 	}
 
 	static let packageTraitCases: [RaisedCase] = [
-		RaisedCase("module M is export { }", "X::NYI", nil),
 		RaisedCase("role R { }; module M does R { }", "X::NYI", nil),
-		RaisedCase("package P is export { }", "X::NYI", nil),
 	]
 
 	@Test("a trait on a module or a package is refused", arguments: TraitRefusalProgramTests.packageTraitCases)

@@ -188,6 +188,9 @@ public struct CodeBuilder {
 	var handlers: [PendingHandler] = []
 	var leaves: [PendingLeave] = []
 	var dynamics: [PendingDynamic] = []
+	// The variables listed by name only; they follow the dynamic ones in
+	// the table of the code object.
+	var lexicals: [PendingDynamic] = []
 
 	/// Number of parameters, counted from the last, that a call may leave
 	/// out. The register of a parameter that was left out is absent when
@@ -717,6 +720,26 @@ public struct CodeBuilder {
 	/// the whole run of the code: a parameter with the twigil `*`.
 	public mutating func addDynamicVariable(_ name: Symbol, in register: Register) {
 		dynamics.append(PendingDynamic(name: name.id, register: register.index, start: -1, end: -1, isBoxed: false))
+	}
+
+	/// Lists a variable of this code that is no dynamic variable: a frame
+	/// of the code can be asked by name whether it has the variable, and
+	/// a lookup of a dynamic variable never meets it.
+	///
+	/// - Parameters:
+	///   - name: The symbol of the name with its sigil (`$x`).
+	///   - register: The register that holds the variable.
+	///   - start: The first instruction of the variable's scope.
+	///   - end: The first instruction after it.
+	///   - isBoxed: Whether the register holds a cell around the variable.
+	public mutating func addLexicalVariable(_ name: Symbol, in register: Register, from start: Label, to end: Label, isBoxed: Bool = false) {
+		lexicals.append(PendingDynamic(name: name.id, register: register.index, start: start.id, end: end.id, isBoxed: isBoxed))
+	}
+
+	/// Lists a variable of this code that is no dynamic variable and is
+	/// in scope for the whole run of the code: a parameter.
+	public mutating func addLexicalVariable(_ name: Symbol, in register: Register) {
+		lexicals.append(PendingDynamic(name: name.id, register: register.index, start: -1, end: -1, isBoxed: false))
 	}
 
 	// MARK: Registers
@@ -1729,7 +1752,7 @@ public struct CodeBuilder {
 		if isQuick {
 			flags.insert(.quick)
 		}
-		let dynamicTable = UnsafeMutablePointer<DynamicInfo>.allocate(capacity: max(dynamics.count, 1))
+		let dynamicTable = UnsafeMutablePointer<DynamicInfo>.allocate(capacity: max(dynamics.count + lexicals.count, 1))
 		for (index, dynamic) in dynamics.enumerated() {
 			dynamicTable[index] = DynamicInfo(
 				start: dynamic.start < 0 ? 0 : UInt32(addresses[labelPositions[dynamic.start]]),
@@ -1737,7 +1760,17 @@ public struct CodeBuilder {
 				name: dynamic.name,
 				register: dynamic.register,
 				isBoxed: dynamic.isBoxed ? 1 : 0,
-				isAlways: dynamic.start < 0 ? 1 : 0
+				isAlways: dynamic.start < 0 ? DynamicInfo.always : 0
+			)
+		}
+		for (index, lexical) in lexicals.enumerated() {
+			dynamicTable[dynamics.count + index] = DynamicInfo(
+				start: lexical.start < 0 ? 0 : UInt32(addresses[labelPositions[lexical.start]]),
+				end: lexical.end < 0 ? 0 : UInt32(addresses[labelPositions[lexical.end]]),
+				name: lexical.name,
+				register: lexical.register,
+				isBoxed: lexical.isBoxed ? 1 : 0,
+				isAlways: DynamicInfo.lexicalOnly | (lexical.start < 0 ? DynamicInfo.always : 0)
 			)
 		}
 		// From here on the buffers belong to the owner, and through the
@@ -1817,6 +1850,7 @@ public struct CodeBuilder {
 			bindings: bindingTable,
 			bindingNames: bindingNames,
 			dynamics: dynamicTable,
+			lexicalCount: lexicals.count,
 			quickParameters: quick,
 			instructions: words,
 			instructionCount: wordCount,

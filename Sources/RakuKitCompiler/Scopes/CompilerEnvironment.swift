@@ -110,6 +110,8 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// Where `use fatal` and `no fatal` were written in this scope,
 		// in source order, and which of the two each was.
 		var fatal: [(position: Int, isOn: Bool)] = []
+		// The same for `use strict` and `no strict`.
+		var strict: [(position: Int, isOn: Bool)] = []
 		// In the scope of a package, or of the unit: the constants
 		// without a sigil declared so far, in this scope or in a block
 		// inside it, that belong to the package.
@@ -131,6 +133,16 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// package of the same unit: the name without `&` and the scope of
 		// that block, which holds the routine.
 		var localImports: [(name: String, package: Int)] = []
+		// The routines an `import` in a block nested in this scope took
+		// from the block of a package this scope declares: the name
+		// without `&`, the scope of that block, and the name, one no
+		// program can write, this scope keeps the routine under for
+		// those blocks.
+		var hoistedImports: [(name: String, package: Int, home: String)] = []
+		// The routines an `import` in this scope took from the block of a
+		// package declared further out: the name with `&`, and the name
+		// the scope that declares the package keeps the routine under.
+		var importAliases: [(name: String, source: String)] = []
 		// The classes and roles declared here whose declaration has been
 		// read to its end, and those among them declared with `is export`,
 		// each with its tags.
@@ -171,6 +183,44 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	var moduleName: String?
 	// The package the scope of the unit became with `unit module`.
 	var unitPackage: Name?
+	// Whether that package was declared with `module`.
+	var unitPackageIsModule = false
+	// The blocks of the packages declared with `module`, each with the
+	// type that stands for its module: the scope of the block is the key.
+	// The code generator fills it in as it meets the declarations.
+	var moduleBodies: [Int: TypeID] = [:]
+	// Where the names of the modules stand that a `require` made names
+	// of their scopes.
+	var requiredModulePlaces: Set<Int> = []
+	// True once a `require` or a `use` of a computed name has been read:
+	// what such a statement brings is known when the program runs, so a
+	// name the unit does not know may still come to stand for something.
+	var loadsAtRunTime = false
+	// The package declarations the code generator has come by, by where
+	// their names stand, and the full names of the modules among them
+	// that every scope knows.
+	// The variables declared with `our` so far, each by its full name
+	// with its sigil, as the runtime keeps it (`$A::B::x`; `$x` outside
+	// of every package).
+	var ourVariableNames: Set<String> = []
+
+	/// Whether the unit, as far as it has been read, declares a variable
+	/// of a package with `our`.
+	///
+	/// - Parameter name: The full name with its sigil, as the runtime
+	///   keeps the variable.
+	public func declaresPackageVariable(_ name: String) -> Bool {
+		ourVariableNames.contains(name)
+	}
+
+	/// True once a routine declared with `our` in a block or in another
+	/// routine has been read.
+	public var declaresNestedPackageRoutines = false
+	// Where the names of the packages stand whose body only says that it
+	// is still to be written.
+	var stubPackagePlaces: Set<Int> = []
+	var metPackageDeclarations: Set<Int> = []
+	var declaredModuleNames: Set<String> = []
 	var scopes: [ScopeRecord]
 	var current = 0
 	// True once `use fatal` is written anywhere in the unit: only then
@@ -435,6 +485,12 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		switch declaration {
 		case .variable(let scope, let variable):
 			let name = variable.text
+			if scope == .our, variable.twigil == nil, !name.contains("::") {
+				// A variable of the package around: code that names it
+				// through the package finds it declared, wherever in the
+				// unit the declaration stands.
+				ourVariableNames.insert(variable.sigil.rawValue + packagePrefix(of: ScopeID(current)) + variable.name)
+			}
 			if indexOfVariable(name, in: current) != nil {
 				worries.append(redeclaration("Redeclaration of symbol '\(name)'.", symbol: name, at: variable.range.upperBound))
 				return
@@ -633,6 +689,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			// The scope of the unit is the scope of the package from here
 			// on; no scope is opened for it.
 			unitPackage = symbol.name
+			unitPackageIsModule = symbol.keyword == .module
 			packagePlaces.append((name: symbol.name.text + "::", position: 0, isLexical: false))
 
 		case .placeholder(let variable):
@@ -994,6 +1051,13 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		lastImportedDeclarators = []
 		bringsDeclarators = statement.keyword == .use
 		defer { bringsDeclarators = true }
+		if statement.keyword == .require || statement.computedName != nil {
+			// Nothing is loaded before the statement is reached; what it
+			// brings is declared here, in front of the code that names it.
+			loadsAtRunTime = true
+			try declareRequired(statement)
+			return
+		}
 		switch statement.target {
 		case .version(let version):
 			let number = version.hasPrefix("v") ? String(version.dropFirst()) : version
@@ -1040,6 +1104,110 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				}
 			case .no:
 				throw SyntaxError(.notYetImplemented(feature: "'no \(name.text)'"), at: place.position, in: place.source)
+			case .require:
+				// Declared above, before the target is looked at.
+				break
+			}
+		}
+	}
+
+	// MARK: Modules loaded when a statement is reached
+
+	/// The names a `require` statement asks its module for, as written
+	/// in the list behind the name (`require Foo <&a $b>`), each with its
+	/// sigil; empty without a list.
+	///
+	/// - Throws: ``SyntaxError`` of class `X::NYI` for anything behind the
+	///   name that is no list of words.
+	public static func requiredSymbols(of statement: UseStatement, in source: Source) throws -> [String] {
+		guard let arguments = statement.arguments else {
+			return []
+		}
+		switch arguments.kind {
+		case .wordList(let list):
+			return list.words
+		case .string(let word):
+			return [word]
+		default:
+			throw SyntaxError(
+				.notYetImplemented(feature: "'require' with anything but a list of words behind the name"),
+				at: arguments.range.lowerBound, in: source)
+		}
+	}
+
+	/// Whether the `require` statement whose name stands at a place made
+	/// the name of its module a name of its scope: the code generated
+	/// for the statement then fills it.
+	public func requireDeclaresModule(at position: Int) -> Bool {
+		requiredModulePlaces.contains(position)
+	}
+
+	// Declares what a `require` statement brings into the scope it
+	// stands in. Nothing is loaded: the names exist from the entry of the
+	// scope, empty, and the statement fills them when it is reached.
+	//
+	// The name of the module becomes a name without a sigil, unless the
+	// place knows a type or a value under it already. Each name of the
+	// list becomes a variable, a routine or a name without a sigil,
+	// according to how it is written.
+	func declareRequired(_ statement: UseStatement) throws {
+		let position = statement.targetRange.lowerBound
+		let range = SourceRange(position, position)
+		if !statement.adverbs.isEmpty {
+			// `:file(…)`, `:ver<…>`: which module is meant is told by its
+			// name alone.
+			throw SyntaxError(.notYetImplemented(feature: "'require' of a module with adverbs"), at: position, in: source)
+		}
+		if !statement.tags.isEmpty {
+			throw SyntaxError(.notYetImplemented(feature: "'require' with tags"), at: position, in: source)
+		}
+		if statement.computedName == nil, case .module(let name) = statement.target {
+			let text = name.text
+			switch classify(name) {
+			case .type, .term:
+				break
+			default:
+				if indexOfVariable(text, in: current) == nil {
+					scopes[current].terms.insert(text)
+					scopes[current].variables.append(DeclaredVariable(name: text, scope: .my, range: range, role: .term))
+					requiredModulePlaces.insert(position)
+				}
+			}
+		}
+		for symbol in try CompilerEnvironment.requiredSymbols(of: statement, in: source) {
+			guard let first = symbol.unicodeScalars.first, symbol.unicodeScalars.count > (first == "_" || first.properties.isAlphabetic ? 0 : 1)
+			else {
+				throw SyntaxError(.notYetImplemented(feature: "'require' with the name '\(symbol)' in its list"), at: position, in: source)
+			}
+			let bare = String(symbol.dropFirst())
+			let isTaken = indexOfVariable(symbol, in: current) != nil
+			switch first {
+			case "&":
+				guard !isTaken, scopes[current].routines[bare] == nil else {
+					throw redeclaration("Redeclaration of symbol '\(symbol)'.", symbol: symbol, at: position)
+				}
+				// A variable that holds the routine: the scope calls it
+				// by its name, and the statement stores into it.
+				scopes[current].routines[bare] = .single
+				scopes[current].variables.append(DeclaredVariable(name: symbol, scope: .my, range: range, role: .variable))
+			case "$":
+				guard !isTaken else {
+					throw redeclaration("Redeclaration of symbol '\(symbol)'.", symbol: symbol, at: position)
+				}
+				scopes[current].variables.append(DeclaredVariable(name: symbol, scope: .my, range: range, role: .variable))
+			case "@", "%":
+				throw SyntaxError(
+					.notYetImplemented(feature: "'require' with an array or a hash ('\(symbol)') in its list"), at: position, in: source)
+			default:
+				guard first == "_" || first.properties.isAlphabetic else {
+					throw SyntaxError(
+						.notYetImplemented(feature: "'require' with the name '\(symbol)' in its list"), at: position, in: source)
+				}
+				guard !isTaken, !scopes[current].classNames.contains(symbol) else {
+					throw redeclaration("Redeclaration of symbol '\(symbol)'.", symbol: symbol, at: position)
+				}
+				scopes[current].terms.insert(symbol)
+				scopes[current].variables.append(DeclaredVariable(name: symbol, scope: .my, range: range, role: .term))
 			}
 		}
 	}
@@ -1066,6 +1234,9 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		// `fatal`: switched off with `no`, which is how things are
 		// anyway; switching it on is not available.
 		case fatal
+		// `strict`: the parser acts on it; where it was said is kept
+		// for the texts compiled from the code behind it.
+		case strict
 		// What a type written without `:D`, `:U` or `:_` means.
 		case definedness(DefinednessPragma)
 	}
@@ -1077,7 +1248,7 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		"MONKEY": .allowsEval,
 		"MONKEY-GUTS": .accepted,
 		"MONKEY-TYPING": .accepted,
-		"strict": .accepted,
+		"strict": .strict,
 		"worries": .accepted,
 		"nqp": .unsupported,
 		"fatal": .fatal,
@@ -1085,6 +1256,8 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		"parameters": .definedness(.parameters),
 		"attributes": .definedness(.attributes),
 		"isms": .accepted,
+		// The parser marks the declarations the pragma covers.
+		"dynamic-scope": .accepted,
 		// Every routine can be wrapped and no unit is compiled ahead of
 		// its run, with or without these.
 		"soft": .accepted,
@@ -1117,6 +1290,8 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			if statement.keyword == .use {
 				usesFatal = true
 			}
+		case .strict:
+			scopes[current].strict.append((position: place.position, isOn: statement.keyword == .use))
 		case .definedness(let kind):
 			try applyDefinedness(kind, statement, at: place)
 		}
@@ -1352,6 +1527,58 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			return false
 		}
 		return indexOfVariable(CompilerEnvironment.contextModuleName, in: contextScope) != nil
+	}
+
+	// The name the context of a place carries to say that the code there
+	// keeps a view of each of its scopes for the lookups that step from a
+	// calling frame to a scope around it.
+	static let contextScopeViewsName = "scope views"
+
+	/// Tells whether the unit is a text compiled by code that keeps views
+	/// of its scopes: the text keeps them too, so that a lookup through
+	/// one of its frames finds the scopes around that frame.
+	public var contextKeepsScopeViews: Bool {
+		guard let contextScope else {
+			return false
+		}
+		return indexOfVariable(CompilerEnvironment.contextScopeViewsName, in: contextScope) != nil
+	}
+
+	// The name the context of a place carries to say that `no strict`
+	// holds there.
+	static let contextLaxNamesName = "lax names"
+
+	/// Tells whether the unit is a text compiled where `no strict` holds:
+	/// a variable the text does not declare is declared by its first use,
+	/// as in the code around.
+	public var contextAllowsUndeclaredVariables: Bool {
+		guard let contextScope else {
+			return false
+		}
+		return indexOfVariable(CompilerEnvironment.contextLaxNamesName, in: contextScope) != nil
+	}
+
+	/// Tells whether `no strict` holds at a place: the word written last
+	/// in front of it, in the scope it stands in or, failing that, in the
+	/// nearest scope around that has one; what the code that had the unit
+	/// compiled said when the unit says nothing.
+	///
+	/// - Parameters:
+	///   - scope: The scope the place stands in.
+	///   - position: The place, an offset into the source.
+	public func allowsUndeclaredVariables(from scope: ScopeID, at position: Int) -> Bool {
+		var index = Int(scope.rawValue)
+		while index >= 0 && index < scopes.count && index != contextScope {
+			var said: Bool?
+			for entry in scopes[index].strict where entry.position <= position {
+				said = entry.isOn
+			}
+			if let said {
+				return !said
+			}
+			index = scopes[index].parent
+		}
+		return contextAllowsUndeclaredVariables
 	}
 
 	/// Tells whether the context of the unit names the class it is
@@ -1788,6 +2015,17 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		} else {
 			stubRoutines[current]?.remove(name)
 		}
+		if declaration.scope == .our, current != 0 {
+			switch scopes[current].kind {
+			case .package?, .classBody?, .roleBody?:
+				break
+			default:
+				// In a block or a routine: its package has it before
+				// that code is ever entered, which the code generator
+				// sees to only when the unit has such a routine.
+				declaresNestedPackageRoutines = true
+			}
+		}
 		if let export = declaration.export {
 			// What an `import` of the package this scope is the block of
 			// brings along; the candidates of a `multi` add their tags up.
@@ -1896,11 +2134,21 @@ public final class CompilerEnvironment: CompilationEnvironment {
 	public func packageRead(_ name: Name, nameRange: SourceRange, isStub: Bool) {
 		let text = name.text
 		if isStub {
+			stubPackagePlaces.insert(nameRange.lowerBound)
 			undefinedTypes.append((name: text, position: nameRange.lowerBound, scope: current, isPackage: true))
 			undefinedTypeCounts[text, default: 0] += 1
 			return
 		}
 		dropUndefinedTypes(named: text) { $0.isPackage }
+	}
+
+	/// Whether the package whose name stands at a place only says that
+	/// it is still to be written (`module A { ... }`). The parser hands
+	/// such a declaration over with an empty body, which looks like a
+	/// package that declares nothing; this is where the difference is
+	/// kept.
+	public func isStubPackage(at position: Int) -> Bool {
+		stubPackagePlaces.contains(position)
 	}
 
 	// Takes the announcements under a name that a test picks out of
@@ -2727,6 +2975,33 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		return imports
 	}
 
+	// The name a scope keeps a routine under that a block nested in it
+	// imports from the block of a package the scope declares. No program
+	// can write it, and no listing of the names of a frame shows it.
+	static func hoistedImportName(_ name: String, package: Int) -> String {
+		"&anon|import \(name) \(package)"
+	}
+
+	/// The routines blocks nested in a scope import from the blocks of
+	/// packages the scope declares: the name of each without `&`, the
+	/// scope of the block of its package, and the name the scope keeps
+	/// the routine under, with `&`.
+	public func hoistedImports(in scope: ScopeID) -> [(name: String, package: ScopeID, home: String)] {
+		var imports: [(name: String, package: ScopeID, home: String)] = []
+		for entry in scopes[scope.rawValue].hoistedImports {
+			imports.append((name: entry.name, package: ScopeID(entry.package), home: entry.home))
+		}
+		return imports
+	}
+
+	/// The routines an `import` in a scope took from the block of a
+	/// package declared further out: the name of each with `&`, and the
+	/// name the scope that declares the package keeps the routine under
+	/// (``hoistedImports(in:)``).
+	public func importAliases(in scope: ScopeID) -> [(name: String, source: String)] {
+		scopes[scope.rawValue].importAliases
+	}
+
 	/// The methods an `import` statement made routines of: the name of
 	/// each without `&`, and the class as the statement names it. Empty
 	/// for any other statement.
@@ -2789,6 +3064,25 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			return false
 		}
 		let range = SourceRange(place.position, place.position)
+		// A tag nothing of the package is exported under names nothing.
+		var known: Set<String> = ["ALL", ExportTrait.defaultTag, "MANDATORY"]
+		for exported in scopes[package].exportedRoutines {
+			known.formUnion(exported.tags)
+		}
+		for exported in scopes[package].exportedTypes {
+			known.formUnion(exported.tags)
+		}
+		for tag in tags where !known.contains(tag) {
+			throw SyntaxError(
+				.custom(
+					typeName: "X::Import::NoSuchTag",
+					fields: [SyntaxError.Field("source-package", .string(name.text)), SyntaxError.Field("tag", .string(tag))],
+					message: "Error while importing from '\(name.text)': no such tag '\(tag)'"),
+				at: place.position, in: place.source)
+		}
+		// The scope the package is declared in: this one, or one around
+		// it.
+		let home = scopes[package].parent
 		if case .classBody? = scopes[package].kind {
 			var methods: [(name: String, type: Name)] = []
 			for method in scopes[package].exportedMethods where scopes[current].routines[method] == nil {
@@ -2801,12 +3095,8 @@ public final class CompilerEnvironment: CompilationEnvironment {
 				}
 			}
 			methodImports[place.position] = methods
-			return true
-		}
-		guard scopes[package].parent == current else {
-			throw SyntaxError(
-				.notYetImplemented(feature: "Importing from the package '\(name.text)' of this file in another block than the one it is declared in"),
-				at: place.position, in: place.source)
+			// The routines the body declares for export come the way
+			// those of any package do, below.
 		}
 		let wanted = tags.isEmpty ? [ExportTrait.defaultTag] : tags
 		for exported in scopes[package].exportedRoutines {
@@ -2814,12 +3104,43 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			for tag in wanted where exported.tags.contains(tag) {
 				chosen = true
 			}
-			guard chosen, scopes[current].routines[exported.name] == nil else {
+			guard chosen else {
+				continue
+			}
+			if scopes[current].routines[exported.name] != nil {
+				// The same routine once more is the same import twice; a
+				// routine a module gave the scope keeps the name, as it
+				// always has. One the scope declares itself cannot share
+				// its name with what the package brings.
+				let hidden = CompilerEnvironment.hoistedImportName(exported.name, package: package)
+				let isSameImport = scopes[current].localImports.contains { $0.name == exported.name && $0.package == package }
+					|| scopes[current].importAliases.contains { $0.name == "&" + exported.name && $0.source == hidden }
+				let isBrought = scopes[current].imports.contains { $0.name == exported.name }
+					|| scopes[current].localImports.contains { $0.name == exported.name }
+					|| scopes[current].importAliases.contains { $0.name == "&" + exported.name }
+				if !isSameImport && !isBrought {
+					throw redeclaration("Redeclaration of symbol '&\(exported.name)'.", symbol: "&" + exported.name, at: place.position)
+				}
 				continue
 			}
 			scopes[current].routines[exported.name] = .single
 			scopes[current].variables.append(DeclaredVariable(name: "&" + exported.name, scope: .my, range: range, role: .routine))
-			scopes[current].localImports.append((name: exported.name, package: package))
+			if home == current {
+				scopes[current].localImports.append((name: exported.name, package: package))
+			} else {
+				// The package is declared further out, and so its routine
+				// is made there, at the entry of that scope. That scope
+				// keeps it under a name of its own for the blocks that
+				// import it, and this block takes it from there: the
+				// name as written stays a name of this block alone.
+				let hidden = CompilerEnvironment.hoistedImportName(exported.name, package: package)
+				if !scopes[home].hoistedImports.contains(where: { $0.home == hidden }) {
+					scopes[home].hoistedImports.append((name: exported.name, package: package, home: hidden))
+					scopes[home].variables.append(DeclaredVariable(name: hidden, scope: .my, range: range, role: .routine))
+				}
+				scopes[current].importAliases.append((name: "&" + exported.name, source: hidden))
+				noteOuterUse(of: hidden, foundIn: home)
+			}
 			if let entry = scopes[package].operators.last(where: { $0.routineName == exported.name }) {
 				lastImportedOperators.append(entry)
 				addOperator(entry, to: current)
@@ -3439,6 +3760,30 @@ public final class CompilerEnvironment: CompilationEnvironment {
 		return nil
 	}
 
+	/// The package the first parts of a name mean where the name is used:
+	/// the longest run of them, short of the last part, that a package
+	/// declared in the scope or around it is written with. Inside
+	/// `package P { package A::B { … } }` the name `A::B::f` starts with
+	/// the package `P::A::B`.
+	///
+	/// - Parameters:
+	///   - parts: The parts of the name as written; the last one is what
+	///     the package is asked for.
+	///   - scope: The scope the name is used in.
+	/// - Returns: The prefix of the names in that package (`P::A::B::`)
+	///   and how many parts name it; nil when no such package is
+	///   declared.
+	public func packagePrefix(ofPackageLeading parts: [String], from scope: ScopeID) -> (prefix: String, count: Int)? {
+		var count = parts.count - 1
+		while count >= 1 {
+			if let prefix = packagePrefix(ofPackageNamed: parts[..<count].joined(separator: "::"), from: scope) {
+				return (prefix: prefix, count: count)
+			}
+			count -= 1
+		}
+		return nil
+	}
+
 	// The blocks of packages, classes and roles declared under a name
 	// that stand directly in a scope, in the order they were opened.
 	//
@@ -3752,6 +4097,87 @@ public final class CompilerEnvironment: CompilationEnvironment {
 			next = scopes[next].parent
 		}
 		return nil
+	}
+
+	/// What the nearest module around a place is known by.
+	public enum EnclosingModule {
+		/// A module declared with a block, or the module of the code that
+		/// had the unit compiled: the type that stands for it.
+		case type(TypeID)
+		/// The module the scope of the unit became with `unit module`:
+		/// its full name.
+		case unit(Name)
+	}
+
+	/// Tells the environment that the block of a package is that of a
+	/// module, and which type stands for the module.
+	///
+	/// - Parameters:
+	///   - type: The type that stands for the module as a value.
+	///   - scope: The scope of the block.
+	public func noteModule(_ type: TypeID, body scope: ScopeID) {
+		moduleBodies[scope.rawValue] = type
+	}
+
+	/// Tells whether a package declaration is met for the first time, by
+	/// where its name stands, and remembers it: the code generator comes
+	/// by one declaration several times, and what is checked once per
+	/// declaration is checked the first time.
+	public func meetsPackageDeclaration(at position: Int) -> Bool {
+		metPackageDeclarations.insert(position).inserted
+	}
+
+	/// Remembers that the unit declares a module under a full name.
+	public func noteDeclaredModule(named name: String) {
+		declaredModuleNames.insert(name)
+	}
+
+	/// Whether the unit has declared a module under a full name so far.
+	public func declaresModule(named name: String) -> Bool {
+		declaredModuleNames.contains(name)
+	}
+
+	/// The module whose block is the nearest one around a scope, with
+	/// every class, role and plain package in between left out; failing
+	/// that, the module of the code that had the unit compiled. `nil`
+	/// outside of every module.
+	public func nearestModule(from scope: ScopeID) -> EnclosingModule? {
+		var next = scope.rawValue
+		while next >= 0 && next != contextScope {
+			if let type = moduleBodies[next] {
+				return .type(type)
+			}
+			if next == 0, let unitPackage, unitPackageIsModule {
+				return .unit(unitPackage)
+			}
+			next = scopes[next].parent
+		}
+		if let type = contextModule {
+			return .type(type)
+		}
+		return nil
+	}
+
+	// The name the context of a place in a module carries the type of
+	// that module under.
+	static let contextModuleTypeName = "current module"
+
+	/// The module the unit is compiled inside of, when it is a text
+	/// compiled by code that stands in a module. `nil` for any other
+	/// unit.
+	public var contextModule: TypeID? {
+		guard let contextScope, let runtime, let named = scopes[contextScope].compileTimeStorage[CompilerEnvironment.contextModuleTypeName]
+		else {
+			return nil
+		}
+		let object = runtime.pointee.heap.decont(named)
+		return object.isObject ? runtime.pointee.heap.typeID(of: object) : nil
+	}
+
+	/// Whether the text stands in a module it does not show: the code
+	/// that had it compiled stands in one.
+	public func standsInModule() -> Bool {
+		contextModule != nil
 	}
 
 	// MARK: Labels

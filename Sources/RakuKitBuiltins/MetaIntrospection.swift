@@ -41,6 +41,37 @@ enum MetaIntrospection {
 		giveStrItsMethods(&runtime)
 	}
 
+	// `.raku` of a metaobject: the expression that gives it, `Name.HOW`.
+	// One of a type without a name gives what its `.gist` gives. The
+	// metaobjects of roles, subsets and enumerations are of types derived
+	// from the one of classes. Installed last, so that the native functions registered
+	// before keep their numbers.
+	static func installRaku(into runtime: inout Runtime) {
+		guard let how = runtime.findType(named: "Perl6::Metamodel::ClassHOW") else {
+			return
+		}
+		runtime.addMethod("raku", to: how, howRaku)
+		runtime.addMethod("perl", to: how, howRaku)
+	}
+
+	private static func howRaku(_ runtime: inout Runtime, _ arguments: Arguments) throws(Raise) -> Value {
+		let invocant = runtime.heap.decont(arguments[0])
+		let name = runtime.typeName(of: invocant)
+		if Support.isTypeObject(runtime, invocant) {
+			return runtime.heap.makeStr(name)
+		}
+		if invocant.isObject, Int(runtime.heap.header(of: invocant.ref).fieldCount) > MetaObjectLayout.type {
+			let described = runtime.heap.field(invocant.ref, MetaObjectLayout.type)
+			if described.isObject, Support.isTypeObject(runtime, described) {
+				let typeName = runtime.typeName(of: described)
+				if !typeName.hasPrefix("<anon") {
+					return runtime.heap.makeStr("\(typeName).HOW")
+				}
+			}
+		}
+		return runtime.heap.makeStr("\(name).new")
+	}
+
 	// The string methods a `Str` declares itself in the language. They are
 	// written once, on `Cool`; `Str` gets the same functions under its own
 	// name, so that `Str.^methods` lists them.

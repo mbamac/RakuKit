@@ -2601,3 +2601,22 @@ extension CodeGenerator {
 		return unjudged ? .unknown : .fits
 	}
 }
+
+extension CodeGenerator {
+	// `my $/ := …`, `my $! := …`: a declaration that binds one of the
+	// variables the machine itself writes to. Such a variable is never
+	// kept in a cell, because a match and a caught exception are stored
+	// into the container its register holds; so the container stays, and
+	// is given what the right side holds. A container on the right is
+	// therefore not shared with the variable: a later store into either
+	// is not seen through the other.
+	//
+	// `home` is the register of the variable.
+	@inline(never)
+	mutating func emitRoutineVariableBinding(_ bound: Expr, to home: Register, at position: Int, _ runtime: inout Runtime) throws {
+		let value = try allocate(at: position)
+		try emitValue(bound, into: value, &runtime)
+		setLine(position)
+		builder.emit(.assign, home, value)
+	}
+}

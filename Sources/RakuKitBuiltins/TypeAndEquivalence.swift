@@ -456,6 +456,9 @@ enum TypeAndEquivalence {
 			runtime.markHandled(content)
 			return .bool(false)
 		}
+		if runtime.heap.isJunction(content) {
+			return .bool(try JunctionMethods.isDefined(&runtime, content))
+		}
 		// A class can answer with a method `defined` of its own.
 		if let answer = try Support.ownAnswer(&runtime, "defined", of: content) {
 			return answer

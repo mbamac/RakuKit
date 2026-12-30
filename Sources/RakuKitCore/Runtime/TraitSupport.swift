@@ -7,6 +7,38 @@
 // language that only has to be found again.
 
 extension Runtime {
+	/// The type a name stands for where the name may be that of an array
+	/// or a hash of one type of elements, as a report of a declaration
+	/// writes it: `Int`, `Array[Int]`, `Hash[Str]`. The type of such an
+	/// array or hash is the one the program gets for the same words.
+	///
+	/// Whatever failure is pending when this is called is pending,
+	/// unchanged, afterwards.
+	///
+	/// - Returns: The type; nil when no type has the name.
+	public mutating func findType(written name: String) -> TypeID? {
+		if let type = findType(named: name) {
+			return type
+		}
+		guard name.hasSuffix("]"), let open = name.firstIndex(of: "[") else {
+			return nil
+		}
+		let baseName = String(name[..<open])
+		let elementName = String(name[name.index(after: open)..<name.index(before: name.endIndex)])
+		guard baseName == "Array" || baseName == "Hash", let element = findType(named: elementName) else {
+			return nil
+		}
+		let suspended = suspendFailure()
+		var made: TypeID? = nil
+		do {
+			made = try parameterizedContainerType(baseName == "Array" ? .array : .hash, element: element)
+		} catch {
+			clearPendingFailure()
+		}
+		restoreFailure(suspended)
+		return made
+	}
+
 	/// The name of the routine that tells whether a trait of the program
 	/// has a candidate: six arguments, the routine `trait_mod:<is>` in
 	/// sight, the object being declared, the word of the trait, the value

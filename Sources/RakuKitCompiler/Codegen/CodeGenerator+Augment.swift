@@ -150,6 +150,22 @@ extension CodeGenerator {
 		if let trait = declaration.customTraits.first {
 			throw notYetImplemented("Traits on packages ('is \(trait.name.text)')", at: trait.range.lowerBound)
 		}
+		if declaration.export != nil, exportingModule != nil {
+			// What a module exports is collected from its outermost
+			// scope and from the blocks of the packages that stand there,
+			// one in the other. A package declared anywhere else (in a
+			// block, a routine, a class) would be left out without a
+			// word.
+			var scope = environment.parent(of: declaration.body.scope)
+			while let current = scope, current != environment.unitScope {
+				guard case .package? = environment.kind(of: current) else {
+					throw notYetImplemented(
+						"'is export' on a package declared in a block, a routine or a class of a module",
+						at: declaration.nameRange.lowerBound)
+				}
+				scope = environment.parent(of: current)
+			}
+		}
 	}
 
 	// The traits of the program on a role, called where the declaration

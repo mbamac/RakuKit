@@ -25,6 +25,7 @@ struct TypedArrayDeclarationProgramTests {
 		PrintedCase(#"my Int() @a; @a.push("3"); say @a.^name; say @a[0].^name"#, "Array[Int(Any)]\nInt\n"),
 		PrintedCase(#"our Int @a = 1; say @a.^name; try { @a.push("x") }; say $!.^name"#, "Array[Int]\nX::TypeCheck::Assignment\n"),
 		PrintedCase(#"module M { our Int @b = 2 }; say @M::b; say @M::b.^name"#, "[2]\nArray[Int]\n"),
+		PrintedCase(#"our Int %h = a => 1; say %h.^name; say %h<a>"#, "Hash[Int]\n1\n"),
 		PrintedCase(#"class C { has Int @.a }; my $c = C.new(a => (1, 2)); say $c.a.^name; say $c.a; try { $c.a.push("x") }; say $!.^name"#, "Array[Int]\n[1 2]\nX::TypeCheck::Assignment\n"),
 		PrintedCase(#"my Int @a .= new(1, 2, 3); say @a.^name; say @a"#, "Array[Int]\n[1 2 3]\n"),
 		PrintedCase(#"my Int %h .= new; say %h.^name; my @p .= push(3); say @p"#, "Hash[Int]\n[3]\n"),
@@ -175,8 +176,6 @@ struct TypedArrayParameterProgramTests {
 @Suite("Programs: typed arrays, forms that are not right yet")
 struct TypedArrayKnownGapProgramTests {
 	static let cases: [PrintedCase] = [
-		// A typed hash of a package cannot be declared
-		PrintedCase(#"our Int %h = a => 1; say %h.^name; say %h<a>"#, "Hash[Int]\n1\n"),
 		// A method `AT-POS` of a subclass of Array is not asked by a subscript
 		// of an array declared `is` that class
 		PrintedCase(#"my @l; class A is Array { method AT-POS(|c) { @l.push("AT" ~ c.raku); callsame } }; my @a is A = [1, 2], [3, 4]; say @a[1;0]; say @l"#, "3\n[AT\\(1, 0) AT\\(1)]\n"),

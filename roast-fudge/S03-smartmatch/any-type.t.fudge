@@ -1,7 +1,0 @@
-# A module declaration used as a value (stage 38) does not compile yet; the two
-# statements that use it are cut out by an embedded comment opened right before
-# the first and closed right before the closing brace of the subtest.
-@@ lives-ok { 42 ~~ M }, '~~ module lives';
-#?rakukit emit skip('stage 38: module name as a value', 2); #`{{
-@@3 }
-#?rakukit emit }}#`('end of the skipped body');

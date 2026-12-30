@@ -188,6 +188,7 @@ extension Runtime {
 		registerRoutine(Runtime.typeTraitCheckRoutineName, CoreTraitSupport.typeTraitCheck)
 		registerRoutine(Runtime.buildArgumentRoutineName, CoreMetaObjects.buildArgument)
 		installCorePackageObjects()
+		installPseudoPackages()
 	}
 
 	/// The name of the routine the code `Attribute.build` hands out calls

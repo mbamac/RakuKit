@@ -81,6 +81,54 @@ extension CodeGenerator {
 		return package
 	}
 
+	// The routines a package written in the program marks for export are
+	// names of packages inside it: `A::EXPORT::ALL` holds every one of
+	// them, and `A::EXPORT::<tag>` those of a tag. Each is bound there at
+	// the entry of the scope it is declared in, when the routine exists;
+	// the packages exist through what is in them. Nothing is emitted for
+	// a scope without such a routine, and outside of every package.
+	//
+	// The candidates of a `multi` share one name and one routine; the
+	// tags of all of them add up.
+	@inline(never)
+	mutating func emitPackageExportTable(of scope: ScopeID, _ routines: [RoutineDeclaration], at position: Int, _ runtime: inout Runtime) throws {
+		var order: [String] = []
+		var tagsByName: [String: [String]] = [:]
+		for declaration in routines {
+			guard let name = declaration.name?.text, let export = declaration.export else {
+				continue
+			}
+			if tagsByName[name] == nil {
+				order.append(name)
+				tagsByName[name] = ["ALL"]
+			}
+			for tag in export.tags where !(tagsByName[name]?.contains(tag) ?? false) {
+				tagsByName[name]?.append(tag)
+			}
+		}
+		guard !order.isEmpty, let binder = runtime.findRoutine(Runtime.bindPackageVariableRoutineName) else {
+			return
+		}
+		let package = exportPackage(of: scope)
+		guard !package.isEmpty else {
+			return
+		}
+		for name in order {
+			guard let home = variableRegisters[scope]?["&" + name] else {
+				continue
+			}
+			for tag in tagsByName[name] ?? [] {
+				let key = "&" + package + "::EXPORT::" + tag + "::" + name
+				let mark = nextRegister
+				let window = try allocate(2, at: position)
+				builder.emitLoadInt(window, Int64(runtime.symbols.intern(key).id))
+				builder.emit(.move, window.advanced(by: 1), home)
+				builder.emitCallNative(binder, window, argumentCount: 2)
+				release(to: mark)
+			}
+		}
+	}
+
 	// Hands what a scope of a module's unit declares for export to the
 	// runtime: its routines, its `our` variables and its classes, roles
 	// and subsets, and then those of the packages whose blocks stand in
@@ -198,6 +246,11 @@ extension CodeGenerator {
 				}
 				try emitTypeExport(of: module, package: package, name: declaration.name.text, tags: export.tags, type: type, at: position, &runtime)
 			case .package(let declaration):
+				if let export = declaration.export, let type = try packageObject(of: declaration, &runtime) {
+					// `module M is export { }`: the package itself, under
+					// its name as written.
+					try emitTypeExport(of: module, package: package, name: declaration.name.text, tags: export.tags, type: type, at: position, &runtime)
+				}
 				// The registers of the block were taken at the entry of
 				// the scope around it.
 				try emitModuleExports(of: module, scope: declaration.body.scope, declaration.body.statements, at: position, &runtime)
@@ -205,6 +258,94 @@ extension CodeGenerator {
 				break
 			}
 		}
+	}
+
+	// MARK: Modules loaded when a statement is reached
+
+	// `require Foo <&a $b>`, `require ::($name)`: loads the module when
+	// the statement is reached and fills the names the statement
+	// declared, which exist, empty, from the entry of the scope. The
+	// value of the statement is the module.
+	@inline(never)
+	mutating func emitRequire(_ statement: UseStatement, into target: Register, _ runtime: inout Runtime) throws {
+		let position = statement.targetRange.lowerBound
+		guard let load = runtime.findRoutine(Runtime.requireRoutineName),
+			let hand = runtime.findRoutine(Runtime.requiredSymbolRoutineName)
+		else {
+			throw notYetImplemented("The keyword 'require'", at: position)
+		}
+		let symbols = try CompilerEnvironment.requiredSymbols(of: statement, in: source)
+		var written: String?
+		if statement.computedName == nil, case .module(let name) = statement.target {
+			written = name.text
+		}
+		let mark = nextRegister
+		// The name, kept for the calls that hand the exports out, and
+		// the module, kept for the value of the statement.
+		let nameHome = try allocate(at: position)
+		let module = try allocate(at: position)
+		if let computed = statement.computedName {
+			try emitValue(computed, into: nameHome, &runtime)
+		} else if let written {
+			let pooled = builder.constant(string: written)
+			builder.emit(.loadConst, nameHome, pooled)
+		} else {
+			throw notYetImplemented("'require' of anything but a module", at: position)
+		}
+		let inner = nextRegister
+		let window = try allocate(1 + symbols.count, at: position)
+		builder.emit(.move, window, nameHome)
+		var index = 1
+		for symbol in symbols {
+			let pooled = builder.constant(string: symbol)
+			builder.emit(.loadConst, window.advanced(by: index), pooled)
+			index += 1
+		}
+		setLine(position)
+		builder.emitCallNative(load, window, argumentCount: 1 + symbols.count)
+		builder.emit(.move, module, window)
+		release(to: inner)
+		if let written, environment.requireDeclaresModule(at: position) {
+			// The name of the module is a name of the scope: from here on
+			// it stands for the module.
+			try emitRequiredName(written, from: module, at: position, &runtime)
+		}
+		for symbol in symbols {
+			let pair = try allocate(2, at: position)
+			builder.emit(.move, pair, nameHome)
+			let pooled = builder.constant(string: symbol)
+			builder.emit(.loadConst, pair.advanced(by: 1), pooled)
+			builder.emitCallNative(hand, pair, argumentCount: 2)
+			if symbol.hasPrefix("$") || symbol.hasPrefix("&") {
+				guard let location = locate(symbol) else {
+					throw internalError("The name '\(symbol)' has no storage", at: position)
+				}
+				// The variable of the scope takes what the module holds
+				// under the name.
+				let home = try materialize(location, at: position)
+				builder.emit(.decont, pair, pair)
+				builder.emit(.assign, home, pair)
+			} else {
+				try emitRequiredName(symbol, from: pair, at: position, &runtime)
+			}
+			release(to: inner)
+		}
+		builder.emit(.move, target, module)
+		release(to: mark)
+	}
+
+	// Fills the cell of a name without a sigil that a `require` declared
+	// with what `value` holds.
+	mutating func emitRequiredName(_ name: String, from value: Register, at position: Int, _ runtime: inout Runtime) throws {
+		guard let location = locate(name) else {
+			throw internalError("The name '\(name)' has no storage", at: position)
+		}
+		let mark = nextRegister
+		let window = try allocate(2, at: position)
+		emitLoad(location, into: window)
+		builder.emit(.move, window.advanced(by: 1), value)
+		builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+		release(to: mark)
 	}
 
 	// MARK: Names without a sigil
@@ -307,6 +448,26 @@ extension CodeGenerator {
 		let value = window.advanced(by: 1)
 		switch declaration.initializer {
 		case .assign(let initial), .bind(let initial):
+			// An initializer that catches an exception (`constant c = try
+			// …`) needs somewhere to keep it. The function around made
+			// such a place at its entry only for what its own statements
+			// catch, and the initializer is not among them: it gets one
+			// for itself, for as long as it runs.
+			var borrowsErrorHome = false
+			if hiddenError == nil, TreeSurvey.touchesErrorVariable([Statement(kind: .expression(initial), range: initial.range)]),
+				locateRoutineVariable("$!") == nil
+			{
+				let home = try allocate(at: position)
+				let descriptor = builder.constant(descriptorWithConstraint: .mu, defaultType: .nilType, name: "$!")
+				builder.emit(.newScalar, home, descriptor)
+				hiddenError = home
+				borrowsErrorHome = true
+			}
+			defer {
+				if borrowsErrorHome {
+					hiddenError = nil
+				}
+			}
 			// As it is: whether the value came in a container is for the
 			// routine to see, which takes it out.
 			try emitExpression(initial, into: value, &runtime)
@@ -339,11 +500,27 @@ extension CodeGenerator {
 		if declaration.scope != .my, let key = packageConstantKey(of: declaration) {
 			// A constant that is not declared with `my` belongs to the
 			// package around it as well: a name written with the package
-			// finds it there. The call above left the value in place.
+			// finds it there. The call above left the value in place. The
+			// package has the name from here on, while the code is still
+			// being generated, and the value once this code has run.
 			let container = runtime.globalVariable(key)
-			let home = builder.constant(rooted: container)
-			builder.emit(.loadConst, window, home)
-			builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+			if key.hasPrefix("@") || key.hasPrefix("%"), let binder = runtime.findRoutine(Runtime.bindPackageVariableRoutineName) {
+				// The package keeps a list or a hash as it is, and not in
+				// a container: the name stands for the value of the
+				// constant in place of the empty variable made above.
+				// Whoever names the variable with its package afterwards
+				// has to look it up when the code runs, as for a name the
+				// unit binds.
+				if let parts = Runtime.packageAndKey(ofVariable: key) {
+					boundNames.insert(String(key.prefix(1)) + "OUR::" + parts.key.dropFirst())
+				}
+				builder.emitLoadInt(window, Int64(runtime.symbols.intern(key).id))
+				builder.emitCallNative(binder, window, argumentCount: 2)
+			} else {
+				let home = builder.constant(rooted: container)
+				builder.emit(.loadConst, window, home)
+				builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+			}
 		}
 		release(to: mark)
 		builder.bind(skip)
@@ -366,16 +543,16 @@ extension CodeGenerator {
 
 	// The name the package around a constant keeps it under: the name with
 	// its packages, and in front of it the sigil of a constant declared
-	// with `$` or `&`, which is found like a variable or a routine of the
-	// package. Nil for a constant without a name, and for one with `@` or
-	// `%`, which a package has no place for yet.
+	// with one, which is found like a variable or a routine of the
+	// package. Nil for a constant without a name, and for one with a
+	// twigil, which is no name of a package.
 	func packageConstantKey(of declaration: ConstantDeclaration) -> String? {
 		let prefix = packagePrefix(of: lexicalScope)
 		switch declaration.target {
 		case .term(let name, _):
 			return prefix + name
 		case .variable(let variable):
-			guard variable.sigil == .scalar || variable.sigil == .code else {
+			guard variable.twigil == nil else {
 				return nil
 			}
 			return variable.sigil.rawValue + prefix + variable.name
@@ -395,9 +572,9 @@ extension CodeGenerator {
 			// `OUR` is the package the code stands in.
 			parts.removeFirst()
 			return packagePrefix(of: lexicalScope) + parts.joined(separator: "::")
-		} else if parts.count > 1, let prefix = environment.packagePrefix(ofPackageNamed: parts[0], from: lexicalScope) {
-			parts.removeFirst()
-			return prefix + parts.joined(separator: "::")
+		} else if parts.count > 1, let found = environment.packagePrefix(ofPackageLeading: parts, from: lexicalScope) {
+			parts.removeFirst(found.count)
+			return found.prefix + parts.joined(separator: "::")
 		}
 		return parts.joined(separator: "::")
 	}
@@ -418,6 +595,35 @@ extension CodeGenerator {
 			let cell = reserveConstantCell(at: expression.range.lowerBound, &runtime)
 			let pooled = builder.constant(rooted: cell)
 			builder.emit(.loadConst, home, pooled)
+		}
+	}
+
+	// Gives the names of the constants a `BEGIN` declared in a scope their
+	// cells, each filled with the value the construct gave while the unit
+	// was read. The declaration ran in code of its own then, which this
+	// code does not hold: the initializer is not run again.
+	@inline(never)
+	mutating func emitBeginConstantHomes(
+		_ constants: [(declaration: Expr, value: CompileTimeValueID)], in registers: [String: Register], at position: Int,
+		_ runtime: inout Runtime
+	) throws {
+		for entry in constants {
+			guard case .constantDeclaration(let declaration) = entry.declaration.kind,
+				let name = CodeGenerator.constantName(declaration), let home = registers[name],
+				let value = environment.compileTimeValue(entry.value)
+			else {
+				continue
+			}
+			let cell = reserveConstantCell(at: entry.declaration.range.lowerBound, &runtime)
+			let pooled = builder.constant(rooted: cell)
+			builder.emit(.loadConst, home, pooled)
+			let mark = nextRegister
+			let window = try allocate(2, at: position)
+			builder.emit(.move, window, home)
+			let given = builder.constant(rooted: value)
+			builder.emit(.loadConst, window.advanced(by: 1), given)
+			builder.emitCallNative(runtime.intrinsics.bindVariable, window, argumentCount: 2)
+			release(to: mark)
 		}
 	}
 

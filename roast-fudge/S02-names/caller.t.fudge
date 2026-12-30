@@ -1,0 +1,4 @@
+# The binding operator ::= is stage 64. The block has one assertion, about the
+# variable it declares with that operator, so the whole block is skipped.
+~~9 {
+#?rakukit skip 'stage 64: ::= binding'

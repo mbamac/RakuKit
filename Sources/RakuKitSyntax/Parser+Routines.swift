@@ -22,6 +22,11 @@ extension Parser {
 				}
 				return try parseRoutineDeclaration(start: start, scope: scope, multiplicity: multiplicity)
 			}
+			if let scope, Sigil(scalar: lexer.peek()) != nil {
+				// `my proto $x`: the word says nothing about a variable,
+				// which is declared as it is without it.
+				return try parseVariableDeclaration(scope: scope, type: nil, start: start, keywordEnd: keywordEnd)
+			}
 			throw makeError(.malformed(what: multiplicity == .single ? "only" : multiplicity.rawValue), at: keywordEnd)
 		}
 		if isKeywordEnd(at: word.end) {
@@ -157,6 +162,7 @@ extension Parser {
 				// `Pkg::name`: the routine belongs to the package named in
 				// front of its own name. The name has one part for every
 				// word, which tells it from a plain name that holds colons.
+				try refusePseudoPackage(in: qualified.name, as: .routine, at: qualified.end)
 				qualifiedName = qualified.name
 				nameEnd = qualified.end
 			} else if lexer.scalar(at: word.end) == ":" {
@@ -215,6 +221,29 @@ extension Parser {
 				// Declared before the signature and the body are read: the
 				// routine may call itself. A `proto` shares its name with the
 				// candidates, so it is declared the way they are.
+				let symbol = RoutineSymbol(
+					name: routineName, nameRange: range, scope: scope ?? .my,
+					multiplicity: multiplicity == .single ? .single : .multi)
+				try declare(.routine(symbol))
+			}
+		} else if lexer.peek() == ":" && lexer.peek(1) == ":" && lexer.peek(2) == "(" {
+			// `sub ::(name) { }`: the name is the text of an expression
+			// that is known by now. It is one name whatever it holds.
+			let nameStart = lexer.position
+			lexer.advance(2)
+			let routineName = Name(try parseComputedNameText())
+			let range = SourceRange(nameStart, lexer.position)
+			headEnd = lexer.position
+			try lexer.skipWhitespace()
+			if isDetached {
+				detachedName = routineName
+			} else {
+				name = routineName
+				nameRange = range
+				if scope == .our && multiplicity != .multi {
+					try checkPackageScope(scope, declaring: "sub", at: range.lowerBound)
+				}
+				try noteRoutineName(routineName.text, multiplicity: multiplicity, scope: scope, range: range)
 				let symbol = RoutineSymbol(
 					name: routineName, nameRange: range, scope: scope ?? .my,
 					multiplicity: multiplicity == .single ? .single : .multi)
@@ -1073,8 +1102,18 @@ extension Parser {
 	///   - name: The name being declared.
 	///   - position: Just past the name.
 	///   - isClass: The declaration is a class or a grammar.
+	///   - isLexical: The declaration is a module or a package with `my`:
+	///     its name belongs to the scope it stands in and hides the same
+	///     name of any scope around, so only a module of that very scope
+	///     is in its way.
 	@inline(never)
-	func refuseTakenPackageName(_ name: Name, at position: Int, isClass: Bool = false) throws {
+	func refuseTakenPackageName(_ name: Name, at position: Int, isClass: Bool = false, isLexical: Bool = false) throws {
+		if scopeFacts[scopeFacts.count - 1].definedModules.contains(name.text) {
+			throw symbolRedeclared(name, at: position)
+		}
+		if isLexical {
+			return
+		}
 		// The full name is put together only when there is a module it
 		// could be the name of.
 		if !definedModuleNames.isEmpty, definedModuleNames.contains(openPackagePrefix() + name.text) {
@@ -1114,6 +1153,108 @@ extension Parser {
 		return prefix
 	}
 
+	/// Refuses a name in a declaration that starts with a package of the
+	/// language itself, as in `module MY` and `sub OUR::b`: such a name
+	/// stands for a scope or for the place a routine was called from, and
+	/// nothing can be declared into it. `GLOBAL` and `PROCESS` are
+	/// packages like any other for a name they come first in; alone they
+	/// are refused too.
+	/// - Parameters:
+	///   - name: The name as written.
+	///   - use: What the name is declared as.
+	///   - position: Where the error points.
+	@inline(never)
+	func refusePseudoPackage(in name: Name, as use: DeclaredNameUse, at position: Int) throws {
+		guard let first = name.parts.first, Parser.pseudoPackages.contains(first) else {
+			return
+		}
+		if name.parts.count > 1 && (first == "GLOBAL" || first == "PROCESS") {
+			return
+		}
+		throw makeError(
+			.custom(
+				typeName: "X::PseudoPackage::InDeclaration",
+				fields: [
+					SyntaxError.Field("pseudo-package", .string(first)), SyntaxError.Field("action", .string(use.action)),
+				],
+				message: use.refusal(of: first)),
+			at: position)
+	}
+
+	/// What a name with packages in it is declared as.
+	enum DeclaredNameUse {
+		/// The name of a package, a module, a class or a grammar.
+		case package
+		/// The name of a routine.
+		case routine
+
+		/// What the exception says was being done with the name.
+		var action: String {
+			switch self {
+			case .package: return "package name"
+			case .routine: return "sub declaration"
+			}
+		}
+
+		/// The message for a package of the language itself in the name.
+		func refusal(of pseudoPackage: String) -> String {
+			switch self {
+			case .package: return "Cannot use pseudo package \(pseudoPackage) in package name"
+			case .routine: return "Cannot use pseudo package \(pseudoPackage) in sub declaration"
+			}
+		}
+	}
+
+	/// The error for `is` and a name after the name of a module or a
+	/// package when the name is nothing the program knows: a package has
+	/// no parents, and what was meant as one does not exist. The cursor is
+	/// on `is` and is not moved.
+	/// - Returns: Nil when the word after `is` names a type or is a trait
+	///   of the language.
+	@inline(never)
+	mutating func unknownPackageParent(of name: Name, traitStart: Int) throws -> SyntaxError? {
+		var probe = lexer
+		probe.position = traitStart + 2
+		try probe.skipWhitespace()
+		let saved = lexer.position
+		lexer.position = probe.position
+		defer { lexer.position = saved }
+		guard let (parent, parentEnd) = peekQualifiedName(), !Parser.languageTypeTraits.contains(parent.text),
+			environment.classify(parent) != .type
+		else {
+			return nil
+		}
+		return makeError(
+			.custom(
+				typeName: "X::Inheritance::UnknownParent",
+				fields: [
+					SyntaxError.Field("child", .string(name.text)), SyntaxError.Field("parent", .string(parent.text)),
+				],
+				message: "'\(name.text)' cannot inherit from '\(parent.text)' because it is unknown."),
+			at: parentEnd)
+	}
+
+	/// Parses `is export`, with or without tags, among the traits of a
+	/// module or a package; the cursor is on `is`.
+	/// - Parameter existing: The trait as written earlier on the same
+	///   declaration; the tags add up.
+	/// - Returns: The trait, with the cursor just past it, or nil (with
+	///   the cursor unmoved) when the word after `is` is another one.
+	@inline(never)
+	mutating func parsePackageExport(adding existing: ExportTrait?) throws -> ExportTrait? {
+		let traitStart = lexer.position
+		var probe = lexer
+		probe.position = traitStart + 2
+		try probe.skipWhitespace()
+		guard let written = probe.peekIdentifier(), written.text == "export",
+			!CharacterClass.isOne(lexer.scalar(at: written.end), of: ":<[")
+		else {
+			return nil
+		}
+		lexer.position = written.end
+		return try parseExportTrait(traitStart: traitStart, adding: existing)
+	}
+
 	/// Parses a package declared with its block; the cursor is just past the keyword.
 	mutating func parsePackageDeclaration(
 		keyword: PackageKeyword,
@@ -1139,6 +1280,8 @@ extension Parser {
 		}
 		let name = Name(parts: parts)
 		let nameRange = SourceRange(nameStart, end)
+		try refusePseudoPackage(in: name, as: .package, at: end)
+		try refusePostDeclaredPackage(name, at: end)
 		lexer.position = end
 		// Like a class, a package takes `ver`, `auth` and `api` and nothing else.
 		let adverbs = try parseTypeNameAdverbs()
@@ -1147,15 +1290,34 @@ extension Parser {
 		}
 		try lexer.skipWhitespace()
 		var customTraits: [CustomTrait] = []
+		var export: ExportTrait? = nil
 		while let word = lexer.peekIdentifier(), Parser.traitKeywords.contains(word.text), isKeywordEnd(at: word.end) {
-			// Only a trait of the program's own, for its routine to judge.
+			if word.text == "is", let exported = try parsePackageExport(adding: export) {
+				export = exported
+				try lexer.skipWhitespace()
+				continue
+			}
+			// Otherwise only a trait of the program's own, for its routine to judge.
 			guard word.text == "is", let custom = try parseCustomTrait(traitStart: lexer.position) else {
+				if word.text == "is", let refusal = try unknownPackageParent(of: name, traitStart: lexer.position) {
+					throw refusal
+				}
 				throw notYetImplemented("Traits on packages", at: lexer.position)
 			}
 			customTraits.append(custom)
 			try lexer.skipWhitespace()
 		}
 		guard lexer.peek() == "{" else {
+			if lexer.peek() == ";" && !openPackagePrefix().isEmpty {
+				// Inside the block of a package, a module, a class or a
+				// role the rest of the file is not there to take.
+				throw makeError(
+					.custom(
+						typeName: "X::UnitScope::TooLate",
+						fields: [SyntaxError.Field("what", .string(keyword.rawValue))],
+						message: "Too late for unit-scoped \(keyword.rawValue) definition;\nPlease use the block form."),
+					at: lexer.position + 1)
+			}
 			if lexer.peek() == ";" {
 				throw makeError(
 					.custom(
@@ -1168,7 +1330,7 @@ extension Parser {
 			throw makeError(.missing(what: "block"), at: end)
 		}
 		try checkPackageScope(scope, declaring: keyword.rawValue, at: nameStart)
-		try refuseTakenPackageName(name, at: end)
+		try refuseTakenPackageName(name, at: end, isLexical: scope == .my)
 		hasDeclaredPackage = true
 		declaredPackageKeywords[name.text] = keyword
 		let packageScope = openScope(.package(name))
@@ -1177,6 +1339,13 @@ extension Parser {
 		// A body that only says that it is still to be written announces
 		// the package: nothing runs for it.
 		let isStub = Parser.isStubBody(body)
+		if !isStub && keyword == .module {
+			// The scope of the block is closed: the innermost scope is
+			// the one the declaration stands in, which has the name now
+			// whatever declarator the module has. A body that is still
+			// to be written takes no name.
+			scopeFacts[scopeFacts.count - 1].definedModules.insert(name.text)
+		}
 		if isStub {
 			body.statements = []
 		} else if keyword == .module && scope != .my {
@@ -1187,10 +1356,18 @@ extension Parser {
 			definedModuleNames.insert(openPackagePrefix() + name.text)
 		}
 		environment.packageRead(name, nameRange: nameRange, isStub: isStub)
+		if let export, scope != .my {
+			// The name goes with what a `use` of the unit takes, under
+			// the tags of the trait.
+			environment.typeExported(name, enumKeys: [], export: export)
+		}
 
 		var declaration = PackageDeclaration(
 			keyword: keyword, scope: scope, name: name, nameRange: nameRange, body: body, adverbs: adverbs)
 		declaration.customTraits = customTraits
+		if let export {
+			declaration.export = export
+		}
 		return TermResult(expression: Expr(kind: .package(declaration), range: SourceRange(start, lexer.position)))
 	}
 
@@ -1636,6 +1813,20 @@ extension Parser {
 	/// True for a name that can stand in front of a variable as its type.
 	func isTypeName(_ name: Name) -> Bool {
 		if name.parts.count == 1 && (NativeType(rawValue: name.parts[0]) != nil || SizedNativeType(rawValue: name.parts[0]) != nil) {
+			return true
+		}
+		if declaredPackageKeywords[name.text] != nil {
+			// A module or a package is a name with a table of its own and
+			// nothing an object could be of, whatever the environment
+			// keeps it as.
+			return false
+		}
+		if name.parts.count > 1, name.parts[0] == "OUR" || name.parts[0] == "GLOBAL",
+			environment.classify(Name(parts: Array(name.parts.dropFirst()))) == .type
+		{
+			// `OUR::List`: the type of that name in the package named in
+			// front. The name is kept whole, since the package may hold
+			// another type than the one the short name finds.
 			return true
 		}
 		return environment.classify(name) == .type

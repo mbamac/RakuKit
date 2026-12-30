@@ -346,9 +346,11 @@ role QuantHash {
 		%result
 	}
 
-	# The pairs with the smallest (the largest) weight.
-	method minpairs() { self.qh-extreme-pairs(-1) }
-	method maxpairs() { self.qh-extreme-pairs(1) }
+	# The pairs with the smallest (the largest) weight. The elements of a
+	# set all weigh the same, so it gives what `.pairs` gives, whatever a
+	# class of its own makes that.
+	method minpairs() { self.rank == 0 ?? self.pairs !! self.qh-extreme-pairs(-1) }
+	method maxpairs() { self.rank == 0 ?? self.pairs !! self.qh-extreme-pairs(1) }
 	method qh-extreme-pairs($sign) {
 		my @pairs = self.pairs;
 		return () unless @pairs;

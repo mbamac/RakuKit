@@ -50,8 +50,6 @@ extension CodeGenerator {
 			try emitDefiniteType(constraint, at: position, into: target, &runtime)
 		case .coercionType(let constraint):
 			try emitCoercionTypeTerm(constraint, at: position, into: target, &runtime)
-		case .packageLookup(let lookup):
-			try emitPackageLookup(lookup, at: position, into: target, &runtime)
 		case .enumDeclaration(let declaration):
 			// The values of the keys were given at the entry of the scope;
 			// where the declaration stands, with a name or without, it
@@ -68,8 +66,6 @@ extension CodeGenerator {
 			builder.emitCallNative(native, target, argumentCount: 1)
 		case .match(let literal):
 			try emitMatch(literal, at: position, into: target, &runtime)
-		case .callerChain:
-			try emitCallerChain(at: position, into: target, &runtime)
 		case .whateverCode(let code):
 			let function = try compileWhateverCode(code, at: position, &runtime)
 			setLine(position)
@@ -754,6 +750,15 @@ extension CodeGenerator {
 		let package = lookup.package.text
 		if !lookup.adverbs.isEmpty {
 			try emitPackageLookupAdverbs(lookup, at: position, into: target, &runtime)
+			return
+		}
+		if try emitPseudoPackageLookup(lookup, at: position, into: target, &runtime) {
+			// A package that stands for scopes or frames.
+			return
+		}
+		if try emitStashPackageLookup(lookup, at: position, into: target, &runtime) {
+			// `OUR::<$x>`, `GLOBAL::<$x>`, `PROCESS::<$X>`: a package
+			// with variables of its own.
 			return
 		}
 		guard package == "CORE", lookup.symbol.hasPrefix("&") else {
